@@ -3536,13 +3536,12 @@ export async function createApp(deps: AppDeps) {
     // One preparation applies to normal sends, steering, follow-ups, and stop-and-send alike.
     const prepared = await prepareImages(chat.chatId, text, images, config.models, config.model);
     const prompt = [...pastes.map((p) => `[Pasted content is saved as ${p.path} (${p.lines.toLocaleString("en-US")} lines). Read that file with your tools rather than asking me to resend it.]`), prepared.text].filter(Boolean).join("\n\n");
-      // A promoted sibling begins the next run in order after this explicit stop-and-send request settles.
     if (mode === "stopAndSend") {
       // Retain the harness's exact remaining list (including its order), not a fabricated duplicate queue.
       const rest = { steering: [...chat.snapshot().queue.steering], followUp: [...chat.snapshot().queue.followUp] };
       await chat.send(prompt, mode, prepared.images, compactFirst ? { compactFirst } : {});
       if (rest.steering.length > 0 || rest.followUp.length > 0) {
-        // Retain the harness's exact remaining list (including its order), not a fabricated duplicate queue.
+        // A promoted sibling begins the next run in order after this explicit stop-and-send request settles.
         for (const text of rest.steering) await chat.send(text, "steer");
         for (const text of rest.followUp) await chat.send(text, "followUp");
       }
@@ -3558,6 +3557,7 @@ export async function createApp(deps: AppDeps) {
     const config = chat.snapshot().config;
     const prepared = await prepareImages(chat.chatId, text, images, config.models, config.model);
     await chat.rewind(turn, prepared.text, prepared.images);
+    res.status(202).json({ accepted: true });
   });
 
   app.post("/api/chats/:id/abort", requireGrant("chat.write"), (req, res) => {
