@@ -13,7 +13,7 @@ struct Row {
 pub(super) struct Links {
     live: [Vec<Row>; 2],
     departed: VecDeque<(usize, Row)>,
-    pub edit: Option<(Vec<String>, Vec<String>)>,
+    edit: Option<[Vec<Row>; 2]>,
 }
 
 impl Links {
@@ -21,14 +21,32 @@ impl Links {
         self.live.iter().flatten().map(|r| r.id.as_str()).collect()
     }
 
+    // Pi clears then rebuilds. Match once against the full edit, exposing only
+    // confirmed prefixes so the clear never creates delivery candidates.
+    pub fn revise(&mut self, steering: &[String], follow: &[String]) {
+        let mut next = Self { live: self.live.clone(), ..Self::default() };
+        next.reconcile(steering, follow, true);
+        self.edit = Some(next.live);
+    }
+
     pub fn sync(&mut self, steering: &[String], follow: &[String]) {
-        let replacing = self
-            .edit
-            .as_ref()
-            .is_some_and(|(a, b)| a == steering && b == follow);
-        if replacing {
-            self.edit = None;
+        let lanes = [steering, follow];
+        if let Some(edit) = &self.edit
+            && lanes.iter().zip(edit).all(|(texts, rows)| {
+                texts.len() <= rows.len() && texts.iter().zip(rows).all(|(t, r)| t == &r.text)
+            })
+        {
+            self.live = std::array::from_fn(|i| edit[i][..lanes[i].len()].to_vec());
+            if lanes.iter().zip(edit).all(|(texts, rows)| texts.len() == rows.len()) {
+                self.edit = None;
+            }
+            return;
         }
+        self.edit = None;
+        self.reconcile(steering, follow, false);
+    }
+
+    fn reconcile(&mut self, steering: &[String], follow: &[String], replacing: bool) {
         for (lane, after) in [steering, follow].into_iter().enumerate() {
             let before = std::mem::take(&mut self.live[lane]);
             let changes = before
@@ -92,6 +110,12 @@ impl Links {
                 row.spent = true;
             }
         }
+        // An echo can arrive after revise but before the first queue update.
+        if let Some(edit) = &mut self.edit {
+            for row in &mut edit[lane] {
+                row.spent |= found.contains(&row.id);
+            }
+        }
         if found.len() == 1 { found.pop() } else { None }
     }
 }
@@ -121,18 +145,42 @@ mod tests {
         }
     }
     #[test]
+    fn clear_then_rebuild_preserves_only_survivors() {
+        let mut l = Links::default();
+        l.sync(&[], &["a".into(), "b".into()]);
+        let id = l.ids()[1].to_owned();
+        l.revise(&[], &["b".into()]);
+        l.sync(&[], &[]);
+        assert!(l.ids().is_empty());
+        l.sync(&[], &["b".into()]);
+        assert_eq!(l.ids(), [&id]);
+        assert_eq!(l.take("b", false), Some(id));
+        assert!(l.take("a", false).is_none());
+    }
+    #[test]
+    fn rebuild_does_not_rearm_an_echo() {
+        let mut l = Links::default();
+        l.sync(&[], &["a".into(), "b".into()]);
+        let id = l.ids()[1].to_owned();
+        l.revise(&[], &["b".into()]);
+        assert_eq!(l.take("b", false), Some(id));
+        l.sync(&[], &[]);
+        l.sync(&[], &["b".into()]);
+        assert!(l.take("b", false).is_none());
+    }
+    #[test]
     fn edit_remove_cancel_and_abort() {
         let mut l = Links::default();
         l.sync(&[], &["a".into(), "b".into()]);
         let id = l.ids()[1].to_owned();
-        l.edit = Some((vec![], vec!["b".into()]));
+        l.revise(&[], &["b".into()]);
         l.sync(&[], &["b".into()]);
         assert_eq!(l.ids(), [&id]);
         assert!(l.take("a", false).is_none());
-        l.edit = Some((vec![], vec!["c".into()]));
+        l.revise(&[], &["c".into()]);
         l.sync(&[], &["c".into()]);
         assert_eq!(l.ids(), [&id]);
-        l.edit = Some((vec![], vec![]));
+        l.revise(&[], &[]);
         l.edit = None;
         l.sync(&[], &[]);
         assert_eq!(l.take("c", false), Some(id));

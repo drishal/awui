@@ -511,7 +511,7 @@ impl Chat {
         // Queue events are folded by the reader thread after the adapter accepts.
         let mut state = self.state.lock().map_err(|_| (500, "closed"))?;
         if !self.live.replace_queue(&steering, &follow_up) { return Err((400, "unsupported")); }
-        state.links.edit = Some((steering.clone(), follow_up.clone()));
+        state.links.revise(&steering, &follow_up);
         Ok(json!({"steering":steering,"followUp":follow_up}))
     }
 
