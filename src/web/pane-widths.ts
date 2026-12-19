@@ -86,15 +86,6 @@ export function layoutPanes({ viewportWidth, availableWidth, mainMinimum, panes 
   return { main, gapsBefore: docks.map(() => DOCK_GAP), docks, hidden: panes.filter((pane) => !shown.includes(pane)).map((pane) => pane.kind), trailingGap: shown.length > 0 ? DOCK_GAP : 0 };
 }
 
-/** The context dock's actual width, whether suspended by a work pane, or 40px for the still-allocated shortcut rail. */
-export function contextDockWidth({ viewportWidth, availableWidth, context, workOpen }: { viewportWidth: number; availableWidth: number; context: "closed" | "floating" | "pinned"; workOpen: boolean }): number {
-  if (viewportWidth < SPLIT_MIN || workOpen) return 0;
-  if (context === "floating") return 40;
-  if (context !== "pinned") return 0;
-  const width = Math.min(560, Math.max(220, Math.min(280, Math.max(240, viewportWidth * 0.20))));
-  // The context pin requires a second 360px main, 12px inside each edge and a single gutter at each boundary.
-  return availableWidth >= MAIN_MIN + width + DOCK_GAP * 3 ? width : 0;
-}
 
 /** Clamp the saved context dock width for a real split. Empty output means float instead; persist nothing. */
 export function clampDockWidths({ availableWidth, mainWidth, contextWidth, panes }: { availableWidth: number; mainWidth: number; contextWidth: number; panes: readonly DockRequest[] }): { context: number; terminal: number } {

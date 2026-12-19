@@ -6872,6 +6872,8 @@ fn main() {
             ("approval-summary-pill", |s| { s.load_fixture("ask"); s.ctx_open = true; s.ctx_cards.insert("questions".into(), false); }),
             ("approval-summary-details", |s| { s.load_fixture("ask"); s.ctx_open = true; s.ctx_cards.insert("questions".into(), true); }),
             ("context-panel-light", |s| scene_context_panel(s, true)),
+            ("context-sheet", |s| { scene_context_panel(s, false); s.ctx_open = true; }),
+            ("context-sheet-light", |s| { scene_context_panel(s, true); s.ctx_open = true; }),
             ("context-header-light", |s| { scene_context_panel(s, true); s.ctx_open = false; }),
             ("context-header", |s| { scene_context_panel(s, false); s.ctx_open = false; }),
             ("context-rail", |s| { scene_context_panel(s, false); s.ctx_open = false; }),

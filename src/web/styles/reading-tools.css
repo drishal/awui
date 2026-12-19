@@ -100,12 +100,6 @@ button.context-row {
   font-variant-numeric: tabular-nums;
 }
 
-/* The collapsed rail's chapters badge counts prompts, not work waiting on you: the muted face, not the
-   accent the attention badges use. */
-.context-rail-badge.is-position {
-  background: color-mix(in srgb, var(--dock-face), var(--text) 12%);
-  color: var(--text-2);
-}
 
 /* ---- work recap: the newest turn's evidence, one of the composer's status groups ----
    The group wrapper (`.stack-group.work-recap`) is the status stack's own; these

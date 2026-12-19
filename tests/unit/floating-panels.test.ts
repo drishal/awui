@@ -16,7 +16,7 @@ describe("the desktop Context surface", () => {
       const actual = width >= 1180 ? 980 : 1080;
       const surface = at(width, actual, "floating");
       // The portrait band keeps Context in the header; only at 1180 may it become a dock when room permits.
-      expect(surface).toMatchObject({ presentation: "floating", rail: width >= 1180, pinEnabled: width >= 1180 });
+      expect(surface).toMatchObject({ presentation: "floating", pinEnabled: width >= 1180 });
     }
     // A 1080 portrait window is not a sheet: the header still opens a right-inset card.
     expect(at(1080, 1080, "floating").width).toBe(320);
@@ -26,15 +26,15 @@ describe("the desktop Context surface", () => {
   it("opens over work without unmounting the work pane", () => {
     const surface = at(1280, 1000, "floating", true);
     expect(surface.presentation).toBe("floating");
-    expect(surface.rail).toBe(false);
+
     expect(surface.suspended).toBe(false);
     expect(pinReason(surface)).toBe("Close the other pane to dock");
   });
 
   it("pins only where the actual main-column minima fit; work suspends it", () => {
-    expect(at(1280, 1000, "pinned")).toMatchObject({ presentation: "pinned", rail: false, pinEnabled: true });
+    expect(at(1280, 1000, "pinned")).toMatchObject({ presentation: "pinned", pinEnabled: true });
     expect(pinReason(at(1280, 1000, "pinned", true))).toBe("Suspended while another pane is open");
-    expect(at(1280, 1000, "pinned", true)).toMatchObject({ presentation: "closed", rail: false, suspended: true });
+    expect(at(1280, 1000, "pinned", true)).toMatchObject({ presentation: "closed", suspended: true });
     expect(nextContextMode({ context: "pinned", viewportWidth: 1280, availableWidth: 1000, workOpen: true, viewerOpen: false, pinnedIntent: true })).toBe("closed");
     expect(at(1080, 1080, "pinned").presentation).toBe("floating");
     expect(at(820, 800, "closed").presentation).toBe("closed");

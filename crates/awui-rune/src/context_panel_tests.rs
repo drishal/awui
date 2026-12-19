@@ -1,7 +1,5 @@
-//! Runtime proof for the Active work panel's parity slice (gap row 27): web default folds and
-//! their persistence through prefs, the one-time attention auto-open, the lineage row, Open
-//! agent run, Jump to the request, the delegated tokens row, and the folded rail's foot pie
-//! and unfolding buttons. Memory prefs only; never the real prefs file.
+//! Runtime proof for the Active work panel: section jumps, chapter thresholds, default folds,
+//! their persistence, live work and races, and the real transcript destinations. Memory prefs only.
 
 use rune::Runtime;
 
@@ -88,7 +86,7 @@ fn phone_context_is_a_bottom_sheet_and_pinned_context_keeps_the_full_frame() {
     assert!((title.rect[3] - 19.5).abs() < 0.01, "one Rune title uses web's measured line box: {:?}", title.rect);
     assert!(title.rect[0] >= head.rect[0] + 8.0, "the heading keeps the card inset");
     let inner = by_key(&floating_elements, "context-scroller");
-    assert_eq!(inner.rect[1], dock.rect[1] + 44.0, "the scroller starts below the 44px header");
+    assert_eq!(inner.rect[1], dock.rect[1] + 44.0 + 45.0, "the scroller starts below the 44px head and the 45px jump row, including its hairline");
     let cards = by_key(&floating_elements, "ctx-questions");
     assert_eq!(cards.rect[0], dock.rect[0] + 12.0, "scroller carries its 12px card inset from the web border-box");
     rt.set_viewport((390.0, 844.0), 1.0);
@@ -388,7 +386,7 @@ fn context_state() -> State {
 }
 
 #[test]
-fn the_usage_card_carries_delegated_tokens_without_a_duplicate_rail_pie() {
+fn the_usage_card_carries_delegated_tokens_without_a_duplicate_usage_pie() {
     let mut rt = panel(context_state());
     let elements = rt.elements();
     assert!(drawn(&elements, "ctx-usage-body"), "usage starts open (web DEFAULT_OPEN memory)");
@@ -411,22 +409,106 @@ fn the_usage_card_carries_delegated_tokens_without_a_duplicate_rail_pie() {
     rt.click("delegated-tokens");
     rt.frame(0.0);
 
-    // The folded rail leaves usage to the composer and keeps the races shortcut.
+    // The deleted shortcut rail must stay out of the closed chat.
     let mut s = context_state();
     s.work = crate::context_ui::sample_work();
     let mut rt = Runtime::new(s, crate::view, (1280.0, 1000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
-    let elements = rt.elements();
-    assert!(!elements.iter().any(|e| e.key.as_deref() == Some("rail-usage")));
-    let header = by_key(&elements, "chat-header").rect;
-    assert_eq!(by_key(&elements, "context-rail").rect[1], header[1] + header[3]);
-    rt.click("rail-races");
-    rt.frame(0.0);
-    rt.frame(0.0);
-    assert!(rt.state.ctx_open, "the races rail button opens the panel");
-    assert!(drawn(&rt.elements(), "ctx-races-body"), "and unfolds the races card");
-    assert_eq!(rt.state.prefs.value("context.folds")["races"], serde_json::Value::Bool(true), "the unfold is saved");
+    assert!(!drawn(&rt.elements(), "context-rail"));
+    assert!(!drawn(&rt.elements(), "expand-context"));
+    assert!(!rt.elements().iter().any(|e| e.role == "button" && e.label.as_deref() == Some("Expand context panel")));
+    let closed = by_key(&rt.elements(), "centre").rect[2];
+    rt.update(|s, _| s.open_context());
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    assert!(drawn(&rt.elements(), "context-jumps"));
+    rt.click("collapse-context");
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    assert_eq!(by_key(&rt.elements(), "centre").rect[2], closed, "closed Context returns the full chat width");
 }
 
+
+#[test]
+fn the_jump_row_covers_thresholds_folds_asking_races_and_keyboard_targets() {
+    for count in [2, 3, 12] {
+        let mut value = serde_json::from_str::<serde_json::Value>(&agent_record("done")).unwrap();
+        value["items"].as_array_mut().unwrap().clear();
+        for at in 0..count {
+            value["items"].as_array_mut().unwrap().push(serde_json::json!({"kind":"user","id":format!("u{at}"),"text":format!("chapter {at}"),"at":1796703001000_u64}));
+            value["items"].as_array_mut().unwrap().push(serde_json::json!({"kind":"assistant","id":format!("a{at}"),"text":"answer","thinking":"","streaming":false,"at":1796703001100_u64}));
+        }
+        let mut state = state_with(&value.to_string());
+        state.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", &format!("chapters-{count}"), value));
+        let mut rt = panel(state);
+        let has_chapters = count >= 3;
+        assert_eq!(drawn(&rt.elements(), "jump-chapters"), has_chapters, "{count} prompts: chapter jump threshold");
+        if !has_chapters { continue; }
+        let expected = format!("Jump to chapters, {count}");
+        assert_eq!(by_key(&rt.elements(), "jump-chapters").label.as_deref(), Some(expected.as_str()));
+        let elements = rt.elements();
+        let row = by_key(&elements, "context-jumps");
+        let first = by_key(&elements, "jump-chapters");
+        let work = by_key(&elements, "jump-work");
+        let races = by_key(&elements, "jump-races");
+        assert_eq!(row.rect[3], 45.0, "32px targets + 12px vertical padding + bottom hairline");
+        assert_eq!(work.rect[3], 32.0);
+        assert!((first.rect[2] - work.rect[2]).abs() < 0.1 && (work.rect[2] - races.rect[2]).abs() < 0.1, "three equal-width targets");
+        assert_eq!(work.rect[0] - (first.rect[0] + first.rect[2]), 6.0, "6px gap");
+
+        rt.update(|s, _| { s.ctx_cards.insert("chapters".into(), false); });
+        for _ in 0..40 { rt.frame(1.0 / 60.0); }
+        rt.frame(0.0);
+        assert!(!body_open(&rt.elements(), "ctx-chapters-body"));
+        rt.click("jump-chapters");
+        for _ in 0..40 { rt.frame(1.0 / 60.0); }
+        assert!(body_open(&rt.elements(), "ctx-chapters-body"), "a jump unfolds rather than toggles its target");
+        assert!(by_key(&rt.elements(), "ctx-chapters-head").focused, "keyboard focus lands on the real disclosure");
+        rt.click("jump-work");
+        assert!(rt.state.ctx_open);
+        rt.frame(0.0);
+        assert!(by_key(&rt.elements(), "ctx-usage-head").focused, "active work lands on the first actual group");
+
+
+        rt.update(|_, tx| tx.focus("jump-chapters", false));
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+        for _ in 0..40 { rt.frame(1.0 / 60.0); }
+
+        assert!(by_key(&rt.elements(), "ctx-chapters-head").focused, "Enter operates the named chapter jump");
+    }
+
+    let mut s = context_state();
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "ask", serde_json::from_str(&agent_record("done")).unwrap()));
+    s.apply_session();
+    let mut value = s.session.as_ref().unwrap().value.clone();
+    value["pending"] = serde_json::json!([{"id":"fake-ask-1","kind":"confirm","title":"Allow tool: read"}]);
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "ask", value));
+    s.apply_session();
+
+    let mut rt = panel(s);
+    assert_eq!(by_key(&rt.elements(), "jump-work").label.as_deref(), Some("Jump to the request, 1"));
+    rt.click("jump-work");
+
+    rt.frame(0.0);
+
+    assert!(rt.state.ctx_open, "request jumps do not close the desktop panel");
+    assert!(rt.state.requests.len() == 1, "a jump never answers a request");
+    // A loaded empty project opens its race list; there is no empty race section to unfold.
+    rt.click("jump-races");
+
+    rt.frame(0.0);
+    assert!(rt.state.races.open);
+}
+
+#[test]
+fn live_settled_and_empty_races_have_distinct_cards_and_a_shared_jump() {
+    let mut s = context_state();
+    s.work = crate::context_ui::sample_work();
+    let mut rt = panel(s);
+    assert!(drawn(&rt.elements(), "jump-races"));
+    rt.click("jump-races");
+    rt.frame(0.0);
+    assert!(by_key(&rt.elements(), "ctx-races-head").focused);
+    assert!(body_open(&rt.elements(), "ctx-races-body"));
+    assert!(rt.elements().iter().any(|e| e.role == "button" && e.label.as_deref().is_some_and(|label| label.starts_with("Open "))), "real race rows remain reachable");
+}
 

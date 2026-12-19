@@ -122,8 +122,6 @@ pub const QUEUE: Glyph = Glyph { stroke: "M2.5 4.5h11M2.5 8h7M2.5 11.5h5", fill:
 /// `IconCircle`.
 pub const CIRCLE: Glyph = Glyph { stroke: "M3.25 8a4.75 4.75 0 1 0 9.5 0a4.75 4.75 0 1 0 -9.5 0", fill: "" };
 /// `IconSplit`.
-/// The sidebar's silhouette mirrored (`icon-flip-x`): the rule on the right, for the panel that opens there.
-pub const PANEL_RIGHT: Glyph = Glyph { stroke: "M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v7a1.75 1.75 0 0 1 -1.75 1.75h-9a1.75 1.75 0 0 1 -1.75 -1.75v-7a1.75 1.75 0 0 1 1.75 -1.75zM10 2.75v10.5M12.5 5.5h-1M12.5 7.5h-1", fill: "" };
 
 pub const SPLIT: Glyph = Glyph { stroke: "M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v7a1.75 1.75 0 0 1 -1.75 1.75h-9a1.75 1.75 0 0 1 -1.75 -1.75v-7a1.75 1.75 0 0 1 1.75 -1.75zM8 2.75v10.5", fill: "" };
 /// `IconSwap`.

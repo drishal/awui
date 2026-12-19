@@ -1,7 +1,39 @@
 import { expect, test, type Locator } from "@playwright/test";
 // Assert navigations and workflow, not a screenshot/product claim. Real native cards and native scope only.
-import { signInAndOpen, newChat, sendAndWait, send } from "./helpers.js";
+import { signInAndOpen, newChat, sendAndWait, send, showSidebar } from "./helpers.js";
 
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+
+function raceProject(): string {
+  const dir = path.join(process.env.AWUI_E2E_ROOT as string, "context-race");
+  mkdirSync(dir, { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "E2E");
+  git("config", "user.email", "e2e@example.com");
+  let committed = true;
+  try { git("rev-parse", "--verify", "HEAD"); } catch { committed = false; }
+  if (!committed) {
+    writeFileSync(path.join(dir, "README.md"), "# Race fixture\n");
+    git("add", "-A");
+    git("commit", "-qm", "first");
+  }
+
+  return dir;
+}
+
+async function openProject(page: import("@playwright/test").Page, dir: string): Promise<void> {
+  await page.goto("/");
+  await showSidebar(page);
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Choose a project folder" });
+  await picker.getByLabel("Or type a path").fill(dir);
+  await picker.getByRole("button", { name: "Open", exact: true }).click();
+  await expect(picker).toBeHidden();
+}
 /**
  * Each group's body unfurls on the spring (`Collapse.tsx`), so a click leaves the card growing or shrinking for
  * a moment. These read a group as a person sees it at rest: open with its body settled, or shut as a header alone.
@@ -149,22 +181,12 @@ test("work happens along with its chart: context count follows the original tool
   await expect(page.getByRole("dialog", { name: "Context, usage, and timing" })).toHaveCount(0);
   await closeGroup(usageFold);
   await page.getByRole("button", { name: "Close chat context", exact: true }).click();
-  panel = page.locator(".context-panel.is-collapsed");
-  await expect(panel.getByRole("heading", { name: "Active work" })).toHaveCount(0);
-  const railToggle = panel.getByRole("button", { name: "Expand context panel", exact: true });
-  const railUsage = panel.locator(".context-rail-usage");
-  await expect(railToggle).toHaveCSS("width", "34px");
-  await expect(railToggle).toHaveCSS("height", "34px");
-  // The composer's ring already says this: the collapsed rail must not say it a second time.
-  await expect(panel.getByRole("button", { name: /^Context used: \d+% of / })).toHaveCount(0);
-  await expect(railUsage).toHaveCount(0);
-  await expect(panel.locator(".context-live-grow")).toHaveCount(0);
-  await expect.poll(async () => (await panel.evaluate((el) => getComputedStyle(el).flexBasis)), { timeout: 3000 }).toBe("40px");
-  const box = await panel.boundingBox();
-  expect(box?.width).toBeCloseTo(40, 1);
+  panel = page.locator(".context-panel.is-expanded");
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("awui.context.folds") ?? "{}").memory)).toBe(false);
-  await page.getByRole("button", { name: "Expand context panel", exact: true }).click();
-  await expect(panel.locator(".context-section-memory .context-section-body")).toHaveCount(0);
+  await showContextButton(page).click();
+  await expect(page.locator(".context-panel .context-section-memory .context-section-body")).toHaveCount(0);
 });
 
 /**
@@ -666,6 +688,7 @@ test("a slow context chunk reserves the panel instead of clipping its label", as
   await signInAndOpen(page);
     await newChat(page);
   await send(page, "hello");
+  await showContextButton(page).click();
   const loading = page.getByRole("status", { name: "Opening…", exact: true });
   await expect(loading).toBeVisible();
   const label = await loading.locator(".loader-label").boundingBox();
@@ -708,6 +731,53 @@ test("returning to an ask card does not approve or deny it, and the narrow layou
   await expect(page.getByRole("dialog", { name: "Active chat context" })).toHaveCount(0);
 });
 
+test("section jumps cover asking and empty, settled, and live races", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "formquestion");
+  await expect(page.getByTestId("approval-card")).toContainText("Waiting for your answer");
+  await showContextButton(page).click();
+  let panel = page.getByRole("complementary", { name: "Chat context" });
+  await panel.getByRole("button", { name: "Jump to the request, 1", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("approval-card")).toContainText("Waiting for your answer");
+  await expect(panel).toBeVisible();
+  await expect(page.getByTestId("approval-card").getByRole("button", { name: "Stop", exact: true })).toBeFocused();
+  await panel.getByRole("button", { name: "Inspect project races", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Races" })).toBeVisible();
+  const dir = raceProject();
+  await openProject(page, dir);
+  await page.getByRole("textbox", { name: "Message" }).fill("parent project");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByTestId("answer").last()).toBeVisible();
+
+  await page.getByRole("button", { name: "Commands", exact: true }).click();
+  await page.getByRole("combobox", { name: "Search commands and sessions" }).fill("compare agents");
+  await page.keyboard.press("Enter");
+  const compare = page.getByRole("dialog", { name: /^Compare agents in / });
+  await compare.getByRole("checkbox", { name: "Fake", exact: true }).check();
+  await compare.getByRole("checkbox", { name: "Fake B", exact: true }).check();
+  await compare.getByRole("checkbox", { name: "OpenCode", exact: true }).uncheck();
+  await compare.getByLabel("Prompt").fill("slow race");
+  await compare.getByRole("button", { name: "Compare 2 agents" }).click();
+  const races = page.getByRole("dialog", { name: "Races" });
+  await expect(races).toBeVisible();
+  await expect(races.getByText(/Working|finished/).first()).toBeVisible({ timeout: 20_000 });
+  await races.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("tab", { name: "parent project", exact: true }).click();
+  const side = page.getByRole("region", { name: "Chat beside" }).getByRole("button", { name: "Close the chat beside", exact: true });
+  if (await side.count()) await side.click();
+  await showContextButton(page).click();
+  panel = page.getByRole("complementary", { name: "Chat context" });
+  await expect(panel.getByRole("button", { name: /Inspect project races, \d+/ })).toBeVisible();
+  await panel.getByRole("button", { name: /Inspect project races, \d+/ }).click();
+  await expect(page.getByRole("button", { name: /^Comparisons and races/ })).toBeFocused();
+  await expect(panel.getByText(/Working|Awaiting review|Chosen/).first()).toBeVisible();
+  await panel.getByRole("button", { name: "Open comparison", exact: true }).first().click();
+  await expect(page.getByRole("dialog", { name: "Races" })).toBeVisible();
+});
+
 test("a short chat's composer sits on the bottom of the main column", async ({ page }) => {
   // Tall enough that a one-prompt chat is shorter than the window: the case where the wrapper's own height shows.
   await page.setViewportSize({ width: 1600, height: 1100 });
@@ -723,33 +793,60 @@ test("a short chat's composer sits on the bottom of the main column", async ({ p
   expect((main!.y + main!.height) - (composer!.y + composer!.height)).toBeLessThan(160);
 });
 
-test("a closed Context stays out of layout; the shortcut rail opens a real floating glance", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.setViewportSize({ width: 1600, height: 900 });
+test("chapter navigation appears at three prompts and caps its badge at twelve", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
   await signInAndOpen(page);
-  // One chat with rows in the rail (it takes the width by itself), one bare chat (a 40 px rail).
   await newChat(page);
-  await sendAndWait(page, "subagents");
-  const panel = page.locator(".context-panel.is-expanded");
-  const mainWidth = await page.locator('[data-pane="main"]').evaluate((el) => (el as HTMLElement).offsetWidth);
-  await newChat(page);
-  const opened = page.getByRole("button", { name: "Hide chat context", exact: true });
-  if (await opened.count()) await opened.click();
-  // A fresh chat alone never auto-expands a previously closed glance.
-  await sendAndWait(page, "a plain rail switch answer");
-  expect(await page.locator('[data-pane="main"]').evaluate((el) => (el as HTMLElement).offsetWidth)).toBeGreaterThanOrEqual(mainWidth);
-  await expect.poll(async () => Math.round((await page.locator(".context-panel.is-collapsed").boundingBox())?.width ?? 0)).toBe(40);
-
-  await page.locator('[role="tab"]:not([aria-selected="true"])').click();
-  // A session switch clears the old float; activity alone never opens another.
-  await expect(page.locator(".context-panel.is-expanded")).toHaveCount(0);
-
-  // Reduced motion settles directly at its requested size, never during a column-width tween.
-  await page.getByRole("button", { name: "Expand context panel", exact: true }).click();
-  const settled = await page.locator(".context-panel.is-expanded").boundingBox();
-  expect(settled?.width).toBe(320);
-  expect(settled?.x).toBeGreaterThan(0);
+  await sendAndWait(page, "first chapter");
+  let panel = page.getByRole("complementary", { name: "Chat context" });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole("button", { name: /^Jump to chapters/ })).toHaveCount(0);
+  await sendAndWait(page, "second chapter");
+  await expect(panel.getByRole("button", { name: /^Jump to chapters/ })).toHaveCount(0);
+  await sendAndWait(page, "third chapter");
+  await expect(panel.getByRole("button", { name: "Jump to chapters, 3", exact: true })).toBeVisible();
+  for (let i = 3; i < 12; i++) await sendAndWait(page, `chapter ${i + 1}`);
+  await expect(panel.getByRole("button", { name: "Jump to chapters, 12", exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Jump to chapters, 12", exact: true }).locator("span").last()).toHaveText("9+");
 });
+
+test("closed Context reclaims the row and section jumps reach folded groups by keyboard", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first chapter");
+  await sendAndWait(page, "second chapter");
+  await sendAndWait(page, "third chapter");
+  await page.getByRole("button", { name: "Close chat context", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
+  const full = await page.locator('[data-pane="main"]').boundingBox();
+  const row = await page.locator(".context-work").boundingBox();
+  expect(full?.width).toBe(row?.width);
+  await showContextButton(page).click();
+  const panel = page.getByRole("complementary", { name: "Chat context" });
+  const nav = panel.getByRole("navigation", { name: "Jump to section" });
+  await expect(nav).toBeVisible();
+  const chapters = nav.getByRole("button", { name: "Jump to chapters, 3", exact: true });
+  const chaptersBox = await chapters.boundingBox();
+  const navBox = await nav.boundingBox();
+  expect(navBox?.height).toBe(45); // 44px including its bottom hairline.
+  expect(chaptersBox?.height).toBe(32);
+  expect(chaptersBox?.width).toBeGreaterThanOrEqual(60);
+  await panel.getByRole("button", { name: /^Chapters/ }).click();
+  await expect(panel.locator(".context-section-chapters .context-section-body")).toHaveCount(0);
+  await chapters.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("button", { name: /^Chapters/ })).toHaveAttribute("aria-expanded", "true");
+  await expect(panel.getByRole("button", { name: /^Chapters/ })).toBeFocused();
+  await expect(page.locator(".context-section-chapters .context-section-body")).toBeVisible();
+  await panel.getByRole("button", { name: "Jump to active work", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("button", { name: /^Context and usage/ })).toBeFocused();
+  await panel.getByRole("button", { name: "Close chat context", exact: true }).click();
+  expect(await page.locator('[data-pane="main"]').boundingBox()).toEqual(full);
+});
+
 
 /**
  * The panel's own name is its top label, not a step below the cards it heads: "Active work" takes the strip
@@ -801,7 +898,7 @@ test("a float uncovers from its header corner without moving the measured work r
   expect(await page.locator(".context-panel.is-pane-out").evaluate((el) => Number.parseFloat(getComputedStyle(el).animationDuration) * 1000)).toBe(120);
 
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.getByRole("button", { name: "Expand context panel", exact: true }).click();
+  await page.getByRole("button", { name: /^Show chat context/ }).click();
   const reduced = page.locator(".context-panel.is-expanded");
   await expect(reduced).toBeVisible();
   expect(await reduced.evaluate((el) => el.getAnimations().length)).toBe(0);
@@ -818,10 +915,10 @@ test("a live notice reserves room exactly once for the floating card", async ({ 
   await newChat(page);
   await sendAndWait(page, "subagents");
   await expect(page.getByTestId("toast-stack")).toBeVisible({ timeout: 25_000 });
-  if (!(await page.locator(".context-panel.is-expanded").count())) await page.locator(".head-context").click();
+  const hide = page.getByRole("button", { name: /^Hide chat context/ });
+  if (!(await hide.count())) await page.getByRole("button", { name: /^Show chat context/ }).click();
   await expect(page.locator(".context-panel.is-expanded")).toBeVisible();
-  const gap = await page.getByTestId("toast-stack").evaluate(el => getComputedStyle(el).right);
-  expect(Number.parseFloat(gap)).toBe(320 + 4 + 12);
+  await expect.poll(() => page.getByTestId("toast-stack").evaluate(el => Number.parseFloat(getComputedStyle(el).right))).toBe(320 + 4 + 12);
   const card = await page.locator(".context-panel.is-expanded").boundingBox();
   const notice = await page.getByTestId("toast-stack").boundingBox();
   expect((notice?.x ?? 0) + (notice?.width ?? 0)).toBeLessThanOrEqual((card?.x ?? 1280) - 4);
@@ -851,7 +948,7 @@ test("float, pin and portrait widths preserve the same real widgets and their or
   expect(await panel.locator(".context-section-head h3").allTextContents()).toEqual(names);
   await expect(panel.getByRole("button", { name: "Unpin chat context", exact: true })).toHaveAttribute("aria-pressed", "true");
   expect(await page.locator('[data-pane="main"]').evaluate((el) => (el as HTMLElement).offsetWidth)).toBeLessThan(mainWidth);
-  await expect(page.locator('.context-panel.is-collapsed')).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
   await expect.poll(async () => panel.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe('16px');
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect(panel).toHaveCount(0);
@@ -879,9 +976,9 @@ test("the panel's own name is set no weaker than the group headers under it", as
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "hello");
-  const fold = page.getByRole("button", { name: "Expand context panel", exact: true });
+  const fold = page.getByRole("button", { name: /^Show chat context/ });
   if (await fold.isVisible()) await fold.click();
-  const panel = page.locator(".context-panel.is-expanded");
+  const panel = page.getByRole("complementary", { name: "Chat context" });
   const title = panel.locator(".context-eyebrow");
   await expect(title).toHaveText("Active work");
   // A "hello" chat has no agent runs, so the usage group is the one group header there is.
