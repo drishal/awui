@@ -158,7 +158,7 @@ export function StartScreen({
     el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
   }, [text]);
 
-  const glideResize = useMorph(card, "", MORPH_PARTS);
+  const glideResize = useMorph(card, `${text.length}:${images.length}`, MORPH_PARTS);
   useLayoutEffect(() => {
     const el = card.current;
     if (!el || !fluidEffectsOn()) return;
