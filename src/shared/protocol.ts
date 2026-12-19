@@ -2338,10 +2338,13 @@ export interface HandoffResult {
 export const IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 export type ImageMimeType = (typeof IMAGE_MIME_TYPES)[number];
 export const MAX_IMAGES = 8;
-/** Per image, after the browser's downscaling; Anthropic's API refuses anything larger. */
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/** Per pasted original kept for the agent's read tool. */
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+/** Pi's inline-image limit: encoded base64, not decoded bytes. */
+export const MAX_INLINE_IMAGE_BASE64 = Math.floor(4.5 * 1024 * 1024);
+export const MAX_IMAGE_SIDE = 2000;
 
-/** A pasted, dropped, or picked image, base64-encoded. The harness resizes it further for the model. */
+/** A pasted, dropped, or picked image, base64-encoded. The server keeps the file and may also send it inline. */
 export interface ImageAttachment {
   mimeType: ImageMimeType;
   data: string;

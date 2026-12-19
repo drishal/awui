@@ -2373,17 +2373,25 @@ test("images can be pasted, dropped, or picked, then removed or sent with the pr
     return thumbnailBox.y >= promptBox.y + promptBox.height && thumbnailBox.y + thumbnailBox.height <= sendBox.y;
   }).toBe(true);
 
-  // A text-only model is called out.
+  // A text-only model's image chip says the agent gets a readable file instead.
   const pick = async (query: string) => {
     await page.getByTestId("model-picker").click();
     await page.getByRole("combobox", { name: "Search models" }).fill(query);
     await page.keyboard.press("Enter");
   };
   await pick("glm");
-  await expect(page.getByText(/GLM-5\.3-Flash does not take image input/)).toBeVisible();
+  const image = page.getByRole("button", { name: "View image #1", exact: true });
+  await expect(image).toHaveAttribute("title", "Sent as a file: this model can't see images");
+  await expect(page.getByRole("status").filter({ hasText: "Sent as a file: this model can't see images" })).toBeVisible();
+  await sendAndWait(page, "read this screenshot as a file");
+  const snapshot = await (await page.request.get(`/api/chats/${page.url().split("#chat=")[1]}`)).json() as { items: Array<{ kind: string; text?: string; imageCount?: number }>; status: string };
+  const pathOnly = snapshot.items.find((item) => item.kind === "user" && item.text?.includes("read this screenshot as a file"));
+  expect(pathOnly?.text).toContain("[Image is saved as /tmp/awui-pastes/");
+  expect(pathOnly?.imageCount).toBeUndefined();
+  await box.fill("inspect another ");
+  await page.locator('.composer input[type="file"]').setInputFiles({ name: "vision.png", mimeType: "image/png", buffer: Buffer.from(PNG_1X1, "base64") });
   await pick("fake echo");
-  await expect(page.getByText(/does not take image input/)).toHaveCount(0);
-
+  await expect(page.getByRole("status").filter({ hasText: "Sent as a file: this model can't see images" })).toHaveCount(0);
   // An image needs words to go with it; then both are sent.
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
   await sendAndWait(page, "what is in this screenshot?");

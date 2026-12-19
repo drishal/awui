@@ -178,6 +178,7 @@ import { conversationNotes, gatherPrContext, parsePrDraft, prWriterPrompt } from
 import { BRIEFING_MIN_CHARS, defaultWriter, handoffModelName, handoffNotice, handoffWhere, howAllowed, howFor, type HandoffDone, type HandoffHow, type WriterChoice } from "../shared/handoff.js";
 import { sniffImage } from "./images.js";
 import { deletePaste, resolvePaste, storePaste } from "./paste-store.js";
+import { prepareImages } from "./prompt-images.js";
 import { projectFiles, searchFiles } from "./project-files.js";
 import { searchProject } from "./project-search.js";
 import type { Security } from "./security.js";
@@ -3531,20 +3532,22 @@ export async function createApp(deps: AppDeps) {
       throw new ChatError(409, "session_handed", `This session was handed to a terminal: reclaim it in the session list, or close the chat here first, so only one process writes it`);
     }
     const pastes = attachments.length > 0 ? await Promise.all(attachments.map((a) => resolvePaste(chat.chatId, a.id))) : [];
-    const header = pastes
-      .map((p) => `[Pasted content is saved as ${p.path} (${p.lines.toLocaleString("en-US")} lines). Read that file with your tools rather than asking me to resend it.]`)
-      .join("\n");
-    if (mode === "stopAndSend") {
+    const config = chat.snapshot().config;
+    // One preparation applies to normal sends, steering, follow-ups, and stop-and-send alike.
+    const prepared = await prepareImages(chat.chatId, text, images, config.models, config.model);
+    const prompt = [...pastes.map((p) => `[Pasted content is saved as ${p.path} (${p.lines.toLocaleString("en-US")} lines). Read that file with your tools rather than asking me to resend it.]`), prepared.text].filter(Boolean).join("\n\n");
       // A promoted sibling begins the next run in order after this explicit stop-and-send request settles.
+    if (mode === "stopAndSend") {
       // Retain the harness's exact remaining list (including its order), not a fabricated duplicate queue.
       const rest = { steering: [...chat.snapshot().queue.steering], followUp: [...chat.snapshot().queue.followUp] };
-      await chat.send(header ? `${header}\n\n${text}` : text, mode, images, compactFirst ? { compactFirst } : {});
+      await chat.send(prompt, mode, prepared.images, compactFirst ? { compactFirst } : {});
       if (rest.steering.length > 0 || rest.followUp.length > 0) {
+        // Retain the harness's exact remaining list (including its order), not a fabricated duplicate queue.
         for (const text of rest.steering) await chat.send(text, "steer");
         for (const text of rest.followUp) await chat.send(text, "followUp");
       }
     } else {
-      await chat.send(header ? `${header}\n\n${text}` : text, mode, images, compactFirst ? { compactFirst } : {});
+      await chat.send(prompt, mode, prepared.images, compactFirst ? { compactFirst } : {});
     }
     res.status(202).json({ accepted: true, mode });
   });
@@ -3552,11 +3555,9 @@ export async function createApp(deps: AppDeps) {
   app.post("/api/chats/:id/rewind", requireGrant("chat.write"), async (req, res) => {
     const chat = manager.get(req.params.id);
     const { turn, text, images } = body(rewindSchema, req);
-    for (const image of images) {
-      if (sniffImage(image.data) !== image.mimeType) throw new ChatError(400, "bad_image", "An attachment is not the image type it claims to be");
-    }
-    await chat.rewind(turn, text, images);
-    res.status(202).json({ accepted: true });
+    const config = chat.snapshot().config;
+    const prepared = await prepareImages(chat.chatId, text, images, config.models, config.model);
+    await chat.rewind(turn, prepared.text, prepared.images);
   });
 
   app.post("/api/chats/:id/abort", requireGrant("chat.write"), (req, res) => {

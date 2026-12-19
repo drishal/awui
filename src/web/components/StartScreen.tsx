@@ -129,6 +129,8 @@ export function StartScreen({
   }, [draft, attached, landing]);
   const [linkedHidden, setLinkedHidden] = useState<number | null>(initialLinkedHidden);
   const [imageError, setImageError] = useState<string | null>(null);
+  const blind = images.length > 0 && models.find((entry) => entry.key === (model ?? defaultModel?.model))?.vision === false;
+  const imageHint = "Sent as a file: this model can't see images";
   const [dragging, setDragging] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const card = useRef<HTMLDivElement>(null);
@@ -351,9 +353,9 @@ export function StartScreen({
                 Drop images to attach them
               </div>
             ) : null}
-            {imageError ? (
+            {imageError || blind ? (
               <p className="composer-note" role="status">
-                {imageError}
+                {imageError ?? imageHint}
               </p>
             ) : null}
             {linkedHidden !== null ? (
@@ -394,7 +396,7 @@ export function StartScreen({
             {images.length > 0 ? (
               <ul className="composer-images" aria-label="Attached images">
                 {images.map((image, i) => (
-                  <li key={image.id} className="composer-image">
+                  <li key={image.id} className="composer-image" title={blind ? imageHint : undefined}>
                     <img src={dataUrl(image)} alt={`Attached image #${i + 1}`} />
                     <button type="button" className="composer-image-remove" aria-label={`Remove image #${i + 1}`} onClick={() => setImages((list) => list.filter((_, j) => j !== i))}>
                       <IconX size={11} />
