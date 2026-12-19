@@ -179,6 +179,8 @@ clears the completion phase immediately; reduced motion shows it at once. The
 phase stays latched across subsequent identical snapshots, so another render
 cannot truncate the draw.
 
+**Shared pieces across workflow stages.** A selected model or effort option's label (`choice-morph.ts`) keeps its exact model/level ID from its outgoing row to the composer's `.pill-label`, measured as its own first-line text. `landTitle` applies its existing Spring landing (the 240 ms eased settle applies only to a distant one). A queued prompt carries a `queueId` only where the live queue really consumed that request (`queue-links.ts`): an edited row retains its ID, an intentional removal withdraws it and equal text alone never grants continuity. The row's spring glide reuses `glide()` over 380 ms. There is no second click target at either stage, no motion waits for events, and reduced motion shows the settled text directly.
+
 **Composer focus pulse.** When the composer card takes focus from outside itself
 (click, Tab, or the programmatic focus a link or a handoff lands there), its ring
 expands and settles back once: the spread runs from the focused ring's 2 px to

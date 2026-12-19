@@ -43,8 +43,8 @@ import { iconStack, monogram, rowMark, scriptCallChips, serverHue, toolKind, too
 import { SecondOpinionCard } from "./SecondOpinionCard.js";
 import { Rolling } from "./Rolling.js";
 import { Arrivals, ArrivalsContext, useArrival } from "../arrivals.js";
-import { handheld, land, motionOff, pending } from "../morph.js";
-import { claimLanding, glideOffset } from "../queue-glide.js";
+import { glide, handheld, land, motionOff, pending, type Box } from "../morph.js";
+import { claimLanding } from "../queue-glide.js";
 import { Markdown } from "./Markdown.js";
 import { QuoteButton } from "./QuoteButton.js";
 import { addToDraft, asQuote, quoteParts } from "../draft-bus.js";
@@ -702,22 +702,20 @@ function UserPrompt({
     run.addEventListener("finish", done);
     run.addEventListener("cancel", done);
   }, []);
-  // A prompt that was a queued message glides from the queue row it left, then lights up softly (queue-glide.ts).
+  // Only an actually drained queue item's server-assigned ID gets a handoff. Equal words cannot invent one.
   useEffect(() => {
-    if (!arrival) return;
-    return claimLanding(item.text, (spot) => {
+    if (!arrival || !item.queueId) return;
+    return claimLanding(item.queueId, (spot) => {
       const el = bubble.current;
-      if (!el) return;
-      const off = glideOffset(spot, el.getBoundingClientRect());
-      if (off && !motionOff()) {
-        // On the spring (motion.css), so it lands with a little give, like the prompt it becomes.
-        const easing = getComputedStyle(el).getPropertyValue("--spring").trim() || "cubic-bezier(0.16, 1, 0.3, 1)";
-        el.animate([{ transform: `translate(${off.dx}px, ${off.dy}px)`, opacity: 0.6 }, { transform: "none", opacity: 1 }], { duration: 520, easing });
-      }
+      if (!el || motionOff()) return;
+      const target = el.getBoundingClientRect();
+      const from: Box = { left: spot.left, top: spot.top, width: target.width, height: target.height };
+      // Existing morph spring (380 ms). The queue's visible row is not an accessible duplicate: only the bubble remains.
+      glide(from, el, { id: "morph:queue", duration: 380, spring: true, from: { opacity: 0.6 } });
       el.classList.add("is-landed");
       window.setTimeout(() => el.classList.remove("is-landed"), 1800);
     });
-  }, [arrival, item.text]);
+  }, [arrival, item.queueId]);
   // A long press on a phone: the hover actions as a sheet a thumb can use.
   const sheetActions: SheetAction[] = [
     ...(canBranch
@@ -749,7 +747,7 @@ function UserPrompt({
           />
         ) : (
           // An emoji-only prompt is a reaction: small and round, still an ordinary message.
-          <div ref={bubble} className={reaction ? "reaction" : "bubble"} data-testid={reaction ? "reaction" : "user-prompt"} {...press}>
+          <div ref={bubble} className={reaction ? "reaction" : "bubble"} data-testid={reaction ? "reaction" : "user-prompt"} data-queue-id={item.queueId} {...press}>
             {reaction ? (
               <span className="reaction-emoji">{item.text.trim()}</span>
             ) : (

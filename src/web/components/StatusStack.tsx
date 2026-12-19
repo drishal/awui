@@ -14,7 +14,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { addToDraft } from "../draft-bus.js";
 import { openFile } from "../file-bus.js";
 import type { ComposeRecap, WorkEvidence } from "../work-recap.js";
-import type { ChainStep, QueueState, TodoItem } from "../../shared/protocol.js";
+import type { ChainStep, QueueState, TodoItem, ChatItem } from "../../shared/protocol.js";
 import { recapCounts } from "../work-recap.js";
 import { useMediaQuery } from "../hooks.js";
 import { IconAgents, IconAlertCircle, IconChevronDown, IconClock, IconEdit, IconFile, IconFlask, IconQueue, IconSteer, IconSwap, IconWarning, IconX, Spinner } from "../icons.js";
@@ -86,6 +86,7 @@ export function StatusStack({
   chatId,
   workspaceId,
   queue,
+  recentItems,
   todos,
   notice,
   onEditQueue,
@@ -115,6 +116,8 @@ export function StatusStack({
   /** Put a changed queue in place of the harness's; given only where it can take its queue back. */
   onEditQueue?: (queue: QueueState) => Promise<boolean>;
   readOnlySteering?: boolean;
+  /** Recent user items consumed from this chat's live queue; only shared IDs of parent chat items must rotate records. */
+  recentItems?: ChatItem[];
   queue: QueueState;
   todos: TodoItem[];
   /** What runs after this run (the server's chain), and why it waits, if it does. */
@@ -171,23 +174,39 @@ export function StatusStack({
   const queueList = useRef<HTMLUListElement>(null);
   const last = useRef<{ texts: string[]; spots: Map<string, Spot> }>({ texts: [], spots: new Map() });
   const taken = useRef(new Set<string>());
+  const sources = useRef(new Map<string, { text: string; spot: Spot }>());
+  const serial = useRef(0);
+  const useDepartures = recentItems?.filter((entry): entry is Extract<ChatItem, { kind: "user" }> => entry.kind === "user") ?? [];
+  const delivered = useRef(new Set<string>());
   useLayoutEffect(() => {
     const texts = queued.map((q) => q.t);
     const gone = ranFromQueue(last.current.texts, texts, taken.current);
     taken.current.clear();
     const rows = [...(queueList.current?.children ?? [])];
-    const spots = new Map<string, Spot>();
-    texts.forEach((t, i) => {
+    const shown = new Map<string, Spot>();
+    texts.forEach((text, i) => {
       const box = rows[i]?.getBoundingClientRect();
-      if (box && !spots.has(t)) spots.set(t, { left: box.left, top: box.top });
+      if (box && !shown.has(text)) shown.set(text, { left: box.left, top: box.top });
     });
-    // Announce after measuring, from the best spots at hand: a row's spot known now beats an older one.
     for (const text of gone) {
-      const spot = spots.get(text) ?? last.current.spots.get(text);
-      if (spot) announceLanding(text, spot);
+      const spot = shown.get(text) ?? last.current.spots.get(text);
+      if (spot) {
+        if (sources.current.size >= 64) sources.current.delete(sources.current.keys().next().value!);
+        sources.current.set(`queue-${serial.current++}`, { text, spot });
+        if (delivered.current.size >= 64) delivered.current.delete(delivered.current.values().next().value!);
+      }
     }
-    last.current = { texts, spots: spots.size > 0 || texts.length === 0 ? spots : last.current.spots };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    for (const item of useDepartures) {
+      if (!item.queueId || delivered.current.has(item.id)) continue;
+      for (const [id, source] of sources.current) {
+        if (source.text !== item.text) continue;
+        sources.current.delete(id);
+        delivered.current.add(item.id);
+        announceLanding(item.queueId, source.spot);
+        break;
+      }
+    }
+    last.current = { texts, spots: shown.size > 0 || texts.length === 0 ? shown : last.current.spots };
   });
   /** The queue with this message changed (or, with null, removed), from the queue as it is now. */
   const change = async (k: string, i: number, original: string, next: string | null) => {

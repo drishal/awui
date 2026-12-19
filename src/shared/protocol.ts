@@ -600,6 +600,8 @@ export interface UserItem {
   kind: "user";
   id: string;
   text: string;
+  /** A live queue occurrence drained into this prompt, when this chat observed it. Short-lived motion continuity only. */
+  queueId?: string;
   imageCount?: number;
   /** The images themselves, when the harness kept them (in order; may be fewer than imageCount). */
   images?: ImageRef[];

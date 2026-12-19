@@ -101,10 +101,106 @@ test("a queued follow-up leaves the queue and becomes the next prompt", async ({
   await expect(row).toBeVisible();
   // The row leaves when the agent takes it, and the same words are the next prompt (the glide itself is motion, not tested).
   await expect(row).toHaveCount(0, { timeout: 20_000 });
-  // It lights up for a moment as it lands.
-  await expect(page.getByTestId("user-prompt").last()).toHaveClass(/is-landed/);
+  const prompt = page.getByTestId("user-prompt").last();
+  // The server ID and brief landing glow observe the same queue row. Continuous geometry is captured by the regression below.
+  await expect(prompt).toHaveAttribute("data-queue-id", /.+/);
+  await expect(prompt).toHaveClass(/is-landed/);
   await expect(page.getByTestId("user-prompt")).toHaveText(["slow work", "then summarize"]);
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+});
+
+test("a queued prompt keeps its source identity through an edit, but not after a rejected send", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "toolchain slow work for queue identity");
+  await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  const chat = { chatId: decodeURIComponent(page.url().split("#chat=")[1]!) };
+  const queuePrompt = async (text: string) => {
+    const response = await page.request.post(`/api/chats/${chat.chatId}/messages`, { data: { text, mode: "followUp" } });
+    expect(response.ok()).toBe(true);
+  };
+  await queuePrompt("words the visible prompt keeps");
+  await queuePrompt("the queued row changes its words");
+  await expect(page.getByTestId("queue-row")).toHaveCount(2);
+  expect((await page.request.put(`/api/chats/${chat.chatId}/queue`, { data: { steering: [], followUp: ["words the visible prompt keeps", "edited but still the same request"] } })).ok()).toBe(true);
+  await expect(page.getByTestId("queue-row")).toHaveCount(2);
+
+  // Removing the edited queued row discards that intent; it cannot become a transcript prompt later.
+  expect((await page.request.put(`/api/chats/${chat.chatId}/queue`, { data: { steering: [], followUp: [] } })).ok()).toBe(true);
+  await expect(page.getByTestId("queue-row")).toHaveCount(0);
+  await expect(page.getByTestId("user-prompt").filter({ hasText: "edited but still the same request" })).toHaveCount(0);
+  await queuePrompt("words the visible prompt keeps");
+  await expect(page.getByTestId("queue-row")).toHaveCount(1);
+  const originalWords = page.getByTestId("user-prompt").filter({ hasText: "words the visible prompt keeps" });
+  await expect(originalWords).toBeVisible({ timeout: 20_000 });
+  const withdrawnId = originalWords.first().getAttribute("data-queue-id");
+  const queueEnd = await originalWords.first().boundingBox();
+  const frames = await originalWords.first().evaluate(async (bubble) => {
+    const at: { x: number; y: number; landed: boolean; queueId: string | null }[] = [];
+    for (let i = 0; i < 25; i++) {
+      const r = bubble.getBoundingClientRect();
+      at.push({ x: r.x, y: r.y, landed: bubble.classList.contains("is-landed"), queueId: bubble.dataset.queueId ?? null });
+      if (i < 24) await new Promise(requestAnimationFrame);
+    }
+    return at;
+  });
+  expect(frames.at(-1)?.landed).toBe(true);
+  await expect(page.getByTestId("user-prompt").filter({ hasText: "edited but still the same request" })).toHaveCount(0);
+  const destination = frames.at(-1)!;
+  const standalone = queueEnd!.x - destination.x + queueEnd!.y - destination.y;
+  expect(Math.abs(standalone)).not.toBe(0);
+  expect(frames.at(-1)?.queueId).not.toBe(withdrawnId);
+  expect(frames.filter((f) => f.landed).length).toBeGreaterThan(1);
+  expect(frames.slice(1, -1).some((f) => Math.abs(f.y - destination.y) > 4)).toBe(true);
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+});
+
+test("the selected model's own words travel from its option to the composer chip", async ({ page }) => {
+  await page.addInitScript(() => { localStorage.clear(); });
+  await signInAndOpen(page);
+  await openChat(page);
+  await page.waitForTimeout(500);
+  const picker = page.getByTestId("model-picker");
+  const label = picker.locator(".pill-label");
+  await expect(label).toHaveText("Fake Echo");
+  const before = await label.boundingBox();
+  await picker.click();
+  const option = page.getByRole("listbox", { name: "Models", exact: true }).getByRole("option").filter({ has: page.locator(".model-name").getByText("GPT-5.5", { exact: true }) });
+  await expect(option).toBeVisible();
+  const source = await option.locator(".model-name").boundingBox();
+  expect(before).not.toBeNull();
+  expect(source).not.toBeNull();
+
+  await option.evaluate((row) => {
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  const frames = await page.evaluate(async () => {
+    const label = document.querySelector<HTMLElement>('[data-testid="model-picker"] .pill-label')!;
+    const samples: { at: number; left: number; top: number; width: number }[] = [];
+    const started = performance.now();
+    while (performance.now() - started < 380) {
+      const box = label.getBoundingClientRect();
+      samples.push({ at: performance.now() - started, left: box.left, top: box.top, width: box.width });
+      await new Promise(requestAnimationFrame);
+    }
+    return samples;
+  });
+  await expect(page.getByRole("listbox", { name: "Models", exact: true }).getByRole("option").filter({ has: page.locator(".model-name").getByText("GPT-5.5", { exact: true }) })).toHaveCount(0);
+  const destination = (await label.boundingBox())!;
+  // The actual first-line text is geometrically continuous; a panel-only glide never satisfies this.
+  expect(Math.abs(source!.y - destination!.y) + Math.abs(source!.x - destination!.x)).toBeGreaterThan(10);
+  expect(frames.length).toBeGreaterThan(6);
+  // This fixture's option sits almost exactly above the chip: vertical geometry is the visible continuity.
+  expect(Math.max(...frames.map((f) => Math.abs(f.left - destination.x)))).toBeLessThanOrEqual(1);
+  expect(frames.filter((f) => f.top > Math.min(source!.y, destination.y) + 2 && f.top < Math.max(source!.y, destination.y) - 2).length).toBeGreaterThan(2);
+  expect(frames.at(-1)!.left - destination.x).toBeLessThan(1);
+  expect(frames.at(-1)!.top - destination.y).toBeLessThan(1);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await picker.click();
+  await page.getByRole("listbox", { name: "Models", exact: true }).getByRole("option").filter({ has: page.locator(".model-name").getByText("Fake Echo", { exact: true }) }).click();
+  await expect(picker).toHaveAccessibleName("Model: Fake Echo");
+  expect(await label.evaluate((el) => el.getAnimations().length)).toBe(0);
 });
 
 test("typing on the focused model chip opens the picker with that text searched", async ({ page }) => {
