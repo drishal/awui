@@ -1870,7 +1870,6 @@ export class Chat implements CheckpointHost {
     // A stop calls off a continuation the user scheduled.
     this.clearContinue(true);
     if (this.status !== "running" && this.status !== "compacting" && this.status !== "stopping") return;
-    this.reducer.queueLinks.reset();
     this.reducer.expectedMessage = undefined;
     this.reducer.steeringEcho = undefined;
     this.pauseChain("Stopped");
@@ -1878,6 +1877,7 @@ export class Chat implements CheckpointHost {
     for (const id of this.reducer.pendingIds()) this.reducer.resolveRequest(id, "Cancelled");
     try {
       await this.live.abort();
+      this.reducer.queueLinks.reset();
     } catch (error) {
       this.reducer.notice("error", `Stop failed: ${errorMessage(error)}`);
     }

@@ -38,6 +38,24 @@ describe("editing the queue", () => {
     sse.close();
     expect((await agent.put(`/api/chats/${chat.chatId}/queue`).send({ steering: [], followUp: [] })).status).toBe(409);
   });
+  it("keeps the confirmed delivery link when abort rejects", async () => {
+    t = await makeTestApp();
+    const agent = await signedIn(t);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: t.project })).body as { id: string };
+    const opened = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const chat = t.manager.get(opened.chatId);
+    await chat.send("ask before reading", "normal");
+    await chat.send("same", "followUp");
+    const confirmed = chat.snapshot().queue;
+    expect(confirmed.ids).toHaveLength(1);
+    vi.spyOn(chat["live"], "abort").mockRejectedValueOnce(new Error("refused"));
+    vi.spyOn(chat, "waitSettled").mockResolvedValueOnce(undefined);
+    await chat.abort();
+    expect(chat.snapshot().queue).toEqual(confirmed);
+    chat.apply({ type: "user_message", text: "same" });
+    expect(chat.snapshot().items.at(-1)).toMatchObject({ kind: "user", queueId: confirmed.ids![0] });
+  });
+
   it("leaves the confirmed queue intact on adapter rejection and invalidates it on stop", async () => {
     t = await makeTestApp();
     const agent = await signedIn(t);
