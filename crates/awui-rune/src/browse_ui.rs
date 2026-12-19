@@ -170,8 +170,18 @@ pub fn row_actions(s: &State, index: usize) -> El {
     let busy = s.nav.busy_ids.contains(&session.id);
     // The web's menu-list (at least 190 px, wider for a long label) with 5 px padding and 32 px items: nine actions no longer hide
     // eight rows behind one row's actions (sidebar.css's `.menu-list.row-menu`). Escape hands the
-    // focus back to the ⋯ button that opened it (`El::focus_return`, as the web's useMenuKeys does).
-    let mut list = col().key("session-actions").min_w(190.0).radius(10.0).px(5.0).py(5.0).fill(t.dock()).border(1.0, t.hairline_strong()).on_press(|_s: &mut State| {}).role("menu").label("Session actions").on_escape(move |s: &mut State, _tx| { s.nav.row_menu = None; s.nav.more_focus = Some(index); }).focus_return(format!("session-menu-anchor-{index}"));
+    // focus back to the ⋯ button that opened it (`El::focus_return`, as the web's useMenuKeys does),
+    // `focus_group` roves Up/Down/Home/End across items, and Tab closes without trapping.
+    let menu_row_font = rune::TextStyle::new(13.5, 400.0).lh(20.25);
+    let mut list = col().key("session-actions").min_w(190.0).min_h(0.0).radius(10.0).px(5.0).py(5.0).fill(t.dock()).border(1.0, t.hairline_strong()).scroll(rune::ScrollSpec { stick_bottom: false }).on_press(|_s: &mut State| {}).role("menu").label("Session actions").focus_group().on_escape(move |s: &mut State, _tx| { s.nav.row_menu = None; s.nav.snooze_open_for = None; s.nav.more_focus = Some(index); }).on_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
+        if key.key == rune::Key::Tab && !key.mods.alt && !key.mods.ctrl && !key.mods.cmd {
+            s.nav.row_menu = None;
+            s.nav.snooze_open_for = None;
+            return false;
+        }
+        false
+    }).focus_return(format!("session-menu-anchor-{index}"));
+    list = crate::ui::float_shadow(list, t);
     // The web's order (`Sidebar.tsx`'s RowMenu): every way out first, then the marks, then organise,
     // then Archive — a hairline between groups. Beside needs a main chat to sit beside; the bot row
     // needs the session tagged with a bot whose profiles have arrived; Reclaim needs the handover lock.
@@ -186,11 +196,11 @@ pub fn row_actions(s: &State, index: usize) -> El {
     let mut actions: Vec<(&'static str, String, crate::icons::Glyph)> = vec![("new-tab", "Open in new tab".into(), icons::NEW_TAB)];
     if can_beside { actions.push(("beside", "Open beside".into(), icons::SPLIT)); }
     if let Some(bot) = &bot { actions.push(("bot", format!("Open {} in Team", bot.name), icons::AGENTS)); }
-    actions.push(("resume", "Copy resume command".into(), icons::COPY));
+    actions.push(("resume", "Copy resume command".into(), icons::TERMINAL));
     if handed_over { actions.push(("reclaim", "Reclaim session".into(), icons::TERMINAL)); }
     actions.push(("sep", String::new(), icons::COPY));
     actions.push(("pin", if pinned { "Unpin".into() } else { "Pin".into() }, icons::PIN));
-    actions.push(("unread", if unread { "Mark read".into() } else { "Mark unread".into() }, icons::EYE));
+    actions.push(("unread", if unread { "Mark read".into() } else { "Mark unread".into() }, icons::DOT));
     actions.push(("settle", if settled { "Unsettle".into() } else { "Settle".into() }, icons::CHECK));
     actions.push(("snooze", if snoozed { "Wake now".into() } else { "Snooze".into() }, icons::CLOCK));
     // With Move up/down the pair is a real organise group and keeps the rule between it and Select
@@ -207,14 +217,19 @@ pub fn row_actions(s: &State, index: usize) -> El {
     // The snooze fold rides under its row (the web's `Snooze` disclosure): presets, the limit reset
     // once read, and the custom dialog's "Until a time…". A snoozed row trades the fold for Wake now.
     let snooze_fold_open = !snoozed && s.nav.snooze_open_for.as_deref() == Some(session.id.as_str());
+    let mut row_count = 0usize;
+    let mut sep_count = 0usize;
+    let mut snooze_choices_count = 0usize;
     let mut separates = 0usize;
     for (action, name, glyph) in actions {
         if action == "sep" {
             separates += 1;
+            sep_count += 1;
             // The rule inset 8 px each side, 4 px above and below (`margin: 4px 8px`): a padded line, since w_full plus a margin overruns the menu.
             list = list.child(row().key(format!("row-sep-{index}-{separates}")).w_full().px(8.0).py(4.0).role("separator").child(el().w_full().h(1.0).fill(t.hairline())));
             continue;
         }
+        row_count += 1;
         let index_of = index;
         let id = entry.id.clone();
         let owned_session = session.clone();
@@ -240,9 +255,15 @@ pub fn row_actions(s: &State, index: usize) -> El {
                 "down" => session_nav::order(s, index_of, false),
                 _ => session_nav::mark(s, vec![id.clone()], action),
             }
-        }).child(icon("action-mark", glyph, 14.0, t.muted)).child(text(if busy { format!("{name}…") } else { name.to_string() }).font(theme::small()).color(t.text));
+        }).child(icon("action-mark", glyph, 14.0, t.text)).child(text(if busy { format!("{name}…") } else { name.to_string() }).font(menu_row_font).color(t.text));
         if action == "snooze" && !snoozed {
-            menu_row = menu_row.child(el().grow(1.0)).child(icon("snooze-chevron", if snooze_fold_open { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN }, 12.0, t.muted));
+            menu_row = menu_row.child(el().grow(1.0)).child(
+                el().key("snooze-chevron")
+                    .size(12.0, 12.0)
+                    .rotate(if snooze_fold_open { std::f32::consts::PI } else { 0.0 })
+                    .rotate_motion(theme::FOLD_TURN)
+                    .child(icon("snooze-chevron-glyph", icons::CHEVRON_DOWN, 12.0, t.muted)),
+            );
         }
         list = list.child(crate::ripple::row(menu_row, &format!("row-{action}-{index}"), 8.0, t.text, 0.16));
         if action == "snooze" && snooze_fold_open {
@@ -252,6 +273,9 @@ pub fn row_actions(s: &State, index: usize) -> El {
                 choices.push((option.label, Some(option.until)));
             }
             choices.push(("Until a time…".into(), None));
+            snooze_choices_count = choices.len();
+            let rail_h = choices.len() as f32 * 32.0 + choices.len().saturating_sub(1) as f32;
+            let mut group = col().key(format!("row-snooze-choices-{index}")).grow(1.0).min_w(0.0).pl(8.0).gap(1.0);
             for (choice_index, (label, until)) in choices.into_iter().enumerate() {
                 let id = entry.id.clone();
                 let key = format!("row-snooze-choice-{choice_index}-{index}");
@@ -261,13 +285,54 @@ pub fn row_actions(s: &State, index: usize) -> El {
                         Some(at) => session_nav::snooze_until(s, &id, at),
                         None => session_nav::open_snooze_until(s, &id),
                     }
-                }).child(el().size(14.0, 14.0)).child(text(label).font(theme::small()).color(t.text_2));
-                list = list.child(crate::ripple::row(choice, &key, 8.0, t.text, 0.16));
+                }).child(text(label).font(menu_row_font).color(t.text_2));
+                group = group.child(crate::ripple::row(choice, &key, 8.0, t.text, 0.16));
             }
+            // `.menu-fold [role="group"]`: indented 22px under Snooze with a 1px hairline rail and 8px inner inset.
+            list = list.child(
+                row().key(format!("row-snooze-fold-{index}")).w_full().pl(22.0).pt(1.0).pb(2.0)
+                    .child(
+                        row().key(format!("row-snooze-group-{index}")).role("group").label("Snooze until").w_full()
+                            .child(el().w(1.0).h(rail_h).fill(t.hairline()))
+                            .child(group),
+                    ),
+            );
         }
     }
-    // `Sidebar.tsx`'s `menu-list row-menu`: under the ⋯ button, its right edge on the button's right
-    // edge, 4 px below it; pop-down, unmounted at once on close (no leave keyframe in the web).
+    // `Sidebar.tsx`'s `menu-list row-menu`: below the ⋯ button when it fits (or room below >= room above);
+    // otherwise flipped above the whole session row (`slot-{index}`), keeping its title readable, and clamped
+    // inside the sidebar list's top ceiling and the viewport with internal scrolling.
+    let est_h = row_count as f32 * 32.0
+        + sep_count as f32 * 9.0
+        + snooze_choices_count as f32 * 32.0
+        + snooze_choices_count.saturating_sub(1) as f32
+        + if snooze_choices_count > 0 { 3.0 } else { 0.0 }
+        + 10.0;
+    if let (Some(anchor), Some(root)) = (
+        rune::memo::layout_with(&format!("session-menu-anchor-{index}"), |r| r),
+        rune::memo::layout_with("root", |r| r),
+    ) {
+        let room_below = root[1] + root[3] - (anchor[1] + anchor[3]) - 12.0;
+        let row_top = rune::memo::layout_with(&format!("session-{index}"), |r| r[1])
+            .or_else(|| rune::memo::layout_with(&format!("session-{}", entry.id), |r| r[1]))
+            .unwrap_or_else(|| anchor[1] - ((crate::appearance_ui::sidebar_row_height(s) - 2.0 - anchor[3]) / 2.0).max(0.0));
+        let room_above = row_top - root[1] - 12.0;
+        let ceiling = rune::memo::layout_with("sessions-list", |r| r[1] + 4.0).unwrap_or(root[1] + 8.0);
+        if est_h > room_below && room_above > room_below {
+            let max_h = room_above.min(row_top - 4.0 - ceiling).max(0.0);
+            let h = est_h.min(max_h);
+            let menu_w = rune::memo::layout_with("session-actions", |r| r[2]).unwrap_or(207.0);
+            let x = (anchor[0] + anchor[2] - menu_w).clamp(root[0] + 8.0, (root[0] + root[2] - 8.0 - menu_w).max(root[0] + 8.0));
+            let y = (row_top - 4.0 - h).max(ceiling);
+            return list
+                .max_h(max_h)
+                .absolute(x, y)
+                .instant_changes()
+                .transition(theme::pop_down())
+                .transition_motion(theme::SPRING_ANIM, rune::Anim::INSTANT)
+                .transition_opacity_motion(theme::SPRING_ANIM, rune::Anim::INSTANT);
+        }
+    }
     crate::menus_ui::anchored(list, &format!("session-menu-anchor-{index}"), rune::Side::Bottom, rune::Align::End, 4.0, false)
 }
 

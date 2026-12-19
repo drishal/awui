@@ -5619,6 +5619,10 @@ fn scene_session_nav(s: &mut State, scene: &str) {
         "sidebar-filters" => { s.nav.filters_open = true; s.nav.quick = Some(awui_view::sidebar_filter::QuickFilter::Running); session_nav::rebuild(s); }
         "sidebar-projects" => s.nav.view = awui_view::sidebar_view::SidebarView::Projects,
         "row-actions" => s.nav.row_menu = Some(first_drawn_row(s)),
+        "row-actions-bottom" => {
+            let drawn = session_nav::items(s).iter().filter_map(|item| match item { session_nav::ListItem::Session(index) => Some(*index), _ => None }).nth(7).unwrap_or_else(|| first_drawn_row(s));
+            s.nav.row_menu = Some(drawn);
+        }
         "row-actions-snooze" => { let drawn = first_drawn_row(s); s.nav.row_menu = Some(drawn); s.nav.snooze_open_for = s.rows.get(drawn).map(|row| row.id.clone()); s.nav.snooze_reset = Some((wall_ms() + 7_200_000.0) as i64); },
         "snooze-until" => { s.nav.row_menu = Some(first_drawn_row(s)); session_nav::open_snooze_until(s, &first); },
         "row-snoozed" => { s.nav.view = awui_view::sidebar_view::SidebarView::Recent; s.nav.quick = Some(awui_view::sidebar_filter::QuickFilter::Today); if let Some(session) = s.sessions.sessions.iter_mut().find(|session| session.id == last) { session.snoozed_until = Some((wall_ms() + 86_400_000.0) as i64); } s.folded[5] = false; session_nav::rebuild(s); },
@@ -6011,6 +6015,10 @@ fn main() {
             }),
             ("sidebar-projects", |s| scene_session_nav(s, "sidebar-projects")),
             ("row-actions", |s| scene_session_nav(s, "row-actions")),
+            ("row-actions-dark", |s| { s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); scene_session_nav(s, "row-actions"); }),
+            ("row-actions-light", |s| { s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); scene_session_nav(s, "row-actions"); }),
+            ("row-actions-bottom-dark", |s| { s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); scene_session_nav(s, "row-actions-bottom"); }),
+            ("row-actions-bottom-light", |s| { s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); scene_session_nav(s, "row-actions-bottom"); }),
             ("row-actions-snooze", |s| scene_session_nav(s, "row-actions-snooze")),
             ("row-actions-snooze-dark", |s| { s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); scene_session_nav(s, "row-actions-snooze"); }),
             ("row-actions-snooze-light", |s| { s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); scene_session_nav(s, "row-actions-snooze"); }),
