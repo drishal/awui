@@ -85,6 +85,40 @@ fn at_phone_width_the_label_stacks_over_a_full_width_track() {
     let grid = by_key(&elements, "timing-grid-2-1").rect;
     assert!(((tick[0] + tick[2] / 2.0) - (grid[0] + grid[2] / 2.0)).abs() <= 1.0, "tick centred on the stacked gridline");
 }
+#[test]
+fn desktop_timing_columns_use_web_proportions_and_do_not_truncate_long_labels_early() {
+    let mut rt = Runtime::new(state(), crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let body = by_key(&elements, "timing-body").rect;
+    let track = by_key(&elements, "timing-track-0").rect;
+    let expected_label = 784.0 * 0.36;
+    assert!((track[0] - body[0] - 22.0 - expected_label - 12.0).abs() < 0.5, "web puts the 36% label then 12px gap before its track: {track:?} in {body:?}");
+    let long_call = elements.iter().find(|e| e.text.as_deref() == Some("Ran npm test -- --run tool-diff")).expect("the whole command label, as the web shows it at desktop width");
+    assert!(!long_call.text_cut, "the desktop's 36% label column fits the whole command");
+    assert!(elements.iter().find(|e| e.text.as_deref() == Some("63 ms")).is_none_or(|e| !e.text_cut), "durations remain uncut");
+    let first_tick = by_key(&elements, "timing-tick-0");
+    let first_grid = by_key(&elements, "timing-grid-0-0");
+    assert!((first_tick.rect[0] - first_grid.rect[0]).abs() < 24.5, "the first tick starts on zero: {:?} vs {:?}", first_tick.rect, first_grid.rect);
+    let mut s = state();
+    s.timeline.timing_hover = None;
+    let rt = Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("timing-hover")), "an unfocused, unhovered timing view adds no extra detail row above its axis");
+}
+
+#[test]
+fn phone_timing_uses_web_label_and_duration_widths() {
+    let mut rt = Runtime::new(state(), crate::view, (390.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let row = by_key(&elements, "timing-0").rect;
+    let track = by_key(&elements, "timing-track-0").rect;
+    let duration = elements.iter().find(|e| e.key.as_deref() == Some("timing-duration-0")).expect("duration has its own 56px column");
+    assert!((duration.rect[2] - 56.0).abs() < 0.1, "phone duration column: {:?}", duration.rect);
+    assert!((track[2] - row[2]).abs() < 0.1 && (track[0] - row[0] - 4.0).abs() < 0.1, "the track spans the row's padded width; Rune's row rect is its outer frame: {track:?} in {row:?}");
+    let long_call = elements.iter().find(|e| e.text.as_deref() == Some("Ran npm test -- --run tool-diff")).expect("the command still fits before the slowest chip at phone width");
+    assert!(!long_call.text_cut, "do not cut the phone label into 'tool...' while web reads the whole command");
+}
 
 #[test]
 fn the_context_dialog_draws_the_latest_turns_full_waterfall() {

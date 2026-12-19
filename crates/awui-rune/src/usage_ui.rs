@@ -58,16 +58,15 @@ fn cache_share(totals: &Value) -> Option<f64> {
 }
 
 /// A harness's colour in the bars: the theme's own hues, picked by the harness id so a harness keeps its colour.
-fn harness_hue(t: &Theme, id: &str) -> Color {
-    let palette = [t.accent, t.ok, t.orange, t.info, t.thinking];
-    let hash = id.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-    palette[(hash as usize) % palette.len()]
+/// A harness's colour: the server's accent token, as web's `harnessColor`, never a hash.
+fn harness_hue(s: &State, id: &str) -> Color {
+    crate::harness_mark::accent(&s.theme, s.harnesses.iter().find(|h| h.id == id).map(|h| h.accent.as_str()).unwrap_or("accent"))
 }
 
-fn summary_card(t: &Theme, key: &str, label: &str, value: String, sub: String, tone: Color) -> El { col().key(format!("usage-card-{key}")).h(97.5).grow(1.0).min_w(150.0).pt(11.0).pb(12.0).px(14.0).gap(2.0).radius(10.0).fill(theme::srgb_mix(t.surface,tone,0.07)).border(1.0,theme::srgb_mix(t.hairline(),tone,0.18)).child(text(label.to_string()).font(TextStyle::new(11.5,600.0).lh(15.0)).color(t.muted)).child(text(value).font(TextStyle::new(24.0,700.0).lh(29.0)).color(theme::srgb_mix(t.text,tone,0.55))).child(text(sub).font(TextStyle::new(12.0,400.0).lh(17.0)).color(t.muted).truncate()) }
+fn summary_card(t: &Theme, key: &str, label: &str, value: String, sub: String, tone: Color) -> El { col().key(format!("usage-card-{key}")).h(97.5).grow(1.0).min_w(150.0).pt(11.0).pb(12.0).px(14.0).gap(2.0).radius(10.0).fill(theme::srgb_mix(t.surface,tone,0.07)).border(1.0,theme::srgb_mix(t.hairline(),tone,0.18)).child(text(label.to_uppercase()).font(TextStyle::new(11.5,600.0).lh(16.5)).color(t.muted)).child(text(value).font(TextStyle::new(24.0,700.0).lh(29.0)).color(theme::srgb_mix(t.text,tone,0.55))).child(text(sub).font(TextStyle::new(12.0,400.0).lh(17.0)).color(t.muted).truncate()) }
 
 fn section_title(t: &Theme, name: &str) -> El {
-    text(name.to_string()).font(theme::heading()).color(t.text_2)
+    text(name.to_uppercase()).font(theme::label()).color(t.muted)
 }
 
 /// The heatmap's five shades (`usage.css`'s `--heat-0..4`): the accent mixed into the card face.
@@ -207,7 +206,7 @@ fn heatmap(s: &State, by_day: &[Value]) -> Option<El> {
         .unwrap_or_else(|| "Hover or arrow to a day".to_string());
     let mut scale = row().key("usage-heat-scale").gap(3.0).center_y().child(text("Less".to_string()).font(theme::label()).color(t.muted));
     for level in 0..=4u8 {
-        scale = scale.child(el().size(14.0, 14.0).radius(3.0).fill(heat_color(t, level)));
+        scale = scale.child(el().size(10.0, 10.0).radius(3.0).fill(heat_color(t, level)));
     }
     scale = scale.child(text("More".to_string()).font(theme::label()).color(t.muted));
     let caption = row()
@@ -293,12 +292,61 @@ fn runway_section(s: &State, report: &Value) -> El {
 }
 
 /// A row with a bar: the label, the share of the largest in its list as a rounded bar, the figure and a quiet detail.
-fn bar_row(t: &Theme, key: String, label: String, share: f32, ink: Color, value: String, detail: String) -> El { row().key(key).w_full().min_h(30.0).py(5.0).gap(10.0).center_y().child(text(label).font(theme::body_medium_13()).color(t.text).truncate().w(140.0)).child(el().grow(1.0).h(7.0).radius(999.0).fill(t.hover()).child(el().h(7.0).w_frac(share.clamp(0.0,1.0)).radius(999.0).fill(ink.alpha(0.75)))).child(text(value).font(TextStyle::new(13.0,600.0).lh(17.0)).color(t.text).align(Align::End)).child(text(detail).font(theme::label()).color(t.muted).w(60.0).align(Align::End)) }
+fn bar_row(t: &Theme, key: String, label: String, share: f32, ink: Color, value: String, detail: String, mono: bool) -> El {
+    row().key(&key).w_full().py(5.0).gap(10.0).center_y()
+        .child(text(label).font(if mono { theme::mono_small() } else { theme::small() }).color(t.text).truncate().grow(1.0).min_w(0.0).max_w(140.0))
+        .child(el().key(format!("{}-bar", key)).grow(1.0).min_w(0.0).h(7.0).radius(999.0).fill(t.hover()).child(el().h(7.0).w_frac(share.clamp(0.0, 1.0)).radius(999.0).fill(ink.alpha(0.75))))
+        .child(text(value).font(TextStyle::new(13.0, 600.0).lh(19.5)).color(t.text).align(Align::End))
+        .child(text(detail).font(theme::small()).color(t.muted).align(Align::End))
+}
 
 /// One bar a day, stacked by harness in its colour, tallest scaled to the chart's height.
-fn day_chart(s: &State, report: &Value, harnesses: &[Value]) -> El { let t = &s.theme; const H: f32 = 170.0; let report: awui_view::usage::UsageReport = serde_json::from_value(report.clone()).unwrap_or(awui_view::usage::UsageReport { by_day: Vec::new(), by_harness: Vec::new() }); let days = awui_view::usage::day_bars(&report); let every = if days.len() <= 7 { 1.0 } else if days.len() <= 30 { 5.0 } else { 15.0 }; let names: Vec<String> = days.iter().map(|day| day.day.clone()).collect(); let labels = awui_view::usage::day_labels(&names, every); let last = days.len().saturating_sub(1); let put = |bar: El, segment: Color, height: f32| { if height > 0.0 { bar.child(el().w_full().h(height.max(2.0)).fill(segment.alpha(0.8))) } else { bar } }; let bar_h = H - 21.0;
-    let mut bars = row().key("usage-days").w_full().h(H).gap(3.0); for (i, day) in days.into_iter().enumerate() { let mut stack = col().key(format!("day-{i}-stack")).max_w(56.0).grow(1.0).min_w(0.0).h(bar_h).justify_end().radius(4.0).clip_rounded(4.0).hover(t.hover()); if day.segments.is_empty() { stack = stack.child(el().w_full().h(2.0).fill(t.hover())); } else { for segment in &day.segments { stack = put(stack, harness_hue(t,&segment.harness_id), segment.share as f32 * bar_h); } } let detail = format!("{}: {} tokens{}", day.day, short_tokens(day.total), if day.segments.len() > 1 { format!(" ({})", day.segments.iter().map(|segment| format!("{} {}", crate::inbox::harness_name(&segment.harness_id),short_tokens(segment.tokens))).collect::<Vec<_>>().join(", ")) } else { String::new() }); let mut column = col().key(format!("day-{i}")).grow(1.0).min_w(0.0).gap(5.0).role("button").label(detail).focusable(true).on_press(move |s: &mut State| s.usage.day_active = Some(i)).on_hover(move |s: &mut State| s.usage.day_active = Some(i)).child(stack); column = column.child(text(labels.get(i).and_then(|name| name.clone()).unwrap_or_default()).font(TextStyle::new(11.0,400.0).lh(16.0)).color(t.muted).truncate().align(if i == 0 { Align::Start } else if i == last { Align::End } else { Align::Center }).grow(1.0).min_w(0.0)); bars = bars.child(column); } let mut legend = row().key("usage-legend").w_full().gap(12.0).flex_wrap().mt(6.0); for h in harnesses { let id = h.get("harnessId").and_then(Value::as_str).unwrap_or("?"); legend = legend.child(row().key(format!("legend-{id}")).gap(6.0).center_y().child(el().size(9.0,9.0).radius(4.0).fill(harness_hue(t,id))).child(text(crate::inbox::harness_name(id).to_string()).font(TextStyle::new(12.0,400.0).lh(16.0)).color(t.text_2))); } let mut chart = col().key("usage-chart").w_full().pl(14.0).pr(14.0).pt(14.0).pb(10.0).radius(10.0).fill(t.surface).border(1.0,t.hairline()).child(bars).child(legend); if let Some(i) = s.usage.day_active { if let Some(day) = report.by_day.get(i) { let label = format!("{}: {} tokens{}", day.day, short_tokens(tokens_of(&day.totals)), if day.tokens_by_harness.len() > 1 { format!(" ({})", day.tokens_by_harness.iter().map(|(id,n)| format!("{} {}", crate::inbox::harness_name(id),short_tokens(*n))).collect::<Vec<_>>().join(", ")) } else { String::new() }); chart = chart.child(text(label).key("usage-day-detail").font(theme::label()).color(t.text_2).pt(8.0)); } } chart }
-
+fn day_chart(s: &State, report: &Value, harnesses: &[Value]) -> El {
+    let t = &s.theme;
+    const H: f32 = 170.0;
+    let report: awui_view::usage::UsageReport = serde_json::from_value(report.clone()).unwrap_or(awui_view::usage::UsageReport { by_day: Vec::new(), by_harness: Vec::new() });
+    let days = awui_view::usage::day_bars(&report);
+    let every = if days.len() <= 7 { 1.0 } else if days.len() <= 30 { 5.0 } else { 15.0 };
+    let names: Vec<String> = days.iter().map(|day| day.day.clone()).collect();
+    let labels = awui_view::usage::day_labels(&names, every);
+    let last = days.len().saturating_sub(1);
+    let bar_h = H - 21.0;
+    let mut bars = row().key("usage-days").w_full().h(H).gap(3.0);
+    for (i, day) in days.into_iter().enumerate() {
+        let mut stack = col().key(format!("day-{i}-stack")).max_w(56.0).grow(1.0).min_w(0.0).h(bar_h).justify_end().radius(4.0).clip_rounded(4.0).hover(t.hover());
+        // The web always leaves a one-pixel baseline below the segments (even on a full day).
+        stack = stack.child(el().key(format!("day-{i}-baseline")).w_full().h(1.0).fill(t.hairline()));
+        if day.segments.is_empty() {
+            stack = stack.child(el().w_full().h(1.0).fill(t.hover()));
+        } else {
+            for segment in &day.segments {
+                stack = stack.child(el().key(format!("day-{i}-{}", segment.harness_id)).w_full().h((segment.share as f32 * bar_h).max(2.0)).fill(harness_hue(s, &segment.harness_id).alpha(0.8)));
+            }
+        }
+        let detail = format!("{}: {} tokens{}", day.day, short_tokens(day.total), if day.segments.len() > 1 { format!(" ({})", day.segments.iter().map(|segment| format!("{} {}", crate::inbox::harness_name(&segment.harness_id), short_tokens(segment.tokens))).collect::<Vec<_>>().join(", ")) } else { String::new() });
+        let mut column = col().key(format!("day-{i}")).grow(1.0).min_w(0.0).gap(5.0).role("button").label(detail).focusable(true)
+            .on_press(move |s: &mut State| s.usage.day_active = Some(i))
+            .on_hover(move |s: &mut State| s.usage.day_active = Some(i))
+            .child(stack);
+        column = column.child(text(labels.get(i).and_then(|name| name.clone()).unwrap_or_default()).font(TextStyle::new(11.0, 400.0).lh(16.0)).key(format!("day-{i}-label")).color(t.muted).align(if i == 0 { Align::Start } else if i == last { Align::End } else { Align::Center }).grow(1.0).min_w(0.0));
+        bars = bars.child(column);
+    }
+    let mut legend = row().key("usage-legend").w_full().gap(12.0).flex_wrap().mt(6.0);
+    for h in harnesses {
+        let id = h.get("harnessId").and_then(Value::as_str).unwrap_or("?");
+        legend = legend.child(row().key(format!("legend-{id}")).gap(6.0).center_y()
+            .child(el().key(format!("legend-dot-{id}")).size(9.0, 9.0).radius(4.0).fill(harness_hue(s, id)))
+            .child(text(crate::inbox::harness_name(id).to_string()).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.text_2)));
+    }
+    let mut chart = col().key("usage-chart").w_full().pl(14.0).pr(14.0).pt(14.0).pb(10.0).radius(10.0).fill(t.surface).border(1.0, t.hairline()).child(bars).child(legend);
+    if let Some(i) = s.usage.day_active {
+        if let Some(day) = report.by_day.get(i) {
+            let label = format!("{}: {} tokens{}", day.day, short_tokens(tokens_of(&day.totals)), if day.tokens_by_harness.len() > 1 { format!(" ({})", day.tokens_by_harness.iter().map(|(id, n)| format!("{} {}", crate::inbox::harness_name(id), short_tokens(*n))).collect::<Vec<_>>().join(", ")) } else { String::new() });
+            chart = chart.child(text(label).key("usage-day-detail").font(theme::label()).color(t.text_2).pt(8.0));
+        }
+    }
+    chart
+}
 /// The report comparisons: two open columns on desktop, full-width rows on a phone.
 fn split_rows(s: &State, report: &Value) -> Vec<El> {
     let t = &s.theme;
@@ -318,8 +366,8 @@ fn split_rows(s: &State, report: &Value) -> Vec<El> {
             let id = row.get(if is_harness { "harnessId" } else { "model" }).and_then(Value::as_str).unwrap_or("?");
             let name = if is_harness { crate::inbox::harness_name(id).to_string() } else { id.to_string() };
             let tt = row.get("totals").unwrap_or(&Value::Null);
-            let hue = if is_harness { harness_hue(t,id) } else { row.get("harnesses").and_then(Value::as_array).and_then(|v| v[0].as_str()).map_or(t.accent,|id| harness_hue(t,id)) };
-            list = list.child(bar_row(t,format!("{}{}",if is_harness { "harness-" } else { "model-" },i),name,(tokens(tt)/top) as f32,hue,short_tokens(tokens(tt)),dollars(num(tt,"cost"),priced(tt))));
+            let hue = if is_harness { harness_hue(s,id) } else { row.get("harnesses").and_then(Value::as_array).and_then(|v| v[0].as_str()).map_or(t.accent,|id| harness_hue(s,id)) };
+            list = list.child(bar_row(t,format!("{}{}",if is_harness { "harness-" } else { "model-" },i),name,(tokens(tt)/top) as f32,hue,short_tokens(tokens(tt)),dollars(num(tt,"cost"),priced(tt)),!is_harness));
         }
         split = split.child(list);
     }
@@ -351,13 +399,61 @@ fn summary_row(t: &Theme, totals: &Value, range: usize) -> El {
     }
     grid
 }
+/// One top chat: the web's title, harness/project/age metadata, token total and cost.
+/// At <=640px its meta column leaves, as the web does; the rest remains one named button.
+fn top_chat_row(t: &Theme, report: &Value, entry: &Value, i: usize, phone: bool) -> El {
+    let session = entry.get("session").cloned().unwrap_or(Value::Null);
+    let title = session.get("title").and_then(Value::as_str).unwrap_or("New chat");
+    let title = if title.is_empty() { "New chat" } else { title };
+    let totals = entry.get("totals").unwrap_or(&Value::Null);
+    let open_id = session.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let harness = session.get("harnessId").and_then(Value::as_str).unwrap_or("?");
+    let project = report.get("workspaces").and_then(Value::as_array).map_or(&[] as &[Value], Vec::as_slice).iter()
+        .find(|w| w.get("id").and_then(Value::as_str) == session.get("workspaceId").and_then(Value::as_str))
+        .and_then(|w| w.get("name")).and_then(Value::as_str).unwrap_or("");
+    let mut line = row()
+        .key(format!("top-{i}"))
+        .role("button")
+        .label(format!("Open {title}"))
+        .focusable(true)
+        .w_full()
+        .py(8.0)
+        .px(10.0)
+        .gap(12.0)
+        .center_y()
+        .radius(8.0).hover(t.hover())
+        .on_press(move |s: &mut State| {
+            s.usage.open = false;
+            if !open_id.is_empty() { s.open_session_row(&open_id); }
+        })
+        .child(text(title).key(format!("usage-chat-title-{i}")).font(TextStyle::new(13.0,600.0).lh(19.5)).color(t.text).truncate().grow(1.0).min_w(0.0));
+    if !phone {
+        let old: awui_view::session_groups::ProjectSession = serde_json::from_value(session.clone()).unwrap_or_default();
+        let age = if old.updated_at.is_some() { awui_view::words::ago(awui_view::session_groups::recency(&old), crate::wall_ms()) } else { String::new() };
+        line = line.child(row().key(format!("usage-chat-meta-{i}")).gap(8.0).center_y()
+            .child(text(crate::inbox::harness_name(harness).to_string()).key(format!("usage-chat-harness-{i}")).font(theme::small()).color(t.muted))
+            .child(text(project).key(format!("usage-chat-project-{i}")).font(theme::label()).color(t.muted))
+            .child(text(age).font(theme::label()).color(t.muted).truncate()));
+    }
+    line.child(text(short_tokens(tokens(totals))).font(TextStyle::new(13.0, 600.0).lh(19.5)).color(t.text))
+        .child(text(dollars(num(totals, "cost"), priced(totals))).font(theme::small()).color(t.muted).align(Align::End))
+}
 
-fn body(s: &State) -> El {
+fn body(s: &State, window_h: f32) -> El {
     let t = &s.theme;
+    let refresh = icon_button("usage-refresh", icons::REFRESH, "Refresh usage", t.muted, t)
+        .size(28.0, 28.0)
+        .label("Refresh usage")
+        .on_press(|s: &mut State| s.refresh_usage());
+    let controls = row().key("usage-top").w_full().gap(12.0).center_y()
+        .child(crate::settings_ui::segmented(t, "usage-range", &["7 days", "30 days", "90 days"], s.usage.range.min(2), |s, i| s.set_usage_range(i)))
+        .child(refresh)
+        .child(if s.usage.loading { text("Reading sessions…").font(TextStyle::new(12.0, 400.0).lh(17.0)).color(t.muted) } else { el() });
     let mut column = col().key("usage-report").w_full().gap(16.0);
     if let Some(panel) = crate::limits_ui::panel(t, s.usage.limits.as_ref(), crate::wall_ms()) {
-        column = column.child(panel);
+        column = column.child(panel).child(el().h(4.0));
     }
+    column = column.child(controls);
     if let Some(error) = &s.usage.error {
         return column.child(text(format!("Usage could not be read: {error}")).font(theme::small()).color(t.danger).wrap());
     }
@@ -374,39 +470,9 @@ fn body(s: &State) -> El {
     column = column.child(runway_section(s, report));
     for row in split_rows(s, report) { column = column.child(row); }
     if let Some(list) = report.get("top").and_then(Value::as_array).filter(|l| !l.is_empty()) {
-        let mut card = col().key("usage-top").w_full().radius(12.0).clip_rounded(12.0).fill(crate::context_ui::face(t)).border(1.0, t.hairline());
-        let shown = list.len().min(6);
-        for (i, entry) in list.iter().take(6).enumerate() {
-            let session = entry.get("session").cloned().unwrap_or(Value::Null);
-            let title = session.get("title").and_then(Value::as_str).unwrap_or("Untitled").to_string();
-            let tt = entry.get("totals").unwrap_or(&Value::Null);
-            let open_id = session.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-            let mut line = row()
-                .key(format!("top-{i}"))
-                .role("button")
-                .label(format!("Open {title}"))
-                .focusable(true)
-                .w_full()
-                .h(44.0)
-                .px(14.0)
-                .gap(12.0)
-                .center_y()
-                .hover(t.hover())
-                .on_press(move |s: &mut State| {
-                    s.usage.open = false;
-                    if !open_id.is_empty() {
-                        s.open_session_row(&open_id);
-                    }
-                })
-                .child(text(title.clone()).font(theme::body_medium_13()).color(t.text).truncate().grow(1.0))
-                .child(text(short_tokens(tokens(tt))).font(theme::mono_small()).color(t.text_2))
-                .child(text(dollars(num(tt, "cost"), priced(tt))).font(theme::label()).color(t.muted).w(64.0).align(Align::End));
-            if i + 1 < shown {
-                line = line.child(el().w_full().absolute(0.0, 43.0).h(1.0).fill(t.hairline()));
-            }
-            card = card.child(line);
-        }
-        column = column.child(section_title(t, "Chats that used the most")).child(card);
+        let phone = crate::ui::window_width() <= 640.0;
+        let rows = list.iter().enumerate().fold(col().key("usage-top-chats").w_full(), |rows, (i, entry)| rows.child(top_chat_row(t, report, entry, i, phone)));
+        column = column.child(col().key("usage-top-section").w_full().child(section_title(t, "Chats that used the most")).child(rows));
     }
     let mut foot = "Read from the harnesses' own session files, never by starting one.".to_string();
     if let Some(unreadable) = report.get("unreadable").and_then(Value::as_array).filter(|l| !l.is_empty()) {
@@ -418,8 +484,10 @@ fn body(s: &State) -> El {
         let total = report.get("total").and_then(Value::as_u64).unwrap_or(0);
         foot.push_str(&format!(" Stopped after {scanned} of {total} chats to stay quick."));
     }
-    column = column.child(text(foot).key("usage-foot").font(theme::label()).color(t.muted).wrap());
-    column
+    let content = column.child(text(foot).key("usage-foot").font(theme::label()).color(t.muted).wrap());
+    col().key("usage-body").w_full().px(4.0).pt(2.0).pb(18.0).child(
+        col().key("usage-scroll").w_full().max_h((window_h * 0.78).min(820.0)).scroll(rune::ScrollSpec { stick_bottom: false }).child(content),
+    )
 }
 
 /// The shared shell width: web Usage's 940 cap, clipped to a 32px window margin.
@@ -427,19 +495,7 @@ fn dialog_width(window_w: f32) -> f32 { crate::dialog::width(940.0, (window_w, 8
 
 /// The overlay: the dim, and the room over it.
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
-    let t = &s.theme;
-    let refresh = icon_button("usage-refresh", icons::REFRESH, "Refresh usage", t.muted, t)
-        .size(28.0, 28.0)
-        .label("Refresh usage · Refresh plan limits and usage")
-        .on_press(|s: &mut State| s.refresh_usage());
-    let range = crate::settings_ui::segmented(t, "usage-range", &["7 days", "30 days", "90 days"], s.usage.range.min(2), |s, i| s.set_usage_range(i));
-    let controls = row().key("usage-top").w_full().gap(12.0).center_y()
-        .child(range)
-        .child(refresh)
-        .child(if s.usage.loading { text("Reading sessions…").font(TextStyle::new(12.0, 400.0).lh(17.0)).color(t.muted) } else { el() });
-    let report = col().key("usage-body").w_full().px(4.0).pt(2.0).pb(18.0)
-        .child(col().w_full().gap(12.0).child(controls).child(body(s)));
-    crate::dialog::web_shell(s, "usage-dialog", "Usage", 940.0, window, |s: &mut State| s.usage.open = false, report)
+    crate::dialog::web_shell(s, "usage-dialog", "Usage", 940.0, window, |s: &mut State| s.usage.open = false, body(s, window.1))
 }
 
 /// A report the stills draw when no server is behind the window: two weeks of use by three harnesses.
