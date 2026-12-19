@@ -1,4 +1,4 @@
-//! Pane widths and keyboard-resize geometry, ported from `src/web/pane-widths.ts`.
+//! Pane widths, Context presentation and keyboard-resize geometry, ported from `src/web`.
 //! The widths retained here are the only values CSS and persistence receive. Browser
 //! storage, pointer event handling, and React memoization remain in the native host.
 
@@ -11,33 +11,25 @@ pub const MAIN_MIN: f64 = 360.0;
 pub const DOCK_GAP: f64 = 12.0;
 /// Chat-beside eligibility is unchanged at 1180px, independent of Context's phone breakpoint.
 pub const SPLIT_MIN: f64 = 1180.0;
+/// 360 main + 220 Context + the gutter and end inset. Measured before Context takes width.
+pub const CONTEXT_ROW_MIN: f64 = MAIN_MIN + 220.0 + DOCK_GAP * 2.0;
 
-/// Closed, transient float, or dock. The phone sheet is deliberately separate presentation state.
+/// The saved desktop request is independent of the transient sheet and work-slot choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ContextMode { Closed, Floating, Pinned }
+pub enum ContextPresentation { Sheet, Closed, Column }
 
-/// Resolved presentation after width validation. A pin with work open is suspended, not deleted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ContextPresentation { Sheet, Closed, Floating, Pinned }
-
-/// Resolve Context against logical width and the actual free split row.
-pub fn context_presentation(mode: ContextMode, viewport: f64, available: f64, work_open: bool) -> ContextPresentation {
-    if viewport < 820.0 { return ContextPresentation::Sheet; }
-    if mode == ContextMode::Pinned && work_open { return ContextPresentation::Closed; }
-    if mode == ContextMode::Pinned && (viewport < SPLIT_MIN || available < MAIN_MIN + 220.0 + DOCK_GAP * 3.0) { return ContextPresentation::Floating; }
-    match mode { ContextMode::Closed => ContextPresentation::Closed, ContextMode::Floating => ContextPresentation::Floating, ContextMode::Pinned => ContextPresentation::Pinned }
+/// Resolve Context against logical width and the stable free row before it takes space.
+pub fn context_presentation(context_open: bool, context_selected: bool, viewport: f64, available: f64) -> ContextPresentation {
+    if viewport < 820.0 || available < CONTEXT_ROW_MIN { return ContextPresentation::Sheet; }
+    if context_open && context_selected { ContextPresentation::Column } else { ContextPresentation::Closed }
 }
 
-/// A pinned dock needs 360px of main, its 220px minimum and three boundaries, at 1180px or above.
-pub fn pin_enabled(viewport: f64, available: f64, work_open: bool) -> bool {
-    viewport >= SPLIT_MIN && !work_open && available >= MAIN_MIN + 220.0 + DOCK_GAP * 3.0
+/// Context's border-box width. The preferred width is a 20vw clamp; a saved width clamps only here.
+pub fn context_dock_width(viewport: f64, available: f64, requested: Option<f64>) -> f64 {
+    let wanted = requested.unwrap_or_else(|| (viewport * 0.20).clamp(240.0, 280.0));
+    js_round(wanted.min(560.0).min(available - 384.0).max(220.0))
 }
-
-/// Context's normal dock width is a 20vw clamp, not the float's fixed 320px overlay.
-pub fn context_dock_width(viewport: f64) -> f64 { (viewport * 0.20).clamp(240.0, 280.0) }
-
 
 /// Which panes the layout recognizes, in the same order the browser stores them.
 pub const PANE_KINDS: [&str; 5] = ["side", "terminal", "github", "document", "context"];
@@ -96,17 +88,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn context_boundaries_suspend_and_demote_without_a_surprise_repin() {
-        assert_eq!(context_presentation(ContextMode::Floating, 819.0, 1080.0, false), ContextPresentation::Sheet);
-        assert_eq!(context_presentation(ContextMode::Floating, 820.0, 800.0, false), ContextPresentation::Floating);
-        assert_eq!(context_presentation(ContextMode::Floating, 1080.0, 1080.0, false), ContextPresentation::Floating);
-        assert_eq!(context_presentation(ContextMode::Pinned, 1179.0, 1080.0, false), ContextPresentation::Floating);
-        assert_eq!(context_presentation(ContextMode::Pinned, 1180.0, 800.0, false), ContextPresentation::Pinned);
-        assert_eq!(context_presentation(ContextMode::Pinned, 1280.0, 680.0, false), ContextPresentation::Pinned);
-        assert_eq!(context_presentation(ContextMode::Pinned, 1280.0, 680.0, true), ContextPresentation::Floating);
-        assert!(pin_enabled(1280.0, 616.0, false));
-        assert!(!pin_enabled(1280.0, 615.0, false));
-        assert_eq!(context_dock_width(1280.0), 256.0);
+    fn context_boundaries_keep_intent_and_do_not_move_the_split_breakpoint() {
+        assert_eq!(context_presentation(true, true, 819.0, 1080.0), ContextPresentation::Sheet);
+        assert_eq!(context_presentation(true, true, 820.0, 603.0), ContextPresentation::Sheet);
+        assert_eq!(context_presentation(true, true, 820.0, 604.0), ContextPresentation::Column);
+        for width in [820.0, 1080.0, 1179.0, 1180.0, 1600.0] {
+            assert_eq!(context_presentation(true, true, width, width), ContextPresentation::Column);
+        }
+        assert_eq!(context_presentation(true, true, 1280.0, 603.0), ContextPresentation::Sheet);
+        assert_eq!(context_presentation(true, false, 1280.0, 1280.0), ContextPresentation::Closed);
+        assert_eq!(context_presentation(false, true, 1280.0, 1280.0), ContextPresentation::Closed);
+        assert_eq!(context_dock_width(1280.0, 1280.0, None), 256.0);
+        assert_eq!(context_dock_width(1080.0, 1080.0, None), 240.0);
+        assert_eq!(context_dock_width(820.0, 604.0, None), 220.0);
+        assert_eq!(context_dock_width(1600.0, 1600.0, Some(9999.0)), 560.0);
     }
 
     #[test]

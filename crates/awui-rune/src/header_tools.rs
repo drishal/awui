@@ -125,15 +125,10 @@ fn action(tool: HeaderTool) -> fn(&mut State) {
     }
 }
 
-/// The web's `contextSuspended`: a pin yields to another work pane without losing its requested dock.
-/// The header, badge and panel measures of "shown" must all use this, not `ctx_open` alone.
-pub(crate) fn context_suspended(s: &State) -> bool {
-    s.ctx_pinned && !s.ctx_peek && (s.file_open.is_some() || s.side.open)
-}
 
 /// Desktop-only `is-on`: on a phone the button keeps `wide=false`, even with its sheet open.
 pub(crate) fn context_active(s: &State) -> bool {
-    !crate::ui::narrow() && s.ctx_open && !context_suspended(s)
+    !crate::ui::narrow() && s.ctx_open && s.ctx_selected
 }
 
 /// Whether this tool's pane is showing, as `aria-pressed` and `.is-on` say on the web.

@@ -309,7 +309,8 @@ fn document_terminal_context_and_split_all_take_the_active_box() {
             "terminal" | "split" => FileOpen::Terminal,
             _ => FileOpen::Github,
         });
-        s.ctx_open = key != "context";
+        s.ctx_selected = key != "context";
+        s.ctx_open = true;
         s.side.open = key == "split";
         let mut rt = runtime(s, 1680.0, 900.0);
         if key == "context" {
@@ -400,11 +401,11 @@ fn a_suspended_dock_is_not_active_and_keeps_its_badge_until_visible_again() {
     s.session = Some(session::Session::recorded("http://127.0.0.1:1", "badge", serde_json::from_str(include_str!("../tests/fixtures/status-queue.json")).expect("the recorded two-message queue")));
     s.apply_session();
     s.ctx_open = true;
-    s.ctx_pinned = true;
+    s.ctx_selected = true;
     let mut rt = runtime(s, 1280.0, 900.0);
     rt.click_by_role("button", "Terminal");
     for _ in 0..28 { rt.frame(1.0 / 60.0); }
-    assert!(rt.state.ctx_open && rt.state.ctx_pinned, "the suspended pin stays requested");
+    assert!(rt.state.ctx_open && !rt.state.ctx_selected, "work suspends the column without changing its request");
     let button = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("head-tool-context")).expect("header context button");
     assert_eq!(button.fill, rune::Color::TRANSPARENT, "a suspended pin does not draw an active pill");
     assert_eq!(button.label.as_deref(), Some("Show chat context, 1 request awaiting your answer"));
@@ -440,17 +441,17 @@ fn phone_context_uses_the_web_sidebar_glyph_and_never_draws_a_desktop_pill() {
 }
 
 #[test]
-fn showing_a_suspended_pin_floats_over_the_existing_terminal() {
+fn choosing_context_switches_the_slot_without_closing_the_terminal() {
     let mut s = chat_state(prefs::Prefs::memory(), true);
     s.ctx_open = true;
-    s.ctx_pinned = true;
+    s.ctx_selected = true;
     let mut rt = runtime(s, 1280.0, 900.0);
     rt.click_by_role("button", "Terminal");
     for _ in 0..28 { rt.frame(1.0 / 60.0); }
     rt.click_by_role("button", "Show chat context");
     for _ in 0..28 { rt.frame(1.0 / 60.0); }
-    assert!(rt.state.ctx_open && !rt.state.ctx_pinned);
-    assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("context-float-panel")));
+    assert!(rt.state.ctx_open && rt.state.ctx_selected);
+    assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("context-panel") && !el.exiting));
     assert_eq!(rt.find_all_by_role("button", "Close terminal").len(), 1);
 }
 
@@ -461,7 +462,8 @@ fn phone_status_badge_returns_when_work_hides_an_unpinned_sheet() {
     s.apply_session();
     s.status_place = awui_api::StatusPlace::Panel;
     s.ctx_open = true;
-    s.ctx_pinned = false;
+    s.ctx_selected = false;
+    s.ctx_sheet = true;
     let mut rt = runtime(s, 390.0, 844.0);
     assert_eq!(crate::composer_ui::hidden_status_news(&rt.state), 0);
     rt.update(|s, _| s.side.open = true);

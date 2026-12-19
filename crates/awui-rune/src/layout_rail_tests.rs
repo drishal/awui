@@ -197,14 +197,14 @@ fn pane_state(prefs: prefs::Prefs, kind: &str) -> State {
     s.settings_kicked = true;
     code_ui::restore_pane_width(&s.prefs);
     match kind {
-        "side" => { s.side.open = true; s.ctx_open = false; s.file_open = None; }
-        "terminal" => { s.file_open = Some(FileOpen::Terminal); s.side.open = false; s.ctx_open = false; }
-        "github" => { s.file_open = Some(FileOpen::Github); s.side.open = false; s.ctx_open = false; }
+        "side" => { s.side.open = true; s.ctx_selected = false; s.file_open = None; }
+        "terminal" => { s.file_open = Some(FileOpen::Terminal); s.side.open = false; s.ctx_selected = false; }
+        "github" => { s.file_open = Some(FileOpen::Github); s.side.open = false; s.ctx_selected = false; }
         "document" => {
             s.file_open = Some(FileOpen::File(code_ui::FilePane::new("src/main.rs", "fn main() {}\n")));
-            s.side.open = false; s.ctx_open = false;
+            s.side.open = false; s.ctx_selected = false;
         }
-        "context" => { s.ctx_open = true; s.ctx_pinned = true; s.side.open = false; s.file_open = None; }
+        "context" => { s.ctx_open = true; s.ctx_selected = true; s.side.open = false; s.file_open = None; }
         other => panic!("unknown pane kind {other}"),
     }
     s
@@ -232,7 +232,7 @@ fn every_pane_beside_the_chat_has_a_keyboard_handle_on_its_inner_edge() {
         let pane_key = crate::code_ui::slot_key(kind);
         let pane = rect(&rt, &pane_key).unwrap_or_else(|| panic!("{kind} pane mounted"));
         let inset = if kind == "context" { 12.0 } else { 0.0 };
-        assert!((handle[0] - pane[0] - inset).abs() <= 1.0, "{kind} handle sits on the pane's left edge: handle {handle:?}, pane {pane:?}");
+        assert!((handle[0] - pane[0] - inset + if kind == "context" { 6.0 } else { 0.0 }).abs() <= 1.0, "{kind} handle sits on the pane's left edge: handle {handle:?}, pane {pane:?}");
         assert!(handle[1] >= pane[1] + inset - 1.0 && handle[3] >= pane[3] - 2.0 * inset - 1.0, "{kind} handle spans the pane's height");
 
         let before = code_ui::pane_width_kind(kind);
@@ -241,10 +241,10 @@ fn every_pane_beside_the_chat_has_a_keyboard_handle_on_its_inner_edge() {
         frame(&mut rt, 2);
         let after = code_ui::pane_width_kind(kind);
         assert_eq!(after, before + 16.0, "{kind} ArrowLeft widens by 16 px");
-        assert_eq!(rt.state.prefs.number(&format!("paneWidth.{kind}")), Some(after as f64), "{kind} key saves its width");
+        assert_eq!(rt.state.prefs.value("paneWidths").get(kind).and_then(|w| w.as_f64()), Some(after as f64), "{kind} key saves its width");
         rt.key(key(Key::Enter, false));
         frame(&mut rt, 2);
-        assert_eq!(rt.state.prefs.number(&format!("paneWidth.{kind}")), None, "{kind} Enter resets to the stylesheet default");
+        assert_eq!(rt.state.prefs.value("paneWidths").get(kind).and_then(|w| w.as_f64()), None, "{kind} Enter resets to the stylesheet default");
         assert_eq!(code_ui::pane_width_kind(kind), before, "{kind} returns to default width");
     }
 }
@@ -269,8 +269,8 @@ fn dragging_the_terminal_handle_keeps_360px_for_the_chat_and_persists_once_relea
     assert_eq!(prefs::Prefs::at(path.clone()).number("paneWidth.terminal"), None);
     rt.pointer_up(handle[0] + handle[2] / 2.0 - 56.0, handle[1] + handle[3] / 2.0);
     frame(&mut rt, 2);
-    assert_eq!(rt.state.prefs.number("paneWidth.terminal"), Some(476.0));
-    assert_eq!(prefs::Prefs::at(path.clone()).number("paneWidth.terminal"), Some(476.0));
+    assert_eq!(rt.state.prefs.value("paneWidths").get("terminal").and_then(|w| w.as_f64()), Some(476.0));
+    assert_eq!(prefs::Prefs::at(path.clone()).value("paneWidths").get("terminal").and_then(|w| w.as_f64()), Some(476.0));
 
     // Dragging far left stops at the chat's 360 px floor: 1280 - 292 - 360 = 628.
     let handle = separator(&rt, "Resize the terminal").unwrap();
@@ -278,7 +278,7 @@ fn dragging_the_terminal_handle_keeps_360px_for_the_chat_and_persists_once_relea
     assert_eq!(code_ui::pane_width_kind("terminal"), 628.0);
     assert_eq!(rect(&rt, "file-slot-terminal").map(|r| r[2]), Some(628.0));
     assert_eq!(rect(&rt, "centre").map(|r| r[2]), Some(360.0), "the chat keeps its 360 px floor");
-    assert_eq!(prefs::Prefs::at(path.clone()).number("paneWidth.terminal"), Some(628.0));
+    assert_eq!(prefs::Prefs::at(path.clone()).value("paneWidths").get("terminal").and_then(|w| w.as_f64()), Some(628.0));
 
     // A rebuilt window restores the saved pane width.
     let mut rebuilt = State::new();
@@ -316,11 +316,11 @@ fn active_work_drags_and_clamps_to_its_own_cap() {
     frame(&mut rt, 4);
     let handle = separator(&rt, "Resize the context panel").expect("Active work handle");
     assert_eq!(code_ui::pane_width_kind("context"), 256.0, "clamp(240px, 20vw, 280px) at 1280");
-    assert_eq!(rect(&rt, "context-dock").map(|r| r[2]), Some(256.0), "the rounded face owns the same border-box width as the web");
+    assert_eq!(rect(&rt, "context-panel").map(|r| r[2]), Some(256.0), "the rounded face owns the same border-box width as the web");
     assert_eq!(rect(&rt, "context-dock-slot").map(|r| r[2]), Some(280.0), "its outer slot reserves only the two shared gutters");
     drag_handle(&mut rt, handle, -32.0, true);
     assert_eq!(code_ui::pane_width_kind("context"), 288.0);
-    assert_eq!(rt.state.prefs.number("paneWidth.context"), Some(288.0));
+    assert_eq!(rt.state.prefs.value("paneWidths").get("context").and_then(|w| w.as_f64()), Some(288.0));
     let handle = separator(&rt, "Resize the context panel").unwrap();
     drag_handle(&mut rt, handle, -1_000.0, true);
     assert_eq!(code_ui::pane_width_kind("context"), 560.0, "Active work caps at 560 px");

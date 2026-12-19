@@ -151,7 +151,7 @@ fn the_context_job_row_opens_the_full_card() {
 fn a_full_card_keeps_its_columns_at_phone_width() {
     let mut s = state();
     s.open.remove("call-call-wait");
-    s.ctx_open = true;
+    s.ctx_sheet = true;
     s.prefs.set_value("context.folds", serde_json::json!({"jobs": true}));
     s.open.insert("ctx-job-bg_1".to_string());
     let mut rt = Runtime::new(s, crate::view, (390.0, 1800.0), rune::Env::new(true, 1.0));

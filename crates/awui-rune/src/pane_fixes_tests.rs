@@ -192,7 +192,7 @@ fn inset_work_frames_keep_their_twelve_pixel_boundary_and_fourthy_four_pixel_hea
 }
 
 #[test]
-fn context_floats_over_work_then_pins_yields_and_demotes() {
+fn the_context_column_switches_with_live_work_and_keeps_its_intent() {
     let mut s = State::new();
     s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")));
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "frame-chat", serde_json::json!({"chatId": "frame-chat", "sessionId": "fake:frame-chat", "harnessId": "fake", "title": "Subagents", "status": "idle", "workspace": {"id": "demo", "name": "alpha", "path": "/demo"}, "items": [], "pending": []})));
@@ -203,39 +203,36 @@ fn context_floats_over_work_then_pins_yields_and_demotes() {
     for _ in 0..40 { rt.frame(1.0 / 60.0); }
     rt.click("head-tool-context");
     for _ in 0..40 { rt.frame(1.0 / 60.0); }
-    let panel = by_key(&rt.elements(), "context-float-panel").rect;
-    assert_eq!(panel[0] + panel[2], 1280.0 - 12.0, "float right edge: {panel:?}");
-    assert!(panel[3] < crate::ui::HEADER_H + crate::ui::TAB_H + 700.0, "float takes content height within its cap: {panel:?}");
-    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("terminal-pane")), "the terminal stays mounted under the float");
+    let panel = by_key(&rt.elements(), "context-panel").rect;
+    assert_eq!(panel[0] + panel[2], 1268.0, "the desktop face ends 12px before the right edge");
+    assert_eq!(panel[1], crate::ui::HEADER_H + 12.0, "the face starts below the actual header");
+    assert!(panel[3] < 900.0 - crate::ui::HEADER_H - 24.0, "a short column takes intrinsic height");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("terminal-pane")), "the terminal stays mounted, hidden, in the shared slot");
     let names: Vec<_> = rt.elements().into_iter().filter(|e| e.text.as_deref() == Some("Agents and lineage") || e.text.as_deref() == Some("Context and usage")).map(|e| e.text.unwrap()).collect();
     assert_eq!(names, ["Agents and lineage", "Context and usage"], "the real widgets retain their order");
-    // Close the transient peek before docking, then let work suspend that explicit pin.
-    rt.click("collapse-context");
-    for _ in 0..40 { rt.frame(1.0 / 60.0); }
-    rt.click_by_role("button", "Close terminal");
-    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    rt.click_by_role("button", "Close chat context");
+    for _ in 0..40 { rt.frame(0.0); }
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("terminal-pane")), "closing Context reveals the same live work");
+    assert!(!rt.state.ctx_open && !rt.state.prefs.flag("context.open"), "Close clears the saved request");
     rt.click("head-tool-context");
-    for _ in 0..40 { rt.frame(1.0 / 60.0); }
-    rt.click("pin-context");
-    for _ in 0..40 { rt.frame(1.0 / 60.0); }
-    assert!(rt.state.ctx_pinned, "pin is affirmative and native, not a seeded state");
-    // Open work from the still-available header while docked: a suspended dock must not replace the live slot.
+    for _ in 0..40 { rt.frame(0.0); }
+    assert!(rt.state.ctx_selected && rt.state.prefs.flag("context.open"), "an explicit open persists one intent");
     rt.click_by_role("button", "Terminal");
+    for _ in 0..40 { rt.frame(0.0); }
+    assert!(rt.state.ctx_open && !rt.state.ctx_selected, "work suspends but never clears that request");
     for _ in 0..40 { rt.frame(1.0 / 60.0); }
-    assert!(rt.state.ctx_pinned, "pin stays requested while work is open");
-    assert!(rt.find_by_role("region", "Chat context").is_err(), "the retained pin yields the row to live work");
     rt.click_by_role("button", "Close terminal");
-    for _ in 0..40 { rt.frame(1.0 / 60.0); }
-    let dock = by_key(&rt.elements(), "context-dock").rect;
-    assert_eq!(dock[0] + dock[2], 1268.0, "the returned pin follows the inset row; outer={:?} inner={:?} width={:?}", by_key(&rt.elements(), "context-dock-slot").rect, dock, crate::code_ui::pane_width_kind("context"));
-    assert_eq!(dock[1], crate::ui::HEADER_H + 12.0, "the pinned face sits below the header with the web's 12px inset");
-    assert_eq!(dock[2], 256.0, "the dock uses the same default 20vw face width as the web");
-    assert_eq!(dock[3], 900.0 - crate::ui::HEADER_H - crate::ui::TAB_H - 24.0, "the inset card starts under the 37px row and ends before the work-area floor");
-    assert!(rt.find_by_role("button", "Open contextual work details").is_err(), "pinning replaces rather than adds a 40px rail");
+    for _ in 0..40 { rt.frame(0.0); }
+    let dock = by_key(&rt.elements(), "context-panel").rect;
+    assert_eq!(dock[2], 256.0, "the column returns at the same default width");
+    for _ in 0..6 { rt.frame(1.0 / 60.0); }
+    let dock = by_key(&rt.elements(), "context-panel").rect;
+    assert!((dock[0] + dock[2] - 1268.0).abs() <= 0.5);
     rt.set_viewport((1080.0, 1920.0), 1.0);
-    for _ in 0..40 { rt.frame(1.0 / 60.0); }
-    assert!(!rt.state.ctx_pinned && rt.state.ctx_open, "narrowing demotes the pin to a float, without surprise re-pinning");
-    assert!(by_key(&rt.elements(), "pin-context").disabled, "the portrait pin control names its unavailable action");
+    for _ in 0..40 { rt.frame(0.0); }
+    assert!(rt.state.ctx_open && rt.state.ctx_selected, "portrait keeps the same in-flow column");
+    let dock = by_key(&rt.elements(), "context-panel").rect;
+    assert_eq!(dock[2], 240.0, "portrait's default is 20vw");
 }
 
 #[test]

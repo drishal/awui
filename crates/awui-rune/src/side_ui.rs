@@ -72,7 +72,8 @@ pub(crate) fn open_beside_session(s: &mut State, session: &awui_view::session_gr
     if s.session.is_none() { return; }
     s.side.open = true;
     s.close_file();
-    s.ctx_open = false;
+    s.ctx_selected = false;
+    s.ctx_sheet = false;
     open_session(s, session);
 }
 
