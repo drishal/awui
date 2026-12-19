@@ -3,10 +3,8 @@
 //! Mirrors `Composer.tsx:190-571` and `StartScreen.tsx:113-241`, sharing `awui-view::{images,
 //! draft_images, image_tags, file_drop, paste_ranges}`.
 //!
-//! The native host has no browser canvas, so images arrive as-is and are only transcoded by an
-//! OS dialog host that offers it; the web's downscale-on-read path is not replicated, only its
-//! same type/size validation messages are.
-
+//! `composer_send::prepare_image` uses the existing `image` crate to enforce the same
+//! 2000 px / 4.5 MiB base64 inline bounds as the web's canvas path.
 use rune::{El, row, text};
 use rune::{TextEdit, Tx};
 
@@ -284,16 +282,34 @@ pub fn insert_file_reference(s: &mut State, path: &str) {
 /// Whether anything above the bar needs a row: the image/paste chips or the drag hint strip.
 pub fn has_chips(s: &State) -> bool { !s.composer.images.is_empty() || !s.composer.pastes.is_empty() }
 
+const FILE_ONLY_HINT: &str = "Sent as a file: this model can't see images";
+
+/// A false declaration means file-only. Missing or unknown vision means inline, as on the web.
+fn file_only(s: &State) -> bool {
+    let (key, models) = match &s.session {
+        Some(session) => {
+            let config = session.value.get("config");
+            (config.and_then(|config| config.get("model")).and_then(|model| model.as_str()).map(str::to_string),
+             config.and_then(|config| config.get("models")).and_then(|models| serde_json::from_value::<Vec<awui_client::ModelInfo>>(models.clone()).ok()).unwrap_or_default())
+        }
+        None => (s.start.model.clone().or_else(|| s.start.catalog.default_model.as_ref().map(|model| model.model.clone())), s.start.catalog.models.clone()),
+    };
+    key.as_deref().and_then(|key| models.iter().find(|model| model.key == key)).is_some_and(|model| model.vision == Some(false))
+}
 /// The strip of chips above the composer bar: images first, then parked pastes. Each chip carries
 /// the same 26 px pill face as the queue chip (composer.css), with a hover × inside its own padding.
 pub fn composer_chips(s: &State) -> Option<El> {
     if !has_chips(s) { return None; }
     // The strip has no motion of its own (`.composer-pastes`, `.composer-images`): each chip settles in by itself.
     let mut strip = row().key("composer-chips").w_full().gap(8.0).center_y().flex_wrap().transition(rune::Transition::none());
+    let file_only = s.composer.images.iter().any(|_| file_only(s));
     let pending: Vec<String> = s.composer.images.iter().map(|image| crate::image_store::pending_key(image.id)).collect();
     let shown: Vec<(usize, String)> = pending.iter().enumerate().filter(|(_, key)| s.images.picture(key).is_some()).map(|(at, key)| (at, key.clone())).collect();
     for (at, image) in s.composer.images.iter().enumerate() {
         strip = strip.child(settling(composer_image_tile(s, image, &shown, at)));
+        if file_only {
+            strip = strip.child(settling(text(FILE_ONLY_HINT).key(format!("image-file-only-{at}")).font(theme::label()).color(s.theme.warn).wrap().max_w(420.0).center_y()));
+        }
     }
     for paste in &s.composer.pastes {
         let id = paste.id.clone();
@@ -319,7 +335,8 @@ fn composer_image_tile(s: &State, image: &awui_view::images::PendingImage, shown
     let id = image.id as i64;
     let ordinal = at + 1;
     let picture = s.images.picture(&crate::image_store::pending_key(image.id));
-    let mut face = rune::el().key(format!("image-chip-{id}-face")).role("button").label(format!("View image #{ordinal}")).focusable(true).w_full().h_full().cursor(rune::Cursor::ZoomIn);
+    let blind = file_only(s);
+    let mut face = rune::el().key(format!("image-chip-{id}-face")).role("button").label(if blind { format!("View image #{ordinal}. {FILE_ONLY_HINT}") } else { format!("View image #{ordinal}") }).focusable(true).w_full().h_full().cursor(rune::Cursor::ZoomIn);
     if let Some(picture) = picture {
         face = face.pixels_fit(&picture.pixels, rune::SurfaceFit::Fill).hover_brightness(0.90).hover_scale(1.04);
     }

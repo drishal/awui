@@ -163,10 +163,8 @@ pub fn body_for<'a>(text: &'a str, mode: &'a str, images: &'a [awui_api::endpoin
     awui_api::endpoints::SendBody { text, mode, images, attachments, compact_first }
 }
 
-/// Build a pending image from raw bytes we loaded from disk or the clipboard PNG. Returns the
-/// client-side error string for the same rejections the web `prepareImage` performs (images.ts):
-/// wrong type and over the byte cap. PNG and JPEG pass through when they fit; anything larger or
-/// another type is rejected rather than silently transcoded (no canvas in the native host).
+/// Prepare one image for the model. Small originals keep their encoding. A larger one is
+/// decoded once, resized to Pi's 2000px bound, then sent as PNG or bounded JPEG, like images.ts.
 pub fn prepare_image(mime: &str, bytes: &[u8], width: Option<f64>, height: Option<f64>, ids: &mut PendingImageIds) -> Result<PendingImage, String> {
     let mime_type = match mime {
         "image/png" => ImageMimeType::Png,
@@ -175,12 +173,59 @@ pub fn prepare_image(mime: &str, bytes: &[u8], width: Option<f64>, height: Optio
         "image/webp" => ImageMimeType::Webp,
         other => return Err(format!("Images must be PNG, JPEG, GIF, or WebP ({other} is not)")),
     };
-    if bytes.len() as u64 > awui_view::images::MAX_IMAGE_BYTES {
-        return Err("That image is larger than 5 MB".into());
+    let small = base64(bytes).len() <= encode_len_budget()
+        && width.zip(height).is_some_and(|(width, height)| width <= 2000.0 && height <= 2000.0);
+    if small {
+        return Ok(PendingImage { id: ids.take(), mime_type, data: base64(bytes), width, height });
     }
-    let data = base64(bytes);
-    let id = ids.take();
-    Ok(PendingImage { id, mime_type, data, width, height })
+    let decoded = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
+        .map_err(|_| "That file is not an image this client can read".to_string())?
+        .decode().map_err(|_| "That file is not an image this client can read".to_string())?;
+    let small = decoded.thumbnail(awui_view::images::MAX_SIDE, awui_view::images::MAX_SIDE);
+    let (width, height) = (small.width(), small.height());
+    let png = write_encoded(&small, image::ImageFormat::Png, None)?;
+    if encode_len(&png) <= encode_len_budget() {
+        return Ok(PendingImage { id: ids.take(), mime_type: ImageMimeType::Png, data: base64(&png), width: Some(width as f64), height: Some(height as f64) });
+    }
+    for quality in [88, 76, 64, 52, 40] {
+        let jpeg = write_encoded(&small, image::ImageFormat::Jpeg, Some(quality))?;
+        if encode_len(&jpeg) <= encode_len_budget() {
+            return Ok(PendingImage { id: ids.take(), mime_type: ImageMimeType::Jpeg, data: base64(&jpeg), width: Some(width as f64), height: Some(height as f64) });
+        }
+    }
+    // High-frequency detail may not compress at an acceptable quality. Shrink
+    // progressively rather than upscaling or truncating the original.
+    for side in [1600, 1200, 900, 640, 480, 320] {
+        let smaller = small.thumbnail(side, side);
+        for quality in [76, 52] {
+            let jpeg = write_encoded(&smaller, image::ImageFormat::Jpeg, Some(quality))?;
+            if encode_len(&jpeg) <= encode_len_budget() {
+                return Ok(PendingImage { id: ids.take(), mime_type: ImageMimeType::Jpeg, data: base64(&jpeg), width: Some(smaller.width() as f64), height: Some(smaller.height() as f64) });
+            }
+        }
+    }
+    Err("That image is too large, even after shrinking it".into())
+}
+
+
+/// 4.5 MiB of base64 corresponds to 3,375,000 bytes decoded.
+fn encode_len_budget() -> usize { 4_718_592 }
+
+fn encode_len(bytes: &[u8]) -> usize { base64(bytes).len() }
+
+fn write_encoded(image: &image::DynamicImage, format: image::ImageFormat, quality: Option<u8>) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder as _;
+    let mut out = std::io::Cursor::new(Vec::new());
+    match format {
+        image::ImageFormat::Png => image::codecs::png::PngEncoder::new(&mut out).write_image(image.as_bytes(), image.width(), image.height(), image.color().into()),
+        image::ImageFormat::Jpeg => {
+            let rgb = image.to_rgb8();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.unwrap_or(85)).write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ColorType::Rgb8.into())
+        }
+        _ => return Err("Unsupported image encoding".into()),
+    }
+    .map_err(|_| "That image could not be encoded".to_string())?;
+    Ok(out.into_inner())
 }
 
 /// Read PNG dimensions from the IHDR without a decoder dependency: width and height are the two
@@ -230,6 +275,7 @@ pub fn new_key() -> String {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
     use super::*;
 
     #[test]
@@ -290,7 +336,36 @@ mod tests {
         let big = vec![0u8; (awui_view::images::MAX_IMAGE_BYTES + 1) as usize];
         assert!(prepare_image("image/png", &big, None, None, &mut ids).is_err());
         assert!(prepare_image("image/tiff", b"x", None, None, &mut ids).is_err());
-        let ok = prepare_image("image/png", b"smol", Some(2.0), Some(2.0), &mut ids).expect("small png");
+        let ok = prepare_image("image/png", b"\x89PNG\r\n\x1a\nsmall", Some(2.0), Some(2.0), &mut ids).expect("small png");
+        let too_wide = {
+            let mut encoded = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgba8(2400, 800).write_to(&mut encoded, image::ImageFormat::Png).expect("wide image");
+            encoded.into_inner()
+        };
+        let prepared = prepare_image("image/png", &too_wide, Some(2400.0), Some(800.0), &mut ids).expect("downscaled model image");
+        assert!(prepared.width.unwrap() <= 2000.0 && prepared.height.unwrap() <= 2000.0, "the prepared copy is bounded");
+        assert!(prepared.data.len() <= 4_718_592, "base64 is within Pi's 4.5 MiB bound");
+        let decoded = image::ImageReader::new(std::io::Cursor::new(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, prepared.data).unwrap())).with_guessed_format().unwrap().decode().unwrap();
+        assert!(decoded.width() <= 2000 && decoded.height() <= 2000);
         assert_eq!(ok.id, 1.0);
+    }
+
+    #[test]
+    fn a_large_noisy_image_becomes_a_bounded_jpeg_not_an_unbounded_original() {
+        let mut rng = 0x1234_5678u32;
+        let pixels = (0..2500u32 * 2000 * 3).map(|_| { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); (rng >> 24) as u8 }).collect::<Vec<_>>();
+        let source = image::ImageBuffer::<image::Rgb<u8>, Vec<u8>>::from_raw(2500, 2000, pixels).expect("noise image");
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(source).write_to(&mut encoded, image::ImageFormat::Jpeg).expect("original JPEG");
+        let prepared = prepare_image("image/jpeg", &encoded.into_inner(), Some(2500.0), Some(2000.0), &mut PendingImageIds::new()).expect("bounded inline copy");
+        assert_eq!(prepared.mime_type, ImageMimeType::Jpeg);
+        assert!(prepared.data.len() <= 4_718_592);
+        assert!(prepared.width.unwrap() <= 2000.0 && prepared.height.unwrap() <= 2000.0);
+    }
+
+    #[test]
+    fn an_unreadable_or_unsupported_original_never_becomes_an_attachment() {
+        assert!(prepare_image("image/png", b"not a real image", Some(5000.0), Some(5000.0), &mut PendingImageIds::new()).is_err());
+        assert!(prepare_image("image/tiff", b"\x89PNG\r\n\x1a\n", None, None, &mut PendingImageIds::new()).is_err());
     }
 }

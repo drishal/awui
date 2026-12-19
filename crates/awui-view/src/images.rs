@@ -6,9 +6,9 @@
 use serde::{Deserialize, Serialize};
 
 /// The canvas redraw's maximum width or height.
-pub const MAX_SIDE: u32 = 2048;
-/// The per-image byte cap after any host-side downscaling.
-pub const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
+pub const MAX_SIDE: u32 = 2000;
+/// The per-image original file cap; inline preparation has a tighter base64 bound.
+pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 /// The types both harnesses and the major providers accept.
 pub const IMAGE_MIME_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 

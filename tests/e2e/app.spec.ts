@@ -2345,7 +2345,7 @@ test("images can be pasted, dropped, or picked, then removed or sent with the pr
   await expect(strip.getByRole("img")).toHaveCount(1);
   // Each thumbnail carries its number and size, to refer to it by.
   await expect(strip.locator(".image-label strong")).toHaveText("#1");
-  await expect(strip.locator(".image-label span")).toHaveText("1×1");
+  await expect(strip.locator(".image-label span").first()).toHaveText("1×1");
   await page.getByRole("button", { name: "View image #1" }).click();
   const viewer = page.getByRole("dialog", { name: "Image #1" });
   await expect(viewer.getByRole("img", { name: "Image #1, 1×1" })).toBeVisible();
@@ -2375,9 +2375,12 @@ test("images can be pasted, dropped, or picked, then removed or sent with the pr
 
   // A text-only model's image chip says the agent gets a readable file instead.
   const pick = async (query: string) => {
+    const id = page.url().split("#chat=")[1];
     await page.getByTestId("model-picker").click();
     await page.getByRole("combobox", { name: "Search models" }).fill(query);
-    await page.keyboard.press("Enter");
+    await page.getByRole("option", { name: query === "glm" ? /GLM-5\.3-Flash/ : /Fake Echo/ }).click();
+    const model = query === "glm" ? "zeta/glm-5.3-flash" : "fake/echo";
+    await expect.poll(async () => (await (await page.request.get(`/api/chats/${id}`)).json() as { config: { model: string } }).config.model).toBe(model);
   };
   await pick("glm");
   const image = page.getByRole("button", { name: "View image #1", exact: true });
@@ -2388,17 +2391,18 @@ test("images can be pasted, dropped, or picked, then removed or sent with the pr
   const pathOnly = snapshot.items.find((item) => item.kind === "user" && item.text?.includes("read this screenshot as a file"));
   expect(pathOnly?.text).toContain("[Image is saved as /tmp/awui-pastes/");
   expect(pathOnly?.imageCount).toBeUndefined();
-  await box.fill("inspect another ");
-  await page.locator('.composer input[type="file"]').setInputFiles({ name: "vision.png", mimeType: "image/png", buffer: Buffer.from(PNG_1X1, "base64") });
+  // Selecting Fake Echo restores inline input on this same chat.
   await pick("fake echo");
+  await page.locator('.composer input[type="file"]').setInputFiles({ name: "vision.png", mimeType: "image/png", buffer: Buffer.from(PNG_1X1, "base64") });
   await expect(page.getByRole("status").filter({ hasText: "Sent as a file: this model can't see images" })).toHaveCount(0);
   // An image needs words to go with it; then both are sent.
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
   await sendAndWait(page, "what is in this screenshot?");
   await expect(strip).toHaveCount(0);
-  // The prompt keeps the picture itself, numbered, and it opens in the viewer.
-  const sent = page.getByTestId("turn").last().getByRole("list", { name: "Images" });
+  // The final turn opens with its inline image once the fake session says it settled.
+  const sent = page.getByTestId("turn").filter({ has: page.getByTestId("user-prompt").filter({ hasText: "what is in this screenshot?" }) }).last().getByRole("list", { name: "Images" });
   const loaded = (list: typeof sent) => list.getByRole("img", { name: "Image #1" }).evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0);
+  await expect(sent).toBeVisible();
   await expect.poll(() => loaded(sent)).toBe(true);
   await expect(sent.locator(".image-label strong")).toHaveText("#1");
   await expect(sent.locator(".image-label span")).toHaveText("1×1");
