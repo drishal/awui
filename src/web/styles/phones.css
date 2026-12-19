@@ -385,11 +385,6 @@ body {
     animation: none;
   }
 
-  /* Let go of a sheet short of dismissing it, and it springs back up. */
-  .dialog-body {
-    transition: transform var(--dur-spring) var(--spring);
-  }
-
   .sheet-grip {
     position: sticky;
     top: 0;
@@ -523,11 +518,5 @@ body {
   .action-sheet-icon {
     display: inline-flex;
     color: var(--muted-text);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .dialog-body {
-    transition: none;
   }
 }

@@ -61,7 +61,7 @@ describe("morph", () => {
 });
 
 describe("a title's arrival", () => {
-  const header = (top: number) => ({ getAnimations: () => [], getBoundingClientRect: () => ({ left: 0, top, width: 200, height: 22 }), animate: vi.fn() }) as unknown as HTMLElement & { animate: ReturnType<typeof vi.fn> };
+  const header = (top: number) => ({ getAnimations: () => [], getBoundingClientRect: () => ({ left: 0, top, width: 200, height: 22 }), animate: vi.fn(() => ({})) }) as unknown as HTMLElement & { animate: ReturnType<typeof vi.fn> };
 
   it("flies only from within reach, and settles in place from further away", () => {
     expect(withinReach(box(0, 300, 100, 18), box(0, 44, 200, 22), TITLE_REACH_PX)).toBe(true);

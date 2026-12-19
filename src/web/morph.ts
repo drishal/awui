@@ -7,6 +7,8 @@
 // once, instead of by every caller. The boxes are kept a couple of seconds at most: a handoff nobody
 // claims must not make an unrelated mount glide later.
 
+import { springFrames } from "./spring-flight.js";
+
 export interface Box {
   left: number;
   top: number;
@@ -33,7 +35,8 @@ export function tokenMs(el: Element, name: string, fallback: number): number {
 /** No motion at all: the browser cannot animate an element, or the user asked for none. */
 export function motionOff(): boolean {
   if (typeof Element === "undefined" || typeof Element.prototype.animate !== "function") return true;
-  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  return document.documentElement?.hasAttribute("data-fluid-effects") === false ||
+    (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
 }
 
 /**
@@ -122,30 +125,77 @@ export function land(key: string, el: HTMLElement | null, opts: LandOptions = {}
   return glide(from, el, { ...opts, id: opts.id ?? `morph:${key.split(":")[0]}` });
 }
 
+// The layout target survives a reflow. Only the old transform belongs to the painted pose.
+// Seek the outgoing animation back 1 ms before cancelling to read its instantaneous speed,
+// including a previous reversal, without keeping a frame sampler alive.
+const destinations = new WeakMap<Animation, Box>();
+
+function freeze(el: HTMLElement, id: string, bottom: boolean) {
+  const run = el.getAnimations().find(a => a.id === id && a.playState === "running");
+  const base = run && destinations.get(run);
+  if (!run || !base) return;
+  const matrix = () => new DOMMatrixReadOnly(getComputedStyle(el).transform);
+  const pose = matrix();
+  const height = el.getBoundingClientRect().height;
+  const time = Number(run.currentTime);
+  const dt = Math.min(1, time);
+  if (dt > 0) run.currentTime = time - dt;
+  const before = matrix();
+  const previousHeight = el.getBoundingClientRect().height;
+  return {
+    box: { width: base.width, left: base.left + pose.m41, top: base.top + pose.m42 + (bottom ? base.height - height : 0), height },
+    vh: dt > 0 ? (height - previousHeight) * 1000 / dt : 0,
+    vx: dt > 0 ? (pose.m41 - before.m41) * 1000 / dt : 0,
+    vy: dt > 0 ? (pose.m42 - before.m42) * 1000 / dt : 0,
+  };
+}
+
 /**
  * Glide `el` from a box the caller measured itself, for a move whose two ends live in one screen and so
  * need no handoff: a list's highlight travelling to the row that became active, a row's head opening into
  * the card beneath it. Same cancel-and-restart rules as `land`.
  */
 export function glide(from: Box, el: HTMLElement | null, opts: LandOptions = {}): Animation | null {
-  if (!el || motionOff()) return null;
-  // One id for every glide, so a second move of the same element takes over from the first instead of
-  // stacking two transforms on it. A caller may name its own (land does: the handoff key names the glide).
-  const id = opts.id ?? `morph:glide`;
+  if (!el) return null;
+  const id = opts.id ?? "morph:glide";
+  const off = motionOff();
+  const frozen = off ? undefined : freeze(el, id, opts.anchor === "bottom");
   cancelMove(el, id);
+  if (off) {
+    if (opts.while) el.classList.remove(opts.while);
+    return null;
+  }
   const to = el.getBoundingClientRect();
-  const move = flight(from, to, opts.height === true, opts.anchor);
-  if (!move) return null;
-  const easing = getComputedStyle(el).getPropertyValue(opts.spring ? "--spring" : "--ease-out").trim() || "ease-out";
+  const start = frozen?.box ?? from;
+  const move = flight(start, to, opts.height === true, opts.anchor);
+  if (!move) {
+    if (opts.while) el.classList.remove(opts.while);
+    return null;
+  }
   const hold = opts.while;
   if (hold) el.classList.add(hold);
-  const run = el.animate(
-    [
-      { transform: `translate(${move.dx}px, ${move.dy}px)`, ...(move.dh ? { height: `${from.height}px` } : {}), ...opts.from },
-      { transform: "none", ...(move.dh ? { height: `${to.height}px` } : {}) },
-    ],
-    { id, duration: opts.duration ?? 420, delay: opts.delay ?? 0, easing, fill: "backwards" },
-  );
+  const frame = (x: number, y: number, height: number): Keyframe => ({
+    transform: x || y ? `translate(${x}px, ${y}px)` : "none",
+    ...(move.dh ? { height: `${height}px` } : {}),
+  });
+  let frames = [{ ...frame(move.dx, move.dy, start.height), ...opts.from }, frame(0, 0, to.height)];
+  let duration = opts.duration ?? 420;
+  let easing = getComputedStyle(el).getPropertyValue(opts.spring ? "--spring" : "--ease-out").trim() || "ease-out";
+  if (frozen) {
+    // Long flights amplify integration error. Subdivide each sample to avoid
+    // numerical damping of the landing while keeping the same spring and clock.
+    const axis = (x: number, v: number) => springFrames(x, v, 4);
+    const xs = axis(start.left - to.left, frozen.vx);
+    const dy = start.top - to.top + (opts.anchor === "bottom" ? start.height - to.height : 0);
+    const ys = axis(dy, frozen.vy);
+    const hs = axis(move.dh ? start.height - to.height : 0, move.dh ? frozen.vh : 0);
+    const count = Math.max(xs.length, ys.length, hs.length);
+    frames = Array.from({ length: count }, (_, i) => frame(xs[i]?.x ?? 0, ys[i]?.x ?? 0, to.height + (hs[i]?.x ?? 0)));
+    duration = (count - 1) * 1000 / 120;
+    easing = "linear";
+  }
+  const run = el.animate(frames, { id, duration, delay: frozen ? 0 : opts.delay ?? 0, easing, fill: "backwards" });
+  destinations.set(run, to);
   if (hold) run.onfinish = run.oncancel = () => el.classList.remove(hold);
   return run;
 }

@@ -44,9 +44,9 @@ export function Dialog({ title, subtitle, onClose, children, className, closeLoc
   const closeLockedRef = useRef(closeLocked);
   closeLockedRef.current = closeLocked;
   const finish = () => {
-    if (closing.current || closeLockedRef.current) return;
+    if (closing.current || closeLockedRef.current) return false;
     closing.current = true;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { onCloseRef.current(); return; }
+    if (motionOff()) { onCloseRef.current(); return; }
     setLeaving(true);
     const generation = ++deadline.current;
     window.setTimeout(() => { if (generation === deadline.current) onCloseRef.current(); }, 120);

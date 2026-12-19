@@ -39,6 +39,33 @@ test("a session switch has one delayed loader and no triple exposure", async ({ 
   await expect(page.getByTestId("user-prompt").filter({ hasText: "loader first session" })).toBeVisible();
 });
 
+test("a reversed selection starts where the moving wash was painted", async ({ page }) => {
+  await openSessions(page, "reverse");
+  const wash = sidebar(page).locator(".session-sublist").last().locator(".session-active-bg");
+  const home = (await wash.boundingBox())!.y;
+  await row(page, "reverse first session").click();
+  const before = await wash.evaluate(el => {
+    const run = el.getAnimations().find(a => a.id === "morph:session-active")!;
+    run.playbackRate = 0;
+    run.currentTime = 40;
+    return el.getBoundingClientRect().y;
+  });
+  expect(Math.abs(before - home)).toBeGreaterThan(2);
+  await row(page, "reverse third session").click();
+  const [start, next] = await wash.evaluate(el => {
+    const run = el.getAnimations().find(a => a.id === "morph:session-active")!;
+    run.currentTime = 0;
+    const y = el.getBoundingClientRect().y;
+    run.currentTime = 8;
+    const next = el.getBoundingClientRect().y;
+    run.finish();
+    return [y, next] as const;
+  });
+  expect(Math.abs(start - before)).toBeLessThan(1);
+  expect((next - start) * (before - home)).toBeGreaterThan(0);
+  await expect.poll(async () => Math.abs((await wash.boundingBox())!.y - home)).toBeLessThan(1);
+});
+
 test("selection glides and the session title lands in the header, without replaying row entrances", async ({ page }) => {
   await openSessions(page, "glide");
   const list = sidebar(page).locator(".session-sublist").last();
