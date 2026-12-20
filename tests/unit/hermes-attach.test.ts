@@ -197,7 +197,7 @@ describe("a Hermes home whose gateway is running", () => {
     await until(() => chat.snapshot().pending.length === 1);
     // With a picture: the list shows only the text, and the row that opens the turn shows the count.
     await chat.send("and then this", "followUp", [{ mimeType: "image/png", data: "iVBORw0KGgo=" }]);
-    expect(chat.snapshot().queue).toEqual({ steering: [], followUp: ["and then this"] });
+    expect(chat.snapshot().queue).toEqual({ ids: expect.any(Array), steering: [], followUp: ["and then this"] });
     expect(chat.snapshot().items.some((i) => i.kind === "user" && i.text === "and then this")).toBe(false);
     const request = chat.snapshot().pending[0];
     chat.answer(request?.id as string, { kind: "select", value: "once" });
@@ -219,7 +219,7 @@ describe("a Hermes home whose gateway is running", () => {
     const submits = canonical().filter((call) => call.name === "prompt.submit");
     expect(submits.map((call) => [call.params.text, call.params.queued])).toEqual([["ask please", true], ["reject this", true], ["and then this", true]]);
     // Never a silent demotion: the text waits as a follow-up and the chat says the steer was refused.
-    expect(chat.snapshot().queue).toEqual({ steering: [], followUp: ["reject this", "and then this"] });
+    expect(chat.snapshot().queue).toEqual({ ids: expect.any(Array), steering: [], followUp: ["reject this", "and then this"] });
     expect(chat.snapshot().items.some((i) => i.kind === "notice" && i.level === "warning" && i.text.includes("Could not steer"))).toBe(true);
     expect(chat.snapshot().items.some((i) => i.kind === "user" && i.text === "reject this")).toBe(false);
     const request = chat.snapshot().pending[0];

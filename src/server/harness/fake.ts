@@ -676,6 +676,7 @@ class FakeLiveChat implements LiveChat {
     if (!wanted) return [];
     return [
       { phase: "Plan", text: "Read the code", status: "completed" },
+      { phase: "Implement", text: "Ship the change", status: "in_progress" },
       { phase: "Verify", text: "Run the tests", status: "pending" },
     ];
   }

@@ -147,8 +147,8 @@ describe("opencode adapter (scripted server)", () => {
     await chat.send("also this", "steer");
     await chat.send("and then that", "followUp");
     await until(() => chat.snapshot().queue.steering.length + chat.snapshot().queue.followUp.length === 2);
-    expect(chat.snapshot().queue).toEqual({ steering: ["also this"], followUp: ["and then that"] });
-    await until(() => chat.status === "idle" && answered(chat, "Echo: and then that"), 15_000);
+    expect(chat.snapshot().queue).toEqual({ ids: expect.any(Array), steering: ["also this"], followUp: ["and then that"] });
+        await until(() => chat.status === "idle" && answered(chat, "Echo: and then that"), 15_000);
     expect(prompts(chat)).toEqual(["slow please", "also this", "and then that"]);
     expect(answered(chat, "Steered: also this")).toBe(true);
     expect(chat.snapshot().queue).toEqual({ steering: [], followUp: [] });
