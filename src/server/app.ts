@@ -3044,6 +3044,7 @@ export async function createApp(deps: AppDeps) {
     const usedBy = routines.all().filter((routine) => routine.botId === req.params.id);
     if (usedBy.length > 0) throw new ChatError(409, "bot_in_use", `"${usedBy[0]?.name ?? "A routine"}" still runs as this bot; remove the bot from the routine first`);
     await board().deleteBot(req.params.id);
+        await orchestration.forgetBot(req.params.id);
     // Its threads keep the tag, and their next send says "Deleted bot" with no memory text.
     await manager.refreshBotContracts();
     res.json({ ok: true });

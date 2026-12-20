@@ -96,7 +96,9 @@ describe("workspace feature flows", () => {
     const id = renderTool?.kind === "tool" ? renderTool.htmlRender?.id : undefined;
     expect(id).toMatch(/^[0-9a-f]{32}$/);
     const preview = await agent.post(`/api/chats/${snapshot.chatId}/html-render/${id}/preview`).send({ appearance: "dark", theme: { "--bg": "#111827", "--text": "#ffffff", "--accent": "#89b4fa" } });
-    expect(preview.status).toBe(200);
+
+        expect(preview.status).toBe(200);
+
     expect(preview.body.width).toBe(1280);
     expect(preview.body.height).toBe(900);
     const image = await agent.get(`/api/images/${preview.body.id}`);

@@ -446,7 +446,10 @@ export class BoardStoreImpl implements BoardStore {
     await this.ensureSchema();
     const file = this.runtimeFile(roomId);
     const text = `${JSON.stringify(runtime, null, 2)}\n`;
-    await this.serializedWrite(file, () => writeAtomicFile(file, text));
+    await this.serializedWrite(file, async () => {
+      await fs.mkdir(this.roomDir(roomId), { recursive: true, mode: 0o700 });
+      await writeAtomicFile(file, text);
+    });
   }
 
   async readRuntime(roomId: string): Promise<StoredRuntime | null> {
