@@ -116,8 +116,8 @@ import { isPaletteKey, type PaletteItem } from "./palette.js";
 import { projectScoped } from "./harness-policy.js";
 import { isBusy, wakeLabel } from "./session-groups.js";
 import { pendingImage, sentAttachments, type PendingImage } from "./images.js";
-
-import { MAIN_MIN, PANE_MIN, layoutPanes, usePaneWidths } from "./pane-widths.js";
+import { CONTEXT_ROW_MIN } from "./context-panel-layout.js";
+import { DOCK_GAP, MAIN_MIN, PANE_MIN, layoutPanes, usePaneWidths } from "./pane-widths.js";
 import { useHeaderOrder } from "./header-order.js";
 import { PaneResizer } from "./components/PaneResizer.js";
 import { HeaderTools } from "./components/HeaderTools.js";
@@ -359,7 +359,7 @@ export function App() {
   // No whole-surface swap: the terminal and the GitHub panel are panes with their own arrival, and both still move
   // while a run streams (a view transition would not start then).
   const openTool = (kind: "terminal" | "github" | null, ws = workspace) => {
-    if (kind === null) setToolPanel(null);
+    if (kind === null) { setContextSlot("work"); setToolPanel(null); }
     else {
       activateWork("work");
       setToolWorkspace(ws);
@@ -411,7 +411,7 @@ export function App() {
   const [chatSearch, setChatSearch] = useState<string | null>(null);
   /** A file viewer: open, on a file (and a line) or on its "Go to file" box. */
   const [viewer, setViewer] = useState<{ request: FileRequest | null } | null>(null);
-  useFileRequests((request) => { setReadingDocument(null); setViewer({ request }); });
+  useFileRequests((request) => { activateWork("work"); setReadingDocument(null); setViewer({ request }); });
   /** Deliberately read a supported project document beside the conversation (not an implicit second chat). */
   const [readingDocument, setReadingDocument] = useState<{ workspaceId: string; path: string | null } | null>(null);
   useDocumentRequests((path) => { if (chat) { activateWork("document"); setViewer(null); setReadingDocument({ workspaceId: chat.workspace.id, path }); } });
@@ -432,19 +432,26 @@ export function App() {
   const [wide, setWide] = useState(() => window.matchMedia(SPLIT_QUERY).matches);
   const contextRow = useRef<HTMLDivElement | null>(null);
   const [contextFits, setContextFits] = useState(false);
+  const [contextFitsAt, setContextFitsAt] = useState(0);
   useLayoutEffect(() => {
     const row = contextRow.current;
-    if (!row) return;
+    const main = row?.parentElement;
+    if (!row || !main) return;
     const measure = () => {
-      // Both the media query and the real row must fit. Measure before Context takes width to avoid oscillation.
-      const fits = window.innerWidth >= 820 && row.clientWidth >= 604;
+      // The parent is free of the right-hand reservation. Measuring the row itself after opening
+      // Context would make the fit gate consume the chat's minimum a second time.
+      const width = main.clientWidth;
+      setContextFitsAt(width);
+      const fits = window.innerWidth >= 820 && width >= CONTEXT_ROW_MIN;
       setContextFits(fits);
       if (fits) setContextSheet(false);
     };
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(row);
-    return () => observer.disconnect();
+    observer.observe(main);
+    const query = window.matchMedia("(min-width: 820px)");
+    query.addEventListener("change", measure);
+    return () => { observer.disconnect(); query.removeEventListener("change", measure); };
   }, [chat?.chatId]);
   const contextSuspended = contextOpen && contextSlot === "work" && (toolPanel !== null || side !== null || readingDocument !== null || viewer !== null);
   const contextVisible = contextOpen && !contextSuspended && contextFits;
@@ -453,20 +460,20 @@ export function App() {
   const returnContextFocus = () => (contextOpener.current?.isConnected ? contextOpener.current : document.querySelector<HTMLButtonElement>(".head-context"))?.focus({ preventScroll: true });
   const closeContext = () => {
     setContextOpen(false);
+    // Closing the right slot reveals the work that was parked behind it. It does not destroy either surface.
+    setContextSlot(toolPanel !== null || side !== null || readingDocument !== null || viewer !== null ? "work" : "context");
     save("context.open", false);
     if (contextFits) returnContextFocus();
     else setContextSheet(false);
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!contextVisible) return;
     const key = (event: KeyboardEvent) => {
       // Owned pickers and dialogs get first refusal; the shell handles Escape everywhere else.
       if (event.key !== "Escape" || event.defaultPrevented || !(event.target instanceof Element) || !contextRef.current?.contains(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
-      setContextOpen(false);
-      save("context.open", false);
-      returnContextFocus();
+      closeContext();
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
@@ -479,12 +486,12 @@ export function App() {
     }
   }, [contextVisible, contextPane.motion, contextPane.render]);
   useEffect(() => {
-    if (!contextSheet) setContextSlot("context");
+    if (!contextSheet && toolPanel === null && side === null && readingDocument === null && viewer === null) setContextSlot("context");
     setContextSheet(false);
-    setContextSlot("context");
   }, [chat?.chatId]);
-  useEffect(() => {
-    // Closing the last work returns the saved Context. Choosing another parked work pane still owns the slot.
+  useLayoutEffect(() => {
+    // Only work's explicit close changes the selected slot. Suspending a live terminal or side chat
+    // must not flip this selection back to Context from an effect.
     if (contextSlot === "work" && toolPanel === null && side === null && readingDocument === null && viewer === null) setContextSlot("context");
   }, [contextSlot, toolPanel, side, readingDocument, viewer]);
   const workVisible = contextSlot === "work" && (toolPanel !== null || side !== null || readingDocument !== null || viewer !== null);
@@ -506,23 +513,23 @@ export function App() {
     const measure = () => {
       const el = document.querySelector<HTMLElement>(".context-work");
       if (!el) return;
+      const contextReservation = contextVisible ? (document.querySelector<HTMLElement>(".context-panel-host.is-desktop-host")?.offsetWidth ?? 220 + DOCK_GAP * 2) : 0;
+      const width = contextVisible ? contextFitsAt - contextReservation : el.clientWidth;
       const openKinds = [side ? "side" : null, toolPanel ? "work" : null, readingDocument ? "document" : null].filter((kind) => kind !== null);
       const usedMinimum = openKinds.reduce((sum, kind) => sum + (kind === "work" ? PANE_MIN[toolPanel ?? "terminal"] : PANE_MIN[kind as "side" | "document"]) + 24, MAIN_MIN);
-      const overflows = openKinds.length > 1 && el.clientWidth < usedMinimum;
-      const next = { width: el.clientWidth, workOverflow: overflows };
+      const overflows = openKinds.length > 1 && width < usedMinimum;
+      const next = { width, workOverflow: overflows };
       setMainWorkBounds((current) => current.width === next.width && current.workOverflow === next.workOverflow ? current : next);
     };
     measure();
-    const observer = new ResizeObserver(measure);
-    const el = document.querySelector<HTMLElement>(".context-work");
-    if (el) observer.observe(el);
-    return () => observer.disconnect();
-  }, [wide, side, toolPanel, readingDocument, mainWorkBounds.width]);
+    // React re-runs this effect for slot, pane-width and viewport changes.
+    // A separate observer can measure the previous Context reservation.
+  });
   const openKinds = [side ? "side" : null, toolPanel ? "work" : null, readingDocument ? "document" : null].filter((kind): kind is "side" | "work" | "document" => kind !== null);
   // Activity is recorded when a slot first opens, not on every render. Sort a clone: the DOM order stays existing.
   const workLayout = layoutPanes({ viewportWidth: window.innerWidth, availableWidth: mainWorkBounds.width, mainMinimum: MAIN_MIN, panes: (!wide ? openKinds.filter((kind) => kind !== "side") : openKinds).map((kind) => { const pane = kind === "work" ? toolPanel ?? "terminal" : kind; return { kind: pane, width: PANE_MIN[pane], minimum: PANE_MIN[pane], activeAt: workActivation.current.get(kind) }; }) });
   const crowdedKinds = new Set(workLayout.hidden);
-  const mainHiddenByWork = mainWorkBounds.workOverflow && workLayout.hidden.length > 0;
+  const mainHiddenByWork = !contextVisible && mainWorkBounds.workOverflow && workLayout.hidden.length > 0;
   const visibleToolPanel = window.innerWidth < 820 ? toolPanel : crowdedKinds.has(toolPanel ?? "terminal") ? null : toolPanel;
   // The panes below are all derived from one measured-row layout before their presence hooks run.
   const visibleReadingDocument = window.innerWidth < 820 ? readingDocument : crowdedKinds.has("document") ? null : readingDocument;
@@ -1834,6 +1841,7 @@ export function App() {
     if (!target) return;
     try {
       const { snapshot } = await fetchSession(s, target);
+      activateWork("side");
       setSide((v) => ({ initial: snapshot, n: (v?.n ?? 0) + 1 }));
     } catch (e) {
       fail(e);
@@ -1857,7 +1865,7 @@ export function App() {
   const openChatById = async (chatId: string) => {
     try {
       const snapshot = await api<ChatSnapshot>(`/api/chats/${chatId}`);
-      if (wide) setSide((v) => ({ initial: snapshot, n: (v?.n ?? 0) + 1 }));
+      if (wide) { activateWork("side"); setSide((v) => ({ initial: snapshot, n: (v?.n ?? 0) + 1 })); }
       else showChat(snapshot, { newTab: true });
     } catch (e) {
       fail(e);
@@ -1874,7 +1882,7 @@ export function App() {
       showStart();
       return;
     }
-    if (wide) setSide((v) => ({ initial: snapshot, n: (v?.n ?? 0) + 1 }));
+    if (wide) { activateWork("side"); setSide((v) => ({ initial: snapshot, n: (v?.n ?? 0) + 1 })); }
     else showChat(snapshot, { newTab: false });
   };
 
@@ -2237,7 +2245,7 @@ export function App() {
     const result = await api<SecondOpinionResult>(`/api/chats/${chat.chatId}/second-opinion`, { body: { turn, harness, ...(ask ? { ask } : {}) } });
     setOpinions((list) => [result.opinion, ...list.filter((opinion) => opinion.id !== result.opinion.id)]);
     setOpinionTurn(null);
-    if (wide) setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 }));
+    if (wide) { activateWork("side"); setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 })); }
     else showChat(result.snapshot, { newTab: true });
   };
 
@@ -2246,7 +2254,7 @@ export function App() {
     if (!chat || sideThreadTurn === null) return;
     const result = await api<SideThreadResult>(`/api/chats/${chat.chatId}/side`, { body: { turn: sideThreadTurn, question }, idempotencyKey: idempotencyKey() });
     setSideThreadTurn(null);
-    if (wide) setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 }));
+    if (wide) { activateWork("side"); setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 })); }
     else showChat(result.snapshot, { newTab: true });
   };
 
@@ -2264,7 +2272,7 @@ export function App() {
         ...(command.arg ? { idempotencyKey: idempotencyKey() } : {}),
       });
       setBanner(null);
-      if (wide) setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 }));
+      if (wide) { activateWork("side"); setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 })); }
       else showChat(result.snapshot, { newTab: true });
       return true;
     } catch (e) {
@@ -2511,7 +2519,7 @@ export function App() {
         run: () => void openSession(x),
       });
     });
-    items.push({ id: "open-file", section: "Work", label: "Open a file…", hint: searchWorkspace?.name, keywords: "view read go to", disabled: searchWorkspace ? undefined : "Choose a project first", run: () => setViewer({ request: null }) });
+    items.push({ id: "open-file", section: "Work", label: "Open a file…", hint: searchWorkspace?.name, keywords: "view read go to", disabled: searchWorkspace ? undefined : "Choose a project first", run: () => { activateWork("work"); setViewer({ request: null }); } });
     items.push({
       id: "search",
       section: "Work",
@@ -2656,7 +2664,7 @@ export function App() {
     if (!chat) return;
     try {
       const result = await api<SideThreadResult>(`/api/chats/${chat.chatId}/side`, { body: { sideId: side.id } });
-      if (wide) setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 }));
+      if (wide) { activateWork("side"); setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 })); }
       else {
         setContextSheet(false);
         showChat(result.snapshot, { newTab: true });
@@ -3117,8 +3125,8 @@ export function App() {
                 // On a phone the project tools fold into the chat menu (header-tool), so the title keeps its room. Each opens
                 // its pane beside the chat and closes it again.
                 document: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${readingDocument && workVisible ? " is-on" : ""}`} aria-label="Read a project document" aria-pressed={readingDocument !== null && workVisible} title="Read Markdown, text, JSON or CSV beside chat" onClick={() => { activateWork("document"); setReadingDocument(readingDocument ? null : { workspaceId: workspace.id, path: null }); }}><IconFile size={16} /></button> : undefined,
-                terminal: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "terminal" && workVisible ? " is-on" : ""}`} aria-label="Terminal" aria-pressed={toolPanel === "terminal" && workVisible} title="Open a project terminal" onClick={() => { setContextSlot(toolPanel !== null ? "work" : "context"); setContextSheet(false); if (toolPanel === "terminal" && workVisible) openTool(null); else if (toolPanel !== "terminal") openTool("terminal"); }}><IconTerminal size={16} /></button> : undefined,
-                github: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "github" && workVisible ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github" && workVisible} title="Push or create a pull request" onClick={() => { setContextSlot(toolPanel !== null ? "work" : "context"); setContextSheet(false); if (toolPanel === "github" && workVisible) openTool(null); else if (toolPanel !== "github") openTool("github"); }}><IconBranch size={16} /></button> : undefined,
+                terminal: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "terminal" && workVisible ? " is-on" : ""}`} aria-label="Terminal" aria-pressed={toolPanel === "terminal" && workVisible} title="Open a project terminal" onClick={() => { if (toolPanel === "terminal" && workVisible) openTool(null); else openTool("terminal"); }}><IconTerminal size={16} /></button> : undefined,
+                github: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "github" && workVisible ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github" && workVisible} title="Push or create a pull request" onClick={() => { if (toolPanel === "github" && workVisible) openTool(null); else openTool("github"); }}><IconBranch size={16} /></button> : undefined,
                 context: !room.roomId && chat ? <ContextButton chat={chat} wide={contextFits} closed={!contextVisible} fallbackUsage={(chat.pending.length > 0 || toolPanel !== null || readingDocument !== null || viewer !== null || mainHiddenByWork) && chat.context !== null ? <ContextRing context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} draft={{ text: "", images: 0 }} canCompact={chat.capabilities.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} header /> : null} onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
                 contextOpener.current = event.currentTarget;
                 if (!contextFits) setContextSheet(true);
@@ -3635,7 +3643,7 @@ export function App() {
         const first = snapshots[0];
         if (first) showChat(first, { newTab: true });
         const second = snapshots[1];
-        if (second && first) setSide((current) => ({ initial: second, n: (current?.n ?? 0) + 1 }));
+        if (second && first) { activateWork("side"); setSide((current) => ({ initial: second, n: (current?.n ?? 0) + 1 })); }
         for (const snapshot of snapshots.slice(2)) setTabState((current) => placeChat(current, snapshot, { newTab: true, background: true }));
         // The comparison just started is the one to watch: its panel opens over the chats.
         if (raceId) setRacesOpen({ raceId });

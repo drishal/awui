@@ -73,6 +73,8 @@ describe("pane widths", () => {
     expect(lastOpened.docks.map((dock) => dock.kind)).toEqual(["document"]);
     expect(lastOpened.hidden).toEqual(["terminal", "github"]);
     // Opening context above the work panes must not hide a live terminal or change its requested slot.
+    expect(layoutPanes({ viewportWidth: 1600, availableWidth: 1308, mainMinimum: 360, panes: [{ kind: "terminal", width: 320, minimum: 320, activeAt: 6 }, { kind: "document", width: 300, minimum: 300, activeAt: 4 }, { kind: "side", width: 320, minimum: 320, activeAt: 5 }] }).docks.map((dock) => dock.kind)).toEqual(["terminal", "document"]);
+    expect(layoutPanes({ viewportWidth: 900, availableWidth: 900, mainMinimum: 360, panes: [{ kind: "context", width: 280, minimum: 220, activeAt: 1 }, { kind: "terminal", width: 320, minimum: 320, activeAt: 2 }] }).docks.map((dock) => dock.kind)).toEqual(["terminal"]);
     expect(layoutPanes({ viewportWidth: 1000, availableWidth: 1000, mainMinimum: 360, panes: [terminal, { kind: "context", width: 280, minimum: 220 }] }).docks.map((dock) => dock.kind)).toEqual(["terminal", "context"]);
   });
 

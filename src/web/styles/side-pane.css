@@ -147,6 +147,8 @@
     border-radius: var(--r-panel);
   }
 }
+/* One owner of the right column: a docked Context parks live work out of the layout, too. */
+.context-work.has-context > .chat-split > :is(.work-panel-slot, .document-pane-slot, .side-slot-presence) { display: none; }
 /* At 1180+ a side chat remains eligible. Its slot lives beside the work row as before. */
 .side-slot-presence { display: contents; }
 

@@ -805,7 +805,9 @@ pub(crate) fn slot_key(kind: &str) -> String {
 
 /// The pane's drawn width from the last layout, else its raw width (the first frame has no box yet).
 fn drawn_pane_width(kind: &str, fallback: f32) -> f32 {
-    rune::memo::layout_with(&slot_key(kind), |r| r[2]).unwrap_or(fallback)
+    let key = slot_key(kind);
+    let gutter = if kind == "context" { 24.0 } else { 0.0 };
+    rune::memo::layout_with(&key, move |r| r[2] - gutter).unwrap_or(fallback)
 }
 
 /// Record the measured main chat width from a layout pass (handlers run outside view memo scopes).

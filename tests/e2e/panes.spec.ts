@@ -81,14 +81,16 @@ test("the GitHub panel is a resizable pane beside the chat, not a dialog", async
   const before = await width(slot);
   await drag(page, page.getByRole("separator", { name: "Resize the GitHub panel", exact: true }), -120);
   await expect.poll(() => width(slot)).toBeGreaterThan(before + 110);
-  // The header button closes what it opened, and Escape from the pane does too.
+  // Escape in Context yields the shared slot to the parked work, without destroying the GitHub view.
   await button.click();
   await expect(pane).toHaveCount(0);
   await button.click();
   await expect(pane).toBeVisible();
-  await pane.getByRole("button", { name: "Refresh GitHub status" }).focus();
+  await page.getByRole("button", { name: /^Show chat context/ }).click();
+  await expect(pane).not.toBeVisible();
+  await page.getByRole("button", { name: "Close chat context", exact: true }).focus();
   await page.keyboard.press("Escape");
-  await expect(pane).toHaveCount(0);
+  await expect(pane).toBeVisible();
 });
 
 test("every work pane is inset in one rounded face with a fixed head and a scrolling body", async ({ page }) => {
@@ -184,10 +186,20 @@ test("the newest work pane wins when three minima cannot share the available row
   await expect(document).toBeVisible();
   await document.getByRole("button", { name: "Close document", exact: true }).click();
   await page.setViewportSize({ width: 1600, height: 900 });
-  // Below 1180 the old side chat closes. At 1600 activate it, then the pane doesn't evict Terminal or the reader.
-  await page.getByRole("button", { name: "Open a chat beside", exact: true }).click();
-  await expect(page.getByRole("region", { name: "Chat beside" })).toBeVisible();
-  // Open the terminal only when no work currently shows: at this point the earlier one did close.
+  await expect(page.getByRole("region", { name: "Project document" })).toHaveCount(0);
+  await expect(page.locator(".document-pane-slot")).toHaveCount(0);
+  await page.getByRole("button", { name: "Read a project document", exact: true }).evaluate((button) => { if ((button as HTMLButtonElement).getAttribute("aria-pressed") !== "true") (button as HTMLButtonElement).click(); });
+  await expect(page.getByRole("region", { name: "Project document" })).toBeVisible();
+  // A previously opened side chat yields to the work partner. Close that mounted chat, not an absent one.
+  const sideClose = page.getByRole("button", { name: "Close the chat beside", exact: true });
+  if (await sideClose.count()) await sideClose.click();
+  await expect(page.locator(".side-slot-presence")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Project document" })).toBeVisible();
+  await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
+  // GitHub is active now, so Terminal is a real reopening and the newest slot action.
+  await page.getByRole("button", { name: "GitHub and pull requests", exact: true }).click();
+  await expect(page.getByRole("region", { name: /^GitHub for / })).toBeVisible();
+  await terminal.click();
   // Its existing PTY remains: no test double-toggle opens/closes Terminal while restoring width.
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
   await expect(page.getByRole("region", { name: "Project document" })).toBeVisible();

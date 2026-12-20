@@ -55,11 +55,18 @@ export function layoutPanes({ viewportWidth, availableWidth, mainMinimum, panes 
   const activeAt = (pane: DockRequest) => pane.activeAt ?? -panes.indexOf(pane);
   const fitMinima = (list: readonly DockRequest[]) => availableWidth >= MAIN_MIN + list.reduce((sum, pane) => sum + pane.minimum, 0) + DOCK_GAP * (list.length + 1) || (list.length === 1 && list[0]!.minimum + DOCK_GAP * 2 <= availableWidth);
   while (shown.length > 1 && !fitMinima(shown)) {
-    let oldest = 0;
-    for (let at = 1; at < shown.length; at += 1) {
-      if (activeAt(shown[at]!) < activeAt(shown[oldest]!)) oldest = at;
+    // A side chat yields to an actual work partner before any terminal or document yields.
+    // With only one possible work pane, the newest explicit activation is the survivor.
+    const sideAt = shown.findIndex((pane) => pane.kind === "side");
+    const workAt = shown.findIndex((pane) => pane.kind === "terminal" || pane.kind === "document");
+    if (sideAt >= 0 && workAt >= 0) shown.splice(sideAt, 1);
+    else {
+      let oldest = 0;
+      for (let at = 1; at < shown.length; at += 1) {
+        if (activeAt(shown[at]!) < activeAt(shown[oldest]!)) oldest = at;
+      }
+      shown.splice(oldest, 1);
     }
-    shown.splice(oldest, 1);
   }
   const widths = shown.map((pane) => ({ pane, width: Math.max(pane.minimum, Math.min(pane.kind === "context" ? 560 : Infinity, pane.width)) }));
   let overage = Math.max(0, floor - (availableWidth - widths.reduce((sum, item) => sum + item.width, 0) - DOCK_GAP * (shown.length + 1)));
