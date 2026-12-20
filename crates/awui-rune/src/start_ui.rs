@@ -1166,6 +1166,7 @@ fn fixtures_allowed(live: bool) -> bool { !live }
         self.memento_session = None;
         self.scrolled_up = false;
         self.session = None;
+        self.rotation = None;
         let target = self.remote.target.take();
         self.remote = crate::remote_ui::RemoteLink::default();
         self.remote.target = target;

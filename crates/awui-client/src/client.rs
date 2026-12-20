@@ -1085,6 +1085,13 @@ impl Client {
     pub fn handoff_stop(&self, chat_id: &str) -> Result<(), ClientError> {
         self.discard(self.execute(api::endpoints::handoff_stop(chat_id), None))
     }
+    /// Seed a fresh chat from this transcript, only on an explicit rotation action.
+    /// The caller gates late replies before opening the returned snapshot.
+    pub fn rotate(&self, chat_id: &str) -> Result<Value, ClientError> {
+        let body = serde_json::json!({});
+        let key = self.idempotency_key("POST", &format!("/api/chats/{chat_id}/rotate"), &body)?;
+        self.decode(self.execute_at_with_body(api::endpoints::rotate(chat_id)?, &self.inner.base, Some(&key), &body))
+    }
     pub fn checkpoint_points(&self, chat_id: &str) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::checkpoints(chat_id), None))
     }

@@ -18,6 +18,9 @@ use crate::ui::{self, icon, icons};
 use crate::appearance_ui;
 use crate::State;
 
+#[cfg(test)]
+pub(crate) fn fresh_motion(s: &State) -> bool { s.rotation.is_some() }
+
 /// The composer input kit: the web's 15 px on a 1.5 line (scaled by the device text size), with
 /// the textarea's own padding set by the composer (`4px 2px`) rather than the kit's 8 px default.
 pub(crate) fn text_kit(s: &State) -> rune_kit::Kit {
@@ -105,7 +108,9 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     if let Some(card) = limit_card(s) {
         dock = dock.child(card).child(el().h(6.0));
     }
-    if let Some(hint) = cold_card(s) {
+    if let Some(hint) = crate::rotation_ui::card(s) {
+        dock = dock.child(hint).child(el().h(6.0));
+    } else if let Some(hint) = cold_card(s) {
         dock = dock.child(hint).child(el().h(6.0));
     }
     if s.requests.is_empty()
@@ -162,7 +167,8 @@ fn dock_rows(s: &State) -> Vec<(String, bool)> {
         ("status-chip".into(), status_count(s).is_some() && !in_panel),
         ("approvals".into(), s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty()),
         ("limit-recovery".into(), limit_card(s).is_some()),
-        ("cold-resume".into(), cold_card(s).is_some()),
+        ("rotation-hint".into(), crate::rotation_ui::card(s).is_some()),
+        ("cold-resume".into(), crate::rotation_ui::card(s).is_none() && cold_card(s).is_some()),
         ("paste-offer".into(), s.requests.is_empty() && s.composer.pending_paste.is_some()),
         ("composer-card".into(), s.requests.is_empty()),
     ];
@@ -415,7 +421,7 @@ fn status_chip(s: &State, count: usize) -> El {
 }
 
 /// A face a stack card wears: the composer's own, a step quieter, with the hairline and the 12 px radius.
-fn stack_card(s: &State, t: &Theme, key: &str) -> El {
+pub(crate) fn stack_card(s: &State, t: &Theme, key: &str) -> El {
     col()
         .key(key.to_string())
         .w_full()
