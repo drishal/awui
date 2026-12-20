@@ -51,6 +51,8 @@ pub const EYE: Glyph = Glyph { stroke: "M1.75 8s2.25-4.25 6.25-4.25S14.25 8 14.2
 pub const EYE_OFF: Glyph = Glyph { stroke: "M6.2 4c.57-.16 1.17-.25 1.8-.25 4 0 6.25 4.25 6.25 4.25a11 11 0 0 1-1.7 2.2M10.2 11.85c-.68.25-1.42.4-2.2.4C4 12.25 1.75 8 1.75 8a10.8 10.8 0 0 1 2.55-2.95M6.6 6.6a1.9 1.9 0 0 0 2.8 2.8M2.5 2.5l11 11", fill: "" };
 /// `IconArrowUp`.
 pub const ARROW_UP: Glyph = Glyph { stroke: "M8 13V3M3.75 7.25L8 3l4.25 4.25", fill: "" };
+/// `IconArrowLeft`.
+pub const ARROW_LEFT: Glyph = Glyph { stroke: "M3 8 L13 8 M3 8 L7.25 12.25 M3 8 l7.25 3.75", fill: "" };
 /// `IconDownload`.
 pub const DOWNLOAD: Glyph = Glyph { stroke: "M8 2.75v7.5M4.75 7L8 10.25 11.25 7M3 13.25h10", fill: "" };
 /// `IconStop`.
@@ -63,8 +65,6 @@ pub const WRAP: Glyph = Glyph { stroke: "M3 4.5h10M3 8h5.5a2.5 2.5 0 0 1 2.5 2.5
 pub const PLAY: Glyph = Glyph { stroke: "", fill: "M5.5 3.25L12.75 8l-7.25 4.75z" };
 /// `IconMessagePlus`.
 pub const MESSAGE_PLUS: Glyph = Glyph { stroke: "M13 3.5H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2v2.5L8.5 11.5H13a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1zM8 5.75v3.5M6.25 7.5h3.5", fill: "" };
-/// Expand to full: corner brackets with diagonal arrows leaving the centre.
-pub const EXPAND: Glyph = Glyph { stroke: "M6.5 3H3v3.5M3 3l3.5 3.5M9.5 3H13v3.5M13 3L9.5 6.5M6.5 13H3v-3.5M3 13l3.5-3.5M9.5 13H13v-3.5M13 13l-3.5-3.5", fill: "" };
 /// `IconFork`.
 pub const FORK: Glyph = Glyph { stroke: "M4.25 4.5v7M2.5 12.5a1.75 1.75 0 1 0 3.5 0a1.75 1.75 0 1 0 -3.5 0M10 4.5a1.75 1.75 0 1 0 3.5 0a1.75 1.75 0 1 0 -3.5 0M11.75 6.25a6.25 6.25 0 0 1-6.25 6.25", fill: "" };
 /// `IconPin`.
@@ -119,10 +119,11 @@ pub const GAUGE: Glyph = Glyph { stroke: "M2.75 11.5a5.25 5.25 0 1 1 10.5 0M8 11
 pub const NEW_TAB: Glyph = Glyph { stroke: "M9.5 2.5h4v4M13.5 2.5 8 8M12 9.5v4H2.5V4h4", fill: "" };
 /// `IconQueue`.
 pub const QUEUE: Glyph = Glyph { stroke: "M2.5 4.5h11M2.5 8h7M2.5 11.5h5", fill: "" };
+/// `IconSteer`.
+pub const STEER: Glyph = Glyph { stroke: "M3 13c0-5 3-7.5 8.5-7.5M9 3l2.75 2.5L9 8", fill: "" };
 /// `IconCircle`.
 pub const CIRCLE: Glyph = Glyph { stroke: "M3.25 8a4.75 4.75 0 1 0 9.5 0a4.75 4.75 0 1 0 -9.5 0", fill: "" };
 /// `IconSplit`.
-
 pub const SPLIT: Glyph = Glyph { stroke: "M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v7a1.75 1.75 0 0 1 -1.75 1.75h-9a1.75 1.75 0 0 1 -1.75 -1.75v-7a1.75 1.75 0 0 1 1.75 -1.75zM8 2.75v10.5", fill: "" };
 /// `IconSwap`.
 pub const SWAP: Glyph = Glyph { stroke: "M2.5 5.5h10M10 3l2.5 2.5L10 8M13.5 10.5h-10M6 8l-2.5 2.5L6 13", fill: "" };
@@ -136,7 +137,8 @@ pub const RAYS: Glyph = Glyph { stroke: "M8 1.5v3M12.6 3.4l-2.1 2.1M14.5 8h-3M12
 pub const ALERT_CIRCLE: Glyph = Glyph { stroke: "M1.75 8a6.25 6.25 0 1 0 12.5 0a6.25 6.25 0 1 0 -12.5 0M8 4.75v4M8 11.2v.05", fill: "" };
 /// `IconRooms`.
 pub const ROOMS: Glyph = Glyph { stroke: "M2.5 3.5h11v9h-11zM5 7.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2ZM11 7.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2ZM3.5 10.5c.5-1.2 2.5-1.2 3 0M9.5 10.5c.5-1.2 2.5-1.2 3 0", fill: "" };
-
+/// Expand to full: corner brackets with diagonal arrows leaving the centre.
+pub const EXPAND: Glyph = Glyph { stroke: "M6.5 3H3v3.5M3 3l3.5 3.5M9.5 3H13v3.5M13 3L9.5 6.5M6.5 13H3v-3.5M3 13l3.5-3.5M9.5 13H13v-3.5M13 13l-3.5-3.5", fill: "" };
 /// A desktop monitor on its stand, for Settings → Computers and a linked computer's mark. Rune draws it ahead of the web's
 /// `IconMonitor`; when the web adds that icon, the generator's copy replaces this one.
 pub const MONITOR: Glyph = Glyph { stroke: "M2.75 2.5h10.5a1 1 0 0 1 1 1v6.75a1 1 0 0 1 -1 1h-10.5a1 1 0 0 1 -1 -1v-6.75a1 1 0 0 1 1 -1zM6.5 11.25l-.5 2.5M9.5 11.25l.5 2.5M4.75 13.75h6.5", fill: "" };

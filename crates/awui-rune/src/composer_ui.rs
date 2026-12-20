@@ -951,7 +951,7 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .hover(t.hover())
         .child(if inline {
             let kind = row().key("queue-inline-kind").gap(8.0).center_y().mt(2.0)
-                .child(el().w(14.0).h(18.0).center().child(icon("lead", if q.steering { icons::ARROW_UP } else { icons::QUEUE }, 13.0, t.muted)))
+                .child(el().w(14.0).h(18.0).center().child(icon("lead", if q.steering { icons::STEER } else { icons::QUEUE }, 13.0, t.muted)))
                 .child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(t.muted).max_lines(2));
             row().grow(1.0).w_full().min_w(0.0).gap(8.0).flex_wrap().child(kind).child(body)
         } else {
