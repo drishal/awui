@@ -14,7 +14,7 @@
 //! dialog, and Delete answers the YAML its Undo toast POSTs back under the same id. The
 //! theme in use cannot be deleted.
 use awui_client::{ThemeChoice, ThemeList};
-use rune::{Align, Color, El, ScrollSpec, Side, col, el, row, text};
+use rune::{Align, Color, Curve, El, ScrollSpec, Side, col, el, row, text};
 
 use crate::appearance_ui;
 use crate::theme::{self, Theme};
@@ -818,7 +818,8 @@ pub fn library(s: &State) -> El {
         };
         let id = entry.id.clone();
         // The whole tile is the radio (`theme-card-pick`): preview, name and note over the actions.
-        let pick = col().key(format!("scheme-{key}")).role("radio").label(name.clone()).checked(selected).focusable(!broken).w_full().px(6.0).pt(6.0).pb(4.0).gap(2.0);
+        let pick = col().key(format!("scheme-{key}")).role("radio").label(name.clone()).checked(selected).focusable(!broken).w_full().px(6.0).pt(6.0).pb(4.0).gap(2.0).corners([10.0, 10.0, 0.0, 0.0]);
+        let pick = if broken { pick } else { pick.hover(t.hover()) };
         let pick = if broken {
             pick
         } else {
@@ -888,18 +889,23 @@ pub fn library(s: &State) -> El {
         } else {
             actions = actions.child(el().size(26.0, 26.0));
         }
-        // The card: hairline and the r-md face; the chosen one carries the accent ring over the
-        // family's raised tint (the web's `is-chosen` 2 px ring and accent-10% face).
-        let face = if selected { theme::srgb_mix(t.accent, t.raised(), 0.10) } else { t.card() };
-        let card = col()
-            .key(format!("scheme-card-{key}"))
-            .w(card_w)
-            .radius(10.0)
-            .clip_rounded(10.0)
+        // The background clip owns its own inset: text, preview and action controls are not scaled
+        // or faded when it grows from the center, the web's `.theme-card::before` exactly.
+        let background = col().key(format!("scheme-card-{key}"))
+            .w(card_w).radius(10.0).clip_rounded(10.0)
             .border(if selected { 2.0 } else { 1.0 }, if selected { t.accent } else { t.hairline() })
-            .fill(face)
-            .child(pick)
-            .child(actions);
+            .fill(t.card())
+            .transition(rune::Transition::none());
+        let content = col().key(format!("scheme-content-{key}")).child(pick).child(actions)
+            .transition(rune::Transition::none());
+        let mut card = background.transition(rune::Transition::none())
+            .child(el().key(format!("scheme-chosen-{key}"))
+                .pin_frac(if selected { Some(0.0) } else { Some(0.06) }, Some(if selected { 0.0 } else { 0.46 }), if selected { Some(0.0) } else { Some(0.06) }, if selected { Some(0.0) } else { Some(0.46) })
+                .fill(theme::srgb_mix(t.accent, t.raised(), 0.10))
+                .opacity(if selected { 1.0 } else { 0.0 })
+                .opacity_motion(Curve::tween(0.18, theme::EASE_OUT))
+                .frame_motion(Curve::tween(0.38, theme::EASE_OUT)));
+        card = card.child(content);
         cards.push(card);
     }
     for (row_index, row_cards) in cards.chunks(columns).enumerate() {

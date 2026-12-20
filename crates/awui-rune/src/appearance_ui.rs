@@ -77,6 +77,8 @@ pub fn markdown_style(s: &State) -> rune_kit::MarkdownStyle {
         .list(14.5 * 1.4 * scale, 14.5 * 0.2 * scale)
         .list_markers_outside(true)
         .list_nested_indent(14.5 * 1.4 * scale, 14.5 * 1.4 * scale)
+        // GFM's checked task box is filled; its mark reads in the page color.
+        .task_checkbox(16.0, 4.0, 0.0, None, t.accent, t.accent_fg, t.bg, t.hairline_strong())
         .quote(t.hairline_strong(), 3.0, 12.0, t.text_2)
         .rule(t.hairline())
         // rune-kit's inline Span::bg cannot draw the web's 1 px hairline border, so on a light page

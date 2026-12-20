@@ -8,7 +8,8 @@
 //! harness) are `awui_view::role_draft`, the web's module ported, so a refusal reads the same on both.
 
 use awui_client::{DelegationRoleSettings, RoleAccess, RoleIsolation};
-use awui_view::role_draft::{role_draft_of, roles_issue};
+use awui_view::model_policy::ModelPolicy;
+use awui_view::role_draft::{RolePolicyContext, role_draft_of, role_issue_at, roles_issue};
 use rune::{El, GrowthSpec, TextEdit, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextArea, TextInput};
 
@@ -24,11 +25,12 @@ pub struct RoleEdit {
     pub route: TextEdit,
     pub prompt: TextEdit,
     pub model: TextEdit,
+    pub thinking: TextEdit,
 }
 
 impl RoleEdit {
     fn of(role: &DelegationRoleSettings) -> Self {
-        RoleEdit { id: TextEdit::new(role.id.clone()), route: TextEdit::new(role.route.clone()), prompt: TextEdit::new(role.prompt.clone().unwrap_or_default()), model: TextEdit::new(role.model.clone().unwrap_or_default()) }
+        RoleEdit { id: TextEdit::new(role.id.clone()), route: TextEdit::new(role.route.clone()), prompt: TextEdit::new(role.prompt.clone().unwrap_or_default()), model: TextEdit::new(role.model.clone().unwrap_or_default()), thinking: TextEdit::new(role.thinking_level.clone().unwrap_or_default()) }
     }
 }
 
@@ -39,10 +41,33 @@ pub fn seed(roles: &[DelegationRoleSettings]) -> Vec<RoleEdit> {
 
 /// Why the roles cannot be saved, in the words the browser uses; `None` when they can.
 pub fn issue(st: &crate::settings_ui::SettingsState) -> Option<String> {
-    let draft = st.draft.as_ref()?;
-    let drafts: Vec<_> = draft.values.orchestration_roles.iter().filter_map(|role| serde_json::to_value(role).ok()).map(|role| role_draft_of(&role)).collect();
-    roles_issue(&drafts, None)
+    issue_at(st, st.role_open).or_else(|| issue_at(st, None))
 }
+
+pub fn issue_at(st: &crate::settings_ui::SettingsState, at: Option<usize>) -> Option<String> {
+    let draft = st.draft.as_ref()?;
+    let values = &draft.values;
+    let drafts: Vec<_> = values.orchestration_roles.iter().filter_map(|role| serde_json::to_value(role).ok()).map(|role| role_draft_of(&role)).collect();
+    let context = RolePolicyContext {
+        policy: ModelPolicy {
+            allowed_models: (!values.orchestration_allowed_models.is_empty()).then(|| values.orchestration_allowed_models.clone()),
+            denied_models: Some(values.orchestration_denied_models.clone()),
+        },
+        bounds: awui_view::role_draft::RoleBounds {
+            // RoleList's web policy takes allow/deny lists here; its caps are not this model field.
+            max_live_tasks: 0,
+            max_tasks_per_chat: 0,
+            max_depth: 1,
+        },
+    };
+    if let Some(i) = at && let Some(role) = drafts.get(i) {
+        return role_issue_at(role, &drafts, i, Some(&context));
+    }
+    roles_issue(&drafts, Some(&context))
+}
+
+/// `0` means the group default for the optional orchestration caps. These bounds are only a
+/// parallel validation context; preserving server values remains Save's responsibility.
 
 /// Every buffer copied into its role. A cleared instructions field stays an empty string when the role had some, so Save can clear it.
 fn sync(s: &mut State) {
@@ -55,6 +80,8 @@ fn sync(s: &mut State) {
             role.prompt = if prompt.is_empty() { role.prompt.as_ref().map(|_| String::new()) } else { Some(prompt.to_string()) };
             let model = typed.model.text.trim();
             role.model = if model.is_empty() { None } else { Some(model.to_string()) };
+            let thinking = typed.thinking.text.trim();
+            role.thinking_level = if thinking.is_empty() { None } else { Some(thinking.to_string()) };
         }
     });
 }
@@ -139,23 +166,28 @@ fn body(s: &State, i: usize, editable: bool) -> El {
         .on_change(|s: &mut State, _tx: &mut rune::Tx| sync(s))
         .build(&s.kit)
         .key(format!("role-{i}-prompt"));
-    let model_field = TextInput::new(&typed.model)
-        .label(format!("{shown} model"))
-        .placeholder("provider/model, or empty for the harness default")
+
+    let thinking_field = TextInput::new(&typed.thinking)
+        .label(format!("{shown} thinking level"))
+        .placeholder("Harness default")
         .width(None)
         .text_style(theme::mono_small())
         .read_only(!editable)
-        .on_edit(move |s: &mut State| &mut s.settings.roles[i].model)
+        .on_edit(move |s: &mut State| &mut s.settings.roles[i].thinking)
         .on_change(|s: &mut State, _tx: &mut rune::Tx| sync(s))
         .build(&s.kit)
-        .key(format!("role-{i}-model"));
+        .key(format!("role-{i}-thinking"));
 
     // The harness line: "Default" (the child's own) and every harness this server runs.
     let current = role.harness.clone().unwrap_or_default();
     let mut harnesses = row().key(format!("role-{i}-harnesses")).role("group").label(format!("{shown} harness")).w_full().gap(6.0).flex_wrap().center_y();
-    harnesses = harnesses.child(choice(format!("role-{i}-harness-default"), "Default", current.is_empty(), editable, t, move |s: &mut State| set_harness(s, i, None)));
+    harnesses = harnesses.child(choice(format!("role-{i}-harness-default"), "Caller harness", current.is_empty(), editable, t, move |s: &mut State| set_harness(s, i, None)));
     if let Some(d) = s.settings.draft.as_ref() {
-        for h in d.view().harnesses.iter().filter(|h| h.enabled) {
+        let known = d.view().harnesses.to_vec();
+        if !current.is_empty() && !known.iter().any(|h| h.id == current) {
+            harnesses = harnesses.child(choice(format!("role-{i}-harness-unavailable"), &format!("{current} (unavailable)"), true, false, t, move |_| {}));
+        }
+        for h in known.iter() {
             let id = h.id.clone();
             harnesses = harnesses.child(choice(format!("role-{i}-harness-{}", h.id), &h.name, current == h.id, editable, t, move |s: &mut State| set_harness(s, i, Some(id.clone()))));
         }
@@ -175,7 +207,8 @@ fn body(s: &State, i: usize, editable: bool) -> El {
         .child(col().w_full().gap(4.0).child(label(t, "Description")).child(route_field).child(hint(t, "What this role is for: the sentence a delegating agent reads first.")))
         .child(col().w_full().gap(4.0).child(label(t, "Instructions")).child(prompt_field).child(hint(t, "Extra instructions for the child. Empty uses only the role's access and your brief.")))
         .child(col().w_full().gap(6.0).child(label(t, "Harness")).child(harnesses).child(hint(t, "The child runs in this harness; its own defaults fill what is left blank.")))
-        .child(col().w_full().gap(4.0).child(label(t, "Model")).child(model_field).child(hint(t, "One concrete model of the harness above, not a pattern.")))
+        .child(col().w_full().gap(6.0).child(label(t, "Model")).child(model_choices(s, i, role, typed)).child(row().child(choice(format!("role-{i}-model-add"), "Use the harness default", role.model.is_none(), editable, t, move |s: &mut State| clear_model(s, i)))).child(hint(t, "One concrete model of the harness above, not a pattern.")))
+        .child(col().w_full().gap(4.0).child(label(t, "Thinking level")).child(thinking_field).child(hint(t, "The target harness's own level id; checked when the child starts.")))
         .child(toggle(s, format!("role-{i}-readonly"), "Read only", "The child may read and report; it cannot change files.", read_only, editable, move |d, on| {
             if let Some(role) = d.values.orchestration_roles.get_mut(i) {
                 role.access = Some(if on { RoleAccess::ReadOnly } else { RoleAccess::Write });
@@ -188,16 +221,39 @@ fn body(s: &State, i: usize, editable: bool) -> El {
         }))
 }
 
+fn clear_model(s: &mut State, i: usize) {
+    if let Some(typed) = s.settings.roles.get_mut(i) {
+        typed.model.text.clear();
+    }
+    edit(s, |d| {
+        if let Some(role) = d.values.orchestration_roles.get_mut(i) { role.model = None; }
+    });
+}
+
 fn set_harness(s: &mut State, i: usize, harness: Option<String>) {
+    if let Some(typed) = s.settings.roles.get_mut(i) { typed.model = rune::TextEdit::default(); }
     edit(s, |d| {
         if let Some(role) = d.values.orchestration_roles.get_mut(i) {
             role.harness = harness;
+            role.model = None;
         }
+    });
+}
+
+fn undo_remove(s: &mut State) {
+    let Some((at, role, typed)) = s.settings.role_removed.take() else { return };
+    s.settings.roles.insert(at.min(s.settings.roles.len()), typed);
+    edit(s, |d| {
+        let at = at.min(d.values.orchestration_roles.len());
+        d.values.orchestration_roles.insert(at, role);
     });
 }
 
 fn remove(s: &mut State, i: usize) {
     if i < s.settings.roles.len() {
+        let role = s.settings.draft.as_ref().and_then(|d| d.values.orchestration_roles.get(i).cloned());
+        let typed = s.settings.roles.get(i).cloned();
+        s.settings.role_removed = role.zip(typed).map(|(role, typed)| (i, role, typed));
         s.settings.roles.remove(i);
     }
     s.settings.role_open = match s.settings.role_open {
@@ -211,6 +267,49 @@ fn remove(s: &mut State, i: usize) {
         }
     });
 }
+
+fn model_choices(s: &State, i: usize, role: &DelegationRoleSettings, typed: &RoleEdit) -> El {
+    let Some(harness) = role.harness.clone() else { return TextInput::new(&typed.model).label("Model").width(None).build(&s.kit).key(format!("role-{i}-model")) };
+    let key = format!("role-{i}-model-add");
+    let button = Button::new(role.model.clone().unwrap_or_else(|| "Use the harness default".into())).variant(ButtonVariant::Outline).control_size(ControlSize::Small)
+            .on_press({ let harness = harness.clone(); move |s: &mut State| {
+                s.settings.role_open = Some(i);
+                s.ask_role_models(harness.clone());
+            } }).build(&s.kit).key(key.clone());
+
+    let mut out = col().w_full().gap(6.0).child(button);
+    if let Some(message) = issue_at(&s.settings, Some(i)) {
+        out = out.child(hint(&s.theme, message.as_str()));
+    }
+    if s.settings.role_open != Some(i) { return out; }
+    match s.settings.role_models.get(&harness) {
+        Some(Ok(models)) => {
+            let mut menu = crate::menus_ui::popup(&s.theme, "role-model-menu", key.as_str(), 300.0).role("menu").label("Choose a model");
+            let policy = ModelPolicy { allowed_models: s.settings.draft.as_ref().and_then(|d| (!d.values.orchestration_allowed_models.is_empty()).then(|| d.values.orchestration_allowed_models.clone())), denied_models: Some(s.settings.draft.as_ref().map(|d| d.values.orchestration_denied_models.clone()).unwrap_or_default()) };
+            let mut models = models.clone();
+            if let Some(saved) = &role.model && !models.contains(saved) { models.push(saved.clone()); }
+            let mut list = col().w_full().gap(2.0);
+            for model in models {
+                if !awui_view::model_policy::model_allowed(&policy, &harness, Some(model.as_str())) { continue; }
+                let current = role.model.as_ref() == Some(&model);
+                list = list.child(crate::menus_ui::item(&s.theme, format!("role-{i}-model-{model}"), &model, "", current, { let model = model.clone(); move |s: &mut State| {
+                    if let Some(typed) = s.settings.roles.get_mut(i) { typed.model = TextEdit::new(model.clone()); }
+                    sync(s);
+                } }));
+            }
+            menu = menu.child(list.max_h(280.0).scroll(rune::ScrollSpec { stick_bottom: false }));
+            out = out.child(menu);
+        }
+        Some(Err(error)) => out = out.child(hint(&s.theme, &format!("Models could not be read: {error}"))),
+        None => out = out.child(hint(&s.theme, "Reading models from the selected harness…")),
+    }
+    out
+}
+
+
+
+
+
 
 fn add(s: &mut State) {
     let first = s.settings.draft.as_ref().and_then(|d| d.view().harnesses.iter().find(|h| h.enabled).map(|h| h.id.clone()));
@@ -276,7 +375,15 @@ pub fn editor(s: &State, editable: bool) -> El {
     }
     let add_button = add_button.build(&s.kit).key("role-add").opacity(if editable { 1.0 } else { 0.5 });
     let mut block = col().key("roles").w_full().gap(8.0).child(list).child(row().child(add_button));
-    if let Some(words) = issue(&s.settings) {
+    if let Some((_, removed, _)) = s.settings.role_removed.clone() {
+            let label = format!("Removed {}.", if removed.id.is_empty() { "new role".to_string() } else { removed.id.clone() });
+            let undo = Button::new("Undo").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut State| undo_remove(s)).build(&s.kit).key("role-undo");
+            block = block.child(row().w_full().gap(6.0).child(text(label).font(theme::label()).color(t.warn)).child(undo));
+        }
+    if let Some(words) = s.settings.role_open.and_then(|i| issue_at(&s.settings, Some(i))) {
+        block = block.child(text(words).font(theme::small()).color(t.danger).wrap().key(format!("role-{}-issue", s.settings.role_open.unwrap_or(0))));
+    }
+    if let Some(words) = issue_at(&s.settings, None) {
         block = block.child(text(words).font(theme::small()).color(t.danger).wrap().key("role-issue"));
     }
     block

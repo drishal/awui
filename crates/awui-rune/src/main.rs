@@ -792,6 +792,7 @@ struct State {
     awui_rx: Option<std::sync::mpsc::Receiver<awui_harness_ui::Reply>>,
     /// Settings → ACP agents: the Add form's registry read, and each saved agent's Test.
     acp_rx: Option<std::sync::mpsc::Receiver<acp_ui::Reply>>,
+    role_models_rx: Option<std::sync::mpsc::Receiver<(String, Result<awui_api::ModelCatalog, String>)>>,
     /// The tool-card Test's answer, while one is out.
     probe_rx: Option<std::sync::mpsc::Receiver<Result<awui_api::NormalizerProbe, String>>>,
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>, Result<serde_json::Value, String>)>>,
@@ -1117,6 +1118,7 @@ impl State {
             check_rx: None,
             awui_rx: None,
             acp_rx: None,
+            role_models_rx: None,
             probe_rx: None,
             github: github_ui::GithubState::default(),
             github_rx: None,
@@ -1690,6 +1692,7 @@ impl State {
     /// Open Settings and read the server's settings with the harnesses it found; a window with no server draws the sample.
     fn open_settings(&mut self) {
         self.settings.open = true;
+        settings_ui::restore_section(self);
         // A phone opens on the list of sections (the web's initial `detail: false`); a desktop
         // always shows the open section beside the rail.
         self.settings.detail = false;
@@ -1855,6 +1858,33 @@ impl State {
     }
 
     /// One saved ACP agent's handshake probe. The answer carries no path, token or stderr.
+    pub(crate) fn detect_acp_commands(&mut self, commands: Vec<String>) {
+        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else { return };
+        if self.settings.acp.detect_loading { return; }
+        self.settings.acp.detect_asked = commands.to_vec();
+        for command in &commands { self.settings.acp.found.remove(command); }
+        self.settings.acp.detect_loading = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.acp_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(acp_ui::Reply::Detected(client.acp_detect(&commands).map(|answer| answer.found).map_err(|e| e.to_string())));
+        });
+    }
+
+    pub(crate) fn ask_role_models(&mut self, harness: String) {
+        if harness.is_empty() || self.settings.role_models.contains_key(&harness) { return; }
+        let Some(client) = self.session.as_ref().and_then(|session| session.file_client()).map(|(client, _)| client) else { return };
+        let Some(workspace) = self.start.workspace.as_ref().map(|workspace| workspace.id.clone()) else { return; };
+        if self.role_models_rx.is_some() { return; }
+        self.settings.role_models_loading = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.role_models_rx = Some(rx);
+        let asked = harness.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((asked.clone(), client.harness_models(&asked, &workspace, true).map_err(|e| e.to_string())));
+        });
+    }
+
     fn test_acp_agent(&mut self, id: &str) {
         if self.settings.acp.testing.is_some() {
             return;
@@ -4277,6 +4307,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                             Err(error) => s.settings.acp.registry_error = Some(error.chars().take(512).collect::<String>()),
                         }
                     }
+                    acp_ui::Reply::Detected(result) => {
+                        s.settings.acp.detect_loading = false;
+                        if let Ok(found) = result { s.settings.acp.found = found; }
+                    }
                     acp_ui::Reply::Tested(id, result) => {
                         s.settings.acp.testing = None;
                         s.settings.acp.tests.insert(id, result.map_err(|error| error.chars().take(512).collect::<String>()));
@@ -4288,6 +4322,22 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 s.acp_rx = None;
                 s.settings.acp.loading = false;
+            }
+        }
+    }
+    if let Some(rx) = &s.role_models_rx {
+        match rx.try_recv() {
+            Ok((harness, read)) => {
+                s.role_models_rx = None;
+                s.settings.role_models_loading = false;
+                s.settings.role_models.insert(harness, read.map(|catalog| catalog.models.into_iter().map(|model| model.key).collect()));
+                changed = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                s.role_models_rx = None;
+                s.settings.role_models_loading = false;
+                changed = true;
             }
         }
     }
@@ -6937,6 +6987,9 @@ fn main() {
                     "id":"th1","chatId":"review-demo","anchor":{"path":"src/main.rs","side":"add","line":1,"hash":"c367fa25","text":"let total = quantity;"},
                     "notes":[{"id":"n1","text":"Make the quantity name clearer","at":1}],"status":"open","createdAt":1
                 })).unwrap()]);
+                // This scene already owns a complete recorded read, not an outstanding live-server poll.
+                s.review_chat = Some("review-demo".into());
+                s.review_signature = review_threads_ui::signature(&review_threads_ui::current_files(s));
                 s.open_review();
             }),
             ("showcase", |s| {
