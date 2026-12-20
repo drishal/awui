@@ -233,7 +233,7 @@ describe("claude adapter (scripted CLI)", () => {
     await until(() => chat.snapshot().pending.length === 1);
     await chat.send("also this", "steer");
     await chat.send("and then that", "followUp");
-    expect(chat.snapshot().queue).toEqual({ steering: ["also this"], followUp: ["and then that"] });
+    expect(chat.snapshot().queue).toEqual({ ids: expect.any(Array), steering: ["also this"], followUp: ["and then that"] });
     chat.answer(chat.snapshot().pending[0]?.id as string, { kind: "select", value: "Allow once" });
     await until(() => chat.status === "idle" && answered(chat, "claude says and then that"));
     const prompts = chat.snapshot().items.filter((i) => i.kind === "user").map((i) => (i.kind === "user" ? i.text : ""));
