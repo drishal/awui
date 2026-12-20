@@ -8,7 +8,7 @@ use crate::State;
 use crate::git_panel_ui::{GitReply, Reading, poll, sample_reading};
 
 fn any_key(elements: &[rune::ElementInfo], key: &str) -> bool {
-    elements.iter().any(|e| e.key.as_deref() == Some(key))
+    elements.iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
 }
 
 fn texts(elements: &[rune::ElementInfo]) -> Vec<String> {
@@ -162,7 +162,52 @@ fn opening_a_file_fetches_its_diff_and_draws_the_lines() {
 }
 
 #[test]
-fn a_blocked_direnv_and_no_notice_draw_no_lanes() {
+fn allowing_envrc_posts_to_the_project_then_uses_the_refreshed_state() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let text = request(&mut socket);
+            if text.starts_with("POST /api/workspaces/ws/direnv-allow ") {
+                let body = serde_json::json!({"id":"ws","name":"demo","path":"/projects/awui"}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+            } else if text.starts_with("GET /api/chats/chat-a/git ") {
+                let body = serde_json::json!({"status": null, "direnv": {"rcPath": "/projects/awui/.envrc", "blocked": false, "allowed": true}}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+            } else {
+                panic!("unexpected action: {text}");
+            }
+        }
+    });
+    let mut s = state(&base);
+    s.session.as_mut().unwrap().value["workspace"] = serde_json::json!({"id":"ws","name":"demo","path":"/projects/awui"});
+    s.git_ui.reading = Some(Reading { status: None, direnv: Some(awui_view::git_words::DirenvState { rc_path: Some("/projects/awui/.envrc".into()), blocked: true, allowed: Some(false) }) });
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.click("direnv-allow");
+    assert!(rt.state.git_ui.direnv_busy);
+    fold_until(&mut rt, |s| !s.git_ui.direnv_busy);
+    let elements = rt.elements();
+    assert!(!any_key(&elements, "direnv-note"), "a confirmed approval no longer asks for consent");
+    assert!(any_key(&elements, "direnv-row"), "the normal allowed lane follows");
+    assert_eq!(rt.state.git_ui.reading.as_ref().unwrap().direnv.as_ref().unwrap().allowed, Some(true));
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_direnv_refusal_keeps_the_warning_instead_of_claiming_approval() {
+    let mut ui = crate::git_panel_ui::GitUi::default();
+    ui.reading = Some(Reading { status: None, direnv: Some(awui_view::git_words::DirenvState { rc_path: Some("/projects/awui/.envrc".into()), blocked: true, allowed: Some(false) }) });
+    ui.direnv_busy = true;
+    assert!(ui.apply(0, GitReply::DirenvAllowed(Err("permission refused".into()))));
+    assert!(!ui.direnv_busy && ui.direnv_error.as_deref() == Some("permission refused"));
+    assert!(ui.reading.as_ref().unwrap().direnv.as_ref().unwrap().blocked, "a failed write never invents consent");
+}
+
+#[test]
+fn a_blocked_direnv_offers_allow_and_a_no_write_dismiss() {
     let mut s = state("http://127.0.0.1:4783/");
     s.git_ui.reading = Some(Reading { status: sample_reading().status, direnv: Some(awui_view::git_words::DirenvState { rc_path: Some("/projects/awui/.envrc".into()), blocked: true, allowed: Some(false) }) });
     if let Some(session) = s.session.as_mut() {
@@ -172,9 +217,13 @@ fn a_blocked_direnv_and_no_notice_draw_no_lanes() {
     rt.frame(0.0);
     rt.frame(0.0);
     let elements = rt.elements();
-    assert!(!any_key(&elements, "direnv-row"), "a blocked .envrc draws no lane");
+    assert!(any_key(&elements, "direnv-note"), "a blocked .envrc offers its explicit Allow action");
     assert!(!any_key(&elements, "harness-status-card"));
-    assert!(any_key(&elements, "git-row"), "the git lane alone still stands");
+    assert!(any_key(&elements, "git-row"), "the git lane still stands");
+    rt.click("direnv-dismiss");
+    rt.frame(0.0);
+    let dismissed = rt.elements();
+    assert!(!any_key(&dismissed, "direnv-note"), "Dismiss hides the consent notice without requesting trust");
 }
 
 #[test]

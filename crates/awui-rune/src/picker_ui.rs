@@ -301,8 +301,9 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
                 .px(14.0)
                 .gap(6.0)
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.hairline())
-                .child(text("Current").font(theme::label()).color(t.muted))
-                .child(text(current.name.clone()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)),
+                // `.model-current`: one 12px line, the word quiet and the model 600, not two sizes.
+                .child(text("Current").font(TextStyle::new(12.0, 400.0).lh(18.0)).color(t.muted))
+                .child(text(current.name.clone()).font(TextStyle::new(12.0, 600.0).lh(18.0)).color(t.text_2).truncate().grow(1.0).min_w(0.0)),
         );
     }
 

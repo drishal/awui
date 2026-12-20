@@ -17,6 +17,8 @@ use crate::State;
 #[derive(Default)]
 pub struct RaceState {
     pub open: bool,
+    /// The one comparison a read, pick or cleanup may apply to; member diffs use their chat too.
+    pub waiting: Option<String>,
     /// Every comparison, newest first, once read (`None` while it loads).
     pub list: Option<Vec<Race>>,
     /// The comparison on screen; `None` shows the list.
@@ -38,9 +40,17 @@ pub struct RaceState {
 }
 
 /// What the worker sends back.
+impl RaceState {
+    /// A list owns the room; a comparison answer belongs only to whichever race is currently drawn.
+    pub(crate) fn accepts(&self, waiting: &str, race: &Race) -> bool {
+        waiting == race.id && self.race.as_ref().is_none_or(|current| current.id == waiting)
+    }
+}
+
 pub enum Reply {
     List(Result<Vec<Race>, String>),
-    Race(Result<Race, String>),
+    /// The id of the comparison that was open when its read began.
+    Race(String, Result<Race, String>),
     /// A winner picked or a cleanup done: the race as it stands, and what to tell the person.
     Picked(Result<(Race, String), String>),
     Cleaned(Result<(Race, Vec<RaceCleanupMember>), String>),

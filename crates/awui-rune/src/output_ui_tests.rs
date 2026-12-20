@@ -54,6 +54,14 @@ fn output_sheet_fits_every_window_width_including_the_old_clamp_boundary() {
 }
 
 #[test]
+fn output_sheet_uses_the_web_dialog_cap_on_a_desktop() {
+    let mut s = state_with_output(None);
+    s.output_full = Some("fake-long-1".into());
+    let rt = runtime(s, 1280.0, 800.0);
+    assert_eq!(by_key(&rt, "output-full-room").rect[2], 480.0, "web keeps a 480 px sheet rather than 78% of the window");
+}
+
+#[test]
 fn resizing_an_open_output_sheet_keeps_it_inside_the_window() {
     let mut s = state_with_output(None);
     s.output_full = Some("fake-long-1".into());

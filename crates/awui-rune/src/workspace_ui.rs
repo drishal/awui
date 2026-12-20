@@ -227,18 +227,19 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .on_edit(|s: &mut State| &mut s.folders.typed).on_submit(|s: &mut State, _tx| {
             let path = s.folders.typed.text.trim().to_string();
             if !path.is_empty() { open_path(s, path); }
-        }).build(&s.kit).key("workspace-path-input");
+        // The dialog's own field kit: the web `.input`'s 34 px box and visible hairline edge.
+        }).build(&crate::ui::dialog_kit(s)).key("workspace-path-input");
     let open_primary = !s.folders.typed.text.trim().is_empty();
     let open_btn = crate::ui::action(t, "workspace-open-typed", "Open", if open_primary { SmallTone::Primary } else { SmallTone::Neutral }, true, None).on_press(|s: &mut State| {
         let path = s.folders.typed.text.trim().to_string();
         if !path.is_empty() { open_path(s, path); }
     });
-    body = body.child(col().w_full().gap(6.0).child(section(t, "Or type a path").key("workspace-typed-title")).child(row().key("workspace-typed-entry").w_full().gap(8.0).center_y().child(input.grow(1.0).min_w(0.0)).child(open_btn)));
+    body = body.child(col().w_full().gap(6.0).child(section(t, "Or type a path").key("workspace-typed-title")).child(row().key("workspace-typed-entry").w_full().gap(8.0).center_y().child(crate::ui::dialog_field(s, input).grow(1.0).min_w(0.0)).child(open_btn)));
     crate::dialog::web_shell(s, "workspace", "Choose a project folder", 640.0, window, close, body)
 }
 
 /// The stills' fictional local server has the same read-only listing shape as a confined root.
-fn fixture_browse(path: Option<&str>) -> BrowseResult {
+pub(crate) fn fixture_browse(path: Option<&str>) -> BrowseResult {
     let roots = [
         ("/projects".to_string(), "/projects".to_string(), false),
         ("/projects/awui".to_string(), "/projects/awui".to_string(), false),

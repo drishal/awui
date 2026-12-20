@@ -159,6 +159,10 @@ mod status_stack_tests;
 #[cfg(test)]
 mod v13_stream_tests;
 #[cfg(test)]
+mod v13_review_git_tests;
+#[cfg(test)]
+mod v20_settings_tests;
+#[cfg(test)]
 mod v14_github_tests;
 #[cfg(test)]
 mod v12_worker_plan_tests;
@@ -187,6 +191,13 @@ mod controls;
 mod find_ui;
 mod team_ui;
 mod room_ui;
+#[cfg(test)]
+mod room_request_tests;
+#[cfg(test)]
+mod terminal_regression_tests;
+#[cfg(test)]
+mod v05_followup_tests;
+mod room_request_ui;
 mod room_actions_ui;
 mod room_members_ui;
 mod routines_ui;
@@ -1324,6 +1335,7 @@ impl State {
     pub(crate) fn read_file_at(&mut self, path: &str, line: u32) {
         self.read_file(path);
         self.file_viewer.pending_line = Some(line);
+        self.file_viewer.pending_row_line = Some((path.to_string(), line));
     }
 
     fn reopen_file(&mut self) {
@@ -1398,7 +1410,9 @@ impl State {
         self.term.reset();
         self.file_open = Some(FileOpen::Terminal);
         let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
-        let (cols, rows) = terminal_ui::cells_for(code_ui::terminal_fit_width(), root.1);
+        let (cols, rows) = terminal_ui::cells_for_at(code_ui::terminal_fit_width(), root.1, self.scale_hint);
+        self.term.wanted_pitch = terminal_ui::Pitch::at(self.scale_hint);
+        self.term.pitch = self.term.wanted_pitch;
         self.term.size = (cols, rows);
         let workspace_id = self.session.as_ref().and_then(|session| session.file_client()).map(|(_, workspace)| workspace).unwrap_or_default();
         // A server without linked computers answers no usable rows and the menu stays hidden, as the web's does.
@@ -2446,6 +2460,7 @@ impl State {
         let Ok(client) = awui_client::Client::new(base.as_str()) else { return false };
         self.races.busy = true;
         self.races.error = None;
+        self.races.waiting = self.races.race.as_ref().map(|race| race.id.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         self.race_rx = Some(rx);
         std::thread::spawn(move || {
@@ -2475,7 +2490,8 @@ impl State {
         }
         match id {
             Some(id) => {
-                self.race_call(move |c| race_ui::Reply::Race(c.race(&id).map_err(|e| e.to_string())));
+                self.races.waiting = Some(id.clone());
+                self.race_call(move |c| race_ui::Reply::Race(id.clone(), c.race(&id).map_err(|e| e.to_string())));
             }
             None => {
                 self.races.race = None;
@@ -2491,7 +2507,8 @@ impl State {
         }
         match self.races.race.as_ref().map(|r| r.id.clone()) {
             Some(id) => {
-                self.race_call(move |c| race_ui::Reply::Race(c.race(&id).map_err(|e| e.to_string())));
+                self.races.waiting = Some(id.clone());
+                self.race_call(move |c| race_ui::Reply::Race(id.clone(), c.race(&id).map_err(|e| e.to_string())));
             }
             None => {
                 self.race_call(|c| race_ui::Reply::List(c.races().map_err(|e| e.to_string())));
@@ -3506,11 +3523,8 @@ impl State {
         self.room_ui.draft.replace_text(next.text);
     }
 
-    fn room_answer(&mut self, request: String, approved: serde_json::Value) {
+    fn room_answer(&mut self, request: String, answer: serde_json::Value) {
         let Some(base) = self.base.clone() else { return };
-        let approve = approved.as_str() == Some("approve");
-        let kind = self.room_ui.state.as_ref().and_then(|room| room.pending.iter().find(|pending| pending["id"].as_str() == Some(request.as_str()))).map(|pending| pending["request"]["kind"].as_str().unwrap_or("select"));
-        let answer = if kind == Some("confirm") { serde_json::json!({"kind":"confirm","confirmed":approve}) } else { serde_json::json!({"kind":"select","value":if approve { "Approve" } else { "Deny" } }) };
         let id = self.room_id();
         self.room_ui.busy = Some("answer");
         let seq = self.room_seq;
@@ -3654,6 +3668,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.mention_seed = seed;
         mention_ui::on_query_change(s);
     }
+    // The room composer's own menu resets its one-shot dismissal with the room's leading
+    // token, never the chat's seed: one state per open room (room_ui::room_mention_seed).
+    if s.room_ui.view { crate::room_ui::room_mention_seed(s); }
     pair_phone_ui::poll(s);
     let mut changed = false;
     // On fixtures with no server this is a no-op; on live sessions it hits the cache or reads once, off this thread.
@@ -3954,12 +3971,24 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // The pane follows the window: a resize re-fits the shell, then output is drawn as it arrives.
         // The tab strip sits over the screen, so the fit leaves its height room.
         let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
-        let (cols, rows) = terminal_ui::cells_for(code_ui::terminal_fit_width(), (root.1 - s.term.chrome_h).max(120.0));
+        let (cols, rows) = terminal_ui::cells_for_at(code_ui::terminal_fit_width(), (root.1 - s.term.chrome_h).max(120.0), s.scale_hint);
+        s.term.wanted_pitch = terminal_ui::Pitch::at(s.scale_hint);
         if s.term.fit(cols, rows) || s.term.apply_due_pty_resize() {
             changed = true;
         }
+        if s.term.pitch_moved && s.term.handle.is_some() {
+            s.term.pitch_moved = false;
+            s.term.pty_sent = (0, 0);
+            changed |= s.term.apply_due_pty_resize();
+        }
         if s.term.pump() {
             changed = true;
+        }
+        if terminal_ui::blink_tick(s) { changed = true; }
+        if s.term.blink_at.is_some() && s.term.focused && s.term.handle.is_some() {
+            tx.wake_after(Duration::from_millis(16));
+        } else {
+            s.term.blink_at = None;
         }
         if s.term.exited.is_some() {
             // A natural shell exit (`exit`, Ctrl+D) closes the pane, as on the web. Pump has
@@ -4079,27 +4108,42 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if let Some(rx) = &s.race_rx {
         match rx.try_recv() {
             Ok(reply) => {
+                let owns = s.races.waiting.clone();
+                // A rejected answer belongs to the older comparison: it stops that wait but cannot
+                // overwrite a newer view (a read arriving after an open replaces its own receiver).
+                let accepted = match &reply {
+                    race_ui::Reply::Race(id, Ok(race)) => s.races.accepts(id, race),
+                    race_ui::Reply::Race(id, Err(_)) => owns.as_deref() == Some(id.as_str()),
+                    race_ui::Reply::Picked(Ok((race, _))) | race_ui::Reply::Cleaned(Ok((race, _))) => s.races.accepts(owns.as_deref().unwrap_or(""), race),
+                    _ => true,
+                };
+                // Even an obsolete reply closes its own receiver/wait. It never replaces the
+                // selected comparison, and a newer pending comparison still owns its wait.
                 s.race_rx = None;
+                s.races.waiting = None;
                 s.races.busy = false;
-                s.races.read_at = t;
-                match reply {
-                    race_ui::Reply::List(Ok(list)) => s.races.list = Some(list),
-                    race_ui::Reply::Race(Ok(race)) => s.races.race = Some(race),
-                    race_ui::Reply::Picked(Ok((race, words))) => {
-                        s.races.race = Some(race);
-                        s.races.notice = Some(words).filter(|w| !w.is_empty());
-                        s.races.cleaned = None;
+                if accepted { s.races.read_at = t; }
+                if !accepted { changed = true; }
+                if accepted {
+                    match reply {
+                        race_ui::Reply::List(Ok(list)) => s.races.list = Some(list),
+                        race_ui::Reply::Race(_, Ok(race)) => s.races.race = Some(race),
+                        race_ui::Reply::Picked(Ok((race, words))) => {
+                            s.races.race = Some(race);
+                            s.races.notice = Some(words).filter(|w| !w.is_empty());
+                            s.races.cleaned = None;
+                        }
+                        race_ui::Reply::Cleaned(Ok((race, results))) => {
+                            s.races.race = Some(race);
+                            s.races.cleaned = Some(results);
+                            s.races.discard.clear();
+                            s.races.diff = None;
+                        }
+                        race_ui::Reply::Diff(chat, Ok((path, diff))) => s.races.diff = Some((chat, path, diff)),
+                        race_ui::Reply::List(Err(e)) | race_ui::Reply::Race(_, Err(e)) | race_ui::Reply::Picked(Err(e)) | race_ui::Reply::Cleaned(Err(e)) | race_ui::Reply::Diff(_, Err(e)) => s.races.error = Some(e),
                     }
-                    race_ui::Reply::Cleaned(Ok((race, results))) => {
-                        s.races.race = Some(race);
-                        s.races.cleaned = Some(results);
-                        s.races.discard.clear();
-                        s.races.diff = None;
-                    }
-                    race_ui::Reply::Diff(chat, Ok((path, diff))) => s.races.diff = Some((chat, path, diff)),
-                    race_ui::Reply::List(Err(e)) | race_ui::Reply::Race(Err(e)) | race_ui::Reply::Picked(Err(e)) | race_ui::Reply::Cleaned(Err(e)) | race_ui::Reply::Diff(_, Err(e)) => s.races.error = Some(e),
+                    changed = true;
                 }
-                changed = true;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(30)),
             Err(_) => {
@@ -4780,7 +4824,7 @@ fn scene_evidence_context(s: &mut State) {
     s.term.tabs = vec![terminal_ui::TermTab::local("alpha")];
     if let Ok(input) = std::fs::read_to_string(dir.join("terminal-input.txt")) {
         let mut screen = crate::term::screen::Screen::new(57, 45).expect("the captured terminal grid");
-        screen.feed_replay(&input);
+        let _ = screen.feed_live(&input);
         s.term.grid = Some(screen.snapshot());
         s.term.screen = Some(screen);
     }
@@ -7632,7 +7676,7 @@ fn main() {
                 s.settings.reseed();
                 s.settings.launch_open = Some("claude".into());
                 if let Some(l) = s.settings.launches.iter_mut().find(|l| l.saved.id == "claude") {
-                    l.env.push(launch_ui::EnvEdit { name: rune::TextEdit::new("ANTHROPIC_BASE_URL"), value: rune::TextEdit::new("http://127.0.0.1:8080"), stored: false });
+                    l.env.push(launch_ui::EnvEdit { name: rune::TextEdit::new("ANTHROPIC_BASE_URL"), value: rune::TextEdit::new("http://127.0.0.1:8080"), stored: false, fixed: false });
                 }
             }),
             ("settings-roles", |s| {

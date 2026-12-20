@@ -27,6 +27,60 @@ pub struct RoomUiState {
     pub export_wanted: Option<(String, String)>,
     /// The members drawer's own drafts (handles, add-a-member, open allowlists).
     pub members: crate::room_members_ui::RoomMembersState,
+    /// The room's pending requests, projected once per snapshot (`RoomView.tsx`'s `pending`):
+    /// the cards a room draws and the ids the answer route takes. Never the chat's `requests`.
+    pub pending: Vec<crate::team_ui::RoomRequest>,
+    /// The front request whose card already took the focus once, never stealing it back each frame.
+    pub focused: Option<String>,
+    /// A room form request's document, fetched once per id on a worker thread.
+    pub form_rx: std::collections::HashMap<String, std::sync::mpsc::Receiver<crate::request_ui::FormSource>>,
+    /// The room's typed `input`/`editor` answers, keyed by the composite request id. Scoped to
+    /// this room, never the chat's `request_drafts`: a room's answer dies when its request
+    /// leaves the pending list (the sweep in `room_ui::room_pending` prunes it with the ids).
+    pub answers: std::collections::HashMap<String, rune::TextEdit>,
+    pub form_documents: std::collections::HashMap<String, crate::request_ui::FormSource>,
+    pub form_fields: std::collections::HashMap<String, std::collections::HashMap<String, rune::TextEdit>>,
+    pub form_checks: std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>,
+    pub form_others: std::collections::HashMap<String, std::collections::HashMap<String, rune::TextEdit>>,
+    /// The room completion menu's own four keyboard fields, one state per open room.
+    /// The index is the active option; `dismissed` is Escape's one-shot disable; `seed`
+    /// is the leading token the reset is keyed on (web: `menuDismissed` reset in a
+    /// useEffect on the query strings). A room keeps its own state so an ordinary
+    /// chat's menu never shares its index or dismissal with the room composer.
+    pub mention_index: usize,
+    pub mention_dismissed: bool,
+    pub mention_seed: String,
+}
+
+impl RoomUiState {
+    /// The input/editor field's typed answer, from this room's own drafts. The field starts
+    /// from the request's prefill (never a secret's; the sweep seeds it), and the typed value
+    /// lives in the one POST it becomes; this reads what the card's field holds, never the
+    /// chat's requests.
+    pub fn answer_text(&self, entry: &crate::team_ui::RoomRequest) -> String {
+        self.answers.get(entry.id.as_str()).map(|edit| edit.text.clone()).unwrap_or_default()
+    }
+
+    /// The field's own editable row, seeded once from the prefill (a secret starts empty) and
+    /// focused, exactly as the chat card's `request_data` seeds its answers.
+    pub fn answer_draft(&mut self, id: &str) -> &mut rune::TextEdit {
+        self.answers.entry(id.to_string()).or_default()
+    }
+
+    /// Seed every input/editor answer the pending list still holds, once each, from the
+    /// request's prefill. A secret's value never returns: the field starts empty.
+    pub fn seed_answers(&mut self) {
+        for entry in self.pending.iter() {
+            let secret = matches!(entry.request.kind, crate::model::RequestKind::Text { secret: true });
+            self.answers.entry(entry.id.clone()).or_insert_with(|| {
+                let origin = if secret { String::new() } else { entry.request.prefill.clone() };
+                let mut edit = rune::TextEdit::new(origin.as_str());
+                if secret { edit = edit.secure(); }
+                edit.focused = true;
+                edit
+            });
+        }
+    }
 }
 
 /// One new room's draft member (`RoomEditor.tsx`'s `DraftMember`): its bot, its
@@ -123,6 +177,55 @@ pub fn set_lead(s: &mut State,id:String) {
         let value=client.map_err(|e|e.to_string()).and_then(|client|client.patch_room(&room.room_id,&serde_json::json!({"leadMemberId":id})).map_err(|e|e.to_string())).and_then(|_|awui_client::Client::new(&base).and_then(|client|client.room(&room.room_id)).map_err(|e|e.to_string()));
         let _=tx.send(super::team_ui::RoomReply::RoomEdited {seq,value});
     });
+}
+
+/// The room's own projection of a pending request (`RoomView.tsx`'s `pending` fold): the shared
+/// `model::Request` a room card draws, plus the member who raised it for attribution. Built once
+/// per snapshot from the discriminated fold reader, never a live `self.requests` alias for an
+/// ordinary chat: a room's answers route through `room_answer`, not the session.
+#[derive(Clone, Debug)]
+pub struct RoomRequest {
+    pub request: crate::model::Request,
+    /// Namespaced `<invocationId>:<requestId>`, what the answer route takes.
+    pub id: String,
+    pub member_id: String,
+    pub turn_id: String,
+}
+
+/// The room's pending requests, projected from its fold's discriminated items with the fold's own
+/// limits (64 choices, 500-char options and details, secret prefill reset). Stale ids drop with
+/// their snapshot, so an answer never crosses to a request that is no longer waiting.
+pub fn room_requests(room: &awui_view::room_state::RoomState) -> Vec<RoomRequest> {
+    room.pending.iter().take(64).filter_map(|pending| {
+        let id = pending.get("id").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+        if id.is_empty() { return None; }
+        // The shared fold reads the discriminated union: confirmation, choice/options with
+        // optionDetails labels, nested input/editor/form. Its limits are the card's.
+        let request = fold_pending_request(pending.get("request").unwrap_or(&serde_json::Value::Null));
+        let member_id = pending.get("memberId").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+        let turn_id = pending.get("turnId").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+        Some(RoomRequest { request, id, member_id, turn_id })
+    }).collect()
+}
+
+/// The shared fold's one pending-request reader, applied to a room's nested `request` value.
+fn fold_pending_request(request: &serde_json::Value) -> crate::model::Request {
+    // `fold::fold` owns the vocabulary; this reaches it by folding a one-pending snapshot.
+    let folded = awui_view::fold::fold(&serde_json::json!({
+        "items": [], "pending": [request], "status": "idle", "title": ""
+    }));
+    folded.requests.into_iter().next().unwrap_or_else(|| crate::model::Request {
+        id: String::new(),
+        kind: crate::model::RequestKind::Approval,
+        title: String::new(),
+        detail: String::new(),
+        subject: String::new(),
+        waited: 0,
+        expires_at: None,
+        details: Vec::new(),
+        prefill: String::new(),
+        placeholder: String::new(),
+    })
 }
 
 /// A live room's responses. The generation belongs to State, so a late read cannot replace a newer room.

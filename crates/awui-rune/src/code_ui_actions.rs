@@ -127,7 +127,7 @@ pub fn panel_header(s: &State, key: &str, lang: &str, lines: usize, code: &str) 
         .child(text(label).font(theme::mono_small()).color(th.muted))
         .child(el().grow(1.0))
         .child(row().gap(2.0).center_y()
-            .child(code_icon(format!("run-{key}"), icons::PLAY, &run_label(busy, shell), th.accent, th, 13.0, 8.0, false).help(format!("Run in the project folder ({shell})")).on_press(move |s: &mut State| {
+            .child(code_icon(format!("run-{key}"), icons::PLAY, &run_label(busy, shell), th.accent, th, 13.0, 8.0, true).help(format!("Run in the project folder ({shell})")).on_press(move |s: &mut State| {
                 let shell = shell.to_string();
                 let command = runnable.command.clone();
                 s.run_code_block(run_key.clone(), shell, command);

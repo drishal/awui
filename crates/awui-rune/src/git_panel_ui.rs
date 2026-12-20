@@ -52,13 +52,17 @@ pub struct GitUi {
     pub diffs: HashMap<String, DiffState>,
     /// The chat was working at the last poll, so settling refetches once.
     pub was_working: bool,
+    /// A blocked .envrc's explicit Allow request and this chat's local dismissals.
+    pub direnv_busy: bool,
+    pub direnv_error: Option<String>,
+    pub direnv_dismissed: Option<String>,
     pub(crate) seq: u64,
     rx: Option<Receiver<(u64, GitReply)>>, 
 }
 
 impl Default for GitUi {
     fn default() -> Self {
-        GitUi { reading: None, chat_id: String::new(), at: 0.0, open: false, message: TextEdit::new(""), busy: None, error: None, diffs: HashMap::new(), was_working: false, seq: 0, rx: None }
+        GitUi { reading: None, chat_id: String::new(), at: 0.0, open: false, message: TextEdit::new(""), busy: None, error: None, diffs: HashMap::new(), was_working: false, direnv_busy: false, direnv_error: None, direnv_dismissed: None, seq: 0, rx: None }
     }
 }
 
@@ -67,6 +71,7 @@ pub enum GitReply {
     Reading(Result<Reading, String>),
     Diff(String, Result<GitFileDiff, String>),
     Wrote(Result<Reading, String>),
+    DirenvAllowed(Result<Reading, String>),
 }
 
 /// Feed a recorded chat's actual `/git` response into the same branch/status UI used by live polls.
@@ -111,12 +116,25 @@ impl GitUi {
             GitReply::Wrote(Ok(reading)) => {
                 self.reading = Some(reading);
                 self.at = crate::wall_ms();
+                if self.busy == Some("commit") {
+                    self.message.text.clear();
+                }
                 self.busy = None;
                 self.error = None;
             }
             GitReply::Wrote(Err(error)) => {
                 self.busy = None;
                 self.error = Some(error);
+            }
+            GitReply::DirenvAllowed(result) => {
+                self.direnv_busy = false;
+                match result {
+                    Ok(reading) => {
+                        self.direnv_error = None;
+                        self.reading = Some(reading);
+                    }
+                    Err(error) => self.direnv_error = Some(error),
+                }
             }
         }
         true
@@ -172,6 +190,9 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
         s.git_ui.at = 0.0;
         s.git_ui.diffs.clear();
         s.git_ui.open = false;
+        s.git_ui.direnv_busy = false;
+        s.git_ui.direnv_error = None;
+        s.git_ui.direnv_dismissed = None;
         changed = true;
     }
     let settled = s.git_ui.was_working && !s.working;
@@ -206,6 +227,29 @@ pub fn write_paths(s: &mut State, kind: &'static str, paths: Vec<String>) {
     });
 }
 
+/// One explicit trust decision through the server's workspace-management grant. Successful
+/// approval is the only path that changes the row's blocked state; dismissal writes nothing.
+pub fn allow_direnv(s: &mut State) {
+    if s.git_ui.direnv_busy { return; }
+    let Some(session) = s.session.as_ref() else { return };
+    let workspace = session.workspace_id();
+    if workspace.is_empty() { return; }
+    let (client, chat_id) = session.action_client();
+    s.git_ui.direnv_busy = true;
+    s.git_ui.direnv_error = None;
+    s.git_ui.seq = s.git_ui.seq.wrapping_add(1);
+    let seq = s.git_ui.seq;
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.git_ui.rx = Some(rx);
+    std::thread::spawn(move || {
+        let reply: Result<Reading, String> = client.direnv_allow(&workspace).map_err(|error| error.to_string()).and_then(|_| {
+            // The workspace-management mutation has succeeded. Reload this chat separately
+            // rather than inventing a fresh Git status in the permission response path.
+            client.git_status(&chat_id).map(|value| parse_reading(&value)).map_err(|error| error.to_string())
+        });
+        let _ = tx.send((seq, GitReply::DirenvAllowed(reply)));
+    });
+}
 /// Commit the staged files with the panel's message, then refetch.
 pub fn commit(s: &mut State) {
     if s.git_ui.rx.is_some() {
@@ -333,9 +377,35 @@ pub fn git_row(s: &State) -> Option<El> {
     Some(r.h(34.0))
 }
 
-/// The direnv lane (`DirenvRow`): shown only when direnv loads the project's .envrc.
+/// The .envrc's blocked consent notice (web `DirenvNote`), or its loaded lane (`DirenvRow`).
 pub fn direnv_row(s: &State) -> Option<El> {
     let direnv = s.git_ui.reading.as_ref()?.direnv.as_ref()?;
+    if direnv.rc_path.is_none() { return None; }
+    if direnv.blocked {
+        if s.git_ui.direnv_dismissed.as_deref() == Some(direnv.rc_path.as_deref().unwrap_or("")) { return None; }
+        let t = &s.theme;
+        let mut row_ = row()
+            .key("direnv-note")
+            .role("status")
+            .w_full()
+            .min_h(34.0)
+            .px(10.0)
+            .py(8.0)
+            .gap(8.0)
+            .center_y()
+            .flex_wrap()
+            .radius(12.0)
+            .fill(theme::srgb_mix(t.warn, t.bg, 0.08))
+            .border(1.0, t.warn.alpha(0.40))
+            .child(icon("direnv-blocked", icons::WARNING, 13.0, t.warn))
+            .child(text("This project has a .envrc that direnv won't run yet; the agent starts without it.").font(theme::small()).color(t.text_2).wrap().grow(1.0).min_w(0.0))
+            .child(crate::ui::small_action(t, "direnv-allow", if s.git_ui.direnv_busy { "Allowing…" } else { "Allow .envrc" }, crate::ui::SmallTone::Neutral, !s.git_ui.direnv_busy, None).on_press(|s: &mut State| allow_direnv(s)))
+            .child(icon_button("direnv-dismiss", icons::X, "Dismiss", t.muted, t).on_press({ let path = direnv.rc_path.clone(); move |s: &mut State| s.git_ui.direnv_dismissed = path.clone() }));
+        if let Some(error) = &s.git_ui.direnv_error {
+            row_ = row_.child(text(error.clone()).key("direnv-error").font(theme::label()).color(t.warn).wrap().w_full());
+        }
+        return Some(row_);
+    }
     if !direnv_shown(direnv) {
         return None;
     }
@@ -564,9 +634,10 @@ fn file_row(s: &State, path: &str, entry: &awui_view::git_words::GroupedFile) ->
     let label = if stage { "Unstage" } else { "Stage" };
     let row_path = path.to_string();
     let head_path = row_path.clone();
+    let named = format!("{label} {path}");
     let write_kind = if stage { "unstage" } else { "stage" };
     // The write rides the head row's right end (`.git-file-write`), after the tally.
-    head = head.child(small_button(s, &format!("git-file-write-{path}-{side}"), label.to_string(), true, !busy, move |st: &mut State| write_paths(st, write_kind, vec![row_path.clone()])));
+    head = head.child(small_button(s, &format!("git-file-write-{path}-{side}"), label.to_string(), true, !busy, move |st: &mut State| write_paths(st, write_kind, vec![row_path.clone()])).label(named));
     let mut out = col().key(format!("git-file-{path}-{side}")).w_full()
         .child(head.on_press(move |st: &mut State| toggle_diff(st, head_path.clone(), side)));
     if open_row {
