@@ -18,10 +18,10 @@ if (command === "hold") {
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
   holder.on("exit", () => process.exit(0));
-  // Re-parenting can make a dead spawner's parent any subsystem, not just pid 1.
-  const launchingParent = process.ppid;
-  const watch = setInterval(() => { if (process.ppid !== launchingParent) stop(); }, 125);
-  watch.unref();
+  // SIGKILL can prevent any parent-state transition from being observed at all. The owner's
+  // open pipe is the kernel lifetime signal, unlike a particular PPID or a polling interval.
+  process.stdin.once("end", stop);
+  process.stdin.resume();
   await new Promise(() => {});
 }
 if (command === "held") process.exit(spawnSync("flock", ["-n", "-x", lockPath, "true"]).status === 1 ? 0 : 1);

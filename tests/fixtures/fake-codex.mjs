@@ -60,7 +60,7 @@ function acquireLock(id) {
   if (holders.has(id)) return;
   // Child disconnection releases this holder's lock; the ack confirms `flock` is held before
   // `thread/start` announces a thread. The parent quiesces only its synchronous open handling.
-  const holder = spawn(process.execPath, [flockHelper(), "hold", lockPath(id)], { stdio: "ignore" });
+  const holder = spawn(process.execPath, [flockHelper(), "hold", lockPath(id)], { stdio: ["pipe", "ignore", "ignore"] });
   const deadline = Date.now() + 2_000;
   while (!holderLive(id) && Date.now() < deadline && holder.exitCode === null) execFileSync("sh", ["-c", "sleep 0.001"]);
   holders.set(id, holder);
