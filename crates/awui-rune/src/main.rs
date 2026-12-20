@@ -157,6 +157,8 @@ mod pane_fixes_tests;
 #[cfg(test)]
 mod status_stack_tests;
 #[cfg(test)]
+mod v12_worker_plan_tests;
+#[cfg(test)]
 mod timing_tests;
 #[cfg(test)]
 mod context_panel_tests;
@@ -216,6 +218,7 @@ mod dashboard_tests;
 mod git_panel_ui;
 mod github_ui;
 mod review_threads_ui;
+mod worker_plan_ui;
 mod render_ui;
 mod pinned_page_ui;
 mod clocks;
@@ -645,6 +648,8 @@ struct State {
     work_rx: Option<std::sync::mpsc::Receiver<(String, awui_view::work::WorkView, WorkLinks)>>,
     /// Where an Active-work row that is not a plain chat goes: a side chat's live chat, read with the cards.
     work_links: WorkLinks,
+    pub worker_plan: worker_plan_ui::PlanEditor,
+    worker_plan_menu: Option<String>,
     /// The review comments view or the existing file-diff view; exactly one owns the slot.
     view_comments: bool,
     /// A scripted scene's visual override; ordinary layout decisions use the web's saved/manual state below.
@@ -1061,6 +1066,8 @@ impl State {
             work_at: 0,
             work_rx: None,
             work_links: WorkLinks::default(),
+            worker_plan: Default::default(),
+            worker_plan_menu: None,
             view_comments: true,
             sidebar_pref: None,
             sidebar_collapsed: false,
@@ -2257,6 +2264,7 @@ impl State {
         // An open picker owns its own close (Escape returns focus to the composer); it is not a pop.
         if self.picker.is_some() { self.draft.focused = true; }
         self.picker = None;
+        if self.worker_plan_menu.is_some() { self.worker_plan_menu = None; }
     }
 
     /// Whether any popover is open, so a press outside it can close it (the web's menus close on an outside press).
@@ -3536,6 +3544,16 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     crate::composer_ui::save_draft_now(s);
     crate::context_ui::sync_autopen(s);
     s.take_operations(tx);
+    if let Some(rx) = &s.worker_plan.models_rx {
+        match rx.try_recv() {
+            Ok((chat, harness, result)) => {
+                s.worker_plan.models_rx = None;
+                crate::worker_plan_ui::models_landed(s, chat, harness, result);
+            },
+            Err(std::sync::mpsc::TryRecvError::Empty) => { tx.wake_after(std::time::Duration::from_millis(30)); },
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.worker_plan.models_rx = None; },
+        }
+    }
     s.maybe_load_opinions();
     if s.scene_delivery.is_some_and(|at| t >= at) {
         s.scene_delivery = None;
@@ -4479,6 +4497,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 
 fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     // The picture viewer owns Escape and the arrows while it is up (the web's lightbox keydown).
+    if key.key == Key::Escape && s.worker_plan_menu.is_some() { s.worker_plan_menu = None; return true; }
     if image_store::viewer_key(s, &key.key) { return true; }
     if agent_transcript_ui::key(s, &key.key) { return true; }
     if key.key == Key::Escape && s.file_viewer.search_open {
@@ -6317,6 +6336,17 @@ fn main() {
             ("queue-delivery-light", |s| queue_ui::scene_delivery(s, true)),
             ("r1-start-opening", |s| { start_ui::scene(s); start_ui::opening(s, "Find where the native start screen is drawn"); }),
             ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
+            ("worker-plan", |s| {
+                s.player.no_stream = true;
+                s.session = Some(session::Session::recorded("http://127.0.0.1:9", "v12", serde_json::json!({
+                    "chatId":"v12","sessionId":"fake:v12","harnessId":"fake","title":"Worker proposal","status":"idle","items":[],"pending":[],"capabilities":{},
+                    "workspace":{"id":"ws","name":"demo","path":"/tmp/demo"},
+                    "plan":{"id":"abc12345","title":"Review the work","status":"draft","maxParallel":2,"createdAt":1,"updatedAt":1,
+                        "tasks":[{"id":"inspect","title":"Inspect","prompt":"Read the code, then report.","dependsOn":[],"writeScope":["src/**"],"isolation":"worktree"},{"id":"tests","title":"Tests","prompt":"Run the focused native tests.","dependsOn":["inspect"],"writeScope":["tests/**"],"isolation":"worktree"}]}
+                })));
+                s.apply_session();
+                crate::worker_plan_ui::open(s);
+            }),
             ("tabs", |st| scene_tabs(st, false)),
             ("tabs-many", |st| scene_tabs_overflow_many(st)),
             ("tabs-overflow", |st| scene_tabs(st, true)),

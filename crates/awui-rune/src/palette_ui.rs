@@ -28,6 +28,7 @@ pub enum Act {
     Timeline,
     Find,
     Handoff,
+    WorkerPlan,
     CloseChat,
     Beside,
     Document,
@@ -85,6 +86,7 @@ pub const ITEMS: &[Item] = &[
     Item { label: "File timeline", glyph: icons::CLOCK, detail: "Browse file snapshots by turn", keys: &[], section: "Chat", act: Act::Timeline },
     Item { label: "Find in this chat", glyph: icons::SEARCH, detail: "Find text inside this chat", keys: &["Ctrl", "F"], section: "Chat", act: Act::Find },
     Item { label: "Hand off", glyph: icons::SWAP, detail: "Continue in another harness, with a briefing", keys: &[], section: "Chat", act: Act::Handoff },
+    Item { label: "Worker plan…", glyph: icons::AGENTS, detail: "Review the lead/worker proposal; only Confirm starts workers", keys: &[], section: "Chat", act: Act::WorkerPlan },
     Item { label: "Close chat", glyph: icons::X, detail: "Close this chat tab", keys: &["Ctrl", "W"], section: "Chat", act: Act::CloseChat },
     Item { label: "Open a chat beside this one", glyph: icons::SPLIT, detail: "split", keys: &[], section: "Chat", act: Act::Beside },
     Item { label: "Read a project document", glyph: icons::FILE, detail: "Open a project document beside the chat", keys: &[], section: "Work", act: Act::Document },
@@ -211,6 +213,7 @@ fn run_command(s: &mut State, index: usize) {
             Act::Timeline => s.open_file_timeline(false),
             Act::Find => crate::find_ui::open(s),
             Act::Handoff => s.open_handoff_menu(),
+            Act::WorkerPlan => crate::worker_plan_ui::open(s),
             Act::CloseChat => {
                 let at = s.active_tab;
                 s.close_tab(at);

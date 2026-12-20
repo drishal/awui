@@ -299,6 +299,13 @@ pub fn usage_report_refreshed(days: u32, refresh: bool) -> Req {
 
 /// A chat's delegated work; the route opens no child and carries no transcript.
 pub fn chat_tasks(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/tasks", path_segment(chat_id))) }
+/// The chat's own editable lead/worker proposal; mutating it never chooses a native session.
+pub fn chat_plan(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/plans", path_segment(chat_id))) }
+/// Save without starting workers, or take the server's explicit confirm/cancel decision.
+pub fn edit_chat_plan(chat_id: &str, action: Option<&str>, body: &Value) -> Result<Req, ApiError> {
+    let suffix = action.map_or_else(String::new, |action| format!("/{}", path_segment(action)));
+    Req::json(Method::Post, format!("/api/chats/{}/plans{suffix}", path_segment(chat_id)), body)
+}
 
     /// Stop a worker and its still-live descendants. This never stops an ordinary chat.
     pub fn cancel_task(chat_id: &str, task_id: &str) -> Result<Req, ApiError> {
