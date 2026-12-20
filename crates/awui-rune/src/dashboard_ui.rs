@@ -421,7 +421,8 @@ fn session_card(s: &State, card: &BoardCard, project_name: &str) -> El {
         for child in &card.children {
             children = children.child(child_row(s, child));
         }
-        out = out.child(el().w_full().h(1.0).fill(t.hairline())).child(children);
+        // Keep the full-bleed divider and reserve the list's 4px tail outside its content.
+        out = out.child(children.mb(4.0).border_sides([1.0, 0.0, 0.0, 0.0], t.hairline()));
     }
     out
 }
