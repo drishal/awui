@@ -414,7 +414,6 @@ fn session_card(s: &State, card: &BoardCard, project_name: &str) -> El {
             .key(format!("dashboard-children-{}", session.id))
             .w_full()
             .gap(2.0)
-            .pb(4.0)
             .w_full()
             .role("list")
             .label(format!("Agents working under {}", awui_view::plain_title::plain_title(&session.title)));

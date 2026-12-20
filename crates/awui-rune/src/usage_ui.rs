@@ -387,7 +387,9 @@ fn summary_row(t: &Theme, totals: &Value, range: usize) -> El {
         summary_card(t, "cost", "Cost", dollars(num(totals, "cost"), priced(totals)), if unpriced > 0 { format!("{unpriced} {} not priced", if unpriced == 1 { "call" } else { "calls" }) } else { "every call priced".to_string() }, t.muted),
         summary_card(t, "chats", "Chats", num(totals, "sessions").to_string(), format!("with calls in {range} days"), t.muted),
     ];
-    let cols = if crate::ui::window_width() <= 640.0 { 2 } else { 5 };
+    // web's repeat(auto-fit, minmax(150px, 1fr)): reserve each 150 px card and 10 px gap.
+    // Rune does not grid-auto-fit these, so the equivalent number of rows keeps every card inside its content box.
+    let cols = ((crate::ui::window_width() - 60.0) / 160.0).floor().clamp(2.0, 5.0) as usize;
     let mut grid = col().key("usage-cards").w_full().gap(10.0);
     for (row_index, chunk) in cards.chunks(cols).enumerate() {
         let mut line = row().w_full().gap(10.0);
