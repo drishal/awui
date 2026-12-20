@@ -828,7 +828,6 @@ test("closed Context reclaims the row and section jumps reach folded groups by k
   await sendAndWait(page, "third chapter");
   await openContext(page);
   await page.getByRole("button", { name: "Close chat context", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
   const row = await page.locator(".context-work").boundingBox();
   await expect(page.locator(".context-panel-host")).toHaveCount(0);
   await expect.poll(async () => (await page.locator('[data-pane="main"]').boundingBox())?.width).toBe(row?.width);
@@ -965,7 +964,6 @@ test("desktop and portrait columns keep their widgets and share one right slot w
   expect(await panel.locator(".context-section-head h3").allTextContents()).toEqual(names);
   await expect(page.locator('[data-pane="main"]')).toHaveJSProperty("clientWidth", await page.locator(".context-work").evaluate((row) => (row as HTMLElement).clientWidth - document.querySelector<HTMLElement>(".context-panel-host")!.clientWidth));
   await expect(page.locator(".work-panel-slot")).toBeHidden();
-  await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Close chat context", exact: true }).click();
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();

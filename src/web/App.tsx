@@ -116,7 +116,7 @@ import { isPaletteKey, type PaletteItem } from "./palette.js";
 import { projectScoped } from "./harness-policy.js";
 import { isBusy, wakeLabel } from "./session-groups.js";
 import { pendingImage, sentAttachments, type PendingImage } from "./images.js";
-import { CONTEXT_ROW_MIN } from "./context-panel-layout.js";
+import { CONTEXT_ROW_MIN, contextSurfaceAt, nextContextOpen } from "./context-panel-layout.js";
 import { DOCK_GAP, MAIN_MIN, PANE_MIN, layoutPanes, usePaneWidths } from "./pane-widths.js";
 import { useHeaderOrder } from "./header-order.js";
 import { PaneResizer } from "./components/PaneResizer.js";
@@ -455,13 +455,15 @@ export function App() {
   }, [chat?.chatId]);
   const contextSuspended = contextOpen && contextSlot === "work" && (toolPanel !== null || side !== null || readingDocument !== null || viewer !== null);
   const contextVisible = contextOpen && !contextSuspended && contextFits;
-  const contextPane = usePane(contextVisible ? true : null);
+  const contextSurface = contextSurfaceAt({ viewportWidth: window.innerWidth, availableWidth: contextFitsAt, contextOpen: contextVisible, contextSelected: !contextSuspended });
+  const contextPane = usePane(contextSurface.presentation === "column" ? true : null);
   const contextOpener = useRef<HTMLElement | null>(null);
   const returnContextFocus = () => (contextOpener.current?.isConnected ? contextOpener.current : document.querySelector<HTMLButtonElement>(".head-context"))?.focus({ preventScroll: true });
   const closeContext = () => {
     setContextOpen(false);
     // Closing the right slot reveals the work that was parked behind it. It does not destroy either surface.
     setContextSlot(toolPanel !== null || side !== null || readingDocument !== null || viewer !== null ? "work" : "context");
+    setContextOpen(nextContextOpen(contextOpen, "close"));
     save("context.open", false);
     if (contextFits) returnContextFocus();
     else setContextSheet(false);
@@ -522,9 +524,12 @@ export function App() {
       setMainWorkBounds((current) => current.width === next.width && current.workOverflow === next.workOverflow ? current : next);
     };
     measure();
-    // React re-runs this effect for slot, pane-width and viewport changes.
-    // A separate observer can measure the previous Context reservation.
-  });
+    // A ResizeObserver keeps this read with the row, not a stale commit's Context reservation.
+    const observer = new ResizeObserver(measure);
+    const row = document.querySelector<HTMLElement>(".context-work");
+    if (row) observer.observe(row);
+    return () => observer.disconnect();
+  }, [wide, side, toolPanel, readingDocument, contextVisible, contextFitsAt, mainWorkBounds.width]);
   const openKinds = [side ? "side" : null, toolPanel ? "work" : null, readingDocument ? "document" : null].filter((kind): kind is "side" | "work" | "document" => kind !== null);
   // Activity is recorded when a slot first opens, not on every render. Sort a clone: the DOM order stays existing.
   const workLayout = layoutPanes({ viewportWidth: window.innerWidth, availableWidth: mainWorkBounds.width, mainMinimum: MAIN_MIN, panes: (!wide ? openKinds.filter((kind) => kind !== "side") : openKinds).map((kind) => { const pane = kind === "work" ? toolPanel ?? "terminal" : kind; return { kind: pane, width: PANE_MIN[pane], minimum: PANE_MIN[pane], activeAt: workActivation.current.get(kind) }; }) });
@@ -3130,10 +3135,10 @@ export function App() {
                 context: !room.roomId && chat ? <ContextButton chat={chat} wide={contextFits} closed={!contextVisible} fallbackUsage={(chat.pending.length > 0 || toolPanel !== null || readingDocument !== null || viewer !== null || mainHiddenByWork) && chat.context !== null ? <ContextRing context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} draft={{ text: "", images: 0 }} canCompact={chat.capabilities.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} header /> : null} onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
                 contextOpener.current = event.currentTarget;
                 if (!contextFits) setContextSheet(true);
+                if (contextVisible) closeContext();
                 else {
-                  const next = !contextVisible;
-                  setContextOpen(next);
-                  save("context.open", next);
+                  setContextOpen(true);
+                  save("context.open", true);
                   setContextSlot("context");
                   setContextSheet(false);
                 }
