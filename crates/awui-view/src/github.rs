@@ -57,7 +57,7 @@ impl GithubView {
         let refusal = (!status.available).then(|| {
             status.reason.clone().unwrap_or_else(|| "GitHub is not available on this machine. Install gh and log in on the server.".into())
         });
-        let mut checks: Vec<CheckView> = checks.iter().map(|check| {
+        let checks: Vec<CheckView> = checks.iter().map(|check| {
             let detail = state_words(&check.state);
             let recognized = detail.to_ascii_lowercase();
             // `gh` names buckets pass/fail, while a raw check run can say SUCCESS/FAILURE.
@@ -73,8 +73,7 @@ impl GithubView {
             };
             CheckView { name: check.name.clone(), state, detail, link: check.link.clone().filter(|link| !link.is_empty()) }
         }).collect();
-        // Only failures move; the relative order of every group is the server's own order.
-        checks.sort_by_key(|check| check.state != CheckState::Fail);
+        // Failure is a row status; it does not control a row's position in GitHub's report.
         let passed = checks.iter().filter(|check| check.state == CheckState::Pass).count();
         let failing = checks.iter().filter(|check| check.state == CheckState::Fail).count();
         let summary = format!("{passed} passed, {failing} failing");
@@ -148,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn real_route_shapes_word_the_tally_and_put_failures_first() {
+    fn real_route_shapes_word_the_tally_and_preserve_server_order() {
         let (status, pr, checks) = responses(
             json!({"available":true,"branch":"feature-audit","upstream":"origin/feature-audit","ahead":2,"remoteBehind":1,"remoteUrl":"https://github.com/example/repo"}),
             json!({"url":"https://github.com/example/repo/pull/42","title":"Audit","state":"OPEN","isDraft":true}),
@@ -156,12 +155,13 @@ mod tests {
         );
         let view = GithubView::from_responses(&status, pr.as_ref(), &checks, true);
         assert_eq!(view.summary, "2 passed, 2 failing");
-        assert_eq!(view.checks.iter().map(|check| check.name.as_str()).collect::<Vec<_>>(), ["lint", "e2e", "tests", "docs", "beta"]);
-        assert_eq!(view.checks[0].state, CheckState::Fail);
+        assert_eq!(view.checks.iter().map(|check| check.name.as_str()).collect::<Vec<_>>(), ["tests", "docs", "lint", "e2e", "beta"]);
+        assert_eq!(view.checks[2], CheckView { name: "lint".into(), state: CheckState::Fail, detail: "fail".into(), link: None });
+        assert_eq!(view.checks[3], CheckView { name: "e2e".into(), state: CheckState::Fail, detail: "TIMED_OUT".into(), link: None });
         assert_eq!(view.checks[4], CheckView { name: "beta".into(), state: CheckState::Pass, detail: "SUCCESS".into(), link: None });
         // The one check `gh` linked carries its page; the rest stay linkless.
-        assert_eq!(view.checks[2].link.as_deref(), Some("https://github.com/example/repo/actions/42"));
-        assert_eq!(view.checks[0].link, None);
+        assert_eq!(view.checks[0].link.as_deref(), Some("https://github.com/example/repo/actions/42"));
+        assert_eq!(view.checks[2].link, None);
         assert_eq!(view.pr.unwrap(), PrView { number: Some(42), title: "Audit".into(), state: "draft".into(), draft: true, url: "https://github.com/example/repo/pull/42".into() });
         assert_eq!((view.remote_ahead, view.remote_behind), (2, 1));
         assert!(view.can_push && view.can_create_pr);
@@ -209,7 +209,7 @@ mod tests {
         // PR creation cannot require an already-fetched branch, which TSX does not inspect.
         assert!(view.can_push && view.can_create_pr);
         assert_eq!(view.summary, "1 passed, 1 failing");
-        assert_eq!(view.checks.iter().map(|check| (check.name.as_str(), check.state)).collect::<Vec<_>>(), [("e2e", CheckState::Fail), ("lint", CheckState::Pending), ("optional", CheckState::Skipped), ("build", CheckState::Pass)]);
+        assert_eq!(view.checks.iter().map(|check| (check.name.as_str(), check.state)).collect::<Vec<_>>(), [("lint", CheckState::Pending), ("optional", CheckState::Skipped), ("build", CheckState::Pass), ("e2e", CheckState::Fail)]);
         let unreadable = PullRequestRef { url: "https://github.com/example/repo/pull/42/files".into(), title: "Wrong tail".into(), ..Default::default() };
         assert_eq!(pr_view(&unreadable).number, None);
         let unknown = GithubCheck { name: "new-kind".into(), state: GithubCheckState::Other("QUEUED".into()), link: None };

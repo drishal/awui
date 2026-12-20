@@ -159,6 +159,8 @@ mod status_stack_tests;
 #[cfg(test)]
 mod v13_stream_tests;
 #[cfg(test)]
+mod v14_github_tests;
+#[cfg(test)]
 mod v12_worker_plan_tests;
 #[cfg(test)]
 mod timing_tests;
@@ -3971,6 +3973,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                         s.github.watch = read.watch;
                         s.github.stack = read.stack;
                         s.github.error = read.note;
+                        s.github.foreign_remote = read.foreign_remote;
+                        s.github.read_error = read.read_error;
                         if kind == "create" || kind == "stack" {
                             s.github.title = TextEdit::new("");
                             s.github.body = TextEdit::new("");
@@ -7425,6 +7429,18 @@ fn main() {
                 s.kit = kit_for(&s.theme);
             }),
             ("github", |s| s.open_github()),
+            ("github-foreign", |s| {
+                s.open_github();
+                s.github.foreign_remote=true;
+                s.github.read_error=false;
+                let status:awui_api::GithubStatus=serde_json::from_value(serde_json::json!({
+                    "available":true,"branch":"rust","upstream":"origin/rust","ahead":2,"remoteBehind":0,"remoteUrl":"git@gitlab.com:example/repo.git"
+                })).unwrap();
+                s.github.view=Some(awui_view::github::GithubView::from_responses(&status,None,&[],false));
+                s.github.status=Some(status);
+                s.github.stack=None;
+                s.github.watch=None;
+            }),
             ("github-tour", |s| {
                 s.open_github();
                 s.github_tour(412, false);

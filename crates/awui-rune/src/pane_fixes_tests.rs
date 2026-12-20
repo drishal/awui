@@ -30,7 +30,7 @@ fn a_linked_check_draws_the_web_view_link_and_opens_its_page() {
     let elements = rt.elements();
     let texts = texts(&elements);
     // The sample's one linked check (the failing e2e run, sorted first) carries the web's word.
-    let view = by_key(&elements, "check-view-0");
+    let view = by_key(&elements, "check-view-1");
     assert_eq!(view.text.as_deref(), Some("View"), "{texts:?}");
     assert_eq!(view.role, "button");
     assert_eq!(view.label.as_deref(), Some("View the e2e (shard 3) check"));

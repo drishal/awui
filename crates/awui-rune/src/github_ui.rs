@@ -25,12 +25,23 @@ use rune_kit::{Button, ButtonVariant, ControlSize, TextArea, TextInput};
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icon_button, icons};
 use crate::State;
+/// SSH and HTTPS remotes use the same friendly host/repository words in the head and refusal note.
+fn host_path(url:&str) -> &str {
+    let remote=url.split_once("://").map_or(url, |(_,tail)|tail);
+    let host=remote.split_once('@').filter(|(user,_)|!user.contains('/')).map_or(remote,|(_,tail)|tail);
+    host.trim_end_matches(".git")
+}
+
 
 /// What the pane keeps: the last read, the form, and what is in flight.
 pub struct GithubState {
     pub status: Option<GithubStatus>,
     pub view: Option<GithubView>,
     pub error: Option<String>,
+    /// Supported non-GitHub host: PR actions are off, but ordinary local push remains available.
+    pub foreign_remote: bool,
+    /// PR/check read failure, not the non-GitHub informational response.
+    pub read_error: bool,
     /// "read", "push" or "create" while a request is out.
     pub busy: Option<&'static str>,
     pub title: TextEdit,
@@ -84,7 +95,7 @@ pub enum PrReply {
 
 impl Default for GithubState {
     fn default() -> Self {
-        GithubState { status: None, view: None, error: None, busy: None, title: TextEdit::new(""), body: TextEdit::new(""), base: TextEdit::new("main"), watch: None, repair_open: false, written: None, pr_busy: None, tour: None, stack: None, stack_open: false, above: TextEdit::new(""), stack_push: false, merge_archive: false, draft_stop: None }
+        GithubState { status: None, view: None, error: None, foreign_remote: false, read_error: false, busy: None, title: TextEdit::new(""), body: TextEdit::new(""), base: TextEdit::new("main"), watch: None, repair_open: false, written: None, pr_busy: None, tour: None, stack: None, stack_open: false, above: TextEdit::new(""), stack_push: false, merge_archive: false, draft_stop: None }
     }
 }
 
@@ -96,6 +107,8 @@ pub struct GithubRead {
     pub watch: Option<PrWatch>,
     pub stack: Option<awui_client::PrStack>,
     pub note: Option<String>,
+    pub foreign_remote: bool,
+    pub read_error: bool,
 }
 
 /// A read the worker sends back, or the reason it failed.
@@ -105,17 +118,40 @@ pub type Read = Result<GithubRead, String>;
 /// PR. A watch list that cannot be read leaves the card offering Watch rather than failing the whole pane.
 pub fn read(client: &awui_client::Client, workspace: &str, chat_id: Option<&str>) -> Read {
     let status = client.github_status(workspace).map_err(|e| e.to_string())?;
-    let github = status.available;
-    let pr: Option<PullRequestRef> = if github { client.github_pr(workspace).map_err(|e| e.to_string())? } else { None };
-    let checks = if github && pr.is_some() { client.github_checks(workspace).map_err(|e| e.to_string())? } else { Vec::new() };
-    let view = GithubView::from_responses(&status, pr.as_ref(), &checks, github);
-    let watch = match (chat_id, view.pr.as_ref()) {
-        (Some(chat), Some(pr)) if !pr.url.is_empty() => client.pr_watch_for(chat, &pr.url).ok().flatten(),
+    if !status.available {
+        let view = GithubView::from_responses(&status, None, &[], false);
+        return Ok(GithubRead { status, view, watch: None, stack: None, note: None, foreign_remote: false, read_error: false });
+    }
+    let mut read_error = false;
+    let mut foreign_remote = false;
+    let mut note = None;
+    let checks = match client.github_checks(workspace) {
+        Ok(checks) => checks,
+        Err(error) => {
+            if matches!(&error, awui_client::ApiError::Http { code, .. } if code == "no_github_remote") {
+                foreign_remote = true;
+            } else {
+                read_error = true;
+                note = Some(error.to_string());
+            }
+            Vec::new()
+        }
+    };
+    let pr = match client.github_pr(workspace) {
+        Ok(pr) => pr,
+        Err(error) => {
+            read_error = true;
+            note.get_or_insert(error.to_string());
+            None
+        }
+    };
+    let view = GithubView::from_responses(&status, pr.as_ref(), &checks, !foreign_remote && !read_error);
+    let watch = match (chat_id, view.pr.as_ref(), foreign_remote || read_error) {
+        (Some(chat), Some(pr), false) if !pr.url.is_empty() => client.pr_watch_for(chat, &pr.url).ok().flatten(),
         _ => None,
     };
-    // A stack list that cannot be read hides the card rather than failing the pane, like the watch.
-    let stack = if github { client.pr_stacks(workspace).ok().and_then(|stacks| stacks.into_iter().next()) } else { None };
-    Ok(GithubRead { status, view, watch, stack, note: None })
+    let stack = if !foreign_remote && !read_error { client.pr_stacks(workspace).ok().and_then(|stacks| stacks.into_iter().next()) } else { None };
+    Ok(GithubRead { status, view, watch, stack, note: if foreign_remote { None } else { note }, foreign_remote, read_error })
 }
 
 /// The chat's facts the PR cards need, read from its snapshot: whether it has a native session yet (a watch is keyed by
@@ -228,8 +264,20 @@ pub(crate) fn button(s: &State, key: &str, label: &str, variant: ButtonVariant, 
     crate::ripple::on(b, key, 8.0, s.theme.text, 0.12)
 }
 
+pub fn invalid_stack_number(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && (!text.bytes().all(|byte| byte.is_ascii_digit()) || text.parse::<u32>().map_or(true, |number| number == 0))
+}
+
+pub fn form_edit(key: &str, edit: &mut TextEdit) {
+    let (limit, numeric) = match key { "title" => (200, false), "body" => (20_000, false), "base" => (120, false), "above" => (5, true), _ => return };
+    let replacement = edit.text.chars().filter(|ch| !numeric || ch.is_ascii_digit()).take(limit).collect::<String>();
+    if replacement != edit.text { edit.amend_text(replacement.clone()); edit.set_caret(edit.text.len()); }
+}
+
 fn field(s: &State, key: &str, label: &str, edit: &TextEdit, set: fn(&mut State) -> &mut TextEdit, placeholder: &str) -> El {
     let t = &s.theme;
+    let bound = key.to_owned();
     col()
         .key(format!("field-{key}"))
         .w_full()
@@ -237,7 +285,7 @@ fn field(s: &State, key: &str, label: &str, edit: &TextEdit, set: fn(&mut State)
         .child(text(label.to_string()).font(theme::label()).color(t.muted))
         .child(
             row().w_full().min_h(36.0).px(10.0).radius(8.0).center_y().fill(t.hover()).border(1.0, t.hairline()).child(
-                TextInput::new(edit).label(label.to_string()).plain().width(None).placeholder(placeholder.to_string()).on_edit(move |s: &mut State| set(s)).build(&s.kit).key(format!("github-{key}")),
+                TextInput::new(edit).label(label.to_string()).plain().width(None).placeholder(placeholder.to_string()).on_edit(move |s: &mut State| { let edit = set(s); form_edit(bound.as_str(), edit); edit }).build(&s.kit).key(format!("github-{key}")),
             ),
         )
 }
@@ -289,19 +337,19 @@ fn body(s: &State) -> El {
     // The existing fact's fixed label plus its flexible value must add up to the row's content width.
     let upstream = row().key("upstream-facts").grow(1.0).min_w(0.0).gap(10.0).center_y()
         .child(upstream)
-        .child(button(s, "github-push", push_label, ButtonVariant::Outline, |s| s.github_push()));
+        .child(button(s, "github-push", push_label, ButtonVariant::Outline, |s| s.github_push()).disabled(g.busy.is_some() || !view.can_push));
     let mut facts = vec![
         fact(t, "fact-branch", "Branch", mono(t, view.branch.as_deref().unwrap_or("detached HEAD")), false),
         fact(t, "fact-upstream", "Upstream", upstream, view.pr.is_none() && view.checks.is_empty()),
     ];
-    if let Some(pr) = &view.pr {
+    if let Some(pr) = view.pr.as_ref().filter(|_| !g.foreign_remote) {
         let ink = if pr.draft { t.muted } else if pr.state.eq_ignore_ascii_case("merged") { t.thinking } else if pr.state.eq_ignore_ascii_case("closed") { t.danger } else { t.ok };
         let mut value = row().key("pr-facts").grow(1.0).min_w(0.0).gap(8.0).center_y().flex_wrap()
             .child(row().key("pr-number").h(28.0).center_y().child(text(format!("#{}", pr.number.map_or("?".to_string(), |n| n.to_string()))).font(theme::body_medium_13()).color(t.accent)))
             .child(chip(t, &pr.state.to_lowercase(), ink))
             .child(el().key("pr-gap").grow(1.0));
         match pr.number.and_then(|n| u32::try_from(n).ok()) {
-            Some(n) if g.tour.is_none() => { value = value.child(button(s, "github-tour", "Guided PR tour", ButtonVariant::Ghost, move |s| s.github_tour(n, false))); },
+            Some(n) if g.tour.is_none() => { value = value.child(button(s, "github-tour", "Guided PR tour", ButtonVariant::Ghost, move |s| s.github_tour(n, false)).disabled(g.read_error || g.busy.is_some())); },
             _ => {},
         };
         facts.push(fact(t, "fact-pr", "Pull request", value, view.checks.is_empty()));
@@ -317,7 +365,12 @@ fn body(s: &State) -> El {
     }
     column = column.child(facts_card(t, facts));
     if let Some(error) = &g.error {
-        column = column.child(text(error.clone()).key("github-error").font(theme::small()).color(t.danger).wrap());
+        column = column.child(text(error.clone()).key("github-error").role("alert").font(theme::small()).color(t.danger).wrap());
+    }
+    // Web's notGitHub note is descriptive, but explicit non-GitHub errors never pollute the alert.
+    if g.foreign_remote {
+        let remote = status.remote_url.as_deref().map(host_path).unwrap_or("not set");
+        column = column.child(text(format!("Pull requests and checks need a GitHub remote; this project's is {remote}. Push still works through git.")).key("github-note").font(theme::small()).color(t.muted).wrap());
     }
     if let Some(reason) = &view.refusal {
         column = column.child(
@@ -377,17 +430,17 @@ fn body(s: &State) -> El {
         rows.push(el().h(6.0));
         column = column.child(card(t, "github-checks", rows));
     }
-    if let Some(pr) = view.pr.as_ref().filter(|pr| !pr.url.is_empty()) {
+    if let Some(pr) = view.pr.as_ref().filter(|pr| !pr.url.is_empty() && !g.foreign_remote) {
         let failing = view.checks.iter().filter(|c| c.state == CheckState::Fail).count();
         column = column.child(watch_card(s, &PrWatchView::for_pr(g.watch.as_ref(), &pr.url, chat_facts(s).has_session), failing));
     }
     if let Some(stack) = g.stack.as_ref().filter(|stack| !stack.layers.is_empty()) {
         column = column.child(stack_card(s, &PrStackView::from_stack(stack)));
     }
-    if status.available && view.can_create_pr {
+    if status.available && view.can_create_pr && !g.foreign_remote && !g.read_error {
         let above = g.above.text.trim().to_string();
         let target = if g.base.text.trim().is_empty() { "the target".to_string() } else { g.base.text.trim().to_string() };
-        let ready = !g.title.text.trim().is_empty() && g.busy.is_none() && if g.stack_open { !above.is_empty() || !g.base.text.trim().is_empty() } else { !g.base.text.trim().is_empty() };
+        let ready = !g.title.text.trim().is_empty() && g.busy.is_none() && !g.read_error && g.pr_busy.is_none() && !invalid_stack_number(if g.stack_open { &g.above.text } else { "" }) && if g.stack_open { !above.is_empty() || !g.base.text.trim().is_empty() } else { !g.base.text.trim().is_empty() };
         let words = match (g.busy == Some("create"), g.stack_open) {
             (true, _) => "Creating pull request…".to_string(),
             (false, false) => "Create pull request".to_string(),
@@ -396,11 +449,11 @@ fn body(s: &State) -> El {
         };
         let create = Button::new(words)
             .variant(ButtonVariant::Contrast)
-            .control_size(ControlSize::Small)
+            .disabled(!ready)
             .on_press(|s: &mut State| if s.github.stack_open { s.github_stack_up() } else { s.github_create() })
             .build(&s.kit)
             .key("github-create")
-            .opacity(if ready { 1.0 } else { 0.45 });
+            .h(34.0);
         let create = crate::ripple::on(create, "github-create", 8.0, t.inverse_fg, 0.20);
         let mut form = col()
             .w_full()
