@@ -2972,12 +2972,7 @@ async fn attach_metadata(state:&AppState,chat:&Arc<Chat>){if let Some(service)=s
 /// An ordinary chat route or SSE stream serves only a listed chat's transcript.
 pub(crate) fn chat_or_404(state: &AppState, id: &str) -> Result<Arc<Chat>, Response> {
     state.chats().get(id).ok_or_else(|| {
-        error_response(
-            StatusCode::NOT_FOUND,
-            "session_not_found",
-            "Session not found",
-            None,
-        )
+        error_response(StatusCode::NOT_FOUND, "chat_not_found", "No such chat", None)
     })
 }
 
