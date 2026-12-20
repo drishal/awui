@@ -92,12 +92,11 @@ pub fn document_kind(path: &str) -> Option<DocumentKind> {
 /// Positions are on-line-number equivalents of rendered h1…h6 top offsets on the web,
 /// and the native segmented document's top offsets. Neither is a button history.
 pub fn active_heading<I: IntoIterator<Item = f32>>(count: usize, positions: I, scroll_mark: f32) -> usize {
-    let mut active = 0;
-    for position in positions {
-        if position > scroll_mark { break; }
-        active += 1;
+    let first = positions.into_iter().position(|position| position > scroll_mark);
+    match first {
+        Some(index) => index.saturating_sub(1).min(count.saturating_sub(1)),
+        None => count.saturating_sub(1),
     }
-    active.min(count.saturating_sub(1))
 }
 
 /// All paths already reported by the confined index that can be shown, filtered by terms (`documentMatches`).
