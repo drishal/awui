@@ -257,6 +257,14 @@ fn zero_usage_still_draws_a_hairline_not_a_two_pixel_empty_block() {
     assert!((hairline[1] + hairline[3] - (stack[1] + stack[3])).abs() < 1.1, "the empty indicator sits on the stack's own baseline: {hairline:?} in {stack:?}");
     assert!(!elements.iter().any(|e| e.key.as_deref().is_some_and(|key| key.ends_with("-baseline"))), "a full day's segments cover its space; no extra baseline is painted");
 }
+#[test]
+fn range_controls_are_pressable_when_limits_fill_a_fitted_usage_dialog() {
+    let mut rt = runtime(1280.0, 800.0);
+    open_sample_usage(&mut rt);
+    rt.click_by_role("button", "7 days");
+    settle(&mut rt, 8);
+    assert_eq!(rt.state.usage.range, 0, "a real press selects the offered range as web's picker does");
+}
 
 #[test]
 fn the_notify_and_chime_flags_gate_what_a_listing_may_say() {
