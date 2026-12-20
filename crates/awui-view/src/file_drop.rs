@@ -65,6 +65,31 @@ pub fn insert_reference(text: &str, from: usize, to: usize, reference: &str) -> 
     InsertedReference { text: format!("{before}{inserted}{after}"), caret: utf16_len(&before) + utf16_len(&inserted) + usize::from(trail.is_empty()) }
 }
 
+/// The active `@token` immediately before the caret, counted in browser UTF-16 offsets.
+/// A mention opens only at the draft's start or following whitespace; addresses stay plain text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MentionRange { pub start: usize, pub end: usize }
+
+pub fn mention_range(text: &str, caret: usize) -> Option<MentionRange> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let end = caret.min(units.len());
+    for start in (0..end).rev() {
+        if units[start] == b'@' as u16 {
+            if start > 0 && !char::from_u32(units[start - 1] as u32).is_some_and(is_js_whitespace) { return None; }
+            let token = &units[start + 1..end];
+            if token.iter().any(|unit| char::from_u32(*unit as u32).is_some_and(is_js_whitespace)) { return None; }
+            return Some(MentionRange { start, end });
+        }
+        if char::from_u32(units[start] as u32).is_some_and(is_js_whitespace) { return None; }
+    }
+    None
+}
+
+/// Replace only the active token, preserving surrounding draft text and leaving the caret after its trailing space.
+pub fn complete_mention(text: &str, range: MentionRange, path: &str) -> InsertedReference {
+    insert_reference(text, range.start, range.end, &format!("@{path}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +122,20 @@ mod tests {
         assert!(!has_other_files(&[file("string", "text/plain")]));
         assert_eq!(other_files(None).len(), 0);
     }
+    #[test]
+    fn completes_only_the_active_utf16_mention_address() {
+        let text = "Fix 😀 then @main, keep this";
+        let caret = utf16_len(text) - ", keep this".len();
+        let range = mention_range(text, caret).expect("a token at the caret");
+        let completed = complete_mention(text, range, "src/é😀.rs");
+        assert_eq!(completed.text, "Fix 😀 then @src/é😀.rs , keep this");
+        assert!(completed.text.starts_with("Fix 😀 then @src/é😀.rs"), "the sentence's existing prefix is untouched");
+        assert_eq!(utf16_slice(&completed.text, completed.caret, completed.caret + 1), ",");
+        assert_eq!(complete_mention("hi @", mention_range("hi @", 4).unwrap(), "a.rs").text, "hi @a.rs ");
+        assert_eq!(complete_mention("@re al", mention_range("@re al", 3).unwrap(), "a.rs").text, "@a.rs al");
+        for text in ["me@example.com", "@done already", "word@file"] { assert_eq!(mention_range(text, utf16_len(text)), None); }
+    }
+
     #[test]
     fn inserts_and_replaces_with_correct_caret() {
         assert_eq!(insert_reference("", 0, 0, "@a.ts"), InsertedReference { text: "@a.ts ".into(), caret: 6 });
