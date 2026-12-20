@@ -442,6 +442,7 @@ fn group_head(label: &str, count: usize, t: &Theme, _first: bool) -> El {
         .px(8.0)
         .pt(9.0)
         .pb(4.0)
+        .fill(t.card())
         .center_y()
         .child(text(label.to_uppercase()).font(style).color(t.muted).truncate().grow(1.0).min_w(0.0))
         .child(text(count.to_string()).font(style).color(t.muted))
