@@ -74,7 +74,7 @@ fn account_card(t: &Theme, account: &awui_view::forecast::LimitDetailAccount, ra
             .mt(8.0)
             .gap(4.0)
             .child(row().w_full().gap(8.0).center_y()
-                .child(text(window.label.clone()).font(TextStyle::new(12.0, 400.0).lh(18.0)).color(t.muted).truncate().grow(1.0).min_w(0.0))
+                .child(text(window.label.clone()).font(TextStyle::new(12.0, 400.0).lh(18.0)).color(t.text_2).truncate().grow(1.0).min_w(0.0))
                 .child(text(pct).font(TextStyle::new(12.0,400.0).lh(18.0)).color(t.muted).align(Align::End)));
         line = line.child(
             el()

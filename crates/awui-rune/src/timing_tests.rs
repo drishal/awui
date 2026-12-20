@@ -117,6 +117,10 @@ fn phone_timing_uses_web_label_and_duration_widths() {
     assert!((duration.rect[2] - 56.0).abs() < 0.1, "phone duration column: {:?}", duration.rect);
     assert!((track[2] - (row[2] - 8.0)).abs() < 0.1 && (track[0] - row[0] - 4.0).abs() < 0.1, "the track spans the row's padded content: {track:?} in {row:?}");
     assert!(track[0] + track[2] <= row[0] + row[2] - 4.0 + 0.1, "the phone track stays inside the row's right inset");
+    rt.set_viewport((560.0, 900.0), 1.0);
+    rt.frame(0.0);
+    let mid = by_key(&rt.elements(), "timing-track-0").rect;
+    assert!(mid[2] > 200.0, "560px retains the web's stacked phone layout at 640 or less");
     let long_call = elements.iter().find(|e| e.text.as_deref() == Some("Ran npm test -- --run tool-diff")).expect("the command still fits before the slowest chip at phone width");
     assert!(!long_call.text_cut, "do not cut the phone label into 'tool...' while web reads the whole command");
 }
