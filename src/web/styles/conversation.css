@@ -2193,7 +2193,7 @@
 }
 
 /* Code in a sentence has an edge of its own: a tint alone read as a hover state, and on a light page it vanished. */
-.md :not(pre) > code {
+.md :not(pre) > code:not(.run-cmd) {
   padding: 1px 5px;
   border: 1px solid var(--hairline);
   border-radius: 4px;
