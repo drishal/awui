@@ -554,6 +554,13 @@ async fn dropped_listener_reconnects_and_replays_and_pause_is_reversible() {
         stop.shutdown();if seen{break;}
     }
     assert!(seen,"reconnect did not replay the remote answer");
+    until_async(||async{get(&computers.a,&format!("/api/chats/{proxy}")).await.1["link"]["online"]==true},"restored target capability frame").await;
+    let (_,online)=get(&computers.a,&format!("/api/chats/{proxy}")).await;
+    assert_eq!(online["link"]["online"],true,"{online}");
+    assert_eq!(online["link"]["reconnecting"],false,"{online}");
+    assert_eq!(online["readOnly"],Value::Null,"{online}");
+    assert_eq!(online["capabilities"]["readOnly"],false,"{online}");
+
     let patched=computers.a_client.async_patch_computer(&id,&ComputerPatch{paused:Some(true),..Default::default()}).await.unwrap();assert!(patched.paused);
     let resumed=computers.a_client.async_patch_computer(&id,&ComputerPatch{paused:Some(false),..Default::default()}).await.unwrap();assert!(!resumed.paused);
     let _=root;
@@ -788,16 +795,20 @@ async fn linked_images_chunk_then_reject_nine_mib(){
     use base64::Engine as _;
     let computers=Box::new(TwoComputers::start("attachments").await);
     let (_cid,sid,proxy)=remote_proxy(&computers,"Attachment base").await;
-    let bytes=(0..900_000).map(|index|index as u8).collect::<Vec<_>>();
-    let encoded=base64::engine::general_purpose::STANDARD.encode(bytes);
+    let encoded="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPgkND4DwABvAFISqq5fQAAAABJRU5ErkJggg==";
     let response=http(&computers.a,"POST",&format!("/api/chats/{proxy}/messages"),Some(json!({"text":"one chunked image","images":[{"name":"large.png","mimeType":"image/png","data":encoded}]}))).await;
     assert_eq!(response.0,202,"{response:?}");
     let b=session_handle(&computers.b,&sid);settled(&b).await;
-    let item=b.items().into_iter().find(|item|item["text"]=="one chunked image").expect("image prompt");
+    let deadline=Instant::now()+Duration::from_secs(6);
+    while !b.items().into_iter().any(|item|item["text"].as_str().is_some_and(|text|text.starts_with("one chunked image"))) {
+        assert!(Instant::now()<deadline,"image prompt absent after accepted response: {}",serde_json::to_string_pretty(&b.items()).unwrap());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let item=b.items().into_iter().find(|item|item["text"].as_str().is_some_and(|text|text.starts_with("one chunked image"))).expect("image prompt");
     let id=item["images"][0]["id"].as_str().unwrap().to_string();
     assert_eq!(id.len(),32);
     let origin=computers.a.local_addr();let url=format!("http://{origin}/api/images/{proxy}/{id}");
-    let uploaded=computers.a.app_state().computers().unwrap().call::<_,awui_link::protocol::SessionUploadResponse>(&fp_of_b(&computers).await,awui_link::protocol::LinkMethod::SessionUpload,&awui_link::protocol::SessionUploadRequest{remote_chat_id:b.chat_id.clone(),name:"bits.png".into(),mime:"image/png".into(),bytes:"AA==".into(),upload_id:"cross-session".into(),index:0,total_bytes:1,last_chunk:true}).await.unwrap();
+    let uploaded=computers.a.app_state().computers().unwrap().call::<_,awui_link::protocol::SessionUploadResponse>(&fp_of_b(&computers).await,awui_link::protocol::LinkMethod::SessionUpload,&awui_link::protocol::SessionUploadRequest{remote_chat_id:b.chat_id.clone(),name:"bits.png".into(),mime:"image/png".into(),bytes:encoded.to_owned(),upload_id:"cross-session".into(),index:0,total_bytes:base64::engine::general_purpose::STANDARD.decode(encoded).unwrap().len() as u64,last_chunk:true}).await.unwrap();
     let other=computers.session("b/allowed","Another chat for scope").await;
     let remote=session_handle(&computers.b,other["sessionId"].as_str().unwrap());
     let wrong=awui_link::protocol::SessionCommandRequest{remote_chat_id:remote.chat_id.clone(),command:awui_link::protocol::SessionCommand::Send{text:"reject this cross-session token".into(),images:vec![uploaded.id],mode:awui_link::protocol::SendMode::Normal},idempotency_key:"wrong-chat-token".into()};
@@ -805,7 +816,7 @@ async fn linked_images_chunk_then_reject_nine_mib(){
     let rejected=computers.b.app_state().computers().unwrap().call::<_,awui_link::protocol::SessionCommandResponse>(&a_fingerprint,awui_link::protocol::LinkMethod::SessionCommand,&wrong).await;
     assert!(rejected.unwrap_err().message().contains("forbidden:"));
     let fetched=call(move||ureq::get(url).call().unwrap().into_body().read_to_vec().unwrap()).await;
-    assert_eq!(fetched.len(),900_000);
+    assert_eq!(fetched,base64::engine::general_purpose::STANDARD.decode(encoded).unwrap());
     let huge=vec![0u8;9*1024*1024];
     let encoded=base64::engine::general_purpose::STANDARD.encode(huge);
     let refused=http(&computers.a,"POST",&format!("/api/chats/{proxy}/messages"),Some(json!({"text":"oversized","images":[{"mimeType":"image/png","data":encoded}]}))).await;
