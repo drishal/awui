@@ -453,6 +453,11 @@ fn choosing_context_switches_the_slot_without_closing_the_terminal() {
     assert!(rt.state.ctx_open && rt.state.ctx_selected);
     assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("context-panel") && !el.exiting));
     assert_eq!(rt.find_all_by_role("button", "Close terminal").len(), 1);
+    rt.click_by_role("button", "Hide chat context");
+    for _ in 0..28 { rt.frame(0.0); }
+    let terminal = rect(&rt, "terminal-pane");
+    assert!(terminal[2] > 1.0 && terminal[3] > 1.0, "the header's close restores the parked terminal: {terminal:?}");
+    assert!(!rt.state.ctx_open && !rt.state.ctx_selected);
 }
 
 #[test]

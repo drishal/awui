@@ -829,9 +829,9 @@ test("closed Context reclaims the row and section jumps reach folded groups by k
   await openContext(page);
   await page.getByRole("button", { name: "Close chat context", exact: true }).click();
   await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
-  const full = await page.locator('[data-pane="main"]').boundingBox();
   const row = await page.locator(".context-work").boundingBox();
-  expect(full?.width).toBe(row?.width);
+  await expect(page.locator(".context-panel-host")).toHaveCount(0);
+  await expect.poll(async () => (await page.locator('[data-pane="main"]').boundingBox())?.width).toBe(row?.width);
   await showContextButton(page).click();
   const panel = page.getByRole("complementary", { name: "Chat context" });
   const nav = panel.getByRole("navigation", { name: "Jump to section" });
@@ -853,7 +853,9 @@ test("closed Context reclaims the row and section jumps reach folded groups by k
   await page.keyboard.press("Enter");
   await expect(panel.getByRole("button", { name: /^Context and usage/ })).toBeFocused();
   await panel.getByRole("button", { name: "Close chat context", exact: true }).click();
-  expect(await page.locator('[data-pane="main"]').boundingBox()).toEqual(full);
+  await expect(page.locator(".context-panel-host")).toHaveCount(0);
+  await expect.poll(async () => (await page.locator('[data-pane="main"]').boundingBox())?.width).toBe(row?.width);
+  expect(await page.locator('[data-pane="main"]').boundingBox()).toEqual(row);
 });
 
 
@@ -876,18 +878,23 @@ test("the Context face glides while the main column keeps its committed width", 
   // Close the initially open Context, then sample the actual open transition.
   await page.getByRole("button", { name: "Close chat context", exact: true }).click();
   await expect(panel).toHaveCount(0);
-  const samplePromise = page.evaluate(() => new Promise<{ widths: number[]; duration: number }>((resolve) => {
+  const samplePromise = page.evaluate(() => new Promise<{ widths: number[]; hosts: number[]; rights: number[]; duration: number; edge: number }>((resolve) => {
     const widths: number[] = [];
+    const hosts: number[] = [];
+    const rights: number[] = [];
+    let edge = 0;
     let duration = 0;
     let el: HTMLElement | null = null;
     let started = 0;
     const frame = () => {
       el ??= document.querySelector<HTMLElement>(".context-panel.is-expanded");
       if (!el || el.getBoundingClientRect().width === 0) { requestAnimationFrame(frame); return; }
-      if (!started) { started = performance.now(); duration = Number.parseFloat(getComputedStyle(el).animationDuration) * 1000; }
+      if (!started) { started = performance.now(); duration = Number.parseFloat(getComputedStyle(el).animationDuration) * 1000; edge = document.querySelector<HTMLElement>(".context-work")!.getBoundingClientRect().right; }
       widths.push(Math.round(el.getBoundingClientRect().width));
+      hosts.push(Math.round(el.parentElement!.getBoundingClientRect().width));
+      rights.push(Math.round(edge - el.getBoundingClientRect().right));
       if (performance.now() - started < 450) requestAnimationFrame(frame);
-      else resolve({ widths, duration });
+      else resolve({ widths, hosts, rights, duration, edge });
     };
     requestAnimationFrame(frame);
   }));
@@ -895,6 +902,11 @@ test("the Context face glides while the main column keeps its committed width", 
   const opened = await samplePromise;
   expect(opened.duration).toBe(380);
   expect(opened.widths.every((width) => width === 280)).toBe(true);
+  expect(opened.hosts.every((width) => width === 304)).toBe(true);
+  // The face starts outside by 20px, glides in on the spring, and settles at its 12px inset.
+  expect(opened.rights[0]).toBe(-20);
+  expect(opened.rights.at(-1)).toBe(12);
+  expect(opened.rights.slice(1).every((right, at) => right >= (opened.rights[at] ?? 12) - 1)).toBe(true);
   expect((await page.locator('[data-pane="main"]').boundingBox())?.width).toBe(await page.locator(".context-work").evaluate((el) => (el as HTMLElement).clientWidth - 280 - 24));
   await page.getByRole("button", { name: "Close chat context", exact: true }).click();
   expect(await page.locator(".context-panel.is-pane-out").evaluate((el) => Number.parseFloat(getComputedStyle(el).animationDuration) * 1000)).toBe(120);
@@ -920,9 +932,11 @@ test("a live notice reserves room exactly once for the floating card", async ({ 
   if (!(await hide.count())) await page.getByRole("button", { name: /^Show chat context/ }).click();
   await expect(page.locator(".context-panel.is-expanded")).toBeVisible();
   await expect.poll(() => page.getByTestId("toast-stack").evaluate(el => Number.parseFloat(getComputedStyle(el).right))).toBe(256 + 4 + 12);
-  const card = await page.locator(".context-panel.is-expanded").boundingBox();
+  const host = await page.locator(".context-panel-host").boundingBox();
   const notice = await page.getByTestId("toast-stack").boundingBox();
-  expect((notice?.x ?? 0) + (notice?.width ?? 0)).toBeLessThanOrEqual((card?.x ?? 1280) - 4);
+  // The face occupies the host's right side with its fixed 12px inset during the spring.
+  const faceLeft = (host?.x ?? 1280) + (host?.width ?? 0) - 12;
+  expect((notice?.x ?? 0) + (notice?.width ?? 0)).toBeLessThanOrEqual(faceLeft - 4);
 });
 
 test("desktop and portrait columns keep their widgets and share one right slot with work", async ({ page }) => {
@@ -949,12 +963,16 @@ test("desktop and portrait columns keep their widgets and share one right slot w
   panel = page.locator(".context-panel.is-expanded");
   await expect(panel).toBeVisible();
   expect(await panel.locator(".context-section-head h3").allTextContents()).toEqual(names);
-  expect(await page.locator('[data-pane="main"]').evaluate((el) => (el as HTMLElement).offsetWidth)).toBeLessThan(mainWidth);
+  await expect(page.locator('[data-pane="main"]')).toHaveJSProperty("clientWidth", await page.locator(".context-work").evaluate((row) => (row as HTMLElement).clientWidth - document.querySelector<HTMLElement>(".context-panel-host")!.clientWidth));
+  await expect(page.locator(".work-panel-slot")).toBeHidden();
+  await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Close chat context", exact: true }).click();
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
+  await expect(page.locator(".work-panel-slot")).toBeVisible();
   await page.getByRole("button", { name: "Close terminal", exact: true }).click();
-  await expect(page.locator(".context-panel.is-expanded")).toHaveCount(0);
+  await expect(page.locator(".context-panel.is-expanded")).toBeVisible();
+  await expect(page.locator(".context-panel-host")).toHaveJSProperty("clientWidth", 304);
   await page.setViewportSize({ width: 1080, height: 1920 });
   await openContext(page);
   panel = page.locator(".context-panel.is-expanded");

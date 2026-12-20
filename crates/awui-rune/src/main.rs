@@ -1935,7 +1935,7 @@ impl State {
 
         self.ctx_open = next;
         self.prefs.set_flag("context.open", next);
-        self.ctx_selected = true;
+        self.ctx_selected = next;
         self.ctx_sheet = false;
     }
 

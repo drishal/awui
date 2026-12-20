@@ -310,7 +310,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .child(text(if sheet { "Active chat context" } else { "Active work" }).font(theme::heading()).color(t.text_2).max_lines(2).grow(1.0))
         .child(if sheet { el().size(0.0, 0.0) } else { el() })
         .child(icon_button("collapse-context", if sheet { icons::X } else { icons::STOP }, "Close chat context", t.muted, t).on_press(move |s: &mut State| {
-            if sheet { s.ctx_sheet = false; } else { s.ctx_open = false; s.prefs.set_flag("context.open", false); s.ctx_selected = true; }
+            if sheet { s.ctx_sheet = false; } else { s.ctx_open = false; s.ctx_selected = false; s.prefs.set_flag("context.open", false); }
         }))
         .child(el().key("context-divider").w_full().absolute(0.0, HEAD_H - 1.0).h(1.0).fill(t.hairline()));
     // Web's `.context-top` is 44px including the border; the panel itself supplies the rounded face.
@@ -345,7 +345,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .transition_opacity_motion(theme::SPRING_ANIM, theme::LEAVE)
         .on_escape(move |s: &mut State, tx: &mut rune::Tx| {
-            if sheet { s.ctx_sheet = false; } else { s.ctx_open = false; s.prefs.set_flag("context.open", false); s.ctx_selected = true; }
+            if sheet { s.ctx_sheet = false; } else { s.ctx_open = false; s.ctx_selected = false; s.prefs.set_flag("context.open", false); }
             tx.focus_when_shown("head-tool-context", true);
         });
     let panel = if sheet { panel.h(12.0 + HEAD_H + jump_row_height(s, &chapters) + content_body) } else {
@@ -390,10 +390,8 @@ pub(crate) fn dock(s: &State, _window_width: f32) -> El {
         // The width and both 12px boundaries stay still while the face glides.
         .w(width + 24.0)
         .h_full()
-        // The stationary host itself never arrives or fades: only the real face carries the pane motion.
+        // The slot has a fixed width; the face's offset and opacity retain the web's pane motion.
         .transition(Transition::offset(16.0, 0.0).combined(Transition::opacity()))
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-        .transition_opacity_motion(theme::SPRING_ANIM, theme::LEAVE)
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .transition_opacity_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(crate::code_ui::resizer(&s.theme, "context").offset(6.0, 12.0))
@@ -401,7 +399,7 @@ pub(crate) fn dock(s: &State, _window_width: f32) -> El {
 }
 
 
-/// The phone's sheet takes the window; an ordinary desktop portrait keeps its 320px float.
+/// The phone's sheet takes the window; an ordinary desktop portrait keeps its right-hand dock.
 #[cfg(test)]
 pub fn placement_width(window: f32, narrow: bool) -> f32 {
     if narrow { window } else { PANEL_W }

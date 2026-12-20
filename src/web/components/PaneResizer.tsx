@@ -15,12 +15,16 @@ interface Props {
   onCommit: (kind: PaneKind, width: number | null) => void;
 }
 
-function scopeOf(handle: HTMLElement): { pane: HTMLElement; scope: HTMLElement; main: HTMLElement | null } | null {
+function scopeOf(handle: HTMLElement): { pane: HTMLElement; scope: HTMLElement; main: HTMLElement | null; inset: number } | null {
   const pane = handle.parentElement;
-  if (pane?.classList.contains("side-pane")) return { pane: pane.parentElement!, scope: handle.closest<HTMLElement>(".context-work")!, main: handle.closest<HTMLElement>(".context-work")!.querySelector<HTMLElement>('[data-pane="main"]') };
   const scope = handle.closest<HTMLElement>(".context-work");
   if (!pane || !scope) return null;
-  return { pane, scope, main: scope.querySelector<HTMLElement>('[data-pane="main"]') };
+  if (pane.classList.contains("side-pane")) return { pane: pane.parentElement!, scope, main: scope.querySelector<HTMLElement>('[data-pane="main"]'), inset: 0 };
+  if (pane.classList.contains("context-panel") && pane.parentElement?.classList.contains("is-desktop-host")) {
+    // The stationary slot carries the gutter. The face slides inside it and must not supply drag measurements.
+    return { pane: pane.parentElement, scope, main: scope.querySelector<HTMLElement>('[data-pane="main"]'), inset: 24 };
+  }
+  return { pane, scope, main: scope.querySelector<HTMLElement>('[data-pane="main"]'), inset: 0 };
 }
 
 export function PaneResizer({ kind, label, width, onCommit }: Props) {
@@ -34,7 +38,10 @@ export function PaneResizer({ kind, label, width, onCommit }: Props) {
     if (!pane) return;
     // offsetWidth, never a bounding box: a running spring includes translation in that box. The inner dock's
     // padding belongs to the outer slot, so subtract its settled margins to get the actual border-box face.
-    const measure = () => setDrawn(pane.offsetWidth);
+    const measure = () => {
+      const pane = handle.current ? scopeOf(handle.current)?.pane : null;
+      setDrawn(pane ? pane.offsetWidth - (scopeOf(handle.current!)?.inset ?? 0) : 0);
+    };
     const observer = new ResizeObserver(measure);
     observer.observe(pane);
     return () => observer.disconnect();
@@ -46,7 +53,7 @@ export function PaneResizer({ kind, label, width, onCommit }: Props) {
     if (!at) return null;
     // The outer slot still owns the same width as the old pane. Its 12px of air is excluded from the flex-basis,
     // not from the dragging calculation; offsetWidth avoids a transform still releasing on mouseup.
-    return { ...at, width: at.pane.offsetWidth, bounds: paneBounds(kind, at.pane.offsetWidth, at.main?.offsetWidth ?? 0) };
+    return { ...at, width: at.pane.offsetWidth - at.inset, bounds: paneBounds(kind, at.pane.offsetWidth - at.inset, at.main?.offsetWidth ?? 0) };
   };
   const end = (event: React.PointerEvent<HTMLDivElement>) => {
     const d = drag.current;

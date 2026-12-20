@@ -212,7 +212,9 @@ fn the_context_column_switches_with_live_work_and_keeps_its_intent() {
     assert_eq!(names, ["Agents and lineage", "Context and usage"], "the real widgets retain their order");
     rt.click_by_role("button", "Close chat context");
     for _ in 0..40 { rt.frame(0.0); }
-    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("terminal-pane")), "closing Context reveals the same live work");
+    let terminal = by_key(&rt.elements(), "terminal-pane").rect;
+    assert!(terminal[2] > 1.0 && terminal[3] > 1.0, "the retained terminal has real bounds after Close: {terminal:?}");
+    assert!(terminal[0] >= 0.0 && terminal[0] + terminal[2] <= 1268.0, "the terminal returns without a reserved Context column: {terminal:?}");
     assert!(!rt.state.ctx_open && !rt.state.prefs.flag("context.open"), "Close clears the saved request");
     rt.click("head-tool-context");
     for _ in 0..40 { rt.frame(0.0); }
