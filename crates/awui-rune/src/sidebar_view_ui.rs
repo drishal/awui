@@ -138,11 +138,15 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
     let shown = s.nav.hover == Some(index) || s.nav.row_menu == Some(index) || s.nav.more_focus == Some(index);
     // The subline is the web's whole line (`TagLine`: the fact that changed, then the project, then a branch); only a project tag
     // (its last piece naming a known project) wears the badge, and a list grouped by project drops the name its head already says.
-    let project = r.subtitle.rsplit(" · ").next().unwrap_or_default();
-    let project_id = s.sessions.workspaces.iter().find(|workspace| workspace.name == project).map(|workspace| workspace.id.clone());
-    let grouped = unified_sidebar::grouped(s) && project_id.is_some();
-    let row_tag = if grouped || project_id.is_none() { "" } else { project };
-    let subline = if grouped { r.subtitle.strip_suffix(project).unwrap_or(&r.subtitle).trim_end_matches(" · ") } else { r.subtitle.as_str() };
+    let tagged = r.detail.as_ref().and_then(|session| {
+        matches!(awui_view::session_state::row_subline(session, &awui_view::session_state::RowOptions::default())?, awui_view::session_state::RowSubline::Tag { .. }).then_some(session.workspace_id.clone())
+    });
+    let project = tagged.as_ref().and_then(|id| s.sessions.workspaces.iter().find(|workspace| &workspace.id == id)).map(|workspace| workspace.name.clone())
+        .unwrap_or_else(|| r.subtitle.rsplit(" · ").next().unwrap_or_default().to_string());
+    let project_id = tagged;
+    let grouped = unified && unified_sidebar::grouped(s) && project_id.is_some();
+    let row_tag = if grouped || project_id.is_none() { String::new() } else { project.clone() };
+    let subline = if grouped { r.subtitle.strip_suffix(project.as_str()).unwrap_or(&r.subtitle).trim_end_matches(" · ") } else { r.subtitle.as_str() };
     let mut line = row()
         .key(if unified { format!("session-{}", r.id) } else { format!("session-{marker_position}") })
         .w_full()
@@ -210,7 +214,7 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
             col().grow(1.0).min_w(0.0).gap(4.0).justify_center()
                 .child(text(r.title.as_str()).font(theme::row_title()).color(if quiet { t.muted } else if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate())
                 .child(row().w_full().gap(6.0).center_y()
-                    .child(if row_tag.is_empty() { el() } else { match &project_id { Some(id) => project_badge(s, id, project, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0)), None => badge_sized(t, project, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0)) } })
+                    .child(if row_tag.is_empty() { el() } else { match &project_id { Some(id) => project_badge(s, id, &project, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0)), None => badge_sized(t, &project, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0)) } })
                     .child(text(subline).font(theme::subline()).color(t.muted).truncate().grow(1.0).min_w(0.0))
                     .child(end))
         });
