@@ -242,6 +242,12 @@ pub fn compact(chat_id: &str, instructions: Option<&str>) -> Result<Req, ApiErro
     let body = match instructions { Some(text) if !text.trim().is_empty() => json!({ "instructions": text }), _ => json!({}) };
     Req::json(Method::Post, format!("/api/chats/{}/compact", path_segment(chat_id)), &body)
 }
+/// Continue only after the person asks for the rotation offer's fresh session.
+/// The empty body matches the web; the server seeds without editing the old session file.
+pub fn rotate(chat_id: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/rotate", path_segment(chat_id)), &json!({}))
+}
+
 /// Appoint a "continue" at `at` (epoch milliseconds), or cancel the appointment with `None`. The server keeps it, so it fires with every client closed.
 pub fn continue_at(chat_id: &str, at: Option<i64>) -> Result<Req, ApiError> {
     Req::json(Method::Post, format!("/api/chats/{}/continue-at", path_segment(chat_id)), &json!({ "at": at }))

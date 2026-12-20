@@ -71,6 +71,18 @@ impl Session {
         Self::open_with_stream(base, chat_id, value)
     }
 
+    /// Open a newly created chat's own snapshot beside its source. Unlike a remote proxy's
+    /// history, this is already a local server record and needs no linked-computer metadata.
+    /// The caller owns the user action and navigation checks for actions that create it.
+    pub fn from_snapshot(base: &str, snapshot: Value) -> Result<Session, String> {
+        let native = snapshot.get("sessionId").and_then(Value::as_str).filter(|id| !id.is_empty())
+            .map(str::to_string).ok_or_else(|| "The fresh chat had no native session".to_string())?;
+        let chat_id = snapshot.get("chatId").and_then(Value::as_str).filter(|id| !id.is_empty())
+            .map(str::to_string).ok_or_else(|| "The server returned no fresh chat".to_string())?;
+        Self::open_with_stream(base, &chat_id, snapshot)
+            .map_err(|error| format!("Could not open fresh session {native}: {error}"))
+    }
+
     /// Resume a session that has no live chat, then follow it.
     pub fn resume(base: &str, harness_id: &str, workspace_id: &str, session_id: &str) -> Result<Session, String> {
         let client = Client::new(base).map_err(|e| e.to_string())?;
