@@ -18,8 +18,9 @@ if (command === "hold") {
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
   holder.on("exit", () => process.exit(0));
-  // A holder whose spawner died must not keep pinning the lock.
-  const watch = setInterval(() => { if (process.ppid === 1) stop(); }, 250);
+  // Re-parenting can make a dead spawner's parent any subsystem, not just pid 1.
+  const launchingParent = process.ppid;
+  const watch = setInterval(() => { if (process.ppid !== launchingParent) stop(); }, 125);
   watch.unref();
   await new Promise(() => {});
 }
