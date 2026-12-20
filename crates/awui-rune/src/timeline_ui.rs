@@ -162,7 +162,8 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
     // Rows carry no gap of their own, so the axis row mirrors the same three widths to align.
     // `width` already includes the caller's content insets. The desktop's extra
     // 20 px sides do not apply to a narrow stacked row or a bare card section.
-    let inner = if bare || width < 460.0 { width } else { width - 40.0 }.max(64.0);
+    // Each row's px(4) is outside its content; the track shares that content's three columns.
+    let inner = (width - 8.0).max(64.0);
     let stacked = inner < 420.0;
     let labels = if stacked { inner - 72.0 } else { inner * 0.36 };
     // A stacked row supplies its track's whole available width, inset 4 px by the row itself.

@@ -74,6 +74,10 @@ fn report_orders_limits_before_range_cards_and_keeps_other_rows_outside_mask() {
     rt.frame(0.0);
     assert!(rect(&rt, "usage-limits")[1] < rect(&rt, "usage-top")[1], "web puts Plan limits before the range row");
     assert!(rect(&rt, "usage-top")[1] < rect(&rt, "usage-cards")[1], "range controls precede cost/cache summary cards");
+    let shell = rect(&rt, "usage-body");
+    let scroller = rect(&rt, "usage-scroll");
+    assert!((scroller[0] - shell[0] - 4.0).abs() < 0.1, "content starts inside the dialog's left inset: {scroller:?} {shell:?}");
+    assert!((shell[0] + shell[2] - (scroller[0] + scroller[2]) - 6.0).abs() < 0.1, "content ends inside the dialog's right inset");
     for key in ["usage-runway", "usage-chart", "usage-split", "top-0"] {
         rt.update(|_, tx| tx.scroll_into_view_in("usage-scroll", key.to_string()));
         rt.frame(0.0);

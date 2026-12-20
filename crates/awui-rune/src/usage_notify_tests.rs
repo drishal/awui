@@ -230,7 +230,7 @@ fn limits_stack_the_label_meter_reset_and_pace_like_the_web() {
     let label = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("5 hours")).expect("the label text");
     let reset = rect_of(&rt, "limits-reset-claude-0");
     assert!(bar[1] >= label.rect[1] + label.rect[3] + 4.0 && bar[1] < reset[1], "meter sits below the first-line label, not on its right: {bar:?} under {label:?}");
-    assert!((card[3] - 209.5).abs() <= 8.5, "card padding 10/11, head 19.5, 2px gaps, two 73.5px windows within engine rounding: {card:?}");
+    assert!((card[3] - 206.5).abs() <= 8.5, "card padding 10/11, head 19.5, 2px gaps, two 72px windows within engine rounding: {card:?}");
     assert!((second[1] - window[1] - window[3] - 10.0).abs() < 0.1, "the web's 8px margin before the next window: {window:?} then {second:?}");
     for heading in ["PLAN LIMITS", "RUNWAY", "ACTIVITY", "BY HARNESS", "BY MODEL", "CHATS THAT USED THE MOST"] {
         assert!(has_text(&rt, heading), "uppercase report heading {heading}");
@@ -240,9 +240,20 @@ fn limits_stack_the_label_meter_reset_and_pace_like_the_web() {
 #[test]
 fn zero_usage_still_draws_a_hairline_not_a_two_pixel_empty_block() {
     let mut rt = runtime(1280.0, 800.0);
-    open_sample_usage(&mut rt);
-    let hairline = rt.elements().into_iter().find(|e| e.parent.is_some_and(|i| rt.elements()[i].key.as_deref() == Some("day-0-stack")) && e.key.is_some()).expect("the baseline under a day's bars");
-    assert!((hairline.rect[3] - 1.0).abs() < 0.1, "web chart baseline is a hairline: {:?}", hairline.rect);
+    rt.update(|s, _tx| {
+        s.usage.open = true;
+        let mut report = crate::usage_ui::sample();
+        report["byDay"][0]["totals"]["input"] = serde_json::Value::from(0);
+        report["byDay"][0]["totals"]["output"] = serde_json::Value::from(0);
+        report["byDay"][0]["totals"]["cost"] = serde_json::Value::from(0);
+        report["byDay"][0]["tokensByHarness"] = serde_json::json!({"claude": 0, "pi": 0, "opencode": 0});
+        s.usage.report = Some(report);
+    });
+    settle(&mut rt, 4);
+    let elements = rt.elements();
+    let hairline = rect_of(&rt, "day-0-empty");
+    assert!((hairline[3] - 1.0).abs() < 0.1, "web chart baseline is a hairline: {hairline:?}");
+    assert!(!elements.iter().any(|e| e.key.as_deref().is_some_and(|key| key.ends_with("-baseline"))), "a full day's segments cover its space; no extra baseline is painted");
 }
 
 #[test]

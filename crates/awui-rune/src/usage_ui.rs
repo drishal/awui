@@ -256,7 +256,7 @@ fn runway_section(s: &State, report: &Value) -> El {
         .unwrap_or_default();
     let now = crate::wall_ms();
     let forecast = awui_view::forecast::runway(&planned_days, &awui_view::forecast::RunwayOptions { now: Some(now), ..Default::default() });
-    let mut section = col().key("usage-runway").w_full().gap(6.0).child(section_title(t, "Runway"));
+    let mut section = col().key("usage-runway").w_full().gap(8.0).child(section_title(t, "Runway"));
     match &forecast {
         Some(f) => {
             section = section
@@ -294,10 +294,10 @@ fn runway_section(s: &State, report: &Value) -> El {
 /// A row with a bar: the label, the share of the largest in its list as a rounded bar, the figure and a quiet detail.
 fn bar_row(t: &Theme, key: String, label: String, share: f32, ink: Color, value: String, detail: String, mono: bool) -> El {
     row().key(&key).w_full().py(5.0).gap(10.0).center_y()
-        .child(text(label).font(if mono { theme::mono_small() } else { theme::small() }).color(t.text).truncate().grow(1.0).min_w(0.0).max_w(140.0))
+        .child(text(label).font(if mono { theme::mono_small() } else { theme::small() }).color(t.text).truncate().w(90.0).max_w(140.0))
         .child(el().key(format!("{}-bar", key)).grow(1.0).min_w(0.0).h(7.0).radius(999.0).fill(t.hover()).child(el().h(7.0).w_frac(share.clamp(0.0, 1.0)).radius(999.0).fill(ink.alpha(0.75))))
         .child(text(value).font(TextStyle::new(13.0, 600.0).lh(19.5)).color(t.text).align(Align::End))
-        .child(text(detail).font(theme::small()).color(t.muted).align(Align::End))
+        .child(text(detail).font(TextStyle::new(12.0, 400.0).lh(18.0)).color(t.muted).min_w(50.0).align(Align::End))
 }
 
 /// One bar a day, stacked by harness in its colour, tallest scaled to the chart's height.
@@ -314,10 +314,8 @@ fn day_chart(s: &State, report: &Value, harnesses: &[Value]) -> El {
     let mut bars = row().key("usage-days").w_full().h(H).gap(3.0);
     for (i, day) in days.into_iter().enumerate() {
         let mut stack = col().key(format!("day-{i}-stack")).max_w(56.0).grow(1.0).min_w(0.0).h(bar_h).justify_end().radius(4.0).clip_rounded(4.0).hover(t.hover());
-        // The web always leaves a one-pixel baseline below the segments (even on a full day).
-        stack = stack.child(el().key(format!("day-{i}-baseline")).w_full().h(1.0).fill(t.hairline()));
         if day.segments.is_empty() {
-            stack = stack.child(el().w_full().h(1.0).fill(t.hover()));
+            // The floor marker is an absolute child of the day column, below.
         } else {
             for segment in &day.segments {
                 stack = stack.child(el().key(format!("day-{i}-{}", segment.harness_id)).w_full().h((segment.share as f32 * bar_h).max(2.0)).fill(harness_hue(s, &segment.harness_id).alpha(0.8)));
@@ -328,6 +326,9 @@ fn day_chart(s: &State, report: &Value, harnesses: &[Value]) -> El {
             .on_press(move |s: &mut State| s.usage.day_active = Some(i))
             .on_hover(move |s: &mut State| s.usage.day_active = Some(i))
             .child(stack);
+        if day.segments.is_empty() {
+            column = column.child(el().key(format!("day-{i}-empty")).role("meter").label(format!("{}: 0 tokens", day.day)).w_full().absolute(0.0, bar_h - 1.0).h(1.0).fill(t.hover()));
+        }
         column = column.child(text(labels.get(i).and_then(|name| name.clone()).unwrap_or_default()).font(TextStyle::new(11.0, 400.0).lh(16.0)).key(format!("day-{i}-label")).color(t.muted).align(if i == 0 { Align::Start } else if i == last { Align::End } else { Align::Center }).grow(1.0).min_w(0.0));
         bars = bars.child(column);
     }
@@ -431,12 +432,14 @@ fn top_chat_row(t: &Theme, report: &Value, entry: &Value, i: usize, phone: bool)
         let old: awui_view::session_groups::ProjectSession = serde_json::from_value(session.clone()).unwrap_or_default();
         let age = if old.updated_at.is_some() { awui_view::words::ago(awui_view::session_groups::recency(&old), crate::wall_ms()) } else { String::new() };
         line = line.child(row().key(format!("usage-chat-meta-{i}")).gap(8.0).center_y()
-            .child(text(crate::inbox::harness_name(harness).to_string()).key(format!("usage-chat-harness-{i}")).font(theme::small()).color(t.muted))
+            .child(text(crate::inbox::harness_name(harness).to_string()).key(format!("usage-chat-harness-{i}")).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(t.link))
+            .child(text("·").font(theme::label()).color(t.muted))
             .child(text(project).key(format!("usage-chat-project-{i}")).font(theme::label()).color(t.muted))
+            .child(text("·").font(theme::label()).color(t.muted))
             .child(text(age).font(theme::label()).color(t.muted).truncate()));
     }
     line.child(text(short_tokens(tokens(totals))).font(TextStyle::new(13.0, 600.0).lh(19.5)).color(t.text))
-        .child(text(dollars(num(totals, "cost"), priced(totals))).font(theme::small()).color(t.muted).align(Align::End))
+        .child(text(dollars(num(totals, "cost"), priced(totals))).font(TextStyle::new(12.0, 400.0).lh(18.0)).color(t.muted).min_w(50.0).align(Align::End))
 }
 
 fn body(s: &State, window_h: f32) -> El {
@@ -449,11 +452,11 @@ fn body(s: &State, window_h: f32) -> El {
         .child(crate::settings_ui::segmented(t, "usage-range", &["7 days", "30 days", "90 days"], s.usage.range.min(2), |s, i| s.set_usage_range(i)))
         .child(refresh)
         .child(if s.usage.loading { text("Reading sessions…").font(TextStyle::new(12.0, 400.0).lh(17.0)).color(t.muted) } else { el() });
-    let mut column = col().key("usage-report").w_full().gap(16.0);
+    let mut column = col().key("usage-report").w_full().gap(12.0);
     if let Some(panel) = crate::limits_ui::panel(t, s.usage.limits.as_ref(), crate::wall_ms()) {
-        column = column.child(panel).child(el().h(4.0));
+        column = column.child(panel);
     }
-    column = column.child(controls);
+    column = column.child(controls).mt(8.0);
     if let Some(error) = &s.usage.error {
         return column.child(text(format!("Usage could not be read: {error}")).font(theme::small()).color(t.danger).wrap());
     }
@@ -472,7 +475,7 @@ fn body(s: &State, window_h: f32) -> El {
     if let Some(list) = report.get("top").and_then(Value::as_array).filter(|l| !l.is_empty()) {
         let phone = crate::ui::window_width() <= 640.0;
         let rows = list.iter().enumerate().fold(col().key("usage-top-chats").w_full(), |rows, (i, entry)| rows.child(top_chat_row(t, report, entry, i, phone)));
-        column = column.child(col().key("usage-top-section").w_full().child(section_title(t, "Chats that used the most")).child(rows));
+        column = column.child(col().key("usage-top-section").w_full().gap(8.0).child(section_title(t, "Chats that used the most")).child(rows));
     }
     let mut foot = "Read from the harnesses' own session files, never by starting one.".to_string();
     if let Some(unreadable) = report.get("unreadable").and_then(Value::as_array).filter(|l| !l.is_empty()) {
@@ -485,7 +488,7 @@ fn body(s: &State, window_h: f32) -> El {
         foot.push_str(&format!(" Stopped after {scanned} of {total} chats to stay quick."));
     }
     let content = column.child(text(foot).key("usage-foot").font(theme::label()).color(t.muted).wrap());
-    col().key("usage-body").w_full().px(4.0).pt(2.0).pb(18.0).child(
+    col().key("usage-body").w_full().pl(4.0).pr(6.0).pt(2.0).pb(18.0).child(
         col().key("usage-scroll").w_full().max_h((window_h * 0.78).min(820.0)).scroll(rune::ScrollSpec { stick_bottom: false }).child(content),
     )
 }
