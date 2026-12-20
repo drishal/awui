@@ -65,6 +65,12 @@ fn usage_matches_the_web_chart_and_its_shared_dialog_shell() {
     rt.frame(0.0);
     assert!(has(&rt, "usage-day-detail"), "day press draws textual detail");
     assert_eq!(rect(&rt, "day-13")[1], previous, "the day does not jump when selected");
+    let stack = rect(&rt, "day-0-stack");
+    let stack = rect(&rt, "day-0-stack");
+    let floor = rect(&rt, "day-0-pi");
+    assert!((floor[1] + floor[3] - (stack[1] + stack[3])).abs() < 0.5, "Pi's bottom segment stands on the chart floor: {floor:?} in {stack:?}");
+    let claude = rect(&rt, "day-0-claude");
+    assert!((claude[1] + claude[3] - floor[1]).abs() < 0.5, "Claude stacks immediately above Pi: {claude:?} above {floor:?}");
 }
 
 #[test]
@@ -76,8 +82,8 @@ fn report_orders_limits_before_range_cards_and_keeps_other_rows_outside_mask() {
     assert!(rect(&rt, "usage-top")[1] < rect(&rt, "usage-cards")[1], "range controls precede cost/cache summary cards");
     let shell = rect(&rt, "usage-body");
     let scroller = rect(&rt, "usage-scroll");
-    assert!((scroller[0] - shell[0] - 4.0).abs() < 0.1, "content starts inside the dialog's left inset: {scroller:?} {shell:?}");
-    assert!((shell[0] + shell[2] - (scroller[0] + scroller[2]) - 6.0).abs() < 0.1, "content ends inside the dialog's right inset");
+    assert!((scroller[0] - shell[0] - 18.0).abs() < 0.1, "content aligns with the dialog title's left inset: {scroller:?} {shell:?}");
+    assert!((shell[0] + shell[2] - (scroller[0] + scroller[2]) - 10.0).abs() < 0.1, "content ends inside the dialog's right inset");
     for key in ["usage-runway", "usage-chart", "usage-split", "top-0"] {
         rt.update(|_, tx| tx.scroll_into_view_in("usage-scroll", key.to_string()));
         rt.frame(0.0);

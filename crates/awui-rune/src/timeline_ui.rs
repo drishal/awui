@@ -161,10 +161,10 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
     // The web's columns (`timing.css`): a 36% label, the track, a 64 px duration, 12 px gaps.
     // Rows carry no gap of their own, so the axis row mirrors the same three widths to align.
     // `width` already includes the caller's content insets. The desktop's extra
-    // 20 px sides do not apply to a narrow stacked row or a bare card section.
-    // Each row's px(4) is outside its content; the track shares that content's three columns.
+    // `width` is the caller's content width after insets. A row's 4px pad is excluded.
+    // Desktop shares a 36% label, the track, and a right-aligned duration.
     let inner = (width - 8.0).max(64.0);
-    let stacked = inner < 420.0;
+    let stacked = crate::ui::window_width() <= 640.0;
     let labels = if stacked { inner - 72.0 } else { inner * 0.36 };
     // A stacked row supplies its track's whole available width, inset 4 px by the row itself.
     let track = if stacked { inner } else { (inner - labels - 64.0 - 24.0).max(64.0) };

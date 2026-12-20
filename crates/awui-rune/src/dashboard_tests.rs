@@ -112,7 +112,7 @@ fn cards_and_child_rows_keep_the_web_padding_and_device_filters_wrap() {
     let pr = info("dashboard-pr-s-busy");
     assert_eq!(pr.role, "link", "the badge is its own link outside the opening button");
     let children = info("dashboard-children-s-busy").rect;
-    assert!((children[1] + children[3] - card[1] - card[3]).abs() < 0.1, "4px below the child list before the 1px outer edge: {children:?} in {card:?}");
+    assert!((children[1] + children[3] - (card[1] + card[3] - 4.0)).abs() < 0.1, "4px below the child list before the outer edge: {children:?} in {card:?}");
     let child = info("dashboard-child-s-kid");
     assert_eq!(child.role, "button", "the child's whole row opens that child, as the web's button does");
     assert!((child.rect[2] - card[2]).abs() < 0.1, "the child has the card's full layout width, not 12px less again: {:?}", child.rect);

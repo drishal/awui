@@ -294,7 +294,7 @@ fn runway_section(s: &State, report: &Value) -> El {
 /// A row with a bar: the label, the share of the largest in its list as a rounded bar, the figure and a quiet detail.
 fn bar_row(t: &Theme, key: String, label: String, share: f32, ink: Color, value: String, detail: String, mono: bool) -> El {
     row().key(&key).w_full().py(5.0).gap(10.0).center_y()
-        .child(text(label).font(if mono { theme::mono_small() } else { theme::small() }).color(t.text).truncate().w(90.0).max_w(140.0))
+        .child(text(label).font(if mono { theme::mono_small() } else { theme::small() }).color(t.text).truncate().min_w(90.0).max_w(140.0))
         .child(el().key(format!("{}-bar", key)).grow(1.0).min_w(0.0).h(7.0).radius(999.0).fill(t.hover()).child(el().h(7.0).w_frac(share.clamp(0.0, 1.0)).radius(999.0).fill(ink.alpha(0.75))))
         .child(text(value).font(TextStyle::new(13.0, 600.0).lh(19.5)).color(t.text).align(Align::End))
         .child(text(detail).font(TextStyle::new(12.0, 400.0).lh(18.0)).color(t.muted).min_w(50.0).align(Align::End))
@@ -313,22 +313,20 @@ fn day_chart(s: &State, report: &Value, harnesses: &[Value]) -> El {
     let bar_h = H - 21.0;
     let mut bars = row().key("usage-days").w_full().h(H).gap(3.0);
     for (i, day) in days.into_iter().enumerate() {
-        let mut stack = col().key(format!("day-{i}-stack")).max_w(56.0).grow(1.0).min_w(0.0).h(bar_h).justify_end().radius(4.0).clip_rounded(4.0).hover(t.hover());
+        let mut stack = col().key(format!("day-{i}-stack")).max_w(56.0).grow(1.0).min_w(0.0).min_h(bar_h).radius(4.0).clip_rounded(4.0).hover(t.hover());
+        let total = day.segments.iter().map(|segment| segment.share as f32).fold(0.0f32, f32::max).min(1.0);
+        stack = stack.child(el().grow(1.0).h((1.0 - total) * bar_h));
+        for segment in &day.segments {
+            stack = stack.child(el().key(format!("day-{i}-{}", segment.harness_id)).w_full().h((segment.share as f32 * bar_h).max(2.0)).fill(harness_hue(s, &segment.harness_id).alpha(0.8)));
+        }
         if day.segments.is_empty() {
-            // The floor marker is an absolute child of the day column, below.
-        } else {
-            for segment in &day.segments {
-                stack = stack.child(el().key(format!("day-{i}-{}", segment.harness_id)).w_full().h((segment.share as f32 * bar_h).max(2.0)).fill(harness_hue(s, &segment.harness_id).alpha(0.8)));
-            }
+            stack = stack.child(el().key(format!("day-{i}-empty")).role("meter").label(format!("{}: 0 tokens", day.day)).w_full().h(1.0).fill(t.hairline()));
         }
         let detail = format!("{}: {} tokens{}", day.day, short_tokens(day.total), if day.segments.len() > 1 { format!(" ({})", day.segments.iter().map(|segment| format!("{} {}", crate::inbox::harness_name(&segment.harness_id), short_tokens(segment.tokens))).collect::<Vec<_>>().join(", ")) } else { String::new() });
         let mut column = col().key(format!("day-{i}")).grow(1.0).min_w(0.0).gap(5.0).role("button").label(detail).focusable(true)
             .on_press(move |s: &mut State| s.usage.day_active = Some(i))
             .on_hover(move |s: &mut State| s.usage.day_active = Some(i))
             .child(stack);
-        if day.segments.is_empty() {
-            column = column.child(el().key(format!("day-{i}-empty")).role("meter").label(format!("{}: 0 tokens", day.day)).w_full().absolute(0.0, bar_h - 1.0).h(1.0).fill(t.hover()));
-        }
         column = column.child(text(labels.get(i).and_then(|name| name.clone()).unwrap_or_default()).font(TextStyle::new(11.0, 400.0).lh(16.0)).key(format!("day-{i}-label")).color(t.muted).align(if i == 0 { Align::Start } else if i == last { Align::End } else { Align::Center }).grow(1.0).min_w(0.0));
         bars = bars.child(column);
     }
@@ -488,7 +486,7 @@ fn body(s: &State, window_h: f32) -> El {
         foot.push_str(&format!(" Stopped after {scanned} of {total} chats to stay quick."));
     }
     let content = column.child(text(foot).key("usage-foot").font(theme::label()).color(t.muted).wrap());
-    col().key("usage-body").w_full().pl(4.0).pr(6.0).pt(2.0).pb(18.0).child(
+    col().key("usage-body").w_full().pl(18.0).pr(10.0).pt(2.0).pb(18.0).child(
         col().key("usage-scroll").w_full().max_h((window_h * 0.78).min(820.0)).scroll(rune::ScrollSpec { stick_bottom: false }).child(content),
     )
 }

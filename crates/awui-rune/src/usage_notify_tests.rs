@@ -253,6 +253,8 @@ fn zero_usage_still_draws_a_hairline_not_a_two_pixel_empty_block() {
     let elements = rt.elements();
     let hairline = rect_of(&rt, "day-0-empty");
     assert!((hairline[3] - 1.0).abs() < 0.1, "web chart baseline is a hairline: {hairline:?}");
+    let stack = rect_of(&rt, "day-0-stack");
+    assert!((hairline[1] + hairline[3] - (stack[1] + stack[3])).abs() < 1.1, "the empty indicator sits on the stack's own baseline: {hairline:?} in {stack:?}");
     assert!(!elements.iter().any(|e| e.key.as_deref().is_some_and(|key| key.ends_with("-baseline"))), "a full day's segments cover its space; no extra baseline is painted");
 }
 
