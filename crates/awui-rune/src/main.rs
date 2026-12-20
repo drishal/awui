@@ -157,6 +157,8 @@ mod pane_fixes_tests;
 #[cfg(test)]
 mod status_stack_tests;
 #[cfg(test)]
+mod v13_stream_tests;
+#[cfg(test)]
 mod v12_worker_plan_tests;
 #[cfg(test)]
 mod timing_tests;
