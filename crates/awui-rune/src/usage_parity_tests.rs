@@ -79,6 +79,22 @@ fn usage_matches_the_web_chart_and_its_shared_dialog_shell() {
 }
 
 #[test]
+fn usage_cards_reflow_under_the_web_minimum_before_the_dialog_clips() {
+    for width in [640.0, 641.0, 700.0, 750.0, 800.0, 849.0, 850.0, 1280.0] {
+        let mut rt = runtime(width, 900.0);
+        rt.frame(0.0);
+        let scroll = rect(&rt, "usage-scroll");
+        let chat = rect(&rt, "usage-card-chats");
+        let cost = rect(&rt, "usage-card-cost");
+        assert!(chat[0] + chat[2] <= scroll[0] + scroll[2] + 0.5 && cost[0] + cost[2] <= scroll[0] + scroll[2] + 0.5, "cards must stay within their content box at {width}: chats {chat:?} cost {cost:?} scroll {scroll:?}");
+        let cards = rect(&rt, "usage-cards");
+        let tokens = rect(&rt, "usage-card-tokens");
+        let chats = rect(&rt, "usage-card-chats");
+        assert!(chats[1] + chats[3] <= cards[1] + cards[3] + 0.1 && tokens[2] >= 149.0 && chats[2] >= 149.0, "card size must obey the web's 150px minimum at {width}");
+    }
+}
+
+#[test]
 fn report_orders_limits_before_range_cards_and_keeps_other_rows_outside_mask() {
     let mut rt = runtime(1280.0, 800.0);
     rt.update(|s, _tx| s.usage.limits = Some(crate::limits_ui::sample()));
