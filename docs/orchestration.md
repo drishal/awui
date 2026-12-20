@@ -422,6 +422,9 @@ in the sidebar, in search, in the tab strip.
 
 ## A delegation
 
+In the command palette, Work → **Worker plan…** edits the browser or Rune's lead/worker
+proposal. Saving is free; only **Confirm and start workers** starts delegated work.
+
 `delegate_task` returns at once with the task's id and the child chat's id; the work runs in
 the background. The child is an **ordinary chat**: it is listed, openable, searchable, and
 resumable like any other, and it shares the caller's working tree (the tool's description

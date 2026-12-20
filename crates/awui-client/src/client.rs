@@ -243,6 +243,13 @@ impl Client {
     pub fn project_files(&self, workspace_id: &str, query: &str) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::project_files(workspace_id, query), None))
     }
+    /// The chat's editable lead/worker plan. Explicit Confirm—not Save—is the only start.
+    pub fn chat_plan(&self, chat_id: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::chat_plan(chat_id), None))
+    }
+    pub fn edit_chat_plan(&self, chat_id: &str, action: Option<&str>, body: &Value) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::edit_chat_plan(chat_id, action, body)?, None))
+    }
 
     /// The typed file listing behind Go to file and the @mention picker: ranked and bounded by the server.
     pub fn project_file_list(&self, workspace_id: &str, query: &str) -> Result<api::FileList, ClientError> {

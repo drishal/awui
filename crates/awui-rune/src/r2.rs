@@ -20,6 +20,7 @@ pub struct SideAnswer {
 }
 pub enum Reply {
     SideAction(SideAnswer),
+    WorkerPlan(crate::worker_plan_ui::PlanReply),
     Open { destination: Destination, serial: u64, source: String, session: Result<Session, String> },
     Handoff { source: String, target: awui_api::HarnessStatus, bootstrap: Result<awui_client::Bootstrap, String>, models: Result<Value, String>, limits: Result<Value, String> },
     Targets { source: String, own: String, bootstrap: Result<awui_client::Bootstrap, String> },
@@ -197,6 +198,7 @@ impl State {
                     Err(error) => self.side.error = Some(error),
                 }
             }
+            Reply::WorkerPlan(reply) => crate::worker_plan_ui::apply(self, reply),
             Reply::Open { destination, serial, source, session } => {
                 if self.ops.expected[destination as usize] != serial { return; }
                 match (destination, session) {
