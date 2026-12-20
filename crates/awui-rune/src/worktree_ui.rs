@@ -358,7 +358,11 @@ fn config_card(s: &State) -> Option<El> {
     } else {
         let label = trust_label(config);
         let live = config.problem.is_none();
-        row().w_full().gap(12.0).center_y().child(line).child(small_action(s, "worktree-trust".into(), &label, label.clone(), live, false, |s| trust(s)))
+        if crate::ui::narrow() {
+                    col().w_full().gap(8.0).child(line).child(small_action(s, "worktree-trust".into(), &label, label.clone(), live, false, |s| trust(s)))
+                } else {
+                    row().w_full().gap(12.0).center_y().child(line).child(small_action(s, "worktree-trust".into(), &label, label.clone(), live, false, |s| trust(s)))
+                }
     };
     let mut card = col().key("worktree-config").w_full().px(10.0).py(8.0).gap(8.0).radius(10.0).border(1.0, if config.problem.is_some() { t.warn.alpha(0.55) } else { t.hairline() }).child(head);
     if can_run_setup(s.worktree.config.as_ref()) {
@@ -588,6 +592,17 @@ mod runtime_tests {
 
     fn config_json(trusted: bool) -> Value {
         json!({ "config": { "file": "awui.yml", "hash": "0123456789abcdef", "trusted": trusted, "config": { "base": "main", "shared": ["node_modules"], "setup": "npm ci" } } })
+    }
+
+    #[test]
+    fn narrow_trust_description_stays_above_its_action() {
+        let mut s = state();
+        s.worktree.config = Some(fixture_config());
+        let mut rt = rune::Runtime::new(s, crate::view, (390.0,844.0), rune::Env::new(true,1.0));
+        for _ in 0..6 { rt.frame(0.0); }
+        let description = rt.elements().into_iter().find(|e| e.path.contains("worktree-config-line/#1")).expect("trust description is drawn").rect;
+        let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("worktree-trust")).expect("trust button is drawn").rect;
+        assert!(button[1] >= description[1] + description[3] - 1.0, "the button overlaps the explanation: {description:?} vs {button:?}");
     }
 
     #[test]
