@@ -288,6 +288,50 @@ fn settings_state(base: &str, selected: &str) -> State {
     s
 }
 
+fn appearance_view(s: &State, _: &mut rune::Cx<State>) -> rune::El { theme_menu::library(s) }
+
+#[test]
+fn chosen_face_reveals_from_its_inset_without_scaling_the_radio_and_reduced_motion_skips_the_reveal() {
+    let (base, server, _) = scripted_server(vec![]);
+    let reduced = settings_state(&base, "ocean");
+    let mut rt = rune::Runtime::new(reduced, appearance_view, (880.0, 280.0), rune::Env::new(true, 1.0));
+    rt.set_system_reduced_motion(true);
+    rt.frame(0.0);
+    for _ in 0..60 { rt.frame(1.0 / 60.0); }
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.key.as_deref().is_some_and(|key| key.starts_with("scheme-"))), "library draws the persisted schemes");
+    let face = elements.iter().find(|e| e.key.as_deref() == Some("scheme-card-scheme:ocean")).unwrap();
+    let highlight = elements.iter().find(|e| e.key.as_deref() == Some("scheme-chosen-scheme:ocean"));
+    let expected = crate::theme::srgb_mix(rt.state.theme.accent, rt.state.theme.raised(), 0.10);
+    let Some(info) = highlight else { panic!("selection highlight missing; face before reduction: {face:?}") };
+    assert_eq!(info.fill, expected, "chosen face is raised then ten percent accent");
+    assert_eq!(info.rect, face.rect, "Reduced Motion shows the complete bounded face at once");
+    let radio = rt.elements().into_iter().find(|e| e.role == "radio" && e.label.as_deref() == Some("Ocean")).unwrap();
+    assert_eq!(radio.role, "radio");
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().values.theme_scheme.as_deref(), Some("ocean"), "the chosen wash always names its actual selected scheme");
+    rt.set_system_reduced_motion(false);
+    for _ in 0..90 { rt.frame(1.0 / 60.0); }
+    rt.click_by_role("radio", "Nord");
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let face = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scheme-card-scheme:nord")).unwrap().rect;
+    let foreground = rt.elements().into_iter().find(|e| e.role == "radio" && e.label.as_deref() == Some("Nord")).unwrap();
+    let reveal = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scheme-chosen-scheme:nord")).expect("new highlighted theme face");
+    assert!(reveal.rect[2] < face[2], "choosing a theme reveals width from the centre: {reveal:?} in {face:?}");
+    assert!(reveal.rect[3] < face[3], "the wash grows vertically, not as a scale of its text: {reveal:?}");
+    let nord = rt.elements().into_iter().find(|e| e.role == "radio" && e.label.as_deref() == Some("Nord")).unwrap();
+    assert_eq!(foreground.rect, nord.rect, "the radio never moves during highlight motion");
+    for _ in 0..90 { rt.frame(1.0 / 60.0); }
+    let settled = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scheme-chosen-scheme:nord")).unwrap();
+    assert_eq!(settled.rect, face, "the completed highlight covers the card without overflowing it");
+    for width in [132.0, 142.0, 390.0, 878.0, 1600.0, 2048.0] {
+        let (columns, card) = crate::theme_menu::scheme_grid(width);
+        assert!(columns as f32 * card + 10.0 * (columns - 1) as f32 <= width + 0.0001, "{columns} cards at {width} overflowed by a partial track");
+    }
+    drop(rt);
+    server.join().unwrap();
+}
+
 #[test]
 fn delete_guards_the_theme_in_use_and_undo_restores_the_same_id() {
     let yaml = "system: \"base16\"\nname: \"Ocean\"\n";

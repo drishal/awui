@@ -24,6 +24,8 @@ pub struct EnvEdit {
     pub value: TextEdit,
     /// The server holds a value for this name; renaming the row lets it go.
     pub stored: bool,
+    /// A launch recipe, not the server's secret: the fixed public value is safe to keep and edit.
+    pub fixed: bool,
 }
 
 /// One harness's launch as typed, with the saved launch it started from.
@@ -42,7 +44,7 @@ impl LaunchEdit {
             saved: saved.clone(),
             command: TextEdit::new(d.command),
             args: TextEdit::new(d.args),
-            env: d.env.into_iter().map(|r| EnvEdit { name: TextEdit::new(r.name), value: TextEdit::new(r.value), stored: r.stored }).collect(),
+            env: d.env.into_iter().map(|r| EnvEdit { name: TextEdit::new(r.name), value: TextEdit::new(r.value), stored: r.stored, fixed: false }).collect(),
         }
     }
 

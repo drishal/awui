@@ -282,7 +282,14 @@ fn the_add_form_reads_the_registry_and_a_registry_entry_saves_as_an_acp_patch() 
     assert_eq!(row.label.as_deref(), Some("Add fast-agent"));
     rt.click("acp-registry-1");
     rt.frame(0.0);
-    let saved = crate::acp_ui::patch(&rt.state.settings.acp).expect("a new agent is a change");
+    rt.click("acp-add-continue");
+    rt.frame(0.0);
+
+    rt.click("acp-add-continue");
+    rt.frame(0.0);
+    rt.click("acp-add-confirm");
+    rt.frame(0.0);
+    let saved = crate::acp_ui::patch(&rt.state.settings.acp).expect("a reviewed agent is a change");
     assert_eq!(saved, json!([{
         "id": "fast-agent", "name": "fast-agent", "command": "uvx", "args": ["fast-agent-acp"],
         "env": {"MODEL": "codex"}, "authMethod": null
@@ -319,7 +326,11 @@ fn the_custom_command_line_never_expands_a_shell_and_blocks_save_when_it_cannot_
         s.settings.section = 5;
         s.settings.acp.add_open = true;
         s.settings.acp.add.name = rune::TextEdit::new("Antigravity");
+        s.settings.acp.add.id = rune::TextEdit::new("agy");
+        s.settings.acp.add.step = 2;
     });
+    rt.frame(0.0);
+    rt.click("acp-add-continue");
     rt.frame(0.0);
     rt.click("acp-new-line");
     rt.key(rune::KeyEvent { key: rune::Key::Text("agy acp --name \"a b\"".into()), mods: rune::Mods::default() });

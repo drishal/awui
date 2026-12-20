@@ -46,6 +46,13 @@ pub(crate) fn section_at(key: &str) -> usize {
     SECTIONS.iter().position(|(id, _, _)| *id == key).unwrap_or(0)
 }
 
+/// Restore the last valid named rail section. The web keeps the same per-browser key.
+pub(crate) fn restore_section(s: &mut State) {
+    if let Some(key) = s.prefs.value("settingsSection").as_str() {
+        s.settings.section = SECTIONS.iter().position(|(id, _, _)| *id == key).unwrap_or(0);
+    }
+}
+
 /// What the dialog keeps: whether it is open, the section, and the server's settings as a draft being edited. The
 /// window's own switches (This device) live in the device's prefs beside its per-tab state, never here.
 #[derive(Clone, Debug)]
@@ -78,12 +85,17 @@ pub struct SettingsState {
     pub instances: Vec<crate::instances_ui::InstanceEdit>,
     /// Delegation roles' text fields, and which role's card is unfurled.
     pub roles: Vec<crate::roles_ui::RoleEdit>,
+    /// Last role removed before Save: an indexed local draft and its position for Undo.
+    pub role_removed: Option<(usize, awui_client::DelegationRoleSettings, crate::roles_ui::RoleEdit)>,
     /// Shared agent profiles' text fields, replaced whole on Save (`profiles_ui`).
     pub profiles: Vec<crate::profiles_ui::ProfileEdit>,
     pub role_open: Option<usize>,
     pub add: crate::instances_ui::AddForm,
     /// A buffer for a keystroke that arrives after its field went away.
     pub spare: TextEdit,
+    /// Harness model choices only while Settings is open. A saved unknown model stays visible.
+    pub role_models: std::collections::BTreeMap<String, Result<Vec<String>, String>>,
+    pub role_models_loading: bool,
     /// The tool-card Test: running, and its last answer (or why it could not ask).
     pub probing: bool,
     pub probe: Option<Result<awui_client::NormalizerProbe, String>>,
@@ -181,7 +193,8 @@ impl SettingsState {
         self.fields = self.draft.as_ref().map(Fields::of).unwrap_or_default();
         self.launches = self.draft.as_ref().map(|d| crate::launch_ui::seed(&d.view().server.values.harness_launch)).unwrap_or_default();
         self.instances = self.draft.as_ref().map(|d| crate::instances_ui::seed(&d.view().server.values.harness_instances)).unwrap_or_default();
-        self.roles = self.draft.as_ref().map(|d| crate::roles_ui::seed(&d.values.orchestration_roles)).unwrap_or_default();
+                self.roles = self.draft.as_ref().map(|d| crate::roles_ui::seed(&d.values.orchestration_roles)).unwrap_or_default();
+                self.role_removed = None;
         self.profiles = self.draft.as_ref().map(|d| crate::profiles_ui::seed(&d.values.agent_profiles)).unwrap_or_default();
         self.role_open = None;
         self.add = Default::default();
@@ -203,6 +216,21 @@ impl SettingsState {
                 let text = draft.harness_check_minutes.trim();
                 (!text.is_empty() && text.parse::<i64>().map_or(true, |minutes| !(0..=1440).contains(&minutes)))
                     .then(|| "Check the agents every 0–1440 minutes (0 is never).".to_string())
+            }))
+            .or_else(|| self.draft.as_ref().and_then(|draft| {
+                if !draft.view().editable { return None; }
+                let port = draft.port.trim();
+                if port.is_empty() { return Some("The port cannot be empty.".to_string()); }
+                if !port.parse::<u16>().is_ok_and(|port| port > 0) { return Some("The port must be between 1 and 65535.".to_string()); }
+                if [draft.normalizer_min_choice_probability.as_str(), draft.normalizer_min_noul.as_str()].into_iter().any(|value| {
+                    value.trim().parse::<f64>().map_or(true, |number| number <= 0.0 || number > 1.0)
+                }) {
+                    return Some("Both tool-card thresholds are numbers between 0.05 and 1.".to_string());
+                }
+                let timeout = draft.normalizer_timeout_ms.trim();
+                if !timeout.is_empty() && !timeout.parse::<u32>().is_ok_and(|ms| (100..=5000).contains(&ms)) {
+                    Some("The tool-card timeout is 100–5000 ms, or empty for the backend's own default.".to_string())
+                } else { None }
             }))
             .or_else(|| crate::acp_ui::issue(&self.acp))
             .or_else(|| crate::profiles_ui::issue(self))
@@ -244,7 +272,7 @@ impl Default for SettingsState {
     fn default() -> Self {
         // `detail` starts on the section so a scene or a restored window draws its section; the real
         // open path (`open_settings`) returns it to the list on a phone.
-        SettingsState { open: false, section: 0, detail: true, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, profiles: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default(), instance_base_select: Default::default() }
+        SettingsState { open: false, section: 0, detail: true, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_removed: None, role_open: None, profiles: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default(), instance_base_select: Default::default(), role_models: Default::default(), role_models_loading: false }
     }
 }
 
@@ -1065,7 +1093,7 @@ fn section(s: &State) -> El {
         .key(format!("settings-section-{key}"))
         .w_full()
         .max_w(880.0)
-        .gap(14.0)
+        .gap(10.0)
         .transition(Transition::offset(0.0, 8.0).combined(Transition::opacity()))
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .transition_opacity_motion(theme::ENTER, theme::LEAVE);
@@ -1138,6 +1166,15 @@ fn matched_sections(s: &State) -> Option<Vec<usize>> {
     )
 }
 
+/// Persist the current valid rail row on this device, independently of the server's Save draft.
+pub(crate) fn choose_section(s: &mut State, i: usize) {
+    s.settings.section = i.min(SECTIONS.len() - 1);
+    if let Some((key, _, _)) = SECTIONS.get(s.settings.section) {
+        s.prefs.set_value("settingsSection", (*key).into());
+    }
+    section_opened(s);
+}
+
 /// Typing a search returns the phone to the list (the web's `setDetail(false)` on every edit), and a
 /// search that no row of the open section matches opens the first section that does: the pane never
 /// sits empty while another section holds what was asked for.
@@ -1148,8 +1185,7 @@ pub(crate) fn search_changed(s: &mut State) {
     if matches.is_empty() || matches.contains(&current) {
         return;
     }
-    s.settings.section = matches[0];
-    section_opened(s);
+    choose_section(s, matches[0]);
 }
 
 /// The section just shown reads what it needs. Computers save as they change and read their own list, not the settings draft.
@@ -1185,7 +1221,7 @@ fn rail(s: &State, phone: bool) -> El {
         let on = i == at;
         // The web's rail rows are words alone at 13.5 px, medium only while chosen (`settings-rail-item`).
         let item = row().key(format!("section-{key}")).role("tab").label(label.to_string()).focusable(true).focus_selected(on).checked(on).w_full().h(ITEM_H).px(12.0).radius(8.0).center_y().hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
-            .on_press(move |s: &mut State| { s.settings.section = i; s.settings.detail = true; section_opened(s); })
+            .on_press(move |s: &mut State| { s.settings.detail = true; choose_section(s, i); })
             .child(text(label.to_string()).font(TextStyle::new(13.5, if on { 500.0 } else { 400.0 }).lh(19.5)).color(if on { t.text } else { t.text_2 }).truncate().min_w(0.0));
         list = list.child(item);
     }

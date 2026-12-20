@@ -103,7 +103,7 @@ fn add(s: &mut State) {
     // A new instance compares its launch against nothing saved, so the folder variable is what makes it a change.
     let saved = HarnessLaunchSettings { id, takes_args: true, takes_env: true, ..Default::default() };
     let draft = instance_launch_draft(&base, &folder);
-    let env = draft.env.into_iter().map(|r| EnvEdit { name: TextEdit::new(r.name), value: TextEdit::new(r.value), stored: r.stored }).collect();
+    let env = draft.env.into_iter().map(|r| EnvEdit { name: TextEdit::new(r.name), value: TextEdit::new(r.value), stored: r.stored, fixed: false }).collect();
     st.launches.push(LaunchEdit { saved, command: TextEdit::new(draft.command), args: TextEdit::new(draft.args), env });
     st.add.name = TextEdit::default();
     st.add.folder = TextEdit::default();
