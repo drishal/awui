@@ -957,6 +957,44 @@ mod tests {
 
     // The one real roundtrip: a scripted HTTP server speaking the routes' recorded shapes, the
     // shared client on top, one create → reply → resolve → send → delete sequence.
+#[test]
+fn the_real_review_scene_opens_the_owned_thread_viewport() {
+    let mut state = State::new();
+    state.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "review-demo", serde_json::json!({
+        "chatId":"review-demo", "sessionId":"fake:review-demo", "harnessId":"fake",
+        "title":"Review comments", "status":"idle", "workspace":{"id":"src","path":"/tmp/project","name":"src"},
+        "config":{},"capabilities":{},"pending":[],
+        "items":[
+            {"kind":"user","id":"u1","text":"Make the quantity name clearer"},
+            {"kind":"tool","id":"t1","name":"edit","category":"edit","status":"done","args":"{}","output":"","truncated":false,"summary":"/tmp/project/src/main.rs","paths":["/tmp/project/src/main.rs"],"diff":{"added":1,"removed":1,"lines":[
+                {"kind":"del","line":1,"text":"let total = qty;"},
+                {"kind":"add","line":1,"text":"let total = quantity;"},
+                {"kind":"gap","line":null,"text":"2 unchanged lines"}
+            ]}}
+        ]
+    })));
+    state.capture_tab_session();
+    state.session = state.tab_lifecycle.take_current();
+    state.apply_session();
+    state.memento_session = None;
+    state.review_ui.replace(vec![thread("th1", "src/main.rs", "add", 1, "let total = quantity;", HASH, Some(ReviewThreadStatus::Open))]);
+    state.file_open = Some(crate::FileOpen::Review);
+    state.ctx_selected = false;
+    let mut rt = rune::Runtime::new(state,crate::view,(1280.0,900.0),rune::Env::new(true,1.0));
+    for _ in 0..5 { rt.frame(0.0); }
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("review-comments-scroll")));
+    rt.update(|state,_| {
+        state.file_open = None;
+        state.ctx_selected = true;
+        let target = state.review_ui.threads.first().expect("seeded thread").clone();
+        state.open_work_target(&awui_view::work::WorkTarget::Review(target.id));
+    });
+    for _ in 0..5 { rt.frame(0.0); }
+    let keys: Vec<_> = rt.elements().into_iter().filter_map(|element|element.key).collect();
+    assert!(rt.elements().iter().any(|element| element.key.as_deref()==Some("review-thread-th1")), "actual thread row: {:?}",keys.into_iter().filter(|key|key.starts_with("review-")).collect::<Vec<_>>());
+    assert!(!rt.state.ctx_selected);
+}
+
     #[test]
     fn the_create_reply_resolve_send_sequence_roundtrips_over_real_http() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -1256,6 +1256,8 @@ impl State {
         self.view_comments = true;
         review_threads_ui::refresh_present(self);
         let files = code_ui::review_files(&self.turns);
+                self.ctx_selected = false;
+                self.ctx_sheet = false;
         self.review_pane.replace(&files);
         self.file_open = Some(FileOpen::Review);
         self.file_rx = None;
@@ -6917,7 +6919,24 @@ fn main() {
             ("file-binary", code_ui::scene_binary),
             ("project-search", crate::project_search_ui::scene),
             ("review", |s| {
-                s.review_scene();
+                s.session=Some(session::Session::recorded("http://127.0.0.1:1","review-demo",serde_json::json!({
+                    "chatId":"review-demo", "sessionId":"fake:review-demo", "harnessId":"fake", "title":"Review comments",
+                    "status":"idle", "workspace":{"id":"src", "path":"/tmp/project", "name":"src"},
+                    "config":{},"capabilities":{},"pending":[],
+                    "items":[
+                        {"kind":"user","id":"u1","text":"Make the quantity name clearer"},
+                        {"kind":"tool","id":"t1","name":"edit","category":"edit","status":"done","args":"{}","output":"","truncated":false,"summary":"/tmp/project/src/main.rs","paths":["/tmp/project/src/main.rs"],"diff":{"added":1,"removed":1,"lines":[
+                            {"kind":"del","line":1,"text":"let total = qty;"},
+                            {"kind":"add","line":1,"text":"let total = quantity;"},
+                            {"kind":"gap","line":null,"text":"2 unchanged lines"}
+                        ]}}
+                    ]
+                })));
+                s.apply_session();
+                s.review_ui.replace(vec![serde_json::from_value(serde_json::json!({
+                    "id":"th1","chatId":"review-demo","anchor":{"path":"src/main.rs","side":"add","line":1,"hash":"c367fa25","text":"let total = quantity;"},
+                    "notes":[{"id":"n1","text":"Make the quantity name clearer","at":1}],"status":"open","createdAt":1
+                })).unwrap()]);
                 s.open_review();
             }),
             ("showcase", |s| {
