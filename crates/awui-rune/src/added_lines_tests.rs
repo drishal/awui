@@ -60,6 +60,26 @@ fn a_changed_file_marks_its_added_lines_and_mentions_them() {
 }
 
 #[test]
+fn a_line_opener_marks_the_line_in_a_changed_file_too() {
+    let mut s = changed_state();
+    s.read_file_at("src/server.ts", 13);
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.poll = Some(crate::poll);
+    for step in 0..60 {
+        rt.frame(step as f64 / 60.0);
+    }
+    assert!(present(&rt.elements(), "file-added-code"), "the changed rows are drawn");
+    let range = match rt.state.file_open.as_ref() {
+        Some(FileOpen::File(file)) => file.selection_range(),
+        _ => None,
+    };
+    assert_eq!(range, Some((13, 13)), "the opened line is marked in a changed file");
+    assert_eq!(by_key(&rt.elements(), "file-mention").label.as_deref(), Some("Mention line 13"));
+    assert!(rt.state.file_viewer.pending_row_line.is_none(), "the pending line is taken");
+    assert!(rt.state.file_viewer.pending_line.is_none(), "the code widget's pending line is taken");
+}
+
+#[test]
 fn an_unchanged_file_keeps_the_code_view_without_a_chip() {
     let mut s = changed_state();
     s.open_file("src/theme.rs", "//! Theme tokens.\nfn token() {}\n");

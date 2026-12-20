@@ -131,6 +131,54 @@ pub fn open(s: &mut State, id: &str) {
     });
 }
 
+/// Project the room fold's pending requests into the cards the room draws, and sweep typed state
+/// the snapshot no longer owns (`Drafts::retain`): an answer never crosses to a request that is
+/// no longer waiting, and a form's document is fetched once per id, on a worker thread.
+pub fn room_pending(s: &mut State) {
+    s.room_ui.pending = s.room_ui.state.as_ref().map(crate::team_ui::room_requests).unwrap_or_default();
+    let ids: std::collections::HashSet<&str> = s.room_ui.pending.iter().map(|entry| entry.id.as_str()).collect();
+    // The focused front request keeps the focus it was given until the next one comes forward.
+    if s.room_ui.focused.as_ref().is_some_and(|id| !ids.contains(id.as_str())) { s.room_ui.focused = None; }
+    // Typed state the snapshot no longer owns dies with its request: an answer never crosses to
+    // a request that is no longer waiting, and a stale form channel cannot feed a newer one.
+    s.room_ui.answers.retain(|id, _| ids.contains(id.as_str()));
+    s.room_ui.form_rx.retain(|id, _| ids.contains(id.as_str()));
+    s.room_ui.form_documents.retain(|id, _| ids.contains(id.as_str()));
+    s.room_ui.form_fields.retain(|id, _| ids.contains(id.as_str()));
+    s.room_ui.form_checks.retain(|id, _| ids.contains(id.as_str()));
+    s.room_ui.form_others.retain(|id, _| ids.contains(id.as_str()));
+    for (id, reply) in std::mem::take(&mut s.room_ui.form_rx) {
+        match reply.try_recv() {
+            Ok(source) => { s.room_ui.form_documents.insert(id, source); },
+            Err(std::sync::mpsc::TryRecvError::Empty) => { s.room_ui.form_rx.insert(id, reply); },
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.room_ui.form_documents.insert(id, crate::request_ui::FormSource::Unavailable("The form did not answer. Ask again from its own chat.".into())); },
+        }
+    }
+    s.room_ui.seed_answers();
+    for entry in s.room_ui.pending.iter() {
+        if !matches!(entry.request.kind, crate::model::RequestKind::Form) { continue; }
+        if s.room_ui.form_rx.contains_key(entry.id.as_str()) || s.room_ui.form_documents.contains_key(entry.id.as_str()) { continue; }
+        let Some(base) = s.base.clone() else { continue; };
+        let (tx, rx) = std::sync::mpsc::channel::<crate::request_ui::FormSource>();
+        s.room_ui.form_rx.insert(entry.id.clone(), rx);
+        s.room_ui.form_documents.insert(entry.id.clone(), crate::request_ui::FormSource::Loading);
+        let room_id = s.room_id();
+        let request_id = entry.id.clone();
+        std::thread::spawn(move || {
+            // The room form route selects its own chat by the request's invocation prefix; the
+            // composite `<invocationId>:<requestId>` id is what the answer and form routes take.
+            let source = match awui_client::Client::new(base.as_str()) {
+                Ok(client) => match client.room_form_document(room_id.as_str(), request_id.as_str()) {
+                    Ok(html) => crate::request_ui::FormSource::Ready(awui_view::interaction_form::parse_native_form(&html)),
+                    Err(error) => crate::request_ui::FormSource::Unavailable(error.to_string()),
+                },
+                Err(error) => crate::request_ui::FormSource::Unavailable(error.to_string()),
+            };
+            let _ = tx.send(source);
+        });
+    }
+}
+
 pub fn apply(s: &mut State, reply: RoomReply) -> bool {
     let seq = match &reply { RoomReply::Snapshot { seq, .. } | RoomReply::Event { seq, .. } | RoomReply::Failed { seq, .. } | RoomReply::Sent { seq, .. } | RoomReply::RoomEdited { seq, .. } | RoomReply::Exported { seq, .. } | RoomReply::SentText { seq } => *seq };
     if seq != s.room_seq { return false; }
@@ -171,6 +219,7 @@ pub fn apply(s: &mut State, reply: RoomReply) -> bool {
             s.tab_lifecycle.room_named(&fresh.room_id, fresh.room["name"].as_str().unwrap_or("Room"));
             s.room_ui.state = Some(fresh);
             crate::room_members_ui::after_room(s);
+            room_pending(s);
             s.sync_tab_projection();
             if let Some(base) = s.base.clone() {
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -194,7 +243,10 @@ pub fn apply(s: &mut State, reply: RoomReply) -> bool {
             }
         }
         RoomReply::Snapshot { value: Err(error), .. } => s.room_ui.error = Some(error),
-        RoomReply::Event { events, .. } => s.room_ui.state = awui_view::room_state::apply_events(s.room_ui.state.as_ref(), &events),
+        RoomReply::Event { events, .. } => {
+            s.room_ui.state = awui_view::room_state::apply_events(s.room_ui.state.as_ref(), &events);
+            room_pending(s);
+        }
         RoomReply::Failed { error, .. } => s.room_ui.stream_failed = Some(error),
         RoomReply::Sent { value: Ok(_), .. } => { s.room_ui.busy = None; }
         RoomReply::SentText { .. } => { s.room_ui.draft.text.clear(); s.room_ui.draft.focus = 0; s.room_ui.draft.anchor = 0; }
@@ -319,16 +371,16 @@ pub fn body(s: &State) -> El {
         let id = value(turn, "id").to_string();
         result = result.child(row().key(format!("queued-{id}")).w_full().min_w(0.0).max_w(room_col_width(s)).px(12.0).py(6.0).gap(8.0).center_y().child(text("Queued").font(theme::label()).color(t.accent)).child(text(value(turn,"text").to_string()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(crate::github_ui::button(s, &format!("queue-cancel-{id}"), "Cancel", rune_kit::ButtonVariant::Ghost, move |s| s.room_stop(Some(id.clone())))));
     }
-    if !room.pending.is_empty() {
-        let pending = &room.pending[0];
-        let request = &pending["request"];
-        let id = value(pending, "id").to_string();
-        result = result.child(col().key("room-approval").w_full().min_w(0.0).max_w(room_col_width(s)).px(12.0).py(10.0).gap(8.0)
-            .child(text("A bot is waiting for you").font(theme::heading()).color(t.warn))
-            .child(text(format!("{}\n{}", value(request,"title"), value(request,"description"))).font(theme::small()).color(t.text_2).wrap().w_full().min_w(0.0))
-            .child(row().gap(8.0).justify_end()
-                .child(crate::github_ui::button(s, "room-deny", "Deny", rune_kit::ButtonVariant::Outline, { let id = id.clone(); move |s| s.room_answer(id.clone(), serde_json::json!("deny")) }))
-                .child(crate::github_ui::button(s, "room-approve", "Approve", rune_kit::ButtonVariant::Contrast, move |s| s.room_answer(id.clone(), serde_json::json!("approve"))))));
+    // The room's pending cards (`RoomView.tsx`'s `room-approvals`): the shared request card draws
+    // each one — confirmation, choice with optionDetails labels, nested input/editor/form — with
+    // its queued depth behind it. The room's own answers route through `room_answer`, never the
+    // ordinary chat's session, so the card's callbacks are room-specific hooks on the State.
+    for (index, entry) in s.room_ui.pending.iter().enumerate() {
+        if index > 0 { break; }
+        // One card at a time, as the web's stack draws it: the front request's card, with the
+        // queued depth behind it. A receipt refusal leaves the pending list untouched, so the
+        // queue keeps its index and no card is skipped.
+        result = result.child(crate::room_request_ui::card(s, entry, s.room_ui.pending.len()));
     }
     result.child(composer(s))
 }
@@ -383,21 +435,104 @@ fn consultation(s: &State, record: &serde_json::Value, room: &RoomState) -> El {
     body
 }
 
+/// The number of matches at or after `i`, so the index never exceeds the list it indexes.
+fn matches_len_or(matches: &[awui_view::room_mentions::RoomMember], i: usize) -> usize {
+    if matches.is_empty() { 0 } else { matches.len().saturating_sub(1).max(i) }
+}
+
+/// The room menu's pure keyboard decider (`RoomComposer.tsx`'s card `onKeyDown`, exactly as the
+/// chat composer's `mention_ui::menu_key` decides): ArrowUp/ArrowDown move within the token's
+/// range, Tab and a full typed Enter complete the active member, Escape dismisses once per token.
+/// The index wraps; a modified chord (⌃⌘⌥) is never claimed. `complete` says whether Enter should
+/// still send, so a menu key never double-fires a room send.
+pub fn room_menu_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx, member_count: usize, complete: impl FnOnce(&mut State, &mut rune::Tx) -> bool) -> bool {
+    if member_count == 0 || s.room_ui.mention_dismissed { return false; }
+    match &ev.key {
+        rune::Key::Escape => { s.room_ui.mention_dismissed = true; true }
+        rune::Key::Up if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => { s.room_ui.mention_index = s.room_ui.mention_index.checked_sub(1).unwrap_or(member_count.saturating_sub(1)); true }
+        rune::Key::Down if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => { s.room_ui.mention_index = (s.room_ui.mention_index + 1) % member_count; true }
+        rune::Key::Tab if !ev.mods.shift => complete(s, tx),
+        rune::Key::Enter if !ev.mods.shift => complete(s, tx),
+        _ => false,
+    }
+}
+
+/// Commit the active member into the draft at the token's range (the pure half of
+/// `main.rs`'s coordinator-owned `room_mention`): the typed token is replaced with
+/// `@handle ` and the caret lands after the trailing space. `mention_at`/`caret`
+/// update in one `replace_text`, and Escape's one-shot dismissal resets with the
+/// next token change (the seed key in the poll), so ArrowUp/Down/Enter/Tab/Escape
+/// reset per token exactly as the chat menu does.
+pub fn apply_mention(s: &mut State, handle: &str) {
+    let caret = caret_from_bytes_for(s);
+    let Some(range) = mention_range(&s.room_ui.draft.text, caret) else { return };
+    let next = awui_view::room_mentions::insert_mention(&s.room_ui.draft.text, &range, handle);
+    // TextEdit's caret is a byte index; a UTF-16 caret would land mid-codepoint in non-ASCII drafts.
+    s.room_ui.draft.replace_text(next.text);
+    s.room_ui.draft.set_caret(awui_view::strings::utf16_to_byte(&s.room_ui.draft.text, next.caret));
+    s.room_ui.mention_dismissed = true;
+    s.room_ui.mention_index = 0;
+}
+
+/// Reset the one-shot dismissal when the draft's leading token changed (the web's
+/// `menuDismissed` reset lives in a useEffect keyed on the query strings); the room
+/// keeps its own seed so an ordinary chat's composer never shares this reset.
+pub fn room_mention_seed(s: &mut State) -> bool {
+    let seed: String = s.room_ui.draft.text.split(char::is_whitespace).next().unwrap_or("").chars().take(64).collect();
+    if seed == s.room_ui.mention_seed { return false; }
+    s.room_ui.mention_seed = seed;
+    s.room_ui.mention_dismissed = false;
+    s.room_ui.mention_index = 0;
+    true
+}
+
+fn room_mention_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    if let Some(room) = s.room_ui.state.as_ref() {
+        if let Some(range) = mention_range(&s.room_ui.draft.text, caret_from_bytes_for(s)) {
+            if matches!(ev.key, rune::Key::Escape) && !s.room_ui.mention_dismissed {
+                s.room_ui.mention_dismissed = true;
+                return true;
+            }
+            if !s.room_ui.mention_dismissed {
+                let matches = awui_view::room_mentions::match_members(&members(room), &range.query).into_iter().take(6).collect::<Vec<_>>();
+                if !matches.is_empty() {
+                    let picked = s.room_ui.mention_index.min(matches.len() - 1);
+                    return room_menu_key(s, ev, tx, matches.len(), |s, _tx| {
+                        if let Some(member) = matches.get(picked) { apply_mention(s, &member.handle); }
+                        true
+                    });
+                }
+            }
+        }
+    }
+    false
+}
+
 fn composer(s: &State) -> El {
     let t = &s.theme;
     let Some(room) = s.room_ui.state.as_ref() else { return el() };
     let members = members(room);
     let resolved = resolve_mentions(&s.room_ui.draft.text, &members);
-    let field = TextInput::new(&s.room_ui.draft).label("Message the room").plain().width(None).placeholder("Message the lead, or @mention another bot…").on_edit(|s: &mut State| &mut s.room_ui.draft).on_submit(|s: &mut State, _tx: &mut rune::Tx| s.room_send()).build(&s.kit).key("room-input");
+    let field = TextInput::new(&s.room_ui.draft).label("Message the room").plain().width(None).placeholder("Message the lead, or @mention another bot…").on_edit(|s: &mut State| &mut s.room_ui.draft).on_submit(|s: &mut State, _tx: &mut rune::Tx| s.room_send()).on_key(|s, ev, tx| room_mention_key(s, ev, tx)).build(&s.kit).key("room-input");
     let mut out = col().key("room-composer").w_full().min_w(0.0).max_w(room_col_width(s)).px(12.0).pb(12.0).gap(6.0);
     let caret = caret_from_bytes_for(s);
     if let Some(range) = mention_range(&s.room_ui.draft.text, caret) {
-        let matches = awui_view::room_mentions::match_members(&members, &range.query);
-        if !matches.is_empty() {
+        if !s.room_ui.mention_dismissed {
+            let matches = awui_view::room_mentions::match_members(&members, &range.query);
+            // The room menu stays up on an empty result (the web's "No matching member." words),
+            // so Escape and the arrows still answer while the person narrows the token.
             let mut menu = col().key("room-mentions").w_full().max_w(360.0).padding(6.0).gap(2.0).radius(14.0).fill(t.raised()).border(1.0,t.hairline()).shadow(16.0,28.0,t.bg.alpha(0.55)).transition(theme::pop_up()).transition_motion(theme::SPRING_ANIM,theme::LEAVE);
-            for member in matches.into_iter().take(6) {
+            if matches.is_empty() {
+                menu = menu.child(text(format!("No member matches @{}", range.query)).font(theme::small()).color(t.muted).px(12.0).py(8.0));
+            }
+            for (i, member) in matches.iter().cloned().take(6).enumerate() {
                 let handle = member.handle.clone();
-                menu = menu.child(row().key(format!("mention-{}",member.id)).w_full().h(36.0).px(10.0).gap(8.0).radius(8.0).center_y().role("option").label(format!("Mention @{}",member.handle)).focusable(true).hover(t.hover()).child(text(format!("@{}",member.handle)).font(theme::body_medium_13()).color(t.text)).child(text(member.extra["name"].as_str().unwrap_or("")).font(theme::label()).color(t.muted)).on_press(move |s: &mut State| s.room_mention(&handle)));
+                // The active option's unique selection styles and accessible active
+                // description, exactly as the chat mention menu draws them
+                // (`mention_ui.rs`'s `a11y_selected` row): the chosen row wears the
+                // active wash and its `aria-selected` marks the Tab stop.
+                let chosen = i == s.room_ui.mention_index.min(matches_len_or(&matches, i));
+                menu = menu.child(row().key(format!("mention-{}",member.id)).w_full().h(36.0).px(10.0).gap(8.0).radius(8.0).center_y().role("option").label(format!("Mention @{}",member.handle)).a11y_selected(chosen).focusable(true).fill(if chosen { t.active() } else { Color::TRANSPARENT }).hover(t.hover()).child(text(format!("@{}",member.handle)).font(theme::body_medium_13()).color(t.text)).child(text(member.extra["name"].as_str().unwrap_or("")).font(theme::label()).color(t.muted)).on_press(move |s: &mut State| { s.room_ui.mention_index = i; crate::room_ui::apply_mention(s, &handle); }));
             }
             out = out.child(menu);
         }

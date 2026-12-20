@@ -313,6 +313,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         crate::remote_ui::presence_menu(s, &mut layer);
     }
     // The theme editor ports to the body on the web, over Settings: it layers last of the settings faces.
+    if s.settings.open && s.settings.acp.add_open {
+        frame = frame.child(crate::acp_ui::add_dialog(s, cx.window_size()));
+    }
     if let Some(face) = crate::theme_editor::dialog(s, cx.window_size()) {
         frame = frame.child(face);
     }
@@ -695,6 +698,37 @@ pub(crate) fn small_action(t: &Theme, key: impl Into<String>, label: &str, tone:
 /// 14 px side padding (+ 1 px border), 14/500 label on a 21 px line.
 pub(crate) fn action(t: &Theme, key: impl Into<String>, label: &str, tone: SmallTone, enabled: bool, lead: Option<Glyph>) -> El {
     action_sized(t, key, label, tone, enabled, lead, 34.0, 15.0, TextStyle::new(14.0, 500.0).lh(21.0))
+}
+
+/// The dialog field kit (`controls.css` `.input`, `.select` and the dialog `textarea`): the
+/// rune-kit field's own 28 px box, 8 px padding and 6 px corners fall a control short of the
+/// web's 34 px `--r-sm` well, and its elevation shadow reads as no border at all where the web
+/// draws a 1 px `--hairline-strong` edge at rest. The field box is 34 px tall with 10 px side
+/// padding; the multi-line field follows the dialog's textarea: the chat font (14.5/21.75) over
+/// 6 px of padding, not the kit's 13/1.35 over 8. Scoped to the dialogs' own clone so the
+/// app-wide kit's header and composer fields keep their sizes.
+pub(crate) fn dialog_kit(s: &State) -> rune_kit::Kit {
+    let mut kit = s.kit.clone();
+    kit.metrics.field = Some(rune_kit::FieldMetrics {
+        height: 34.0,
+        padding_x: 10.0,
+        radius: 8.0,
+        ..rune_kit::FieldMetrics::kit(&kit)
+    });
+    kit.metrics.text_area = Some(rune_kit::TextAreaMetrics {
+        style: appearance_ui::scale_text(TextStyle::new(14.5, 400.0).lh(21.75), s.appearance.text_scale),
+        padding: 6.0,
+    });
+    kit.metrics.text_area_min_height = Some(34.0);
+    kit
+}
+
+/// A dialog field's visible box (`controls.css` `.input`): the rune-kit shell paints only elevation
+/// shadows at rest, so the dialogs draw the web's 1 px `--hairline-strong` edge themselves, outside
+/// the field's own 34 px fill. Full-bleed children by design: the field is the box's only content.
+pub(crate) fn dialog_field(s: &State, field: El) -> El {
+    let t = &s.theme;
+    col().w_full().radius(8.0).clip_rounded(8.0).border(1.0, t.hairline_strong()).center_y().child(field)
 }
 
 fn action_sized(t: &Theme, key: impl Into<String>, label: &str, tone: SmallTone, enabled: bool, lead: Option<Glyph>, height: f32, pad_x: f32, font: TextStyle) -> El {

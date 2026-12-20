@@ -232,6 +232,8 @@ pub(crate) struct ViewerState {
     pub(crate) preview: bool,
     /// A line an opener asked to reveal and mark once this file's read lands (`read_file_at`).
     pub(crate) pending_line: Option<u32>,
+    /// The same request when a chat has changed this file and its own rows replace the code widget.
+    pub(crate) pending_row_line: Option<(String, u32)>,
     pub(crate) media: Option<crate::image_store::Picture>,
     pub(crate) media_path: Option<String>,
     pub(crate) media_error: Option<String>,
@@ -256,6 +258,7 @@ impl Default for ViewerState {
             open: false,
             preview: false,
             pending_line: None,
+            pending_row_line: None,
             media: None,
             media_path: None,
             media_error: None,
@@ -275,6 +278,7 @@ impl ViewerState {
     pub(crate) fn reset_for_file(&mut self) {
         self.preview = false;
         self.pending_line = None;
+        self.pending_row_line = None;
         self.media = None;
         self.media_path = None;
         self.media_error = None;
@@ -437,13 +441,61 @@ const VIEWER_COPY_HOLD_S: f64 = 1.2;
 /// Fold the viewer's search and image workers into state, and start a debounced search when due.
 pub(crate) fn poll_viewer(s: &mut State, tx: &mut rune::Tx) -> bool {
     let mut changed = false;
+    // A changed file draws its own rows instead of the code widget; both pending requests read that
+    // choice, so it is decided once here rather than re-derived per request.
+    let custom_rows = match &s.file_open {
+        Some(crate::FileOpen::File(file)) => file.view().is_some_and(|view| added_marks(s, &view.path).is_some_and(|marks| !marks.lines.is_empty())),
+        _ => false,
+    };
     if let Some(line) = s.file_viewer.pending_line {
         if let Some(crate::FileOpen::File(file)) = s.file_open.as_mut() {
-            if file.view().is_some() {
+            // This path belongs only to the code widget. A changed file's own row scroller
+            // consumes the request below once its row has a real layout to land on.
+            if !custom_rows && file.view().is_some() {
                 file.reveal_line(line, tx);
                 s.file_viewer.pending_line = None;
                 changed = true;
             }
+        }
+    }
+    // Changed files draw their own rows rather than the code widget: reveal in that scroller. The
+    // read has landed once the pane holds its file view; the row's layout is only the scroll signal,
+    // never the landed signal — a changed file whose body is empty or binary draws no row at all, and
+    // gating on it left the request pending (and the line unmarked) forever.
+    if let Some((path, line)) = s.file_viewer.pending_row_line.take() {
+        let same_file = match &s.file_open {
+            Some(crate::FileOpen::File(file)) => file.path() == path,
+            _ => false,
+        };
+        let landed = match &s.file_open {
+            Some(crate::FileOpen::File(file)) => file.view().is_some(),
+            _ => false,
+        };
+        let key = format!("file-line-{line}");
+        if same_file && landed && !custom_rows {
+            // Not a changed file: the code widget's pending_line above does the reveal.
+            changed = true;
+        } else if same_file && landed {
+            if let Some(crate::FileOpen::File(file)) = s.file_open.as_mut() { file.mark_lines(line, line); }
+            s.file_viewer.pending_line = None;
+            if rune::memo::layout_in("file-added-code", &key).is_some() {
+                if s.reduced { tx.scroll_center_in_instant("file-added-code", key); } else { tx.scroll_center_in("file-added-code", key); }
+            } else {
+                // The row can still appear (a real read's body is on its way into the layout);
+                // a body that can never draw the row stops here with the mark standing.
+                let can_scroll = s.file_open.as_ref().is_some_and(|open| match open {
+                    crate::FileOpen::File(file) => file.view().is_some_and(|v| !v.binary && v.text.as_deref().is_some_and(|t| !t.is_empty())),
+                    _ => false,
+                });
+                if can_scroll {
+                    s.file_viewer.pending_row_line = Some((path, line));
+                    tx.wake_after(std::time::Duration::from_millis(16));
+                }
+            }
+            changed = true;
+        } else {
+            s.file_viewer.pending_row_line = Some((path, line));
+            tx.wake_after(std::time::Duration::from_millis(16));
         }
     }
     if let Some(rx) = &s.file_viewer.rx {
@@ -1394,6 +1446,15 @@ fn added_rows_viewer(s: &State, view: &awui_client::FileView, marks: &AddedMarks
                         Some((a, b)) if a != b => {}
                         _ => file.mark_lines(n, n),
                     }
+                }
+            })
+            .on_press_with(rune::Mods::SHIFT, move |s: &mut State| {
+                let anchor = match s.file_open.as_ref() {
+                    Some(crate::FileOpen::File(file)) => file.selection_range().map(|(a, _)| a),
+                    _ => None,
+                };
+                if let (Some(anchor), Some(crate::FileOpen::File(file))) = (anchor, s.file_open.as_mut()) {
+                    file.mark_lines(anchor, n);
                 }
             })
             .on_drag(move |s: &mut State, d: &mut rune::Drag, _tx: &mut rune::Tx| {

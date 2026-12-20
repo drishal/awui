@@ -177,6 +177,10 @@ impl State {
             let _ = out.send(Reply::SideAction(SideAnswer { chat_id, request, result }));
         });
     }
+    #[cfg(test)]
+    pub(crate) fn take_operations_for_test(&mut self, reply: Reply) {
+        self.handle_operation(reply);
+    }
     pub(crate) fn take_operations(&mut self, tx: &mut rune::Tx) {
         loop {
             let reply = match self.ops.rx.try_recv() { Ok(reply) => reply, Err(_) => break };
@@ -285,7 +289,7 @@ impl State {
                 if self.timeline.chat_id != chat_id { return; }
                 if preview && self.timeline.restore.turn == Some(from) {
                     match result { Ok(value) => { self.timeline.restore.preview = Some(value); self.timeline.restore.error = None; } Err(e) => self.timeline.restore.error = Some(e) }
-                } else if !preview && self.timeline.to == to && self.timeline.from.as_ref().is_some_and(|end| end == &End::Turn(from)) {
+                } else if !preview && self.timeline.matches_comparison(&End::Turn(from), &to) {
                     match result { Ok(value) => self.timeline.comparison = Some(value), Err(e) => self.timeline.error = Some(e) }
                 }
             }

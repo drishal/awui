@@ -20,6 +20,32 @@ use crate::State;
 /// One cell's pitch in the 12.5 px mono face: 0.6 em wide, on a 17 px line.
 pub const CELL_W: f32 = 7.5;
 pub const CELL_H: f32 = 17.0;
+
+/// The pitch actually drawn: `metrics.ts`'s rule, in points instead of CSS pixels. A glyph at a fractional device
+/// pixel blurs and leaves a seam between cells, so a cell is a whole number of device pixels (round(pitch × scale) /
+/// scale): at 1.5× the 7.5 × 17 point cell draws 11 × 26 device pixels, 7.33 × 17.33 points. The same scale always
+/// gives the same pitch, so a repaint never moves a column, and hit testing measures the same cells it draws.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pitch {
+    pub w: f32,
+    pub h: f32,
+    pub scale: f32,
+}
+
+impl Default for Pitch {
+    fn default() -> Self {
+        Self { w: CELL_W, h: CELL_H, scale: 1.0 }
+    }
+}
+
+impl Pitch {
+    /// The pitch at a device scale: whole device pixels, never less than one.
+    pub fn at(scale: f32) -> Self {
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let whole = |points: f32| (points * scale).round().max(1.0) / scale;
+        Self { w: whole(CELL_W), h: whole(CELL_H), scale }
+    }
+}
 const PAD: f32 = 14.0;
 const HEAD_H: f32 = crate::ui::HEADER_H;
 
@@ -121,7 +147,6 @@ impl TermTab {
 const TABS_H: f32 = 31.0;
 
 /// What the pane keeps: the shell, its screen, and why it stopped.
-#[derive(Default)]
 pub struct TermState {
     pub handle: Option<TermHandle>,
     pub screen: Option<Screen>,
@@ -163,6 +188,71 @@ pub struct TermState {
     pub folder: TextEdit,
     /// How much chrome sits over the screen (the tab strip, when drawn): the poll's fit leaves it room.
     pub chrome_h: f32,
+    /// The event stream broke and the worker will attach again (`ReplayGuard.drop`): the next open starts the
+    /// screen over and its replay is already-seen output.
+    pub stream_dropped: bool,
+    /// This connection's replay must have its terminal answers thrown away (reconnect): the first connection's
+    /// replay still needs them, because a shell asks device attributes as it starts.
+    pub replay_muted: bool,
+    /// One connection has already delivered a replay: the next one is a reconnect, and it starts the screen over.
+    pub replay_opened: bool,
+    /// Startup answers wait for replay EOF before a blocked reader clears them. A reconnect never fires them.
+    pub first_replay_answers: Vec<u8>,
+    pub flushed_replay_answers: bool,
+    pub collected_replay_answers: bool,
+    /// The screen box has the keyboard: the cursor is solid and blinks, and a program that asked for focus
+    /// reports (mode 1004) gets flicker-free `CSI I`/`CSI O` as focus moves, as `surface.ts`'s listener does.
+    pub focused: bool,
+    /// The blink's on half, for the focused solid cursor; a key press restarts it on (`restartBlink`).
+    pub blink_on: bool,
+    /// The pitch the grid is drawn, measured and fitted at: whole device pixels at the window's scale.
+    pub pitch: Pitch,
+    /// The pitch the window's scale asks for; `fit` moves `pitch` onto it (they differ until the next fit).
+    pub wanted_pitch: Pitch,
+    /// The last `fit` moved the pitch, so the scale changed: the caller restates the PTY's cell size.
+    pub pitch_moved: bool,
+    /// When the blink flips next: only a focused, live pane asks the poll for another frame.
+    pub blink_at: Option<std::time::Instant>,
+}
+
+impl Default for TermState {
+    fn default() -> Self {
+        Self {
+            handle: None,
+            screen: None,
+            grid: None,
+            exited: None,
+            error: None,
+            size: (0, 0),
+            pty_sent: (0, 0),
+            pty_pending: None,
+            opening: false,
+            selection: None,
+            scrolled_back: false,
+            wheel_rest: 0.0,
+            click: None,
+            press_forwarded: false,
+            tabs: Vec::new(),
+            active_key: String::new(),
+            targets: Vec::new(),
+            menu_open: false,
+            folder_for: None,
+            folder: TextEdit::default(),
+            chrome_h: 0.0,
+            stream_dropped: false,
+            replay_muted: false,
+            replay_opened: false,
+            first_replay_answers: Vec::new(),
+            flushed_replay_answers: false,
+            collected_replay_answers: false,
+            focused: false,
+            blink_on: true,
+            pitch: Pitch::default(),
+            wanted_pitch: Pitch::default(),
+            pitch_moved: false,
+            blink_at: None,
+        }
+    }
 }
 
 impl TermState {
@@ -196,14 +286,52 @@ impl TermState {
                         let _ = handle.send_input(&replies);
                     }
                 }
-                TermEvent::Replay(bytes) => screen.feed_replay(&bytes),
-                TermEvent::Exit(code) => self.exited = Some(code),
-                TermEvent::Error(message) => self.error = Some(message),
+                TermEvent::Replay(bytes) => {
+                    // A reconnect's replay is output the screen has had: the screen starts over and the
+                    // replayed queries get no answer (they were already typed into the shell). The first
+                    // connection's replay holds the output from before the stream opened, whose startup
+                    // queries still need their answers (the replay guard, and the web's ReplayGuard).
+                    if self.replay_opened && self.stream_dropped {
+                        self.stream_dropped = false;
+                        self.replay_muted = true;
+                        screen.reset_for_reconnect();
+                    }
+                    self.replay_opened = true;
+                    if self.replay_muted {
+                        screen.feed(&bytes);
+                    } else if !self.replay_muted {
+                        let answers = screen.feed_live(&bytes);
+                        self.first_replay_answers.extend(answers);
+                    }
+                }
+                TermEvent::ReplayEnd => {
+                    if !self.replay_muted && !self.collected_replay_answers {
+                        let answers = std::mem::take(&mut self.first_replay_answers);
+                        for piece in answers.chunks(crate::term::transport::INPUT_MAX.max(1)) { let _ = handle.send_input(piece); }
+                        self.collected_replay_answers = true;
+                        self.flushed_replay_answers = true;
+                    }
+                }
+                TermEvent::Exit(code) => {
+                    self.exited = Some(code);
+                }
+                // The worker reports a lost stream before it attaches again, then a failed attach: only the
+                // second is the head's error, as the web reports an EventSource that gave up and not one
+                // between its own retries.
+                TermEvent::Error(message) => {
+                    if self.stream_dropped {
+                        self.error = Some(message);
+                    } else {
+                        self.stream_dropped = true;
+                    }
+                }
             }
         }
         if changed {
+            // Output no longer drops the selection: a build that keeps printing would otherwise wipe the
+            // range a person is still dragging (the web's engine keeps it in absolute cells). Typing and a
+            // changed grid size still end it.
             self.grid = Some(screen.snapshot());
-            self.selection = None;
         }
         if self.exited.is_some() {
             // The shell ended itself: the pane closes over this flag (poll), and the handle
@@ -221,7 +349,6 @@ impl TermState {
         screen.scroll(rows);
         self.scrolled_back = screen.scrolled_back();
         self.grid = Some(screen.snapshot());
-        self.selection = None;
     }
 
     /// Back to the live screen, as any key sent to the shell does.
@@ -242,7 +369,10 @@ impl TermState {
     /// local selection or scrolling when it did not.
     fn forward_mouse(&mut self, action: mouse::Action, button: Option<mouse::Button>, mods: GhosttyMods, x: f32, y: f32) -> bool {
         let (Some(screen), Some(handle)) = (self.screen.as_mut(), self.handle.as_ref()) else { return false };
-        match screen.report_mouse(action, button, mods, x, y) {
+        // The encoder converts pixels to cells through the drawn pitch, never a nominal one.
+        let pitch = self.pitch;
+        let cell = ((pitch.w * pitch.scale).round().max(1.0) as u32, (pitch.h * pitch.scale).round().max(1.0) as u32);
+        match screen.report_mouse_at(action, button, mods, x, y, cell) {
             Some(bytes) => {
                 let _ = handle.send_input(&bytes);
                 true
@@ -265,6 +395,11 @@ impl TermState {
     pub fn fit(&mut self, cols: u16, rows: u16) -> bool {
         let (cols, rows) = (cols.clamp(10, 400), rows.clamp(4, 120));
         let mut changed = false;
+        self.pitch_moved = self.pitch != self.wanted_pitch;
+        if self.pitch_moved {
+            self.pitch = self.wanted_pitch;
+            changed = true;
+        }
         if let Some(screen) = self.screen.as_mut() {
             if screen.size() != (cols, rows) && screen.resize(cols, rows).is_ok() {
                 self.grid = Some(screen.snapshot());
@@ -309,10 +444,10 @@ impl TermState {
     }
 }
 
-/// The cell under a point in the screen's own coordinates, clamped to the grid.
-fn cell_at(grid: &Grid, x: f32, y: f32) -> (u16, u16) {
-    let col = (x / CELL_W).floor().clamp(0.0, f32::from(grid.cols.saturating_sub(1)));
-    let row = (y / CELL_H).floor().clamp(0.0, f32::from(grid.rows.saturating_sub(1)));
+/// The cell under a point in the screen's own coordinates, clamped to the grid, at the pitch it is drawn.
+pub(crate) fn cell_at(grid: &Grid, x: f32, y: f32, pitch: Pitch) -> (u16, u16) {
+    let col = (x / pitch.w).floor().clamp(0.0, f32::from(grid.cols.saturating_sub(1)));
+    let row = (y / pitch.h).floor().clamp(0.0, f32::from(grid.rows.saturating_sub(1)));
     (row as u16, col as u16)
 }
 
@@ -335,8 +470,9 @@ fn ghostty_mods(m: rune::Mods) -> GhosttyMods {
     mods
 }
 
-/// The pane's own chords, before a key goes to the shell: Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes,
-/// Shift+PageUp/PageDown move through history. Plain Ctrl+C still reaches the shell as an interrupt.
+/// The pane's own chords, before a key goes to the shell: Ctrl+Shift+C (and Ctrl+Insert) copies the selection,
+/// Ctrl+Shift+V (and Shift+Insert) pastes, Shift+PageUp/PageDown move through history. Plain Ctrl+C still reaches
+/// the shell as an interrupt.
 fn pane_key(s: &mut State, k: &KeyEvent, tx: &mut rune::Tx) -> bool {
     // Escape closes the New-terminal menu instead of reaching the shell, as the web's menu does.
     if s.term.menu_open && matches!(k.key, Key::Escape) {
@@ -344,27 +480,18 @@ fn pane_key(s: &mut State, k: &KeyEvent, tx: &mut rune::Tx) -> bool {
         s.term.folder_for = None;
         return true;
     }
+    // Copy is Ctrl+Shift+C (and Ctrl+Insert), paste is Ctrl+Shift+V (and Shift+Insert), the web's rules
+    // (keys.ts). Plain Ctrl+C stays ^C, and plain Ctrl+V stays ^V for vim and readline. The Insert arms
+    // carry the web's guards: no Shift on the copy, no Ctrl on the paste.
     let chord = |c: char| matches!(&k.key, Key::Command(x) if x.eq_ignore_ascii_case(&c)) && k.mods.shift;
-    if chord('c') {
+    if chord('c') || (matches!(k.key, Key::Insert) && k.mods.ctrl && !k.mods.shift) {
         if let Some(text) = s.term.selection_text() {
             tx.copy(text);
         }
         return true;
     }
-    if chord('v') {
-        tx.read_clipboard(|s: &mut State, content: &rune::ClipboardContent, _tx: &mut rune::Tx| {
-            let text = content.text();
-            if text.is_empty() {
-                return;
-            }
-            s.term.follow();
-            if let (Some(screen), Some(handle)) = (s.term.screen.as_ref(), s.term.handle.as_ref()) {
-                let bytes = screen.paste_bytes(text);
-                if !bytes.is_empty() {
-                    let _ = handle.send_input(&bytes);
-                }
-            }
-        });
+    if chord('v') || (matches!(k.key, Key::Insert) && k.mods.shift && !k.mods.ctrl) {
+        paste(s, tx);
         return true;
     }
     let page = s.term.size.1.max(4) as isize - 2;
@@ -390,26 +517,94 @@ fn pane_key(s: &mut State, k: &KeyEvent, tx: &mut rune::Tx) -> bool {
     }
 }
 
+/// A paste larger than this is refused rather than typed into the shell for minutes (`surface.ts`'s
+/// PASTE_MAX_CHARS): the person is told, and nothing is sent.
+pub const PASTE_MAX_CHARS: usize = 512 * 1024;
+
+/// Split paste bytes into the route's bounded writes, never inside a UTF-8 sequence: the PTY appends them in
+/// order, so a bracket marker cut between two pieces still arrives whole (`paste.ts`'s `writePieces`, whose
+/// pieces are 16 KiB characters; here the bytes are already UTF-8, so a piece ends on a character boundary).
+pub fn paste_pieces(bytes: &[u8], max: usize) -> Vec<&[u8]> {
+    let max = max.max(1);
+    let mut pieces = Vec::new();
+    // Walk whole characters: a piece never ends inside a UTF-8 sequence, because the PTY appends
+    // the pieces and a character split between two writes would arrive as two broken ones.
+    let char_len = |lead: u8| -> usize {
+        if lead < 0x80 { 1 } else if lead < 0xe0 { 2 } else if lead < 0xf0 { 3 } else { 4 }
+    };
+    let (mut start, mut at) = (0, 0);
+    while at < bytes.len() {
+        let end = (at + char_len(bytes[at])).min(bytes.len());
+        if end - start > max && at > start {
+            pieces.push(&bytes[start..at]);
+            start = at;
+        }
+        at = end;
+    }
+    if start < bytes.len() {
+        pieces.push(&bytes[start..]);
+    }
+    pieces
+}
+
+/// The clipboard's text into the shell: typed at the grid's pace, in ordered bounded writes, and refused
+/// with a notice when it is too large.
+fn paste(_s: &mut State, tx: &mut rune::Tx) {
+    tx.read_clipboard(|s: &mut State, content: &rune::ClipboardContent, _tx: &mut rune::Tx| {
+        let text = content.text();
+        if text.is_empty() {
+            return;
+        }
+        if text.chars().count() > PASTE_MAX_CHARS {
+            let kb = text.len() / 1024;
+            s.toasts.push("terminal-paste", &format!("Paste is too large ({kb} KB, the limit is {} KB): nothing was sent.", PASTE_MAX_CHARS / 1024), crate::toasts::Kind::Danger, s.now);
+            return;
+        }
+        s.term.follow();
+        let Some(screen) = s.term.screen.as_ref() else { return };
+        let bytes = screen.paste_bytes(text);
+        if bytes.is_empty() {
+            return;
+        }
+        let Some(handle) = s.term.handle.as_ref() else { return };
+        // Every write below is its own HTTP request on the handle's one ordered queue: the pieces land in
+        // order, however long the paste is (`terminal-shell.ts`'s serialized `writes`).
+        for piece in paste_pieces(&bytes, crate::term::transport::INPUT_MAX) {
+            if let Err(error) = handle.send_input(piece) {
+                s.term.error = Some(error);
+                break;
+            }
+        }
+    });
+}
+
 /// How many cells fit the pane: its inner width less the padding, and the window's height less the head.
 /// How many cells fit the work slot: its outer width, and the window's height minus the occupied header.
 pub fn cells_for(pane_width: f32, window_height: f32) -> (u16, u16) {
-    cells_for_slot(pane_width, window_height - crate::ui::HEADER_H)
+    cells_for_at(pane_width, window_height, 1.0)
+}
+
+/// `cells_for` at a device scale: the drawn pitch is whole device pixels, so a scaled window fits fewer cells.
+pub fn cells_for_at(pane_width: f32, window_height: f32, scale: f32) -> (u16, u16) {
+    cells_for_slot_at(pane_width, window_height - crate::ui::HEADER_H, scale)
 }
 
 /// The same fitter against an explicitly measured work slot, without a window-relative guess.
-fn cells_for_slot(pane_width: f32, slot_height: f32) -> (u16, u16) {
+fn cells_for_slot_at(pane_width: f32, slot_height: f32, scale: f32) -> (u16, u16) {
+    let pitch = Pitch::at(scale);
     let frame = if crate::ui::narrow() { 0.0 } else { 24.0 };
-    let cols = ((pane_width - frame - 2.0 * PAD) / CELL_W).floor().max(10.0);
-    let rows = ((slot_height - frame - HEAD_H - 2.0 * PAD) / CELL_H).floor().max(4.0);
+    let cols = ((pane_width - frame - 2.0 * PAD) / pitch.w).floor().max(10.0);
+    let rows = ((slot_height - frame - HEAD_H - 2.0 * PAD) / pitch.h).floor().max(4.0);
     (cols.min(400.0) as u16, rows.min(120.0) as u16)
 }
 
 /// How many cells fit a measured pane rect (the layout pass's own box, the web's ResizeObserver
 /// source): the same insets as `cells_for` from the body's width and height, so a pane that opens
 /// or is dragged to a size the poll-time arithmetic has not caught up with still fits its grid.
-pub fn cells_for_rect(width: f32, height: f32) -> (u16, u16) {
-    let cols = ((width - 2.0 * PAD) / CELL_W).floor().clamp(10.0, 400.0);
-    let rows = ((height - HEAD_H - 2.0 * PAD) / CELL_H).floor().clamp(4.0, 120.0);
+pub fn cells_for_rect(width: f32, height: f32, scale: f32) -> (u16, u16) {
+    let pitch = Pitch::at(scale);
+    let cols = ((width - 2.0 * PAD) / pitch.w).floor().clamp(10.0, 400.0);
+    let rows = ((height - HEAD_H - 2.0 * PAD) / pitch.h).floor().clamp(4.0, 120.0);
     (cols as u16, rows as u16)
 }
 /// A key as the shell wants it, or `None` for a key the pane leaves to the window. Text and unmapped keys keep their legacy mapping.
@@ -457,10 +652,10 @@ fn style_of(c: &Cell) -> Style {
 }
 
 /// One screen row as absolutely placed runs: a run is a stretch of cells with one style. Blank default cells draw nothing.
-fn screen_row(t: &Theme, grid: &Grid, r: usize) -> El {
+fn screen_row(t: &Theme, grid: &Grid, r: usize, pitch: Pitch) -> El {
     let cols = usize::from(grid.cols);
     let cells = &grid.cells[r * cols..((r + 1) * cols).min(grid.cells.len())];
-    let mut line = row().key(format!("trow-{r}")).w(cols as f32 * CELL_W).h(CELL_H);
+    let mut line = row().key(format!("trow-{r}")).w(cols as f32 * pitch.w).h(pitch.h);
     let mut i = 0;
     while i < cells.len() {
         let style = style_of(&cells[i]);
@@ -472,17 +667,17 @@ fn screen_row(t: &Theme, grid: &Grid, r: usize) -> El {
         let blank = run.trim().is_empty() && style.1.is_none() && !style.5 && !style.4;
         if !blank {
             let (ink, wash) = colours(t, &cells[i]);
-            let mut font = TextStyle::new(12.5, if style.2 { 700.0 } else { 400.0 }).lh(CELL_H).mono();
+            let mut font = TextStyle::new(12.5, if style.2 { 700.0 } else { 400.0 }).lh(pitch.h).mono();
             if style.3 {
                 font = font.italic();
             }
-            let mut piece = el().key(format!("run-{r}-{i}")).absolute(i as f32 * CELL_W, 0.0).w((j - i) as f32 * CELL_W).h(CELL_H);
+            let mut piece = el().key(format!("run-{r}-{i}")).absolute(i as f32 * pitch.w, 0.0).w((j - i) as f32 * pitch.w).h(pitch.h);
             if let Some(w) = wash {
                 piece = piece.fill(w);
             }
             piece = piece.child(text(run).font(font).color(ink));
             if style.4 {
-                piece = piece.child(el().absolute(0.0, CELL_H - 2.0).w_full().h(1.0).fill(ink));
+                piece = piece.child(el().absolute(0.0, pitch.h - 2.0).w_full().h(1.0).fill(ink));
             }
             line = line.child(piece);
         }
@@ -493,9 +688,10 @@ fn screen_row(t: &Theme, grid: &Grid, r: usize) -> El {
 
 fn screen_view(s: &State, grid: &Grid) -> El {
     let t = &s.theme;
-    let mut lines = col().key("term-grid").w(f32::from(grid.cols) * CELL_W).h(f32::from(grid.rows) * CELL_H);
+    let pitch = s.term.pitch;
+    let mut lines = col().key("term-grid").w(f32::from(grid.cols) * pitch.w).h(f32::from(grid.rows) * pitch.h);
     for r in 0..usize::from(grid.rows) {
-        lines = lines.child(screen_row(t, grid, r));
+        lines = lines.child(screen_row(t, grid, r, pitch));
     }
     if let Some((a, b)) = s.term.selection.filter(|(a, b)| a != b) {
         let ((r0, c0), (r1, c1)) = if a <= b { (a, b) } else { (b, a) };
@@ -504,22 +700,29 @@ fn screen_view(s: &State, grid: &Grid) -> El {
             let to = if r == r1 { c1 } else { grid.cols.saturating_sub(1) };
             lines = lines.child(
                 el().key(format!("tsel-{r}"))
-                    .absolute(f32::from(from) * CELL_W, f32::from(r) * CELL_H)
-                    .w(f32::from(to - from + 1) * CELL_W)
-                    .h(CELL_H)
+                    .absolute(f32::from(from) * pitch.w, f32::from(r) * pitch.h)
+                    .w(f32::from(to - from + 1) * pitch.w)
+                    .h(pitch.h)
                     .fill(t.accent.alpha(0.28)),
             );
         }
     }
     if grid.cursor.visible && s.term.exited.is_none() && !s.term.scrolled_back {
-        lines = lines.child(
-            el()
-                .key("term-cursor")
-                .absolute(f32::from(grid.cursor.col) * CELL_W, f32::from(grid.cursor.row) * CELL_H)
-                .w(CELL_W)
-                .h(CELL_H)
-                .fill(t.accent.alpha(0.75)),
-        );
+        let mut cursor = el()
+            .key("term-cursor")
+            .label(if s.term.focused { "Terminal cursor, focused" } else { "Terminal cursor" })
+            .absolute(f32::from(grid.cursor.col) * pitch.w, f32::from(grid.cursor.row) * pitch.h)
+            .w(pitch.w)
+            .h(pitch.h);
+        // A focused cursor is the solid block; an unfocused one is the web's hollow box
+        // (`terminal-shell.css`'s `[data-style="hollow"]`), which never blinks: the pane's own
+        // blink animation is the empty gap the block's alpha pulses through.
+        cursor = if s.term.focused {
+            cursor.fill(t.accent.alpha(if s.term.blink_on { 0.75 } else { 0.2 }))
+        } else {
+            cursor.border(1.0, t.accent.alpha(0.75))
+        };
+        lines = lines.child(cursor);
     }
     lines
 }
@@ -605,6 +808,40 @@ fn new_menu(s: &State, width: f32) -> El {
         .child(crate::github_ui::card(t, "term-new-menu", vec![col().w_full().px(14.0).py(12.0).child(body)]))
 }
 
+/// The blink's half period: `terminal-shell.css` blinks with `steps(1)` over 1.06 s, so each half lasts 0.53 s.
+pub const BLINK_HALF: std::time::Duration = std::time::Duration::from_millis(530);
+
+/// Focus entered or left the screen: the focused cursor blinks solid, an unfocused one goes hollow, and a
+/// program that asked for focus reporting gets `CSI I`/`CSI O` (the web's `setFocus`). Typing restarts the
+/// blink on its visible half, as `restartBlink` does, so a press never lands in the dim half.
+fn set_focus(s: &mut State, focused: bool, tx: &mut rune::Tx) {
+    if s.term.focused == focused {
+        return;
+    }
+    s.term.focused = focused;
+    s.term.blink_on = true;
+    s.term.blink_at = focused.then(|| std::time::Instant::now() + BLINK_HALF);
+    if let (Some(screen), Some(handle)) = (s.term.screen.as_mut(), s.term.handle.as_ref()) {
+        let report = screen.focus_report(focused);
+        if !report.is_empty() {
+            let _ = handle.send_input(&report);
+        }
+    }
+    tx.request_poll();
+}
+
+/// Flip the blink when its half period is over. Returns whether the drawn cursor changed (the caller
+/// commits and re-arms only then, so the steady half costs nothing).
+pub fn blink_tick(s: &mut State) -> bool {
+    let Some(at) = s.term.blink_at else { return false };
+    if std::time::Instant::now() < at {
+        return false;
+    }
+    s.term.blink_on = !s.term.blink_on;
+    s.term.blink_at = Some(at + BLINK_HALF);
+    true
+}
+
 pub fn panel(s: &State, width: f32) -> El {
     let t = &s.theme;
     let tm = &s.term;
@@ -666,10 +903,11 @@ pub fn panel(s: &State, width: f32) -> El {
                 let shift = d.press_mods().shift;
                 // The cells under the gesture, and what a second or third click takes locally;
                 // the grid borrow ends here, before anything below mutates the pane's state.
+                let pitch = s.term.pitch;
                 let (a, b, click_take) = {
                     let Some(grid) = s.term.grid.as_ref() else { return };
-                    let a = cell_at(grid, d.start_x - PAD, d.start_y - PAD);
-                    let b = cell_at(grid, d.x - PAD, d.y - PAD);
+                    let a = cell_at(grid, d.start_x - PAD, d.start_y - PAD, pitch);
+                    let b = cell_at(grid, d.x - PAD, d.y - PAD, pitch);
                     let take = match (d.phase, s.term.click.as_ref()) {
                         // Same cell within the double-click interval: the word on the second
                         // click, the whole line on the third.
@@ -724,7 +962,7 @@ pub fn panel(s: &State, width: f32) -> El {
                     }
                 }
                 // Content moves with the fingers: a positive dy pulls older lines down into view.
-                let travel = s.term.wheel_rest - w.dy / CELL_H;
+                let travel = s.term.wheel_rest - w.dy / s.term.pitch.h;
                 let rows = travel.trunc();
                 s.term.wheel_rest = travel - rows;
                 if rows != 0.0 {
@@ -735,7 +973,8 @@ pub fn panel(s: &State, width: f32) -> El {
             .child(screen_view(s, grid)),
         None => col().px(PAD).py(PAD).child(text(if tm.opening { "Starting a shell in this project…" } else { "This chat has no project to open a shell in." }).font(theme::small()).color(t.muted)),
     };
-    // The pane owns the keyboard: one focusable box takes every key and sends it on as bytes.
+    // The pane owns the keyboard: one focusable box takes every key and sends it on as bytes. It takes focus
+    // from the pad too (the web's surface focuses its input on a press), so a press on the screen is typing.
     let keyed = col()
         .key("term-focus")
         .w_full()
@@ -744,7 +983,9 @@ pub fn panel(s: &State, width: f32) -> El {
         .role("textbox")
         .label("Terminal")
         .focusable(true)
+        .focus_on_press()
         .on_key(pane_key)
+        .on_focus_change(|s: &mut State, focused, tx: &mut rune::Tx| set_focus(s, focused, tx))
         .child(body);
     // The measured rect refits the grid (poll applies the same fit from the pane-width model and
     // sends the debounced PTY resize): opening or dragging the pane is right even before poll runs.
@@ -752,7 +993,9 @@ pub fn panel(s: &State, width: f32) -> El {
         // The strip sits over the screen's height, so the grid leaves it room (the poll fit reads chrome_h).
         let extra = s.term.strip_h();
         s.term.chrome_h = extra;
-        let (cols, rows) = cells_for_rect(w, h - extra);
+        // A scale change (a move to another monitor, page zoom) changes the whole-pixel pitch and the fit.
+        s.term.wanted_pitch = Pitch::at(s.scale_hint);
+        let (cols, rows) = cells_for_rect(w, h - extra, s.scale_hint);
         s.term.fit(cols, rows);
     }).child(head);
     if tm.tabs.len() > 1 {

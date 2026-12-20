@@ -841,6 +841,11 @@ impl Client {
 
     /// The request identity includes its origin, matching a full-URL HTTP request.
     /// Create a project shell at the measured grid. Only the workspace and grid are accepted by the server.
+    /// The workspace-management grant authorizes this explicit trust decision; no command is run here.
+    pub fn direnv_allow(&self, workspace_id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::direnv_allow(workspace_id)?, None))
+    }
+
     pub fn terminal_create(&self, workspace_id: &str, cols: u16, rows: u16) -> Result<TerminalCreated, ClientError> {
         check_terminal_grid(cols, rows)?;
         self.decode(self.execute(api::endpoints::terminal_create(workspace_id, cols, rows)?, None))
@@ -1274,6 +1279,13 @@ impl Client {
         let (status, body) = read_response(self.execute(api::endpoints::form_document(chat_id, request_id), None)?)?;
         if !(200..300).contains(&status) { return Err(api::server_error(status, &body)); }
         String::from_utf8(body).map_err(|_| ClientError::Decode("the form document was not UTF-8".into()))
+    }
+
+    /// A room's own form request; it must use the room token, never the ordinary chat's request id.
+    pub fn room_form_document(&self, room_id: &str, request_id: &str) -> Result<String, ClientError> {
+        let (status, body) = read_response(self.execute(api::endpoints::room_form_document(room_id, request_id), None)?)?;
+        if !(200..300).contains(&status) { return Err(api::server_error(status, &body)); }
+        String::from_utf8(body).map_err(|_| ClientError::Decode("the room form document was not UTF-8".into()))
     }
 
     /// A receipt derives from the complete request, so a retry cannot repeat another body or route.

@@ -110,11 +110,28 @@ impl Screen {
         if live { bytes } else { Vec::new() }
     }
 
-    /// Reconnect before drawing replay. Both paths discard the replayed queries' terminal replies.
-    pub fn feed_replay(&mut self, bytes: impl AsRef<[u8]>) {
-        // A new emulator prevents a half-finished old escape sequence from consuming the replay.
-        if let Ok(fresh) = Self::new(self.cols, self.rows) { self.core = fresh.core; self.encoder = fresh.encoder; }
-        self.feed(bytes);
+    /// A reconnect before drawing its replay: the screen starts over, and the replayed queries get no answers
+    /// (the shell already had them). The first connection is not a reconnect: its replay is the output from before
+    /// the stream opened, whose startup queries still need their answers, so it keeps this screen and lives through
+    /// `feed`. A fresh emulator here also stops a half-finished old escape sequence from consuming the replay.
+    pub fn reset_for_reconnect(&mut self) {
+        if let Ok(fresh) = Self::new(self.cols, self.rows) {
+            self.core = fresh.core;
+            self.encoder = fresh.encoder;
+        }
+    }
+
+    /// A focus report (CSI I / CSI O) for a program that turned mode 1004 on, and nothing when it did not.
+    pub fn focus_report(&mut self, gained: bool) -> Vec<u8> {
+        if !self.core.mode(Mode::FOCUS_EVENT).unwrap_or(false) {
+            return Vec::new();
+        }
+        let event = if gained { libghostty_vt::focus::Event::Gained } else { libghostty_vt::focus::Event::Lost };
+        let mut buf = [0u8; 16];
+        match event.encode(&mut buf) {
+            Ok(n) => buf[..n].to_vec(),
+            Err(_) => Vec::new(),
+        }
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String> {
@@ -160,8 +177,8 @@ impl Screen {
     }
 
 
-    /// The nominal cell size in pixels the encoder maps pointer positions with. Rune's pane
-    /// draws on a fixed 7.5 × 17 pitch, so one size serves both live and sample screens.
+    /// The nominal cell size in pixels the encoder maps pointer positions with, for a screen that
+    /// has not been told its drawn pitch.
     pub const CELL_PIXELS: (u32, u32) = (7, 17);
 
 
@@ -171,6 +188,13 @@ impl Screen {
     /// protocol's coordinates. Ghostty deduplicates motion that stays in one cell, which is
     /// what xterm-style programs expect.
     pub fn report_mouse(&mut self, action: mouse::Action, button: Option<mouse::Button>, mods: libghostty_vt::key::Mods, x: f32, y: f32) -> Option<Vec<u8>> {
+        self.report_mouse_at(action, button, mods, x, y, Self::CELL_PIXELS)
+    }
+
+    /// `report_mouse` with the pitch the pane actually draws: the encoder converts surface pixels to the
+    /// protocol's cell coordinates through it, so a fractional scale's whole-device-pixel cell keeps the
+    /// reported column on the cell under the pointer.
+    pub fn report_mouse_at(&mut self, action: mouse::Action, button: Option<mouse::Button>, mods: libghostty_vt::key::Mods, x: f32, y: f32, cell: (u32, u32)) -> Option<Vec<u8>> {
         // The program has mouse reporting off: the pane keeps its local selection and scrolling.
         let any_mode = self.core.mode(Mode::X10_MOUSE).unwrap_or(false)
             || self.core.mode(Mode::NORMAL_MOUSE).unwrap_or(false)
@@ -192,10 +216,10 @@ impl Screen {
         encoder
             .set_options_from_terminal(&self.core)
             .set_size(mouse::EncoderSize {
-                screen_width: cols * Self::CELL_PIXELS.0,
-                screen_height: rows * Self::CELL_PIXELS.1,
-                cell_width: Self::CELL_PIXELS.0,
-                cell_height: Self::CELL_PIXELS.1,
+                screen_width: cols * cell.0,
+                screen_height: rows * cell.1,
+                cell_width: cell.0,
+                cell_height: cell.1,
                 padding_top: 0,
                 padding_bottom: 0,
                 padding_right: 0,
@@ -400,7 +424,8 @@ mod tests {
         let mut screen = Screen::new(40, 8).unwrap();
         let answers = screen.feed_live(b"\x1b[6n");
         assert!(!answers.is_empty());
-        screen.feed_replay(b"\x1b[6n");
+        screen.reset_for_reconnect();
+        screen.feed(b"\x1b[6n");
         assert!(screen.feed_live(b"").is_empty(), "replay must not answer a query again");
         assert_eq!(screen.snapshot().cursor.row, 0);
         assert!(Screen::new(9, 4).is_err());

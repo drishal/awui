@@ -97,7 +97,8 @@ fn field(s: &State, key: &str, label: &str, edit: &TextEdit, set: fn(&mut State)
         .w_full()
         .gap(5.0)
         .child(text(label.to_string()).font(theme::small()).color(t.text_2))
-        .child(TextInput::new(edit).label(label.to_string()).width(None).invalid(invalid).on_edit(move |s: &mut State| set(s)).build(&s.kit).key(format!("compare-{key}")))
+        // The dialog's own field kit and box: the web `.input`'s 34 px well and visible hairline edge.
+        .child(crate::ui::dialog_field(s, TextInput::new(edit).label(label.to_string()).width(None).invalid(invalid).on_edit(move |s: &mut State| set(s)).build(&crate::ui::dialog_kit(s)).key(format!("compare-{key}"))))
 }
 
 fn harness_checkbox(s: &State, id: String, words: String, on: bool, flip: impl Fn(&mut State) + 'static) -> El {
@@ -177,7 +178,8 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .child(field(s, "base", "Base branch or commit", &c.base, |s| &mut s.compare.base, false))
         .child(
             col().w_full().gap(5.0).child(text("Prompt").font(theme::small()).color(t.text_2)).child(
-                TextArea::new(&c.prompt).label("Prompt").width(None).rows(7).auto_grow(7, 12).placeholder("What every agent should do").on_edit(|s: &mut State| &mut s.compare.prompt).build(&s.kit).key("compare-prompt"),
+                // The dialog textarea kit: the web `.compare-prompt`'s chat font over 6 px of padding.
+                TextArea::new(&c.prompt).label("Prompt").width(None).rows(7).auto_grow(7, 12).placeholder("What every agent should do").on_edit(|s: &mut State| &mut s.compare.prompt).build(&crate::ui::dialog_kit(s)).key("compare-prompt"),
             ),
         );
     let n = c.chosen.len();

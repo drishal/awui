@@ -478,6 +478,19 @@ fn headings_match_web_scale_and_remote_images_show_alt_text_without_broken_glyph
 }
 
 #[test]
+fn checked_tasks_use_an_accent_filled_box() {
+    let rt = runtime(markdown_state("- [x] tested\n- [ ] pending\n  - nested bullet\n"));
+    let elements = rt.elements();
+    let task_path = |words: &str| {
+        let row = elements.iter().find(|row| row.role == "checkbox" && row.label.as_deref() == Some(words)).expect("the task row");
+        format!("{}/control", row.path)
+    };
+    let checked = elements.iter().find(|e| e.path == task_path("tested")).expect("the checked task's box");
+    assert_eq!(checked.fill, rt.state.theme.accent, "a checked task is filled, not a bare open square");
+    let pending = elements.iter().find(|e| e.path == task_path("pending")).expect("the pending task's box");
+    assert_eq!(pending.fill, rt.state.theme.bg, "a pending task stays an empty box");
+}
+#[test]
 fn tables_render_borderless_zebra_rows_inline_markdown_and_scroll_sideways_when_narrow() {
     let md = "| Step | Cost | Where | Note |\n| --- | --- | --- | --- |\n| read **two** | `0.02 ms` | every frame | fast path |\n| settle timer | 600 ms | after scroll | [docs](https://example.com) |\n| restore blur | 1 frame | no spring | extra wide column value here |\n";
     let rt = runtime_at(markdown_state(md), (1280.0, 800.0));

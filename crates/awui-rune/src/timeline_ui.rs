@@ -44,6 +44,11 @@ pub struct Timeline {
     pub timing_hover: Option<usize>,
 }
 impl Timeline {
+    /// A comparison belongs to the exact ordered pair, including the current-worktree end.
+    pub(crate) fn matches_comparison(&self, from: &End, to: &End) -> bool {
+        self.from.as_ref() == Some(from) && &self.to == to
+    }
+
     pub fn choose(&mut self, pick: End) -> (u64, End) {
         let mut from = self.from.clone().unwrap_or(End::Turn(1));
         awui_view::side::choose_end(&mut from, &mut self.to, &pick);

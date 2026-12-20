@@ -388,7 +388,10 @@ pub fn panel(s: &State, width: f32, files: &[FileChanges], marks: &OriginMarks) 
     let scroll = col().key("review-comments-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false })
         .child(body(s, width, files, marks))
         .child(send_card(s, files));
-    crate::code_ui::frame(t, col().key("review-comments-pane").w(width).h_full().min_w(0.0).child(head).child(hairline(t)).child(scroll))
+    crate::code_ui::frame(t, col().key("review-comments-pane").w(width).h_full().min_w(0.0).child(head).child(hairline(t)).child(scroll).on_escape(|s: &mut State, _tx| {
+        // Esc first cancels only this line's draft, matching the web editor's stopPropagation.
+        if s.review_ui.draft.take().is_none() { s.close_file(); }
+    }))
 }
 
 /// The pane's own actions: what a press asks the window to do with its review state.
@@ -437,19 +440,21 @@ fn file_card(s: &State, file: &FileChanges, index: usize, placed: &PlacedThreads
     let t = &s.theme;
     let (open, resolved) = s.review_ui.counts();
     let toggle = PaneAction::ToggleResolved;
-    let head = row()
-        .key(format!("review-file-head-{index}"))
-        .w_full()
-        .h(34.0)
-        .px(14.0)
-        .gap(8.0)
-        .center_y()
-        .child(text(file.path.clone()).font(theme::body_medium_13()).color(t.text).truncate().grow(1.0).min_w(0.0))
+    // Web's `.review-path` wraps its details. Keep the identity out of that crowded row entirely:
+    // a text node with two flexible neighbours was otherwise measured to zero and hid every path.
+    let title = row().w_full().gap(8.0).center_y()
+        .child(el().grow(1.0).min_w(0.0).child(text(file.path.clone()).label(file.path.clone()).font(theme::body_medium_13()).color(t.text).truncate().w_full()))
         .child(text(format!("+{}", file.added)).font(theme::label()).color(t.ok))
-        .child(text(format!("−{}", file.removed)).font(theme::label()).color(t.danger))
-        .child(el().grow(1.0))
-        .child(text(format!("{open} open · {resolved} resolved")).font(theme::label()).color(t.muted))
-        .child(toggle_row(s, &format!("review-show-resolved-{index}"), s.review_ui.show_resolved, "Show resolved", toggle));
+        .child(text(format!("−{}", file.removed)).font(theme::label()).color(t.danger));
+    let mut details = row().w_full().gap(8.0).center_y();
+    if let Some(counts) = marks.by_path.get(&file.path) && counts.agent + counts.changed > 0 {
+        details = details.child(text(format!("{} {} written here{}", counts.agent, if counts.agent == 1 { "line" } else { "lines" }, if counts.changed > 0 { format!(" · {} changed since", counts.changed) } else { String::new() })).font(theme::small()).color(t.muted));
+    }
+    if open + resolved > 0 {
+        details = details.child(text(format!("{open} open · {resolved} resolved")).font(theme::small()).color(t.muted));
+    }
+    details = details.child(el().grow(1.0)).child(toggle_row(s, &format!("review-show-resolved-{index}"), s.review_ui.show_resolved, "Show resolved", toggle));
+    let head = col().key(format!("review-file-head-{index}")).w_full().px(12.0).py(8.0).gap(6.0).child(title).child(details);
     github_ui::card(t, &format!("review-file-{index}"), vec![head, rows_list(s, index, placed, marks)])
 }
 
@@ -459,7 +464,7 @@ pub fn body(s: &State, width: f32, files: &[FileChanges], marks: &OriginMarks) -
     let review = &s.review_ui;
     let mut column = col().key("review-threads").w(width).max_w(width).px(14.0).py(12.0).gap(10.0);
     if files.is_empty() {
-        return column.child(text("The agent has not edited any files in this chat.").font(theme::small()).color(t.muted).wrap());
+        column = column.child(text("The agent has not edited any files in this chat.").font(theme::small()).color(t.muted).wrap());
     }
     if let Some(error) = &review.error {
         column = column.child(text(error.clone()).key("review-error").font(theme::small()).color(t.danger).wrap());
@@ -528,8 +533,8 @@ fn line_row(s: &State, placed: &PlacedThreads, key: &str, line: &DiffLine, marks
         _ => (" ", t.text, Color::TRANSPARENT),
     };
     let composing_here = s.review_ui.draft.as_ref().is_some_and(|(draft_key, _, _)| draft_key == key);
-    let stale = matches!(kind, "add" | "ctx")
-        && matches!(marks.by_tool.get(tool_of(key)).and_then(|at| at.get(index_of(key))), Some(LineOrigin::Changed));
+    let origin = matches!(kind, "add" | "ctx").then(|| marks.by_tool.get(tool_of(key)).and_then(|at| at.get(index_of(key)))).flatten();
+    let stale = matches!(origin, Some(LineOrigin::Changed));
     let mut r = row()
         .key(format!("review-line-{key}"))
         .w_full()
@@ -543,9 +548,16 @@ fn line_row(s: &State, placed: &PlacedThreads, key: &str, line: &DiffLine, marks
         r = r.child(text(line.text.clone()).font(theme::small()).color(t.muted).wrap().grow(1.0).min_w(0.0));
     } else {
         r = r.child(text(line.text.clone()).font(theme::mono_small()).color(t.text).wrap().grow(1.0).min_w(0.0));
-        if stale {
-            r = r.child(icon("changed", icons::WARNING, 12.0, t.warn));
-            r = r.child(text("changed since").font(theme::label()).color(t.warn));
+        match origin {
+            Some(LineOrigin::Agent) => {
+                r = r.child(icon("agent", icons::AGENTS, 12.0, t.ok));
+                r = r.child(text("Agent").font(theme::label()).color(t.ok).label("Written by this chat").key(format!("review-line-origin-{key}")));
+            }
+            Some(LineOrigin::Changed) => {
+                r = r.child(icon("changed", icons::WARNING, 12.0, t.warn));
+                r = r.child(text("changed since").font(theme::label()).color(t.warn).label("Changed since this chat wrote it").key(format!("review-line-origin-{key}")));
+            }
+            _ => {}
         }
         if composing_here {
             r = r.child(text("composing…").font(theme::label()).color(t.accent));
@@ -558,6 +570,10 @@ fn line_row(s: &State, placed: &PlacedThreads, key: &str, line: &DiffLine, marks
         for entry in entries {
             out = out.child(thread_card(s, entry));
         }
+    }
+    // Reply wells belong to their thread; the new pin's own line must own its editor too.
+    if composing_here && s.review_ui.draft.as_ref().is_some_and(|(_, target, _)| target.is_none()) {
+        out = out.child(compose_well(s, key));
     }
     out
 }
@@ -606,6 +622,7 @@ fn thread_card(s: &State, entry: &PlacedThread) -> El {
         return col();
     }
     let ink = if resolved { t.muted } else { t.warn };
+    let words = thread.notes.iter().map(|note| note.text.clone()).collect::<Vec<_>>().join(" · ");
     let mut card = col()
         .key(format!("review-thread-{}", thread.id))
         .w_full()
@@ -620,7 +637,7 @@ fn thread_card(s: &State, entry: &PlacedThread) -> El {
         .transition_motion(theme::ENTER, theme::LEAVE);
     let mut head = row().w_full().gap(8.0).center_y()
         .child(text(if resolved { "✓" } else { "◇" }.to_string()).font(theme::small()).color(ink))
-        .child(text(thread.notes.iter().map(|note| note.text.clone()).collect::<Vec<_>>().join(" · ")).font(theme::small()).color(if resolved { t.muted } else { t.text_2 }).wrap().grow(1.0).min_w(0.0));
+        .child(text(words.clone()).label(words).font(theme::small()).color(if resolved { t.muted } else { t.text_2 }).wrap().grow(1.0).min_w(0.0));
     if entry.stale {
         head = head.child(text("line changed").font(theme::label()).color(t.warn));
     }
@@ -663,12 +680,10 @@ fn detached_card(s: &State, entry: &PlacedThread, index: usize) -> El {
         .gap(8.0)
         .center_y()
         .child(icon("file", icons::FILE, 13.0, t.muted))
-        .child(text(thread.anchor.path.clone()).font(theme::body_medium_13()).color(t.text).truncate().grow(1.0).min_w(0.0))
-        .child(text("file no longer in this chat's edits").font(theme::label()).color(t.warn));
-    let body = col().w_full().px(14.0).pb(12.0).gap(6.0)
-        .child(text(thread.anchor.text.clone()).font(theme::mono_small()).color(t.muted).wrap())
-        .child(text(thread.notes.iter().map(|note| note.text.clone()).collect::<Vec<_>>().join(" · ")).font(theme::small()).color(t.text_2).wrap());
-    github_ui::card(t, &format!("review-detached-{index}"), vec![head, body])
+        .child(text(thread.anchor.path.clone()).label(thread.anchor.path.clone()).font(theme::body_medium_13()).color(t.text).truncate().grow(1.0).min_w(0.0))
+.child(text("file no longer in this chat's edits").font(theme::label()).color(t.warn));
+    // Losing its diff does not remove its notes or actions; the shared card owns the thread's body.
+    github_ui::card(t, &format!("review-detached-{index}"), vec![head, thread_card(s, entry)])
 }
 
 /// The thread's Reply press: opens the composing well targeted at that thread.
@@ -721,10 +736,11 @@ fn delete_button(s: &State, thread_id: &str, busy: bool) -> El {
 /// (or the line for a new pin), so two wells never share a draft.
 fn compose_well(s: &State, thread_id: &str) -> El {
     let t = &s.theme;
-    let Some((_, _, draft)) = s.review_ui.draft.as_ref() else { return col() };
+    let Some((draft_key, _, draft)) = s.review_ui.draft.as_ref() else { return col() };
     let saving = s.review_ui.busy == Some("save");
     let empty = draft.text.trim().is_empty();
-    let save = PaneAction::Save { key: thread_id.to_string() };
+    // A reply's DOM owner is its thread, but Save still targets the original diff-line key.
+    let save = PaneAction::Save { key: draft_key.clone() };
     let mut well = col()
         .key(format!("review-compose-{thread_id}"))
         .w_full()
@@ -737,8 +753,6 @@ fn compose_well(s: &State, thread_id: &str) -> El {
         .growth(rune::GrowthSpec::default())
         .transition(rune::Transition::opacity())
         .transition_motion(theme::ENTER, theme::LEAVE)
-        .child(text("Add to the thread").font(theme::small()).color(t.text))
-        .child(text(format!("Reply to {thread_id}")).font(theme::label()).color(t.muted))
         .child(
             row().w_full().px(10.0).py(6.0).radius(8.0).fill(t.hover()).border(1.0, t.hairline()).child(
                 TextArea::new(draft)

@@ -300,16 +300,18 @@ fn field(s: &State, key: &str, label: &str, placeholder: &str, edit: &TextEdit, 
         .w_full()
         .gap(5.0)
         .child(text(label.to_string()).key(format!("{key}-label")).font(theme::small()).color(s.theme.text_2))
-        .child(
+        .child(crate::ui::dialog_field(
+            s,
             TextInput::new(edit)
                 .label(label)
                 .placeholder(placeholder)
                 .width(None)
                 .on_edit(on_edit)
                 .on_submit(move |s: &mut State, _tx| submit(s))
-                .build(&s.kit)
+                // The dialog's own field kit: the web `.input`'s 34 px box and visible hairline edge.
+                .build(&crate::ui::dialog_kit(s))
                 .key(key.to_string()),
-        )
+        ))
 }
 
 fn edit_name(s: &mut State) -> &mut TextEdit { &mut s.worktree.name }

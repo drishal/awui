@@ -44,6 +44,10 @@ pub fn session_search(query: &str, harness_id: Option<&str>) -> Req {
     match harness_id.filter(|id| !id.is_empty()) { Some(id) => req.with_query("harnessId", id), None => req }
 }
 /// Search the current project's tracked and untracked files with a literal, case-sensitive server query.
+/// Explicit project consent: the server, not the client, runs the workspace's direnv allow.
+pub fn direnv_allow(workspace_id: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/workspaces/{}/direnv-allow", path_segment(workspace_id)), &json!({}))
+}
 pub fn project_search(workspace_id: &str, query: &str, case_sensitive: bool) -> Req {
     Req::get(format!("/api/workspaces/{}/search", path_segment(workspace_id))).with_query("q", query).with_query("case", if case_sensitive { "1" } else { "0" })
 }
@@ -345,6 +349,7 @@ pub fn edit_chat_plan(chat_id: &str, action: Option<&str>, body: &Value) -> Resu
     pub fn room_message(room_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/messages", path_segment(room_id)), body) }
     pub fn room_events(room_id: &str) -> Req { Req::get(format!("/api/rooms/{}/events", path_segment(room_id))) }
     pub fn room_stop(room_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/stop", path_segment(room_id)), &json!({})) }
+    pub fn room_form_document(room_id: &str, request_id: &str) -> Req { Req::get(format!("/api/rooms/{}/requests/{}/form", path_segment(room_id), path_segment(request_id))) }
     pub fn room_answer(room_id: &str, request_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/requests/{}/answer", path_segment(room_id), path_segment(request_id)), body) }
     pub fn room_cancel_queued(room_id: &str, turn_id: &str) -> Req { Req::delete(format!("/api/rooms/{}/queue/{}", path_segment(room_id), path_segment(turn_id))) }
     pub fn create_room(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/rooms", body) }

@@ -65,6 +65,7 @@ fn code_block_header_actions_are_icons_with_names_and_the_wrap_toggle_reverses()
     assert_eq!(run.role, "button");
     assert_eq!(run.label.as_deref(), Some("Run (bash)"));
     assert_eq!(run.help.as_deref(), Some("Run in the project folder (bash)"));
+    assert_eq!(run.fill, rt.state.theme.active(), "Run carries the reference's faint accent tile");
     assert_eq!(run.rect[2], 28.0);
     assert_eq!(run.rect[3], 28.0);
     let wrap_key = key_of(&elements, "wrap-").to_string();
