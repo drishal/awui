@@ -71,6 +71,83 @@ fn key(rt: &mut rune::Runtime<State>, key: rune::Key) {
 }
 
 #[test]
+fn at_mentions_complete_at_the_caret_query_the_server_and_ignore_old_answers() {
+    let (tx,rx) = mpsc::channel();
+    // An answer from another workspace cannot occupy the selection state.
+    let _ = tx.send(mention_ui::Loaded::Files { workspace:"other".into(),query:String::new(),files:vec!["not-your-file".into()] });
+    fn ensure_discarded(s:&mut State,rx:mpsc::Receiver<mention_ui::Loaded>) {
+        s.mention.loading=Some(rx);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}",listener.local_addr().unwrap());
+    let (reads_tx,reads_rx) = mpsc::channel::<String>();
+    let mut read_queries: Vec<String> = Vec::new();
+    let worker = std::thread::spawn(move || {
+        let mut answered=0;
+        loop {
+            let (mut socket,_) = listener.accept().unwrap();
+            let req=read_request(&mut socket);
+            if req.starts_with("GET /api/workspaces/ws/files") {
+                answered += 1;
+                let q=req.split_once("q=").map(|(_,q)|q.split(' ').next().unwrap_or_default()).unwrap_or_default();
+                reads_tx.send(q.to_string()).unwrap();
+                respond(&mut socket,&format!(r#"{{"files":["{q}.rs","src/emoji😀.rs"]}}"#));
+            } else {
+                respond(&mut socket,BOOTSTRAP);
+            }
+            if answered >= 1 { break; }
+        }
+    });
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.player.no_stream=true;
+    s.session=Some(session::Session::recorded(&base,"mention",serde_json::json!({
+        "chatId":"mention","sessionId":"fake:mention","harnessId":"fake","status":"idle","items":[],"pending":[],"capabilities":{},"workspace":{"id":"ws","path":"/workspace/demo","name":"demo"}
+    })));
+    s.apply_session();
+    s.capture_tab_session();
+    s.session=s.tab_lifecycle.take_current();
+    s.memento_session = None;
+    s.draft.text="Fix 😀 then @mai, keep [Image #1] here".into();
+    s.draft.focused = true;
+    s.composer.images.push(demo_image(1.0));
+    let marker_utf16 = awui_view::strings::utf16_len(&s.draft.text[..s.draft.text.find("[Image #1]").unwrap_or(0)]);
+    s.composer.refs=vec![awui_view::draft_chips::ImageRefRange { id:1,start:marker_utf16 as i64,length:10 }];
+    s.draft.set_caret(awui_view::strings::utf16_to_byte(&s.draft.text,16));
+    s.draft.focused=true;
+    ensure_discarded(&mut s,rx);
+    let mut rt=rune::Runtime::new(s,crate::view,(1280.0,800.0),rune::Env::new(true,1.0));
+    assert_eq!(rt.state.mention.files_for.as_deref(),None,"the test has no previous unrelated listing");
+    rt.frame(0.0);
+    for _ in 0..500 {
+        rt.update(|s,tx| { crate::poll(s,0.016,tx); });
+        rt.frame(0.016);
+        read_queries.extend(reads_rx.try_iter());
+        if read_queries.iter().any(|query|query=="mai") && rt.elements().iter().any(|element|element.role=="option") { break; }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    read_queries.extend(reads_rx.try_iter());
+    rt.click_by_role("option", "@src/emoji😀.rs src/emoji😀.rs");
+    assert!(rt.state.draft.text.starts_with("Fix 😀 then @"),"the prefix is never replaced");
+    assert!(rt.state.draft.text.contains(", keep [Image #1] here"),"the later prose and image tag stay: {}",rt.state.draft.text);
+    if rt.state.composer.refs.is_empty() {
+        panic!("image marker must survive as an attachment: {}",rt.state.draft.text);
+    }
+    assert_eq!(rt.state.composer.refs.len(),1,"the reference chip is preserved");
+    assert!(read_queries.iter().any(|q|q=="mai"),"the typed UTF16 query, not the initial whole draft, reaches the server: {read_queries:?}");
+    worker.join().unwrap();
+    read_queries.extend(reads_rx.try_iter());
+    let (sent,old) = mpsc::channel();
+    rt.update(|s,_| {
+        s.mention.files_for=Some("ws".into()); s.mention.files_query=Some("main".into());
+        s.mention.loading=Some(old); s.mention.files=None;
+    });
+    sent.send(mention_ui::Loaded::Files { workspace:"ws".into(),query:"old".into(),files:vec!["stale.rs".into()] }).unwrap();
+    rt.update(|s,tx| { crate::poll(s,0.016,tx); });
+    assert_eq!(rt.state.mention.files,None,"the outdated response cannot overwrite the current query");
+}
+
+#[test]
 fn hash_menu_pick_fills_blanks_by_tab_and_sends_the_exact_text() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

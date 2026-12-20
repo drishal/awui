@@ -83,6 +83,12 @@ mod tests {
     fn moves_a_tag_after_an_edit_and_drops_a_damaged_one() {
         let refs = [r(1, 7, 10), r(2, 22, 10)];
         assert_eq!(refs_after_text_edit(&refs, "before [Image #1] and [Image #2]", "before x [Image #1] and [Image #2]"), vec![r(1, 9, 10), r(2, 24, 10)]);
+        let before = "Fix 😀 then @mai, keep [Image #1] here";
+        let after = "Fix 😀 then @src/emoji😀.rs , keep [Image #1] here";
+        let moved = refs_after_text_edit(&[r(1,23,10)],before,after);
+        assert_eq!(moved, vec![r(1,35,10)]);
+        let changed = refs_after_text_edit(&[r(1,7,10)], "before [Image #1]", "before [Image #2]");
+        assert_eq!(changed.len(),1,"a valid different marker that survives the edit remains linked");
         assert!(refs_after_text_edit(&refs, "before [Image #1] and [Image #2]", "before [Image #9] and [Image #2]").is_empty() == false);
         assert_eq!(refs_after_text_edit(&[r(1, 0, 10)], "[Image #1]", "[Image #1").len(), 0);
     }

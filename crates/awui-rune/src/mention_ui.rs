@@ -37,9 +37,10 @@ pub struct MentionState {
     pub prompts: Option<Vec<SavedPrompt>>,
     /// The `@` file listing, fetched from the workspace the open chat belongs to.
     pub files: Option<Vec<String>>,
-    /// The workspace `files` were read for, and the chat `commands` were read for: another chat
-    /// reads its own (a different harness has other commands, a different project other files).
+    /// The query that currently appears in the box; a server reply carries its own query tuple too.
     pub files_for: Option<String>,
+    pub files_query: Option<String>,
+    pub files_read_for: Option<(String, String)>,
     pub commands_for: Option<String>,
     /// The one listing being read off the UI thread, if any.
     pub loading: Option<std::sync::mpsc::Receiver<Loaded>>,
@@ -48,7 +49,7 @@ pub struct MentionState {
 /// A listing a worker read for the menu, with the chat or workspace it belongs to.
 pub enum Loaded {
     Commands { chat: String, commands: Vec<SlashCommand> },
-    Files { workspace: String, files: Vec<String> },
+    Files { workspace: String, query: String, files: Vec<String> },
 }
 
 /// What the draft's first word is asking the menu to be: the `/name` (slash), `$skill` (skill,
@@ -76,16 +77,22 @@ pub fn menu_kind(s: &State) -> Option<MenuKind> {
             _ => return None,
         }
     }
-    // "@name" — a mention opens while the token is still being typed (the leading '@' anywhere with
-    // a word boundary before it; here we require it to be the entire first token, as the web's /\/(\S*)$/).
-    if draft.starts_with('@') && !draft.contains(char::is_whitespace) { return Some(MenuKind::Mention); }
-    None
+    // The shared range is bounded by the caret: a file reference is valid in a sentence too.
+    let caret = awui_view::strings::utf16_len(&s.draft.text[..s.draft.range().1]);
+    awui_view::file_drop::mention_range(&s.draft.text, caret).map(|_| MenuKind::Mention)
 }
 
 fn query_of<'a>(text: &'a str, kind: MenuKind) -> &'a str {
     if text.len() < 2 { return ""; }
     let _ = kind;
     &text[1..]
+}
+
+/// The token's own server query, kept in UTF-16 units until this HTTP boundary.
+fn mention_query(s: &State) -> String {
+    let caret = awui_view::strings::utf16_len(&s.draft.text[..s.draft.range().1]);
+    awui_view::file_drop::mention_range(&s.draft.text, caret)
+        .map(|range| awui_view::strings::utf16_slice(&s.draft.text, range.start + 1, range.end)).unwrap_or_default()
 }
 
 /// The entries the menu currently lists. Owned to keep arrow handlers simple.
@@ -107,13 +114,8 @@ pub fn current_items(s: &State) -> Vec<MenuItem> {
             prompt_blanks::match_prompts(&refs, query).into_iter().take(20).map(|p| MenuItem::Prompt(p.clone())).collect()
         }
         MenuKind::Mention => {
-            let files = s.mention.files.clone().unwrap_or_default();
-            let q = query.to_lowercase();
-            let mut out: Vec<&String> = files.iter().filter(|path| q.is_empty() || path.to_lowercase().contains(&q)).collect();
-            // The web ranks a basename hit first; simple ordering here: paths that start with the query,
-            // then any that contain it.
-            out.sort_by_key(|path| if path.to_lowercase().starts_with(&q) { 0 } else { 1 });
-            out.into_iter().take(30).map(|path| MenuItem::File(path.clone())).collect()
+            // `/workspaces/:id/files?q=...` owns candidate ranking, including non-ASCII tokens.
+            s.mention.files.clone().unwrap_or_default().into_iter().take(30).map(MenuItem::File).collect()
         }
     }
 }
@@ -154,7 +156,19 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 s.mention.loading = None;
                 match loaded {
                     Loaded::Commands { chat, commands } => { s.mention.commands = Some(commands); s.mention.commands_for = Some(chat); }
-                    Loaded::Files { workspace, files } => { s.mention.files = Some(files); s.mention.files_for = Some(workspace); }
+                    Loaded::Files { workspace, query, files } => {
+                        let current = s.mention.files_read_for.as_ref().is_some_and(|wanted| wanted == &(workspace.clone(), query.clone()));
+                        match (current, s.mention.files_query.as_deref() == Some(query.as_str())) {
+                            (true, true) => {
+                                s.mention.files_read_for = None;
+                                s.mention.files = Some(files);
+                                s.mention.files_for = Some(workspace);
+                                s.mention.files_query = Some(query);
+                            },
+                            (true, false) => { /* A pending current read owns the next response. */ },
+                            (false, _) => { s.mention.files_read_for = None; },
+                        }
+                    }
                 }
                 return true;
             }
@@ -187,17 +201,18 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         // also feeds the manager.
         MenuKind::Prompt => return false,
         MenuKind::Mention => {
-            if s.mention.files.is_some() && s.mention.files_for.as_deref().is_none_or(|read_for| read_for == workspace) { return false; }
-            s.mention.files = None;
-            // The project-files listing is the one the file viewer keeps; reuse it when it is there.
-            if let Some(files) = s.project_files.clone() {
-                s.mention.files = Some(files);
-                s.mention.files_for = Some(workspace);
-                return true;
+            let query = mention_query(s);
+            if s.mention.files.is_some() && s.mention.files_for.as_deref().is_none_or(|read_for| read_for == workspace) && s.mention.files_query.as_deref() == Some(query.as_str()) { return false; }
+            let request: Option<(String,String)> = Some((workspace.clone(), query.clone()));
+            if s.mention.files_read_for != request {
+                s.mention.files_read_for = request;
+                s.mention.files = None;
+                let _restart_thread = s.mention.loading.take();
             }
+            s.mention.files_query = Some(query.clone());
             std::thread::spawn(move || {
-                let files = client.project_files(&workspace, "").ok().and_then(|value| value.get("files").and_then(|f| f.as_array()).map(|list| list.iter().take(400).filter_map(|entry| entry.as_str().map(str::to_string)).collect())).unwrap_or_default();
-                let _ = sent.send(Loaded::Files { workspace, files });
+                let files = client.project_files(&workspace, &query).ok().and_then(|value| value.get("files").and_then(|f| f.as_array()).map(|list| list.iter().take(50).filter_map(|entry| entry.as_str().map(str::to_string)).collect())).unwrap_or_default();
+                let _ = sent.send(Loaded::Files { workspace, query, files });
             });
         }
     }
@@ -235,6 +250,7 @@ pub fn menu_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Commit the active item: a slash command fills its name; a saved prompt replaces the draft (the
 /// first `{{blank}}` is selected); a file mention inserts the `@path ` reference.
+#[cfg_attr(test, allow(dead_code))]
 fn complete(s: &mut State, _tx: &mut Tx) -> bool {
     let items = current_items(s);
     let Some(item) = items.get(s.mention.index.min(items.len().saturating_sub(1))) else {
@@ -258,12 +274,16 @@ fn complete(s: &mut State, _tx: &mut Tx) -> bool {
         }
         MenuItem::File(path) => {
             // Look at where the leading @ is: drop the typed token, insert the reference there.
-            let draft = s.draft.text.clone();
-            let after = if draft.starts_with('@') { "" } else { draft.as_str() };
-            let next = format!("@{} {}", path, after);
-            s.draft = TextEdit::new(&next);
-            s.draft.focused = true;
-            s.draft.set_caret(path.len() + 2);
+            let caret = awui_view::strings::utf16_len(&s.draft.text[..s.draft.range().1]);
+            if let Some(range) = awui_view::file_drop::mention_range(&s.draft.text, caret) {
+                let next = awui_view::file_drop::complete_mention(&s.draft.text, range, path);
+                let refs = awui_view::image_tags::refs_after_text_edit(&s.composer.refs, &s.draft.text, &next.text);
+                let mut draft = TextEdit::new(&next.text);
+                draft.focused = true;
+                draft.set_caret(awui_view::strings::utf16_to_byte(&next.text, next.caret));
+                s.composer.refs = refs;
+                s.draft = draft;
+            }
             s.mention.dismissed = true;
         }
     }
