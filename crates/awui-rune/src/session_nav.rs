@@ -140,9 +140,10 @@ pub enum ListItem { Group(usize, usize), Session(usize), Project { id: String, c
 pub fn items(s: &State) -> Vec<ListItem> {
     // Each listed session finds its row through one index, not a scan of every row: with ~700
     // sessions the scans (and a re-filtered overview per row in the classic list) made this
-    // quadratic, and it runs on every redraw.
+    // quadratic, and it runs on every redraw. Classic lists carry every session, including those
+    // the unified inbox excludes; their project/status subline must come from the complete model.
+    let full = crate::inbox::inbox_for(&s.sessions, crate::wall_ms(), s.remote.filter.as_deref());
     let mut row_of: std::collections::HashMap<&str, usize> = std::collections::HashMap::with_capacity(s.rows.len());
-    // The first row with an id wins, as the scan it replaces found it.
     for (index, row) in s.rows.iter().enumerate() { row_of.entry(row.id.as_str()).or_insert(index); }
     let row_index = |id: &str| row_of.get(id).copied();
     if unified_sidebar::enabled(s) && s.nav.project_focus.is_none() && s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.hide.is_empty() && s.nav.query.text.is_empty() {
@@ -151,7 +152,7 @@ pub fn items(s: &State) -> Vec<ListItem> {
             crate::inbox::SidebarItem::Session(inbox_row) => { let row = s.inbox.rows.get(inbox_row)?; row_index(&row.id).map(ListItem::Session) }
         }).collect();
     }
-    let listed = crate::inbox::inbox_for(&s.sessions, crate::wall_ms(), s.remote.filter.as_deref());
+    let listed = &full;
     let mut out = Vec::new();
     if s.nav.view == SidebarView::Recent {
         let opts = GroupOptions { query: s.nav.query.text.clone(), ..group_options(s) };

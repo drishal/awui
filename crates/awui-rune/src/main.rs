@@ -17,6 +17,7 @@ mod running_send_menu;
 mod composer_pulse;
 mod sliding_indicator;
 mod composer_ui;
+mod rotation_ui;
 mod picker_ui;
 mod start_extras_ui;
 mod queue_ui;
@@ -272,6 +273,8 @@ mod backdrop_parity_tests;
 mod small_action_tests;
 #[cfg(test)]
 mod composer_parity_tests;
+#[cfg(test)]
+mod composer_rotation_tests;
 #[cfg(test)]
 mod composer_orbit_tests;
 #[cfg(test)]
@@ -572,6 +575,9 @@ struct State {
     pub breakdown_rules: Option<awui_view::breakdown::BreakdownRules>,
     /// The open chat on a real server: its record, its stream and its sends (`--live`).
     session: Option<session::Session>,
+    /// One explicit context-rotation request, with enough source identity to discard a late reply.
+    rotation: Option<rotation_ui::Rotation>,
+    rotation_serial: u64,
     /// The server's address under `--live`, and the sidebar row whose chat is open.
     base: Option<String>,
     open_row: Option<usize>,
@@ -1015,6 +1021,8 @@ impl State {
             compacting: false,
             toasts: toasts::Stack::default(),
             session: None,
+            rotation: None,
+            rotation_serial: 0,
             base: None,
             open_row: None,
             draft,
@@ -2101,6 +2109,7 @@ impl State {
     }
 
     fn capture_tab_session(&mut self) {
+        self.rotation = None;
         if self.session.is_none() && self.tab_lifecycle.tab_is_draft(self.active_tab) {
             if let Some(tab) = self.tab_lifecycle.state.tabs.get(self.active_tab).cloned() {
                 self.tab_lifecycle.stash_draft(&tab.key, &self.draft.text, &mut self.prefs);
@@ -2176,6 +2185,7 @@ impl State {
 
     /// Opening a chat moves the channel that owns its reader into this tab; no reopen replaces it.
     fn adopt_native_session(&mut self, opened: session::Session) {
+        self.rotation = None;
         self.room_stream = None;
         self.room_ui.view = false;
         // Adopting the same foreground chat transfers its reader to the owner first; another
@@ -2848,6 +2858,10 @@ impl State {
     /// Draw the open chat from its record: the turns, what waits on the person, the checklist, whether it runs.
     fn apply_session(&mut self) {
         let Some(session) = &self.session else { return };
+        if let Some(pending) = self.rotation.as_ref()
+            && (pending.chat_id != session.chat_id || session.busy()) {
+            self.rotation = None;
+        }
         // Another chat remounts `StatusStack`, so its recoverable lost notice stays behind (web `key={chatId}`).
         if Some(session.chat_id.clone()) != self.lost_queue_chat {
             self.lost_queue_notice = false;
@@ -3009,7 +3023,18 @@ impl State {
         self.sessions = overview.clone();
         let shown = if unified_sidebar::enabled(self) { overview.clone() } else { session_nav::filtered(self) };
         let listed = inbox::inbox(&shown, wall_ms());
-        let rows = listed.rows.clone();
+        let mut rows = listed.rows.clone();
+        if !unified_sidebar::enabled(self) {
+            // Recent renders sessions the selected harness/filter omits from its listing, so the
+            // authoritative overview's complete subline fills those rows' description too.
+            let full = inbox::inbox(&self.sessions, wall_ms());
+            let labels: std::collections::HashMap<&str,&str> = full.rows.iter().map(|row| (row.id.as_str(),row.subtitle.as_str())).collect();
+            for row in &mut rows {
+                if let Some(subtitle) = labels.get(row.id.as_str()) {
+                    row.subtitle = (*subtitle).to_owned();
+                }
+            }
+        }
         let open_chat = self.session.as_ref().map(|s| s.chat_id.clone());
         if DESKTOP.load(Ordering::Relaxed) && !self.window_focused {
             let (notify_on, chime_on) = self.notify_decisions();
@@ -3268,6 +3293,20 @@ impl State {
         self.player.no_stream = true;
     }
 
+    /// The offer reads the pure shared model with stored context fill and activity, not a
+    /// serialized copy of the transcript on every draw. Compact/idle status still blocks it.
+    pub(crate) fn rotation_hint(&self) -> Option<awui_view::rotation::RotationHint> {
+        if self.prefs.flag(awui_view::rotation::ROTATION_OFF_KEY) { return None; }
+        awui_view::rotation::rotation_hint(&awui_view::rotation::RotationInput {
+            percent: self.session.as_ref().and_then(|session| session.value.get("context")?.get("percent")?.as_f64()),
+            supported: self.session.as_ref().is_some_and(|session| session.capability("supportsHandoff") && session.value.get("sessionId").and_then(serde_json::Value::as_str).is_some()),
+            busy: self.working || self.compacting,
+            since: awui_view::rotation::last_activity(&self.chat_items),
+            now: Some(self.wall_now()),
+            ..Default::default()
+        })
+    }
+
     fn streaming(&self) -> bool {
         // A paused run draws nothing new, so it does not hold the blur off.
         self.player.typing()
@@ -3515,6 +3554,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if let Some((container, key)) = s.scene_into.take() {
         tx.scroll_into_view_in(container, key);
     }
+    rotation_ui::poll(s, tx);
     if let Some((_, _, at)) = s.sidebar_anim {
         if millis_now().saturating_sub(at) >= 180 { s.sidebar_anim = None; } else { tx.wake_after(std::time::Duration::from_millis(16)); }
     }
@@ -5741,8 +5781,7 @@ fn first_drawn_row(s: &State) -> usize {
 fn scene_session_nav(s: &mut State, scene: &str) {
     s.load_fixture("showcase");
     s.sessions = inbox::demo_overview(&crate::feed::inbox(300), wall_ms());
-    s.inbox = inbox::inbox(&s.sessions, wall_ms());
-    s.rows = s.inbox.rows.clone();
+    s.apply_listing(&s.sessions.clone());
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
     let first = s.rows.first().cloned().map(|row| row.id).unwrap_or_else(|| "demo-0".into());
@@ -6513,6 +6552,8 @@ fn main() {
                 s.turns[0].id = s.source[0].id.clone();
                 s.acknowledge_copy(format!("am-{}", s.turns[0].id), true);
             }),
+            ("rotation", |s| rotation_ui::scene(s, false)),
+            ("rotation-light", |s| rotation_ui::scene(s, true)),
             ("jobs", |s| {
                 // Two delegated agents still running and one done, as the status stack's job row draws them.
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")));

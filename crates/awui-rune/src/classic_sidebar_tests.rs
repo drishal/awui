@@ -44,6 +44,49 @@ fn the_real_harness_menu_names_checks_and_refuses_unavailable_agents() {
 
 
 #[test]
+fn actual_classic_scene_keeps_project_descriptions() {
+    let mut s = State::new();
+    crate::scene_session_nav(&mut s,"recent");
+    let mut rt = rune::Runtime::new(s,crate::view,(1280.0,800.0),rune::Env::new(true,1.0));
+    for _ in 0..3 { rt.frame(1.0/60.0); }
+    let visible: Vec<_> = rt.elements().into_iter().filter_map(|element|element.text).collect();
+    for name in ["routines timer", "effort slider", "SSE replay", "guest links", "sidebar filter", "board rooms"] {
+        assert!(visible.iter().any(|text|text==name),"the classic scene draws every project caption: {visible:?}");
+    }
+    assert_eq!(rt.state.rows[0].subtitle,"SSE replay");
+}
+
+#[test]
+fn every_classic_session_keeps_its_project_and_status_subline() {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.sidebar_pref = Some(true);
+    s.player.no_stream = true;
+    s.nav.harness = "fake".into();
+    s.sessions.workspaces = vec![awui_client::Workspace { id:"ws".into(), path:"/workspace/webui".into(), name:"webui".into(), direnv:None }];
+    s.sessions.sessions = vec![
+        awui_view::session_groups::ProjectSession { id:"review".into(), harness_id:"fake".into(), workspace_id:"ws".into(), title:"Review this change".into(), agent_status:Some(awui_view::session_groups::AgentStatusLine { state:awui_view::session_groups::AgentStatusState::Review, comment:"ready to merge".into(), at:1 }), ..Default::default() },
+        // Never worked in here: the unified inbox omits it, but classic Recent still lists it.
+        awui_view::session_groups::ProjectSession { id:"older".into(), harness_id:"fake".into(), workspace_id:"ws".into(), title:"Review the parser".into(), updated_at:Some("2026-12-13T09:00:00Z".into()), ..Default::default() },
+    ];
+    s.apply_listing(&s.sessions.clone());
+    for view in [awui_view::sidebar_view::SidebarView::Recent, awui_view::sidebar_view::SidebarView::Projects] {
+        s.nav.view = view;
+        s.nav.quick = None;
+        s.nav.query = rune::TextEdit::new("");
+        let rows = session_nav::items(&s).into_iter().filter_map(|item| match item { session_nav::ListItem::Session(index) => Some(&s.rows[index]), _ => None }).collect::<Vec<_>>();
+        assert!(rows.iter().any(|row| row.subtitle == "ready to merge · webui"), "{view:?}: agent status and project are the row's description");
+        assert!(rows.iter().filter(|row| row.id == "older").all(|row| row.subtitle == "webui"), "{view:?}: a non-inbox session keeps its project");
+    }
+    s.nav.view = awui_view::sidebar_view::SidebarView::Recent;
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0,800.0), rune::Env::new(true,1.0));
+    rt.frame(0.0);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|el| el.text).collect();
+    assert!(texts.iter().any(|text| text == "ready to merge · webui"), "the real classic list draws the complete subline: {texts:?}");
+    assert!(texts.iter().any(|text| text == "webui"), "the non-inbox row draws its project too: {texts:?}");
+}
+
+#[test]
 fn inline_query_narrows_classic_rows_and_escape_restores_them() {
     let mut s = State::new();
     s.prefs = crate::prefs::Prefs::memory();
