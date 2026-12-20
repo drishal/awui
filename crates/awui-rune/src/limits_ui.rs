@@ -62,6 +62,7 @@ fn account_card(t: &Theme, account: &awui_view::forecast::LimitDetailAccount, ra
         .fill(theme::srgb_mix(t.bg, t.text, if t.raise_mix > 0.0 { 0.06 } else { 0.02 }))
         .border(1.0, if account.limited { theme::srgb_mix(t.hairline(), t.danger, 0.45) } else { t.hairline() })
         .child(head);
+    card = crate::ui::glass_rim(card, t);
     for (i, window) in account.windows.iter().enumerate() {
         let raw_window = raw.windows.get(i);
         let used = raw_window.and_then(|w| w.used);
@@ -73,8 +74,8 @@ fn account_card(t: &Theme, account: &awui_view::forecast::LimitDetailAccount, ra
             .mt(8.0)
             .gap(4.0)
             .child(row().w_full().gap(8.0).center_y()
-                .child(text(window.label.clone()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0))
-                .child(text(pct).font(TextStyle::new(12.0,400.0).lh(18.0)).color(t.text_2).align(Align::End)));
+                .child(text(window.label.clone()).font(TextStyle::new(12.0, 400.0).lh(18.0)).color(t.muted).truncate().grow(1.0).min_w(0.0))
+                .child(text(pct).font(TextStyle::new(12.0,400.0).lh(18.0)).color(t.muted).align(Align::End)));
         line = line.child(
             el()
                 .key(format!("limits-window-{}-{i}-bar", account.id))
@@ -128,7 +129,7 @@ pub fn panel(t: &Theme, limits: Option<&Value>, now: f64) -> Option<El> {
     let mut section = col()
         .key("usage-limits")
         .w_full()
-        .gap(12.0)
+        .gap(8.0)
         .child(text("PLAN LIMITS".to_string()).font(theme::label()).color(t.muted))
         .child(grid);
     for error in &parsed.errors {

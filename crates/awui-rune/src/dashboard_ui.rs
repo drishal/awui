@@ -385,14 +385,15 @@ fn session_card(s: &State, card: &BoardCard, project_name: &str) -> El {
         .border(1.0, t.hairline())
         .transition(Transition::opacity())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-        .child(main);
+        .child(main)
+        .gap(4.0);
     if let Some(badge) = pr_badge(session, Some(&s.dashboard.prs)) {
         let url = badge.url.clone();
         out = out.child(
             row()
                 .key(format!("dashboard-pr-row-{}", session.id))
                 .w_full()
-                .px(12.0)
+                .px(10.0)
                 .pb(6.0)
                 .child(
                     text(badge.words.clone())
@@ -407,15 +408,12 @@ fn session_card(s: &State, card: &BoardCard, project_name: &str) -> El {
         );
     }
     if !card.children.is_empty() {
-        // The divider runs edge to edge (the one full-bleed exception); the child rows
         // The divider runs edge to edge (the one full-bleed exception). Child rows
         // keep the web's 18 px leading edge, a 10 px end inset and 4 px below the list.
         let mut children = col()
             .key(format!("dashboard-children-{}", session.id))
             .w_full()
             .gap(2.0)
-            .pb(4.0)
-            .key(format!("dashboard-children-{}", session.id))
             .w_full()
             .role("list")
             .label(format!("Agents working under {}", awui_view::plain_title::plain_title(&session.title)));
@@ -451,7 +449,7 @@ fn child_row(s: &State, child: &ProjectSession) -> El {
     row()
         .key(format!("dashboard-child-{}", child.id))
         .w_full()
-        .px(12.0)
+        .px(10.0)
         .py(5.0)
         .pl(18.0)
         .gap(8.0)
@@ -602,7 +600,6 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
             .key(format!("dashboard-filter-row-{kind:?}").to_lowercase())
             .gap(6.0)
             .center_y()
-            .child(if stacked { el() } else { text(kind.word().to_string()).font(theme::small()).color(t.text_2) })
             .child(pill(kind.anchor(), kind.word(), &words, true, s.dashboard.filter_menu == Some(kind), t).on_press(move |s: &mut State| toggle_filter(s, kind)))
     };
     let close_button = crate::ui::small_action(t, "dashboard-close", "Close", crate::ui::SmallTone::Ghost, true, None)
