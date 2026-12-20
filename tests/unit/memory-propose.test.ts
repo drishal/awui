@@ -297,8 +297,8 @@ describe("memory rows", () => {
     const changesFile = `${t!.stateDir}/bot-memory/changes/${bot.id}.json`;
     expect(await stat(memoryFile)).toBeTruthy();
     await a.delete(`/api/bots/${bot.id}`).expect(200);
-    void card;
-    void parked;
+    const [answer] = await Promise.all([parked, card]);
+    expect(answer.body.text).toContain("the bot was deleted");
     expect(await stat(memoryFile).then(() => true).catch(() => false)).toBe(false);
     expect(await stat(changesFile).then(() => true).catch(() => false)).toBe(false);
     const stored = JSON.parse(await readFile(`${t!.stateDir}/bot-memory/proposals.json`, "utf8")) as { proposals: Array<{ botId: string; state: string }> };

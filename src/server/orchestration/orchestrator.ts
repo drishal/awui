@@ -1414,6 +1414,22 @@ export class Orchestrator {
     this.wakeMemoryWaiters(proposal.id);
   }
 
+  /** A deleted bot cannot answer its own pending `memory_propose` card: decline its questions and
+   * release the caller using the same refusal as an ordinary unanswered card, never auto-accept it.
+   */
+  async forgetBot(botId: string): Promise<void> {
+    const boards = this.deps.boards;
+    if (!boards) return;
+    for (const chat of this.deps.chats.list()) {
+      for (const request of chat.snapshot().pending) {
+        if (!request.id.startsWith(MEM_REQUEST_PREFIX) || request.id.endsWith("-edit")) continue;
+        const proposal = await boards.getMemoryProposal(request.id.slice(MEM_REQUEST_PREFIX.length));
+        if (proposal?.botId !== botId || !["pending", "declined"].includes(proposal.state)) continue;
+        await this.refuseMemory(chat, request.id, proposal, "the bot was deleted");
+      }
+    }
+  }
+
   // ---- routine proposals ---------------------------------------------------
 
   /**

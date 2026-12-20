@@ -101,6 +101,13 @@ describe("the board store", () => {
     expect(await store.readRecords(room.id, { limit: 10 })).toEqual([record(1), record(2)]);
   });
 
+  it("persists a runtime before room records pre-create its directory", async () => {
+    const { store } = await freshStore();
+    const runtime: StoredRuntime = { activeTurnId: null, queue: [], generation: 0, clientTurns: [] };
+    await store.saveRuntime("first-room", runtime);
+    expect(await store.readRuntime("first-room")).toEqual(runtime);
+  });
+
   it("writes directories 0700 and files 0600", async () => {
     const { store, boardsDir } = await freshStore();
     await store.load();

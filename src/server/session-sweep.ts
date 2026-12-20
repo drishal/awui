@@ -29,6 +29,8 @@ export interface SweepOptions {
    * with the shell's pid exists and started at another time, that pid is a stranger's and nothing is signalled.
    */
   startTicks?: string;
+  /** Optional host process lookup instead of the ordinary OS listing. */
+  processes?: () => Proc[];
 }
 
 interface Proc {
@@ -113,7 +115,12 @@ interface Group {
 function scanSession(shellPid: number, options: SweepOptions): Group[] {
   const linux = process.platform === "linux";
   if (!linux && options.tty === undefined) return [];
-  const procs = linux ? linuxProcs() : psProcs();
+  let procs: Proc[];
+  try {
+    procs = options.processes?.() ?? (linux ? linuxProcs() : psProcs());
+  } catch {
+    return [];
+  }
   const me = procs.find((p) => p.pid === process.pid);
   const mine = me?.pgid;
   // Never the server's own session (or terminal), and never init's: a shell that is not the leader of a session of its own
