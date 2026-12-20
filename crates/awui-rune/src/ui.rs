@@ -248,7 +248,10 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         }
     }
     let chat = centre(s, &mut layer);
-    // Parked work stays live while Context owns its width; draw it before the selected column.
+    // Any mounted right-slot owner stays live but relinquishes its width while Context is selected.
+    if s.side.open && s.ctx_open && s.ctx_selected && !narrow {
+        body = body.child(crate::side_ui::panel(s).w(0.0).disabled(true));
+    }
     if s.file_open.is_some() && s.ctx_open && s.ctx_selected && !narrow {
         body = body.child(crate::code_ui::panel(s, &mut layer).w(0.0).disabled(true));
     }

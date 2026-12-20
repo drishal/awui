@@ -331,7 +331,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
     let available = rune::memo::layout_with("context-dock-slot", |r| r[3]).unwrap_or_else(|| rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0));
     let body_limit = (available - chrome - 24.0).max(0.0);
     let content_body = if sheet { s.ctx_content_h.min(available * 0.92 - chrome) } else { s.ctx_content_h.min(body_limit) };
-    let scroller = if sheet { scroller.h(content_body) } else { scroller.h(content_body) };
+    let scroller = scroller.h(content_body);
     let panel = row()
         .key(if sheet { "context-sheet-panel" } else { "context-panel" })
         .role(if sheet { "dialog" } else { "region" })

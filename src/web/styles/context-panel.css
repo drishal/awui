@@ -28,14 +28,12 @@
    A collapsing host would snap the transcript and move the face beyond the clip. */
   flex-basis: calc(var(--pane-context, clamp(240px, 20vw, 280px)) + 24px);
 }
-.context-panel-host.is-desktop-host.is-leaving,
 .context-panel-host.is-pane-in,
 .context-panel-host.is-pane-out {
   width: calc(var(--pane-context, clamp(240px, 20vw, 280px)) + 24px);
   flex-basis: calc(var(--pane-context, clamp(240px, 20vw, 280px)) + 24px);
   transition: none;
 }
-.context-panel-host.is-desktop-host:not(.is-leaving) > .context-panel.is-pane-out { animation: none; }
 .context-panel-host.is-pane-in,
 .context-panel-host.is-pane-out { transition: none; }
 .context-panel {

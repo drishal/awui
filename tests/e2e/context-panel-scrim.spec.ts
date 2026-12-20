@@ -76,8 +76,9 @@ test("closing the context column reveals the parked terminal on desktop", async 
   await page.getByRole("button", { name: /^Show chat context/ }).click();
   await expect(page.getByRole("region", { name: /^Terminal for / })).not.toBeVisible();
   await page.getByRole("button", { name: "Close chat context", exact: true }).focus();
-  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: /^Hide chat context/ }).click();
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Terminal", exact: true })).toHaveAttribute("aria-pressed", "true");
 });
 
 test("the desktop gate reserves context once without shrinking the conversation below its minimum", async ({ page }) => {
