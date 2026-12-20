@@ -67,6 +67,11 @@ fn usage_matches_the_web_chart_and_its_shared_dialog_shell() {
     assert_eq!(rect(&rt, "day-13")[1], previous, "the day does not jump when selected");
     let stack = rect(&rt, "day-0-stack");
     let stack = rect(&rt, "day-0-stack");
+    let first = rect(&rt, "day-1-claude");
+    let pivot = rect(&rt, "day-1-pi");
+    let bottom = rect(&rt, "day-1-opencode");
+    assert!((bottom[1] + bottom[3] - (stack[1] + stack[3])).abs() < 0.5, "all harnesses' lowest segment shares the chart floor, whichever fills its day: {bottom:?} in {stack:?}");
+    assert!((first[1] + first[3] - pivot[1]).abs() < 0.5 && (pivot[1] + pivot[3] - bottom[1]).abs() < 0.5, "all three segments form one contiguous bottom-up stack");
     let floor = rect(&rt, "day-0-pi");
     assert!((floor[1] + floor[3] - (stack[1] + stack[3])).abs() < 0.5, "Pi's bottom segment stands on the chart floor: {floor:?} in {stack:?}");
     let claude = rect(&rt, "day-0-claude");
