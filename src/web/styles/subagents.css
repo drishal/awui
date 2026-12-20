@@ -15,7 +15,7 @@
   border-top: 1px solid var(--hairline);
 }
 
-.run-head {
+.run > .run-head {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -28,7 +28,7 @@
   text-align: left;
 }
 
-.run-head:hover {
+.run > .run-head:hover {
   background: var(--hover);
 }
 
@@ -154,7 +154,7 @@
 }
 
 .run-brief,
-.run-output {
+.run-body .run-output {
   max-height: 260px;
   overflow-y: auto;
   padding: 8px 10px;
@@ -165,16 +165,16 @@
 }
 
 .run-brief > :first-child,
-.run-output > :first-child {
+.run-body .run-output > :first-child {
   margin-top: 0;
 }
 
 .run-brief > :last-child,
-.run-output > :last-child {
+.run-body .run-output > :last-child {
   margin-bottom: 0;
 }
 
-.run-output pre {
+.run-body .run-output pre {
   margin: 0;
   font-size: 12px;
   white-space: pre-wrap;

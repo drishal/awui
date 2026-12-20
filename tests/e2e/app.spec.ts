@@ -942,6 +942,17 @@ test("a one-line shell block in an answer runs in the project and its output can
   const out = page.getByTestId("run-output");
   await expect(out.locator(".run-text")).toHaveText("hello from alpha");
   await expect(out.locator(".run-meta")).toContainText("exit 0");
+  // A delegated run's brief also uses .run-output, but it must not turn this independent output
+  // card into a padded nested answer; assert the computed reference rather than only the card's presence.
+  await expect(out).toHaveCSS("max-height", "none");
+  await expect(out).toHaveCSS("padding-left", "0px");
+  await expect(out).toHaveCSS("border-top-width", "1px");
+  await expect(out).toHaveCSS("border-left-width", "2px");
+  const head = out.locator(".run-head");
+  await expect(head).toHaveCSS("width", await out.evaluate((el) => `${el.clientWidth}px`));
+  await expect(head).toHaveCSS("padding-left", "10px");
+  await expect(head).toHaveCSS("border-bottom-width", "1px");
+  await expect(out.locator(".run-cmd")).toHaveCSS("border-width", "0px");
   await out.getByRole("button", { name: "Add to message" }).click();
   await expectDraft(page.getByRole("textbox", { name: "Message" })).toMatch(/^```\n\$ echo hello from .*\nhello from alpha\n```\n\(exit 0\)\n\n$/);
 });
