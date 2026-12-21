@@ -33,7 +33,7 @@ import { runHeadlessCli } from "./cli-run.js";
 import { SessionMarks, staleSessions, type SweepCandidate } from "./session-marks.js";
 import { AgentStatuses } from "./agent-status.js";
 import { ProjectConfigTrust } from "./project-config.js";
-import { ResumeIntents, sessionsToResume } from "./resume-intent.js";
+import { autoResumeEnabled, ResumeIntents, sessionsToResume } from "./resume-intent.js";
 import { Handovers } from "./handover.js";
 import { TerminalManager } from "./terminal.js";
 import { Routines } from "./routines.js";
@@ -249,6 +249,7 @@ async function main(): Promise<void> {
   const agentStatuses = await AgentStatuses.open(path.join(config.stateDir, "agent-status.json"));
   const projectConfigTrust = await ProjectConfigTrust.open(path.join(config.stateDir, "project-config-trust.json"));
   const resumeIntents = await ResumeIntents.open(config.stateDir);
+  if (!autoResumeEnabled(config.configDir)) await resumeIntents.clear();
   const handovers = await Handovers.open(config.stateDir);
   const routines = await Routines.open(config.stateDir);
   const routineRuns = await RoutineRuns.open(config.stateDir, routines);
@@ -537,8 +538,12 @@ async function main(): Promise<void> {
     try {
       // A chat that is running right now loses its child with this process: record the intent
       // to carry on, so the first open after the restart sends "Resume working." once.
-      const running = sessionsToResume(manager.list());
-      if (running.length > 0) await resumeIntents.markMany(running).catch(() => undefined);
+      if (autoResumeEnabled(config.configDir)) {
+        const running = sessionsToResume(manager.list());
+        if (running.length > 0) await resumeIntents.markMany(running);
+      } else {
+        await resumeIntents.clear();
+      }
       // Rooms first: their schedulers may still reach chats the manager is about to close.
       await boards.shutdown();
       await manager.shutdown();

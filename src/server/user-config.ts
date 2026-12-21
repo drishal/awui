@@ -256,6 +256,8 @@ const schema = z
     status_place: statusPlaceSchema.optional(),
     /** While the agent works, Enter steers now or queues for after this run. */
     followup_mode: followupModeSchema.optional(),
+    /** Send one continuation prompt when a session interrupted by shutdown is reopened. */
+    auto_resume: z.boolean().optional(),
     /** The web UI's type: the bundled font (the same on every machine), or each device's system font. */
     font: uiFontSchema.optional(),
     /** Work with herdr (herdr.ts, atui/herdr.ts); on unless false. */

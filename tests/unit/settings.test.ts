@@ -53,6 +53,7 @@ describe("settings", () => {
       toolStyle: null,
       statusPlace: null,
       followupMode: null,
+      autoResume: true,
       font: null,
       autocollapseSidebar: true,
       showStatusBar: false,

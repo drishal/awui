@@ -13,7 +13,7 @@ async fn fixture() -> Fixture {
     let root = std::env::temp_dir().join(format!("awui-resume-open-{}", rand::random::<u64>()));
     let project = root.join("repo");
     for dir in [&project, &root.join("home"), &root.join("state")] { std::fs::create_dir_all(dir).unwrap(); }
-    let env = Env::from_pairs(&[("HOME", root.join("home").to_str().unwrap()), ("AWUI_CONFIG_DIR", ""), ("AWUI_STATE_DIR", root.join("state").to_str().unwrap()), ("WORKSPACE_ROOTS", project.to_str().unwrap()), ("AWUI_HERDR", "0"), ("AWUI_FAKE_DELAY_MS", "0")]);
+    let env = Env::from_pairs(&[("HOME", root.join("home").to_str().unwrap()), ("AWUI_CONFIG_DIR", root.join("config").to_str().unwrap()), ("AWUI_STATE_DIR", root.join("state").to_str().unwrap()), ("WORKSPACE_ROOTS", project.to_str().unwrap()), ("AWUI_HERDR", "0"), ("AWUI_FAKE_DELAY_MS", "0")]);
     let config = load_config(&env, None).unwrap();
     let (workspaces, warnings) = Workspaces::create(&[project.clone()], root.join("home")).await;
     assert!(warnings.is_empty());
@@ -89,6 +89,35 @@ async fn an_explicit_open_sends_the_intent_once() {
     settle(&f, cold_id).await;
     assert_eq!(resume_prompts(&f, cold_id), 1, "the reopened history keeps the single resume turn");
     assert_eq!(cold["items"].as_array().unwrap().iter().filter(|item|item["kind"]=="user").map(|item|item["text"].clone()).collect::<Vec<_>>(), [json!("persist me"), json!("Resume working.")]);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn turning_auto_resume_off_discards_pending_work_and_does_not_send_on_open() {
+    let f = fixture().await;
+    let created = chat(&f, "fake").await;
+    let id = created["chatId"].as_str().unwrap();
+    send(&f, id, "persist me").await;
+    let session = created["sessionId"].as_str().unwrap();
+    let now = awui_http::security::now_millis() as f64;
+    f.state.resume_intents().mark_many(&[session], now);
+
+    let (status, disabled) = request(&f, "PUT", "/api/settings", Some(json!({"autoResume":false}))).await;
+    assert_eq!(status, 200, "{disabled}");
+    assert_eq!(disabled["values"]["autoResume"], false);
+    let disk = awui_http::resume_intents::ResumeIntents::open(&f.state.config().state_dir);
+    assert!(disk.all(now).is_empty(), "a restart cannot resurrect the discarded intent");
+
+    f.state.resume_intents().mark_many(&[session], now);
+    let (status, opened) = reopen(&f, "fake", session).await;
+    assert_eq!(status, 200, "{opened}");
+    assert_eq!(resume_prompts(&f, id), 0);
+    assert!(f.state.resume_intents().all(now).is_empty());
+    let (status, enabled) = request(&f, "PUT", "/api/settings", Some(json!({"autoResume":true}))).await;
+    assert_eq!(status, 200, "{enabled}");
+    assert_eq!(enabled["values"]["autoResume"], true);
+    let (status, _) = reopen(&f, "fake", session).await;
+    assert_eq!(status, 200);
+    assert_eq!(resume_prompts(&f, id), 0);
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=2)]

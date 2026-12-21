@@ -204,6 +204,7 @@ interface Draft {
   toolStyle: ToolStyle;
   statusPlace: StatusPlace;
   followupMode: FollowupMode;
+  autoResume: boolean;
   font: UiFont;
   autocollapseSidebar: boolean;
   showStatusBar: boolean;
@@ -267,6 +268,7 @@ function draftOf(v: ServerSettingsValues): Draft {
     toolStyle: v.toolStyle ?? "cards",
     statusPlace: v.statusPlace ?? "auto",
     followupMode: v.followupMode ?? "steer",
+    autoResume: v.autoResume ?? true,
     font: v.font ?? "bundled",
     autocollapseSidebar: v.autocollapseSidebar,
     showStatusBar: v.showStatusBar,
@@ -331,6 +333,7 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   const statusPlace = d.statusPlace === "auto" ? null : d.statusPlace;
   if (statusPlace !== v.statusPlace) p.statusPlace = statusPlace;
   if (d.followupMode !== (v.followupMode ?? "steer")) p.followupMode = d.followupMode;
+  if (d.autoResume !== (v.autoResume ?? true)) p.autoResume = d.autoResume;
   // The bundled font is the default: saved as no setting at all.
   const font = d.font === "bundled" ? null : d.font;
   if (font !== v.font) p.font = font;
@@ -1454,6 +1457,9 @@ export function SettingsDialog({
                 </div>
               </div>
               <div className="form-card">
+                <FormRow row="auto-resume" hidden={!shows("agents", "auto-resume")} label="Auto-resume interrupted runs" desc="Continue an interrupted run when you reopen its chat after a server restart. Turn this off to open the chat without sending a message." toggle>
+                  <Switch label="Auto-resume interrupted runs" checked={draft.autoResume} disabled={!editable} onChange={(autoResume) => update({ autoResume })} />
+                </FormRow>
                 <FormRow row="delegate" hidden={!shows("agents", "delegate")} label="Agents delegate to other agents" desc="A chat's agent can hand a task to another agent chat, watch it, stop it, and read the result back. Off: no chat is given the tools." toggle>
                   <Switch label="Agents delegate to other agents" checked={draft.orchestrationEnabled} disabled={!editable} onChange={(orchestrationEnabled) => update({ orchestrationEnabled })} />
                 </FormRow>

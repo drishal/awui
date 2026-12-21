@@ -11,6 +11,12 @@ pub const MAX_INTENTS:usize=50;
 pub const INTENT_TTL_MS:f64=86_400_000.0;
 const MAX_SESSION_ID_LEN:usize=200;
 
+/// A missing setting keeps the default; an invalid file never authorizes an automatic prompt.
+pub(crate) fn enabled(config_dir: Option<&Path>) -> bool {
+    awui_core::user_config::read_user_config(config_dir)
+        .is_ok_and(|read| read.and_then(|read| read.config.auto_resume).unwrap_or(true))
+}
+
 #[derive(Debug,Clone)]
 struct Intent { at:f64, sequence:u64 }
 
@@ -84,6 +90,16 @@ impl ResumeIntents {
         true
     }
 
+    /// Disabling auto-resume discards every pending continuation, including across restarts.
+    pub(crate) fn clear(&self) {
+        let Ok(mut held) = self.by_session.lock() else { return };
+        let (by_session, order, _) = &mut *held;
+        if by_session.is_empty() { return; }
+        by_session.clear();
+        order.clear();
+        persist(self.file.as_deref(), by_session, order);
+    }
+
     /// The pending sessions, oldest first. Merely listing them starts no work.
     pub fn all(&self,now:f64)->Vec<String> {
         let Ok(mut held)=self.by_session.lock() else{return Vec::new()};
@@ -97,6 +113,10 @@ impl ResumeIntents {
 /// Record ordinary running sessions at a graceful stop. Selection excludes hidden
 /// server workers in app.rs; the store handles the one-use file and day bound.
 pub fn record_shutdown(state: &crate::app::AppState, at: f64) {
+    if !enabled(state.config().config_dir.as_deref()) {
+        state.resume_intents().clear();
+        return;
+    }
     let ids = crate::app::sessions_to_resume(state.chats().list().iter());
     if !ids.is_empty() { state.resume_intents().mark_many(&ids, at); }
 }
