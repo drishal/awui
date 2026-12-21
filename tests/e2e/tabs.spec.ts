@@ -393,8 +393,10 @@ test("the sidebar lifts what needs you and what is working, and settling can be 
   await expect(working).toBeVisible({ timeout: 10_000 });
   // The section is open by default, so a run in the background is on screen without a fold to open.
   await expect(working.getByRole("button", { name: /^Working, \d+ sessions?$/ })).toHaveAttribute("aria-expanded", "true");
-  await expect(working).toContainText("please ask first");
-  await expect(working).toHaveCount(0, { timeout: 20_000 });
+  const background = working.locator(".session-item", { hasText: "please ask first" });
+  await expect(background).toHaveCount(1);
+  // Other test-owned runs can remain in Working after this session settles.
+  await expect(background).toHaveCount(0, { timeout: 20_000 });
 
   const row = page.locator(".session-item", { hasText: "settle me later" }).first();
   await row.locator(".session").click({ button: "right" });

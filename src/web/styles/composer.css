@@ -1364,6 +1364,8 @@
 .round-btn.is-stop,
 .round-btn.is-settling {
   position: relative;
+  /* The rotating pseudo-element's paint is bounded by this existing circular hit box. */
+  overflow: clip;
 }
 
 .round-btn.is-stop:not(:disabled) {

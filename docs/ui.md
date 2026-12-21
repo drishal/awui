@@ -236,6 +236,11 @@ applies the same helper to every persistent rotation/pulse, leaving its native
 offscreen/hidden-window loop gating intact. A loading spinner keeps its turn
 since a static quarter arc reads as frozen; reduced-data uses a static ring.
 
+**Chat column edges.** The desktop transcript's cards and the dock (including
+requests and status cards) share the inner edges of the same width cap. Chapters
+float in the right gutter without moving either edge. A session's hover preview
+starts beside its row, not beside the inset actions button.
+
 **Narrow screens and touch.** `responsive.css` (≤ 819 px: one column, the
 sidebar becomes a drawer) and `phones.css` (touch sizes, sheets) override the areas
 imported before them; the areas imported after them carry their own `@media`

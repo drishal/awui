@@ -67,7 +67,7 @@ test.describe("Settings → Computers without /api/computers (shared Node server
   // the generic 404 fallback, and the panel must say so honestly rather than
   // pretend the feature is there.
   test("renders the honest missing-route view", async ({ page }) => {
-    const panel = await openComputers(page, "http://127.0.0.1:4791");
+    const panel = await openComputers(page, `http://127.0.0.1:${Number(process.env.AWUI_E2E_PORT ?? 4791)}`);
     await expect(panel.getByText(/Linked computers are another machine's/i)).toBeVisible();
     // Every mutating route the panel would use answers the same 404 fallback.
     const pairing = await page.request.post("/api/computers/pairing", { data: { level: "see_sessions", folders: [] } });

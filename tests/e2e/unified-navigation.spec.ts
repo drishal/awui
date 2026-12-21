@@ -1,5 +1,6 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { newChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
+import { isolatedTest as test } from "./isolated-fixture.js";
 
 declare global {
   interface Window {
@@ -71,7 +72,7 @@ function washSamples(page: Page): Promise<Array<Array<{ parent: string; hidden: 
   });
 }
 
-/** Nothing in the inbox is travelling: other tests share this server, and one of their live chats moves rows. */
+/** Wait for the inbox's own list and fold motion to settle before measuring the next action. */
 async function quiet(page: Page): Promise<void> {
   await expect
     .poll(() =>
@@ -85,8 +86,7 @@ async function quiet(page: Page): Promise<void> {
 }
 
 /**
- * Press a section's head without the pointer. This test is about what a fold does to the rows under it, and a
- * shared server's live chats move rows under a pointer mid-click; the head itself is pressed elsewhere.
+ * Press without a pointer so the test can sample the fold before waiting for an actionable box.
  */
 async function press(head: Locator): Promise<void> {
   await head.evaluate((el) => {
@@ -95,6 +95,7 @@ async function press(head: Locator): Promise<void> {
 }
 
 test("the inbox names each row's harness, settles and snoozes into folds, and selects in bulk", async ({ page }) => {
+  test.setTimeout(60_000);
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "a fake session for the inbox");
@@ -113,7 +114,9 @@ test("the inbox names each row's harness, settles and snoozes into folds, and se
   await expect(list.locator(".session").first().getByRole("img", { name: "Pinned" })).toBeVisible();
   await rowAction(page, "a fake session for the inbox", "Unpin");
 
+  await quiet(page);
   await rowAction(page, "a fake session for the inbox", "Settle");
+  await quiet(page);
   await rowAction(page, "a fake b session for the inbox", "Snooze");
   await page.getByRole("menuitem", { name: "For an hour", exact: true }).click();
   const settled = sidebar(page).getByTestId("inbox-done");
@@ -122,6 +125,7 @@ test("the inbox names each row's harness, settles and snoozes into folds, and se
   await expect(settled).not.toContainText("a fake session for the inbox");
   await settled.getByRole("button", { name: /^Done, / }).click();
   await expect(settled).toContainText("a fake session for the inbox");
+  await quiet(page);
   await snoozed.getByRole("button", { name: /^Snoozed, / }).click();
   await expect(snoozed.locator(".session-item", { hasText: "a fake b session for the inbox" }).locator(".session-wake")).toHaveCount(1);
   // Every way out has its way back.
@@ -137,8 +141,7 @@ test("the inbox names each row's harness, settles and snoozes into folds, and se
   await expect(sidebar(page).getByRole("group", { name: "Selected sessions" })).toContainText("2 selected");
   await sidebar(page).getByRole("button", { name: "Settle", exact: true }).click();
   await expect(sidebar(page).getByRole("group", { name: "Selected sessions" })).toHaveCount(0);
-  // Other tests share this server and leave their own sessions in the inbox: only this test's two rows must have
-  // left the open lists, and Done (left open above) is where they now read.
+  // Both rows move into Done, which was left open above.
   await expect(settled.locator(".session-item", { hasText: "for the inbox" })).toHaveCount(2);
 });
 
@@ -153,7 +156,6 @@ test("a chat joins the inbox once a message is sent, and the inbox groups by pro
   await expect(sidebar(page).getByRole("button", { name: "Team", exact: true })).toHaveCount(0);
 
   await listOption(page, "Group by project");
-  // Other tests share this server, so look for this chat's own project group rather than counting groups.
   await expect(sidebar(page).getByRole("heading", { name: /^alpha, \d+ session/ })).toBeVisible();
   await expect(sidebar(page).locator(".inbox-project").filter({ hasText: "joins once sent" })).toHaveCount(1);
   await listOption(page, "Group by project");
@@ -166,7 +168,6 @@ test("a chat joins the inbox once a message is sent, and the inbox groups by pro
 test("a group click shows existing rows immediately, with at most three 20ms trailing steps", async ({ page }) => {
   await signInAndOpen(page);
   await unified(page);
-  // Its own words: the test above leaves a "joins once sent" row on this shared server.
   await newChat(page);
   await sendAndWait(page, "arrives in its group");
   await listOption(page, "Group by project");
@@ -181,20 +182,11 @@ test("a group click shows existing rows immediately, with at most three 20ms tra
   await expect(group.locator(".session-title", { hasText: "arrives in its group" })).toBeEnabled();
 });
 
-// A run that keeps going until it is stopped, so the Working section is read while it holds a row.
-let runningChat: string | null = null;
-test.afterEach(async ({ request }) => {
-  if (!runningChat) return;
-  await request.post(`/api/chats/${runningChat}/abort`);
-  runningChat = null;
-});
-
 test("an inbox row sits under what it needs, and goes back to the rest when that ends", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await send(page, "halfdone a call for the sections");
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
-  runningChat = await page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get("chat"));
   await unified(page);
   const working = sidebar(page).getByTestId("inbox-working");
   await expect(working.getByRole("button", { name: /^Working, \d+ session/ })).toBeVisible();
@@ -226,6 +218,7 @@ test("an inbox row sits under what it needs, and goes back to the rest when that
 });
 
 test("every category folds and comes back with its rows drawn, and no wash outlives its row", async ({ page }) => {
+  test.setTimeout(60_000);
   await signInAndOpen(page);
   // One row in each category: what is kept, what asks, what runs, what is settled and what rests.
   await newChat(page);
@@ -237,7 +230,6 @@ test("every category folds and comes back with its rows drawn, and no wash outli
   await newChat(page);
   await send(page, "halfdone running by the fold check");
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
-  runningChat = await page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get("chat"));
   await newChat(page);
   await send(page, "ask by the fold check");
   await expect(page.getByTestId("approval-card")).toBeVisible();

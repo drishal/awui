@@ -313,6 +313,7 @@ test("the composer draws one focus ring, not two", async ({ page }) => {
 });
 
 test("the composer's focus pulse moves only the ring, never a layout box", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("awui.liquidEffects", "true"));
   await signInAndOpen(page);
   await openChat(page);
   // The pulse is a box-shadow animation on the card (motion.css's composer-focus-pulse): its
@@ -342,14 +343,31 @@ test("the composer's focus pulse moves only the ring, never a layout box", async
   });
   await box(page).focus();
   const before = await boxes();
+  // This check is specifically about entering the composer from outside, even if it was focused already.
+  await expect(box(page)).toBeFocused();
+  await box(page).evaluate((el) => el.blur());
   const peak = await page.evaluate(async () => {
     const card = document.querySelector(".composer-card") as HTMLElement;
-    let peakSpread = 0;
-    for (let frame = 0; frame < 40; frame++) {
+    const editor = card.querySelector(".composer-input");
+    if (!(editor instanceof HTMLElement)) throw new Error("no composer editor");
+    editor.focus();
+    let pulse: CSSAnimation | undefined;
+    for (let frame = 0; frame < 12 && !pulse; frame++) {
       await new Promise(requestAnimationFrame);
-      const spreads = getComputedStyle(card).boxShadow.split(/,(?![^(]*\))/).map((s) => / 0px 0px 0px (\d+(?:\.\d+)?)px/.exec(s)?.[1]).filter(Boolean);
+      pulse = card.getAnimations().find((animation): animation is CSSAnimation => animation instanceof CSSAnimation && animation.animationName === "composer-focus-pulse");
+    }
+    if (!pulse) throw new Error("the real composer focus did not arm its pulse");
+    const duration = Number(pulse.effect?.getComputedTiming().duration);
+    let peakSpread = 0;
+    await new Promise(requestAnimationFrame);
+    pulse.pause();
+    for (const fraction of [0.2, 0.4, 0.6]) {
+      pulse.currentTime = duration * fraction;
+      const spreads = getComputedStyle(card).boxShadow.split(/,(?![^(]*\))/).map(s => / 0px 0px 0px (\d+(?:\.\d+)?)px/.exec(s)?.[1]).filter(Boolean);
       peakSpread = Math.max(peakSpread, ...spreads.map(Number), 0);
     }
+    pulse.currentTime = duration;
+    pulse.play();
     return peakSpread;
   });
   expect(peak).toBeGreaterThan(2);

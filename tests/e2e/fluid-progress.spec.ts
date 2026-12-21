@@ -225,8 +225,16 @@ test("the fill share is one registered number: it eases, and it lands at once wi
     const before = parseFloat(getComputedStyle(el).getPropertyValue("--filled"));
     el.style.setProperty("--filled", "64%");
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    // Bounding the sample to actual effect time keeps CPU-starved compositor scheduling out of this check.
+    const transition = el.getAnimations().find((run) => run instanceof CSSTransition && run.transitionProperty === "--filled");
+    if (!transition) throw new Error("no interpolated --filled transition");
+    const duration = Number(transition.effect?.getComputedTiming().duration);
+    transition.currentTime = duration * 0.2;
+    transition.pause();
     const mid = parseFloat(getComputedStyle(el).getPropertyValue("--filled"));
-    await new Promise((r) => setTimeout(r, 600));
+    transition.currentTime = duration;
+    transition.play();
+    await transition.finished;
     return { before, mid, after: parseFloat(getComputedStyle(el).getPropertyValue("--filled")) };
   });
   expect(eased.mid).toBeGreaterThan(eased.before);

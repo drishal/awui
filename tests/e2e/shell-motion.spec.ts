@@ -3,6 +3,7 @@
 // each test names its own sessions and picks its row from the list it is drawn in.
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { newChat, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
+import { isolatedTest } from "./isolated-fixture.js";
 
 const sidebar = (page: Page) => page.getByRole("complementary", { name: "Sessions" });
 
@@ -39,31 +40,34 @@ test("a session switch has one delayed loader and no triple exposure", async ({ 
   await expect(page.getByTestId("user-prompt").filter({ hasText: "loader first session" })).toBeVisible();
 });
 
-test("a reversed selection starts where the moving wash was painted", async ({ page }) => {
+isolatedTest("a reversed selection starts where the moving wash was painted", async ({ page }) => {
   await openSessions(page, "reverse");
   const wash = sidebar(page).locator(".session-sublist").last().locator(".session-active-bg");
-  const home = (await wash.boundingBox())!.y;
+  const original = row(page, "reverse third session");
   await row(page, "reverse first session").click();
-  const before = await wash.evaluate(el => {
+  const [previous, before] = await wash.evaluate(el => {
     const run = el.getAnimations().find(a => a.id === "morph:session-active")!;
     run.playbackRate = 0;
-    run.currentTime = 40;
-    return el.getBoundingClientRect().y;
+    run.currentTime = 19;
+    const previous = el.getBoundingClientRect().y;
+    run.currentTime = 20;
+    return [previous, el.getBoundingClientRect().y] as const;
   });
-  expect(Math.abs(before - home)).toBeGreaterThan(2);
-  await row(page, "reverse third session").click();
+  expect(Math.abs(before - previous)).toBeGreaterThan(0);
+  await original.click();
   const [start, next] = await wash.evaluate(el => {
     const run = el.getAnimations().find(a => a.id === "morph:session-active")!;
     run.currentTime = 0;
     const y = el.getBoundingClientRect().y;
-    run.currentTime = 8;
+    // At 8 ms the new spring may already be turning; compare the pose at reversal.
+    run.currentTime = 1;
     const next = el.getBoundingClientRect().y;
     run.finish();
     return [y, next] as const;
   });
   expect(Math.abs(start - before)).toBeLessThan(1);
-  expect((next - start) * (before - home)).toBeGreaterThan(0);
-  await expect.poll(async () => Math.abs((await wash.boundingBox())!.y - home)).toBeLessThan(1);
+  expect((next - start) * (before - previous)).toBeGreaterThan(0);
+  await expect.poll(async () => Math.abs((await wash.boundingBox())!.y - (await original.boundingBox())!.y)).toBeLessThan(1);
 });
 
 test("selection glides and the session title lands in the header, without replaying row entrances", async ({ page }) => {

@@ -55,13 +55,25 @@ body {
     padding-inline: 9px;
   }
 
+  /* The quiet caption occupies its own row above the five action targets. Anchor the owner
+     because the shared running-send rule supplies a display:flex family in another cascade locality. */
+  .composer-actions .running-send {
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  .composer-actions .running-send-actions {
+    gap: 4px;
+  }
+
   .composer-actions .running-send-primary {
     height: 44px;
     min-height: 44px;
   }
 
   .running-send-label {
-    flex-basis: 100%;
+    min-width: 0;
     text-align: right;
   }
 

@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 /** The actual glance, never the independent 40px shortcut rail under it. */
 /** Open the actual Context column after a step that may have closed it. */
 export async function openContext(page: Page): Promise<void> {
-  const show = page.getByRole("button", { name: /^Show chat context(?:, \d+ (?:in status|active)|, \d+ requests? awaiting your answer)?$/ });
+  const show = page.getByRole("button", { name: /^Show chat context(?:, .*)?$/ });
   if (await show.count()) await show.click();
   await expect(contextAside(page)).toBeVisible();
 }

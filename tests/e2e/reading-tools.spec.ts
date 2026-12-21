@@ -1,7 +1,7 @@
 // A genuine end-to-end check of the new reading controls and model picker.
 // Browser selects the existing fake harness's real emitted tool/Markdown frames.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { newChat, openChat, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
+import { newChat, openChat, openContext, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
 
 test("a long reply, its code block, and a long prompt render in full, with no reading fold", async ({ page }) => {
   await signInAndOpen(page);
@@ -33,7 +33,7 @@ test("a long reply, its code block, and a long prompt render in full, with no re
 
 /** The Active work panel, opened on its Chapters card the way a person reaches it: the rail's own control. */
 async function openChapters(page: Page): Promise<Locator> {
-  await page.getByRole("button", { name: /^Show chat context/ }).click();
+  await openContext(page);
   const panel = page.getByRole("complementary", { name: "Chat context" });
   const jump = panel.getByRole("button", { name: /^Jump to chapters/ });
   await expect(jump).toBeVisible();
@@ -52,6 +52,7 @@ test("chapters live in the Active work panel, jump to their turn, and follow the
   await expect(page.getByRole("button", { name: "Conversation chapters", exact: true })).toHaveCount(0);
   await expect(page.locator(".chapter-opener")).toHaveCount(0);
   // The fixed jump row opens the outline and names the number of genuine prompt chapters.
+  await openChapters(page);
   const panel = page.getByRole("complementary", { name: "Chat context" });
   const jump = panel.getByRole("button", { name: "Jump to chapters, 3", exact: true });
   await expect(jump).toBeVisible();
@@ -82,7 +83,7 @@ test("chapters live in the Active work panel, jump to their turn, and follow the
   await panel.getByRole("button", { name: /^Chapters/ }).click();
   await expect(body).toHaveCount(0);
   await panel.getByRole("button", { name: "Close chat context", exact: true }).click();
-  await page.getByRole("button", { name: /^Show chat context/ }).click();
+  await openContext(page);
   await panel.getByRole("button", { name: "Jump to chapters, 3", exact: true }).click();
   await expect(body).toHaveCount(1);
   await expect(body.locator(".context-row")).toHaveCount(3);

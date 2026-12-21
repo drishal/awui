@@ -969,6 +969,8 @@ test("desktop and portrait columns keep their widgets and share one right slot w
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
   await expect(page.locator(".work-panel-slot")).toBeVisible();
   await page.getByRole("button", { name: "Close terminal", exact: true }).click();
+  // Closing Terminal does not restore Context when it was explicitly closed first. The header owns the next restore.
+  await openContext(page);
   await expect(page.locator(".context-panel.is-expanded")).toBeVisible();
   await expect(page.locator(".context-panel-host")).toHaveJSProperty("clientWidth", 304);
   await page.setViewportSize({ width: 1080, height: 1920 });

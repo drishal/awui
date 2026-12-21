@@ -4,6 +4,8 @@
 // own name at 13px in the second ink, its badge a 16px rounded square with no ring, and its count is the
 // folder's size at every state — the count is one column, wherever it sits. A folder's first few rows carry
 // no date headings until the folder is opened.
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { newChat, send, sendAndWait, showAllProjects, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
 
@@ -173,26 +175,34 @@ test("a folder head names the folder at 13px, and counts it at every state", asy
 
 test("a project's badge is a 16px rounded square with no ring, and the needs-you colour stays on its icon", async ({ page, request }) => {
   await useProjectsView(page);
+  // This case owns its project, keeping the asserted attention count independent of earlier cases' questions.
+  mkdirSync(path.join(process.env.AWUI_E2E_ROOT as string, "badge-project"), { recursive: true });
   // A second project makes the switch focus one folder; its menu keeps the folder badges.
   const beta = (await (await request.post("/api/workspaces/open", { data: { path: `${process.env.AWUI_E2E_ROOT as string}/beta` } })).json()) as { id: string };
   const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: beta.id } })).json()) as { chatId: string };
   await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text: "a beta row for the head", mode: "normal" } });
-  await signInAndOpen(page);
-  await newChat(page);
+  await signInAndOpen(page, "badge-project");
+  await expect(sidebar(page).locator('.working-group')).toHaveCount(0);
+  // The attention count is project-scoped to beta after the explicit switch.
+  await sidebar(page).locator(".focus-switch").click();
+  await page.getByRole("menuitemradio", { name: /^beta\b/ }).click();
+  await expect(page.getByTestId("focused-project")).toBeVisible();
+  // Generic New chat opens the folder picker; this focused folder's button actually starts in beta.
+  const startBeta = () => sidebar(page).getByRole("button", { name: "New chat in beta", exact: true }).click();
+  await startBeta();
   await sendAndWait(page, "a row for the badge");
   // One chat waiting on you, for the needs-you section's icon.
-  await newChat(page);
+  await startBeta();
   await page.getByRole("textbox", { name: "Message" }).fill("ask please approve the heading check");
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.getByTestId("approval-card")).toBeVisible();
   // Off the asking chat's tab: a chat on screen stays where it is, so only one that is not shows up there.
-  await newChat(page);
+  await startBeta();
   await showSidebar(page);
 
   await sidebar(page).locator(".focus-switch").click();
   const badge = sidebar(page).locator(".focus-menu .project-badge").first();
   await expect(badge).toBeVisible();
-  await page.keyboard.press("Escape");
   const box = await badge.boundingBox();
   expect(Math.round((box as { width: number }).width)).toBe(16);
   expect(Math.round((box as { height: number }).height)).toBe(16);
@@ -212,6 +222,8 @@ test("a project's badge is a 16px rounded square with no ring, and the needs-you
   });
   expect(slotInk, "no badge hue is the accent").not.toBe(await painted(page, "--accent"));
   expect(await badge.evaluate((el) => getComputedStyle(el).color), "no badge in the accent").not.toBe(await painted(page, "--accent"));
+  await page.keyboard.press("Escape");
+  await expect(badge).toHaveCount(0);
 
   // The attention colour is the section's icon, not its name.
   const needs = page.getByTestId("needs-group");

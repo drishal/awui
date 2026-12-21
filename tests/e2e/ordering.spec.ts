@@ -46,8 +46,8 @@ test.beforeAll(async () => {
     AWUI_CONFIG_DIR: configDir,
     AWUI_HARNESSES: "awui,fake,fake-b",
     AWUI_FAKE_AWUI: "1",
-    // A visible jitter: two chats' chunks interleave instead of landing in two neat blocks.
-    AWUI_FAKE_DELAY_MS: "25",
+    // Match the main fixture's pacing so the running-send submenu remains usable before settle.
+    AWUI_FAKE_DELAY_MS: process.env.AWUI_FAKE_DELAY_MS ?? "60",
     HOME: path.join(root, "home"),
     WORKSPACE_ROOTS: root,
   };
@@ -224,7 +224,7 @@ test("each surface keeps its transcript in order, live and after a reload", asyn
     await page.getByRole("textbox", { name: "Message" }).fill(QUEUED);
     await page.getByRole("button", { name: "More send actions" }).click();
     await page.getByRole("menuitem", { name: "Then…", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Then, after the run", exact: false }).click();
+    await page.getByRole("menu", { name: "Then hand off to" }).getByRole("menuitem", { name: /^Then, after the run/ }).click({ timeout: 8_000 });
     // This draft is the sole queued step; its Then chip marks the time at which it runs.
     await expect(page.getByTestId("chain-row")).toHaveText([/Then, after the run\s*the queued step/]);
     await expect(promptsIn(main(page))).toHaveText([DELEGATED, CHAINED, QUEUED], { timeout: 60_000 });

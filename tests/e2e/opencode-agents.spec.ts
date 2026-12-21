@@ -497,6 +497,12 @@ test("the role surface keeps its labels and selection intact throughout its morp
   await page.getByTestId("agent-picker").click();
   const menu = page.getByRole("listbox", { name: "Primary agent" });
   await expect(menu).toBeFocused();
+  // Hold the actual opening glide while inspecting its frames, so it cannot finish between calls under load.
+  await menu.evaluate((el) => {
+    const run = el.getAnimations().find((a) => a.id === "morph:popup");
+    if (!run) throw new Error("missing measured popup motion");
+    run.pause();
+  });
   await expect(menu.getByRole("option", { name: "Build", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(menu.getByRole("option", { name: "Build", exact: true }).locator(".harness-option-check")).toBeVisible();
   await expect(menu.getByRole("option", { name: "Plan", exact: true })).toHaveAttribute("aria-describedby", /-desc$/);

@@ -1,7 +1,7 @@
 // Gentle motion: a turn that arrives live rises in (a loaded history does not),
 // and none of it runs when the system asks for reduced motion.
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { newChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
+import { newChat, openContext, send, sendAndWait, signInAndOpen } from "./helpers.js";
 
 const animation = (el: Locator) => el.evaluate((node) => ({ name: getComputedStyle(node).animationName, duration: getComputedStyle(node).animationDuration }));
 
@@ -167,12 +167,13 @@ test("every surface the chat header opens arrives and leaves with motion, and cu
   await sendAndWait(page, "a chat for the header's surfaces");
   const head = ".chat-header .head-actions";
   const surfaces = [
-    { name: "document reader", open: `${head} [aria-label="Read a project document"]`, close: `${head} [aria-label="Read a project document"]`, surface: ".document-reader" },
-    { name: "chat beside", open: `${head} .split-toggle`, close: `${head} .split-toggle`, surface: ".side-pane" },
+    // usePane animates the outer slot, whose child DocumentReader keeps its own opacity at 1.
+    { name: "document reader", open: `${head} [aria-label="Read a project document"]`, close: `${head} [aria-label="Read a project document"]`, surface: ".document-pane-slot" },
+    { name: "chat beside", open: `${head} .split-toggle`, close: `${head} .split-toggle`, surface: ".side-pane-slot" },
     { name: "command palette", open: `${head} .palette-open`, close: ".palette", surface: "dialog.palette" },
     { name: "chat menu", open: `${head} [aria-label="Chat actions"]`, close: ".chat-header .menu-backdrop", surface: ".chat-header .menu-list" },
   ];
-  // The context panel is open beside the chat to begin with, so its button shuts it first.
+  // A visible Context owns its own slot; do not force other panes inert before inspecting their exits.
   const context = { name: "context panel", button: `${head} .head-context`, surface: ".context-panel" };
 
   for (const s of surfaces) {
@@ -185,6 +186,7 @@ test("every surface the chat header opens arrives and leaves with motion, and cu
     expect(moving(closed), `${s.name} leaves through the frames between`).toBeGreaterThan(0);
     expect(closed.at(-1), `${s.name} is gone once it has left`).toBeNull();
   }
+  await openContext(page);
   const shut = await surfaceFrames(page, context.button, context.surface);
   expect(moving(shut), "the context panel leaves with motion").toBeGreaterThan(0);
   expect(shut.at(-1)).toBeNull();
