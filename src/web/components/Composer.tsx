@@ -818,6 +818,8 @@ export function Composer({
   // A chat that a start screen just made: the box glides down from where the start screen's was (morph.ts) on an
   // on the shared spring. The watch stops with the animation, so a dock does not keep springing on every event.
   const landing = useRef<Flight | null>(null);
+  // React also owns the flight marker: focus updates would otherwise reconcile away the imperative class while its run is still moving.
+  const [startLanding, setStartLanding] = useState(false);
   /** Where the card lays out, with its own flight taken back out: the height it animates and the move it paints. */
   const baseBottomOf = (el: HTMLElement): number => {
     const rect = el.getBoundingClientRect();
@@ -853,6 +855,7 @@ export function Composer({
       focusLanded();
       return;
     }
+    setStartLanding(true);
     // The take-off records below (`data-landing-from`, `-takeoff`, `-retargets`) are test hooks: the handoff
     // lives in a module's memory, so they are the one place a person (or a test) can read where the dock was
     // handed over and where each flight took off. Nothing in the app reads them, and the stop below removes
@@ -868,6 +871,7 @@ export function Composer({
     let over = false;
     const stop = () => {
       over = true;
+      setStartLanding(false);
       if (frame) cancelAnimationFrame(frame);
       landing.current = null;
       delete el.dataset.landingWatch;
@@ -1083,7 +1087,7 @@ export function Composer({
       ) : (
         <div
           ref={cardRef}
-          className={`composer-card${closed ? " is-closed" : ""}${dragging ? " is-dragging" : ""}${pillRow ? " is-folded" : ""}${pulsing ? " is-pulsing" : ""}`}
+          className={`composer-card${closed ? " is-closed" : ""}${dragging ? " is-dragging" : ""}${pillRow ? " is-folded" : ""}${pulsing ? " is-pulsing" : ""}${startLanding ? " is-landing" : ""}`}
           // Writing opens the folded card; it folds again once focus has left it (a touch on its chip keeps it open).
           // The focus pulse (composer-pulse.ts) arms only when the box takes focus from outside the card.
           onFocus={(e) => {
@@ -1342,7 +1346,6 @@ export function Composer({
                     </button>
                     <span className="image-label" aria-hidden="true">
                       <strong>#{i + 1}</strong>
-                      {size ? <span>{size}</span> : null}
                       {blind ? <span>{imageHint}</span> : size ? <span>{size}</span> : null}
                     </span>
                     <button
