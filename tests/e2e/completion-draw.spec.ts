@@ -1,6 +1,7 @@
 // A todo's check and strike finish together only on a live status flip. A mount
 // already done stays still; reduced motion lands its end state at once.
 import { expect, test } from "@playwright/test";
+import { sendAndWait } from "./helpers.js";
 
 async function chat(page: import("@playwright/test").Page) {
   const root = process.env.AWUI_E2E_ROOT as string;
@@ -9,32 +10,33 @@ async function chat(page: import("@playwright/test").Page) {
   await page.goto(`/#chat=${c.chatId}`);
   await expect(page.getByTestId("chat-status")).toHaveText("Idle");
 }
-const input = (page: import("@playwright/test").Page) => page.getByRole("textbox", { name: "Message" });
 
 test("a live todo flip draws once, history stays settled, undo clears instantly", async ({ page }) => {
   await chat(page);
   const row = page.getByTestId("status-stack").locator(".todo-row");
-  await input(page).fill("todoflip"); await input(page).press("Enter");
+  await sendAndWait(page, "todoflip");
   await row.waitFor();
   await page.getByRole("button", { name: /^Todos/ }).click();
   await expect(row.locator(".task-strike")).toHaveCount(0);
-  const sampled = page.evaluate(async () => {
+  const sampled = page.getByTestId("status-stack").evaluate(async (text) => {
     const samples = [];
-    for (let frame = 0; frame < 24; frame++) {
+    for (let frame = 0; frame < 120; frame++) {
       await new Promise(requestAnimationFrame);
-      samples.push([...document.querySelectorAll(".task-strike")].map((element) => ({ rect: element.getBoundingClientRect().toJSON(), duration: getComputedStyle(element).animationDuration, play: getComputedStyle(element).animationPlayState, transform: getComputedStyle(element).transform })));
+      samples.push([...text.querySelectorAll(".task-strike")].map((element) => ({ rect: element.getBoundingClientRect().toJSON(), duration: getComputedStyle(element).animationDuration, play: getComputedStyle(element).animationPlayState, transform: getComputedStyle(element).transform })));
+      if (samples.some(items => items.some(sample => sample.rect.width > 100 && sample.duration === "0.22s"))) break;
     }
     return samples;
   });
   const checks = page.evaluate(async () => {
-    const durations = [];
-    for (let frame = 0; frame < 15; frame++) {
+    const stack = document.querySelector('[data-testid="status-stack"]');
+    for (let frame = 0; frame < 120; frame++) {
       await new Promise(requestAnimationFrame);
-      durations.push([...document.querySelectorAll(".check-draw path")].map((element) => getComputedStyle(element).animationDuration));
+      const path = stack?.querySelector(".check-draw path");
+      if (path) return [getComputedStyle(path).animationDuration];
     }
-    return durations;
+    return [];
   });
-  await input(page).fill("todoflip finish"); await input(page).press("Enter");
+  await sendAndWait(page, "todoflip finish");
   expect((await sampled).some((frame) => frame.some((sample) => sample.rect.width > 100 && sample.duration === "0.22s"))).toBe(true);
   expect((await checks).flat()).toContain("0.18s");
   await page.emulateMedia({ reducedMotion: "reduce" });

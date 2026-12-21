@@ -6,35 +6,45 @@ import { newChat, send, signInAndOpen } from "./helpers.js";
 test("a streaming answer fades only its newest words and leaves copy text intact", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
+  // Record both states at the browser's stream commits, before another chunk can replace the
+  // live window between separate Playwright locator calls.
+  const capture = await page.evaluateHandle(() => {
+    const result = { live: 0, minOpacity: 1, codeMarkers: 0, retained: false };
+    let held: Element | undefined;
+    const observer = new MutationObserver(() => {
+      const live = document.querySelector(".answer.is-streaming .md");
+      const block = live?.lastElementChild;
+      if (!live || !block) return;
+      if (held) {
+        if (block.contains(held) && !held.classList.contains("stream-word") && Number(getComputedStyle(held).opacity) === 1) {
+          result.retained = true;
+          observer.disconnect();
+        }
+        return;
+      }
+      if (block.querySelectorAll("[data-stream-word]").length < 13) return;
+      const words = [...block.querySelectorAll(".stream-word")];
+      const minOpacity = Math.min(1, ...words.map((word) => Number(getComputedStyle(word).opacity)));
+      if (minOpacity === 1) return;
+      held = words[0];
+      result.live = words.length;
+      result.minOpacity = minOpacity;
+      result.codeMarkers = live.querySelectorAll("pre .stream-word, code .stream-word").length;
+    });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["class"] });
+    return result;
+  });
   await send(page, "slow moving stream markdown **emphasis** [example](https://example.com) `code words`");
-  const answer = page.locator(".answer.is-streaming .md").last();
-  await expect(answer).toBeVisible({ timeout: 30_000 });
-  await expect(answer.locator(".stream-word").last()).toBeVisible({ timeout: 20_000 });
-  await expect.poll(() => answer.locator(".stream-word").count()).toBeGreaterThan(0);
-
-  const current = page.locator(".answer.is-streaming .md > :last-child");
-  const words = await current.locator(".stream-word").evaluateAll((nodes) => nodes.map((node) => ({
-    text: node.textContent,
-    word: node.getAttribute("data-stream-word"),
-    opacity: Number(getComputedStyle(node).opacity),
-  })));
-  expect(words.length).toBeGreaterThan(0);
-  expect(await current.evaluate((node) => (node.textContent ?? "").split(/\s+/).filter(Boolean).length)).toBeGreaterThanOrEqual(13);
-  expect(words.length).toBeLessThanOrEqual(12);
-  expect(words.filter((word) => word.opacity < 1)).not.toHaveLength(0);
-  expect(await answer.locator("pre .stream-word, code .stream-word").count()).toBe(0);
-  await expect(answer.locator("a")).toHaveAttribute("href", "https://example.com");
-
-  const last = current.locator(".stream-word").last();
-  await last.evaluate((node) => { node.setAttribute("data-held-word", ""); });
-  const held = current.locator("[data-held-word]");
-  await expect(held).toHaveCount(1);
-  await expect.poll(() => held.evaluate((node) => Number(getComputedStyle(node).opacity))).toBe(1);
-  await expect.poll(() => held.evaluate((node) => node.classList.contains("stream-word")), { timeout: 20_000 }).toBe(false);
-  await expect(held).toHaveCount(1, { timeout: 20_000 });
-  expect(await held.evaluate((node) => node.classList.contains("stream-word"))).toBe(false);
+  await expect.poll(async () => (await capture.jsonValue()).retained, { timeout: 30_000 }).toBe(true);
+  const { live, minOpacity, codeMarkers } = await capture.jsonValue();
+  await capture.dispose();
+  expect(live).toBeGreaterThan(0);
+  expect(live).toBeLessThanOrEqual(12);
+  expect(minOpacity).toBeLessThan(1);
+  expect(codeMarkers).toBe(0);
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
   expect(await page.locator(".answer .stream-word, .answer [data-stream-word]").count()).toBe(0);
+  await expect(page.locator(".answer .md a")).toHaveAttribute("href", "https://example.com");
   expect((await page.locator(".answer .md").textContent())?.replace(/\s+/g, " ")).toContain("slow moving stream markdown emphasis example code words");
   await send(page, "slow fenced code\n```text\nplain code words never fade\n```");
   const code = page.locator(".answer.is-streaming .md pre").last();

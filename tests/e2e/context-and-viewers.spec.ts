@@ -1,7 +1,7 @@
 // Presence in the header (how many devices have a chat open) and the context panel
 // (its sparkline and its hover). Each test opens its own chat.
 import { expect, test } from "@playwright/test";
-import { newChat, openChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
+import { newChat, openChat, openContext, send, sendAndWait, signInAndOpen } from "./helpers.js";
 
 test("a second page on the same chat shows '2 devices' in the header, and it goes away again", async ({ page, context }) => {
   await signInAndOpen(page);
@@ -31,6 +31,7 @@ test("a closed chat has no duplicate Context shortcut rail", async ({ page }) =>
 test("the context toggle looks pressed while Context shows", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
+  await openContext(page);
   const hide = page.getByRole("button", { name: "Hide chat context", exact: true });
   await expect(hide).toBeVisible();
   expect(await hide.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)");
@@ -45,7 +46,7 @@ test("a narrow context opener is not pressed before its sheet opens", async ({ p
   await page.setViewportSize({ width: 1280, height: 720 });
   await signInAndOpen(page);
   await openChat(page);
-  await page.setViewportSize({ width: 980, height: 720 });
+  await page.setViewportSize({ width: 390, height: 720 });
   const open = page.getByRole("button", { name: "Expand chat context", exact: true });
   await expect(open).toBeVisible();
   await page.mouse.move(0, 700);

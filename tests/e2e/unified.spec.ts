@@ -335,6 +335,7 @@ test("a chat opens beside the main one, streams and takes messages there, and sw
   await side.getByRole("textbox", { name: "Message" }).fill("draft stays with its chat while swapping");
   const separator = page.getByRole("separator", { name: "Resize the chat beside", exact: true });
   await separator.focus();
+  await expect(separator).toBeFocused();
   const widthBefore = (await page.locator('[data-pane="main"]').boundingBox())?.width ?? 0;
   await separator.press("ArrowRight");
   await expect.poll(async () => (await page.locator('[data-pane="main"]').boundingBox())?.width ?? 0).toBeGreaterThan(widthBefore + 10);

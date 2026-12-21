@@ -30,13 +30,20 @@ test("a long press on a message opens its actions as a sheet, and a drag down on
   await newChat(page);
   await page.keyboard.press("Escape");
   await sendAndWait(page, "hello from a phone");
+  const prompt = page.getByTestId("user-prompt");
+  await prompt.scrollIntoViewIfNeeded();
+  await expect(prompt).toBeInViewport();
   const at = await center(page, '[data-testid="user-prompt"]');
-  await touch(page, [
-    { type: "touchStart", ...at, waitMs: 700 },
-    { type: "touchEnd", ...at },
-  ]);
   const sheet = page.getByRole("dialog", { name: "Message" });
-  await expect(sheet).toBeVisible();
+  const finger = await page.context().newCDPSession(page);
+  await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+  try {
+    // The long-press handler runs while the finger is down; a host-side sleep can release it first.
+    await expect(sheet).toBeVisible();
+  } finally {
+    await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await finger.detach();
+  }
   // The sheet's header says when the message was sent.
   await expect(sheet.getByRole("heading")).toHaveText(/^Message · .*\d{1,2}:\d{2}/);
   await expect(sheet.getByRole("menuitem", { name: "Copy", exact: true })).toBeVisible();

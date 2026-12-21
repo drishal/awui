@@ -5,8 +5,8 @@ import path from "node:path";
 import { E2E_PORT } from "../../playwright.config.js";
 import { startFakeHerdr } from "../helpers/fake-herdr.js";
 
-/** Start the built server with fake harnesses on 127.0.0.1 (local use: no sign-in). */
-export async function startFixture(port: number): Promise<() => Promise<void>> {
+/** Start a fake-harness server without changing the caller's fixture environment. */
+export async function launchFixture(port: number, shared = false) {
   const base = mkdtempSync(path.join(tmpdir(), "awui-e2e-"));
   const root = path.join(base, "workspaces");
   for (const name of ["alpha", "beta", ".hidden-proj"]) mkdirSync(path.join(root, name), { recursive: true });
@@ -70,9 +70,10 @@ export async function startFixture(port: number): Promise<() => Promise<void>> {
       AWUI_CONFIG_DIR: "",
       PORT: String(port),
       AWUI_HARNESSES: process.env.AWUI_OVERFLOW_FIXTURE === "1" ? "fake-overflow,fake-overflow-b,opencode" : "fake,fake-b,opencode",
-      AWUI_FAKE_DELAY_MS: "30",
+      // Constellation runs need a visible steer/queue window; an explicit caller setting still wins.
+      AWUI_FAKE_DELAY_MS: process.env.AWUI_FAKE_DELAY_MS ?? "60",
       OPENCODE_BIN: path.join(import.meta.dirname, "..", "fixtures", "fake-opencode.mjs"),
-      FAKE_OPENCODE_STATE: process.env.AWUI_OPENCODE_STATE ?? path.join(base, "opencode-state.json"),
+      FAKE_OPENCODE_STATE: (shared ? process.env.AWUI_OPENCODE_STATE : undefined) ?? path.join(base, "opencode-state.json"),
       AWUI_HEARTBEAT_MS: "1000",
       WORKSPACE_ROOTS: root,
       XDG_STATE_HOME: path.join(base, "state"),
@@ -103,29 +104,40 @@ export async function startFixture(port: number): Promise<() => Promise<void>> {
       rmSync(base, { recursive: true, force: true });
     }
   };
+  let baseURL: string;
   try {
-    await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`server did not start:\n${output}`)), 20_000);
-    const onData = (chunk: Buffer) => {
-      output += chunk.toString();
-      if (/Local: http:\/\/127\.0\.0\.1:\d+\//.test(output)) {
+    baseURL = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`server did not start:\n${output}`)), 20_000);
+      const onData = (chunk: Buffer) => {
+        output += chunk.toString();
+        const url = /Local: (http:\/\/127\.0\.0\.1:\d+)\//.exec(output)?.[1];
+        if (url) {
+          clearTimeout(timer);
+          resolve(url);
+        }
+      };
+      server.stdout?.on("data", onData);
+      server.stderr?.on("data", onData);
+      server.once("exit", (code) => {
         clearTimeout(timer);
-        resolve();
-      }
-    };
-    server.stdout?.on("data", onData);
-    server.stderr?.on("data", onData);
-    server.once("exit", (code) => reject(new Error(`server exited (${code}):\n${output}`)));
+        reject(new Error(`server exited (${code}):\n${output}`));
+      });
     });
   } catch (error) {
     // A rejected startup owns a sandbox too; stop it before removing the whole base.
     await cleanup();
     throw error;
   }
-  process.env.AWUI_E2E_ROOT = root;
-  process.env.AWUI_E2E_HERDR = herdrDir;
-  process.env.AWUI_OPENCODE_STATE = path.join(base, "opencode-state.json");
-  return cleanup;
+  return { baseURL, root, herdrDir, opencodeState: path.join(base, "opencode-state.json"), cleanup };
+}
+
+/** Publish the one fixture shared by a Playwright shard and its workers. */
+export async function startFixture(port: number): Promise<() => Promise<void>> {
+  const fixture = await launchFixture(port, true);
+  process.env.AWUI_E2E_ROOT = fixture.root;
+  process.env.AWUI_E2E_HERDR = fixture.herdrDir;
+  process.env.AWUI_OPENCODE_STATE = fixture.opencodeState;
+  return fixture.cleanup;
 }
 
 /** Playwright passes its config object to the setup hook; keep that public contract unchanged. */

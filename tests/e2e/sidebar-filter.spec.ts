@@ -4,6 +4,7 @@
 // shared with the other specs, so these look for their own sessions by title.
 import { expect, type Page, test } from "@playwright/test";
 import { newChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+import { isolatedTest } from "./isolated-fixture.js";
 
 const sidebar = (page: Page) => page.getByRole("complementary", { name: "Sessions" });
 const tokenFor = (filter: RegExp) => `Clear ${String(filter).replace(/^\/\^/, "").replace(/ \d.*$/, "")} filter`;
@@ -25,17 +26,21 @@ const search = (page: Page) => sidebar(page).getByRole("searchbox", { name: "Sea
 test("Running lists only the chats that are working, and Clear filter brings the rest back", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
-  await sendAndWait(page, "idle chat for the filter");
+  const idleTitle = "idle chat for the running filter";
+  await sendAndWait(page, idleTitle);
   await page.getByRole("button", { name: "New chat in a new tab" }).click();
   await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
   await send(page, "slow stream for the running filter");
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
   await showSidebar(page);
+  // Another spec's running chat must not mask this fixture's empty result.
+  await search(page).fill("for the running filter");
+  await expect(row(page, idleTitle)).toHaveCount(1);
   const running = chip(page, /^Running \d+$/);
   await running.click();
   await expect(sidebar(page).getByRole("button", { name: "Clear Running filter" })).toBeVisible();
   await expect(row(page, "slow stream for the running filter")).toHaveCount(1);
-  await expect(row(page, "idle chat for the filter")).toHaveCount(0);
+  await expect(row(page, idleTitle)).toHaveCount(0);
   // The run ends; the chip stays on, so the list says nothing matches and offers the way out.
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
   await showSidebar(page);
@@ -43,7 +48,7 @@ test("Running lists only the chats that are working, and Clear filter brings the
   await expect(clear).toBeVisible({ timeout: 10_000 });
   await clear.click();
   await expect(sidebar(page).getByRole("button", { name: "Clear filter" })).toHaveCount(0);
-  await expect(row(page, "idle chat for the filter")).toHaveCount(1);
+  await expect(row(page, idleTitle)).toHaveCount(1);
   await expect(row(page, "slow stream for the running filter")).toHaveCount(1);
 });
 
@@ -149,7 +154,7 @@ test("Today shows today's sessions and is remembered after a reload", async ({ p
   await expect(sidebar(page).getByRole("button", { name: "Clear Today filter" })).toHaveCount(0);
 });
 
-test("a search marks the hit in the title and seats its row on the titles' edge", async ({ page }) => {
+isolatedTest("a search marks the hit in the title and seats its row on the titles' edge", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "a row about a flake in the sidebar");

@@ -45,7 +45,9 @@
 .chat-split > .work-panel-slot.is-terminal { flex: 0 0 var(--pane-terminal, 42%); min-width: 320px; }
 .chat-split > .work-panel-slot.is-github { flex: 0 0 var(--pane-github, clamp(380px, 32%, 520px)); min-width: 340px; }
 .chat-split > .document-pane-slot { flex: 0 0 var(--pane-document, 42%); min-width: 300px; }
-.chat-split > .side-pane-slot { flex: 0 0 var(--pane-side, 50%); min-width: 320px; }
+/* The outer presence wrapper is display:contents; its nested face is still the flex item that consumes --pane-side. */
+.chat-split > .side-pane-slot,
+.chat-split > .side-slot-presence > .side-pane-slot { flex: 0 0 var(--pane-side, 50%); min-width: 320px; }
 
 .work-panel-slot,
 .document-pane-slot,

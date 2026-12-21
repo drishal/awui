@@ -953,7 +953,8 @@
 
 /* Inline code in a thought's folded preview is the opened body's chip exactly (.md's code under .thought-body's), so
    the line keeps its look as it expands into the paragraph and furls back. */
-.drow-prose code {
+.drow-summary .drow-prose > code:not(.run-cmd),
+.thought-body .md :not(pre) > code:not(.run-cmd) {
   padding: 0.08em 0.25em;
   border: 1px solid var(--hairline);
   border-radius: var(--r-xs);
@@ -1070,13 +1071,6 @@
 
 .thought-body .md :is(code, kbd) {
   font-family: var(--font-mono);
-}
-
-.thought-body .md :not(pre) > code {
-  padding: 0.08em 0.25em;
-  border-radius: var(--r-xs);
-  background: var(--code-bg);
-  font-size: 0.9em;
 }
 
 .thought-body .md .code-block {

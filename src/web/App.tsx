@@ -1017,16 +1017,17 @@ export function App() {
    * back on its own, a moment after it unmounts, so this waits for that dialog to be gone first — and leaves
    * the keyboard alone when the dialog on screen is one the person opened. Bounded, so nothing waits forever.
    */
-  const focusComposer = (tries = 12): void => {
+  const focusComposer = (tries = 12, chatId?: string): void => {
     const open = document.querySelector("dialog[open]");
     if (open) {
-      if (tries > 0) window.setTimeout(() => focusComposer(tries - 1), 40);
+      if (tries > 0) window.setTimeout(() => focusComposer(tries - 1, chatId), 40);
       return;
     }
-    const input = document.querySelector<HTMLElement>(".composer-card .composer-input");
-    // The chat may not have drawn its composer yet (a slower harness, a first paint): ask again, boundedly.
-    if (!input) {
-      if (tries > 0) window.setTimeout(() => focusComposer(tries - 1), 40);
+    const input = document.querySelector<HTMLElement>('[data-pane="main"] .composer-card .composer-input');
+    // The requested chat may still be replacing a held screen or an earlier chat under a slow first commit.
+    // Waiting for its identity avoids focusing the old editor as the new one takes over.
+    if (!input || (chatId !== undefined && chatRef.current?.chatId !== chatId)) {
+      if (tries > 0) window.setTimeout(() => focusComposer(tries - 1, chatId), 40);
       return;
     }
     input.focus();
@@ -1047,7 +1048,7 @@ export function App() {
       if (token === nav.current) showChat(snapshot);
       else setTabState((st) => placeChat(st, snapshot, { newTab: true, background: true }));
       void refreshSessions();
-      window.requestAnimationFrame(() => focusComposer());
+      window.requestAnimationFrame(() => focusComposer(12, snapshot.chatId));
     } catch (e) {
       if (token === nav.current) fail(e);
       setDrawerOpen(false);
@@ -3134,13 +3135,14 @@ export function App() {
                 github: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "github" && workVisible ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github" && workVisible} title="Push or create a pull request" onClick={() => { if (toolPanel === "github" && workVisible) openTool(null); else openTool("github"); }}><IconBranch size={16} /></button> : undefined,
                 context: !room.roomId && chat ? <ContextButton chat={chat} wide={contextSurface.presentation !== "sheet"} closed={!contextVisible} fallbackUsage={(chat.pending.length > 0 || toolPanel !== null || readingDocument !== null || viewer !== null || mainHiddenByWork) && chat.context !== null ? <ContextRing context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} draft={{ text: "", images: 0 }} canCompact={chat.capabilities.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} header /> : null} onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
                 contextOpener.current = event.currentTarget;
-                if (contextSurface.presentation === "sheet" && !contextFits) setContextSheet(true);
-                else if (contextVisible) closeContext();
+                if (contextVisible) closeContext();
                 else {
+                  if (contextSurface.presentation === "sheet" && !contextFits) setContextSheet(true);
+                  else setContextSheet(false);
+                  // An explicit expand keeps its intent when a resize turns the sheet into the desktop column.
                   setContextOpen(true);
                   save("context.open", true);
                   setContextSlot("context");
-                  setContextSheet(false);
                 }
               }} /> : undefined,
                 split: !room.roomId && wide && (chat || side) ? (

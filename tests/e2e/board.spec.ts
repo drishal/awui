@@ -183,5 +183,7 @@ test("a room opens in its own tab named after it, and closing that tab shows the
   await page.getByRole("button", { name: "Close Tab Room" }).click();
   await expect(page.getByTestId("room-view")).toHaveCount(0);
   await expect(tab).toHaveCount(0);
-  await expect(page).toHaveTitle("awui");
+  await expect(page.getByRole("heading", { name: /^What should Fake do\b/ })).toBeVisible();
+  // Other chats can still need approval, so their count may prefix the start screen title.
+  await expect(page).toHaveTitle(/^(?:\(\d+\) )?awui$/);
 });

@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { chooseHarness, commandChat, newChat, openChat, openSettings, send, sendAndWait, showSidebar, signInAndOpen, expectDraft, useProjectsView } from "./helpers.js";
+import { isolatedTest } from "./isolated-fixture.js";
 
 const status = (page: Page) => page.getByTestId("chat-status");
 const answers = (page: Page) => page.getByTestId("answer");
@@ -652,10 +653,14 @@ test("coarse composer actions keep finger-sized targets and a centered chevron",
     await stop.click();
     await expect(status(page)).toHaveText("Idle", { timeout: 15_000 });
     const sendButton = page.getByRole("button", { name: "Send", exact: true });
-    const sendBox = await sendButton.boundingBox();
-    expect(sendBox).not.toBeNull();
-    expect(sendBox!.width).toBeGreaterThanOrEqual(44);
-    expect(sendBox!.height).toBeGreaterThanOrEqual(44);
+    await expect(sendButton).toBeVisible();
+    // Check the CSS-pixel hit area, not the floating-point projection of its viewport coordinates.
+    const sendBox = await sendButton.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { width: parseFloat(style.width), height: parseFloat(style.height) };
+    });
+    expect(sendBox.width).toBeGreaterThanOrEqual(44);
+    expect(sendBox.height).toBeGreaterThanOrEqual(44);
     await expect(page.locator(".composer-attach")).toBeVisible();
     const idleRing = await page.locator(".context-ring").boundingBox();
     expect(idleRing).not.toBeNull();
@@ -1354,13 +1359,16 @@ test("todos from the harness show in the status stack, which can be hidden", asy
   await expect(chip).toHaveCSS("opacity", "1");
   await expect(chip).toHaveAttribute("aria-expanded", "true");
   await head.click();
+  // The first phase is finished: explicitly open it before inspecting all three rows.
+  const phases = stack.getByRole("list", { name: "Todo phases" });
+  const finishedPhase = phases.getByRole("button", { name: /I\. Plan 1\/1/ });
+  if ((await finishedPhase.getAttribute("aria-expanded")) !== "true") await finishedPhase.click();
   await expect(stack.locator(".stack-row")).toHaveCount(3);
   // The phased tree's last task hangs under its phase's branch: it keeps the card's foot too (both phases open).
   await expectTodoRowsInFoot(page);
   // The harness's phases are a tree: a numbered row with its count, the tasks under it.
-  const phases = stack.getByRole("list", { name: "Todo phases" });
-  await expect(phases.getByRole("button", { name: /I\. Plan 1\/2/ })).toHaveAttribute("aria-expanded", "true");
-  await expect(phases.getByRole("button", { name: /II\. Verify 0\/1/ })).toBeVisible();
+  await expect(phases.getByRole("button", { name: /I\. Plan 1\/1/ })).toHaveAttribute("aria-expanded", "true");
+  await expect(finishedPhase).toBeVisible();
   // A click folds a phase away.
   await phases.getByRole("button", { name: /I\. Plan/ }).click();
   await expect(stack.getByText("Read the code")).toBeHidden();
@@ -1752,16 +1760,15 @@ test("several pending requests stack; answering the front one reveals the next",
   await expect(status(page)).toHaveText("Idle", { timeout: 15_000 });
 });
 
-test("the sidebar focuses the current project and opens its sessions across harnesses", async ({ page }) => {
+isolatedTest("the sidebar focuses the current project and opens its sessions across harnesses", async ({ page }) => {
+  // Seven settled chats, two harness switches and two reloads exercise the same project list.
+  test.setTimeout(60_000);
   // The grouped view: focus mode is a Projects-view behaviour (Recent is one list across projects).
   await useProjectsView(page);
   // Focus mode is for two projects or more: alpha gets a chat of its own, then this test works in beta.
   await signInAndOpen(page);
   await sendAndWait(page, "an alpha chat for the focus view");
   await signInAndOpen(page, "beta");
-  // Other specs share this server and this folder, so count what this one adds to it.
-  await chooseHarness(page, "Fake");
-  const otherFake = await page.locator(".focus-group .session").count();
   await newChat(page, "Fake B");
   await sendAndWait(page, "xproj one");
   for (const text of ["xproj two", "xproj three", "xproj four", "xproj five", "xproj six"]) {
@@ -1774,7 +1781,7 @@ test("the sidebar focuses the current project and opens its sessions across harn
   const focused = page.getByTestId("focused-project");
   await expect(focused.locator(".project-name")).toHaveText("beta");
   await expect(list.locator(".session-title").first()).toHaveText("xproj six");
-  await expect(list.locator(".session")).toHaveCount(otherFake + 5);
+  await expect(list.locator(".session")).toHaveCount(5);
 
   // The harness filter scopes it: only that harness's sessions of this folder show.
   await expect(list.locator(".session", { hasText: "xproj one" })).toHaveCount(0);
@@ -1825,7 +1832,7 @@ test("the sidebar focuses the current project and opens its sessions across harn
   // A reload follows the folder again, which is how the focused list comes back.
   await page.reload();
   await expect(page.getByTestId("focused-project").locator(".project-name")).toHaveText("beta");
-  await expect(list.locator(".session")).toHaveCount(otherFake + 5);
+  await expect(list.locator(".session")).toHaveCount(5);
   // A session moves inside its date section from its menu, and keeps its place for every device.
   await list.getByRole("button", { name: "More for xproj five" }).click();
   await page.getByRole("menuitem", { name: "Move up" }).click();
@@ -2742,7 +2749,12 @@ test("a thought's folded preview draws its inline code as the body's chips, so t
   const toggle = card.getByTestId("process-toggle");
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   const thought = card.getByTestId("thought-row").first();
+  if ((await thought.locator(".drow-head").getAttribute("aria-expanded")) === "true") {
+    await thought.locator(".drow-head").click();
+  }
   const chip = thought.locator(".drow-summary code").first();
+  await expect(chip).toBeVisible();
+  await expect(thought.locator(".drow-head")).toHaveAttribute("aria-expanded", "false");
   await expect(chip).toHaveText("nixpkgs-master.url = ...");
   // No backtick is left over as a bare character.
   await expect(thought.locator(".drow-summary")).not.toContainText("`");

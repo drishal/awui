@@ -156,6 +156,9 @@ test("a queued prompt keeps its source identity through an edit, but not after w
       if (animation.id === "morph:queue") {
         const start = this.getBoundingClientRect();
         this.setAttribute("data-start-error", String(Math.hypot(start.x - rect.x, start.y - rect.y)));
+        this.setAttribute("data-flight-held", "yes");
+        // Read the real spring before it can finish between two separate test-process calls.
+        animation.pause();
       }
       return animation;
     };
@@ -166,11 +169,17 @@ test("a queued prompt keeps its source identity through an edit, but not after w
   expect(Number(await originalWords.getAttribute("data-start-error"))).toBeLessThan(2);
   const frames = await originalWords.first().evaluate(async (bubble) => {
     const at: { x: number; y: number; landed: boolean; queueId: string | null }[] = [];
-    for (let i = 0; i < 25; i++) {
+    const flight = bubble.getAnimations().find(animation => animation.id === "morph:queue");
+    if (!flight) throw new Error("no queue flight");
+    const duration = Number(flight.effect?.getComputedTiming().duration);
+    for (const time of [0, duration * 0.08, duration * 0.22, duration]) {
+      flight.currentTime = time;
       const r = bubble.getBoundingClientRect();
       at.push({ x: r.x, y: r.y, landed: bubble.classList.contains("is-landed"), queueId: bubble.dataset.queueId ?? null });
-      if (i < 24) await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
     }
+    flight.play();
+    bubble.removeAttribute("data-flight-held");
     return at;
   });
   expect(frames.at(-1)?.landed).toBe(true);

@@ -345,7 +345,10 @@ test("a thought's code block names a language it has, and one with no language h
   const bareHead = (await bare.locator(".code-head").boundingBox())!;
   expect(bareHead.width).toBeLessThan(bareBox!.width / 2);
   // One row of the copy buttons and their patch, not a header band (which would add its own padding around them).
-  expect(bareHead.height).toBeLessThanOrEqual(32);
+    // Not a language band: exactly the code-action icon plus the floating capsule’s own border and padding.
+    const buttonHeight = await bare.locator(".code-action.is-icon").first().evaluate(el => Number.parseFloat(getComputedStyle(el).height));
+    const capsule = await bare.locator(".code-actions").evaluate(el => { const s = getComputedStyle(el); return [s.paddingTop, s.paddingBottom, s.borderTopWidth, s.borderBottomWidth].reduce((sum, value) => sum + Number.parseFloat(value), 0); });
+    expect(bareHead.height).toBe(buttonHeight + capsule);
   const patch = await bare.locator(".code-actions").evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(patch).not.toBe("rgba(0, 0, 0, 0)");
 

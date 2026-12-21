@@ -1,7 +1,10 @@
 // Chrome checks for the compact sidebar, its filter disclosure, search, footer,
 // and touch drawer. Row geometry remains sidebar-separation.spec's responsibility.
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 import { expect, test, type Locator } from "@playwright/test";
 import { newChat, send, sendAndWait, showAllProjects, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+import { isolatedTest } from "./isolated-fixture.js";
 
 
 /**
@@ -620,7 +623,7 @@ test.describe("phone drawer", () => {
     }
   });
 
-  test("a real phone scroll starts a row or heading below the 24px scrim", async ({ page, request }) => {
+  isolatedTest("a real phone scroll starts a row or heading below the 24px scrim", async ({ page, request }) => {
     test.setTimeout(60_000);
     const root = process.env.AWUI_E2E_ROOT as string;
     const other = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/beta` } })).json()) as { id: string };
@@ -657,16 +660,11 @@ test.describe("phone drawer", () => {
     await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
     await expect(list.locator(".list-scrim")).toBeVisible();
     await expect(list).toHaveCSS("scroll-snap-type", "y");
-    await expect.poll(async () => list.evaluate((element) => {
-      const top = element.getBoundingClientRect().top;
-      const full = [...element.querySelectorAll<HTMLElement>(".session-item")].find((row) => row.getBoundingClientRect().top >= top - 1 && row.getBoundingClientRect().bottom <= element.getBoundingClientRect().bottom + 1);
-      return full ? full.getBoundingClientRect().top - top : 0;
-    })).toBeGreaterThanOrEqual(19);
-    const snapped = await list.evaluate((element) => {
+    const readSnap = () => list.evaluate((element) => {
       const box = element.getBoundingClientRect();
       const full = [...element.querySelectorAll<HTMLElement>(".session-item, .project-head, .date-divider")].find((row) => row.getBoundingClientRect().top >= box.top - 1 && row.getBoundingClientRect().bottom <= box.bottom + 1);
       return {
-        top: full ? full.getBoundingClientRect().top : -999,
+        inset: full ? full.getBoundingClientRect().top - box.top : -999,
         text: full?.textContent ?? "",
         heading: full?.classList.contains("project-head") || full?.classList.contains("date-divider") || false,
         hasTitle: Boolean(full?.querySelector(".session-title")),
@@ -674,7 +672,10 @@ test.describe("phone drawer", () => {
         dateSnap: getComputedStyle(element.querySelector(".date-divider")!).scrollSnapAlign,
       };
     });
-    expect(snapped.top, "the first fully visible row clears the scrim's bottom").toBeGreaterThanOrEqual(box.y + 24 - 1);
+    await expect.poll(async () => (await readSnap()).inset, {
+      message: "the first fully visible row or heading clears the scrim's bottom",
+    }).toBeGreaterThanOrEqual(24 - 1);
+    const snapped = await readSnap();
     expect(snapped.heading || snapped.hasTitle, `a title-less subline does not start the viewport: ${snapped.text}`).toBe(true);
     expect(snapped.padding).toBe("24px");
     expect(snapped.dateSnap).toBe("start");
@@ -775,11 +776,15 @@ test("a desktop list wears a top scrim while it is scrolled", async ({ page }) =
   });
 
   test("a scrolled phone drawer keeps a waiting chat one tap away", async ({ page, request }) => {
-    await page.setViewportSize({ width: 390, height: 520 });
-    await signInAndOpen(page);
-    await newChat(page);
-    await send(page, "please ask first for the phone shortcut");
-    await expect(page.getByTestId("approval-card")).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 520 });
+  // This case owns its project, so unrelated pending approvals cannot be counted by its intended shortcut.
+  await useProjectsView(page);
+  const ownedProject = path.join(process.env.AWUI_E2E_ROOT as string, "phone-shortcut");
+  mkdirSync(ownedProject, { recursive: true });
+  await signInAndOpen(page, "phone-shortcut");
+  await newChat(page);
+  await send(page, "please ask first for the phone shortcut");
+  await expect(page.getByTestId("approval-card")).toBeVisible();
     // The rest of the history comes from the API: a tab per filler would stack a tab strip over the list and
     // test the drawer's tab section instead of the end of the list.
     const sessions = (await (await request.get("/api/sessions")).json()) as { sessions: { title: string; workspaceId: string }[] };
@@ -791,9 +796,12 @@ test("a desktop list wears a top scrim while it is scrolled", async ({ page }) =
     await showSidebar(page);
     // A running chat sits in Working, not in the flat list: wait for the API's runs to settle.
     await expect(page.locator('.sidebar [data-testid="working-group"]')).toHaveCount(0, { timeout: 30_000 });
-    const lastFiller = page.locator(".sidebar .flat-group .session-item").filter({ hasText: "phone attention filler 13" }).first();
-    await expect(lastFiller).toBeVisible({ timeout: 15_000 });
-    await lastFiller.click();
+    const ownedRows = page.locator(".sidebar .session-item").filter({ hasText: "phone attention filler 13" }).first();
+    for (let n = 0; n < 3 && !(await ownedRows.count()); n++) {
+      await page.locator(".sidebar .session-list .show-more").click();
+    }
+    await expect(ownedRows).toBeVisible({ timeout: 15_000 });
+    await ownedRows.click();
     await showSidebar(page);
     const list = page.locator(".sidebar .session-list");
     await list.evaluate((el) => { el.scrollTop = 0; });
@@ -829,7 +837,7 @@ test("a desktop list wears a top scrim while it is scrolled", async ({ page }) =
     // the real end of the list: a floating pill over either one fails here instead of swallowing the tap.
     const hits = await page.evaluate(() => {
       const listEl = document.querySelector<HTMLElement>(".sidebar .session-list")!;
-      const rows = [...listEl.querySelectorAll<HTMLElement>(".flat-group .session-item")].filter((el) => el.getBoundingClientRect().height > 0);
+      const rows = [...listEl.querySelectorAll<HTMLElement>(".session-item")].filter((el) => el.getBoundingClientRect().height > 0);
       const targets = { more: listEl.querySelector<HTMLElement>(".show-more")!, row: rows[rows.length - 1]! };
       const hit = (el: HTMLElement) => {
         const b = el.getBoundingClientRect();
@@ -856,7 +864,7 @@ test("a desktop list wears a top scrim while it is scrolled", async ({ page }) =
     await expect.poll(() => list.evaluate((el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 1)).toBe(true);
     const expanded = await page.evaluate(() => {
       const listEl = document.querySelector<HTMLElement>(".sidebar .session-list")!;
-      const rows = [...listEl.querySelectorAll<HTMLElement>(".flat-group .session-item")].filter((el) => el.getBoundingClientRect().height > 0);
+      const rows = [...listEl.querySelectorAll<HTMLElement>(".session-item")].filter((el) => el.getBoundingClientRect().height > 0);
       const last = rows[rows.length - 1]!;
       const b = last.getBoundingClientRect();
       const x = Math.round(b.right - 4);
@@ -1154,30 +1162,39 @@ test("the wash lands at once where it has no move to follow, and glides when a r
   const root = process.env.AWUI_E2E_ROOT as string;
   const ws = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/alpha` } })).json()) as { id: string };
   const made = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
-  const frames = page.evaluate(
-    () =>
-      new Promise<{ tops: number[]; placed: number }>((resolve, reject) => {
-        const el = document.querySelector<HTMLElement>(".session-active-bg:not([hidden])");
-        if (!el) return reject(new Error("no visible wash"));
-        const tops: number[] = [];
-        let placed = 0;
-        const tick = () => {
-          if (el.getAttribute("data-placing")) placed += 1;
-          tops.push(Math.round(el.getBoundingClientRect().top));
-          const still = tops.length > 40 && tops.slice(-20).every((top) => top === tops[tops.length - 1]) && new Set(tops).size > 1;
-          if (still || tops.length >= 600) return resolve({ tops, placed });
-          requestAnimationFrame(tick);
-        };
-        requestAnimationFrame(tick);
-      }),
-  );
+  const capture = await wash.evaluateHandle((el) => {
+    const result = { tops: [] as number[], placed: false };
+    const observer = new MutationObserver((records) => {
+      result.placed ||= records.some((record) => record.oldValue !== null) || el.hasAttribute("data-placing");
+    });
+    observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ["data-placing"] });
+    el.addEventListener("transitionrun", (event) => {
+      if (!(event instanceof TransitionEvent) || event.target !== el || event.propertyName !== "top") return;
+      const transition = el.getAnimations().find((animation) => animation instanceof CSSTransition && animation.transitionProperty === "top");
+      const duration = transition?.effect?.getComputedTiming().duration;
+      const time = transition?.currentTime;
+      if (!transition || time == null || typeof duration !== "number") return;
+      // Sample the native spring even if Chromium skips paints between its endpoints.
+      try {
+        result.tops = [0, 0.25, 0.5, 1].map((fraction) => {
+          transition.currentTime = fraction * duration;
+          return el.getBoundingClientRect().top;
+        });
+      } finally {
+        transition.currentTime = time;
+      }
+    });
+    return result;
+  });
   await request.post(`/api/chats/${made.chatId}/messages`, { data: { text: "a row above the open one", mode: "normal" } });
   // A running chat's row lives in the Working section, which is a list of its own: once the run settles, its row lands
   // in this one, above the open row.
   await expect
     .poll(async () => ((await (await request.get(`/api/chats/${made.chatId}`)).json()) as { status: string }).status, { timeout: 25_000 })
     .toBe("idle");
-  const { tops, placed } = await frames;
+  await expect.poll(async () => new Set((await capture.jsonValue()).tops).size, {
+    message: "the native top transition moves the same wash through intermediate positions",
+  }).toBeGreaterThan(2);
   const order = await page.evaluate(() => {
     const rows = [...document.querySelectorAll(".session-item")].map((el) => ({ title: el.querySelector(".session-title")?.textContent ?? "", top: Math.round(el.getBoundingClientRect().top) }));
     const active = document.querySelector<HTMLElement>(".session.is-active");
@@ -1190,8 +1207,6 @@ test("the wash lands at once where it has no move to follow, and glides when a r
   });
   expect(order.inserted, "the new row is in this list").not.toBeNull();
   expect(order.inserted!, "and it sits above the open row").toBeLessThan(order.open!);
-  expect(placed, "the wash was never re-placed for it").toBe(0);
-  expect(new Set(tops).size, "the spring glided it to the moved row, frame by frame").toBeGreaterThan(2);
   // It ends on the row's own box: the spring's last frames settle there (the row's entrance and the sub-pixel
   // spring leave a px or two of travel, so the poll waits for the rest).
   await expect
@@ -1204,4 +1219,6 @@ test("the wash lands at once where it has no move to follow, and glides when a r
     )
     .toBe(0);
   expect(order.moved, "no row changed: the CSS spring carried it").toBe("false");
+  expect((await capture.jsonValue()).placed, "the wash was never re-placed for it").toBe(false);
+  await capture.dispose();
 });

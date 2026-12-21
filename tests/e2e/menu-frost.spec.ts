@@ -3,6 +3,7 @@
 // frost the transcript at all), and the direction a list unclips in.
 import { expect, test, type Page } from "@playwright/test";
 import { openChat, signInAndOpen } from "./helpers.js";
+import { isolatedTest } from "./isolated-fixture.js";
 
 /** Every menu the phase gives a face: the command menu, the composer's pickers, and every list menu. */
 const MENUS = ".command-menu, .model-pop, .harness-menu, .permission-menu, .usage-pop, .menu-list";
@@ -15,7 +16,8 @@ async function openCommandMenu(page: Page) {
 
 const frost = (page: Page, selector: string) => page.locator(selector).first().evaluate((el) => getComputedStyle(el).backdropFilter);
 
-test("a settled menu frosts, and every menu goes solid the moment the page is live", async ({ page }) => {
+// A run in any session makes the backdrop live, including sessions another spec leaves running.
+isolatedTest("a settled menu frosts, and every menu goes solid the moment the page is live", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
   await openCommandMenu(page);

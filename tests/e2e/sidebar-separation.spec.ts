@@ -142,8 +142,12 @@ test.describe("the separated rows", () => {
     await useProjectsView(page);
     await page.reload();
     await showSidebar(page);
-    if (await sidebar(page).locator(".focus-switch").count()) await showAllProjects(page);
-    await expect(sidebar(page).locator('.project-group[data-testid="project-group"]').first()).toBeVisible();
+    const projectGroup = sidebar(page).getByTestId("project-group").first();
+    const focused = sidebar(page).getByTestId("focused-project");
+    // The Projects layout hydrates after the shell; don't probe focus before either layout is present.
+    await expect(focused.or(projectGroup).first()).toBeVisible();
+    if (await focused.isVisible()) await showAllProjects(page);
+    await expect(projectGroup).toBeVisible();
     // A folder head's alignment mark is its badge, not its name: with no mark column under the head the badge
     // takes the head's own mark slot, so it starts where the search field's own inner edge does and the name
     // follows it. The name sits a mark slot and its gap (16px) right of the titles' 22px edge, which is correct.
@@ -400,7 +404,9 @@ test.describe("the separated rows", () => {
     // width it had, so its own ellipsis does not move and no glyph is cut under the control.
     await item.locator(".session").hover();
     await expect(item.locator(".session-more")).toHaveCSS("opacity", "1");
-    await expect(item.locator(".session-sub .session-meta > .session-time")).toHaveCSS("opacity", "0", { timeout: 2000 });
+        await expect(item.locator(".session-sub .session-meta > .session-time")).toHaveCSS("opacity", "0", { timeout: 2000 });
+        // Compare the two-line layout once its 160ms entrance transform is done.
+        await expect(item.locator(".session")).toHaveCSS("transform", "none");
     const after = await title.evaluate((el) => {
       const s = getComputedStyle(el);
       return { width: el.clientWidth, scroll: el.scrollWidth, padding: s.paddingRight, overflow: s.textOverflow };
@@ -418,22 +424,26 @@ test.describe("the separated rows", () => {
     await showSidebar(page);
     const item = row(page, "hover keeps the age").first();
     await expect(item.locator(".session-body")).toHaveClass(/has-sub/);
-    const before = await item.evaluate((el) => {
-      const title = el.querySelector(".session-title")?.getBoundingClientRect();
-      const meta = el.querySelector(".session-meta")?.parentElement?.getBoundingClientRect();
-      const sub = el.querySelector(".session-sub")?.getBoundingClientRect();
-      return title && meta && sub ? { width: title.width, titleBottom: title.bottom, metaTop: meta.top, metaRight: meta.right, subTop: sub.top, subBottom: sub.bottom } : null;
-    });
+    const before = await item.locator(".session-title").boundingBox();
     expect(before).not.toBeNull();
     await item.locator(".session").hover();
     await expect(item.locator(".session-more")).toHaveCSS("opacity", "1");
     await expect(item.locator(".session-sub .session-meta > .session-time")).toHaveCSS("opacity", "0", { timeout: 2000 });
+    await expect(item.locator(".session")).toHaveCSS("transform", "none");
     const now = await item.evaluate((el) => {
       const button = el.querySelector(".session-more")?.getBoundingClientRect();
       const title = el.querySelector(".session-title") as HTMLElement | null;
       const metaEl = el.querySelector(".session-sub .session-meta > .session-time");
       const sessionEl = el.querySelector(".session");
-      return button && title && metaEl && sessionEl ? { left: button.left, right: button.right, centre: button.top + button.height / 2, bottom: button.bottom, metaOpacity: getComputedStyle(metaEl).opacity, mask: getComputedStyle(title).maskImage, titlePadding: getComputedStyle(title).paddingRight, titleWidth: title.getBoundingClientRect().width, padding: getComputedStyle(sessionEl).paddingRight } : null;
+      const titleBox = title?.getBoundingClientRect();
+      const sub = el.querySelector(".session-sub")?.getBoundingClientRect();
+      const meta = metaEl?.parentElement?.getBoundingClientRect();
+      return button && title && titleBox && sub && meta && metaEl && sessionEl ? {
+        right: button.right, centre: button.top + button.height / 2, width: button.width,
+        titleBottom: titleBox.bottom, subCentre: sub.top + sub.height / 2, metaRight: meta.right,
+        metaOpacity: getComputedStyle(metaEl).opacity, mask: getComputedStyle(title).maskImage,
+        titlePadding: getComputedStyle(title).paddingRight, titleWidth: titleBox.width, padding: getComputedStyle(sessionEl).paddingRight,
+      } : null;
     });
     expect(now?.metaOpacity).toBe("0");
     // The title neither fades nor narrows under the pointer: it keeps its whole width and its own ellipsis.
@@ -444,10 +454,12 @@ test.describe("the separated rows", () => {
     expect(now?.padding).toBe("10px");
     // The ⋯ sits over the age at the subline's end: its glyph on that line's centre, and the box it covers
     // is the age's own right end.
-    expect(now?.centre ?? 0).toBeGreaterThan(before?.titleBottom ?? 0);
-    expect(Math.abs((now?.centre ?? 0) - (((before?.subTop ?? 0) + (before?.subBottom ?? 0)) / 2))).toBeLessThanOrEqual(1.5);
-    expect(now?.right ?? 0).toBeGreaterThanOrEqual(before?.metaRight ?? 0);
-    expect((await item.locator(".session-more").boundingBox())?.width).toBe(28);
+    // Hover may scroll the list, so all viewport coordinates come from the same frame.
+    expect(now).not.toBeNull();
+    expect(now!.centre).toBeGreaterThan(now!.titleBottom);
+    expect(Math.abs(now!.centre - now!.subCentre)).toBeLessThanOrEqual(1.5);
+    expect(now!.right).toBeGreaterThanOrEqual(now!.metaRight);
+    expect(now!.width).toBe(28);
   });
 
   test("a one-line row swaps its age for the ⋯ without moving the title", async ({ page }) => {

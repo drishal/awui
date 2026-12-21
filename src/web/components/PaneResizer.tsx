@@ -19,7 +19,8 @@ function scopeOf(handle: HTMLElement): { pane: HTMLElement; scope: HTMLElement; 
   const pane = handle.parentElement;
   const scope = handle.closest<HTMLElement>(".context-work");
   if (!pane || !scope) return null;
-  if (pane.classList.contains("side-pane")) return { pane: pane.parentElement!, scope, main: scope.querySelector<HTMLElement>('[data-pane="main"]'), inset: 0 };
+  // The intervening presence wrapper is display:contents; the actual slot carries the saved width and 12px air per side.
+  if (pane.classList.contains("side-pane")) return { pane: pane.parentElement!, scope, main: scope.querySelector<HTMLElement>('[data-pane="main"]'), inset: 24 };
   if (pane.classList.contains("context-panel") && pane.parentElement?.classList.contains("is-desktop-host")) {
     // The stationary slot carries the gutter. The face slides inside it and must not supply drag measurements.
     return { pane: pane.parentElement, scope, main: scope.querySelector<HTMLElement>('[data-pane="main"]'), inset: 24 };

@@ -3,7 +3,7 @@
 // with its own status, and a discard hides its session for good. A side question typed while the
 // parent runs is a side question: it is never steered into the parent.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { expectDraft, newChat, openChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
+import { expectDraft, newChat, openChat, openContext as openPersistentContext, send, sendAndWait, signInAndOpen } from "./helpers.js";
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -19,8 +19,8 @@ async function openContext(page: Page): Promise<void> {
   // Close the side pane, then restore Context from its header button.
   const close = sidePane(page).getByRole("button", { name: "Close the chat beside" });
   if (await close.isVisible().catch(() => false)) await close.click();
-  await page.getByRole("button", { name: /^Show chat context/ }).click();
-  await expect(rail(page)).toBeVisible();
+  // The side pane owns the shared right slot until its explicit close; the header restores Context on request.
+  await openPersistentContext(page);
   // The detail is drawn: its own heading is the one thing every chat has.
   await expect(rail(page).getByRole("heading", { name: "Active work" })).toBeVisible();
 }
@@ -186,6 +186,7 @@ test("a side approval shows Needs attention in the rail, and the row opens it", 
 test("discard hides the side chat for good, and a reload keeps the parent link and the list clean", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
+  await openPersistentContext(page);
   await command(page, "/btw a question worth discarding");
   const pane = sidePane(page);
   await expect(pane.getByTestId("side-status")).toHaveText("Idle", { timeout: 20_000 });

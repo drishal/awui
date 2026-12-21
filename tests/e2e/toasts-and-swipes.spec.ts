@@ -2,7 +2,7 @@
 // open their chat, and are dismissed by button or by a swipe on a phone) and the
 // phone session row's swipe actions.
 import { expect, test, type Page } from "@playwright/test";
-import { newChat, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
+import { newChat, openContext, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
 
 const cards = (page: Page) => page.getByTestId("notice");
 const tab = (page: Page, title: string) => page.getByRole("tablist", { name: "Open tabs" }).getByRole("tab", { name: new RegExp(title) });
@@ -122,17 +122,18 @@ test("a notice wears the dock's face — a hairline, the shared radius, and no f
   expect(face.face.rgb, "the dock's own face").toBe(face.dock);
 });
 
-test("a notice keeps its lane left of the context rail", async ({ page }) => {
+test("a notice keeps its lane left of the context panel", async ({ page }) => {
   await twoFinishInTheBackground(page, "rail lane");
+  await openContext(page);
   await expect(cards(page).first()).toBeVisible();
-  // The 40px rail reserves this lane even while Context's independent floating mirror is open.
-  const rail = await page.locator(".context-panel:not(.is-expanded)").boundingBox();
-  const stack = await page.getByTestId("toast-stack").boundingBox();
-  // The rail is a column of its own (its header, its buttons, its first rows): a notice starts where it ends.
+  // The saved column owns a reserved right lane: the stack stays wholly outside its heading and control.
+  const panel = page.locator(".context-panel.is-expanded");
+  await expect(panel).toBeVisible();
+  const rail = await panel.boundingBox();
   await expectNoticeEdge(page, "--toast-right");
+  const stack = await page.getByTestId("toast-stack").boundingBox();
   expect(stack!.x + stack!.width).toBeLessThanOrEqual(rail!.x + 1);
-  // And the rail's own control is still there to take: nothing of the stack sits over it.
-  // The visible frame offers its own Close/Pin controls while the mirrored rail is inert.
+  // And its own Close control is still there to take: nothing of the stack sits over it.
   const toggle = page.locator(".context-panel:visible .context-top button").first();
   await expect(toggle).toBeVisible();
   const button = (await toggle.boundingBox())!;
@@ -163,11 +164,11 @@ test("a notice raised on the start screen keeps its lane left of the rail once a
   // A chat opens under it and the rail mounts: the stack must move over to make room, not cover it.
   await expectNoticeEdge(page, "--toast-right");
   await page.locator(".session", { hasText: "late rail idle" }).first().click();
-  await expect(page.locator(".context-panel")).toBeVisible();
-  const rail = (await page.locator(".context-panel:not(.is-expanded)").boundingBox())!;
+  await openContext(page);
+  await expect(page.locator(".context-panel.is-expanded")).toBeVisible();
   await expect.poll(async () => {
     const current = await page.getByTestId("toast-stack").boundingBox();
-    const railNow = (await page.locator(".context-panel.is-collapsed").boundingBox())!;
+    const railNow = (await page.locator(".context-panel.is-expanded").boundingBox())!;
     return current ? current.x + current.width <= railNow.x + 1 : true;
   }).toBe(true);
 });

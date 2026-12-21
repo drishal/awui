@@ -1,6 +1,6 @@
 // The Usage heatmap of days, and the quieter action rows under a prompt and an answer.
 import { expect, test, type Locator } from "@playwright/test";
-import { newChat, sendAndWait, signInAndOpen } from "./helpers.js";
+import { newChat, openContext, sendAndWait, signInAndOpen } from "./helpers.js";
 
 const totals = (tokens: number, cost: number) => ({ input: tokens, cachedInput: 0, cacheWrite: 0, output: 0, cost, calls: tokens > 0 ? 1 : 0, unpriced: 0 });
 
@@ -144,6 +144,7 @@ test("a copied reply and transient dialogs never unpin the app frame", async ({ 
   await turn.getByRole("button", { name: "Copy reply" }).click();
   await expect(turn.getByRole("status").filter({ hasText: "Copied" })).toHaveCount(1);
   await frameIsPinned("copy live region");
+  await openContext(page);
   await page.getByRole("button", { name: "Hide chat context" }).click();
   await frameIsPinned("context rail hidden");
   await page.getByRole("button", { name: "Show chat context" }).click();
