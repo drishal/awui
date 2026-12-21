@@ -163,13 +163,39 @@ pub struct FileUpload {
 /// An epoch timestamp in milliseconds, or the time of an item's completion.
 pub type Timestamp = i64;
 
+/// A string field the server may send as an explicit JSON null when it means an empty one.
+pub(crate) fn nullable_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// A map field the server may send as an explicit JSON null when it means no entries.
+pub(crate) fn nullable_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<String, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    Ok(Option::<BTreeMap<String, V>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// A list field the server may send as an explicit JSON null when it means no entries.
+pub(crate) fn nullable_vec<'de, D, V>(deserializer: D) -> Result<Vec<V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    Ok(Option::<Vec<V>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// A project's identity and its server-side path. Clients never construct paths from it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
     pub id: String,
     /// Remote linked snapshots deliberately redact this path; an empty value means project-relative files only.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable_string")]
     pub path: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -333,7 +359,7 @@ pub struct Bootstrap {
     pub grants: Option<Vec<String>>,
     #[serde(default)]
     pub start_harness: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable_map")]
     pub model_prefs: BTreeMap<String, Value>,
     #[serde(default)]
     pub limits: Value,

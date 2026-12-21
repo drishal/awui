@@ -26,10 +26,14 @@ pub struct BrowseResult {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelCatalog {
+    #[serde(default, deserialize_with = "crate::types::nullable_vec")]
     pub models: Vec<crate::ModelInfo>,
     pub default_model: Option<crate::DefaultModel>,
+    #[serde(default, deserialize_with = "crate::types::nullable_vec")]
     pub thinking_levels: Vec<String>,
+    #[serde(default, deserialize_with = "crate::types::nullable_vec")]
     pub agents: Vec<crate::AgentInfo>,
+    #[serde(default, deserialize_with = "crate::types::nullable_vec")]
     pub permission_modes: Vec<crate::PermissionMode>,
     pub default_permission_mode: Option<String>,
 }
@@ -38,6 +42,7 @@ pub struct ModelCatalog {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DefaultModel {
+    #[serde(default, deserialize_with = "crate::types::nullable_string")]
     pub model: String,
     pub thinking_level: Option<String>,
 }
@@ -55,5 +60,21 @@ mod tests {
         assert_eq!(catalog.models.len(), 1);
         assert!(catalog.permission_modes.is_empty());
         assert!(catalog.default_model.is_none());
+    }
+
+    #[test]
+    fn null_catalog_sections_decode_as_empty_choices() {
+        let catalog: ModelCatalog = serde_json::from_str(r#"{"models":null,"thinkingLevels":null,"agents":null,"permissionModes":null,"defaultModel":null}"#).unwrap();
+        assert!(catalog.models.is_empty());
+        assert!(catalog.thinking_levels.is_empty());
+        assert!(catalog.agents.is_empty());
+        assert!(catalog.permission_modes.is_empty());
+        assert!(catalog.default_model.is_none());
+        let catalog: ModelCatalog = serde_json::from_str(r#"{"defaultModel":{"model":null,"thinkingLevel":null}}"#).unwrap();
+        assert_eq!(catalog.default_model.unwrap().model, "");
+        let workspace: crate::Workspace = serde_json::from_str(r#"{"id":"p","path":null,"name":"drishal"}"#).unwrap();
+        assert_eq!(workspace.path, "");
+        let bootstrap: crate::Bootstrap = serde_json::from_str(r#"{"version":"x","build":"b","auth":{"mode":"local","username":"u","remoteEnabled":true},"modelPrefs":null}"#).unwrap();
+        assert!(bootstrap.model_prefs.is_empty());
     }
 }

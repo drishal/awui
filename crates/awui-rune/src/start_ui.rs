@@ -877,6 +877,7 @@ impl State {
         self.start.thinking.clear();
         self.start.permission = None;
         self.start.agent = None;
+        self.start.error = None;
         let Some(client) = self.start_client() else {
             self.start.loading = false;
             self.apply_start_catalog(fixture_catalog());
@@ -928,6 +929,7 @@ impl State {
                     self.start.model_prefs = model_prefs;
                     self.start.harnesses = harnesses;
                     self.start.workspace = workspace;
+                    self.start.error = None;
                     self.load_start_config(false);
                 }
                 Err(error) => self.start.error = Some(error),
@@ -945,6 +947,7 @@ impl State {
                         self.start.workspace = Some(home);
                         }
                         self.apply_start_catalog(catalog);
+                        self.start.error = None;
                     },
                     Err(error) => self.start.error = Some(error),
                 }
@@ -1272,6 +1275,25 @@ mod tests {
         assert!(s.turns[0].answer.is_empty());
         assert!(s.messages.is_empty());
         assert!(opening_finished(&s, s.now + 0.20));
+    }
+
+    #[test]
+    fn a_successful_catalog_reload_clears_a_previous_start_error() {
+        let mut s = State::new();
+        scene(&mut s);
+        s.start.error = Some("response could not be decoded: invalid type: null, expected a string at line 1 column 73".into());
+        assert!(s.receive_start(StartReply::Catalog { seq: s.start.config_seq, result: Ok((fixture_catalog(), None)) }));
+        assert_eq!(s.start.error, None);
+    }
+
+    #[test]
+    fn a_failed_catalog_refresh_keeps_the_loaded_catalog_and_reports_the_new_error() {
+        let mut s = State::new();
+        scene(&mut s);
+        s.start.error = Some("old error".into());
+        assert!(s.receive_start(StartReply::Catalog { seq: s.start.config_seq, result: Err("catalog unavailable".into()) }));
+        assert_eq!(s.start.error.as_deref(), Some("catalog unavailable"));
+        assert!(!s.start.catalog.models.is_empty());
     }
 
     #[test]
