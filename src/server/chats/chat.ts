@@ -1734,26 +1734,29 @@ export class Chat implements CheckpointHost {
    */
   scheduleContinue(at: number | null): void {
     this.assertOpen();
-    if (at !== null && at <= Date.now()) throw new ChatError(400, "bad_continue", "That time has passed");
+    const remaining = at === null ? 0 : at - Date.now();
+    if (at !== null && remaining <= 0) throw new ChatError(400, "bad_continue", "That time has passed");
     this.clearContinue(false);
-    if (at === null) {
-      this.reducer.emit({ type: "snapshot", snapshot: this.snapshot() });
-      return;
+    if (at !== null) {
+      this.continueAt = at;
+      this.armContinue(at, remaining);
     }
-    this.continueAt = at;
-    const wait = Math.min(at - Date.now(), Chat.MAX_TIMER_MS);
-    this.continueTimer = setTimeout(() => void this.runContinue(at), wait);
+    this.reducer.emit({ type: "snapshot", snapshot: this.snapshot() });
+  }
+
+  private armContinue(at: number, remaining: number): void {
+    this.continueTimer = setTimeout(() => void this.runContinue(at), Math.min(remaining, Chat.MAX_TIMER_MS));
     // A service that outlives its last browser must not be held open by this timer.
     this.continueTimer.unref?.();
-    this.reducer.emit({ type: "snapshot", snapshot: this.snapshot() });
   }
 
   private async runContinue(at: number): Promise<void> {
     this.continueTimer = undefined;
     if (this.status === "disposed") return;
-    // setTimeout's ceiling, or a clock that moved: wait again rather than continue early.
-    if (Date.now() < at) {
-      this.scheduleContinue(at);
+    // An accepted appointment can cross its deadline while rearming; do not validate it as a new request.
+    const remaining = at - Date.now();
+    if (remaining > 0) {
+      this.armContinue(at, remaining);
       return;
     }
     this.continueAt = null;
