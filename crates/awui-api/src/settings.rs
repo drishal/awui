@@ -209,6 +209,9 @@ pub struct SettingsValues {
     pub status_place: Option<StatusPlace>,
     #[serde(default)]
     pub followup_mode: Option<FollowupMode>,
+    /// Continue interrupted runs when their chats are reopened after a server restart.
+    #[serde(default = "default_true")]
+    pub auto_resume: bool,
     pub font: Option<UiFont>,
     #[serde(default = "default_tui_icons")]
     pub tui_icons: String,

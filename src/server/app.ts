@@ -207,7 +207,7 @@ import { Routines } from "./routines.js";
 import { Heartbeats, viewOf as heartbeatViewOf } from "./heartbeats.js";
 import { RoutineRuns } from "./routine-runs.js";
 import { MAX_SIDE_CHATS, MAX_SIDE_CHATS_PER_PARENT, SideChats, type SideChatRecord } from "./side-chats.js";
-import { RESUME_TEXT, ResumeIntents } from "./resume-intent.js";
+import { autoResumeEnabled, RESUME_TEXT, ResumeIntents } from "./resume-intent.js";
 import { failRoutineRun, resolveRoutineTarget, routineNote, runRoutine } from "./routine-runner.js";
 import { cadenceProblem } from "../shared/routine-schedule.js";
 import { deliveryKey, GITHUB_SIGNATURE_HEADER, HookGate, hookMatches, hookPrompt, MAX_HOOK_BODY, MAX_HOOKS_PER_HOUR, SIGNATURE_HEADER, signatureMatches } from "./routine-webhook.js";
@@ -1485,6 +1485,7 @@ export async function createApp(deps: AppDeps) {
     }
     const who = requester(req, res);
     const saved = writeSettings(ctx, patch, req.headers["tailscale-user-login"] ? { ...who, tailscaleUser: String(req.headers["tailscale-user-login"]) } : who);
+    if (patch.autoResume === false) await resumeIntents.clear();
     // The agent list applies at once: a harness turned off stops being offered, and one turned back on is asked again
     // before the answer, so the list the dialog reads next already says whether it is available.
     if (patch.harnessOrder !== undefined || patch.harnessesOff !== undefined) {
@@ -3366,7 +3367,7 @@ export async function createApp(deps: AppDeps) {
     // A run was going when the last process stopped: its child died with it, so this
     // session carries the intent to carry on. One prompt, once, on the first open after
     // the restart — a chat nobody reopens starts nothing.
-    if (chat.sessionId && (await resumeIntents.take(chat.sessionId))) {
+    if (chat.sessionId && (await resumeIntents.take(chat.sessionId)) && autoResumeEnabled(deps.settings?.configDir ?? deps.configDir ?? null)) {
       void chat.send(RESUME_TEXT, "normal").catch((error: unknown) => log(`resume working: ${errorMessage(error)}`));
     }
     res.json(chat.snapshot());

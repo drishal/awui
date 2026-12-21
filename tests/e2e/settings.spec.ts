@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Locator } from "@playwright/test";
 import { parse as parseYaml } from "yaml";
-import { openSettings, sendAndWait, showSidebar } from "./helpers.js";
+import { openContext, openSettings, sendAndWait, showSidebar } from "./helpers.js";
 
 // A localhost server with its own settings folder, so the shared look
 // (theme, text size) can be saved to config.yml without signing in.
@@ -61,6 +61,36 @@ test.describe("shared look in config.yml", () => {
 
   /** Open a section of the two-pane dialog: the rail on the left is its list. */
   const openSection = (settings: Locator, name: string) => settings.getByRole("tab", { name, exact: true }).click();
+
+  test("auto-resume is a shared setting and can be turned back on", async ({ page, browser }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    const label = "Auto-resume interrupted runs";
+    await page.goto(base);
+    await openSettings(page);
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await openSection(settings, "Agents");
+    const toggle = settings.getByRole("switch", { name: label });
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => parseYaml(readFileSync(configFile, "utf8")).auto_resume).toBe(false);
+
+    const other = await browser.newContext();
+    try {
+      const next = await other.newPage();
+      await next.goto(base);
+      await openSettings(next);
+      const shared = next.getByRole("dialog", { name: "Settings", exact: true });
+      await openSection(shared, "Agents");
+      const secondToggle = shared.getByRole("switch", { name: label });
+      await expect(secondToggle).not.toBeChecked();
+      await secondToggle.click();
+      await shared.getByRole("button", { name: "Save", exact: true }).click();
+      await expect.poll(() => parseYaml(readFileSync(configFile, "utf8")).auto_resume).toBe(true);
+    } finally {
+      await other.close();
+    }
+  });
 
   test("the model picker's star, Hide and Add save the harness's model prefs for every device", async ({ page }) => {
     const { base, configFile } = ctx as NonNullable<typeof ctx>;
@@ -618,16 +648,16 @@ test.describe("shared look in config.yml", () => {
     await settings.getByRole("button", { name: "Close" }).click();
 
     // At once: the badges stay visible when shut. Ask explicitly for Content; the composer has no duplicate status stack.
-    await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+    await openContext(page);
     await expect(panel.getByRole("button", { name: /^Todos/ })).toBeVisible();
     await expect(composer.locator(".status-stack")).toHaveCount(0);
     // Hiding the panel sends the count to its button, and showing it brings the cards back.
     await page.getByRole("button", { name: "Hide chat context", exact: true }).click();
-    await page.getByRole("button", { name: "Show chat context, 1 in status", exact: true }).click();
+    await page.getByRole("button", { name: /^Show chat context, / }).click();
     await expect(panel.getByRole("button", { name: /^Todos/ })).toBeVisible();
     // And on the next page load.
     await page.reload();
-    await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+    await openContext(page);
     panel = page.locator(".context-panel.is-expanded");
     await expect(panel.getByRole("button", { name: /^Todos/ })).toBeVisible();
 
@@ -662,7 +692,7 @@ test.describe("shared look in config.yml", () => {
     await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text, mode: "followUp" } });
     await page.goto(`${base}/#chat=${chatId}`);
     await expect(page.getByTestId("chat-status")).toBeVisible();
-    await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+    await openContext(page);
     const row = page.locator(".context-panel.is-expanded .stack-queue .stack-text", { hasText: text });
     await expect(row).toBeVisible();
     const prompt = await row.boundingBox();

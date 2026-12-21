@@ -7,6 +7,16 @@
 // a screen nobody is looking at. An intent is one use, and goes stale after a day.
 import path from "node:path";
 import { isObj, readJson, writeJson } from "./state-file.js";
+import { readUserConfig } from "./user-config.js";
+
+/** A missing setting keeps the default; an invalid file never authorizes an automatic prompt. */
+export function autoResumeEnabled(configDir: string | null): boolean {
+  try {
+    return readUserConfig(configDir)?.config.auto_resume ?? true;
+  } catch {
+    return false;
+  }
+}
 
 /** What the run is told when its chat is reopened: the agent carries on from where it stopped. */
 export const RESUME_TEXT = "Resume working.";
@@ -66,6 +76,13 @@ export class ResumeIntents {
     if (!this.bySession.delete(sessionId)) return false;
     await writeJson(this.file, Object.fromEntries(this.bySession));
     return true;
+  }
+
+  /** Disabling auto-resume discards every pending continuation, including across restarts. */
+  async clear(): Promise<void> {
+    if (this.bySession.size === 0) return;
+    this.bySession.clear();
+    await writeJson(this.file, {});
   }
 
   /** The sessions still recorded, oldest first (a test's and logs' view). */

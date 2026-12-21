@@ -190,6 +190,7 @@ impl AppState {
         let guests = GuestStore::open(Some(guests_file_of(&options.config.state_dir)));
         let session_marks = crate::session_marks::SessionMarks::open(&options.config.state_dir);
         let resume_intents = std::sync::Arc::new(crate::resume_intents::ResumeIntents::open(&options.config.state_dir));
+        if !crate::resume_intents::enabled(options.config.config_dir.as_deref()) { resume_intents.clear(); }
         let agent_statuses = crate::agent_status::AgentStatuses::open(&options.config.state_dir);
         let handovers = crate::handover::Handovers::open(&options.config.state_dir);
         let project_icons = crate::project_icons::ProjectIcons::open(&options.config.state_dir, &options.config.home);
@@ -1917,6 +1918,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "toolStyle": c.tool_style,
         "statusPlace": c.status_place,
         "followupMode": c.followup_mode,
+        "autoResume": c.auto_resume.unwrap_or(true),
         "font": c.font,
         "autocollapseSidebar": c.autocollapse_sidebar.unwrap_or(true),
         "showStatusBar": c.show_status_bar.unwrap_or(false),
@@ -2764,7 +2766,9 @@ const RESUME_TEXT: &str = "Resume working.";
 fn resume_after_explicit_open(state: &AppState, chat: &Arc<Chat>) {
     if chat.side_meta().is_some() || chat.bot_identity().is_some() || chat.is_hidden() { return; }
     let Some(session_id) = chat.session_id() else { return };
-    if state.resume_intents().take(&session_id, now_ms() as f64) { chat.send(RESUME_TEXT); }
+    if state.resume_intents().take(&session_id, now_ms() as f64) && crate::resume_intents::enabled(state.config().config_dir.as_deref()) {
+        chat.send(RESUME_TEXT);
+    }
 }
 
 async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
@@ -3757,6 +3761,7 @@ async fn put_settings(State(state): State<AppState>, req: Request) -> Response {
             None,
         );
     }
+    if patch.get("autoResume").and_then(serde_json::Value::as_bool) == Some(false) { state.resume_intents().clear(); }
     if patch.contains_key("acpAgents") {
         let saved = state.user_config().map(|config| config.config.acp_agents).unwrap_or_default();
         let pending = state.sync_acp_agents(&saved);

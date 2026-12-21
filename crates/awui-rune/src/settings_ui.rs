@@ -797,6 +797,14 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                 )))
                 .chain(std::iter::once(toggle_row(
                     t,
+                    "auto-resume".into(),
+                    "Auto-resume interrupted runs",
+                    "Continue an interrupted run when you reopen its chat after a server restart. Turn this off to open the chat without sending a message.",
+                    draft_switch(s, values.auto_resume, "Auto-resume interrupted runs", |d, on| d.values.auto_resume = on),
+                    false,
+                )))
+                .chain(std::iter::once(toggle_row(
+                    t,
                     "delegate".into(),
                     "Agents delegate to other agents",
                     "A chat's agent can hand a task to another agent chat, watch it, stop it, and read the result back. Off: no chat is given the tools.",
@@ -1585,6 +1593,7 @@ mod tests {
         draft.values.autocollapse_sidebar = false;
         draft.values.herdr = false;
         draft.values.orchestration_enabled = false;
+        draft.values.auto_resume = false;
         let mut fields = Fields::of(&draft);
         fields.allowed_models = TextEdit::new("pi/*\nclaude/sonnet*");
         fields.denied_models = TextEdit::new("grok/*");
@@ -1595,6 +1604,7 @@ mod tests {
         assert_eq!(patch["autocollapseSidebar"], serde_json::json!(false));
         assert_eq!(patch["herdr"], serde_json::json!(false));
         assert_eq!(patch["orchestrationEnabled"], serde_json::json!(false));
+        assert_eq!(patch["autoResume"], serde_json::json!(false));
         assert_eq!(patch["orchestrationAllowedModels"], serde_json::json!(["pi/*", "claude/sonnet*"]));
         assert_eq!(patch["orchestrationDeniedModels"], serde_json::json!(["grok/*"]));
     }

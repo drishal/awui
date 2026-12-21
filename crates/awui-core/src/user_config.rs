@@ -392,6 +392,8 @@ pub struct UserConfig {
     pub status_place: Option<String>,
     /// `steer` during a run, or `queue` for after it; absent is Steer.
     pub followup_mode: Option<String>,
+    /// Continue interrupted runs when their chats are reopened after a server restart.
+    pub auto_resume: Option<bool>,
     pub font: Option<String>,
     pub herdr: Option<bool>,
     pub settle_after_days: Option<i64>,
@@ -554,6 +556,7 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.tool_style = optional_string(file, doc, "tool_style")?;
     config.status_place = optional_string(file, doc, "status_place")?;
     config.followup_mode = optional_string(file, doc, "followup_mode")?;
+    config.auto_resume = optional_bool(file, doc, "auto_resume")?;
     if config.followup_mode.as_deref().is_some_and(|value| !matches!(value, "steer" | "queue")) { return Err(type_error(file, "followup_mode", "Expected 'steer' or 'queue'")); }
     config.font = optional_string(file, doc, "font")?;
     config.herdr = optional_bool(file, doc, "herdr")?;

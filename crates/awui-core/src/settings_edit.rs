@@ -18,6 +18,7 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "toolStyle" => "tool_style",
         "statusPlace" => "status_place",
         "followupMode" => "followup_mode",
+        "autoResume" => "auto_resume",
         "font" => "font",
         "tuiIcons" => "tui_icons",
         "autocollapseSidebar" => "autocollapse_sidebar",
@@ -851,6 +852,9 @@ pub fn write_patch(
         }
         if name == "followupMode" && value.as_str().is_some_and(|mode| !matches!(mode, "steer" | "queue")) {
             return Err(SettingsError::schema("followupMode: must be steer or queue"));
+        }
+        if name == "autoResume" && !value.is_boolean() {
+            return Err(SettingsError::schema("autoResume: must be a boolean"));
         }
         if name.starts_with("normalizer") {
             check_normalizer_patch(name, value)?;

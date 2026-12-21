@@ -64,6 +64,9 @@ theme: system
 # font: system
 tui_icons: nerd
 
+# Continue an interrupted run when you reopen its chat after a server restart.
+# auto_resume: false
+
 # Fold the sidebar away in narrow windows (below 1200 px; phones use the
 # drawer anyway). A sidebar you collapsed yourself stays collapsed.
 autocollapse_sidebar: true

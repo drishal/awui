@@ -2686,6 +2686,8 @@ export interface ServerSettingsValues {
   statusPlace: StatusPlace | null;
   /** While the agent works, Enter steers (null) or queues for after this run. */
   followupMode: FollowupMode | null;
+  /** Continue interrupted runs when their sessions are reopened after a server restart. */
+  autoResume: boolean;
   /** null is the bundled font. */
   font: UiFont | null;
   autocollapseSidebar: boolean;
@@ -3103,6 +3105,7 @@ export const settingsPatchSchema = z
     toolStyle: toolStyleSchema.nullable().optional(),
     statusPlace: statusPlaceSchema.nullable().optional(),
     followupMode: followupModeSchema.nullable().optional(),
+    autoResume: z.boolean().optional(),
     font: uiFontSchema.nullable().optional(),
     autocollapseSidebar: z.boolean().optional(),
     showStatusBar: z.boolean().optional(),

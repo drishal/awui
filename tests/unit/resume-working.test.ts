@@ -88,6 +88,36 @@ describe("a session that was running at shutdown", () => {
     expect(texts(app.manager.get(reopened.chatId).snapshot())).toEqual(["persist me", RESUME_TEXT, "continue manually"]);
   });
 
+  it("opens the transcript without prompting when auto-resume is off, and never revives discarded work", async () => {
+    const resumeIntents = ResumeIntents.inMemory();
+    t = await makeTestApp({ resumeIntents, withSettings: true });
+    const agent = await signedIn(t);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: t.project })).body as { id: string };
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "persist me" });
+    await until(() => t?.manager.get(chat.chatId).status === "idle");
+    const sessionId = t.manager.get(chat.chatId).sessionId as string;
+    await agent.post(`/api/chats/${chat.chatId}/dispose`);
+
+    await resumeIntents.markMany([sessionId]);
+    const disabled = await agent.put("/api/settings").send({ autoResume: false });
+    expect(disabled.status).toBe(200);
+    expect(disabled.body.values.autoResume).toBe(false);
+    expect(resumeIntents.all()).toEqual([]);
+
+    // Even an intent still present from another version cannot send while disabled.
+    await resumeIntents.markMany([sessionId]);
+    const reopened = await agent.post("/api/chats/resume").send({ harnessId: "fake", workspaceId: ws.id, sessionId });
+    expect(reopened.status).toBe(200);
+    expect(texts(reopened.body as ChatSnapshot)).toEqual(["persist me"]);
+    expect(resumeIntents.all()).toEqual([]);
+
+    const reenabled = await agent.put("/api/settings").send({ autoResume: true });
+    expect(reenabled.body.values.autoResume).toBe(true);
+    const again = await agent.post("/api/chats/resume").send({ harnessId: "fake", workspaceId: ws.id, sessionId });
+    expect(texts(again.body as ChatSnapshot)).toEqual(["persist me"]);
+  });
+
   it("sends nothing for a session nobody reopened", async () => {
     const resumeIntents = ResumeIntents.inMemory();
     t = await makeTestApp({ resumeIntents });
