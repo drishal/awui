@@ -22,6 +22,9 @@ pub enum Reply {
     SideAction(SideAnswer),
     WorkerPlan(crate::worker_plan_ui::PlanReply),
     Open { destination: Destination, serial: u64, source: String, session: Result<Session, String> },
+    /// A sidebar row's chat opened on a worker (a resume POST can take seconds while its harness
+    /// starts), so the UI thread keeps drawing and answering Wayland while it waits.
+    RowOpen { serial: u64, row_id: String, session: Result<Session, String> },
     Handoff { source: String, target: awui_api::HarnessStatus, bootstrap: Result<awui_client::Bootstrap, String>, models: Result<Value, String>, limits: Result<Value, String> },
     Targets { source: String, own: String, bootstrap: Result<awui_client::Bootstrap, String> },
     Points { chat_id: String, result: Result<Value, String> },
@@ -203,6 +206,10 @@ impl State {
                 }
             }
             Reply::WorkerPlan(reply) => crate::worker_plan_ui::apply(self, reply),
+            Reply::RowOpen { serial, row_id, session } => {
+                if self.ops.expected[Destination::Main as usize] != serial { return; }
+                self.finish_row_open(&row_id, session);
+            }
             Reply::Open { destination, serial, source, session } => {
                 if self.ops.expected[destination as usize] != serial { return; }
                 match (destination, session) {

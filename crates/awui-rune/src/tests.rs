@@ -1137,9 +1137,18 @@ fn cached_two_provider_tabs_each_keep_their_mementos_and_readers() {
     s.rows = feed::inbox(2).into_iter().zip(&cases).map(|(mut row, (native_id, _, harness, _))| {
         row.id = (*native_id).into(); row.title = (*native_id).into(); row.harness = (*harness).into(); row.harness_id = (*harness).into(); row
     }).collect();
+    // A cold row's open runs on a worker; a cached reader is selected synchronously.
+    let mut open_row = |s: &mut State, index: usize| {
+        let cached = s.tab_lifecycle.reader(&s.rows[index].id).is_some();
+        s.open_row(index);
+        if cached { return; }
+        let reply = s.ops.rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the row's open worker answers");
+        s.ops.tx.send(reply).unwrap();
+        s.take_operations(&mut rune::Tx::default());
+    };
     for (index, (native_id, live_chat, harness, workspace)) in cases.into_iter().enumerate() {
         s.rows[index].live_chat = Some(live_chat.into());
-        s.open_row(index);
+        open_row(&mut s, index);
         assert_eq!(tab_state::canonical(s.session.as_ref().unwrap()), native_id);
         assert_eq!(s.session.as_ref().unwrap().value["harnessId"], harness);
         assert_eq!(s.session.as_ref().unwrap().value["workspace"]["path"], workspace);
@@ -1150,7 +1159,7 @@ fn cached_two_provider_tabs_each_keep_their_mementos_and_readers() {
         TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(320.0 + index as f32 * 80.0));
     }
     for (index, (native_id, _, harness, workspace)) in cases.into_iter().enumerate() {
-        s.open_row(index);
+        open_row(&mut s, index);
         assert_eq!(tab_state::canonical(s.session.as_ref().unwrap()), native_id);
         assert_eq!(s.session.as_ref().unwrap().value["harnessId"], harness);
         assert_eq!(s.session.as_ref().unwrap().value["workspace"]["path"], workspace);
@@ -1164,7 +1173,7 @@ fn cached_two_provider_tabs_each_keep_their_mementos_and_readers() {
         assert!(s.scrolled_up);
     }
     server.join().unwrap();
-    s.open_row(0);
+    open_row(&mut s, 0);
     s.close_tab(1);
     assert_eq!(tab_state::canonical(s.session.as_ref().unwrap()), "fake:one");
     assert_eq!(s.draft.text, "draft-0");

@@ -3225,37 +3225,51 @@ impl State {
             self.tab_lifecycle.save(&mut self.prefs);
             return;
         }
-        // Linked computers are opened through their proxy rather than a mistaken local resume.
-        let opened = if let Some(computer) = &row.computer {
-            let remote_id = row.id.strip_prefix('@').map(str::to_string).unwrap_or_else(|| row.id.clone());
-            awui_client::Client::new(&base).map_err(|error| error.to_string())
-                .and_then(|client| client.open_remote_session(&computer.id, &remote_id).map_err(|error| error.to_string()))
-                .and_then(|opened| {
-                    let chat = opened.get("chatId").and_then(serde_json::Value::as_str).ok_or_else(|| "The computer did not name its chat".to_string())?.to_string();
-                    let snapshot = opened.get("snapshot").cloned().unwrap_or(opened);
-                    session::Session::from_remote(&base, &chat, snapshot)
-                })
-        } else { match &row.live_chat {
-            Some(chat) => session::Session::open(&base, chat),
-            None if !row.id.is_empty() => session::Session::resume(&base, &row.harness_id, &row.workspace, &row.id),
-            None => return,
-        } };
+        // A resume POST starts a harness and can take seconds. The worker does that wait, so the
+        // UI thread keeps drawing and answering Wayland while the reply is pending.
+        if row.computer.is_none() && row.live_chat.is_none() && row.id.is_empty() { return; }
+        let row_id = row.id.clone();
+        self.ops.bump(crate::r2::Destination::Main);
+        let serial = self.ops.expected[crate::r2::Destination::Main as usize];
         eprintln!("awui: opening {} ({})", row.title, if row.live_chat.is_some() { "live" } else { "resume" });
+        self.ops.spawn(move |out| {
+            let opened = if let Some(computer) = &row.computer {
+                let remote_id = row.id.strip_prefix('@').map(str::to_string).unwrap_or_else(|| row.id.clone());
+                awui_client::Client::new(&base).map_err(|error| error.to_string())
+                    .and_then(|client| client.open_remote_session(&computer.id, &remote_id).map_err(|error| error.to_string()))
+                    .and_then(|opened| {
+                        let chat = opened.get("chatId").and_then(serde_json::Value::as_str).ok_or_else(|| "The computer did not name its chat".to_string())?.to_string();
+                        let snapshot = opened.get("snapshot").cloned().unwrap_or(opened);
+                        session::Session::from_remote(&base, &chat, snapshot)
+                    })
+            } else { match &row.live_chat {
+                Some(chat) => session::Session::open(&base, chat),
+                None if !row.id.is_empty() => session::Session::resume(&base, &row.harness_id, &row.workspace, &row.id),
+                None => return,
+            } };
+            let _ = out.send(crate::r2::Reply::RowOpen { serial, row_id, session: opened });
+        });
+    }
+
+    /// A row's open landed: adopt its reader, keep its tab mementos and apply the record. An error
+    /// says so in a toast, leaving the screen's chat where it was.
+    pub(crate) fn finish_row_open(&mut self, row_id: &str, opened: Result<session::Session, String>) {
+        let index = self.rows.iter().position(|row| row.id == row_id);
         match opened {
             Ok(opened) => {
                 self.adopt_native_session(opened);
                 let native = self.session.as_ref().map(tab_state::canonical).unwrap_or_default();
                 self.restore_tab_mementos(&native);
                 self.tab_lifecycle.save(&mut self.prefs);
-                self.ops.bump(crate::r2::Destination::Main);
-                self.open_row = Some(index);
+                self.open_row = index.or(self.open_row);
                 self.sync_tab_projection();
                 self.apply_session();
                 self.reopen_file();
             }
             Err(error) => {
                 let now = self.now;
-                eprintln!("awui: open {}: {error}", row.title);
+                let title = index.and_then(|index| self.rows.get(index)).map(|row| row.title.clone()).unwrap_or_default();
+                eprintln!("awui: open {title}: {error}");
                 self.toasts.push("open-failed", &format!("Could not open the chat: {error}"), toasts::Kind::Danger, now);
                 if self.session.is_none() { self.foreground_current_tab(); }
             }
