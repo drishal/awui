@@ -40,19 +40,23 @@ export function useFocusPulse(card: React.RefObject<HTMLElement | null>): {
     setPulsing(false);
   }, []);
 
-  // React has no animationcancel prop. Listen for both outcomes on this card alone.
+  // The CSSAnimation's finished promise is the outcome contract: fulfilment on its normal end,
+  // rejection on cancel. Both are handled; a DOM animationcancel may never reach this element.
   useLayoutEffect(() => {
-    const node = card.current;
-    if (!node || !pulsing) return;
-    const finish = (e: AnimationEvent) => {
-      if (e.target === node && e.animationName === "composer-focus-pulse") setPulsing(false);
+    if (!pulsing) return;
+    // Capture on the commit that adds the class. A later frame can miss a pulse cancelled
+    // between commit and paint, leaving no animation to clear the class.
+    const pulse = card.current?.getAnimations().find((animation) => animation instanceof CSSAnimation && animation.animationName === "composer-focus-pulse");
+    if (!pulse) {
+      setPulsing(false);
+      return;
+    }
+    let current = true;
+    const finish = () => {
+      if (current) setPulsing(false);
     };
-    node.addEventListener("animationend", finish);
-    node.addEventListener("animationcancel", finish);
-    return () => {
-      node.removeEventListener("animationend", finish);
-      node.removeEventListener("animationcancel", finish);
-    };
+    void pulse.finished.then(finish, finish);
+    return () => { current = false; };
   }, [card, pulsing]);
 
   return { pulsing, onFocus, onBlur };
