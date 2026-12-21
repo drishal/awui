@@ -445,7 +445,7 @@ pub fn pending_paste_offer(s: &State) -> Option<El> {
         row()
             .key("paste-offer")
             .w_full()
-            .max_w(ui::chat_col(s))
+            .max_w(ui::dock_col(s))
             .px(12.0)
             .py(8.0)
             .gap(8.0)

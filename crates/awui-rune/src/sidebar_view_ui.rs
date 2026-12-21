@@ -124,6 +124,8 @@ fn selection_checkbox(s: &State, index: usize) -> El {
     el().key(format!("selection-{index}")).size(16.0, 16.0).radius(5.0).fill(s.theme.surface).border(1.0, s.theme.accent).center().child(mark)
 }
 
+pub(crate) const SESSION_ROW_INSET: f32 = 10.0;
+
 pub fn session_row(s: &State, position: usize, index: usize) -> El {
     let t = &s.theme;
     let Some(r) = s.rows.get(index) else { return el() };
@@ -151,7 +153,7 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
         .key(if unified { format!("session-{}", r.id) } else { format!("session-{marker_position}") })
         .w_full()
         .h(row_height(s) - 2.0)
-        .px(10.0)
+        .px(SESSION_ROW_INSET)
         .gap(10.0)
         .center_y()
         .radius(8.0)

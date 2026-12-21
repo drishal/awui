@@ -340,7 +340,14 @@ pub fn preview(s: &State) -> Option<El> {
     let index = s.nav.hover?;
     let data = session_nav::hover_card(s)?;
     let t = &s.theme;
-    let mut card = col().key("session-preview-card").w(300.0).self_start().radius(12.0).px(12.0).py(10.0).gap(5.0).fill(t.dock()).border(1.0, t.hairline_strong()).role("tooltip").label(format!("Preview of {}", data.title)).hover_passes_below()
+    let [x, y, width, height] = rune::memo::layout_with(&format!("session-menu-anchor-{index}"), |r| r)?;
+    // The menu button is inset and centered on the row; preview beside the row, not beside the button.
+    let inset = crate::sidebar_ui::SESSION_ROW_INSET;
+    let row_top = y - (crate::appearance_ui::sidebar_row_height(s) - 2.0 - height) / 2.0;
+    let row_right = x + width + inset;
+    let root = rune::memo::layout_with("root", |r| r).unwrap_or([0.0, 0.0, 1280.0, 800.0]);
+    let w = (root[2] - 16.0).clamp(0.0, 300.0);
+    let mut card = col().key("session-preview-card").w(w).self_start().radius(12.0).px(12.0).py(10.0).gap(5.0).fill(t.dock()).border(1.0, t.hairline_strong()).role("tooltip").label(format!("Preview of {}", data.title)).hover_passes_below()
         // `session-card`'s `fade-in 0.14s ease-out`; the web unmounts it at once.
         .transition(Transition::opacity()).transition_motion(rune::Curve::tween(0.14, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
         .child(text(data.title).font(theme::row_title()).color(t.text).truncate())
@@ -357,14 +364,14 @@ pub fn preview(s: &State) -> Option<El> {
     // snaps when the preview lands instead of scaling through a frame change (the zoom). Neither shim nor
     // card takes the pointer (the web card is `pointer-events: none`), so resting on the card's edge cannot
     // steal the row's hover.
-    let anchor = rune::memo::layout_with(&format!("session-menu-anchor-{index}"), |r| r)?;
-    let root = rune::memo::layout_with("root", |r| r).unwrap_or([0.0, 0.0, 1280.0, 800.0]);
-    let last = rune::memo::layout_with("session-preview-card", |r| r).unwrap_or([0.0, 0.0, 300.0, 120.0]);
-    let w = 300.0;
-    let mut x = anchor[0] + anchor[2] + 8.0;
-    if x + w > root[0] + root[2] - 8.0 { x = (anchor[0] - 8.0 - w).max(root[0] + 8.0); }
-    let y = anchor[1].min((root[1] + root[3] - 8.0 - last[3]).max(root[1] + 8.0));
-    Some(el().key("session-preview").absolute(x, y).w(w).h(360.0).hover_passes_below().frame_motion(rune::Curve::tween(0.22, theme::EASE_OUT)).child(card))
+    let last = rune::memo::layout_with("session-preview-card", |r| r).unwrap_or([0.0, 0.0, w, 120.0]);
+    let mut left = row_right + 8.0;
+    if left + w > root[0] + root[2] - 8.0 {
+        let row_left = rune::memo::layout_with("sidebar", |r| r[0]).unwrap_or(root[0]);
+        left = (row_left - 8.0 - w).max(root[0] + 8.0);
+    }
+    let y = row_top.clamp(root[1] + 8.0, (root[1] + root[3] - 8.0 - last[3]).max(root[1] + 8.0));
+    Some(el().key("session-preview").absolute(left, y).w(w).h(360.0).hover_passes_below().frame_motion(rune::Curve::tween(0.22, theme::EASE_OUT)).child(card))
 }
 
 pub fn bulk_bar(s: &State) -> Option<El> {

@@ -15,7 +15,7 @@ use crate::unified_sidebar;
 use crate::theme;
 #[path = "sidebar_view_ui.rs"]
 mod views;
-pub(crate) use views::session_row;
+pub(crate) use views::{SESSION_ROW_INSET, session_row};
 use views::{date_head, project_head, show_more, tail};
 pub(crate) use views::harness_hue;
 use crate::ui::{SIDEBAR_W, hairline, icon, icon_button, icons};
