@@ -80,8 +80,8 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     let mut dock = col()
         .key("dock")
         .w_full()
-        .pl(if phone { 8.0 } else { 20.0 })
-        .pr(if phone { 8.0 } else { 28.0 })
+        .px(if phone { 8.0 } else { ui::CHAT_GUTTER })
+        .pr(if phone { 8.0 } else { ui::CHAT_GUTTER + ui::CHAT_SCROLL_GUTTER })
         .pb(if phone { 8.0 } else { 14.0 })
         .pt(SCRIM_H)
         .items_center()
@@ -272,7 +272,7 @@ fn limit_card(s: &State) -> Option<El> {
             .key("limit-recovery")
             .role("status")
             .w_full()
-            .max_w(ui::chat_col(s))
+            .max_w(ui::dock_col(s))
             .radius(12.0)
             .clip_rounded(12.0)
             .fill(theme::srgb_mix(t.card(), t.warn, 0.09))
@@ -425,7 +425,7 @@ pub(crate) fn stack_card(s: &State, t: &Theme, key: &str) -> El {
     col()
         .key(key.to_string())
         .w_full()
-        .max_w(ui::chat_col(s))
+        .max_w(ui::dock_col(s))
         .radius(12.0)
         .clip_rounded(12.0)
         .fill(t.card())
@@ -454,7 +454,7 @@ fn status_stack(s: &State) -> Option<El> {
         return None;
     }
     // `stack-grow`: the stack fades in where it belongs over 0.18 s on `--ease-out`, never moving or growing, and goes at once.
-    let mut stack = col().key("status-stack").w_full().max_w(ui::chat_col(s)).gap(6.0).growth(GrowthSpec::default())
+    let mut stack = col().key("status-stack").w_full().max_w(ui::dock_col(s)).gap(6.0).growth(GrowthSpec::default())
         .transition(Transition::opacity())
         .transition_motion(theme::ENTER, rune::Anim::INSTANT)
         .transition_opacity_motion(theme::ENTER, rune::Anim::INSTANT);
@@ -1167,7 +1167,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let mut card = col()
         .key("composer-card")
         .w_full()
-        .max_w(ui::chat_col(s))
+        .max_w(ui::dock_col(s))
         .gap(0.0)
         .px(14.0)
         .pt(if appearance_ui::compact(s) { 8.0 } else { 12.0 })

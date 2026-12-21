@@ -793,6 +793,9 @@ fn hover_card_status_line_wraps_inside_the_card() {
     s.rows[index].subtitle = long.into();
     let rt = runtime(s);
     let card = by_key(&rt, "session-preview-card");
+    let row = rt.elements().into_iter().find(|e| e.role == "button" && e.label.as_deref().is_some_and(|label| label.contains(long))).expect("the hovered session row");
+    assert!((card.rect[0] - row.rect[0] - row.rect[2] - 8.0).abs() < 1.0, "preview sits beside the entire row");
+    assert!((card.rect[1] - row.rect[1]).abs() < 1.0, "preview starts at the row's top edge");
     // The row draws the same subtitle as its own truncated subline; the card's copy is the one inside the card.
     let inside = |e: &&rune::runtime::ElementInfo| e.rect[1] >= card.rect[1] && e.rect[1] < card.rect[1] + card.rect[3] && e.rect[0] >= card.rect[0];
     let line = rt.elements().into_iter().filter(|e| e.text.as_deref() == Some(long)).find(|e| inside(&e)).expect("the card's status line");

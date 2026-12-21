@@ -5,7 +5,7 @@ use rune::{Color, El, Transition, col, el, row, text};
 use crate::appearance_ui;
 use crate::model::{Request, RequestKind};
 use crate::theme::{self, Theme};
-use crate::ui::{chat_col, icon, icons, narrow};
+use crate::ui::{dock_col, icon, icons};
 use crate::State;
 
 /// Native's quiet word (about 105) plus the two decisions (about 166) and three 8 px gaps.
@@ -315,7 +315,7 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
     let card = el()
         .key(format!("req-{}", r.id))
         .w_full()
-        .max_w(if narrow() { f32::INFINITY } else { chat_col(s) })
+        .max_w(dock_col(s))
         .radius(16.0)
         .padding(1.0)
         .fill(th.warn.alpha(0.40))
@@ -330,7 +330,7 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
     match awui_view::approval::queue_depth(pending) {
         0 => card,
         depth => {
-            let mut stack = col().key(format!("req-stack-{}", r.id)).w_full().max_w(if narrow() { f32::INFINITY } else { chat_col(s) });
+            let mut stack = col().key(format!("req-stack-{}", r.id)).w_full().max_w(dock_col(s));
             if depth > 1 {
                 stack = stack.child(sheet(th, 0.92, -13.0).opacity(0.7).key(format!("req-sheet-2-{}", r.id)));
             }

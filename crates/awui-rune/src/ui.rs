@@ -118,6 +118,12 @@ pub(crate) fn header_expand(s: &State) -> bool {
 /// (960 comfortable, 1400 wide, unbounded full), else the comfortable default.
 pub(crate) fn chat_col(s: &State) -> f32 { s.chat_width_px }
 
+// Desktop chat contents share the web thread's 20 px inner gutter on each side of the width cap.
+pub(crate) const CHAT_GUTTER: f32 = 20.0;
+pub(crate) const CHAT_SCROLL_GUTTER: f32 = 8.0;
+
+pub(crate) fn dock_col(s: &State) -> f32 { chat_col(s) - 2.0 * CHAT_GUTTER }
+
 /// The web's font stacks (`tokens.css`): bundled Inter/JetBrains Mono first, system fonts in the
 /// second, the Symbols fonts last in both for private-use glyphs. One source for the app's
 /// opening families and the Font setting's runtime switch.
@@ -1115,17 +1121,17 @@ pub(crate) fn rail_label(prompt: &str) -> String {
     }
 }
 
+fn turn_rail_height(s: &State, height: f32) -> f32 {
+    (s.turns.len() as f32 * 16.0 - 4.0).max(12.0).min(height * 0.7)
+}
+
 /// The turn rail: a thin column of ticks for a long chat, one per prompt, the viewport's current one lit.
-fn turn_rail(s: &State) -> El {
+fn turn_rail(s: &State, height: f32) -> El {
     // The web rail is the chat column's right gutter, centred vertically with 4 px gaps
     // (`conversation.css`: absolute, right 8px, top 50%, translateY(-50%), gap 4px, max-height 70%).
     // `.rail-mark` is a 26 px column ending at the tick's right edge; the marks stack on 12 px
     // rows with a 4 px gap. The column is a bounded viewport of its own so a long chat's marks stay
     // inside the frame; the web scrolls the same overflow.
-    let marks = s.turns.len() as f32;
-    let content = (marks * 16.0 - 4.0).max(12.0);
-    let cap = rune::memo::layout_with("stage", |rect| rect[3]).map_or(f32::MAX, |height| height * 0.7);
-    let height = content.min(cap);
     let mut rail = col().key("turn-rail").w(26.0).h(height).gap(4.0).items_start().justify_center().pr(4.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
     let latest = crate::transcript_nav::active_id(s);
@@ -1228,7 +1234,7 @@ fn transcript(s: &State, reserve: f32) -> El {
         .max_w(chat_col(s))
         .grow(1.0)
         .min_h(0.0)
-        .px(20.0)
+        .px(CHAT_GUTTER)
         // While the find bar floats over the top, the transcript keeps its clearance at the top so the first row
         // does not open under the card (the web's 40 px thread inset holds its find bar).
         .pt(if s.find.open { crate::find_ui::CLEARANCE } else { 24.0 })
@@ -1237,19 +1243,7 @@ fn transcript(s: &State, reserve: f32) -> El {
         .on_scroll_offset(viewport_scroll(s))
         .child(turns);
 
-    if !rail {
-        return col().w_full().grow(1.0).min_h(0.0).items_center().child(scroll);
-    }
-    // The rail sits outside the scroller, so it does not scroll away — the closest Rune has to
-    // the web's absolutely placed rail in the conversation's right gutter. Centring the pair
-    // keeps the column where it was and puts the rail just beside it.
-    row()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .items_center()
-        .child(scroll)
-        .child(turn_rail(s))
+    transcript_column(s, scroll, rail)
 }
 
 /// Emit a scroll position with its emitting session's native ID, not a borrowed `State`.
@@ -1271,7 +1265,7 @@ fn real_transcript(s: &State, _reserve: f32) -> El {
         .max_w(chat_col(s))
         .grow(1.0)
         .min_h(0.0)
-        .px(20.0)
+        .px(CHAT_GUTTER)
         .pt(if s.find.open { crate::find_ui::CLEARANCE } else { 24.0 })
         // The dock clearance lives in the virtual list's tail row (transcript_rows::element):
         // padding here would not extend the list's scrollable height, and the last line
@@ -1280,13 +1274,19 @@ fn real_transcript(s: &State, _reserve: f32) -> El {
         .scroll(ScrollSpec::stick_bottom())
         .on_scroll_offset(viewport_scroll(s))
         .child(turns_face(s));
-    // A column, so the scroller's `grow` is a share of a bounded height and it clips to it.
-    let stage = col().w_full().grow(1.0).min_w(0.0).min_h(0.0).items_center().child(scroll);
-    if s.turns.len() < RAIL_MIN_PROMPTS || !rail_fits() {
-        return stage;
+    transcript_column(s, scroll, s.turns.len() >= RAIL_MIN_PROMPTS && rail_fits())
+}
+
+fn transcript_column(s: &State, scroll: El, rail: bool) -> El {
+    // Reserve the same desktop scrollbar gutter as the web, even before there is overflow.
+    let mut column = col().key("transcript-column").w_full().grow(1.0).min_w(0.0).min_h(0.0)
+        .pr(if narrow() { 0.0 } else { CHAT_SCROLL_GUTTER }).items_center().child(scroll);
+    // A rail floats in the gutter; adding a chapter must not shove either chat edge sideways.
+    if rail && let Some([_, _, w, h]) = rune::memo::layout_with("transcript-column", |rect| rect) {
+        let height = turn_rail_height(s, h);
+        column = column.child(turn_rail(s, height).absolute((w - 28.0).max(0.0), (h - height) / 2.0));
     }
-    // The rail sits outside the scroller so it does not scroll away; centring the pair keeps the column put.
-    row().w_full().grow(1.0).min_h(0.0).items_center().child(stage.h_full()).child(turn_rail(s))
+    column
 }
 
 /// The chosen session's arriving turns fade in on the curves every surface shares (the web's

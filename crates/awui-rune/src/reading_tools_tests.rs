@@ -58,6 +58,23 @@ fn width(rt: &Runtime<State>, key: &str) -> f32 {
     rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map_or(-1.0, |e| e.rect[2])
 }
 
+#[test]
+fn desktop_transcript_and_composer_share_edges_with_or_without_the_rail() {
+    for (viewport, cap) in [(1280.0, crate::ui::CHAT_COL), (1568.0, crate::ui::CHAT_COL), (1280.0, f32::INFINITY)] {
+        for count in [2, 4] {
+            let turns = (0..count).map(|i| turn(&format!("u{i}"), "A prompt", "A reply")).collect();
+            let mut rt = runtime_with(turns, (viewport, 800.0));
+            rt.update(|s, _| s.chat_width_px = cap);
+            settle(&mut rt, 40);
+            let elements = rt.elements();
+            let rect = |key| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is missing")).rect;
+            let turns = rect("turns");
+            let dock = rect("composer-card");
+            assert!((turns[0] - dock[0]).abs() < 1.0 && (turns[2] - dock[2]).abs() < 1.0, "at {viewport}px, cap {cap}, {count} prompts: turns {turns:?}, dock {dock:?}");
+        }
+    }
+}
+
 fn labels(rt: &Runtime<State>) -> Vec<String> {
     rt.elements().into_iter().filter_map(|e| e.label).collect()
 }
