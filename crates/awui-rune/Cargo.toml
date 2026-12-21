@@ -61,8 +61,9 @@ codegen-units = 4
 
 # A quicker build for installing the client on this machine: no cross-crate LTO, more codegen units and incremental
 # reuse. Measured on this machine: a one-line edit rebuilds in ~13 s against ~98 s for `--release` (thin LTO), and a frame
-# costs the same (4.0 ms p50 on the start screen). `cargo build --profile fast`, best with `RUSTFLAGS='-C link-arg=-fuse-ld=mold'`
-# (mold is not in the devenv yet; the default linker works, just slower). `--release` stays the shipped profile.
+# costs the same (4.0 ms p50 on the start screen). Use `./setup.sh --fast` or `just rune`, best with
+# `RUSTFLAGS='-C link-arg=-fuse-ld=mold'` (mold is not in the devenv yet; the default linker works, just slower).
+# `--release` stays the shipped profile and the default for `setup.sh --rune`.
 [profile.fast]
 inherits = "release"
 lto = false

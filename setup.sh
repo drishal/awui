@@ -5,10 +5,11 @@
 #                         the user service (Linux)
 #   ./setup.sh --update   ask up front whether to restart, then git pull, rebuild, relink, restart, and rebuild awui-rune when installed
 #   ./setup.sh --debug    build the debug profile instead of release (with install or --update)
+#   ./setup.sh --fast     use the fast release-codegen profile for awui-rune (no cross-crate LTO)
 #   ./setup.sh --rune     also build the desktop client and link ~/.local/bin/awui-rune (with install or
 #                         --update); when awui is already installed, builds and links only the client
 #
-# Builds are release unless --debug is given.
+# Both build the release profile (including thin LTO for awui-rune) unless --debug or --fast is given.
 #
 # The desktop client is awui-rune, its own cargo workspace: only --rune installs it, and once it is
 # installed (~/.local/bin/awui-rune or awui-rune on PATH) --update rebuilds and relinks it too.
@@ -51,11 +52,13 @@ usage() {
 
 MODE=install
 DEBUG=0
+FAST=0
 RUNE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --update) MODE=update ;;
     --debug) DEBUG=1 ;;
+    --fast) FAST=1 ;;
     --rune) RUNE=1 ;;
     -h | --help) usage; exit 0 ;;
     *)
@@ -95,6 +98,9 @@ TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 if [ "$DEBUG" = 1 ]; then
   BIN="${AWUI_SERVE_BIN:-$TARGET_DIR/debug/awui-serve}"
   RUNE_BIN="$ROOT/crates/awui-rune/target/debug/awui-rune"
+elif [ "$FAST" = 1 ]; then
+  BIN="${AWUI_SERVE_BIN:-$TARGET_DIR/release/awui-serve}"
+  RUNE_BIN="$ROOT/crates/awui-rune/target/fast/awui-rune"
 else
   BIN="${AWUI_SERVE_BIN:-$TARGET_DIR/release/awui-serve}"
   RUNE_BIN="$ROOT/crates/awui-rune/target/release/awui-rune"
@@ -121,6 +127,7 @@ has_rune() { [ "$RUNE" = 1 ] || [ -e "$LOCAL_BIN/awui-rune" ] || command -v awui
 build_rune() {
   has_rune || return 0
   local profile="--release"
+  [ "$FAST" = 1 ] && profile="--profile fast"
   [ "$DEBUG" = 1 ] && profile=""
   say "Building the desktop client (awui-rune)"
   in_toolchain "cd crates/awui-rune && cargo build $profile"
