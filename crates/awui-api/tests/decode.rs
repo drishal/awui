@@ -2,7 +2,7 @@
 //! These are not invented response shapes: the fake harness asked for a tool, edit,
 //! recall and approval, and the SSE bytes came from the same server connection.
 use awui_api::{
-    Bootstrap, ChatEvent, ChatItem, ChatSnapshot, ChatStatus, SessionsOverview, StreamEvent,
+    Bootstrap, ChatEvent, ChatItem, ChatSnapshot, ChatStatus, ServerSettings, SessionsOverview, StreamEvent,
 };
 use serde_json::Value;
 
@@ -14,8 +14,21 @@ fn fixture(name: &str) -> &'static str {
         "complete" => include_str!("fixtures/chat-complete.json"),
         "request" => include_str!("fixtures/chat-request.json"),
         "answered" => include_str!("fixtures/chat-answered.json"),
+        "settings" => include_str!("fixtures/settings-current.json"),
         _ => panic!("unknown fixture {name}"),
     }
+}
+
+#[test]
+fn real_server_settings_accept_its_absent_role_list() {
+    let settings: ServerSettings = serde_json::from_str(fixture("settings")).expect("Node settings response");
+    assert!(settings.values.orchestration_roles.is_empty());
+    assert_eq!(settings.values.chat_width, Some(awui_api::ChatWidth::Wide));
+    assert!(settings.env_overrides.is_empty());
+    assert!(settings.can_restart);
+    assert!(settings.editable && settings.writable);
+    assert_eq!(settings.values.port, 4783);
+    assert_eq!(settings.values.host.as_str(), "0.0.0.0");
 }
 
 #[test]
