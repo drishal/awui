@@ -1,7 +1,7 @@
 // A continuation scheduled for a usage limit's reset: the timer is the server's,
 // so it fires with no browser open, and a prompt of the user's own, a stop, or a
 // cancel calls it off.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatSnapshot } from "../../src/shared/protocol.js";
 import { CONTINUE_TEXT } from "../../src/shared/limit-stop.js";
 import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
@@ -42,6 +42,30 @@ describe("a continuation after a usage limit", () => {
     await until(() => prompts().includes(CONTINUE_TEXT));
     expect(live().snapshot().continueAt).toBeNull();
     await until(() => live().status === "idle");
+  });
+
+  it("rearms an early wake even when the clock reaches the deadline during that wake", async () => {
+    const { live, prompts } = await setUp();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const start = Date.now();
+    const at = start + 150;
+    const now = vi.spyOn(Date, "now").mockReturnValue(start);
+    try {
+      live().scheduleContinue(at);
+      now.mockReturnValue(at).mockReturnValueOnce(at - 1);
+      vi.advanceTimersByTime(150);
+      expect(live().snapshot().continueAt).toBe(at);
+      expect(prompts()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(live().snapshot().continueAt).toBeNull();
+      // Settle the fake harness before returning it to the real clock for fixture teardown.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(live().status).toBe("idle");
+      expect(prompts()).toEqual([CONTINUE_TEXT]);
+    } finally {
+      now.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("is called off by a prompt of the user's own, or by a cancel", async () => {
