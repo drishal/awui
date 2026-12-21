@@ -434,6 +434,12 @@ impl Adapter for OpenCodeAdapter {
             // never raised is not stacked twice (`raised` decides).
             reopen_requests(&state);
         }
+        // A deferred resume seeds the file's transcript and starts in `starting`. The open
+        // itself already read the catalog, session and messages above, so this open is ready:
+        // the settle moves the chat to `idle`, as every other adapter does for a deferred open.
+        if options.deferred {
+            let _ = state.events.send(HarnessEvent::Settled);
+        }
         (Box::new(OpenCodeChat { shared:state }),rx)
     }
 }
@@ -1490,6 +1496,25 @@ mod tests {
         until(|| chat.status()==crate::chats::Status::Idle && answered(&chat,"You chose Spaces")).await;
         assert_eq!(scene.state()["replies"].as_array().map_or(0,|answers|answers.iter().filter(|answer|answer["kind"]=="form").count()),1,"one user answer produces one native reply");
         assert_eq!(chat.items().into_iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==id).and_then(|item|item["outcome"].as_str().map(str::to_string)).as_deref(),Some("Chose “Spaces”"));
+    }
+
+    /// A resumed chat opens on the stored transcript and starts in `starting`; the adapter's
+    /// deferred open must settle it to `idle`, or the screen stays "Starting OpenCode" for good
+    /// and a shutdown records it as interrupted work it never ran.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_deferred_resume_settles_to_idle() {
+        let scene=Scene::new("opencode-deferred");
+        let first=scene.chat(None);
+        first.send("hello opencode");
+        until(|| done_with(&first,"Echo: hello opencode")).await;
+        let native=first.session_id().unwrap().split_once(':').unwrap().1.to_string();
+        first.dispose("done");
+        let history=scene.adapter.history(scene.path(),&native);
+        assert!(!history.is_empty(),"the stored transcript seeds the deferred open");
+        let resumed=scene.chats.create_with(&scene.adapter,scene.workspace(),Some(&native),history);
+        until(|| resumed.status()==crate::chats::Status::Idle).await;
+        assert!(answered(&resumed,"hello opencode"),"the file's transcript is still on screen");
+        resumed.dispose("done");
     }
 
     #[tokio::test(flavor="multi_thread",worker_threads=4)]

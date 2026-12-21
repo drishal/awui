@@ -518,6 +518,9 @@ pub struct HermesChat {
     ready: Arc<(Mutex<bool>, Condvar)>,
     events: UnboundedSender<HarnessEvent>,
     adapter: Arc<HermesAdapter>,
+    /// This chat opened on a stored transcript while its link was still starting; the resume
+    /// handshake settles it to `idle` once, so the screen does not stay "Starting" for good.
+    deferred: bool,
 }
 
 impl HermesChat {
@@ -647,7 +650,13 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
             Err(_) => Err("hermes panicked while opening".to_string()),
         };
         match outcome {
-            Ok(()) => self.mark_ready(),
+            Ok(()) => {
+                self.mark_ready();
+                // A deferred resume seeds the store's transcript and starts in `starting`; the
+                // resume handshake answered, so this chat is ready. A turn the server already
+                // had running sends its own Busy and settles on its own.
+                if self.deferred { self.emit(HarnessEvent::Settled); }
+            }
             Err(error) => {
                 if error == "not_found" {
                     self.notice(NoticeLevel::Error, "Hermes refused to reopen this session (not_found). The gateway will not mount chats an older awui saved (source webui). Open it from the Hermes TUI, or start a new chat.");
@@ -2145,7 +2154,7 @@ impl Adapter for HermesAdapter {
 
     fn replays_on_open(&self) -> bool { true }
 
-    fn open(&self, resume: Option<&str>, cwd: &Path, _options: OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+    fn open(&self, resume: Option<&str>, cwd: &Path, options: OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (events, rx) = tokio::sync::mpsc::unbounded_channel();
         let adapter = Arc::new(HermesAdapter {
             id: self.id.clone(),
@@ -2167,6 +2176,7 @@ impl Adapter for HermesAdapter {
             ready: Arc::new((Mutex::new(false), Condvar::new())),
             events,
             adapter: Arc::clone(&adapter),
+            deferred: options.deferred,
         });
         let cwd_text = cwd.to_string_lossy().to_string();
         let resume = resume.map(str::to_string);
@@ -2432,6 +2442,7 @@ mod tests {
             ready: Arc::new((Mutex::new(false), Condvar::new())),
             events: tokio::sync::mpsc::unbounded_channel().0,
             adapter: Arc::new(HermesAdapter::new()),
+            deferred: false,
         };
         chat.on_event(&json!({ "type": "message.start" }));
         chat.on_event(&json!({ "type": "message.delta", "payload": { "text": "Hi" } }));
