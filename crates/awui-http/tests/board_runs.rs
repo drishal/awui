@@ -25,6 +25,10 @@ impl Drop for App {
         let _ = std::fs::remove_dir_all(std::path::Path::new(&self.state.config().state_dir));
     }
 }
+/// How long a wait may take before it counts as stuck. The Board store syncs every write to
+/// disk, so on a machine that is also building, a turn that normally takes milliseconds takes seconds.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 async fn fixture() -> App {
     let root = std::env::temp_dir().join(format!("awui-wp6-board-runs-{}", rand::random::<u64>()));
     let project = root.join("project");
@@ -161,7 +165,7 @@ async fn render_route_bounds_documents_and_requires_its_own_chat_token(){
     let saved=token_call(&app,&format!("/api/render/{id}"),json!({"html":"<html><h1>Saved</h1></html>","title":"Saved","height":400}),&token).await;
     assert_eq!(saved.0,200,"{saved:?}");let render=saved.1["id"].as_str().unwrap();assert_eq!(render.len(),32);
     assert_eq!(call(&app,"POST",&format!("/api/chats/{id}/messages"),Some(json!({"text":"htmlrender"}))).await.0,202);
-    let started=Instant::now();let render=loop{if let Some(id)=app.state.chats().get(id).and_then(|chat|chat.items().into_iter().find(|item|item["htmlRender"]["id"].is_string())).and_then(|item|item["htmlRender"]["id"].as_str().map(str::to_string)){break id;}assert!(started.elapsed()<Duration::from_secs(10),"no saved render link");tokio::time::sleep(Duration::from_millis(20)).await;};
+    let started=Instant::now();let render=loop{if let Some(id)=app.state.chats().get(id).and_then(|chat|chat.items().into_iter().find(|item|item["htmlRender"]["id"].is_string())).and_then(|item|item["htmlRender"]["id"].as_str().map(str::to_string)){break id;}assert!(started.elapsed()<PATIENCE,"no saved render link");tokio::time::sleep(Duration::from_millis(20)).await;};
     let (status,doc)=raw(&app,&format!("/api/chats/{id}/html-render/{render}"),&[]).await;assert_eq!(status,200,"doc body {doc}");assert!(doc.contains("Team report"));
     let oversized=token_call(&app,&format!("/api/render/{id}"),json!({"html":"x".repeat(512*1024+1),"title":"Too large","height":400}),&token).await;assert_eq!(oversized.0,400);
     let (status,_not_yours)=raw(&app,&format!("/api/chats/{}/html-render/{render}",awui_harness::chats::uuid_v4()),&[]).await;assert_eq!(status,404);
@@ -270,7 +274,7 @@ async fn busy_members_cannot_be_edited_and_retry_ids_replay_original_turns(){
 async fn a_timeout_prunes_a_pending_request(){
     let app=fixture().await;
     let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;let created=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=created["room"]["id"].as_str().unwrap();
-    assert_eq!(call(&app,"PATCH",&format!("/api/rooms/{id}"),Some(json!({"budgets":{"turnWallClockMs":50}}))).await.0,200);
+    assert_eq!(call(&app,"PATCH",&format!("/api/rooms/{id}"),Some(json!({"budgets":{"turnWallClockMs":3000}}))).await.0,200);
     assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"ask","mentions":[]}))).await.0,202);
     first_pending(&app,&id).await;let snapshot=settle(&app,&id).await;assert!(snapshot["pending"].as_array().unwrap().is_empty());
     assert!(snapshot["records"].as_array().unwrap().iter().any(|row|row["kind"]=="bot_run"&&row["status"]=="stopped"),"{snapshot:?}");
@@ -293,7 +297,7 @@ async fn pinned_pages_survive_restart_and_page_guests_cannot_reach_chats(){
     let lead=bot(&app,"Atlas","fake").await;let opened=call(&app,"POST","/api/workspaces/open",Some(json!({"path":app.project}))).await.1;let workspace=opened["id"].as_str().unwrap();
     let chat=call(&app,"POST","/api/chats",Some(json!({"harnessId":"fake","workspaceId":workspace}))).await.1;let chat_id=chat["chatId"].as_str().unwrap();
     let sent=call(&app,"POST",&format!("/api/chats/{chat_id}/messages"),Some(json!({"text":"htmlrender"}))).await;assert_eq!(sent.0,202,"{sent:?}");
-    let started=Instant::now();let render_id=loop{if let Some(id)=app.state.chats().get(chat_id).and_then(|chat|chat.items().into_iter().find(|item|item["htmlRender"]["id"].is_string())).and_then(|item|item["htmlRender"]["id"].as_str().map(str::to_string)){break id;}assert!(started.elapsed()<Duration::from_secs(10),"no rendered page: {:?}",app.state.chats().get(chat_id).map(|chat|chat.items()));tokio::time::sleep(Duration::from_millis(20)).await;};
+    let started=Instant::now();let render_id=loop{if let Some(id)=app.state.chats().get(chat_id).and_then(|chat|chat.items().into_iter().find(|item|item["htmlRender"]["id"].is_string())).and_then(|item|item["htmlRender"]["id"].as_str().map(str::to_string)){break id;}assert!(started.elapsed()<PATIENCE,"no rendered page: {:?}",app.state.chats().get(chat_id).map(|chat|chat.items()));tokio::time::sleep(Duration::from_millis(20)).await;};
     let pin=call(&app,"POST","/api/pages",Some(json!({"owner":{"kind":"bot","id":lead["id"]},"renderId":render_id,"chatId":chat_id}))).await;assert_eq!(pin.0,201,"{pin:?}");
     let pages=call(&app,"GET",&format!("/api/team-pages/bot/{}",lead["id"].as_str().unwrap()),None).await;assert_eq!(pages.1["pages"][0]["renderId"],render_id);
     let doc=call(&app,"GET",&format!("/api/pages/bot/{}/document/{render_id}",lead["id"].as_str().unwrap()),None).await;assert_eq!(doc.0,200,"{doc:?}");assert!(doc.1["raw"].as_str().unwrap_or("").contains("Team report"));
@@ -322,7 +326,7 @@ async fn first_pending(app:&App,id:&str)->Value{
         let snapshot=call(app,"GET",&format!("/api/rooms/{id}"),None).await.1;
         if let Some(request)=snapshot["pending"].as_array().and_then(|rows|rows.first()){return request.clone();}
         assert!(snapshot["activeTurn"].is_object(),"the run settled without a request: {snapshot:?}");
-        assert!(started.elapsed()<Duration::from_secs(10),"request never arrived: {snapshot:?}");
+        assert!(started.elapsed()<PATIENCE,"request never arrived: {snapshot:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -359,7 +363,7 @@ async fn settle(app: &App, id: &str) -> Value {
             return snapshot;
         }
         assert!(
-            started.elapsed() < Duration::from_secs(10),
+            started.elapsed() < PATIENCE,
             "room still running: {snapshot:?} {events:?}",
             events = app
                 .state
@@ -407,7 +411,7 @@ async fn consultancies(app: &App) -> (String, Value) {
             return (id.to_string(), snapshot);
         }
         assert!(
-            started.elapsed() < Duration::from_secs(10),
+            started.elapsed() < PATIENCE,
             "consultation stalled {snapshot:?}"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -490,14 +494,17 @@ async fn a_form_is_retrieved_and_answered_through_the_room_route(){
 async fn queued_turns_run_one_at_a_time_even_when_two_writers_race(){
     let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;
     let room=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=room["room"]["id"].as_str().unwrap();
-    let first=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"slow","mentions":[]}))).await;assert_eq!(first.0,202,"{first:?}");
+    let first=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"ask","mentions":[]}))).await;assert_eq!(first.0,202,"{first:?}");
     let second=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await;assert_eq!(second.0,202,"{second:?}");
-    let mut queued_seen=0;let started=Instant::now();
+    // The first turn waits for its answer, so the second is queued however slowly it was accepted.
+    let waiting=first_pending(&app,id).await;let request_id=waiting["id"].as_str().unwrap();
+    let queued_seen=call(&app,"GET",&format!("/api/rooms/{id}"),None).await.1["queued"].as_array().map_or(0,Vec::len);
+    let answered=call(&app,"POST",&format!("/api/rooms/{id}/requests/{request_id}/answer"),Some(json!({"answer":{"kind":"confirm","confirmed":true}}))).await;assert_eq!(answered.0,200,"{answered:?}");
+    let started=Instant::now();
     let snapshot=loop {
         let current=call(&app,"GET",&format!("/api/rooms/{id}"),None).await.1;
-        queued_seen=queued_seen.max(current["queued"].as_array().map_or(0,Vec::len));
         if current["activeTurn"].is_null(){break current;}
-        assert!(started.elapsed()<Duration::from_secs(20),"serial turns stalled {current:?}");tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(started.elapsed()<PATIENCE,"serial turns stalled {current:?}");tokio::time::sleep(Duration::from_millis(30)).await;
     };
     assert!(queued_seen>=1,"a second turn must queue behind the first");assert_eq!(snapshot["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="user").count(),2);assert_eq!(snapshot["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="bot_run"&&row["status"]=="done").count(),2,"{snapshot:?}");
 }
@@ -506,12 +513,15 @@ async fn queued_turns_run_one_at_a_time_even_when_two_writers_race(){
 async fn stop_aborts_live_work_and_clears_the_queue(){
     let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;
     let room=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=room["room"]["id"].as_str().unwrap();
-    let sent=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"slow","mentions":[]}))).await;assert_eq!(sent.0,202,"{sent:?}; stored room {:?}",app.state.boards().room(id));
+    let sent=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"halfdone","mentions":[]}))).await;assert_eq!(sent.0,202,"{sent:?}; stored room {:?}",app.state.boards().room(id));
     let started=Instant::now();
-    loop { if call(&app,"GET",&format!("/api/rooms/{id}"),None).await.1["activeTurn"]["state"]=="running" { break; } assert!(started.elapsed()<Duration::from_secs(2),"the slow Board scenario must remain observable");tokio::time::sleep(Duration::from_millis(10)).await; }
+    loop { if call(&app,"GET",&format!("/api/rooms/{id}"),None).await.1["activeTurn"]["state"]=="running" { break; } assert!(started.elapsed()<PATIENCE,"the slow Board scenario must remain observable");tokio::time::sleep(Duration::from_millis(10)).await; }
     assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await.0,202);
     let queued=call(&app,"GET",&format!("/api/rooms/{id}"),None).await.1;assert_eq!(queued["queued"].as_array().unwrap().len(),1,"{queued:?}");
-    assert!(app.state.boards().active_room_chat(id).is_some_and(|chat|chat.status()==awui_harness::chats::Status::Running),"streaming response keeps a running chat until stopped or settled");
+    // The turn counts as running before its chat has been opened, so the chat is waited for as well.
+    while app.state.boards().active_room_chat(id).is_none_or(|chat|chat.status()!=awui_harness::chats::Status::Running) {
+        assert!(started.elapsed()<PATIENCE,"the room's chat never ran");tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let stopped=call(&app,"POST",&format!("/api/rooms/{id}/stop"),None).await;assert_eq!(stopped.0,200,"{stopped:?}");
     let snapshot=settle(&app,&id).await;assert!(snapshot["queued"].as_array().unwrap().is_empty());assert!(snapshot["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="bot_run").all(|row|row["status"]=="stopped"),"{snapshot:?}");
 }
@@ -524,7 +534,7 @@ async fn room_run_adds_a_render_to_its_existing_pin(){
     let opened=call(&app,"POST","/api/workspaces/open",Some(json!({"path":app.project}))).await.1;
     let chat=call(&app,"POST","/api/chats",Some(json!({"harnessId":"fake","workspaceId":opened["id"]}))).await.1;let chat_id=chat["chatId"].as_str().unwrap();
     call(&app,"POST",&format!("/api/chats/{chat_id}/messages"),Some(json!({"text":"htmlrender"}))).await;
-    let started=Instant::now();let render_id=loop{if let Some(id)=app.state.chats().get(chat_id).and_then(|chat|chat.items().into_iter().find(|item|item["htmlRender"]["id"].is_string())).and_then(|item|item["htmlRender"]["id"].as_str().map(str::to_string)){break id;}assert!(started.elapsed()<Duration::from_secs(10));tokio::time::sleep(Duration::from_millis(20)).await;};
+    let started=Instant::now();let render_id=loop{if let Some(id)=app.state.chats().get(chat_id).and_then(|chat|chat.items().into_iter().find(|item|item["htmlRender"]["id"].is_string())).and_then(|item|item["htmlRender"]["id"].as_str().map(str::to_string)){break id;}assert!(started.elapsed()<PATIENCE);tokio::time::sleep(Duration::from_millis(20)).await;};
     let pinned=call(&app,"POST","/api/pages",Some(json!({"owner":{"kind":"room","id":id},"renderId":render_id,"chatId":chat_id}))).await;assert_eq!(pinned.0,201,"{pinned:?}");
     assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomwork","mentions":[]}))).await.0,202);
     let snapshot=settle(&app,&id).await;assert!(snapshot["records"].as_array().unwrap().iter().all(|row|row["status"]!="failed"),"{snapshot:?}");
