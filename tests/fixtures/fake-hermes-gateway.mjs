@@ -401,7 +401,14 @@ server.on("upgrade", (req, socket) => {
   });
   socket.on("data", readFrames((text) => {
     try {
-      handle(JSON.parse(text));
+      const parsed = JSON.parse(text);
+      // The owner checks types: a fence or a row id written as 5.0 is a float to it, and is refused. JavaScript
+      // reads both spellings as one number, so the check is on the text.
+      if (/"(expected_revision|expected_generation|execution_generation|target_message_id)":-?\d+\.\d/.test(text)) {
+        socket.write(frame(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, error: { code: 4001, message: "invalid_params", data: { reason: "invalid_params" } } })));
+        return;
+      }
+      handle(parsed);
     } catch {
       // Not a frame we understand; the real owner would answer invalid_params.
     }
