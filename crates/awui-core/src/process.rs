@@ -75,6 +75,17 @@ fn kill_descendants(pid: u32) {
     let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
 }
 
+/// Run a slow synchronous call (a harness starting, a prompt it has to accept) from async code without
+/// holding up the runtime: the other tasks on this worker move to another thread first. Without it one
+/// harness taking seconds to open stalled every unrelated request that shared its worker.
+/// Outside a runtime, and on the single-threaded one most tests use, it just runs.
+pub fn blocking<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
+
 /// Start a long-lived child from the one thread that never ends. Linux ties a child's "parent died"
 /// signal (`PR_SET_PDEATHSIG`) to the *thread* that started it, not to the process, and tokio retires
 /// an idle blocking thread after ten seconds. Grok sets that signal for itself, so a chat opened from

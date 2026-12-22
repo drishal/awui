@@ -1,6 +1,7 @@
 //! One live chat as the server keeps it (`src/server/chats/chat.ts`): the items a
 //! client draws, the event log every stream replays from, and the status of the
 //! run. It draws what the adapter states and nothing else.
+use awui_core::process::blocking;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -609,12 +610,12 @@ impl Chat {
 
     /// The slash commands the harness offers, as the chat's own list.
     pub fn commands(&self) -> Vec<Value> {
-        self.live.commands().into_iter().filter(|command| command.get("name").and_then(Value::as_str) != Some("rewind-to")).collect()
+        blocking(|| self.live.commands()).into_iter().filter(|command| command.get("name").and_then(Value::as_str) != Some("rewind-to")).collect()
     }
 
     /// Re-read the models the harness offers and say the config that follows.
     pub fn refresh_models(&self) -> Value {
-        if self.live.refresh_models() {
+        if blocking(|| self.live.refresh_models()) {
             self.refreshed.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let config = self.config_json();
@@ -787,7 +788,7 @@ impl Chat {
         // The ring and the context panel are drawn while the run goes, not only once it settles:
         // a harness that knows the window reports it at the prompt, as the reference's does.
         self.refresh_context();
-        self.live.prompt_with_images(text.to_string(), source, images);
+        blocking(|| self.live.prompt_with_images(text.to_string(), source, images));
     }
 
     /// Replace the prompt at `turn` (1-based among the user's prompts) and everything after it:
@@ -817,7 +818,7 @@ impl Chat {
             state.stream_item = None;
             state.disposed_reason = None;
         }
-        if !self.live.rewind(turn,text.to_string()) {
+        if !blocking(|| self.live.rewind(turn,text.to_string())) {
             // Ordinary stand-ins keep their transcript-copy rewind; a native adapter either
             // performed /rewind-to already or must not be offered this in-place operation.
             if self.harness_id != "fake" && self.harness_id != "fake-b" { return Err((422,"rewind_failed")) }
@@ -860,7 +861,7 @@ impl Chat {
             state.links = Default::default();
             state.queue = Default::default();
         }
-        self.live.stop();
+        blocking(|| self.live.stop());
         self.clear_continue(true);
         let mut stopped = None;
         if let Ok(mut state) = self.state.lock()
@@ -1052,8 +1053,7 @@ impl Chat {
         self.clear_continue(false);
         if let Ok(mut state) = self.state.lock() {
             state.status = Status::Disposed;
-            self.live.stop();
-            self.live.dispose();
+            blocking(|| { self.live.stop(); self.live.dispose(); });
             state.disposed_reason = Some(reason.to_string());
             state.run_started_at = None;
         }
@@ -1161,7 +1161,7 @@ impl Chat {
                 state.current_model = Some(model.to_string());
             }
         }
-        if (wants_model || wants_thinking || wants_agent || changed_mode) && !self.live.set_config(patch) {
+        if (wants_model || wants_thinking || wants_agent || changed_mode) && !blocking(|| self.live.set_config(patch)) {
             return Err((422, "config_rejected"));
         }
         let config = self.config_json();
@@ -1349,7 +1349,7 @@ impl Chat {
         // The reference's `Chat.rename`: a harness that declares no native rename refuses it,
         // so the route can answer 400 instead of claiming a title the agent never took.
         if !self.capabilities.supports_rename { return Err((400, "unsupported")) }
-        let _ = self.live.rename(name);
+        let _ = blocking(|| self.live.rename(name));
         if let Ok(mut state) = self.state.lock() {
             if state.status == Status::Disposed {
                 return Err((409, "disposed"));
@@ -2998,7 +2998,7 @@ impl Chats {
     /// An owned agent's internal child: no browser/render/orchestration credentials, and an
     /// explicitly enforced read-only open when launch.access asks for it.
     pub fn create_bare(&self, adapter: &dyn Adapter, workspace: WorkspaceInfo, read_only: bool) -> Arc<Chat> {
-        let mut options = adapter.open_options(std::path::Path::new(&workspace.path));
+        let mut options = blocking(|| adapter.open_options(std::path::Path::new(&workspace.path)));
         options.read_only = read_only;
         options.tool_env = Some(Vec::new());
         options.deferred = false;
@@ -3049,8 +3049,8 @@ impl Chats {
     /// if another chat claimed it while the seed was written, attach to that chat instead.
     pub fn create_seeded(&self,adapter:&dyn Adapter,workspace:WorkspaceInfo,native:&str,read_only:bool)->Arc<Chat>{
         if let Some(existing)=self.live_for(adapter.id(),native) {return existing;}
-        let history=adapter.history(std::path::Path::new(&workspace.path),native);
-        let mut options=adapter.open_options(std::path::Path::new(&workspace.path));
+        let history=blocking(|| adapter.history(std::path::Path::new(&workspace.path),native));
+        let mut options=blocking(|| adapter.open_options(std::path::Path::new(&workspace.path)));
         options.read_only=read_only&&adapter.capabilities().supports_read_only_open;
         self.attach_or_create(adapter,workspace,native,history,Some(options)).0
     }
@@ -3078,7 +3078,7 @@ impl Chats {
         // still use the adapter's defaults; no handler can accidentally turn a child writable.
         let chat_id = crate::chats::uuid_v4();
         let mut options = options.unwrap_or_else(|| {
-            let mut options = adapter.open_options(std::path::Path::new(&workspace.path));
+            let mut options = blocking(|| adapter.open_options(std::path::Path::new(&workspace.path)));
             if let Some(hook) = self.tool_env_hook.get().and_then(|hook| hook()) {
                 let env = options.tool_env.get_or_insert_with(Vec::new);
                 for (name, value) in hook {
@@ -3093,7 +3093,7 @@ impl Chats {
         }
         let orchestration_token = options.tool_env.as_ref().and_then(|env| env.iter().find(|(name, _)| name == "AWUI_ORCH_TOKEN").map(|(_, token)| token.clone()));
         options.deferred = resume.is_some() && !history.is_empty();
-        let (live, mut rx) = adapter.open(resume,std::path::Path::new(&workspace.path),options.clone());
+        let (live, mut rx) = blocking(|| adapter.open(resume,std::path::Path::new(&workspace.path),options.clone()));
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let checkpoint_native = std::sync::Arc::new(Mutex::new(resume.map(str::to_string)));
         let checkpoints = self.checkpoint_service.as_ref().map(|service| {
@@ -3233,7 +3233,7 @@ impl Chats {
         let seed = crate::handoff::to_seed(&source.items(),Some(source.title()),snapshot.get("todos").and_then(Value::as_array).cloned().unwrap_or_default(),None,None,false);
         if seed.is_empty() { return Err("There is nothing to carry over yet".into()); }
         let native = adapter.seed_session(std::path::Path::new(&source.workspace.path),&seed)?;
-        let history = adapter.history(std::path::Path::new(&source.workspace.path),&native);
+        let history = blocking(|| adapter.history(std::path::Path::new(&source.workspace.path),&native));
         let fresh = self.create_with(adapter,source.workspace.clone(),Some(&native),history);
         let mut patch = serde_json::Map::new();
         let config = source.config_json();

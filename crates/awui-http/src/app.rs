@@ -6898,7 +6898,7 @@ async fn chat_git(
         Ok(mut reading) => {
             // The direnv state rides along in the same answer (the composer's direnv row),
             // so the page needs no second fetch for it.
-            let direnv = awui_core::direnv::state_of(std::path::Path::new(&chat.workspace.path));
+            let direnv = awui_core::process::blocking(|| awui_core::direnv::state_of(std::path::Path::new(&chat.workspace.path)));
             if let Some(object) = reading.as_object_mut() {
                 object.insert(
                     "direnv".to_string(),
@@ -6910,7 +6910,7 @@ async fn chat_git(
         // A folder that is not a repository is a reading, not a refusal: the reference
         // answers `status: null` with 200, and the composer draws "no changes" from it.
         Err(_) => {
-            let direnv = awui_core::direnv::state_of(std::path::Path::new(&chat.workspace.path));
+            let direnv = awui_core::process::blocking(|| awui_core::direnv::state_of(std::path::Path::new(&chat.workspace.path)));
             Json(json!({ "status": null, "direnv": if direnv.is_empty() { Value::Null } else { serde_json::to_value(&direnv).unwrap_or(Value::Null) } })).into_response()
         }
     }
