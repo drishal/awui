@@ -1860,7 +1860,15 @@ export function Conversation({
 
   // Follow growth, not resize notifications or content folding back above the end.
   const followHeight = useRef(0);
-  const follow = useCallback((el: HTMLDivElement) => { if (el.scrollHeight > followHeight.current) el.scrollTop = el.scrollHeight; followHeight.current = el.scrollHeight; }, []);
+  /** Where the view last stood, so a scroll event can tell the reader going back from the reply growing. */
+  const lastTop = useRef(0);
+  const follow = useCallback((el: HTMLDivElement) => {
+    if (el.scrollHeight > followHeight.current) {
+      el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop;
+    }
+    followHeight.current = el.scrollHeight;
+  }, []);
   const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
   // Land a glide; if the reply grew while it ran, cover the rest instantly.
@@ -1931,11 +1939,16 @@ export function Conversation({
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const away = distance > PIN_DISTANCE_PX;
+    const back = el.scrollTop < lastTop.current - 1;
+    lastTop.current = el.scrollTop;
+    // A scroll to the end is reported a frame later, and a fast reply has grown past it by then. Only the reader
+    // going back leaves the end: read as that, the growth stopped the view following for the rest of the reply.
+    if (away && pinned.current && !back && !jumpingRef.current) return follow(el);
     if (away) travelling.current = false;
     pinned.current = !travelling.current && !away;
     if (jumpingRef.current) armSettle();
     setShowJump(!pinned.current && !jumpingRef.current);
-  }, [armSettle]);
+  }, [armSettle, follow]);
 
   const jump = useCallback(() => {
     const el = scroller.current;
