@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DeferredLiveChat } from "../../src/server/harness/deferred.js";
 import { ORCH_INSTRUCTIONS } from "../../src/server/orchestration/tools.js";
@@ -29,7 +29,8 @@ beforeEach(() => {
     agentDir: null,
     sessionDir: null,
     home,
-    env: { ...process.env, FAKE_OMP_STATE: state, PI_CODING_AGENT_DIR: "/belongs/to/pi" },
+    // HOME too: the stand-in writes its session files under it, and must never reach the real ~/.omp.
+    env: { ...process.env, HOME: home, FAKE_OMP_STATE: state, PI_CODING_AGENT_DIR: "/belongs/to/pi" },
   });
 });
 
@@ -75,10 +76,11 @@ describe("omp adapter (scripted omp)", () => {
     await until(() => chat.status === "idle" && chat.snapshot().items.length >= 2);
     const id = live.nativeId as string;
     await live.dispose();
-    const bucket = path.join(home, ".omp", "agent", "sessions", "-old-name");
-    mkdirSync(bucket, { recursive: true });
-    const file = path.join(bucket, `2026-01-01T00-00-00-000Z_${id}.jsonl`);
-    writeFileSync(file, `${JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-01-01T00:00:00.000Z", cwd: project })}\n`);
+    const sessions = path.join(home, ".omp", "agent", "sessions");
+    const [folder] = readdirSync(sessions) as [string];
+    renameSync(path.join(sessions, folder), path.join(sessions, "-old-name"));
+    const [name] = readdirSync(path.join(sessions, "-old-name")) as [string];
+    const file = path.join(sessions, "-old-name", name);
     const { live: again } = await openChat(id);
     expect(again.nativeId).toBe(id);
     const args = readState().spawns.at(-1)?.args ?? [];
@@ -112,7 +114,7 @@ describe("omp adapter (scripted omp)", () => {
   });
 
   it("opens a read-only chat with only the reading tools, after config.yml's own arguments", async () => {
-    adapter = new OmpAdapter({ command: script, args: ["--no-skills"], agentDir: null, sessionDir: null, home, env: { ...process.env, FAKE_OMP_STATE: state } });
+    adapter = new OmpAdapter({ command: script, args: ["--no-skills"], agentDir: null, sessionDir: null, home, env: { ...process.env, HOME: home, FAKE_OMP_STATE: state } });
     expect(adapter.capabilities.supportsReadOnlyOpen).toBe(true);
     const live = await adapter.openChat({ cwd: project, readOnly: true });
     open.push(live);
@@ -136,7 +138,7 @@ describe("omp adapter (scripted omp)", () => {
   });
 
   it("adds config.yml's arguments to each chat child, before the --cwd awui sets", async () => {
-    adapter = new OmpAdapter({ command: script, args: ["--no-skills", "--verbose"], agentDir: null, sessionDir: null, home, env: { ...process.env, FAKE_OMP_STATE: state } });
+    adapter = new OmpAdapter({ command: script, args: ["--no-skills", "--verbose"], agentDir: null, sessionDir: null, home, env: { ...process.env, HOME: home, FAKE_OMP_STATE: state } });
     await openChat();
     const args = readState().spawns[0]?.args ?? [];
     expect(args.slice(0, 2)).toEqual(["--mode", "rpc-ui"]);
@@ -376,7 +378,7 @@ describe("omp adapter (scripted omp)", () => {
     const nativeId = await bigSession();
     await adapter.shutdown();
     expect(liveOmpChildren()).toBe(0);
-    adapter = new OmpAdapter({ command: script, agentDir: null, sessionDir: null, home, env: { ...process.env, FAKE_OMP_STATE: state, FAKE_OMP_V1: "1" } });
+    adapter = new OmpAdapter({ command: script, agentDir: null, sessionDir: null, home, env: { ...process.env, HOME: home, FAKE_OMP_STATE: state, FAKE_OMP_V1: "1" } });
     const ws: WorkspaceInfo = { id: "w", path: project, name: "proj" };
     // The session lister (omp acp) stays up by design; only the chat's own process must go.
     await adapter.listSessions(project);
@@ -425,7 +427,7 @@ describe("omp adapter (scripted omp)", () => {
       agentDir: null,
       sessionDir: null,
       home,
-      env: { ...process.env, FAKE_OMP_STATE: state, FAKE_OMP_CONTEXT: "extension" },
+      env: { ...process.env, HOME: home, FAKE_OMP_STATE: state, FAKE_OMP_CONTEXT: "extension" },
     });
     const { chat } = await openChat();
     expect(chat.snapshot().context).toEqual({ tokens: 1200, window: 200000, percent: 0.6 });
@@ -523,7 +525,7 @@ describe("firstPrompt", () => {
   });
 
   it("asks omp's session lease whether another omp holds a session, and says no when it cannot tell", async () => {
-    const held = new OmpAdapter({ command: script, agentDir: null, sessionDir: null, home, env: { ...process.env, FAKE_OMP_STATE: state, FAKE_OMP_HELD: "01a1c595-held" } });
+    const held = new OmpAdapter({ command: script, agentDir: null, sessionDir: null, home, env: { ...process.env, HOME: home, FAKE_OMP_STATE: state, FAKE_OMP_HELD: "01a1c595-held" } });
     expect(await held.heldElsewhere("01a1c595-held")).toBe(true);
     expect(await held.heldElsewhere("01a1c595-free")).toBe(false);
     const missing = new OmpAdapter({ command: path.join(home, "no-such-omp"), agentDir: null, sessionDir: null, home, env: process.env });
