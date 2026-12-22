@@ -20,6 +20,8 @@ struct Entry {
     mtime_ns: i128,
     bytes: usize,
     items: Arc<Vec<Value>>,
+    /// The pictures the items name: a hit is only good while the image store still has them.
+    images: Vec<String>,
     meta_cwd: Option<String>,
 }
 
@@ -30,7 +32,23 @@ pub struct CachedTranscript {
     pub meta_cwd: Option<String>,
 }
 
-fn stamp(file: &Path) -> Option<(u64, i128)> {
+/// A file's size and mtime. Taken before the read it stands for: a file that grows during the
+/// read is then kept under the older stamp and misses, never a short transcript under the new one.
+pub type Stamp = (u64, i128);
+
+/// The ids of every picture reference (`{id, mimeType}`) inside the items.
+fn image_ids(value: &Value, into: &mut Vec<String>) {
+    match value {
+        Value::Array(items) => for item in items { image_ids(item, into); },
+        Value::Object(fields) => {
+            if let (Some(Value::String(id)), Some(Value::String(_))) = (fields.get("id"), fields.get("mimeType")) { into.push(id.clone()); }
+            for field in fields.values() { image_ids(field, into); }
+        }
+        _ => {}
+    }
+}
+
+pub fn stamp(file: &Path) -> Option<Stamp> {
     let metadata = file.metadata().ok()?;
     let mtime_ns = metadata
         .modified()
@@ -55,6 +73,7 @@ impl TranscriptCache {
         let (size, mtime_ns) = stamp(file)?;
         let mut held = self.entries.lock().ok()?;
         let at = held.iter().position(|entry| entry.path == file && entry.size == size && entry.mtime_ns == mtime_ns)?;
+        if !awui_core::image_store::still_stored(&held[at].images) { held.remove(at); return None; }
         // A hit is the newest use: move it to the back so eviction takes the coldest first.
         let entry = held.remove(at);
         let out = CachedTranscript { items: (*entry.items).clone(), meta_cwd: entry.meta_cwd.clone() };
@@ -62,15 +81,16 @@ impl TranscriptCache {
         Some(out)
     }
 
-    /// Store a transcript under the file stamp it was read from. An item set over the byte
+    /// Store a transcript under the stamp taken before it was read. An item set over the byte
     /// cap is never stored; storing past either cap evicts the coldest entries first.
-    pub fn put(&self, file: &Path, items: Vec<Value>, meta_cwd: Option<String>) {
-        let Some((size, mtime_ns)) = stamp(file) else { return };
+    pub fn put(&self, file: &Path, (size, mtime_ns): Stamp, items: Vec<Value>, meta_cwd: Option<String>) {
         let bytes = serde_json::to_string(&items).map(|text| text.len()).unwrap_or(usize::MAX);
         if bytes > MAX_BYTES { return; }
+        let mut images = Vec::new();
+        for item in &items { image_ids(item, &mut images); }
         let Ok(mut held) = self.entries.lock() else { return };
         held.retain(|entry| entry.path != file);
-        held.push(Entry { path: file.to_path_buf(), size, mtime_ns, bytes, items: Arc::new(items), meta_cwd });
+        held.push(Entry { path: file.to_path_buf(), size, mtime_ns, bytes, items: Arc::new(items), images, meta_cwd });
         let mut total: usize = held.iter().map(|entry| entry.bytes).sum();
         while held.len() > MAX_ENTRIES || total > MAX_BYTES {
             let evicted = held.remove(0);
@@ -89,9 +109,9 @@ pub fn get(file: &Path) -> Option<CachedTranscript> {
     global().get(file)
 }
 
-/// Store a transcript in the shared cache under its file stamp.
-pub fn put(file: &Path, items: Vec<Value>, meta_cwd: Option<String>) {
-    global().put(file, items, meta_cwd);
+/// Store a transcript in the shared cache under the stamp taken before it was read.
+pub fn put(file: &Path, stamp: Stamp, items: Vec<Value>, meta_cwd: Option<String>) {
+    global().put(file, stamp, items, meta_cwd);
 }
 
 #[cfg(test)]
@@ -111,7 +131,7 @@ mod tests {
     fn a_hit_needs_the_same_size_and_mtime() {
         let cache = TranscriptCache::new();
         let file = scratch("a.jsonl", "one");
-        cache.put(&file, vec![json!({"kind": "user", "text": "one"})], Some("/w".to_string()));
+        cache.put(&file, stamp(&file).unwrap(), vec![json!({"kind": "user", "text": "one"})], Some("/w".to_string()));
         let hit = cache.get(&file).expect("the stored stamp hits");
         assert_eq!(hit.items[0]["text"], "one");
         assert_eq!(hit.meta_cwd.as_deref(), Some("/w"));
@@ -120,12 +140,34 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_grew_while_it_was_read_misses() {
+        let cache = TranscriptCache::new();
+        let file = scratch("grew.jsonl", "one");
+        let before = stamp(&file).unwrap();
+        std::fs::write(&file, "one\ntwo").unwrap();
+        cache.put(&file, before, vec![json!("one")], None);
+        assert!(cache.get(&file).is_none(), "the short transcript is not the grown file's");
+    }
+
+    #[test]
+    fn a_transcript_whose_picture_is_gone_is_read_again() {
+        let cache = TranscriptCache::new();
+        let file = scratch("picture.jsonl", "x");
+        let kept = awui_core::image_store::remember_image("image/png", "aGVsZCBwaWN0dXJl").unwrap();
+        cache.put(&file, stamp(&file).unwrap(), vec![json!({"kind": "user", "images": [kept]})], None);
+        assert!(cache.get(&file).is_some(), "the picture can still be served");
+        let gone = json!({"id": "0".repeat(32), "mimeType": "image/png"});
+        cache.put(&file, stamp(&file).unwrap(), vec![json!({"kind": "user", "images": [gone]})], None);
+        assert!(cache.get(&file).is_none(), "an evicted picture means a fresh read, which stores it again");
+    }
+
+    #[test]
     fn the_cache_evicts_past_sixteen_entries() {
         let cache = TranscriptCache::new();
         let mut files = Vec::new();
         for at in 0..(MAX_ENTRIES + 1) {
             let file = scratch(&format!("f{at}.jsonl"), "x");
-            cache.put(&file, vec![json!(at)], None);
+            cache.put(&file, stamp(&file).unwrap(), vec![json!(at)], None);
             files.push(file);
         }
         assert!(cache.get(&files[0]).is_none(), "the coldest entry is evicted");

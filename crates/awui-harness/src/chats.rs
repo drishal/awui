@@ -2875,6 +2875,8 @@ pub struct Chats {
     /// App-owned adapters provide their live, read-only account listing to their own chats.
     adapters: Mutex<std::collections::HashMap<String, Arc<dyn Adapter>>>,
     by_id: Mutex<Vec<Arc<Chat>>>,
+    /// Held over a saved session's check-and-create, so two opens never start two writers.
+    open_lock: Mutex<()>,
     overview: Arc<OverviewSink>,
     /// The server's own handle, set once it has one: a chat that delegates starts its child
     /// through the same service the orchestration endpoint uses.
@@ -2914,6 +2916,7 @@ impl Chats {
             adapters: Mutex::new(Default::default()),
             normalizer: std::sync::OnceLock::new(),
             by_id: Mutex::new(Vec::new()),
+            open_lock: Mutex::new(()),
             overview: Arc::new(OverviewSink {
                 tx: overview,
                 log: Mutex::new(Vec::new()),
@@ -3013,6 +3016,26 @@ impl Chats {
         self.create_with_options(adapter, workspace, resume, history, None)
     }
 
+    /// The one way to open a saved session after reading its record off the async threads: the
+    /// chat that opened it meanwhile, or a new one. The lookup and the creation are one step, so
+    /// a native session never gets two writers. `true` says this call created the chat.
+    pub fn attach_or_create(&self, adapter: &dyn Adapter, workspace: WorkspaceInfo, native: &str, history: Vec<Value>, options: Option<crate::types::OpenChat>) -> (Arc<Chat>, bool) {
+        let _open = self.open_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = self.live_for(adapter.id(), native).filter(|chat| chat.status() != Status::Disposed) { return (existing, false); }
+        (self.create_with_options(adapter, workspace, Some(native), history, options), true)
+    }
+
+    /// Swap a chat's child for a fresh one on the same session. `None` when the chat was closed,
+    /// replaced or given work since the caller looked: there is nothing idle left to restart.
+    pub fn replace(&self, old: &Arc<Chat>, adapter: &dyn Adapter, native: &str, history: Vec<Value>) -> Option<Arc<Chat>> {
+        let _open = self.open_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.get(&old.chat_id)?;
+        if !matches!(old.status(), Status::Idle | Status::Error) { return None; }
+        old.dispose("Restarted");
+        self.remove(&old.chat_id);
+        Some(self.create_with(adapter, old.workspace.clone(), Some(native), history))
+    }
+
     /// A hidden reader must run read-only, even though it is not shown as a side chat.
     pub fn create_read_only(&self, adapter: &dyn Adapter, workspace: WorkspaceInfo) -> Arc<Chat> {
         self.create_bare(adapter,workspace,true)
@@ -3025,12 +3048,17 @@ impl Chats {
         let history=adapter.history(std::path::Path::new(&workspace.path),native);
         let mut options=adapter.open_options(std::path::Path::new(&workspace.path));
         options.read_only=read_only&&adapter.capabilities().supports_read_only_open;
-        self.create_with_options(adapter,workspace,Some(native),history,Some(options))
+        self.attach_or_create(adapter,workspace,native,history,Some(options)).0
     }
 
     /// A side question receives no awui tools and uses read-only mode when the harness supports it.
     pub fn create_side_read_only(&self, adapter: &dyn Adapter, workspace: WorkspaceInfo, resume: Option<&str>, history: Vec<Value>) -> Arc<Chat> {
-        self.create_with_options(adapter, workspace, resume, history, Some(crate::types::OpenChat { read_only: adapter.capabilities().supports_read_only_open, ..Default::default() }))
+        self.create_with_options(adapter, workspace, resume, history, Some(Self::side_options(adapter)))
+    }
+
+    /// How every side chat opens, new or saved.
+    pub fn side_options(adapter: &dyn Adapter) -> crate::types::OpenChat {
+        crate::types::OpenChat { read_only: adapter.capabilities().supports_read_only_open, ..Default::default() }
     }
 
     /// One native-session writer and pump for every kind of open, including a bare owned child.
