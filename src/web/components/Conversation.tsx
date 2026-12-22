@@ -32,7 +32,7 @@ import {
   type WorkSegment,
 } from "../turns.js";
 import { Dot } from "./Dot.js";
-import { useLeave, useNow } from "../hooks.js";
+import { useDismiss, useLeave, useNow, usePane } from "../hooks.js";
 import { callDuration, isScriptCall, TOOK_AFTER_MS, toolSentence } from "../../shared/tool-row.js";
 import { testProgress } from "../../shared/output-facts.js";
 import { withoutImageNotes } from "../../shared/image-note.js";
@@ -887,6 +887,11 @@ function Answer({
   // that is often at the bottom of the conversation.
   const moreButton = useRef<HTMLButtonElement>(null);
   const [at, setAt] = useState<DOMRect | null>(null);
+  // Kept mounted, at the box it opened from, through its exit.
+  const menu = usePane(at);
+  const menuBox = useRef<HTMLDivElement>(null);
+  // Focus stays on the button when the list opens, so Escape is heard on the page rather than inside the list.
+  useDismiss(menuBox, at !== null, () => setAt(null), { escape: true, escapeFocus: () => moreButton.current?.focus() });
   return (
     <div className={`answer${arrival}${item.streaming ? " is-streaming" : ""}`} data-testid="answer" {...press}>
       {sheet ? <ActionSheet title={timing ? `Reply · ${timing}` : "Reply"} actions={sheetActions} onClose={() => setSheet(false)} /> : null}
@@ -910,7 +915,7 @@ function Answer({
           {/* The rest leave the row: five more 32px buttons made seven, and seven quiet icons read as a toolbar over
               the reply. They are one ⋯ away, in the same list the sidebar's row menus use. */}
           {more.length > 0 ? (
-            <div className="menu answer-menu">
+            <div className="menu answer-menu" ref={menuBox}>
               <button
                 ref={moreButton}
                 type="button"
@@ -923,30 +928,27 @@ function Answer({
               >
                 <IconMore size={14} />
               </button>
-              {at ? (
+              {menu.render && menu.value ? (
                 <>
-                  <div className="menu-backdrop" aria-hidden="true" onClick={() => setAt(null)} />
+                  {at ? <div className="menu-backdrop" aria-hidden="true" onClick={() => setAt(null)} /> : null}
                   <ul
-                    className="menu-list answer-menu-list"
+                    className={`menu-list answer-menu-list${at ? "" : " is-leaving"}`}
                     role="menu"
                     aria-label="More actions for this reply"
                     style={{
                       position: "fixed",
-                      left: Math.max(8, Math.min(at.left, window.innerWidth - 240)),
+                      left: Math.max(8, Math.min(menu.value.left, window.innerWidth - 240)),
+                      // .menu-list hangs from its trigger's right edge; with a left as well, a fixed list would
+                      // stretch from here to the edge of the window.
+                      right: "auto",
                       maxHeight: "min(360px, calc(100vh - 16px))",
                       overflowY: "auto",
                       // Under half the screen the list hangs below the row; lower down, where a reply's actions usually
                       // sit, it rises above them. top must be "auto" in that case: .menu-list's CSS top would
                       // otherwise keep the fixed list below the viewport.
-                      ...(at.top > window.innerHeight / 2
-                        ? { top: "auto", bottom: window.innerHeight - at.top + 6 }
-                        : { top: at.bottom + 6, bottom: "auto" }),
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key !== "Escape") return;
-                      e.stopPropagation();
-                      setAt(null);
-                      moreButton.current?.focus();
+                      ...(menu.value.top > window.innerHeight / 2
+                        ? { top: "auto", bottom: window.innerHeight - menu.value.top + 6 }
+                        : { top: menu.value.bottom + 6, bottom: "auto" }),
                     }}
                   >
                     {more.map((action) => (
