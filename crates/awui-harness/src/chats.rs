@@ -786,8 +786,10 @@ impl Chat {
         self.publish(json!({ "type": "status", "status": "running", "runStartedAt": self.state.lock().ok().and_then(|state| state.run_started_at) }));
         self.publish(json!({ "type": "title", "title": title, "sessionId": session_id }));
         // The ring and the context panel are drawn while the run goes, not only once it settles:
-        // a harness that knows the window reports it at the prompt, as the reference's does.
-        self.refresh_context();
+        // a harness that knows the window reports it at the prompt, as the reference's does. Pi reads
+        // every message to answer, and nothing has changed since the last run ended: not before a prompt.
+        let known = matches!(self.harness_id.as_str(), "pi" | "awui") && self.state.lock().is_ok_and(|state| state.context.is_some());
+        if !known { self.refresh_context(); }
         blocking(|| self.live.prompt_with_images(text.to_string(), source, images));
     }
 

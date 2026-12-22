@@ -157,9 +157,10 @@ impl LiveChat for PiChat {
     }
     fn usage(&self) -> Option<Value> { self.method("get_session_stats",json!({})).ok().and_then(|stats| Self::usage_of(&stats)) }
     fn context(&self) -> Option<Value> {
-        let state = self.method("get_state",json!({})).ok().or_else(|| self.cached_state())?;
-        let usage = state.get("contextUsage")?;
-        let mut out = json!({"tokens":usage.get("tokens"),"window":usage.get("contextWindow"),"percent":usage.get("percent").cloned().or_else(|| usage.get("tokens").and_then(Value::as_f64).zip(usage.get("contextWindow").and_then(Value::as_f64)).filter(|(_,window)| *window > 0.0).map(|(tokens,window)| json!(tokens/window*100.0)))});
+        // omp's state carries the figure; Pi's is only in its session stats.
+        let state = if self.omp { self.method("get_state",json!({})).ok().or_else(|| self.cached_state())? } else { self.method("get_session_stats",json!({})).ok()? };
+        let usage = state.get("contextUsage").filter(|usage| usage.is_object())?;
+        let mut out = json!({"tokens":usage.get("tokens"),"window":usage.get("contextWindow"),"percent":usage.get("percent").filter(|percent| percent.is_number()).cloned().or_else(|| usage.get("tokens").and_then(Value::as_f64).zip(usage.get("contextWindow").and_then(Value::as_f64)).filter(|(_,window)| *window > 0.0).map(|(tokens,window)| json!(tokens/window*100.0)))});
         if self.omp && state.get("isSettled").and_then(Value::as_bool) == Some(true) {
             if let Some(categories) = self.context_report() { out["categories"] = json!(categories); }
         } else if !self.omp {
@@ -1041,6 +1042,23 @@ mod tests {
             }
         }).await;
         assert!(delivered.is_ok(), "Pi did not start a turn for the late steer: {}\n{}", chat.snapshot(), std::fs::read_to_string(commands).unwrap_or_default());
+        chat.dispose("test");
+    }
+
+    /// Pi's figure is in `get_session_stats`; read from `get_state` it was never there, and no ring drew.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pi_chat_reports_how_full_its_context_is() {
+        let scratch = crate::testing::Scratch::new("pi-context");
+        let adapter = PiAdapter::with_launch("pi", Some(&awui_core::user_config::LaunchSetting {
+            command: Some("node".into()),
+            args: vec![fixture("fake-pi.mjs")],
+            env: awui_core::user_config::EnvMap(vec![("PI_CODING_AGENT_DIR".into(), scratch.path.join("agent").to_string_lossy().into_owned())]),
+        }));
+        let chat = crate::chats::Chats::new().create_bare(&adapter, awui_core::workspaces::WorkspaceInfo {
+            id: "w".into(), path: scratch.path.to_string_lossy().into_owned(), name: "scratch".into(), direnv: None,
+        }, false);
+        let context = &chat.snapshot()["context"];
+        assert_eq!((&context["tokens"], &context["window"], &context["percent"]), (&json!(50_000), &json!(200_000), &json!(25.0)), "{context}");
         chat.dispose("test");
     }
 
