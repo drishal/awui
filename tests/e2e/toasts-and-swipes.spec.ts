@@ -287,7 +287,9 @@ test("a notice card swipes sideways away, and a short swipe springs back", async
         await pointer("pointercancel", 65);
       }
       await page.clock.runFor(500);
-      expect(await x()).toBeCloseTo(rest, 0);
+      // The page's clock is fake but its CSS is not: a spring run in one jump, with no frame drawn between, ends in the
+      // card's own real-time transition home.
+      await expect.poll(x).toBeCloseTo(rest, 0);
       await expect(swiped).toHaveCount(2);
     }
     await page.clock.resume();

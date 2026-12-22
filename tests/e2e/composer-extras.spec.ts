@@ -269,8 +269,9 @@ test("a session row has one tooltip, its hover card, which glides to the next ro
   // Well inside the 500 ms a first card rests for: crossing between rows hands the card over without a blank beat.
   await expect(card).toContainText("glide card second", { timeout: 300 });
   await expect(card).toHaveClass(/is-gliding/);
-  const moves = await page.evaluate(() => (window as unknown as { __moves: Array<{ id: string; from: string }> }).__moves);
-  expect(moves.some((m) => m.id === "morph:session-card" && /translate\(/.test(m.from) && !/translate\(0px, 0px\)/.test(m.from))).toBe(true);
+  // The class lands with the card, the glide a frame later, once its place has settled.
+  const glided = () => page.evaluate(() => (window as unknown as { __moves: Array<{ id: string; from: string }> }).__moves.some((m) => m.id === "morph:session-card" && /translate\(/.test(m.from) && !/translate\(0px, 0px\)/.test(m.from)));
+  await expect.poll(glided).toBe(true);
 });
 
 test("a prompt link fills the start screen's box, hidden characters taken out", async ({ page }) => {
