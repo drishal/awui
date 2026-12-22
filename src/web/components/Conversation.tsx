@@ -31,6 +31,7 @@ import {
   workSegments,
   type WorkSegment,
 } from "../turns.js";
+import { CrashGuard } from "./CrashGuard.js";
 import { Dot } from "./Dot.js";
 import { useDismiss, useLeave, useNow, usePane } from "../hooks.js";
 import { callDuration, isScriptCall, TOOK_AFTER_MS, toolSentence } from "../../shared/tool-row.js";
@@ -2218,6 +2219,7 @@ export function Conversation({
                         <span>Switched to {modelName(switches.get(turn.id) as string, models)}</span>
                       </div>
                     ) : null}
+                    <CrashGuard what="This turn" resetKey={turn.live}>
                     <TurnView
                       turn={turn}
                       open={overrides[turn.id] ?? turn.live}
@@ -2239,6 +2241,7 @@ export function Conversation({
                       onOpenOpinion={openOpinion}
                       onReview={review}
                     />
+                    </CrashGuard>
                   </Fragment>
                 ))}
                 {status === "compacting" ? <CompactionLive /> : null}
