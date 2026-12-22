@@ -1001,7 +1001,7 @@ async fn l11_fixture(name:&str,ask_first:bool)->TwoComputers {
     for dir in ["b/allowed","outside/private","a/workspace"]{std::fs::create_dir_all(root.join(dir)).unwrap();}
     let shell=root.join("fake-shell.sh");
     // The poll-cancellation race uses a quiet child: output never completes a waiting poll.
-    let script= if name=="poll-lease" { "#!/bin/sh\nexec /bin/cat\n" } else { "#!/bin/sh\nprintf 'started\\n' >> \"$HOME/spawns.log\"\nexec /bin/sh -i \"$@\"\n" };
+    let script= if name=="poll-lease" { "#!/bin/sh\nexec cat\n" } else { "#!/bin/sh\nprintf 'started\\n' >> \"$HOME/spawns.log\"\nexec /bin/sh -i \"$@\"\n" };
     std::fs::write(&shell,script).unwrap();
     #[cfg(unix)] { use std::os::unix::fs::PermissionsExt as _; let mut mode=std::fs::metadata(&shell).unwrap().permissions();mode.set_mode(0o700);std::fs::set_permissions(&shell,mode).unwrap(); }
     let a=start_l11(&root,"a",&shell).await;let b=start_l11(&root,"b",&shell).await;
