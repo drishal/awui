@@ -199,6 +199,22 @@ async fn an_images_bytes_must_match_its_declared_raster_type() {
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_session_with_no_messages_opens_as_an_empty_chat() {
+    let f = fixture().await;
+    let created = chat(&f).await;
+    let id = created["chatId"].as_str().unwrap();
+    let session = f.state.chats().get(id).unwrap().session_id().unwrap();
+    request(&f, "POST", &format!("/api/chats/{id}/dispose"), None).await;
+    let (code, opened) = request(&f, "POST", "/api/chats/resume", Some(json!({"harnessId":"fake","workspaceId":f.workspace.id,"sessionId":session}))).await;
+    assert_eq!(code, 201, "{opened}");
+    let reopened = f.state.chats().get(opened["chatId"].as_str().unwrap()).unwrap();
+    assert!(reopened.items().is_empty());
+    // One the harness does not know is still missing.
+    let (code, error) = request(&f, "POST", "/api/chats/resume", Some(json!({"harnessId":"fake","workspaceId":f.workspace.id,"sessionId":"fake:no-such-session"}))).await;
+    assert_eq!((code, error["code"].as_str()), (404, Some("session_not_found")));
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn concurrent_resumes_of_one_session_attach_to_one_writer() {
     let f = fixture().await;
     let created = chat(&f).await;

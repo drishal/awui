@@ -2933,23 +2933,28 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     // Reading a saved transcript is synchronous file work, and the lease probe can wait
     // on a harness subprocess: both run on a blocking worker, never an async one. A
     // failed blocking read reads as no history, which the empty check below refuses.
-    let history = {
+    let (history, known) = {
         let reader = adapter.clone();
         let probe_state = state.clone();
         let cwd = std::path::PathBuf::from(&workspace.path);
         let native_owned = native.to_string();
         match tokio::task::spawn_blocking(move || {
             if let Err(guard) = crate::resume_safety::check_lease(&probe_state, reader.as_ref(), &native_owned) { return Err(guard); }
-            Ok(reader.history(&cwd, &native_owned))
+            let history = reader.history(&cwd, &native_owned);
+            // A session nobody has said anything in is a chat with nothing in it, not a missing one: the
+            // harness's own list says which.
+            let known = !history.is_empty() || reader.replays_on_open()
+                || reader.recent_sessions(std::slice::from_ref(&cwd), 1000).iter().any(|row| row.native_id == native_owned);
+            Ok((history, known))
         }).await {
-            Ok(Ok(history)) => history,
+            Ok(Ok(read)) => read,
             Ok(Err(guard)) => return error_response(StatusCode::from_u16(guard.status).unwrap_or(StatusCode::CONFLICT),guard.code,&guard.message,None),
-            Err(_) => Vec::new(),
+            Err(_) => (Vec::new(), adapter.replays_on_open()),
         }
     };
     // A harness that replays a loaded session over the wire needs no file read here: its record
     // arrives as events, so an empty history is not a missing session.
-    if history.is_empty() && !adapter.replays_on_open() {
+    if !known {
         return error_response(
             StatusCode::NOT_FOUND,
             "session_not_found",
