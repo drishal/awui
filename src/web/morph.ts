@@ -21,12 +21,26 @@ const KEEP_MS = 2500;
 
 const boxes = new Map<string, { box: Box; at: number }>();
 
+// The page's own tokens, read once per task: a transcript mounting forty folds asked for the same one forty
+// times, and each read after a write made the browser restyle the page. Forgotten when the task ends, so a
+// theme or a motion setting changed between two moves is always seen.
+const rootTokens = new Map<string, string>();
+function rootToken(name: string): string {
+  let text = rootTokens.get(name);
+  if (text === undefined) {
+    text = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    if (rootTokens.size === 0) queueMicrotask(() => rootTokens.clear());
+    rootTokens.set(name, text);
+  }
+  return text;
+}
+
 /**
  * A custom property's time in milliseconds (0.38s → 380), so a move runs on a token's clock rather than a
  * second number. Falls back when the token is missing or unreadable.
  */
 export function tokenMs(el: Element, name: string, fallback: number): number {
-  const text = getComputedStyle(el).getPropertyValue(name).trim();
+  const text = el === document.documentElement ? rootToken(name) : getComputedStyle(el).getPropertyValue(name).trim();
   const value = Number.parseFloat(text);
   if (!Number.isFinite(value) || value <= 0) return fallback;
   return text.endsWith("ms") ? value : value * 1000;
