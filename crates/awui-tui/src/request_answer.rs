@@ -704,6 +704,7 @@ mod tests {
             details: Vec::new(),
             prefill: String::new(),
             placeholder: String::new(),
+            expires_at: None,
         }
     }
     fn rendered(state: &State) -> String {
