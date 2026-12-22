@@ -423,6 +423,10 @@ pub fn header_project_phone() -> TextStyle {
 pub fn row_title() -> TextStyle {
     TextStyle::new(14.0, 500.0).lh(18.0)
 }
+/// The name of the chat being opened (`.switch-splash`'s 20/600 title).
+pub fn splash_title() -> TextStyle {
+    TextStyle::new(20.0, 600.0).lh(26.0).tracking(-0.2)
+}
 pub fn small() -> TextStyle {
     TextStyle::new(13.0, 400.0).lh(19.5)
 }
