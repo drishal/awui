@@ -1537,8 +1537,10 @@ function threadTitle(thread: Obj): string {
   return preview || "Untitled";
 }
 
-function updatedAtOf(thread: Obj): Date | null {
-  const seconds = num(thread.updatedAt) || num(thread.recencyAt) || num(thread.createdAt);
+/** When a thread was last talked in: `recencyAt` moves with its turns, while `updatedAt` also moves whenever the
+ * thread is resumed (Codex records the settings it applied), which would lift a chat only opened to Today. */
+export function updatedAtOf(thread: Obj): Date | null {
+  const seconds = num(thread.recencyAt) || num(thread.updatedAt) || num(thread.createdAt);
   return seconds > 0 ? new Date(seconds * 1000) : null;
 }
 

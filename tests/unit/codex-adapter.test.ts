@@ -3,7 +3,7 @@ import path from "node:path";
 import { ORCH_INSTRUCTIONS } from "../../src/server/orchestration/tools.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Chat } from "../../src/server/chats/chat.js";
-import { CodexAdapter, liveCodexChildren } from "../../src/server/harness/codex.js";
+import { CodexAdapter, liveCodexChildren, updatedAtOf } from "../../src/server/harness/codex.js";
 import { codexExecCalls, codexExecOutput } from "../../src/server/harness/codex-exec.js";
 import type { HarnessEvent, LiveChat } from "../../src/server/harness/types.js";
 import type { WorkspaceInfo } from "../../src/shared/protocol.js";
@@ -485,6 +485,13 @@ describe("the codex adapter (scripted app-server)", () => {
     await until(() => calls("thread/settings/update").some((c) => c.params.model === "fake-1"));
     await resumed.send("after the switch", "normal");
     await until(() => resumed.status === "idle" && answered(resumed, "Fake reply: after the switch"));
+  });
+
+  it("dates a thread by its turns, not by the settings a resume records", () => {
+    expect(updatedAtOf({ createdAt: 10, updatedAt: 900, recencyAt: 20 })?.getTime()).toBe(20_000);
+    expect(updatedAtOf({ createdAt: 10, updatedAt: 900, recencyAt: null })?.getTime()).toBe(900_000);
+    expect(updatedAtOf({ createdAt: 10 })?.getTime()).toBe(10_000);
+    expect(updatedAtOf({})).toBeNull();
   });
 
   it("lists a project's sessions, recent ones, and a resume command", async () => {
