@@ -1,7 +1,7 @@
 // A todo's check and strike finish together only on a live status flip. A mount
 // already done stays still; reduced motion lands its end state at once.
 import { expect, test } from "@playwright/test";
-import { sendAndWait } from "./helpers.js";
+import { openIsland, sendAndWait } from "./helpers.js";
 
 async function chat(page: import("@playwright/test").Page) {
   const root = process.env.AWUI_E2E_ROOT as string;
@@ -15,8 +15,8 @@ test("a live todo flip draws once, history stays settled, undo clears instantly"
   await chat(page);
   const row = page.getByTestId("status-stack").locator(".todo-row");
   await sendAndWait(page, "todoflip");
+  await openIsland(page, "Plan");
   await row.waitFor();
-  await page.getByRole("button", { name: /^Todos/ }).click();
   await expect(row.locator(".task-strike")).toHaveCount(0);
   const sampled = page.getByTestId("status-stack").evaluate(async (text) => {
     const samples = [];
@@ -36,13 +36,17 @@ test("a live todo flip draws once, history stays settled, undo clears instantly"
     }
     return [];
   });
-  await sendAndWait(page, "todoflip finish");
+  // Sent from the keyboard: a press on Send would shut the island over the row that is about to flip.
+  await page.getByRole("textbox", { name: "Message" }).fill("todoflip finish");
+  await page.keyboard.press("Enter");
   expect((await sampled).some((frame) => frame.some((sample) => sample.rect.width > 100 && sample.duration === "0.22s"))).toBe(true);
   expect((await checks).flat()).toContain("0.18s");
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(row.locator(".task-strike")).toHaveCSS("animation-name", "none");
   await expect(row.locator(".check-draw path")).toHaveCSS("animation-name", "none");
   await page.reload();
+  await openIsland(page, "Plan");
+  await row.waitFor();
   await expect(row.locator(".task-strike")).toHaveCount(0);
   await expect(row.locator(".check-draw")).toHaveCount(0);
 });

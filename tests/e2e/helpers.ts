@@ -152,3 +152,25 @@ export async function commandChat(page: Page): Promise<void> {
 export function expectDraft(box: Locator) {
   return expect.poll(() => box.evaluate((el) => (el as unknown as { value: string }).value));
 }
+
+/**
+ * Open the status island above the composer, at one of its sections. It says one thing at a time, so what a chat has
+ * waiting (its queue, plan, jobs, recap) is read here. Opens it again if a press elsewhere has shut it.
+ */
+export async function openIsland(page: Page, section?: "Activity" | "Queue" | "Plan" | "Recap" | "Git"): Promise<Locator> {
+  const stack = page.locator(".status-stack.is-island").first();
+  await expect(stack).toBeVisible({ timeout: 15_000 });
+  await expect(async () => {
+    if (!(await stack.evaluate((el) => el.classList.contains("is-open")))) {
+      const pill = stack.getByTestId("island-pill");
+      // A pill that leads elsewhere (a waiting request, the branch) leaves the sections to the bubble.
+      const opens = (await pill.count()) > 0 && (await pill.getAttribute("aria-expanded")) !== null;
+      await (opens ? pill : stack.getByTestId("island-bubble")).click({ timeout: 1_000 });
+      await expect(stack).toHaveClass(/is-open/, { timeout: 500 });
+    }
+    if (!section) return;
+    const strip = stack.getByRole("group", { name: "Status sections" });
+    if (await strip.count()) await strip.getByRole("button", { name: section }).click({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  return stack;
+}

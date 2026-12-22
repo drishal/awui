@@ -178,6 +178,7 @@ export function Composer({
   // the frame a chat lands instead of gaining its branch lane a round trip later.
   const { git, direnv, at: gitAt, refresh: refreshGit } = useGitStatus(chat.chatId, chat.status, chat.workspace.path);
   const [gitOpen, setGitOpen] = useState(false);
+  const openGit = () => setGitOpen(true);
   // Where the status pills sit (status-place.ts): in the context panel, they are drawn into its slot while it shows
   // its cards, and into an element that is never attached while it does not, so the stack keeps its state and count.
   const inPanel = useStatusInPanel();
@@ -1068,7 +1069,12 @@ export function Composer({
         harnessName={name}
         onChain={setChain}
         top={direnv ? <DirenvRow direnv={direnv} /> : null}
-        base={git ? <GitRow git={git} onOpen={() => setGitOpen(true)} /> : null}
+        base={git ? <GitRow git={git} onOpen={openGit} /> : null}
+        git={git}
+        onGit={openGit}
+        env={direnv !== null && direnv.rcPath !== null && !direnv.blocked && direnv.allowed === true}
+        asking={pending.length > 0}
+        onAsk={() => root.current?.querySelector<HTMLElement>(".approval-card button, .approval-card input, .approval-card textarea")?.focus()}
         working={busy}
         jobs={jobs}
         background={background}

@@ -1,29 +1,33 @@
-// One collapsible stack above the composer for the harness's own status line,
-// queued messages, and todos (after Hermes Desktop's composer status stack).
+// What a chat has going besides its transcript: the harness's own status line,
+// queued messages, jobs, todos, the last turn's recap, and the branch. Above the
+// composer it is the status island's sections (StatusIsland.tsx); in the context
+// panel it is a column of cards (after Hermes Desktop's composer status stack).
 // The status line is what the harness says it is doing when that is not plain
 // thinking: Hermes's "Provider temporarily unavailable — retrying in 69s", so
 // a long "Working" has a reason. Pi extensions' status lines are not shown:
 // they are written for pi's terminal footer (ANSI colours, terse labels) and
-// read as noise here. Hiding is per chat. Where the harness can take its queue
+// read as noise here. Where the harness can take its queue
 // back, a queued message can be edited or removed before it runs (T3 Code's);
 // an edit whose message ran meanwhile goes to the composer instead of being lost.
 // Under the queue, the chain: what the server runs after this run (a message,
 // a handoff), each step removable, with Resume and Clear when it is paused.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { addToDraft } from "../draft-bus.js";
 import { openFile } from "../file-bus.js";
 import type { ComposeRecap, WorkEvidence } from "../work-recap.js";
-import type { ChainStep, QueueState, TodoItem } from "../../shared/protocol.js";
+import type { ChainStep, GitStatus, QueueState, TodoItem } from "../../shared/protocol.js";
 import { recapCounts } from "../work-recap.js";
 import { useMediaQuery } from "../hooks.js";
 import { IconAgents, IconAlertCircle, IconChevronDown, IconClock, IconEdit, IconFile, IconFlask, IconQueue, IconSteer, IconSwap, IconWarning, IconX, Spinner } from "../icons.js";
 import { jobLine, type JobProgress } from "../job-progress.js";
+import type { IslandInput } from "../island.js";
 import { announceLanding, type Spot } from "../queue-glide.js";
-import { load, save } from "../storage.js";
 import { TodoTree } from "./TodoTree.js";
 import { JobCard } from "./JobCard.js";
 import { Collapse } from "./Collapse.js";
+import { GitWords } from "./GitStatusView.js";
+import { StatusIsland } from "./StatusIsland.js";
 import type { ChatJob } from "../jobs.js";
 import { DelegatedTasks } from "./DelegatedTasks.js";
 import { tasksMeta } from "../delegated-tasks.js";
@@ -107,6 +111,11 @@ export function StatusStack({
   onCancelTask,
   inPanel = false,
   onContents,
+  git = null,
+  onGit,
+  env = false,
+  asking = false,
+  onAsk,
 }: {
   chatId: string;
   workspaceId: string;
@@ -145,32 +154,37 @@ export function StatusStack({
   /** Open a task's child chat; Cancel stops it. Both absent where there is no room for a third chat. */
   onOpenTask?: (task: DelegatedTaskView) => void;
   onCancelTask?: (task: DelegatedTaskView) => void;
-  /** Drawn in the context panel (status-place.ts), not above the composer: always open, and no hide chip, since the panel is what folds it. */
+  /** Drawn in the context panel (status-place.ts) as a column of cards; above the composer it is the island (StatusIsland.tsx). */
   inPanel?: boolean;
   /** What the stack holds: the panel's idle check, and the header's badge while the cards are out of sight. */
   onContents?: (contents: DockContents) => void;
+  /** The branch, for the island's words; `base` is its row. */
+  git?: GitStatus | null;
+  onGit: () => void;
+  /** direnv loads an environment here; `top` is its row. */
+  env?: boolean;
+  /** A request waits for the person, and what takes them to its card. */
+  asking?: boolean;
+  onAsk: () => void;
 }) {
-  const key = `stack.${chatId}`;
-  const [hiddenSaved, setHidden] = useState(() => load<boolean>(key, false));
-  // The panel is the fold there: a stack someone hid above the composer still shows in it.
-  const hidden = !inPanel && hiddenSaved;
-  // A phone's dock is a shelf: a card starts shut on its head (the title and its count) and opens on a tap, so the
-  // conversation keeps the screen. A desk has the height to open its groups, but its todos wait for a run to work:
-  // the head's count says all a settled chat needs, and the transcript keeps the height.
+  // The panel's cards start shut on a phone (a title and its count), so the sheet shows what there is before it scrolls.
   const phone = useMediaQuery("(max-width: 600px)");
-  // A desk's pointer can hover, so its chip can wait out of sight and answer a hover; a finger's cannot, and its chip
-  // keeps a row of its own (status-stack.css). The folded chip's idle fade is the desk's alone, too.
-  const fine = useMediaQuery("(hover: hover) and (pointer: fine)");
-  useEffect(() => setHidden(load<boolean>(key, false)), [key]);
   const queued = [...queue.steering.map((t, i) => ({ t, k: "Steer now", i })), ...queue.followUp.map((t, i) => ({ t, k: "Queue (follow-up)", i }))];
   const [editing, setEditing] = useState<{ k: string; i: number; original: string; draft: string } | null>(null);
   const [lost, setLost] = useState(false);
+  const [left, setLeft] = useState(0);
   // Queue and prompt events can arrive in either order. Only the prompt carrying
   // the exact ID can claim a departing row's box, including after a reconnect.
   const spots = useRef(new Map<string, Spot>());
   const ids = queue.ids?.length === queued.length && new Set(queue.ids).size === queued.length ? queue.ids : [];
+  // A message whose row is out of sight in the shut island leaves from the pill instead.
+  const pill = useRef<HTMLButtonElement>(null);
+  const known = useRef<readonly string[]>([]);
   useLayoutEffect(() => {
     const present = new Set(ids);
+    const box = known.current.some((id) => !present.has(id) && !spots.current.has(id)) ? pill.current?.getBoundingClientRect() : undefined;
+    if (box?.width) for (const id of known.current) if (!present.has(id) && !spots.current.has(id)) announceLanding(id, { left: box.left, top: box.top });
+    known.current = ids;
     for (const [id, spot] of spots.current) {
       if (!present.has(id)) {
         spots.current.delete(id);
@@ -225,91 +239,13 @@ export function StatusStack({
   const news = count - (recap ? 1 : 0);
   const present = !empty || Boolean(base) || Boolean(top);
   useEffect(() => onContents?.({ news, present }), [news, present, onContents]);
-  // The card grows in when something first arrives and shrinks away when the last thing goes, showing what it
-  // last held while it shrinks. One already there when the chat opens is simply there.
-  const lastCard = useRef<React.ReactNode>(null);
-  const [shownAtMount] = useState(!empty);
-  const [entered, setEntered] = useState(!empty);
-  const [lingering, setLingering] = useState(!empty);
-  useEffect(() => {
-    if (!empty) {
-      setLingering(true);
-      const frame = requestAnimationFrame(() => setEntered(true));
-      return () => cancelAnimationFrame(frame);
-    }
-    setEntered(false);
-    const t = window.setTimeout(() => setLingering(false), STACK_SHRINK_MS);
-    return () => window.clearTimeout(t);
-  }, [empty]);
-  // The folded dock's chip on a desk: a way back to the dock, not a row of the page. It shows first (a chip that
-  // faded before it was ever seen is a chip nobody finds), fades a few idle seconds later, and comes back when the
-  // pointer nears its place, on hover or focus, or when the count changes (the dock has something new to show).
-  const chipRef = useRef<HTMLButtonElement>(null);
-  const [peek, setPeek] = useState(true);
-  // A count change firms the chip's face for the same moment the idle clock keeps it visible (GRO-56 Phase 3).
-  // Cleared with the idle clock; hover/focus already firm the face through CSS, so this is only the extra signal.
-  const [countPeek, setCountPeek] = useState(false);
-  // Held while the pointer is on the chip or a keyboard is in it: the idle clock may pass, the chip stays.
-  const held = useRef(false);
-  const idle = useRef<number | undefined>(undefined);
-  const showChip = useCallback(() => {
-    setPeek(true);
-    window.clearTimeout(idle.current);
-    idle.current = window.setTimeout(() => {
-      if (!held.current) {
-        setPeek(false);
-        setCountPeek(false);
-      }
-    }, CHIP_IDLE_MS);
-  }, []);
-  useEffect(() => {
-    if (!hidden || !fine) {
-      // Open (or on a finger, where the chip never fades): shown, and no clock running.
-      setPeek(true);
-      setCountPeek(false);
-      window.clearTimeout(idle.current);
-      return;
-    }
-    showChip();
-    return () => window.clearTimeout(idle.current);
-  }, [hidden, fine, showChip]);
-  // The count is the dock's own news: a todo, a recap row, a finished job. A change is a reason to look again.
-  // Firm the face only when the count itself changed, not when the dock is first folded or the effect remounts.
-  const lastCount = useRef(count);
-  useEffect(() => {
-    const changed = lastCount.current !== count;
-    lastCount.current = count;
-    if (hidden && fine) {
-      if (changed) setCountPeek(true);
-      showChip();
-    }
-  }, [count, hidden, fine, showChip]);
-  useEffect(() => {
-    if (!hidden || !fine) return;
-    let box: DOMRect | null = null;
-    let readAt = 0;
-    const nearChip = (e: PointerEvent) => {
-      const chip = chipRef.current;
-      if (!chip) return;
-      // The chip sits still, so its box is read a few times a second rather than on every move of the pointer.
-      const now = performance.now();
-      if (!box || now - readAt > 200) {
-        box = chip.getBoundingClientRect();
-        readAt = now;
-      }
-      const dx = Math.max(box.left - e.clientX, 0, e.clientX - box.right);
-      const dy = Math.max(box.top - e.clientY, 0, e.clientY - box.bottom);
-      if (dx * dx + dy * dy <= CHIP_NEAR_PX * CHIP_NEAR_PX) showChip();
-    };
-    window.addEventListener("pointermove", nearChip, { passive: true });
-    return () => window.removeEventListener("pointermove", nearChip);
-  }, [hidden, fine, showChip]);
   const done = todos.filter((t) => /done|complete/.test(t.status)).length;
   // An evidence row opens its tool row or file in the transcript: a file path goes to the
   // viewer, anything else expands the turn's folds and scrolls to the row (the old recap's
   // behavior, kept). The turn may not be drawn yet — a long session draws its last 6 — so a
   // missing target just leaves the row where it is.
   const recallEvidence = (evidence: WorkEvidence) => {
+    setLeft((n) => n + 1);
     if (evidence.kind === "edit" && evidence.path) { openFile({ path: evidence.path }); return; }
     const target = document.getElementById(`turn-${recap?.turnId}`);
     if (target) {
@@ -324,60 +260,15 @@ export function StatusStack({
     }
   };
 
-  // The dock's one hide/show control. The same chip is the lone lane's and the folded dock's, so the dock always has
-  // the same way back. The chevron points down while the dock is open and up while it is folded, where the words
-  // beside it name what it does. It is the stack's own child, never the body's: a body that shuts transforms its
-  // content, which would drag an absolutely placed chip with it (status-stack.css).
-  const chip = (
-    <button
-      ref={chipRef}
-      type="button"
-      className="stack-chip"
-      aria-expanded={!hidden}
-      aria-label={hidden ? "Show status" : "Hide status"}
-      title={hidden ? "Show status" : "Hide status"}
-      onPointerEnter={() => {
-        held.current = true;
-        showChip();
-      }}
-      onPointerLeave={() => {
-        held.current = false;
-        showChip();
-      }}
-      onFocus={() => {
-        held.current = true;
-        showChip();
-      }}
-      onBlur={() => {
-        held.current = false;
-        showChip();
-      }}
-      onClick={() => {
-        setHidden(!hidden);
-        save(key, !hidden);
-      }}
-    >
-      <span className="chip-face">
-        <IconChevronDown size={12} className="fold-chevron chip-chevron" aria-hidden="true" />
-        {hidden ? <span className="chip-label">Show status</span> : null}
-        {hidden && count > 0 ? <span className="chip-count">{count}</span> : null}
-      </span>
-    </button>
-  );
-
-  const card = empty ? null : (
-    <>
-      <Collapse open={!hidden} unfurl>
-        {top ? <div className="stack-top">{top}</div> : null}
-        <div className="stack-body">
-          {jobs ? (
+  // Each part once, for whichever place draws it: the panel's column of cards, or the island's sections.
+  const jobsRow = jobs ? (
             <div className="stack-row stack-jobs" role="status" aria-live="polite" data-testid="job-progress">
               <span className="stack-icon">{jobs.mode === "background" ? <IconAgents size={13} /> : <Spinner size={12} />}</span>
               <span className="stack-text">{jobLine(jobs).label}</span>
               <span className="stack-meta">{jobLine(jobs).meta}</span>
             </div>
-          ) : null}
-          {background.length > 0 ? (
+          ) : null;
+  const backgroundJobs = background.length > 0 ? (
             <Group title="Background" meta={runningJobs > 0 ? `${runningJobs} running` : "finished"} open={!phone}>
               <div className="job-list" data-testid="background-jobs">
                 {background.map((job) => (
@@ -385,24 +276,24 @@ export function StatusStack({
                 ))}
               </div>
             </Group>
-          ) : null}
-          {notice ? (
+          ) : null;
+  const noticeRow = notice ? (
             <div className="stack-row stack-notice" role="status" data-testid="harness-status">
               <span className="stack-icon">
                 <IconClock size={13} />
               </span>
               <span className="stack-text">{notice}</span>
             </div>
-          ) : null}
-          {lost ? (
+          ) : null;
+  const lostRow = lost ? (
             <div className="stack-row stack-notice" role="status">
               <span className="stack-text">That message ran before the edit was saved; the edit is in the composer.</span>
               <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setLost(false)}>
                 <IconX size={11} />
               </button>
             </div>
-          ) : null}
-          {queued.length > 0 ? (
+          ) : null;
+  const queueList = queued.length > 0 ? (
             <ul className="stack-queue" aria-label="Queued messages">
               {queued.map((q, index) => {
                 const open = editing && editing.k === q.k && editing.i === q.i ? editing : null;
@@ -445,8 +336,8 @@ export function StatusStack({
                 );
               })}
             </ul>
-          ) : null}
-          {chain.length > 0 ? (
+          ) : null;
+  const chainList = chain.length > 0 ? (
             <div className={`stack-chain${chainPaused ? " is-paused" : ""}`} data-testid="chain">
               {chainPaused ? (
                 <div className="stack-row stack-paused" role="status">
@@ -481,9 +372,8 @@ export function StatusStack({
                 ))}
               </ol>
             </div>
-          ) : null}
-          {recap ? (
-            <Group title="Work recap" meta={recapCounts(recap.recap)} open={!phone && working} className="work-recap">
+          ) : null;
+  const recapRows = recap ? (
               <div className="stack-list" aria-label="Work recap">
                 {[
                   ...recap.recap.files,
@@ -503,48 +393,70 @@ export function StatusStack({
                   </button>
                 ))}
               </div>
+          ) : null;
+  const recapCard = recap ? (
+            <Group title="Work recap" meta={recapCounts(recap.recap)} open={!phone && working} className="work-recap">
+              {recapRows}
             </Group>
-          ) : null}
-          {showTasks ? (
+          ) : null;
+  const taskCard = showTasks ? (
             <Group title="Delegated" meta={tasksMeta(tasks) ?? undefined} open={!phone}>
-              <DelegatedTasks tasks={tasks} chatId={chatId} workspaceId={workspaceId} harnessName={harnessName} onOpen={onOpenTask} onCancel={onCancelTask} />
+              <DelegatedTasks tasks={tasks} chatId={chatId} workspaceId={workspaceId} harnessName={harnessName} onOpen={(task) => {
+                setLeft((n) => n + 1);
+                onOpenTask(task);
+              }} onCancel={onCancelTask} />
             </Group>
-          ) : null}
-          {todos.length > 0 ? (
+          ) : null;
+  const todoCard = todos.length > 0 ? (
             <Group title="Todos" meta={`${done}/${todos.length}`} open={!phone && working}>
               <TodoTree todos={todos} working={working} jobs={jobsById} />
             </Group>
-          ) : null}
-        </div>
-      </Collapse>
-    </>
-  );
-  if (card) lastCard.current = card;
-  if (empty && !lingering && !base && !top) return null;
+          ) : null;
 
+  const island = useMemo<IslandInput>(
+    () => ({ asking, working, notice: notice ?? null, lost, queue, chain, chainPaused, jobs, background, tasks, todos, recap: recap ?? null, git, env }),
+    [asking, working, notice, lost, queue, chain, chainPaused, jobs, background, tasks, todos, recap, git, env],
+  );
+
+  if (inPanel) {
+    if (!present) return null;
+    return (
+      <div className="status-stack is-in-panel" data-testid={empty ? undefined : "status-stack"}>
+        {top ? <div className="stack-top">{top}</div> : null}
+        {empty ? null : (
+          <div className="stack-body">
+            {jobsRow}
+            {backgroundJobs}
+            {noticeRow}
+            {lostRow}
+            {queueList}
+            {chainList}
+            {recapCard}
+            {taskCard}
+            {todoCard}
+          </div>
+        )}
+        {base}
+      </div>
+    );
+  }
+  const activity = jobsRow || backgroundJobs || noticeRow || lostRow || taskCard;
   return (
-    <div className={`status-stack${inPanel ? " is-in-panel" : ""}${empty ? " is-base-only" : ""}${hidden ? " is-hidden" : ""}${hidden && !peek ? " is-idle" : ""}${countPeek ? " is-count-peek" : ""}`} data-testid={empty ? undefined : "status-stack"}>
-      {inPanel ? null : <div className="stack-chip-slot">{chip}</div>}
-      {!empty || lingering ? (
-        <Collapse open={!empty && (shownAtMount || entered)}>
-          <div className="stack-panel">{card ?? lastCard.current}</div>
-        </Collapse>
-      ) : null}
-      {/* The git row folds with the rest on the chip. */}
-      {base || (empty && top) ? (
-        <Collapse open={!hidden} unfurl>
-          {empty && top ? <div className="stack-top">{top}</div> : null}
-          {base}
-        </Collapse>
-      ) : null}
-    </div>
+    <StatusIsland
+      input={island}
+      sections={{
+        activity: activity ? <>{lostRow}{noticeRow}{jobsRow}{taskCard}{backgroundJobs}</> : null,
+        queue: queueList || chainList ? <>{queueList}{chainList}</> : null,
+        plan: todos.length > 0 ? <TodoTree todos={todos} working={working} jobs={jobsById} /> : null,
+        recap: recapRows,
+        git: git || env ? <>{top}{base}</> : null,
+      }}
+      git={git ? <GitWords git={git} /> : null}
+      onGit={onGit}
+      onAsk={onAsk}
+      editing={editing !== null}
+      left={left}
+      pillRef={pill}
+    />
   );
 }
-
-/** How long the stack's card takes to shrink away (Collapse's grow), before it leaves the page. */
-const STACK_SHRINK_MS = 320;
-
-/** How long the folded dock's chip stays in view on a desk before it fades, and how near the pointer must come to
- *  bring it back. Not a setting: the chip is a way back to the dock, not a thing to configure. */
-const CHIP_IDLE_MS = 3000;
-const CHIP_NEAR_PX = 28;

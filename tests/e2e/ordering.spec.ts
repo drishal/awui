@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { chooseHarness, send, showSidebar } from "./helpers.js";
+import { chooseHarness, openIsland, send, showSidebar } from "./helpers.js";
 
 const PORT = Number(process.env.AWUI_E2E_PORT ?? 4791) + 9;
 
@@ -203,9 +203,11 @@ test("each surface keeps its transcript in order, live and after a reload", asyn
   await test.step("a delegated child keeps its own order beside its parent", async () => {
     await startChat(page, "Fake");
     await send(page, DELEGATED);
+    await openIsland(page, "Activity");
     const rows = page.getByRole("list", { name: "Delegated tasks" }).getByTestId("task-row");
     await expect(rows).toHaveCount(1, { timeout: 30_000 });
     await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 30_000 });
+    await openIsland(page, "Activity");
     await rows.first().getByRole("button", { name: "Open" }).click();
     const beside = page.getByRole("region", { name: "Chat beside" });
     await expect(beside).toBeVisible();
@@ -226,6 +228,7 @@ test("each surface keeps its transcript in order, live and after a reload", asyn
     await page.getByRole("menuitem", { name: "Then…", exact: true }).click();
     await page.getByRole("menu", { name: "Then hand off to" }).getByRole("menuitem", { name: /^Then, after the run/ }).click({ timeout: 8_000 });
     // This draft is the sole queued step; its Then chip marks the time at which it runs.
+    await openIsland(page, "Queue");
     await expect(page.getByTestId("chain-row")).toHaveText([/Then, after the run\s*the queued step/]);
     await expect(promptsIn(main(page))).toHaveText([DELEGATED, CHAINED, QUEUED], { timeout: 60_000 });
     await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 30_000 });

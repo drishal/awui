@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { chooseHarness, commandChat, newChat, openChat, openSettings, send, sendAndWait, showSidebar, signInAndOpen, expectDraft, useProjectsView } from "./helpers.js";
+import { chooseHarness, commandChat, expectDraft, newChat, openChat, openIsland, openSettings, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
 import { isolatedTest } from "./isolated-fixture.js";
 
 const status = (page: Page) => page.getByTestId("chat-status");
@@ -41,12 +41,11 @@ async function openFold(page: Page, index = -1) {
 }
 
 /**
- * The dock's open Todos card measures like its own rows: every row the same height, the last one with the padding a
+ * The context panel's open Todos card measures like its own rows: every row the same height, the last one with the padding a
  * middle row has, and clear of the card's clipped foot — the group's `overflow: hidden` cuts its 12px radius over
  * whatever reaches its bottom edge, and a flat list with no bottom padding ended exactly there.
  */
-async function expectTodoRowsInFoot(page: Page): Promise<void> {
-  const stack = page.getByTestId("status-stack");
+async function expectTodoRowsInFoot(stack: Locator): Promise<void> {
   // A card that has just unfolded clips its rows at the moving edge, so the foot is measured once it has stopped.
   await expect(stack.locator(".stack-group.is-open > .collapse")).toHaveClass(/is-settled/);
   const card = await stack.evaluate((el) => {
@@ -212,6 +211,7 @@ test("a full child header keeps its status and actions clear at every width", as
   const other = await context.newPage();
   await other.goto("/");
   await send(page, "delegate a slow task to another agent");
+  await openIsland(page, "Activity");
   const row = page.getByRole("list", { name: "Delegated tasks" }).getByTestId("task-row");
   await expect(row.getByRole("button", { name: "Open" })).toBeEnabled({ timeout: 15_000 });
   await row.getByRole("button", { name: "Open" }).click();
@@ -569,9 +569,11 @@ test("steer and follow-up while running, shown in the status stack", async ({ pa
   expect(noteBoxes[1]!.x - (noteBoxes[0]!.x + noteBoxes[0]!.width)).toBeGreaterThanOrEqual(12);
   await page.getByRole("menuitem", { name: "Then…", exact: true }).click();
   await page.getByRole("menuitem", { name: "Queue (follow-up)", exact: true }).click();
+  await openIsland(page, "Queue");
   await expect(page.getByTestId("queue-row").filter({ hasText: "then summarize" })).toContainText("Queue (follow-up)");
   await box.fill("focus on tests");
   await page.getByRole("button", { name: "Steer now", exact: true }).click();
+  await openIsland(page, "Queue");
   const steering = page.getByTestId("queue-row").filter({ hasText: "focus on tests" });
   await expect(steering).toContainText("Steer now");
   expect((await steering.boundingBox())!.y).toBeLessThan((await box.boundingBox())!.y);
@@ -1305,237 +1307,28 @@ test("a notice between replies draws as its own row, not an empty fold card", as
   await expect(turn.getByTestId("answer")).toContainText("Echo: noticefold please");
 });
 
-test("todos from the harness show in the status stack, which can be hidden", async ({ page }) => {
+test("todos from the harness are the island's plan, a tree of the harness's own phases", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "make a todo list");
-  const stack = page.getByTestId("status-stack");
-  // The run has settled, so the dock is its shut head: "Todos 1/3" is all an idle chat needs, and opening it is the
-  // user's own call from there.
-  await expect(stack.getByRole("button", { name: /^Todos/ })).toHaveAttribute("aria-expanded", "false");
-  await expect(stack).toContainText("1/3");
-  // The dock's hide/show control is a chip in a row of its own above the first card. Nothing lies over the card's
-  // head: its chevron, title and count belong to the head's own button. On a mouse the chip is out of sight until
-  // the pointer comes to it.
-  const chip = stack.locator(".stack-chip");
-  await expect(chip).toHaveCSS("position", "static");
-  await expect(chip).toHaveCSS("cursor", "pointer");
-  expect(await stack.locator(".stack-body").evaluate((el) => getComputedStyle(el).paddingTop)).toBe("0px");
-  const head = stack.getByRole("button", { name: /^Todos/ });
-  const chipBox = await settledBox(chip);
-  const cardBox = await settledBox(head.locator("xpath=.."));
-  // Above the card, not straddling its hairline or its corner, and a mouse's target: 24px at least.
-  expect(chipBox.y + chipBox.height).toBeLessThanOrEqual(cardBox.y);
-  expect(chipBox.height).toBeGreaterThanOrEqual(24);
-  expect(chipBox.width).toBeLessThan(cardBox.width);
-  await expect(chip).toHaveCSS("opacity", "0");
-  // The chip's own row reveals it; the head's title does not, and the head is still what a press lands on.
-  await page.mouse.move(chipBox.x + chipBox.width / 2, chipBox.y + chipBox.height / 2);
-  await expect(chip).toHaveCSS("opacity", "1");
-  await page.mouse.move(4, 4);
-  await expect(chip).toHaveCSS("opacity", "0");
-  // A folded group is the family's pill, not a bare label: the card keeps its face, hairline, and radius, and
-  // the pointer tints the card itself.
-  const group = head.locator("xpath=..");
-  const face = () => group.evaluate((el) => getComputedStyle(el).backgroundColor);
-  const resting = await face();
-  expect(resting).not.toBe("rgba(0, 0, 0, 0)");
-  // The pointer sits on the head's own title. The head it was a moment ago is still folding on its spring, so the
-  // point is taken once it has stopped.
-  const headBox = await settledBox(head);
-  const onTitle = { x: headBox.x + 90, y: headBox.y + headBox.height / 2 };
-  const overTitle = await page.evaluate(([x, y]) => (document.elementFromPoint(x as number, y as number) as Element | null)?.closest(".stack-group-head") !== null, [onTitle.x, onTitle.y]);
-  expect(overTitle).toBe(true);
-  await page.mouse.move(onTitle.x, onTitle.y);
-  await expect.poll(face).not.toBe(resting);
-  await expect(chip).toHaveCSS("opacity", "0");
-  await page.mouse.move(4, 4);
-  await expect.poll(face).toBe(resting);
-  expect(await group.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("12px");
-  // A keyboard reaches the chip from the head: it comes into view while the dock is open, and says so.
-  await head.focus();
-  await page.keyboard.press("Shift+Tab");
-  await expect(chip).toBeFocused();
-  await expect(chip).toHaveCSS("opacity", "1");
-  await expect(chip).toHaveAttribute("aria-expanded", "true");
-  await head.click();
-  // The first phase is finished: explicitly open it before inspecting all three rows.
+  // Shut, the island names the step under way and how far the plan is.
+  await expect(page.getByTestId("island-pill")).toContainText("Ship the change");
+  await expect(page.getByTestId("island-pill")).toContainText("1/3");
+  const stack = await openIsland(page, "Plan");
+  // The harness's phases are a tree: a numbered row with its count, the tasks under it. A finished one starts folded.
   const phases = stack.getByRole("list", { name: "Todo phases" });
   const finishedPhase = phases.getByRole("button", { name: /I\. Plan 1\/1/ });
   if ((await finishedPhase.getAttribute("aria-expanded")) !== "true") await finishedPhase.click();
   await expect(stack.locator(".stack-row")).toHaveCount(3);
-  // The phased tree's last task hangs under its phase's branch: it keeps the card's foot too (both phases open).
-  await expectTodoRowsInFoot(page);
-  // The harness's phases are a tree: a numbered row with its count, the tasks under it.
-  await expect(phases.getByRole("button", { name: /I\. Plan 1\/1/ })).toHaveAttribute("aria-expanded", "true");
-  await expect(finishedPhase).toBeVisible();
+  await expect(stack.getByText("Read the code")).toBeVisible();
   // A click folds a phase away.
-  await phases.getByRole("button", { name: /I\. Plan/ }).click();
+  await finishedPhase.click();
   await expect(stack.getByText("Read the code")).toBeHidden();
-  await phases.getByRole("button", { name: /I\. Plan/ }).click();
+  await finishedPhase.click();
   await expect(stack.getByText("Read the code")).toBeVisible();
   // The run has settled: the step left in progress shows a still mark, not a spinner.
   await expect(stack.getByRole("img", { name: "Started, not running now" })).toHaveCount(1);
   await expect(stack.locator(".todo-in_progress .spinner")).toHaveCount(0);
-  // Open, the chevron points down (IconChevronDown, unrotated). Its turn onto the folded up-arrow is the
-  // family's open spring, not an instant flip; reduced motion (tokens.css) is what turns that transition off.
-  const chevron = stack.locator(".chip-chevron");
-  await expect(chevron).toHaveCSS("transform", "none");
-  const turn = await chevron.evaluate((el) => {
-    const cs = getComputedStyle(el);
-    return { property: cs.transitionProperty, duration: cs.transitionDuration, timing: cs.transitionTimingFunction };
-  });
-  expect(turn.property.split(/,\s*/)).toContain("transform");
-  expect(Math.max(...turn.duration.split(/,\s*/).map((d) => (d.endsWith("ms") ? parseFloat(d) / 1000 : parseFloat(d))))).toBeCloseTo(0.38, 2);
-  expect(turn.timing).toMatch(/^linear\(/);
-  // Folding the dock: the chip stays, pointing up, and names what it does. The words sit beside the
-  // count with a gap, so the number reads as a count and not as part of "Show status".
-  await stack.getByRole("button", { name: "Hide status" }).click();
-  await expect(stack.locator(".stack-row")).toHaveCount(0);
-  const folded = stack.getByRole("button", { name: "Show status" });
-  await expect(folded).toHaveAttribute("aria-expanded", "false");
-  await expect(stack.locator(".chip-label")).toHaveText("Show status");
-  await expect(stack.locator(".chip-label")).toBeVisible();
-  const gapBetween = await stack.evaluate((el) => {
-    const label = el.querySelector(".chip-label")!.getBoundingClientRect();
-    const count = el.querySelector(".chip-count")!.getBoundingClientRect();
-    return count.left - label.right;
-  });
-  expect(gapBetween).toBeGreaterThanOrEqual(6);
-  // Folded, it is in view on a mouse too, without any hover: this is the way back. The chevron has
-  // settled pointing up (180° from the open down-arrow).
-  await expect(stack.locator(".stack-chip")).toHaveCSS("opacity", "1");
-  await expect(chevron).toHaveCSS("transform", "matrix(-1, 0, 0, -1, 0, 0)");
-  // Folded, the chip floats over the seam above the prompt instead of taking a row of its own: the dock keeps no
-  // height for it, and nothing frosted paints a band behind the pill (t332u).
-  const foldedDock = await page.evaluate(() => {
-    const stack = document.querySelector(".status-stack") as HTMLElement;
-    const slot = stack.querySelector(".stack-chip-slot") as HTMLElement;
-    const chip = stack.querySelector(".stack-chip") as HTMLElement;
-    const face = stack.querySelector(".chip-face") as HTMLElement;
-    const sash = document.querySelector(".composer-resize") as HTMLElement;
-    const stackBox = stack.getBoundingClientRect();
-    const chipBox = chip.getBoundingClientRect();
-    const frost = (el: Element | null) => (el ? getComputedStyle(el).backdropFilter : "missing");
-    return {
-      stackHeight: Math.round(stackBox.height),
-      slotPosition: getComputedStyle(slot).position,
-      // The pill on the dock's own column, not shifted by a stray inline style on the button.
-      offCentre: Math.round(chipBox.left + chipBox.width / 2 - (stackBox.left + stackBox.width / 2)),
-      chipBottom: Math.round(chipBox.bottom),
-      sashTop: Math.round(sash.getBoundingClientRect().top),
-      frosted: [stack, slot, chip, face, stack.querySelector(".stack-panel")].map(frost),
-      stackFace: getComputedStyle(stack).backgroundColor,
-      faceShape: `${getComputedStyle(face).borderTopLeftRadius}|${getComputedStyle(face).overflow}`,
-      // The button's own cap is what the pointer's ink and the keyboard's ring follow.
-      chipRadius: getComputedStyle(chip).borderTopLeftRadius,
-    };
-  });
-  expect(foldedDock.stackHeight).toBe(0);
-  expect(foldedDock.slotPosition).toBe("absolute");
-  expect(Math.abs(foldedDock.offCentre)).toBeLessThanOrEqual(1);
-  // Clear of the prompt's height sash, whose centre must still start a drag on the prompt box.
-  expect(foldedDock.chipBottom).toBeLessThanOrEqual(foldedDock.sashTop);
-  // Only the pill's own face is a surface: no frost anywhere in the folded dock, and no face on the band it floats in.
-  expect(foldedDock.frosted).toEqual(["none", "none", "none", "none", "none"]);
-  expect(foldedDock.stackFace).toBe("rgba(0, 0, 0, 0)");
-  // The wash is clipped to the pill (t333u).
-  expect(foldedDock.faceShape).toBe("999px|hidden");
-  expect(foldedDock.chipRadius).toBe("999px");
-  // A press inks the pill, not the ring around it, and opening again is the dock's own spring: the body's measured
-  // height grows on --dur-open's clock and --spring's curve, never the 180ms grid-row step of a small disclosure.
-  await chip.hover();
-  await page.mouse.down();
-  const inkRadius = await stack.evaluate((el) => {
-    const clip = el.querySelector(".stack-chip .ripple-clip");
-    return clip ? getComputedStyle(clip).borderTopLeftRadius : "none";
-  });
-  expect(inkRadius).toBe("999px");
-  await page.mouse.up();
-  await expect(stack).not.toHaveClass(/is-hidden/);
-  const body = stack.locator(".stack-panel > .collapse");
-  await expect(body).toHaveClass(/is-unfurl/);
-  const grow = await page.waitForFunction(() => {
-    const el = document.querySelector(".status-stack .stack-panel > .collapse");
-    // The body's own fade is a 120ms opacity transition; the unfurl is the long measured-height animation.
-    const animation = el?.getAnimations().find((a) => Number((a.effect as KeyframeEffect | null)?.getTiming().duration) > 200);
-    if (!animation) return null;
-    const timing = (animation.effect as KeyframeEffect).getTiming();
-    return { duration: Number(timing.duration), easing: String(timing.easing) };
-  }, undefined, { polling: 20, timeout: 4_000 });
-  const growTiming = (await grow.jsonValue()) as { duration: number; easing: string };
-  expect(growTiming.duration).toBeCloseTo(380, 0);
-  expect(growTiming.easing).toMatch(/^linear\(/);
-  await stack.getByRole("button", { name: "Hide status" }).click();
-  await expect(stack).toHaveClass(/is-hidden/);
-  // With reduced motion the same end states hold, but the turn is instant.
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(chevron).toHaveCSS("transition-duration", "0s");
-  await folded.click();
-  await expect(stack).not.toHaveClass(/is-hidden/);
-  await expect(chevron).toHaveCSS("transform", "none");
-  // Under reduced motion the dock does not travel: the body is at its full height at once, with no animation to run.
-  await expect(body).toHaveClass(/is-settled/, { timeout: 1_000 });
-  expect(await body.evaluate((el) => el.getAnimations().length)).toBe(0);
-  await stack.getByRole("button", { name: "Hide status" }).click();
-  await expect(stack).toHaveClass(/is-hidden/);
-  await expect(chevron).toHaveCSS("transform", "matrix(-1, 0, 0, -1, 0, 0)");
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.reload();
-  // The choice is kept, and the folded chip is shown first — a chip that faded before it was ever seen is a chip
-  // nobody finds — then the idle clock takes it away on a mouse, with the button still in the page for a keyboard.
-  const restored = page.getByTestId("status-stack");
-  await expect(restored).toHaveClass(/is-hidden/);
-  const restoredChip = restored.locator(".stack-chip");
-  await expect(restoredChip).toHaveCSS("opacity", "1");
-  await expect(restored.getByRole("button", { name: "Show status" })).toBeAttached();
-  await page.mouse.move(4, 4);
-  await expect(restoredChip).toHaveCSS("opacity", "0", { timeout: 6_000 });
-  await expect(restoredChip).toHaveCSS("pointer-events", "none");
-});
-
-test("a folded dock's chip on a desk waits over the seam, fades idle, and comes back for news", async ({ page }) => {
-  await signInAndOpen(page);
-  await newChat(page);
-  await sendAndWait(page, "make a todo list");
-  const stack = page.getByTestId("status-stack");
-  await expect(stack.getByRole("button", { name: /^Todos/ })).toBeVisible();
-  await stack.getByRole("button", { name: "Hide status" }).click();
-  await expect(stack).toHaveClass(/is-hidden/);
-  const chip = stack.locator(".stack-chip");
-  const box = (await chip.boundingBox()) as { x: number; y: number; width: number; height: number };
-  // Idle: a few seconds after the last sign of the pointer, the pill fades and stops taking presses. Nothing else on
-  // the page moves, and the prompt box keeps the place it had with the chip in view.
-  const cardTop = () => page.locator(".composer-card").evaluate((el) => Math.round(el.getBoundingClientRect().top));
-  // The dock is still folding when it is first called hidden: the place to compare is where the box comes to rest.
-  await stack.evaluate((el) => Promise.all((el.closest(".composer") ?? el.parentElement ?? el).getAnimations({ subtree: true }).filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => undefined))));
-  const shownTop = await cardTop();
-  await expect(chip).toHaveCSS("opacity", "1");
-  await page.mouse.move(4, 4);
-  await expect(chip).toHaveCSS("opacity", "0", { timeout: 6_000 });
-  await expect(chip).toHaveCSS("pointer-events", "none");
-  expect(await cardTop()).toBe(shownTop);
-  // Where the pill was, a press reaches what is behind it: the chip's slot gives up the pointer as well as the pill,
-  // so the transcript and the prompt keep the press.
-  expect(await page.evaluate(([x, y]) => (document.elementFromPoint(x as number, y as number) as Element | null)?.closest(".stack-chip-slot, .stack-chip") === null, [box.x + box.width / 2, box.y + box.height / 2])).toBe(true);
-  await page.getByRole("textbox", { name: "Message" }).click();
-  await expect(page.getByRole("textbox", { name: "Message" })).toBeFocused();
-  // The pointer comes near its place: the pill returns, still without moving the prompt box.
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 18);
-  await expect(chip).toHaveCSS("opacity", "1");
-  expect(await cardTop()).toBe(shownTop);
-  // Out of sight again, a keyboard still reaches it, and focusing it brings it back.
-  await page.mouse.move(4, 4);
-  await expect(chip).toHaveCSS("opacity", "0", { timeout: 6_000 });
-  await chip.focus();
-  await expect(chip).toBeFocused();
-  await expect(chip).toHaveCSS("opacity", "1");
-  // News from the dock brings it back on its own: the count changes while the pill is out of sight, and it returns
-  // without the pointer going anywhere near it.
-  const chatId = page.url().split("#chat=")[1];
-  await page.request.post(`/api/chats/${chatId}/messages`, { data: { text: "slow please", mode: "normal" } });
-  await expect(page.getByTestId("chat-status")).not.toHaveText("Idle", { timeout: 15_000 });
-  await expect(chip).toHaveCSS("opacity", "1", { timeout: 8_000 });
 });
 
 test("a rpiv-todo list shows in the status stack, and its call reads as the action it took", async ({ page }) => {
@@ -1544,9 +1337,7 @@ test("a rpiv-todo list shows in the status stack, and its call reads as the acti
   await sendAndWait(page, "todolist");
   // The tool's result carries the whole list; the row says which action it was, not "the plan".
   await expect(page.locator('[data-tool="todo"] .tool-sentence')).toHaveText("Updated #2 to in progress");
-  const stack = page.getByTestId("status-stack");
-  await expect(stack.getByRole("button", { name: /^Todos/ })).toHaveAttribute("aria-expanded", "false");
-  await stack.getByRole("button", { name: /^Todos/ }).click();
+  const stack = await openIsland(page, "Plan");
   await expect(stack).toContainText("1/3");
   await expect(stack.locator(".stack-row")).toHaveCount(3);
   await expect(stack).toContainText("Draw the reason inline");
@@ -1555,38 +1346,41 @@ test("a rpiv-todo list shows in the status stack, and its call reads as the acti
 
 test("the last Todos row keeps its padding inside the card's foot", async ({ page }) => {
   await signInAndOpen(page);
+  // The context sheet's card: a phone keeps the todos there.
+  const sheet = page.getByRole("dialog", { name: "Active chat context" });
+  const rows = sheet.locator(".todo-row");
+  const openTodos = async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("button", { name: /^Expand chat context/ }).click();
+    const head = sheet.getByRole("button", { name: /^Todos/ });
+    if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+    await expect(rows).toHaveCount(3);
+  };
+  // A flat list whose last row was left in progress: a still clock, not a spinner, once the chat has settled.
   await newChat(page);
-  const stack = page.getByTestId("status-stack");
-  const rows = stack.locator(".todo-row");
-  const todosHead = stack.getByRole("button", { name: /^Todos/ });
-  // A flat list whose last row is in progress. The run holds that state long enough to measure it with the spinner
-  // still in it: the card is open while the chat works.
-  await send(page, "todolist tail slow");
-  await expect(rows).toHaveCount(3);
-  await expect(rows.last()).toHaveClass(/todo-in_progress/);
-  await expect(rows.last().locator(".spinner")).toHaveCount(1);
-  await expectTodoRowsInFoot(page);
-  // Settled, the same row keeps a still clock instead of the spinner, and the card folds to its head.
-  await expect(status(page)).toHaveText("Idle", { timeout: 20_000 });
-  await todosHead.click();
-  await expect(rows).toHaveCount(3);
+  await sendAndWait(page, "todolist tail");
+  await openTodos();
   await expect(rows.last()).toHaveClass(/todo-in_progress/);
   await expect(rows.last().locator(".todo-stalled")).toHaveCount(1);
   await expect(rows.last().locator(".spinner")).toHaveCount(0);
-  await expectTodoRowsInFoot(page);
+  await expectTodoRowsInFoot(sheet);
+  await sheet.getByRole("button", { name: "Close" }).click();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(page.getByRole("button", { name: "New chat", exact: true })).toBeVisible();
   // A done tail is the same foot: no check on the last row is cut by the card's bottom radius.
   await newChat(page);
   await sendAndWait(page, "todolist finished");
-  await todosHead.click();
-  await expect(rows).toHaveCount(3);
+  await openTodos();
   await expect(rows.last()).toHaveClass(/todo-completed/);
-  await expectTodoRowsInFoot(page);
+  await expectTodoRowsInFoot(sheet);
 });
 
 test("a long Working says why: the harness's own status line shows above the composer until it clears", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await send(page, "please wait for the provider");
+  await expect(page.getByTestId("island-pill")).toContainText("Provider temporarily unavailable");
+  await openIsland(page, "Activity");
   const line = page.getByTestId("harness-status");
   await expect(line).toHaveText("Provider temporarily unavailable — retrying in 2s (cycle 1/5)");
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
@@ -2924,6 +2718,7 @@ test("subagents show live, then their answers, and open their own transcripts", 
   // The running agent's latest command, whichever of the two runs when this looks (the scout first, then the worker).
   await expect(row.locator(".run-activity")).toContainText(/bash (rg -n listen src|sed -n 1,40p src\/server\.ts)/);
   // The job strip above the composer mirrors the run, and leaves when it settles.
+  await openIsland(page, "Activity");
   await expect(page.getByTestId("job-progress")).toContainText(/1 running agent(?!s)/);
   await expect(page.locator(".answer-actions")).toBeVisible({ timeout: 20000 });
   await expect(page.getByTestId("job-progress")).toHaveCount(0);
@@ -2958,6 +2753,7 @@ test("an eval call's spawned agents are its card's runs", async ({ page }) => {
   const row = page.locator('[data-testid="tool-row"][data-tool="eval"]');
   await expect(row.locator(".run-status.is-running")).toHaveCount(2);
   await expect(row.locator(".tool-sentence")).toHaveText("Running 2 agents: task");
+  await openIsland(page, "Activity");
   await expect(page.getByTestId("job-progress")).toContainText(/2 running agents/);
   await expect(page.locator(".answer-actions")).toBeVisible({ timeout: 20000 });
   await openFold(page);

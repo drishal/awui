@@ -3,7 +3,7 @@
 // beside it with its lineage chip, and the panel's own Cancel. A slow child keeps a row running
 // long enough to stop; the fast one is there to check a finished row.
 import { expect, test } from "@playwright/test";
-import { newChat, send, signInAndOpen } from "./helpers.js";
+import { newChat, openIsland, send, signInAndOpen } from "./helpers.js";
 
 test("a delegated task shows, opens beside its parent, and cancels", async ({ page }) => {
   // The side pane needs the split layout, which a phone does not have.
@@ -11,6 +11,7 @@ test("a delegated task shows, opens beside its parent, and cancels", async ({ pa
   await signInAndOpen(page, "beta");
   await newChat(page);
   await send(page, "delegate a slow task to another agent");
+  await openIsland(page, "Activity");
 
   const rows = page.getByRole("list", { name: "Delegated tasks" }).getByTestId("task-row");
   await expect(rows).toHaveCount(1, { timeout: 15_000 });
@@ -31,7 +32,10 @@ test("a delegated task shows, opens beside its parent, and cancels", async ({ pa
   // The chip goes back up to the parent.
   await expect(chip).toHaveAttribute("title", /Open the chat that delegated this one/);
 
-  // Cancel stops the run: the row says so, and the button is spent.
+  // Cancel stops the run: the row says so, and the button is spent. Opening the child shut the island over it.
+  await openIsland(page, "Activity");
+  await expect(row).toBeVisible();
+  await page.waitForTimeout(500);
   const stop = row.getByRole("button", { name: /^Cancel Fake delegated task$/ });
   await stop.click();
   await row.getByRole("button", { name: /^Confirm: Cancel Fake delegated task$/ }).click();

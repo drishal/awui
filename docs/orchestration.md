@@ -409,7 +409,7 @@ and is watched again: one result per settle. A child whose chat was closed answe
 
 ## In the web UI
 
-A parent's tasks are drawn above its composer, in the status stack (`DelegatedTasks.tsx`): one row per
+A parent's tasks are drawn above its composer, in the status island's Activity (`DelegatedTasks.tsx`): one row per
 task with a chip for how it stands (*Working*, *Waiting*, then the outcome), the title, the agent
 running it (`harness · model · role`), a clock, **Open** (the child chat beside the parent, or in its
 own tab on a phone) and **Cancel**. A task waiting on an answer says which question, by its title

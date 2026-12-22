@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { commandChat, newChat, openChat, send, sendAndWait, showSidebar, signInAndOpen, expectDraft } from "./helpers.js";
+import { commandChat, expectDraft, newChat, openChat, openIsland, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
 
 const box = (page: Page) => page.getByRole("textbox", { name: "Message" });
 
@@ -175,6 +175,7 @@ test("a queued follow-up can be edited or removed before it runs", async ({ page
   await box(page).fill("queued two");
   await page.getByRole("button", { name: "More send actions" }).click();
   await page.getByRole("menuitem", { name: "Queue (follow-up)", exact: true }).click();
+  await openIsland(page, "Queue");
   await expect(page.getByTestId("queue-row")).toHaveCount(2);
   const rows = page.getByTestId("queue-row");
   await expect(rows).toHaveCount(2);

@@ -1,7 +1,7 @@
 // An answered request folds into one line, a queued message glides into the
 // conversation, and the model picker grows out of its chip (type to search).
 import { expect, test } from "@playwright/test";
-import { newChat, openChat, send, signInAndOpen } from "./helpers.js";
+import { newChat, openChat, openIsland, send, signInAndOpen } from "./helpers.js";
 
 test("an answered request folds into one line naming the answer", async ({ page }) => {
   await signInAndOpen(page);
@@ -97,6 +97,7 @@ test("a queued follow-up leaves the queue and becomes the next prompt", async ({
   await page.getByRole("textbox", { name: "Message" }).fill("then summarize");
   await page.getByRole("button", { name: "More send actions" }).click();
   await page.getByRole("menuitem", { name: "Queue (follow-up)", exact: true }).click();
+  await openIsland(page, "Queue");
   const row = page.getByTestId("queue-row").filter({ hasText: "then summarize" });
   await expect(row).toBeVisible();
   // The row leaves when the agent takes it, and the same words are the next prompt (the glide itself is motion, not tested).
@@ -121,6 +122,7 @@ test("a queued prompt keeps its source identity through an edit, but not after w
   };
   await queuePrompt("words the visible prompt keeps");
   await queuePrompt("the queued row changes its words");
+  await openIsland(page, "Queue");
   await expect(page.getByTestId("queue-row")).toHaveCount(2);
   const rows = page.getByTestId("queue-row");
   const withdrawnId = await rows.first().getAttribute("data-queue-id");
@@ -137,6 +139,7 @@ test("a queued prompt keeps its source identity through an edit, but not after w
   await expect(page.getByTestId("queue-row")).toHaveCount(0);
   await expect(page.getByTestId("user-prompt").filter({ hasText: "edited but still the same request" })).toHaveCount(0);
   await queuePrompt("words the visible prompt keeps");
+  await openIsland(page, "Queue");
   await expect(page.getByTestId("queue-row")).toHaveCount(1);
   const replacement = await rows.first().getAttribute("data-queue-id");
   expect(replacement).toBeTruthy();
@@ -280,11 +283,13 @@ test("a reconnect preserves duplicate queue IDs and an ambiguous removal cannot 
   const base = "/api/chats/" + page.url().split("#chat=")[1];
   for (let i = 0; i < 2; i++) expect((await page.request.post(base + "/messages", { data: { mode: "followUp", text: "same" } })).ok()).toBeTruthy();
   const rows = page.getByTestId("queue-row");
+  await openIsland(page, "Queue");
   await expect(rows).toHaveCount(2);
   const ids = () => rows.evaluateAll((list) => list.map((row) => row.getAttribute("data-queue-id")));
   const original = await ids();
   expect(new Set(original).size).toBe(2);
   await page.reload();
+  await openIsland(page, "Queue");
   await expect(rows).toHaveCount(2);
   expect(await ids()).toEqual(original);
   expect((await page.request.put(base + "/queue", { data: { steering: [], followUp: ["same"] } })).ok()).toBeTruthy();
@@ -300,6 +305,7 @@ test("a steer keeps its occurrence when the queue clears before its echo", async
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
   const base = "/api/chats/" + page.url().split("#chat=")[1];
   expect((await page.request.post(base + "/messages", { data: { mode: "steer", text: "new direction" } })).ok()).toBeTruthy();
+  await openIsland(page, "Queue");
   const row = page.getByTestId("queue-row");
   await expect(row).toBeVisible();
   const id = await row.getAttribute("data-queue-id");

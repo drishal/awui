@@ -1,19 +1,10 @@
 /* ---- status stack (Hermes Desktop) ---------------------------------------------- */
 
-/* The dock grows open when something arrives and shrinks away when the last thing goes (Collapse.tsx, on
-   the spring), its cards fading in and out with it; hiding it with the chip folds its body the same way. */
-/* The dock is a column of cards, not one card: each top-level unit in it (the environment, a group, the
-   branch lane) wears its own face, hairline, and radius, with one small gap between them. The column keeps
-   the composer's width and edges, so the two still read as one dock rather than a narrower card perched on
-   a wider one. */
+/* What the chat has going besides its transcript. Above the composer it is the status island (island.css); in the context
+   panel it is a column of cards, each with its own face, hairline and radius (context-panel.css). The rows are the same
+   in both, and they are here. */
 .status-stack {
-  /* The dock shares the composer's opaque face. More of that face and no saturation keep the approval card's
-     amber out of the blur. The custom properties override glass.css's :root regardless of import order. */
-  --glass-tint: var(--glass-tint-dock);
-  --glass-saturate: 1;
-  /* The gap between the cards, and between the last card and the prompt. The seam to the prompt keeps its width
-     when the dock is folded: the folded chip floats over it on a desk (below), and on a finger its row sits there, so
-     it never reads as welded to the prompt box. */
+  /* The gap between the cards, and between the island and the prompt. */
   --stack-gap: 6px;
   --stack-seam: 6px;
   display: flex;
@@ -22,226 +13,10 @@
   margin: 0 0 var(--stack-seam);
 }
 
-/* Folded away, the stack is its shut body and the chip: no gap where the cards were. */
-.status-stack.is-hidden {
-  --stack-gap: 0px;
-}
-
-/* Nothing frosted sits behind the folded chip (t332u): the pill's own face is the only surface there, so the
-   transcript's last lines stay sharp right up to its hairline instead of smearing under a band. The wrappers paint no
-   face at all, and the lane cards give up their frost while they are on their way out; open, they keep it (below). */
-.status-stack.is-hidden,
-.status-stack.is-hidden .stack-panel,
-.status-stack.is-hidden .collapse,
-.status-stack.is-hidden .collapse-inner {
-  background: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-.status-stack.is-hidden .git-row,
-.status-stack.is-hidden .direnv-row {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-/* The panel holds the chip and the body's cards, laid out as the same column. */
-.stack-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--stack-gap);
-}
-
-/* The slot holds the chip and is what the folded dock moves: it is the layout's own element, so a press on the chip
-   (which leaves inline styles on the button) cannot change where the chip lands. It takes the row's height from the
-   button inside it, and centres it. */
-.stack-chip-slot {
-  display: flex;
-  justify-content: center;
-}
-
-/* The hide/show button: a pill above the dock's cards (in its slot). On a finger it keeps a row of its own (44px,
-   below); on a desk it waits out of sight while the dock is open and floats over the seam once the dock is folded (the
-   fine-pointer block below). The button carries the chip's face inside a padding ring: the ring is the pointer's
-   target, and it is where the hover that reveals the chip lives. */
-.stack-chip {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  align-self: center;
-  min-height: 28px;
-  padding: 2px 10px;
-  border: 0;
-  /* A button, but not the browser's: `appearance: none` keeps Chromium's ButtonFace off the ring, and the pill's own
-     cap is what the press's ink, the hover wash, and the keyboard's ring follow. Without it the ink fills the ring as
-     a rectangle behind the pill (t333u). */
-  appearance: none;
-  -webkit-appearance: none;
-  border-radius: 999px;
-  background: none;
-  color: var(--muted-text);
-  font-size: 11px;
-  /* A pointer says this is a button, never `row-resize`: the prompt's height sash is the resizer, not this. */
-  cursor: pointer;
-}
-
-/* The press ink follows the pill face, not the button's rectangular padding ring (GRO-56 idea 4, t333u).
-   The clip sits at the same inset as the face inside the button: 2px top/bottom, 10px left/right when the
-   dock is open. Folded on a desk the button is the pill (padding:0), so the clip is inset:0 there. */
-.stack-chip > .ripple-clip {
-  inset: 2px 10px;
-  border-radius: 999px;
-}
-
-/* The chip's own face and hairline, a unit of the dock's family rather than a break in a card's border. Its fill
-   follows the button's own cap and is clipped to it, so the pointer's wash never squares off a corner (t333u).
-   GRO-56 Phase 3: --chip-tint picks the face step (clear at rest on a desk, dock when firm, solid under
-   reduced transparency). Clearness is a face-colour step only; opacity is GRO-49's idle fade. */
-.chip-face {
-  --chip-tint: var(--glass-tint-clear);
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 24px;
-  padding: 0 10px;
-  border: 1px solid var(--hairline);
-  border-radius: inherit;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--dock-face) var(--chip-tint), transparent);
-  box-shadow: var(--glass-rim);
-  white-space: nowrap;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  transition: background-color var(--dur-hover) ease;
-}
-
-/* Down while the dock is open, up while it is folded (the way back); it turns as every .fold-chevron does (motion.css). */
-.status-stack.is-hidden .chip-chevron {
-  transform: rotate(180deg);
-}
-
-/* Folded, the chip names what it does and keeps the count in it, with a gap that reads as a count and not as part
-   of the words. */
-.chip-label {
-  color: var(--text-2);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.chip-count {
-  color: var(--muted-text);
-  font-variant-numeric: tabular-nums;
-}
-
-/* The pointer's wash over the chip's face, the family's own hover, and never a change of the cursor: the same wash
-   while the button is held and while a keyboard is on it, and all of it inside the pill's own cap. The firm tint
-   (GRO-56 Phase 3) makes the label readable when someone reads it; the hover wash sits over that face. */
-.stack-chip:hover .chip-face,
-.stack-chip:active .chip-face,
-.stack-chip:focus-visible .chip-face {
-  --chip-tint: var(--glass-tint-dock);
-  background-image: linear-gradient(var(--hover), var(--hover));
-  color: var(--text-2);
-}
-
-/* A count change brings the chip back for a moment (GRO-49's peek). Firm the face for that moment too, so the new
-   count is as readable as a hovered chip. The class is short-lived; hover/focus already firm through the rule above. */
-.status-stack.is-hidden.is-count-peek .chip-face {
-  --chip-tint: var(--glass-tint-dock);
-}
-
-/* The focus ring belongs to the pill face, not the button's rectangular padding ring (GRO-56 idea 4). */
-.stack-chip:focus-visible {
-  outline: none;
-  box-shadow: none;
-}
-
-.stack-chip:focus-visible .chip-face {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-  box-shadow: var(--glass-rim), 0 0 0 1px var(--bg);
-}
-
-/* A desk: the dock's chip has a pointer that can hover, so it can wait out of sight; a finger's cannot, and keeps it
-   in view below. Open, the chip keeps the row above the cards it always had; folded, it floats. */
-@media (hover: hover) and (pointer: fine) {
-  .status-stack {
-    position: relative;
-  }
-
-  /* Open, the chip keeps the row above the first card it always had: an invisible control floating over the
-     transcript would take a press meant for its last lines. It stays out of sight until the pointer comes to its own
-     box — never the dock or the first card's head, so Work recap keeps every press it had — or a keyboard reaches
-     it. */
-  .status-stack:not(.is-hidden) .stack-chip {
-    opacity: 0;
-    transition: opacity var(--dur-hover) ease;
-  }
-
-  .status-stack:not(.is-hidden) .stack-chip:hover,
-  .status-stack:not(.is-hidden) .stack-chip:focus-visible {
-    opacity: 1;
-  }
-
-  /* Folded, the chip floats over the seam above the prompt instead of taking a row of its own, so folding the dock
-     costs the transcript nothing and the prompt box keeps its place while the chip fades and returns. The slot is what
-     moves, never the button: a press leaves inline styles on the button (ripple.ts), and a control the pointer has just
-     pressed must still go where the CSS says. Up by the chip's height and clear of the prompt's height sash
-     (composer.css's --sash-h), so a press on the sash's centre still starts a drag: the pill rests in the transcript's
-     own bottom fade, not on a card's hairline. */
-  .status-stack.is-hidden .stack-chip-slot {
-    position: absolute;
-    top: 0;
-    left: 50%;
-    transform: translate(-50%, calc(-100% - var(--sash-h, 10px)));
-  }
-
-  /* The button is the pill here (the padding ring is only a finger's target), so the press's ink, the hover's wash,
-     and the keyboard's ring are all that one rounded box. It is the way back and it says so, until the idle seconds
-     pass (StatusStack's CHIP_IDLE_MS); the fade is opacity alone, and tokens.css snaps it under reduced motion. */
-  .status-stack.is-hidden .stack-chip {
-    min-height: 24px;
-    padding: 0;
-    transition: opacity var(--dur-hover) ease;
-  }
-
-  .status-stack.is-hidden .stack-chip > .ripple-clip {
-    inset: 0;
-  }
-
-  /* Idle, it is out of the way: the transcript and the prompt keep every press that lands where the chip was. The
-     slot it floats in gives up the pointer too, or a press would land on the empty box around the pill. A keyboard
-     still reaches the chip, and focusing it brings it back (an unreachable chip is a folded dock nobody opens). */
-  .status-stack.is-hidden.is-idle .stack-chip-slot,
-  .status-stack.is-hidden.is-idle .stack-chip {
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .status-stack.is-hidden.is-idle .stack-chip:focus-visible {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
-/* A finger has no hover to find the chip by, so it is always in view and its row is a finger's height: the pill
-   stays as tight as it is on a mouse, and the padding ring around it carries the 44px. Coarse pointer keeps the
-   dock tint at rest (GRO-56 Phase 3): nothing firms it up on hover. */
-@media (hover: none), (pointer: coarse) {
-  .stack-chip {
-    min-height: 44px;
-  }
-
-  .chip-face {
-    --chip-tint: var(--glass-tint-dock);
-  }
-}
-
 .stack-body {
   display: flex;
   flex-direction: column;
   gap: var(--stack-gap);
-  max-height: 32vh;
   overflow-y: auto;
   overscroll-behavior-y: contain;
 }
@@ -252,25 +27,7 @@
   flex-shrink: 0;
 }
 
-/* A phone keeps the conversation the larger part of the screen: the dock shows about three rows and scrolls the rest,
-   and its cards start shut (StatusStack's Groups), so a card is a 40px head until a tap opens it. What does not fit
-   still fades out rather than being sliced through its text — a 24px fade, since 16px cut the last row's descenders
-   in half — and the padding under the last row is the fade's height, so it is clear once scrolled to. */
 @media (max-width: 600px) {
-  .stack-body {
-    max-height: min(15vh, 128px);
-    padding-bottom: 24px;
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
-  }
-
-  /* The pad is the fade's height, so only a body that can overflow takes it: shut group heads are one card each, and
-     the card ends on its last head instead of leaving an empty band under a list that is not there. Any row of its
-     own (a job, a notice, the queue, the chain) keeps the fade, since those can still scroll past the cap. */
-  .stack-body:not(:has(.stack-group.is-open)):not(:has(> .stack-row, > .stack-queue, > .stack-chain)) {
-    padding-bottom: 0;
-    mask-image: none;
-  }
-
   /* A thumb's row for the fold: the head is the whole card while it is shut, so it is a finger's height. */
   .stack-group-head {
     height: 40px;
@@ -405,7 +162,6 @@
   position: relative;
   border: 1px solid var(--hairline);
   border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--dock-face) var(--glass-tint), transparent);
 }
 
 /* The rim on each card, following its own radius (the --glass-rim recipe, now on the cards). */
@@ -455,58 +211,6 @@
   color: var(--text-2);
   font-size: 13px;
   text-align: left;
-  /* The two static dock cards keep the dock's frost: --glass-tint-dock of its face and no saturation boost, so an
-     approval card's amber does not stain them. The body's cards take no blur (they can sit in a list that
-     scrolls, where a blur would repaint on every frame). */
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-}
-
-/* No blur to draw: the lane keeps its face, nearly opaque, and the hairline carries the shape. */
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .git-row,
-  .direnv-row {
-    background: color-mix(in srgb, var(--dock-face) var(--glass-tint-solid), transparent);
-  }
-
-  .stack-top > .direnv-row {
-    background: color-mix(
-      in srgb,
-      color-mix(in srgb, var(--ok) 10%, var(--dock-face)) var(--glass-tint-solid),
-      transparent
-    );
-  }
-}
-
-/* A reader who asked for no transparency: the face goes nearly opaque and the blur is dropped, as glass.css
-   does for the composer. */
-@media (prefers-reduced-transparency: reduce) {
-  .git-row,
-  .direnv-row {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-
-  .git-row,
-  .direnv-row {
-    background: color-mix(in srgb, var(--dock-face) var(--glass-tint-solid), transparent);
-  }
-
-  .stack-top > .direnv-row {
-    background: color-mix(
-      in srgb,
-      color-mix(in srgb, var(--ok) 10%, var(--dock-face)) var(--glass-tint-solid),
-      transparent
-    );
-  }
-
-  .chip-face,
-  .stack-chip:hover .chip-face,
-  .stack-chip:active .chip-face,
-  .stack-chip:focus-visible .chip-face,
-  .status-stack.is-hidden.is-count-peek .chip-face {
-    --chip-tint: var(--glass-tint-solid);
-  }
 }
 
 /* A hovered lane keeps its face: the wash sits over it instead of replacing it. */
@@ -514,61 +218,10 @@
   background: color-mix(in srgb, var(--dock-face), var(--text) 6%);
 }
 
-/* While an approval waits, its card is the column's one surface above the composer: the git row drops its
-   bubble and reads as the status line it is, instead of a second bar stacked on the card. Nothing decorative
-   hangs off the lane then (the chip above it is a card of its own), and the chip stays the keyboard's control. */
-.composer:has(.approval-card) .status-stack.is-base-only .git-row {
-  /* Shorter, and its icon on the card's 14px content edge, so it sits on the card as its caption, not loose above it. */
-  min-height: 24px;
-  padding: 0 14px;
-  border: 0;
-  background: none;
-  border-radius: var(--r-control);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-/* The card's specular would be a stray line on the approval card's caption. */
-.composer:has(.approval-card) .status-stack.is-base-only .git-row::before {
-  content: none;
-}
-
-/* Direnv row (at the top of the dock): the ok colour says the agent starts on the environment the UI shows.
-   The shape is the shared card's above; this is only what the row itself adds: its tint is its own face, so
-   it fills the card completely instead of sitting inset in a frame. */
-
-/* Led first in the dock, under the chip and above the body. The wrapper is here for the gap, so a row that
-   draws nothing (direnv absent, or an .envrc not allowed yet) must not leave the gap behind. */
-.stack-top:not(:last-child) {
-  margin-bottom: var(--stack-gap);
-}
-
+/* A wrapper for the gap: a row that draws nothing (direnv absent, or an .envrc not allowed yet) leaves none behind. */
 .stack-top:empty {
   display: none;
 }
-
-.stack-top > .direnv-row {
-  /* GRO-56 Phase 3 (R4): the ok tint is real frost, not an opaque face. Wrapped at --glass-tint-dock so the
-     blur shows through while the ok colour stays. */
-  background: color-mix(
-    in srgb,
-    color-mix(in srgb, var(--ok) 10%, var(--dock-face)) var(--glass-tint-dock),
-    transparent
-  );
-}
-
-/* Later than the reduced-transparency block above, so it would win over it: a reader who asked for no transparency
-   keeps the lane's ok tint on the nearly opaque face. */
-@media (prefers-reduced-transparency: reduce) {
-  .stack-top > .direnv-row {
-    background: color-mix(
-      in srgb,
-      color-mix(in srgb, var(--ok) 10%, var(--dock-face)) var(--glass-tint-solid),
-      transparent
-    );
-  }
-}
-
 
 .direnv-row-icon {
   flex: none;

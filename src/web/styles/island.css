@@ -1,0 +1,300 @@
+/* ---- the status island (StatusIsland.tsx) ------------------------------------------ */
+
+/* One surface over the prompt: a pill that says the thing that matters most, a bubble beside it for the next, and the
+   sections when it is opened. The box itself (width, height, radius, shift) runs on springs in StatusIsland.tsx, so
+   nothing here may put a transition on those. The row it stands in never changes height: open, the surface lies over
+   the transcript instead of pushing it.
+   It lets the pointer through beside the island, or an empty strip would take presses meant for the last lines. */
+.status-stack.is-island {
+  --island-h: var(--pill-h);
+  position: relative;
+  display: block;
+  height: var(--island-h);
+  pointer-events: none;
+}
+
+.status-stack.is-island.is-leaving {
+  opacity: 0;
+  transition: opacity var(--dur-hover) ease;
+}
+
+/* A finger's target is the whole pill. */
+@media (hover: none), (pointer: coarse) {
+  .status-stack.is-island {
+    --island-h: 44px;
+  }
+}
+
+/* No blur: it would repaint on every frame of a spring over a transcript that streams. The face is nearly opaque
+   instead, so the words are as readable over a code block as over the page. */
+.island,
+.island-bubble {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  box-sizing: border-box;
+  border: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--dock-face) var(--glass-tint-solid), transparent);
+  box-shadow: var(--glass-rim), var(--shadow-soft);
+  color: var(--text-2);
+  pointer-events: auto;
+}
+
+.island {
+  z-index: 2;
+  height: var(--island-h);
+  overflow: hidden;
+  border-radius: calc(var(--island-h) / 2);
+  transform: translateX(-50%);
+  contain: layout paint;
+}
+
+/* Open, it lies over the transcript with words of its own: even a trace of the lines behind reads as a smudge. */
+.status-stack.is-open .island {
+  background: var(--dock-face);
+  box-shadow: var(--glass-rim), var(--shadow-float);
+}
+
+.island.is-moving {
+  will-change: width, height, transform;
+}
+
+/* The pill lies along the surface's foot for its whole life, so what was pressed to open is what closes. */
+.island-pill {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  height: calc(var(--island-h) - 2px);
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.island-pill:hover {
+  background: var(--hover);
+}
+
+/* The surface clips, so the ring is drawn inside it. */
+.island-pill:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+
+/* The words set the pill's width, so they are as wide as they need up to the room there is, and centred on it: the
+   surface opens around them while they stand still. */
+.island-words {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(var(--island-room, 480px) - 2px);
+  height: 100%;
+  padding: 0 12px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  animation: island-in var(--dur-enter) var(--ease-out);
+}
+
+.island-words.is-leaving {
+  animation: island-out var(--dur-hover) ease forwards;
+}
+
+@keyframes island-in {
+  from {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translateX(-50%) scale(0.94);
+  }
+}
+
+@keyframes island-out {
+  to {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translateX(-50%) scale(0.96);
+  }
+}
+
+.island-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The second words give way first. */
+.island-detail {
+  flex: 0 4 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.island-chevron {
+  flex: none;
+  color: var(--muted-text);
+}
+
+/* Up while it is shut: that is where it opens. */
+.status-stack.is-island:not(.is-open) .island-chevron {
+  transform: rotate(180deg);
+}
+
+.island-mark {
+  display: inline-flex;
+  flex: none;
+  color: var(--muted-text);
+}
+
+.island-mark.is-ask,
+.island-mark.is-warn {
+  color: var(--warn);
+}
+
+.island-mark.is-failed {
+  color: var(--danger);
+}
+
+.island-mark.is-done,
+.island-mark.is-env {
+  color: var(--ok);
+}
+
+.island-mark.is-busy,
+.island-mark.is-git {
+  color: var(--accent);
+}
+
+.island-ring {
+  flex: none;
+  transform: rotate(-90deg);
+}
+
+.island-ring circle {
+  fill: none;
+  stroke: var(--hairline-strong);
+  stroke-width: 2;
+}
+
+.island-ring .is-done {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  transition: stroke-dashoffset var(--dur-spring) var(--spring);
+}
+
+/* The bubble comes out from behind the pill's end; where it is, is the springs' (StatusIsland.tsx). */
+.island-bubble {
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: var(--island-h);
+  height: var(--island-h);
+  padding: 0 9px;
+  border-radius: calc(var(--island-h) / 2);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transform-origin: left center;
+}
+
+.island-bubble:hover {
+  background: color-mix(in srgb, var(--dock-face), var(--text) 6%);
+}
+
+.island-short {
+  animation: word-in var(--dur-enter) var(--ease-out);
+}
+
+/* The open sections, above the pill at the width the surface is going to: they are uncovered, never re-wrapped, while
+   it grows. */
+.island-body {
+  position: absolute;
+  bottom: calc(var(--island-h) - 2px);
+  left: 50%;
+  box-sizing: border-box;
+  width: calc(var(--island-open, 560px) - 2px);
+  padding: 12px 12px 4px;
+  transform: translateX(-50%);
+  animation: island-body-in var(--dur-enter) var(--ease-out);
+}
+
+.island-body.is-leaving {
+  opacity: 0;
+  transition: opacity var(--dur-hover) ease;
+}
+
+@keyframes island-body-in {
+  from {
+    opacity: 0;
+    filter: blur(5px);
+  }
+}
+
+.island-body .segmented {
+  width: 100%;
+  margin-bottom: 8px;
+}
+
+.island-body .segmented button {
+  flex: 1;
+}
+
+.island-body .stack-body {
+  max-height: min(40vh, 340px);
+  padding-bottom: 0;
+  mask-image: none;
+  animation: stack-grow var(--dur-enter) var(--ease-out);
+}
+
+/* Inside the island everything is on its one face: the panel's cards lose their own. */
+.island-body :is(.git-row, .direnv-row, .stack-body > *) {
+  border: 0;
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.island-body :is(.git-row, .direnv-row, .stack-body > *)::before {
+  content: none;
+}
+
+.island-body .git-row:hover {
+  background: var(--hover);
+}
+
+/* The branch's own words in the pill: as wide as they are, without the row's columns. */
+.island-words .git-counts {
+  flex: 0 1 auto;
+}
+
+.island-words .diff-stat {
+  display: inline-flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.island-words .diff-stat > span {
+  min-width: 0;
+}
+
+.island-words .diff-stat > :empty {
+  display: none;
+}

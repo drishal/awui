@@ -42,5 +42,5 @@ test("the dashboard sorts chats into needs you, working, and done, and a card op
   await expect(board(page)).toBeHidden();
   await expect(page.getByTestId("approval-card")).toBeVisible();
   // Answer it so the shared server has nothing waiting for the next spec.
-  await page.getByRole("button", { name: "Approve" }).click();
+  await page.getByTestId("approval-card").getByRole("button", { name: "Approve", exact: true }).click();
 });
