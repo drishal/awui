@@ -48,6 +48,7 @@ export interface ParsedSummary {
   /** Set only when Grok generated one; the first-prompt fallback is not stored here. */
   generatedTitle: string | null;
   updatedAt: string | null;
+  createdAt: string | null;
   messageCount?: number;
 }
 
@@ -62,7 +63,7 @@ export function parseSummary(raw: unknown): ParsedSummary | null {
   const updated = typeof raw.updated_at === "string" ? raw.updated_at : typeof raw.last_active_at === "string" ? raw.last_active_at : null;
   const count = raw.num_messages;
   const messageCount = typeof count === "number" && Number.isInteger(count) && count >= 0 ? count : undefined;
-  return { id, cwd, generatedTitle: generated || null, updatedAt: updated, ...(messageCount !== undefined ? { messageCount } : {}) };
+  return { id, cwd, generatedTitle: generated || null, updatedAt: updated, createdAt: typeof raw.created_at === "string" ? raw.created_at : null, ...(messageCount !== undefined ? { messageCount } : {}) };
 }
 
 function textOfBlock(block: unknown): string {

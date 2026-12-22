@@ -901,10 +901,13 @@ export class GrokAdapter implements HarnessAdapter {
     }
     const parsed: ParsedSummary | null = parseSummary(raw);
     if (!parsed) return null;
-    const title = parsed.generatedTitle ?? (await this.promptHead(dir)) ?? "New chat";
+    const named = parsed.generatedTitle ?? (await this.promptHead(dir));
+    const title = named ?? "New chat";
     // Grok rewrites the summary, its dates included, whenever a session is loaded: the log's last message says
     // when it was talked in, so a chat only opened does not jump to Today.
-    const at = (await this.lastSaid(dir)) ?? (parsed.updatedAt ? Date.parse(parsed.updatedAt) : NaN);
+    // An empty one has no message, so it keeps the date it was started.
+    const written = named === null ? parsed.createdAt ?? parsed.updatedAt : parsed.updatedAt;
+    const at = (await this.lastSaid(dir)) ?? (written ? Date.parse(written) : NaN);
     return {
       id: parsed.id,
       cwd: parsed.cwd,

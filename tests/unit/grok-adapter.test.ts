@@ -389,6 +389,14 @@ describe("the grok adapter (scripted CLI)", () => {
     expect((await adapter.listRecentSessions(10)).map((s) => s.updatedAt?.getTime())).toEqual([1792245548000]);
   });
 
+  it("keeps an empty session at the date it was started, whatever opening it wrote", async () => {
+    plantSession("77777777-7777-4777-8777-777777777777", project, { updates: [] });
+    const file = path.join(grokSessions(project), "77777777-7777-4777-8777-777777777777", "summary.json");
+    const summary = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...summary, generated_title: "", created_at: "2026-10-21T19:07:36.576064052Z", updated_at: "2026-12-22T13:12:14.149365726Z" }));
+    expect((await adapter.listSessions(project)).map((s) => [s.title, s.updatedAt?.toISOString().slice(0, 19)])).toEqual([["New chat", "2026-10-21T19:07:36"]]);
+  });
+
   it("leaves out a session whose own cwd is elsewhere", async () => {
     const other = path.join(home, "other");
     mkdirSync(other);
