@@ -64,7 +64,7 @@ export function AgentPicker({ agents, current, disabled, viewportSheet = false, 
   // A native dialog already owns one scrim; only the start screen's sheet adds its own.
   const sheetScrim = host !== null && !(host instanceof HTMLDialogElement);
   return (
-    <div className="model-picker" ref={wrap}>
+    <div className="model-picker has-agent-trigger" ref={wrap}>
       <button ref={trigger} type="button" className="pill-trigger agent-trigger" aria-haspopup={onOpen ? "dialog" : "listbox"} aria-expanded={onOpen ? undefined : open}
         aria-label={`Agent: ${label}`} title={agents.find((agent) => agent.id === current)?.description ?? "Primary agent"}
         disabled={disabled || agents.length === 0} data-testid="agent-picker" data-agent={current ?? ""} data-default-ready={onDefault !== undefined || undefined}

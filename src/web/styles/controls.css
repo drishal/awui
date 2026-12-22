@@ -109,7 +109,7 @@
   display: inline-flex;
 }
 
-.copy-btn:has(.copy-text) {
+.copy-btn.has-text {
   display: inline-flex;
   align-items: center;
   gap: 5px;
