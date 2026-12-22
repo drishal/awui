@@ -860,6 +860,10 @@ impl FakeChat {
                     send(HarnessEvent::Request(crate::types::InteractionRequest{id:id.into(),kind:"form".into(),title:"Answer the form".into(),message:None,options:None,option_details:None,secret:None,created_at:now_millis()}));
                     let Some(answer)=wait_for_answer(&answers,id,generation,&run_gen).await else{return;};
                     Some(format!("Submitted: {}",answer["data"]))
+                } else if word(&task,"halfdone") {
+                    // Live until someone stops it, however slowly the test gets round to looking.
+                    while run_gen.load(std::sync::atomic::Ordering::SeqCst)==generation {tokio::time::sleep(Duration::from_millis(50)).await;}
+                    return;
                 } else if word(&task,"slow") {
                     // A test can see Working and queue behind this run before it settles.
                     if run_gen.load(std::sync::atomic::Ordering::SeqCst)!=generation{return;}
