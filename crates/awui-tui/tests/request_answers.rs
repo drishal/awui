@@ -83,6 +83,7 @@ fn make_request(kind: RequestKind) -> Request {
         details: Vec::new(),
         prefill: String::new(),
         placeholder: "optional text".into(),
+        expires_at: None,
     }
 }
 
@@ -282,7 +283,7 @@ fn native_form_posts_group_arrays_number_select_and_optional_empty() {
     );
     assert_eq!(
         sent(&server),
-        json!({"answer":{"kind":"form","data":{"flags":["mirai"],"delivery":["later"],"notes":"","count":5.0,"empty_count":"","mode":"fast"}}})
+        json!({"answer":{"kind":"form","data":{"flags":["mirai"],"delivery":"later","notes":"","count":5.0,"empty_count":"","mode":"fast"}}})
     );
 }
 
