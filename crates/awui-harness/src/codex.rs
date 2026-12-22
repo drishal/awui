@@ -130,6 +130,11 @@ struct State {
     effort: Option<String>,
     models: Vec<Value>,
     configured_default: Option<String>,
+    /// What a person chose while the thread was still starting (the start screen's own picks). Codex answers
+    /// `thread/start` with its defaults, so these are laid over that answer instead of being lost under it.
+    picked_model: Option<String>,
+    picked_effort: Option<String>,
+    picked_mode: Option<String>,
     mode: String,
     turn: Option<String>,
     running: bool,
@@ -355,19 +360,21 @@ impl LiveChat for CodexChat {
         true
     }
     fn set_config(&self, patch: &Value) -> bool {
+        let starting = !self.ready.load(std::sync::atomic::Ordering::SeqCst);
+        // The model first: a level is checked against the levels of the model it will run on.
+        if let Some(model) = patch.get("model").and_then(Value::as_str) {
+            if !self.state.lock().map(|state| state.models.is_empty() || state.models.iter().any(|entry| entry.get("key").and_then(Value::as_str) == Some(model))).unwrap_or(false) { return false; }
+            if let Ok(mut state) = self.state.lock() { if starting { state.picked_model = Some(model.to_string()); } state.model = Some(model.to_string()); }
+            self.call("thread/settings/update", json!({ "model": model }), true);
+        }
         if let Some(level) = patch.get("thinkingLevel").and_then(Value::as_str) {
             let valid = self.state.lock().map(|state| state.config().get("thinkingLevels").and_then(Value::as_array).is_some_and(|levels| levels.iter().any(|candidate| candidate == level))).unwrap_or(false);
             if !valid { return false; }
-            if let Ok(mut state) = self.state.lock() { state.effort = Some(level.to_string()); }
-        }
-        if let Some(model) = patch.get("model").and_then(Value::as_str) {
-            if !self.state.lock().map(|state| state.models.is_empty() || state.models.iter().any(|entry| entry.get("key").and_then(Value::as_str) == Some(model))).unwrap_or(false) { return false; }
-            if let Ok(mut state) = self.state.lock() { state.model = Some(model.to_string()); }
-            self.call("thread/settings/update", json!({ "model": model }), true);
+            if let Ok(mut state) = self.state.lock() { if starting { state.picked_effort = Some(level.to_string()); } state.effort = Some(level.to_string()); }
         }
         if let Some(mode) = patch.get("permissionMode").and_then(Value::as_str) {
             let Some((approval, _, sandbox)) = policy(mode) else { return false; };
-            if let Ok(mut state) = self.state.lock() { state.mode = mode.to_string(); }
+            if let Ok(mut state) = self.state.lock() { if starting { state.picked_mode = Some(mode.to_string()); } state.mode = mode.to_string(); }
             self.call("thread/settings/update", json!({ "approvalPolicy": approval, "sandboxPolicy": sandbox }), true);
         }
         self.send_config(); true
@@ -1032,6 +1039,9 @@ impl CodexAdapter {
                     if state.model.as_ref().is_some_and(|current| !state.models.is_empty() && !state.models.iter().any(|model| model.get("key").and_then(Value::as_str) == Some(current))) { state.model = state.configured_default.clone(); }
                     state.effort = result.get("reasoningEffort").and_then(Value::as_str).map(str::to_string);
                     state.mode = mode_of(result.get("approvalPolicy").unwrap_or(&Value::Null), result.get("sandbox").unwrap_or(&Value::Null));
+                    if let Some(model) = state.picked_model.take() { state.model = Some(model); }
+                    if let Some(effort) = state.picked_effort.take() { state.effort = Some(effort); }
+                    if let Some(mode) = state.picked_mode.take() { state.mode = mode; }
                     (state.model.clone(), state.title.clone(), state.config())
                 };
                 if let (Some(current), Some(original)) = (&model, result.get("model").and_then(Value::as_str)) {
@@ -1359,6 +1369,31 @@ mod tests {
         // No wait for the start: `awui run` creates a chat and sends at once.
         chat.prompt("hello there".to_string(), None);
         fixture.until(|| chat.usage().is_some_and(|usage| usage["turns"] == 1)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn choices_made_before_the_thread_starts_outlive_its_answer() {
+        let fixture = Fixture::new(); let adapter = fixture.adapter();
+        let (chat, mut events) = adapter.open(None, &fixture.project(), OpenChat::default());
+        // The start screen's picks land as soon as the chat exists, before Codex has answered `thread/start`.
+        assert!(chat.native_id().is_empty());
+        assert!(chat.set_config(&json!({ "model": "fake-max", "thinkingLevel": "low", "permissionMode": "full-access" })));
+        // The first config is the choice echoed back; the one after the session is named is what Codex's answer left.
+        let mut named = false;
+        let config = loop {
+            match tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("the thread starts") {
+                Some(HarnessEvent::Session { .. }) => named = true,
+                Some(HarnessEvent::Config { config }) if named => break config,
+                Some(_) => {}
+                None => panic!("the chat ended"),
+            }
+        };
+        assert_eq!(config["model"], "fake-max");
+        assert_eq!(config["thinkingLevel"], "low");
+        assert_eq!(config["permissionMode"], "full-access");
+        chat.prompt("hello there".to_string(), None);
+        fixture.until(|| fixture.record("calls").into_iter().any(|call| call["method"] == "turn/start" && call["params"]["model"] == "fake-max" && call["params"]["effort"] == "low")).await;
+        chat.dispose();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
