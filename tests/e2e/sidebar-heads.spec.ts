@@ -326,3 +326,27 @@ test("every head's count ends on the rows' age column", async ({ page, request }
     })
     .toBe("0");
 });
+
+test("words typed right after New chat in another folder stay in the new chat's box", async ({ page }) => {
+  await useProjectsView(page);
+  mkdirSync(path.join(process.env.AWUI_E2E_ROOT as string, "typed-first"), { recursive: true });
+  const opened = await page.request.post("/api/workspaces/open", { data: { path: `${process.env.AWUI_E2E_ROOT as string}/beta` } });
+  const beta = (await opened.json()) as { id: string };
+  const chat = (await (await page.request.post("/api/chats", { data: { harnessId: "fake", workspaceId: beta.id } })).json()) as { chatId: string };
+  await page.request.post(`/api/chats/${chat.chatId}/messages`, { data: { text: "a beta row to start from", mode: "normal" } });
+  await signInAndOpen(page, "typed-first");
+  await sidebar(page).locator(".focus-switch").click();
+  await page.getByRole("menuitemradio", { name: /^beta\b/ }).click();
+  // A slow server: the screen must not wait for its answer about the folder.
+  await page.route("**/api/workspaces/open", async (route) => {
+    await new Promise((done) => setTimeout(done, 600));
+    await route.continue();
+  });
+  const answered = page.waitForResponse("**/api/workspaces/open");
+  await sidebar(page).getByRole("button", { name: "New chat in beta", exact: true }).click();
+  const box = page.getByRole("textbox", { name: "Message" });
+  await box.fill("typed before the server answered");
+  await answered;
+  await expect(page.getByRole("heading", { name: /beta/ }).first()).toBeVisible();
+  await expect(box).toHaveValue("typed before the server answered");
+});
