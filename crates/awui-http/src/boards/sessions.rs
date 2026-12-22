@@ -6,7 +6,6 @@ use awui_core::workspaces::{WorkspaceInfo, Workspaces};
 use awui_harness::chats::{Chat, Status};
 use serde_json::{Value, json};
 use std::{
-    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -247,23 +246,27 @@ impl Sessions {
             .native_session
             .as_ref()
             .map(|native| native.native_id.clone());
-        let history = native_id
+        // A live chat for this session wins without reading its file at all; otherwise the
+        // transcript read runs on a blocking worker, then live chats are re-checked.
+        let existing = native_id
             .as_deref()
-            .map(|id| adapter.history(Path::new(&workspace.path), id))
-            .unwrap_or_default();
-        let before = native_id
-            .as_deref()
-            .and_then(|id| state.chats().live_for(adapter.id(), id));
-        let chat = match (native_id.as_deref(), before) {
-            (_, Some(existing)) if !matches!(existing.status(), Status::Disposed) => existing,
-            (Some(id), _) => {
-                state
-                    .chats()
-                    .create_with(adapter.as_ref(), workspace.clone(), Some(id), history)
+            .and_then(|id| state.chats().live_for(adapter.id(), id))
+            .filter(|chat| !matches!(chat.status(), Status::Disposed));
+        let chat = if let Some(existing) = existing {
+            existing
+        } else if let Some(id) = native_id.as_deref() {
+            let history = {
+                let reader = adapter.clone();
+                let cwd = std::path::PathBuf::from(&workspace.path);
+                let native_owned = id.to_string();
+                tokio::task::spawn_blocking(move || reader.history(&cwd, &native_owned)).await.unwrap_or_default()
+            };
+            match state.chats().live_for(adapter.id(), id).filter(|chat| !matches!(chat.status(), Status::Disposed)) {
+                Some(existing) => existing,
+                None => state.chats().create_with(adapter.as_ref(), workspace.clone(), Some(id), history),
             }
-            (None, _) => state
-                .chats()
-                .create_bare(adapter.as_ref(), workspace.clone(), false),
+        } else {
+            state.chats().create_bare(adapter.as_ref(), workspace.clone(), false)
         };
         chat.hide();
         chat.attach_bot(&bot.id, &bot.name, &bot.harness_id);

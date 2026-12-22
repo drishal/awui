@@ -1,7 +1,6 @@
 //! The web app as the server hands it out (`src/server/static-web.ts`): the shell
 //! with the theme its first frame paints, the built folder's files with Vite's
 //! caching rules, the compressed text assets, and the single-page fallback.
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
@@ -72,7 +71,7 @@ pub async fn static_response(state: &AppState, req: Request<Body>, trusted: &Tru
     let body = match encoding {
         Some(encoding) => match state
             .compression()
-            .get(&served, encoding, Arc::new(body_bytes.to_vec()), true)
+            .get(&served, encoding, body_bytes.clone(), true)
             .await
         {
             Some(compressed) => {
@@ -160,7 +159,7 @@ async fn compressed_static(
     let version = format!("{}:{}", mtime_ms(&meta), meta.len());
     let out = state
         .compression()
-        .get(&format!("{path}:{version}"), encoding, Arc::new(body), true)
+        .get(&format!("{path}:{version}"), encoding, Bytes::from(body), true)
         .await?;
     let head_only = *method == Method::HEAD;
     let mut response = (

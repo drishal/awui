@@ -28,7 +28,10 @@ pub async fn owner_target(state:&AppState,beat:&Heartbeat)->Result<Option<std::s
     } else {
         state.workspaces().open(&beat.workspace_path).await.map_err(|_|"its workspace is not open".to_string())?
     };
-    let history=adapter.history(std::path::Path::new(&beat.workspace_path),&beat.owner_native_id);
+    let history={let reader=adapter.clone();let cwd=pathbuf(&beat.workspace_path);let native=beat.owner_native_id.clone();tokio::task::spawn_blocking(move||reader.history(&cwd,&native)).await.unwrap_or_default()};
+    if let Some(chat)=state.chats().live_for(&beat.owner_harness_id,&beat.owner_native_id){
+        if chat.status()!=Status::Disposed {return Ok(Some(chat));}
+    }
     let chat=state.chats().create_with(adapter.as_ref(),workspace,Some(&beat.owner_native_id),history);
     Ok(Some(chat))
 }

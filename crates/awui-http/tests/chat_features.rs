@@ -197,3 +197,24 @@ async fn an_images_bytes_must_match_its_declared_raster_type() {
     assert_eq!(answer.0, 400, "{answer:?}");
     assert_eq!(answer.1["code"], "bad_image");
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn concurrent_resumes_of_one_session_attach_to_one_writer() {
+    let f = fixture().await;
+    let created = chat(&f).await;
+    let id = created["chatId"].as_str().unwrap();
+    send(&f, id, "first").await;
+    let session = f.state.chats().get(id).unwrap().session_id().unwrap();
+    request(&f, "POST", &format!("/api/chats/{id}/dispose"), None).await;
+    let body = json!({"harnessId":"fake","workspaceId":f.workspace.id,"sessionId":session});
+    let (a, b) = tokio::join!(
+        request(&f, "POST", "/api/chats/resume", Some(body.clone())),
+        request(&f, "POST", "/api/chats/resume", Some(body)),
+    );
+    let mut codes = [a.0, b.0];
+    codes.sort_unstable();
+    assert_eq!(codes, [200, 201], "one resume creates the writer and the other attaches: {a:?} {b:?}");
+    assert_eq!(a.1["chatId"], b.1["chatId"], "both resumes name the one chat");
+    let live = f.state.chats().list().into_iter().filter(|chat| chat.session_id().as_deref() == Some(session.as_str())).count();
+    assert_eq!(live, 1, "one live writer for the native session");
+}
