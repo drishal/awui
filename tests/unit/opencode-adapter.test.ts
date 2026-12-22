@@ -465,6 +465,21 @@ describe("awui's tools in an OpenCode chat", () => {
     ]);
   });
 
+  it("dates a session by its last message, not by the rules a later open writes on it", async () => {
+    const { chat, live } = await openChat(undefined, tokens(1));
+    await chat.send("hello", "normal");
+    await until(() => chat.status === "idle" && answered(chat, "Echo: hello"));
+    const nativeId = live.nativeId as string;
+    const said = Math.max(...((await adapter.messages(nativeId)) as Array<{ time: { created: number } }>).map((m) => m.time.created));
+    await chat.dispose("Open it again later");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await openChat(nativeId, tokens(2));
+    const stored = (await adapter.sessionInfo(nativeId)) as { time: { updated: number } };
+    expect(stored.time.updated).toBeGreaterThan(said + 20);
+    expect((await adapter.listSessions(project)).map((s) => s.updatedAt?.getTime())).toEqual([said]);
+    expect((await adapter.listRecentSessions(10)).map((s) => s.updatedAt?.getTime())).toEqual([said]);
+  });
+
   it("keeps the user's own OpenCode config untouched: the servers exist only over the API", async () => {
     const configDir = path.join(home, "xdg", "opencode");
     const own = new OpenCodeAdapter({ command: script, env: { ...process.env, FAKE_OPENCODE_STATE: state, XDG_CONFIG_HOME: path.join(home, "xdg") } });
