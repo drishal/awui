@@ -332,9 +332,12 @@ async fn pi_flow_through_the_registry() {
     until(&client, &chat.chat_id, "pi's follow-up row", |snapshot| snapshot.queue.follow_up.iter().any(|text| text == "next please")).await;
     client.stop(&chat.chat_id).expect("pi stops");
     until(&client, &chat.chat_id, "the stopped pi run", |snapshot| snapshot.status == ChatStatus::Idle).await;
-    let commands: Vec<String> = recorded_lines(&state).into_iter().filter_map(|row| row.get("commands").and_then(|command| command.get("type")).and_then(Value::as_str).map(str::to_string)).collect();
-    assert!(commands.iter().any(|kind| kind == "steer") && commands.iter().any(|kind| kind == "follow_up"), "{commands:?}");
-    assert!(commands.iter().any(|kind| kind == "abort"), "pi received its stop: {commands:?}");
+    let sent: Vec<Value> = recorded_lines(&state).into_iter().filter_map(|row| row.get("commands").cloned()).collect();
+    let commands: Vec<&str> = sent.iter().filter_map(|command| command["type"].as_str()).collect();
+    // Pi decides whether a correction joins the running turn, so it goes as a prompt that says "steer".
+    assert!(sent.iter().any(|command| command["type"] == "prompt" && command["streamingBehavior"] == "steer" && command["message"] == "go on"), "{sent:?}");
+    assert!(commands.contains(&"follow_up"), "{commands:?}");
+    assert!(commands.contains(&"abort"), "pi received its stop: {commands:?}");
 
     client.close(&chat.chat_id).unwrap();
     resume_and_answer(&client, "pi", &workspace.id, &native, "after resume", "Echo: after resume").await;
