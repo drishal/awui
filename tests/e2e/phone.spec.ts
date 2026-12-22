@@ -147,6 +147,11 @@ test("open tabs move into the drawer, and the home-screen shortcuts open a new c
   // (the live folder comes back from the server, which can lag a loaded suite).
   await expect(page.getByRole("heading", { name: /^What should .* (do in|work on)/ })).toBeVisible({ timeout: 20_000 });
   await expect(page).not.toHaveURL(/[?](sessions|new)=/);
+
+  // A prompt link lands in the start screen's box too, not in the chat that was open last.
+  await page.goto(`/?prompt=${encodeURIComponent("from a link")}`);
+  await expect(page.getByRole("heading", { name: /^What should .* (do in|work on)/ })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveText("from a link");
 });
 
 test("a share from another app opens a new chat with the text and image in its composer", async ({ page }) => {
