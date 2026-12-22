@@ -170,7 +170,7 @@
     --glass-specular: rgb(255 255 255 / 0.07);
     --glass-rim-lead-mix: 50%;
     --press-wash-mix: 16%;
-    --card-edge: none;
+    --card-edge: 0 0 transparent;
   }
 }
 
@@ -215,7 +215,7 @@
   --glass-specular: rgb(255 255 255 / 0.07);
   --glass-rim-lead-mix: 50%;
   --press-wash-mix: 16%;
-  --card-edge: none;
+  --card-edge: 0 0 transparent;
 }
 
 :root[data-theme="light"] {
