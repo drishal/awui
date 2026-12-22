@@ -321,6 +321,8 @@ struct Seed { usage: Option<HarnessUsage>, last: Option<UsageFold>, todos: Vec<T
 struct GrokState {
     client: Arc<Client>, events: UnboundedSender<HarnessEvent>, cwd: PathBuf, store: GrokStore,
     native_id: Mutex<String>, accepting: AtomicBool, ready: Notify, ready_done: AtomicBool, ready_signal: Mutex<Option<std::sync::mpsc::SyncSender<bool>>>, failed: Mutex<Option<String>>, disposed: AtomicBool, images: AtomicBool,
+    /// The turn Stop was last pressed on, and the turn each of Grok's own prompt ids was first heard in.
+    stopped_turn: std::sync::atomic::AtomicU64, prompts: Mutex<HashMap<String, u64>>,
     turn_open: AtomicBool, turn_id: Mutex<u64>, assistant_open: AtomicBool, step: Mutex<Option<StepUsage>>, replay: Mutex<Vec<GrokFold>>, early_requests: Mutex<Vec<In>>,
     tools: Mutex<HashMap<String, (String, Value)>>, kinds: Mutex<HashMap<String, String>>, open_tools: Mutex<BTreeSet<String>>,
     subagents: Mutex<GrokSubagentBook>, permissions: Mutex<HashMap<String, Permission>>, seen_wire: Mutex<BTreeSet<String>>,
@@ -369,13 +371,35 @@ impl GrokState {
         self.open_tools.lock().unwrap().remove(id);
         self.send(HarnessEvent::ToolEnd { tool_call_id:id.into(), output, is_error, details });
     }
-    fn on_update(&self, update: &Value) {
+    fn on_update(&self, update: &Value, prompt: Option<&str>) {
         let at = now();
-        let fold = grok_transcript::fold_session_update(update, at);
+        let mut fold = grok_transcript::fold_session_update(update, at);
         if !self.accepting.load(Ordering::SeqCst) {
             let mut replay = self.replay.lock().unwrap();
             if replay.len() < 5_000 { replay.push(fold); }
             return;
+        }
+        let turn = *self.turn_id.lock().unwrap();
+        let first_heard = prompt.map(|prompt| {
+            let mut prompts = self.prompts.lock().unwrap();
+            if prompts.len() > 1_000 { prompts.clear(); }
+            *prompts.entry(prompt.to_string()).or_insert(turn)
+        });
+        let older = first_heard.is_some_and(|heard| heard < turn);
+        // The last words of a stopped turn are not the opening words of the next one's answer.
+        if older && matches!(fold, GrokFold::Delta { .. }) { return }
+        if update.get("sessionUpdate").and_then(Value::as_str) == Some("turn_completed") {
+            // Grok reports a turn's end seconds after answering its prompt, when the next prompt may
+            // already be running: closing that one instead lost its whole answer. A stopped turn can end
+            // before anything named its prompt, so only the turn Stop was pressed on takes a "cancelled".
+            let late = older
+                || update.get("stop_reason").and_then(Value::as_str) == Some("cancelled") && self.stopped_turn.load(Ordering::SeqCst) != turn;
+            // A stopped turn carries no usage at all; counting it would make the session's cost unknown.
+            if !update.get("usage").is_some_and(Value::is_object) {
+                if !late { self.complete_turn(); }
+                return;
+            }
+            if let GrokFold::Usage { turn_ended, .. } = &mut fold { *turn_ended = !late; }
         }
         self.apply(fold, update.get("kind").and_then(Value::as_str));
     }
@@ -411,7 +435,7 @@ impl GrokState {
                 self.unpriced.store(self.unpriced.load(Ordering::SeqCst) || usage.cost.is_none(), Ordering::SeqCst);
                 let cost = (!self.unpriced.load(Ordering::SeqCst)).then_some(usage.cost).flatten();
                 self.usage.lock().unwrap().add_turn(1, usage.steps, &usage.step, cost);
-                *self.step.lock().unwrap() = Some(usage.step);
+                if turn_ended { *self.step.lock().unwrap() = Some(usage.step); }
                 *self.last_turn.lock().unwrap() = Some(usage);
                 // `turn_completed` is the harness's own end of the turn; the prompt answer may
                 // never arrive. `complete_turn` is idempotent.
@@ -545,6 +569,7 @@ impl LiveChat for GrokChat {
     }
     fn stop(&self) {
         if !self.state.accepting.load(Ordering::SeqCst) { return }
+        self.state.stopped_turn.store(*self.state.turn_id.lock().unwrap(), Ordering::SeqCst);
         let _ = self.state.client.write(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.native_id()}}));
         // Every open approval goes back cancelled on the wire before anything else moves.
         self.state.answer_all();
@@ -716,7 +741,7 @@ impl Adapter for GrokAdapter {
         let state = Arc::new(GrokState {
             client, events, cwd:cwd.to_path_buf(), store:self.store.clone(), native_id:Mutex::new(resume.unwrap_or_default().into()),
             accepting:AtomicBool::new(false), ready:Notify::new(), ready_done:AtomicBool::new(false), ready_signal:Mutex::new(None), failed:Mutex::new(None), disposed:AtomicBool::new(false), images:AtomicBool::new(false),
-            turn_open:AtomicBool::new(false), turn_id:Mutex::new(0), assistant_open:AtomicBool::new(false), step:Mutex::new(None), replay:Mutex::new(Vec::new()), early_requests:Mutex::new(Vec::new()), tools:Mutex::new(HashMap::new()), kinds:Mutex::new(HashMap::new()), open_tools:Mutex::new(BTreeSet::new()),
+            stopped_turn:Default::default(), prompts:Default::default(), turn_open:AtomicBool::new(false), turn_id:Mutex::new(0), assistant_open:AtomicBool::new(false), step:Mutex::new(None), replay:Mutex::new(Vec::new()), early_requests:Mutex::new(Vec::new()), tools:Mutex::new(HashMap::new()), kinds:Mutex::new(HashMap::new()), open_tools:Mutex::new(BTreeSet::new()),
             subagents:Mutex::new(GrokSubagentBook::default()), permissions:Mutex::new(HashMap::new()), seen_wire:Mutex::new(BTreeSet::new()),
             options:Mutex::new(HashMap::new()), models:Mutex::new(ModelTable::default()), model:Mutex::new(None), level:Mutex::new(None),
             config:Mutex::new(json!({"model":null,"thinkingLevel":null,"models":[],"thinkingLevels":[]})), todos:Mutex::new(Vec::new()),
@@ -736,7 +761,7 @@ impl Adapter for GrokAdapter {
                 In::Notify { method, params } if method == "session/update" || method == "_x.ai/session/update" => {
                     let outer = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
                     if outer.is_empty() || outer == native || !folding.accepting.load(Ordering::SeqCst) {
-                        if let Some(update) = grok_transcript::update_of(&json!({"method":method,"params":params})) { folding.on_update(update); }
+                        if let Some(update) = grok_transcript::update_of(&json!({"method":method,"params":&params})) { folding.on_update(update, prompt_of(&params, update)); }
                     }
                 }
                 In::Request { id, method, params } if method == "session/request_permission" => permission(&folding,id,&params),
@@ -758,6 +783,11 @@ impl Adapter for GrokAdapter {
     }
 }
 
+/// The prompt an update belongs to, by Grok's own id: on the update itself, or in its frame's `_meta`.
+fn prompt_of<'a>(params: &'a Value, update: &'a Value) -> Option<&'a str> {
+    update.get("prompt_id").or_else(|| params.pointer("/_meta/promptId")).and_then(Value::as_str)
+}
+
 /// Run one handshake call while taking the agent's early frames off the same channel. A load's
 /// replay arrives before its answer; the answer names no id, so the native id is the requested one.
 async fn buffered_call(state: &GrokState, updates: &mut UnboundedReceiver<In>, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
@@ -770,7 +800,7 @@ async fn buffered_call(state: &GrokState, updates: &mut UnboundedReceiver<In>, m
                 let Some(incoming) = incoming else { return Err("grok stopped during the handshake".into()) };
                 match incoming {
                     In::Notify { method, params } => {
-                        if let Some(update) = grok_transcript::update_of(&json!({"method":method,"params":params})) { state.on_update(update); }
+                        if let Some(update) = grok_transcript::update_of(&json!({"method":method,"params":&params})) { state.on_update(update, prompt_of(&params, update)); }
                     }
                     In::Request { id, method, params } => {
                         // Early permission cards may belong to startup work. Hold the wire request,
@@ -1175,6 +1205,21 @@ mod live {
         let pending = chat.pending_requests()[0].clone();
         chat.answer(pending["id"].as_str().unwrap(), json!({"kind":"select","value":"Allow once"}), None).unwrap();
         scene.wait(|| chat.status() == crate::chats::Status::Idle && Scene::assistants(&chat).iter().any(|item| item["text"].as_str().is_some_and(|text| text.contains("grok says ask to make a file"))), 8).await;
+        chat.dispose("done");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_turns_late_end_never_closes_the_one_sent_after_it() {
+        let scene = Scene::new();
+        let chat = scene.open();
+        chat.send("slow lateend, a long one that is stopped");
+        scene.wait(|| !Scene::assistants(&chat).is_empty(), 5).await;
+        chat.abort();
+        scene.wait(|| chat.status() == crate::chats::Status::Idle, 5).await;
+        // The stand-in reports the stopped turn's end 100 ms after answering its prompt: in the middle of this one.
+        scene.prompt(&chat, "slow but this one runs to its end, well past the late report").await;
+        assert_eq!(Scene::assistants(&chat).last().unwrap()["text"], "grok says slow but this one runs to its end, well past the late report");
+        assert_eq!(chat.snapshot()["usage"]["turns"], 0, "a stopped turn has no usage to count");
         chat.dispose("done");
     }
 
