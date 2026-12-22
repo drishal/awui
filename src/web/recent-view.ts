@@ -31,6 +31,9 @@ export interface RecentOptions extends GroupOptions {
   weekStartsOn?: number;
 }
 
+// The same project keeps one tag object across renders, so a memoized row's prop stays identical.
+const tagCache = new Map<string, ProjectTag>();
+
 /**
  * The project a row belongs to, as the tag says it: its name for the badge, and its branch when that
  * is not a trunk one (a worktree's row says what it is checked out on; the main branch is the folder's
@@ -40,7 +43,14 @@ export function projectTag(overview: SessionsOverview, s: ProjectSession): Proje
   const workspace = overview.workspaces.find((w) => w.id === s.workspaceId);
   if (!workspace) return null;
   const branch = overview.checkouts?.[workspace.id]?.branch ?? null;
-  return { id: workspace.id, name: workspace.name, branch: branch !== null && !isTrunkBranch(branch) ? branch : null };
+  const branchValue = branch !== null && !isTrunkBranch(branch) ? branch : null;
+  const key = JSON.stringify([workspace.id, workspace.name, branchValue]);
+  let tag = tagCache.get(key);
+  if (!tag) {
+    tag = { id: workspace.id, name: workspace.name, branch: branchValue };
+    tagCache.set(key, tag);
+  }
+  return tag;
 }
 
 /** Is this session in the flat list (rather than in a section above it, or hidden by its toggle)? */

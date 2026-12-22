@@ -15,6 +15,16 @@ export function useNow(enabled: boolean, intervalMs = 1000): number {
   return now;
 }
 
+/**
+ * A callback with one identity for the component's lifetime that always calls the newest closure.
+ * Components wrapped in React.memo can keep the same prop while an event still reads current state.
+ */
+export function useLatestCallback<Args extends unknown[], Result>(fn: (...args: Args) => Result): (...args: Args) => Result {
+  const latest = useRef(fn);
+  latest.current = fn;
+  return useCallback((...args: Args) => latest.current(...args), []);
+}
+
 /** How long a popover's furl plays before it unmounts: covers the 140 ms popup leave, with a frame of margin. */
 export const LEAVE_MS = 160;
 

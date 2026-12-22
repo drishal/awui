@@ -9,7 +9,7 @@
 // at the left, narrow, with no ✕, and survives Delete and middle-click. The drag
 // stays inside its group (tab-order.ts); the lifted tab follows the pointer and the
 // others slide aside by transform, so nothing moves in the DOM until the drop.
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { ChatStatus } from "../../shared/protocol.js";
 import { harnessColor } from "../harness-colors.js";
 import { useDismiss } from "../hooks.js";
@@ -29,7 +29,7 @@ function stateWord(tab: Tab, status: ChatStatus | null, asking: boolean): string
   return tab.unread ? "Finished while away" : null;
 }
 
-export function TabStrip({
+export const TabStrip = memo(function TabStrip({
   tabs,
   active,
   statusOf,
@@ -409,4 +409,4 @@ export function TabStrip({
       ) : null}
     </div>
   );
-}
+});
