@@ -583,7 +583,11 @@ impl Adapter for PiAdapter {
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
         let Some(file) = self.file_for(cwd,native_id) else { return Vec::new() };
         if let Ok(mut paths) = self.resume_paths.lock() { paths.insert((cwd.to_path_buf(),native_id.to_string()),file.clone()); }
-        crate::pi_sessions::session_items_file(&file).unwrap_or_default()
+        // Reuse a preview parse of this file while its stamp holds (see transcript_cache).
+        if let Some(cached) = crate::transcript_cache::get(&file) { return cached.items; }
+        let items = crate::pi_sessions::session_items_file(&file).unwrap_or_default();
+        crate::transcript_cache::put(&file, items.clone(), None);
+        items
     }
     fn branches(&self, cwd: &Path, native_id: &str) -> Option<Vec<Value>> {
         let file = self.file_for(cwd,native_id)?;

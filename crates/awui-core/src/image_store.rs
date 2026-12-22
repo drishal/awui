@@ -80,25 +80,64 @@ pub fn remember_image(mime_type: &str, base64: &str) -> Option<Value> {
     if base64.is_empty() || !allowed(mime_type) {
         return None;
     }
+    // A transcript read re-asks for the same pictures a live turn already stored. The
+    // memo key is the SHA-256 of the exact base64 text, so a hit returns the same id
+    // (still the digest of the decoded bytes) without decoding megabytes again; a miss
+    // falls through to the decode below, and an evicted id is decoded and stored again.
+    let text_key = text_memo_key(base64);
+    if let Some(id) = text_memo_get(&text_key)
+        && store().lock().is_ok_and(|held| held.images.contains_key(&id))
+    {
+        return Some(json!({ "id": id, "mimeType": mime_type }));
+    }
     let bytes = decode_base64(base64)?;
     if bytes.is_empty() {
         return None;
     }
     let digest = Sha256::digest(&bytes);
     let id: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
-    let mut held = store().lock().ok()?;
-    if held.images.contains_key(&id) {
-        held.touch(&id);
-        return Some(json!({ "id": id, "mimeType": mime_type }));
+    {
+        let mut held = store().lock().ok()?;
+        if held.images.contains_key(&id) {
+            held.touch(&id);
+        } else {
+            held.insert(
+                id.clone(),
+                StoredImage {
+                    mime_type: mime_type.to_string(),
+                    bytes,
+                },
+            );
+        }
     }
-    held.insert(
-        id.clone(),
-        StoredImage {
-            mime_type: mime_type.to_string(),
-            bytes,
-        },
-    );
+    text_memo_put(text_key, id.clone());
     Some(json!({ "id": id, "mimeType": mime_type }))
+}
+
+/// text_memo bounds: distinct pictures a server remembers, cleared whole past the cap
+/// (a cleared memo only costs a decode again, never a wrong answer).
+const TEXT_MEMO_MAX: usize = 1024;
+
+fn text_memo() -> &'static Mutex<std::collections::HashMap<(usize, [u8; 32]), String>> {
+    static MEMO: OnceLock<Mutex<std::collections::HashMap<(usize, [u8; 32]), String>>> = OnceLock::new();
+    MEMO.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn text_memo_key(base64: &str) -> (usize, [u8; 32]) {
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&Sha256::digest(base64.as_bytes()));
+    (base64.len(), key)
+}
+
+fn text_memo_get(key: &(usize, [u8; 32])) -> Option<String> {
+    text_memo().lock().ok()?.get(key).cloned()
+}
+
+fn text_memo_put(key: (usize, [u8; 32]), id: String) {
+    if let Ok(mut memo) = text_memo().lock() {
+        if memo.len() >= TEXT_MEMO_MAX { memo.clear(); }
+        memo.insert(key, id);
+    }
 }
 
 /// The bytes one id names, marking it as just used. `None` when it is gone.
@@ -148,22 +187,36 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
             _ => return None,
         })
     }
-    let bytes: Vec<u8> = text
-        .bytes()
-        .filter(|c| !matches!(c, b'\n' | b'\r' | b' ' | b'\t'))
-        .collect();
-    let body = bytes.iter().position(|c| *c == b'=').unwrap_or(bytes.len());
-    let mut out = Vec::with_capacity(body * 3 / 4);
-    for chunk in bytes[..body].chunks(4) {
+    fn flush(quad: &[u8; 4], count: usize, out: &mut Vec<u8>) -> Option<()> {
         let mut acc = 0u32;
-        for (at, byte) in chunk.iter().enumerate() {
+        for (at, byte) in quad[..count].iter().enumerate() {
             acc |= value(*byte)? << (18 - 6 * at);
         }
-        let width = chunk.len().saturating_sub(1);
-        for at in 0..width {
-            out.push((acc >> (16 - 8 * at)) as u8);
+        let emitted = [(acc >> 16) as u8, (acc >> 8) as u8, acc as u8];
+        out.extend_from_slice(&emitted[..count.saturating_sub(1)]);
+        Some(())
+    }
+    // One pass: whitespace is skipped, the first padding byte ends the body (what follows
+    // it is ignored), and complete quads flush as they fill. A trailing partial quad emits
+    // one byte per extra character, as the chunked reader did.
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let mut quad = [0u8; 4];
+    let mut count = 0usize;
+    for byte in text.bytes() {
+        match byte {
+            b'\n' | b'\r' | b' ' | b'\t' => continue,
+            b'=' => break,
+            _ => {
+                quad[count] = byte;
+                count += 1;
+                if count == 4 {
+                    flush(&quad, 4, &mut out)?;
+                    count = 0;
+                }
+            }
         }
     }
+    if count > 0 { flush(&quad, count, &mut out)?; }
     Some(out)
 }
 
