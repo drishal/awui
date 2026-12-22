@@ -62,6 +62,43 @@ test("the pill opens upward on a spring without moving the page, and the same bu
   expect(new Set(still.slice(2).map((f) => Math.round(f.height))).size).toBe(1);
 });
 
+test("the pointer swells the pill, a press squeezes it, and neither moves its foot or the page", async ({ page }) => {
+  await chatIn(page, "gamma");
+  await send(page, "make a todo list");
+  const pill = page.getByTestId("island-pill");
+  await expect(pill).toContainText("1/3");
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle");
+  await page.mouse.move(4, 4);
+  await page.waitForTimeout(600);
+  const read = () => page.evaluate(() => {
+    const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const [pill, card] = [box(".island"), box(".composer-card")];
+    return { width: pill.width, height: pill.height, foot: pill.bottom, card: card.top };
+  });
+  const rest = await read();
+  await pill.hover();
+  await expect.poll(async () => (await read()).width).toBeCloseTo(rest.width + 14, 0);
+  const over = await read();
+  expect(over.height).toBeCloseTo(rest.height + 4, 0);
+  await page.mouse.down();
+  await expect.poll(async () => (await read()).width / over.width).toBeLessThan(0.96);
+  const pressed = await read();
+  for (const at of [over, pressed]) {
+    expect(Math.abs(at.foot - rest.foot)).toBeLessThan(1);
+    expect(at.card).toBe(rest.card);
+  }
+  // Let go somewhere else: no press, and it comes back to exactly what it was.
+  await page.mouse.move(4, 4);
+  await page.mouse.up();
+  await expect(pill).toHaveAttribute("aria-expanded", "false");
+  await expect.poll(async () => (await read()).width).toBeCloseTo(rest.width, 1);
+  // With reduced motion the pointer changes its light, never its size.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await pill.hover();
+  await page.waitForTimeout(200);
+  expect((await read()).width).toBeCloseTo(rest.width, 1);
+});
+
 test("a keyboard opens it, walks into it, and Escape hands the focus back", async ({ page }) => {
   await chatIn(page, "gamma");
   await send(page, "make a todo list");
