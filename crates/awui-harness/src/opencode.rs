@@ -1410,6 +1410,9 @@ mod tests {
         chat.send("hello again");
         until(|| scene.mcp_puts()>=4 && done_with(&chat,"Echo: hello again")).await;
         assert_eq!(scene.mcp_adds(),2);
+        // The chat outlives this test in the registry's threads, and would keep the second child.
+        chat.dispose("closed");
+        scene.adapter.server.shutdown();
     }
 
     #[tokio::test(flavor="multi_thread",worker_threads=4)]
