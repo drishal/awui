@@ -500,12 +500,14 @@ fn folder_menu_row(t: &Theme, key: String, name: &str, path: &str, with_icon: bo
 }
 
 /// Picking a harness reloads the other choices for that agent and this same folder, not the last chat.
+/// The sidebar moves with it, as the web's one harness choice does, so the new chat lands in the list shown.
 fn harness_pick(s: &mut State, id: String, _name: String) {
     let Some(harness) = s.start.harnesses.iter().find(|h| h.id == id) else { return };
     if !harness.available { s.start.error = Some(harness.reason.clone().unwrap_or_else(|| "Not available".into())); return; }
     s.start.menu = None;
-    s.start.harness = id;
-    s.load_start_config(false);
+    crate::session_nav::choose_harness(s, &id);
+    // `choose_harness` sets the start screen itself only while no chat is open behind it.
+    if s.start.harness != id { s.start.harness = id; s.load_start_config(false); }
     s.draft.focused = true;
 }
 fn permission_pick(s: &mut State, key: String, _name: String) {
@@ -1309,6 +1311,18 @@ mod tests {
         assert_eq!(s.start.harness, "pi");
         assert_eq!(s.start.error.as_deref(), Some("Install it first"));
         assert!(s.start_rx.is_none());
+    }
+
+    #[test]
+    fn picking_an_agent_moves_the_sidebar_to_its_sessions() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        scene(&mut s);
+        let mut other = fixture_harness();
+        other.id = "other".into();
+        s.start.harnesses.push(other);
+        harness_pick(&mut s, "other".into(), "Other".into());
+        assert_eq!((s.start.harness.as_str(), s.nav.harness.as_str()), ("other", "other"));
     }
 
     /// The start view plus its overlay layer, so an open menu is clickable and inspectable.
