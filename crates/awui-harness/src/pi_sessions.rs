@@ -41,7 +41,7 @@ pub struct PiMetaFold {
     last: Option<i64>,
 }
 
-pub const META_FOLD_SHAPE: &str = "id,cwd,name,first_user,messages,last";
+pub const META_FOLD_SHAPE: &str = "id,cwd,name,first_user,messages,last_message";
 
 #[derive(serde::Deserialize)]
 struct RawMessage<'a> {
@@ -88,6 +88,11 @@ pub fn fold_meta_line(fold: &mut PiMetaFold, text: &str) {
             let role = message.role.unwrap_or("");
             if role != "user" && role != "assistant" { return; }
             fold.messages += 1;
+            // Only a message dates the session: omp records a `session_exit` on every shutdown and
+            // extensions save their state on open, so any entry's time would lift a chat only looked at.
+            if let Some(at) = entry.timestamp.as_ref().and_then(timestamp) {
+                fold.last = Some(fold.last.map_or(at, |seen| seen.max(at)));
+            }
             if role == "user" && fold.first_user.is_none() {
                 let first = serde_json::from_str::<FirstMessage>(raw.get()).ok();
                 let collapsed = first.and_then(|first| first.content).map_or_else(String::new, |content| first_text_value(content.get()))
@@ -96,9 +101,6 @@ pub fn fold_meta_line(fold: &mut PiMetaFold, text: &str) {
             }
         }
         _ => {}
-    }
-    if let Some(at) = entry.timestamp.as_ref().and_then(timestamp) {
-        fold.last = Some(fold.last.map_or(at, |seen| seen.max(at)));
     }
 }
 
@@ -325,6 +327,18 @@ mod tests {
         assert_eq!(session.cwd.as_deref(), Some("/w/alpha"));
         assert_eq!(session.title, "My own name", "the session's own name wins");
         assert_eq!(session.updated_at, Some(1_796_551_209_000));
+    }
+
+    #[test]
+    fn only_a_message_dates_a_session() {
+        let file = [
+            r#"{"type":"session","id":"s-3","cwd":"/w/alpha","timestamp":"2026-12-06T10:00:00.000Z"}"#,
+            r#"{"type":"message","timestamp":"2026-12-06T10:00:09.000Z","message":{"role":"user","content":"hello"}}"#,
+            r#"{"type":"model_change","id":"m","timestamp":"2026-12-08T10:00:00.000Z"}"#,
+            r#"{"type":"custom","customType":"session_exit","timestamp":"2026-12-08T10:00:01.000Z"}"#,
+        ]
+        .join("\n");
+        assert_eq!(session_meta(&file, "fallback").expect("a session").updated_at, Some(1_796_551_209_000));
     }
 
     #[test]
