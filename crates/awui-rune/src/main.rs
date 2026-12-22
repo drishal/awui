@@ -268,6 +268,9 @@ mod toasts;
 mod ui;
 mod term;
 mod start_ui;
+mod splash_ui;
+#[cfg(test)]
+mod splash_tests;
 mod workspace_ui;
 mod worktree_ui;
 mod project_icon_ui;
@@ -915,6 +918,8 @@ struct State {
     routine_rx: Option<std::sync::mpsc::Receiver<routines_ui::Reply>>,
     start: start_ui::StartState,
     opening: Option<start_ui::Opening>,
+    /// The loading screen over a chat that is still being opened.
+    splash: Option<splash_ui::Splash>,
     start_rx: Option<std::sync::mpsc::Receiver<start_ui::StartReply>>,
     folders: workspace_ui::FolderState,
     folder_rx: Option<std::sync::mpsc::Receiver<workspace_ui::FolderReply>>,
@@ -1230,6 +1235,7 @@ impl State {
             routine_rx: None,
             start: start_ui::StartState::default(),
             opening: None,
+            splash: None,
             start_rx: None,
 
             folders: workspace_ui::FolderState::default(),
@@ -3209,9 +3215,10 @@ impl State {
     /// `open_row` there would redirect straight back to `activate_tab` and recurse until the stack overflows.
     pub(crate) fn open_row_direct(&mut self, index: usize) {
         let (Some(base), Some(row)) = (self.base.clone(), self.rows.get(index).cloned()) else { return };
+        if row.handover { self.room_stream = None; self.room_ui.view = false; self.open_handover(&row.id.clone()); return; }
+        self.cancel_splash();
         self.room_stream = None;
         self.room_ui.view = false;
-        if row.handover { self.open_handover(&row.id.clone()); return; }
         self.picker = None;
         self.timeline.open = false;
         self.ops.bump(crate::r2::Destination::Side);
@@ -3234,6 +3241,7 @@ impl State {
         let row_id = row.id.clone();
         self.ops.bump(crate::r2::Destination::Main);
         let serial = self.ops.expected[crate::r2::Destination::Main as usize];
+        self.begin_splash(&row.title, &row.harness_id, &row.workspace, serial);
         eprintln!("awui: opening {} ({})", row.title, if row.live_chat.is_some() { "live" } else { "resume" });
         self.ops.spawn(move |out| {
             let opened = if let Some(computer) = &row.computer {
@@ -3258,6 +3266,8 @@ impl State {
     /// says so in a toast, leaving the screen's chat where it was.
     pub(crate) fn finish_row_open(&mut self, row_id: &str, opened: Result<session::Session, String>) {
         let index = self.rows.iter().position(|row| row.id == row_id);
+        let covered = splash_ui::covers(self);
+        self.land_splash();
         match opened {
             Ok(opened) => {
                 self.adopt_native_session(opened);
@@ -3274,6 +3284,8 @@ impl State {
                 let title = index.and_then(|index| self.rows.get(index)).map(|row| row.title.clone()).unwrap_or_default();
                 eprintln!("awui: open {title}: {error}");
                 self.toasts.push("open-failed", &format!("Could not open the chat: {error}"), toasts::Kind::Danger, now);
+                // The splash had taken the old chat's page down, so its place and folds are put back like a tab's.
+                if covered { self.memento_session = None; }
                 if self.session.is_none() { self.foreground_current_tab(); }
             }
         }
@@ -3323,6 +3335,7 @@ impl State {
         }
         let Some(base) = self.base.clone() else { return };
         self.picker = None;
+        self.cancel_splash();
         match session::Session::open(&base, chat_id) {
             Ok(opened) => {
                 self.capture_tab_session();
@@ -3689,7 +3702,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // token, never the chat's seed: one state per open room (room_ui::room_mention_seed).
     if s.room_ui.view { crate::room_ui::room_mention_seed(s); }
     pair_phone_ui::poll(s);
-    let mut changed = false;
+    let mut changed = splash_ui::poll(s, t, tx);
     // On fixtures with no server this is a no-op; on live sessions it hits the cache or reads once, off this thread.
     changed |= mention_ui::poll(s, tx);
     if s.opening.is_some() && start_ui::opening_finished(s, t) {
@@ -6454,6 +6467,12 @@ fn main() {
             ("queue-delivery", |s| queue_ui::scene_delivery(s, false)),
             ("queue-delivery-light", |s| queue_ui::scene_delivery(s, true)),
             ("r1-start-opening", |s| { start_ui::scene(s); start_ui::opening(s, "Find where the native start screen is drawn"); }),
+            ("splash", splash_ui::scene),
+            ("splash-light", |s| { splash_ui::scene(s); s.set_scheme(true); }),
+            ("splash-base16", |s| { splash_ui::scene(s); base16_ocean(s); }),
+            ("splash-starting", splash_ui::scene_starting),
+            ("splash-starting-light", |s| { splash_ui::scene_starting(s); s.set_scheme(true); }),
+            ("splash-starting-base16", |s| { splash_ui::scene_starting(s); base16_ocean(s); }),
             ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
             ("worker-plan", |s| {
                 s.player.no_stream = true;

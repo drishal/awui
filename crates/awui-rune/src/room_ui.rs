@@ -90,6 +90,7 @@ pub fn open(s: &mut State, id: &str) {
         s.team.sidebar = true;
         return;
     }
+    s.cancel_splash();
     if s.room_ui.view {
         s.room_ui.view = false;
         s.room_stream = None;

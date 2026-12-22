@@ -807,7 +807,15 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
         .on_layout_tx(|s: &mut State, [_, _, width, _], _tx| crate::code_ui::record_main_width(s, width));
     // The web always shows one first tab on desktop. There is no blank toolbar above a start,
     // even before the first draft or live chat opens.
-    if !starting || !s.tabs.is_empty() { column = column.child(tab_strip(s)); }
+    let tabbed = !starting || !s.tabs.is_empty();
+    if tabbed { column = column.child(tab_strip(s)); }
+    // A chat still being opened has the pane to itself, so nothing typed can reach the chat that was left. Once it has
+    // landed the splash lies over it for a frame and fades.
+    let splash = crate::splash_ui::view(s).map(|splash| {
+        let top = if tabbed { TAB_H } else { 0.0 };
+        el().key("splash-pane").pin(Some(0.0), Some(top), Some(0.0), Some(0.0)).child(splash)
+    });
+    if crate::splash_ui::covers(s) { return column.children(splash); }
     if starting {
         return column.child(chat_header(s)).child(crate::start_ui::view(s, layer));
     }
@@ -815,6 +823,16 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
         .child(if s.room_ui.view { crate::room_ui::header(s) } else { chat_header(s) })
         .child(if s.room_ui.view { crate::room_ui::body(s) } else { stage(s, layer) })
         .children(crate::appearance_ui::status_bar(s))
+        .children(splash)
+}
+
+/// The opening chat's header: its name where the chat's own will be, and the sidebar's buttons, which still work.
+pub(crate) fn splash_header(s: &State, title: &str) -> El {
+    let t = &s.theme;
+    row().key("splash-header").w_full().h(HEADER_H).px(12.0).gap(8.0).center_y()
+        .children(drawer_button(s, t)).children(expand_button(s, t))
+        .child(text(title.to_string()).font(theme::header_title()).color(t.text).truncate().min_w(0.0).shrink())
+        .child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()))
 }
 
 /// "Jump to latest" (`.jump`): a 32 px round button at the right, outside the chat column when there is room, floating 8 px
@@ -1221,7 +1239,7 @@ fn transcript(s: &State, reserve: f32) -> El {
     // An empty tail row as tall as the dock that floats over the transcript, so `stick_bottom` lands the last line clear of it.
     turns = turns.child(el().key("transcript-tail").w_full().h(reserve + 8.0));
 
-    if s.messages.is_empty() && s.turns.is_empty() {
+    if s.messages.is_empty() && s.turns.is_empty() && s.opening.is_none() {
         // An accepted turn can arrive without the older demo-message projection. Its real rows must not share the stage with a start placeholder.
         return col().w_full().grow(1.0).min_h(0.0).items_center().child(start_screen(s));
     }

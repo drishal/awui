@@ -80,6 +80,7 @@ impl State {
 
     pub(crate) fn activate_tab(&mut self, index: usize) {
         if index >= self.tab_lifecycle.state.tabs.len() { return; }
+        self.cancel_splash();
         self.tab_controls.keyboard_jump.set(false);
         self.tab_controls.action = None;
         self.tab_controls.overflow = false;

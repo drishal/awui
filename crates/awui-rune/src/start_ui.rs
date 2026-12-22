@@ -156,11 +156,11 @@ fn grid_alpha(x: f32, y: f32, size: f32) -> f32 {
 
 /// The web has two overlapping radial washes, each mixed from the accent. One wide radial fills that
 /// role here; its edge falls to transparency, so it never makes a wedge behind the grid.
-fn hero_wash(t: &Theme) -> El {
+fn hero_wash(t: &Theme, hue: Color) -> El {
     // Inset fields are the radial-gradient geometry already supported by the renderer. The same
     // sRGB mix keeps base16 schemes and the light polarity legible without inventing a colour.
     el().key("start-hero-wash").absolute(0.0, 0.0).w(420.0).h(280.0)
-        .radial_gradient([0.5, 0.45], [124.0, 88.0], [(0.0, theme::srgb_mix(t.bg, t.accent, 0.15)), (0.98, t.bg.alpha(0.0))])
+        .radial_gradient([0.5, 0.45], [124.0, 88.0], [(0.0, theme::srgb_mix(t.bg, hue, 0.15)), (0.98, t.bg.alpha(0.0))])
 }
 
 /// One hero example. The button only fills the draft; nothing spawns until the separate Send button.
@@ -701,8 +701,27 @@ pub fn view(s: &State, layer: &mut Vec<El>) -> El {
         title_row = title_row.child(text(title.title.clone()).font(display).color(t.text).truncate());
     }
     let subtitle = if s.start_read_only() { "It reads, searches, and computes — it never edits your files." } else if s.start.workspace.is_some() { "It runs with its normal tools, as you, in this folder." } else { "Choose the folder it should work in." };
-    let sub = text(subtitle).font(sub_style).color(t.text_2);
+    let mut sub = text(subtitle).font(sub_style).color(t.text_2);
+    // Once the first prompt is accepted and the harness is still coming up, the hero says so: the comet in the prompt mark's
+    // place, whose chat it is, and the answer to come where the examples were. Every box keeps its size and the examples
+    // their room, so the composer below (the first prompt flies from it) does not move.
+    let starting = crate::splash_ui::starting(s);
+    let hue = crate::sidebar_ui::harness_hue(s, &s.start.harness);
+    if starting {
+        title_row = row().w_full().justify_center().items_center()
+            .child(text(format!("Starting {}\u{2026}", s.start_harness_name())).key("start-waiting").font(display).color(t.text).truncate().min_w(0.0));
+        let project = s.start.workspace.as_ref().filter(|_| s.start_project_scoped()).map(|workspace| workspace.name.as_str());
+        sub = crate::splash_ui::place(s, &s.start.harness, project);
+    }
+    let hero_mark = || if starting {
+        el().key("start-loader").role("status").label(format!("Starting {}", s.start_harness_name())).size(56.0, 56.0).center().child(crate::splash_ui::mark(hue, t, s.reduced))
+    } else { chevron_mark(t) };
     let examples_row = row().key("start-examples").w_full().gap(10.0).justify_center().items_center().flex_wrap().children(awui_view::start_screen::start_examples(Some(&s.start.harness)).into_iter().enumerate().map(|(i, e)| example(t, i, e)));
+    let examples_row = if starting {
+        el().key("start-examples-slot").w_full()
+            .child(examples_row.opacity(0.0).inert())
+            .child(col().key("start-ghost").absolute(0.0, 0.0).w_full().h_full().px(8.0).items_center().justify_center().child(crate::splash_ui::answer(t, hue, s.reduced, 2).max_w(460.0)))
+    } else { examples_row };
     let mut inner = col().key("start-inner").w_full().max_w(ui_col(s)).px(if phone { 8.0 } else { 16.0 }).gap(if phone { 0.0 } else { 15.0 }).items_center().justify_center().grow(if phone { 1.0 } else { 0.0 }).min_h(if phone { 0.0 } else { 0.0 });
     if phone {
         // The web's `.hero-inner` puts `margin-top: auto` on its first child and its composer:
@@ -715,9 +734,9 @@ pub fn view(s: &State, layer: &mut Vec<El>) -> El {
         let mark = el().w_full().pb(16.0).child(
             el().w_full().h(56.0).center().child(
                 el().key("start-mark-stage").size(stage_w, 280.0)
-                    .child(hero_wash(t).w(stage_w))
+                    .child(hero_wash(t, if starting { hue } else { t.accent }).w(stage_w))
                     .child(hero_grid(s).absolute((stage_w - awui_view::hero_grid::SHEET_SIZE as f32) * 0.5, -4.0))
-                    .child(chevron_mark(t).absolute((stage_w - 56.0) * 0.5, 112.0)),
+                    .child(hero_mark().absolute((stage_w - 56.0) * 0.5, 112.0)),
             ),
         );
         inner = inner
@@ -734,7 +753,7 @@ pub fn view(s: &State, layer: &mut Vec<El>) -> El {
         col().key("start-screen").w_full().grow(1.0).min_h(0.0).items_center().justify_center().pt(30.0).child(inner)
     } else {
         let head = col().key("start-heading").w_full().gap(8.0).items_center().child(title_row).child(sub);
-        let mark = el().w_full().h(56.0).center().child(el().key("start-mark-stage").size(420.0, 280.0).child(hero_wash(t)).child(hero_grid(s).absolute(66.0, -4.0)).child(chevron_mark(t).absolute(182.0, 112.0)));
+        let mark = el().w_full().h(56.0).center().child(el().key("start-mark-stage").size(420.0, 280.0).child(hero_wash(t, if starting { hue } else { t.accent })).child(hero_grid(s).absolute(66.0, -4.0)).child(hero_mark().absolute(182.0, 112.0)));
         inner = inner.child(mark).child(head).child(examples_row).child(composer(s, layer));
         col().key("start-screen").w_full().grow(1.0).min_h(0.0).items_center().justify_center().child(inner)
     }
@@ -748,9 +767,15 @@ fn ui_col(s: &State) -> f32 { crate::ui::chat_col(s) + 8.0 }
 pub fn opening_chat(s: &State) -> El {
     let Some(opening) = &s.opening else { return rune::el() };
     let t = &s.theme;
-    col().key("opening-chat").w_full().grow(1.0).min_h(0.0).items_center().justify_center().child(
-        col().key("opening-prompt").max_w(560.0).px(16.0).py(10.0).radius(14.0).fill(t.bubble()).border(1.0, t.hairline_strong()).child(text(opening.prompt.clone()).font(theme::body()).color(t.text).wrap())
-    ).transition(Transition::offset(0.0, 6.0).combined(Transition::opacity())).transition_motion(crate::theme::ENTER, crate::theme::LEAVE)
+    // The loading screen carried on: the same comet over the prompt, and the answer's ghost under it, centred in what the
+    // dock leaves free. The prompt's own bubble is where its words land from the start card.
+    let hue = crate::sidebar_ui::harness_hue(s, &s.start.harness);
+    let floor = rune::memo::layout_with("dock", |r| r[3]).unwrap_or(crate::ui::DOCK_H_GUESS);
+    col().key("opening-chat").pin(Some(0.0), Some(0.0), Some(0.0), Some(floor)).items_center().justify_center().gap(22.0).px(16.0)
+        .child(crate::splash_ui::mark(hue, t, s.reduced))
+        .child(col().key("opening-prompt").max_w(560.0).px(16.0).py(10.0).radius(14.0).fill(t.bubble()).border(1.0, t.hairline_strong()).child(text(opening.prompt.clone()).font(theme::body()).color(t.text).wrap()))
+        .child(crate::splash_ui::answer(t, hue, s.reduced, 3).max_w(560.0))
+        .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity())).transition_motion(crate::theme::ENTER, crate::theme::LEAVE)
 }
 
 /// The first prompt leaves the start card's words for its bubble (`Conversation.tsx`'s `start-prompt:`
@@ -795,6 +820,9 @@ pub(crate) struct StartState {
     pub bot: Option<String>,
     pub menu: Option<String>,
     pub busy: bool,
+    /// The hero has given its words to the chat being started (`splash_ui`), and when that wait began.
+    pub splash: bool,
+    pub splash_since: Option<f64>,
     pub loading: bool,
     pub pending: Option<String>,
     /// Stable across retries of one unchanged remote start, so the target returns its original proxy.
@@ -804,7 +832,7 @@ pub(crate) struct StartState {
 }
 impl Default for StartState {
     fn default() -> Self {
-        Self { harnesses: Vec::new(), harness: String::new(), workspace: None, catalog: Default::default(), model_prefs: Default::default(), model: None, model_name: "DeepSeek V4.1 Flash".into(), thinking: String::new(), effort_stop: 2, permission: Some("auto-edit".into()), agent: None, bot: None, menu: None, busy: false, loading: false, pending: None, remote_attempt: None, error: None, config_seq: 0 }
+        Self { harnesses: Vec::new(), harness: String::new(), workspace: None, catalog: Default::default(), model_prefs: Default::default(), model: None, model_name: "DeepSeek V4.1 Flash".into(), thinking: String::new(), effort_stop: 2, permission: Some("auto-edit".into()), agent: None, bot: None, menu: None, busy: false, splash: false, splash_since: None, loading: false, pending: None, remote_attempt: None, error: None, config_seq: 0 }
     }
 }
 
@@ -1165,6 +1193,7 @@ fn fixtures_allowed(live: bool) -> bool { !live }
 
     /// Blank the transcript to the start form without touching the tab strip.
     pub(crate) fn show_start_surface(&mut self) {
+        self.cancel_splash();
         self.capture_tab_session();
         self.open.clear();
         self.pending_scroll = None;
