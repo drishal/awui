@@ -1,6 +1,6 @@
 // Files dropped on the composer that are not images (file-drop.ts): matching by name, what cannot be uploaded, and where `@path` lands.
 import { describe, expect, it } from "vitest";
-import { addQuestion, dropHint, hasOtherFiles, insertReference, matchProjectFile, MAX_UPLOAD_BYTES, uploadProblem } from "../../src/web/file-drop.js";
+import { addQuestion, dropHint, fileMention, hasOtherFiles, insertReference, matchProjectFile, MAX_UPLOAD_BYTES, uploadProblem } from "../../src/web/file-drop.js";
 import { draftPieces } from "../../src/web/draft-chips.js";
 
 describe("which project file a dropped name is", () => {
@@ -72,5 +72,17 @@ describe("putting a reference into the draft", () => {
     const two = insertReference(one.text, one.caret, one.caret, "@c.ts");
     expect(two.text).toBe("see @a/b.ts @c.ts ");
     expect(draftPieces(two.text).filter((p) => p.kind !== "text")).toHaveLength(2);
+  });
+});
+
+describe("the @ being typed", () => {
+  it("opens at the start or after a space, anywhere in the sentence", () => {
+    expect(fileMention("@", 1)).toEqual({ start: 0, end: 1, query: "" });
+    expect(fileMention("fix @src/ma, please", 11)).toEqual({ start: 4, end: 11, query: "src/ma" });
+    expect(fileMention("a\n@b", 4)).toEqual({ start: 2, end: 4, query: "b" });
+  });
+
+  it("is not an address, a finished one, or a second @", () => {
+    for (const text of ["me@example.com", "@done already", "word@file", "@a@b", "plain"]) expect(fileMention(text, text.length)).toBeNull();
   });
 });
