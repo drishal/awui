@@ -70,10 +70,39 @@
   transition: --filled var(--dur-spring) var(--spring);
 }
 
+/* The pie's own box: the SVG plus the HTML meniscus that rides its arc's end on the compositor. It shrinks as
+   the old inline SVG did inside the ring button, and container units keep the meniscus mapped to the viewBox
+   through the SVG's uniform meet scaling. */
+.context-pie-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: 0 1 var(--pie-size, 16px);
+  min-width: 0;
+  width: var(--pie-size, 16px);
+  height: var(--pie-size, 16px);
+  container-type: size;
+}
+
+.context-pie-wrap > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 /* The ring's leading edge: a slow swell where the used arc ends. `ringPercent` (context-tone.ts) already
    stops the arc itself from moving below a tenth of a percent, so this only breathes between real steps. */
 .context-meniscus {
-  transform-box: fill-box;
+  /* An HTML span over the pie rather than an animated SVG circle: CSS transform/opacity on an HTML box stays on
+     the compositor, while an SVG child's animation restyles the whole page every frame. Container units map the
+     viewBox point onto the box the way the SVG's uniform meet scaling does, even when the pie shrinks in a row. */
+  position: absolute;
+  left: calc(var(--ex, 8) / 16 * 100cqw);
+  top: calc(50% + (var(--ey, 8) / 16 - 0.5) * 100cqw);
+  width: calc(2.2 / 16 * 100cqw);
+  height: calc(2.2 / 16 * 100cqw);
+  border-radius: 50%;
+  background: var(--meniscus-color, currentColor);
+  translate: -50% -50%;
   transform-origin: center;
   animation: ring-swell 5.5s ease-in-out infinite alternate;
   pointer-events: none;

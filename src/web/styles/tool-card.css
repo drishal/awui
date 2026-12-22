@@ -880,19 +880,44 @@
   bottom: 0;
   left: 0;
   border-radius: inherit;
-  transition: width 0.5s var(--ease-out);
+  transition: transform 0.5s var(--ease-out);
 }
 
 .test-meter-fill {
-  width: calc(var(--done) * 100%);
+  --fill-share: var(--done, 0);
+  inset: 0;
+  width: 100%;
   background: linear-gradient(90deg, color-mix(in srgb, var(--ok) 70%, var(--accent)), var(--ok));
+  background-position: right center;
+  background-repeat: no-repeat;
+  background-size: calc(var(--fill-share) * 100%) 100%;
+  transform-origin: left center;
+  /* The fill is the track's whole width, so its wash is too: kept inside, it cannot smear past a short share. */
+  overflow: hidden;
+  transform: translateX(calc((var(--fill-share) - 1) * 100%));
 }
 
-.test-meter.is-live .test-meter-fill {
-  background:
-    linear-gradient(100deg, transparent 30%, color-mix(in srgb, white 35%, transparent) 50%, transparent 70%) 0 0 / 200% 100%,
-    linear-gradient(90deg, color-mix(in srgb, var(--ok) 70%, var(--accent)), var(--ok));
-  animation: shimmer var(--dur-pulse) linear infinite;
+.test-meter.is-live .test-meter-fill > .fill-sheen {
+  display: block;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: calc(var(--fill-share) * 100%);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.test-meter.is-live .test-meter-fill > .fill-sheen::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 200%;
+  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, white 35%, transparent) 50%, transparent 70%);
+  transform: translateX(0);
+  animation: fill-sheen var(--dur-pulse) linear infinite;
 }
 
 /* The failures sit at the end of what is done, so the bar reads green, then red, then the rest. */
@@ -900,6 +925,7 @@
   left: calc((var(--done) - var(--failed)) * 100%);
   width: calc(var(--failed) * 100%);
   background: var(--danger);
+  transition-property: left, width;
 }
 
 .test-meter-now {

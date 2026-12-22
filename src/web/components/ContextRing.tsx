@@ -560,15 +560,22 @@ export function ContextPie({ percent, size = 16, segments = [] }: { percent: num
   const angle = ((drawn / 100) * 360 - 90) * (Math.PI / 180);
   const edge = drawn > 0 && drawn < 100 ? { x: 8 + r * Math.cos(angle), y: 8 + r * Math.sin(angle), color: rest > 0 ? "var(--muted-text)" : (arcs[arcs.length - 1]?.color ?? "currentColor") } : null;
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <circle className="context-disc" cx="8" cy="8" r="7" fill="currentColor" fillOpacity="0.2" />
-      <g className="context-slices">
-        {arcs.map((a) => arc(a.share, a.start, a.color, String(a.start)))}
-        {rest > 0 ? arc(rest, named, "var(--muted-text)", "rest") : null}
-        {arcs.length === 0 && rest === 0 ? arc(pct, 0, "currentColor", "share") : null}
-      </g>
-      {edge ? <circle className="context-meniscus" cx={edge.x} cy={edge.y} r={1.1} fill={edge.color} /> : null}
-    </svg>
+    <span className="context-pie-wrap" style={{ "--pie-size": `${size}px` } as CSSProperties}>
+      <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+        <circle className="context-disc" cx="8" cy="8" r="7" fill="currentColor" fillOpacity="0.2" />
+        <g className="context-slices">
+          {arcs.map((a) => arc(a.share, a.start, a.color, String(a.start)))}
+          {rest > 0 ? arc(rest, named, "var(--muted-text)", "rest") : null}
+          {arcs.length === 0 && rest === 0 ? arc(pct, 0, "currentColor", "share") : null}
+        </g>
+      </svg>
+      {edge ? (
+        <span
+          className="context-meniscus"
+          style={{ "--ex": edge.x, "--ey": edge.y, "--meniscus-color": edge.color } as CSSProperties}
+        />
+      ) : null}
+    </span>
   );
 }
 

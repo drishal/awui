@@ -173,6 +173,14 @@
   }
 }
 
+
+/* A progress fill's running sheen: the gradient lives on a 200%-wide pseudo inside its clipped visible fill and
+   slides by transform, so an infinite sheen never repaints through background-position. */
+@keyframes fill-sheen {
+  from { transform: translateX(-50%); }
+  to { transform: translateX(50%); }
+}
+
 /* A mark that is working holds still and swells: one brand of "running" motion across the sidebar, the
    tabs, the card headers and the header. Stop's rim instead carries a short bright orbit: it belongs to
    that button's own --orbit-period, not the gentle shared pulse. Simple bars and reduced motion draw
@@ -357,10 +365,10 @@
   }
 }
 
-/* The scrim eases its dim and its blur in and out, and never its opacity: a backdrop-filter on an element whose
-   opacity animates is drawn by the compositor as a filter group, and the blur then drops out for a frame or two
-   (the scrim reads as a plain, more transparent dim) whenever something else repaints — a click inside Settings,
-   a panel opening. Animating the filter and the colour themselves keeps the blur applied for the whole move. */
+/* The scrim eases only its dim, never its opacity or its blur: animating a backdrop-filter's blur re-blurs the
+   whole window every frame, and animating opacity on a backdrop-filter element makes the compositor draw it as
+   a filter group, dropping the blur for a frame or two. The backdrop's constant blur is already set in
+   banners-dialogs.css; it holds from the first frame and only the colour fades in and out. */
 .dialog[open]::backdrop,
 .palette[open]::backdrop {
   animation: scrim-in 0.22s ease;
@@ -379,15 +387,11 @@
 @keyframes scrim-in {
   from {
     background-color: transparent;
-    -webkit-backdrop-filter: blur(0);
-    backdrop-filter: blur(0);
   }
 }
 @keyframes scrim-out {
   to {
     background-color: transparent;
-    -webkit-backdrop-filter: blur(0);
-    backdrop-filter: blur(0);
   }
 }
 @keyframes dialog-out {
@@ -870,17 +874,19 @@
 
 /* A queued message that has become its prompt (queue-glide.ts): it glides in from the queue row,
    then its bubble is lit softly for a moment. */
-.bubble.is-landed {
-  animation: bubble-landed 1.6s var(--ease-out);
+.bubble.is-landed::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  animation: bubble-landed 1.6s var(--ease-out) forwards;
 }
-
 @keyframes bubble-landed {
-  0% {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
-  }
-  100% {
-    box-shadow: 0 0 0 3px transparent;
-  }
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 
 /* The status stack fades in where it belongs, and a queued row with it. Never its height: the dock sits over the

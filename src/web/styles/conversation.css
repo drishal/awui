@@ -556,6 +556,7 @@
    Without the edge it read as an accidental grey pill rather than a thing the person wrote. */
 .bubble {
   max-width: 100%;
+  position: relative;
   padding: 10px 16px;
   border: 1px solid var(--hairline-strong);
   border-radius: var(--r-xl) var(--r-xl) var(--r-xs) var(--r-xl);
@@ -2395,21 +2396,23 @@
 }
 
 .rail-tick {
-  width: 12px;
+  width: 18px;
   height: 3px;
   border-radius: 2px;
   background: var(--hairline-strong);
-  transition: width 0.12s ease, background 0.12s ease;
+  transform-origin: right center;
+  transform: scaleX(0.6667);
+  transition: transform 0.12s ease, background 0.12s ease;
 }
 
 .rail-mark:hover .rail-tick,
 .rail-mark:focus-visible .rail-tick {
-  width: 16px;
+  transform: scaleX(0.8889);
   background: var(--text-2);
 }
 
 .rail-mark.is-active .rail-tick {
-  width: 18px;
+  transform: none;
   background: var(--text);
 }
 

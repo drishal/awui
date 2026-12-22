@@ -1,6 +1,7 @@
 // Subscription limits (Claude Code's five-hour and weekly windows, every
 // account omp is signed in to): a card per account at the top of the Usage
 // panel, a bar per window with when it resets.
+import type { CSSProperties } from "react";
 import type { UsageLimits } from "../../shared/protocol.js";
 import { accountName, level, percent, resetsIn } from "../limits.js";
 import { dotted } from "./Dot.js";
@@ -25,7 +26,7 @@ export function LimitsPanel({ limits }: { limits: UsageLimits | null }) {
               <div key={`${w.label}:${i}`} className="limits-window">
                 <span className="limits-label">{w.label}</span>
                 <span className="limits-bar" role="meter" aria-label={`${accountName(a)} ${w.label}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={w.used === null ? undefined : Math.round(w.used * 100)}>
-                  <span className={`limits-fill fluid-fill is-${level(w.used)}`} style={{ width: `${Math.round((w.used ?? 0) * 100)}%` }} />
+                  <span className={`limits-fill fluid-fill is-${level(w.used)}`} style={{ "--share": Math.max(0, Math.min(1, w.used ?? 0)) } as CSSProperties} />
                 </span>
                 <span className="limits-pct">{percent(w.used)}</span>
                 {w.resetsAt ? <span className="limits-reset" title={resetExact(w.resetsAt)}>resets {resetsIn(w.resetsAt)}</span> : null}
