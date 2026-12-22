@@ -63,7 +63,7 @@ pub(crate) fn turn() -> Turn {
     Turn {
         id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
         process: Some(Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
-        work_after: None, model_switch: None,
+        work_after: None, pages: Vec::new(), model_switch: None,
         files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
         errors: Vec::new(), after: Vec::new(),
     }

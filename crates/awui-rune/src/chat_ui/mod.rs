@@ -74,6 +74,7 @@ pub(crate) fn part(s: &State, t: &Turn, which: transcript_rows::Part) -> El {
     let row = match which {
         transcript_rows::Part::Prompt => prompt(s, t),
         transcript_rows::Part::Process => t.process.as_ref().map_or_else(el, |p| process_card(s, t, p)),
+        transcript_rows::Part::Pages => crate::render_ui::pages(s, t),
         transcript_rows::Part::Plan => t.plan.as_ref().map_or_else(el, |plan| plan_card(s, t, plan)),
         transcript_rows::Part::Answer => answer(s, t),
         transcript_rows::Part::WorkAfter => t.work_after.as_ref().map_or_else(el, |p| process_card(s, t, p)),

@@ -781,7 +781,7 @@ struct State {
     /// The open pinned Team page's dialog (`pinned_page_ui.rs`).
     pinned_page: pinned_page_ui::PinnedPageState,
     git_ui: git_panel_ui::GitUi,
-    render_rx: Option<std::sync::mpsc::Receiver<((String, String), render_ui::RenderReply)>>,
+    render_rx: Option<std::sync::mpsc::Receiver<render_ui::PinReply>>,
     /// The transcripts' and composer's pictures: one bounded decode worker and cache keyed by the
     /// server's image id (`image_store.rs`), and the full-size viewer it opens.
     images: image_store::Store,
@@ -3437,6 +3437,7 @@ impl State {
             find: find_ui::version(self),
             images_version: self.images.version(),
             code_actions,
+            pages_version: render_ui::version(self),
             retry_sent: self.turn_retry_sent.as_deref(),
             opinions_version: self.opinions_version,
         }
@@ -4049,11 +4050,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // store asks for what the open chat lists (at most four walks a second, plus right after a chat).
     if image_store::tick(s) { changed = true; }
     if s.images.any_loading() { tx.wake_after(Duration::from_millis(16)); }
-    // The preview's worker: the capture's reference, then the image bytes, decoded on the worker.
-    if render_ui::receive(s) { changed = true; }
+    // Agent pages: a landed picture or pin, and the next page in view that still needs its picture.
+    if render_ui::tick(s) { changed = true; }
     if git_panel_ui::poll(s, tx) { changed = true; s.island.dirty = true; }
     if island_ui::poll(s, t, tx) { changed = true; }
-    if s.render_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
+    if s.render_ui.waiting() || s.render_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     if let Some(rx) = &s.github_rx {
         match rx.try_recv() {
             Ok((kind, result)) => {
@@ -6980,10 +6981,11 @@ fn main() {
             ("status-todos-idle", |s| crate::composer_ui::scene_todos(s, false)),
             ("status-todos-light", |s| { crate::composer_ui::scene_todos(s, true); s.set_scheme(true); }),
             ("status-todos-base16", |s| { crate::composer_ui::scene_todos(s, true); base16_ocean(s); }),
-            ("rendered-page", |s| crate::render_ui::scene(s, false)),
-            ("rendered-page-shot", |s| crate::render_ui::scene(s, true)),
-            ("rendered-page-light", |s| { crate::render_ui::scene(s, true); s.set_scheme(true); }),
-            ("rendered-page-base16", |s| { crate::render_ui::scene(s, true); base16_ocean(s); }),
+            ("rendered-page", |s| crate::render_ui::scene(s, crate::render_ui::Still::Loading)),
+            ("rendered-page-shot", |s| crate::render_ui::scene(s, crate::render_ui::Still::Drawn)),
+            ("rendered-page-failed", |s| crate::render_ui::scene(s, crate::render_ui::Still::Failed)),
+            ("rendered-page-light", |s| { crate::render_ui::scene(s, crate::render_ui::Still::Drawn); s.set_scheme(true); }),
+            ("rendered-page-base16", |s| { crate::render_ui::scene(s, crate::render_ui::Still::Drawn); base16_ocean(s); }),
             ("pinned-page", |s| crate::pinned_page_ui::scene(s)),
             ("pinned-page-light", |s| { crate::pinned_page_ui::scene(s); s.set_scheme(true); }),
             ("composer-stash", |s| crate::stash_ui::scene(s)),

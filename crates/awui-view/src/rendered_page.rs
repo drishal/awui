@@ -14,10 +14,11 @@ pub const MAX_HEIGHT: f64 = 2000.0;
 pub const MAX_TITLE: usize = 200;
 /// The frame width the heights were measured for the fallback against (`HTML_RENDER_COLUMN_WIDTH`).
 pub const COLUMN_WIDTH: f64 = 728.0;
-/// How tall the native placeholder frame stands before a capture exists. The measured height is the
-/// page's own; an untouched box taller than this would be a blank band, so the empty frame caps here
-/// and the captured raster takes its natural height once it exists.
-pub const EMPTY_FRAME_MAX_HEIGHT: f64 = 320.0;
+/// How tall the native frame stands while its picture is on the way. The measured height is the page's own, so the
+/// picture usually lands without moving anything; past this a wait would be a blank screenful.
+pub const EMPTY_FRAME_MAX_HEIGHT: f64 = 720.0;
+/// The frame widths the server captures (`htmlRenderPreviewSchema`'s `width`).
+pub const CAPTURE_WIDTHS: std::ops::RangeInclusive<f64> = 200.0..=2000.0;
 
 /// A page height clamped to the frame's range (the web's `clampHtmlRenderHeight`, rounded).
 pub fn clamp_height(height: f64) -> f64 {
@@ -55,6 +56,25 @@ pub fn frame_height(height: f64, heights: Option<&[[f64; 2]]>, width: f64) -> f6
 /// page does not reserve a blank band in the transcript.
 pub fn empty_frame_height(height: f64, heights: Option<&[[f64; 2]]>, width: f64) -> f64 {
     frame_height(height, heights, width).min(EMPTY_FRAME_MAX_HEIGHT)
+}
+
+/// The width to capture a page at for a frame this wide: whole pixels, within the server's bounds.
+pub fn capture_width(frame: f64) -> u32 {
+    if !frame.is_finite() { return COLUMN_WIDTH as u32; }
+    frame.round().clamp(*CAPTURE_WIDTHS.start(), *CAPTURE_WIDTHS.end()) as u32
+}
+
+/// The live page's own address, themed as the web's frame is: its fragment is what the page's bootstrap reads before it
+/// paints (`htmlRenderThemeFragment`).
+pub fn live_url(base: &str, page_path: &str, appearance: &str, variables: &[(&str, String)]) -> String {
+    let variables: serde_json::Map<String, serde_json::Value> = variables.iter().map(|(name, value)| (name.to_string(), value.clone().into())).collect();
+    let theme = encode(&serde_json::json!({ "appearance": appearance, "variables": variables }).to_string());
+    format!("{}{page_path}#awui-theme={theme}", base.trim_end_matches('/'))
+}
+
+/// `encodeURIComponent`, near enough: everything but the unreserved characters as percent bytes.
+fn encode(text: &str) -> String {
+    text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect()
 }
 
 /// A page's title as the frame shows it: trimmed, bounded, with the web preview's fallback words.
@@ -125,6 +145,18 @@ mod tests {
         assert_eq!(empty_frame_height(1200.0, None, 728.0), EMPTY_FRAME_MAX_HEIGHT);
         assert_eq!(empty_frame_height(180.0, None, 728.0), 180.0);
         assert_eq!(empty_frame_height(10.0, None, 728.0), MIN_HEIGHT);
+    }
+
+    #[test]
+    fn a_capture_is_whole_pixels_within_the_servers_bounds() {
+        assert_eq!([capture_width(727.6), capture_width(90.0), capture_width(9000.0), capture_width(f64::INFINITY)], [728, 200, 2000, 728]);
+    }
+
+    #[test]
+    fn the_live_address_carries_the_theme_the_pages_bootstrap_reads() {
+        let url = live_url("http://127.0.0.1:4783/", "/api/chats/a/html-render/b", "dark", &[("--bg", "#0e1014".to_string())]);
+        // `encodeURIComponent` of the same JSON.
+        assert_eq!(url, "http://127.0.0.1:4783/api/chats/a/html-render/b#awui-theme=%7B%22appearance%22%3A%22dark%22%2C%22variables%22%3A%7B%22--bg%22%3A%22%230e1014%22%7D%7D");
     }
 
     #[test]

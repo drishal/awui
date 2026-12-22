@@ -367,6 +367,8 @@ pub struct Turn {
     pub answer: String,
     pub files: Vec<FileChange>,
     pub plan: Option<Plan>,
+    /// The pages the agent published this turn, shown above the answer (`turns.ts` `renders`).
+    pub pages: Vec<crate::turns::HtmlRenderRef>,
     /// The turn's run is still going.
     pub running: bool,
     /// The answer text is still streaming: its actions wait for the last token (the web's

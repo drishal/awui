@@ -2,15 +2,15 @@
 //! `page-actions.ts`): the page dialog with its version bar, Unpin, Share as guest
 //! link (shown once, for copying), and the live guest links with Revoke — plus the
 //! Team list's pinned-page rows. Calls go through `awui-client` to the server's
-//! `/api/team-pages` and `/api/pages` routes only. The framed document itself is a
-//! live sandboxed page the web draws; the native frame stands at the version's
-//! measured height with its title, as `render_ui`'s empty frame does, and the
-//! page-guest view stays a web page (intentional, as `guest_ui` records). Expiry
+//! `/api/team-pages` and `/api/pages` routes only. The web frames the live document;
+//! here the version's picture stands in its place (`render_ui::frame`), with the
+//! live one a press away in the browser, and the page-guest view stays a web page (intentional, as `guest_ui` records). Expiry
 //! is the server's fixed 24 hours; there is no client-side choice to send.
 
 use std::sync::mpsc::Receiver;
 
-use rune::{El, TextStyle, Transition, col, el, row, text};
+use awui_api::endpoints::pinned_page_path;
+use rune::{El, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonMetrics, ButtonVariant, BySize, ControlSize};
 use serde_json::Value;
 
@@ -356,6 +356,9 @@ pub fn team_rows(s: &State, kind: &str, id: &str) -> Option<El> {
     }
 }
 
+/// The width a page has in the dialog: its card less the body's insets.
+pub fn frame_width(window: (f32, f32)) -> f32 { (dialog::width(960.0, window) - 36.0).max(200.0) }
+
 /// The page dialog, or `None` while closed. The body carries the header's 20 px
 /// side inset and a 12 px top inset (the `guest_ui` pattern), so nothing sits
 /// flush to the header rule.
@@ -389,21 +392,9 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
         .child(text(version_words(page, version)).font(TextStyle::new(12.0, 400.0).lh(18.0)).color(t.muted))
         .child(next);
     body = body.child(bar);
-    // The frame: the web's bordered 12 px box at the version's measured height,
-    // its title centred — the native empty frame, keyed by version so a version
-    // change fades in on the standard opacity transition.
-    let frame_h = awui_view::rendered_page::empty_frame_height(
-        current.height,
-        current.heights.as_deref(),
-        // The heights were measured at column widths, so the fallback interpolates
-        // against this dialog's own content width, not the transcript's.
-        (dialog::width(960.0, window) - 36.0).max(200.0) as f64,
-    ) as f32;
-    let inner = el().key(format!("pinned-page-frame-{}", current.id)).w_full().h(frame_h).center()
-        .role("img").label(format!("{}, version {}", awui_view::rendered_page::page_title(&page.title), version + 1))
-        .transition(Transition::opacity())
-        .child(text(awui_view::rendered_page::page_title(&current.title)).key("pinned-page-frame-title").font(theme::small()).color(t.muted).px(12.0).truncate());
-    body = body.child(el().key("pinned-page-frame-box").w_full().radius(12.0).clip_rounded(12.0).border(1.0, t.hairline()).fill(t.bg).child(inner));
+    // The shown version's picture (`render_ui`), taken at this dialog's own width.
+    let path = pinned_page_path(&page.owner_kind, &page.owner_id, &current.id);
+    body = body.child(crate::render_ui::frame(s, &path, &current.id, &current.title, current.height, current.heights.as_deref(), frame_width(window)));
     if let Some(url) = &s.pinned_page.link_url {
         let copied = s.pinned_page.copied;
         let copy_url = url.clone();
@@ -424,6 +415,8 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     body = body.child(
         row().key("pinned-page-actions").w_full().gap(8.0).center_y().pt(14.0)
             .child(rune::el().key("pinned-page-actions-grow").grow(1.0).min_w(0.0))
+            .child(Button::new("Open in browser").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| crate::render_ui::open_live(s, tx, &path)).build(&kit).key("pinned-page-open"))
             .child(small_button(&kit, "pinned-page-unpin".to_string(), "Unpin page", ButtonVariant::Danger, busy, unpin))
             .child(small_button(&kit, "pinned-page-share".to_string(), "Share as guest link", ButtonVariant::Outline, busy, share)),
     );
@@ -470,6 +463,8 @@ pub fn scene(s: &mut State) {
         "guests": [{"id": "pg1", "expiresAt": crate::wall_ms() + 82_800_000.0, "claimed": true}]
     });
     let page = parse_page(&value).expect("the scene page parses");
+    let path = pinned_page_path(&page.owner_kind, &page.owner_id, &page.versions[1].id);
+    crate::render_ui::seed(s, &path, crate::render_ui::sample_shot());
     open(s, page);
     s.pinned_page.link_url = Some("http://127.0.0.1:4783/page-guest/tok.en-1_x".into());
 }

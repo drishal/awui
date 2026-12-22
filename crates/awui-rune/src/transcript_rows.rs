@@ -30,7 +30,7 @@ use crate::State;
 
 /// The complete parts a turn may own. `Tail` is scroll clearance, not transcript content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Part { Prompt, Process, Plan, Answer, WorkAfter, Errors, Files, After, Tail }
+pub(crate) enum Part { Prompt, Process, Pages, Plan, Answer, WorkAfter, Errors, Files, After, Tail }
 
 impl Part {
     /// The inside name the part's card draws under, unchanged from the eager column.
@@ -38,6 +38,7 @@ impl Part {
         match self {
             Part::Prompt => format!("turn-{}", turn.id),
             Part::Process => turn.process.as_ref().map_or_else(|| format!("turn-work-{}", turn.id), |p| format!("proc-{}", p.id)),
+            Part::Pages => format!("pages-{}", turn.id),
             Part::Plan => format!("plan-{}", turn.id),
             Part::Answer => format!("ans-{}", turn.id),
             Part::WorkAfter => turn.work_after.as_ref().map_or_else(|| format!("turn-work-after-{}", turn.id), |p| format!("proc-{}", p.id)),
@@ -78,6 +79,8 @@ pub struct TranscriptRows<'a> {
     /// The second-opinion list's epoch: an answer row draws its turn's opinion cards, so the
     /// memo must rebuild when the list changes underneath it.
     pub opinions_version: u64,
+    /// The agent-page pictures' epoch (`render_ui::version`), read only by the rows that draw them.
+    pub pages_version: u64,
 }
 
 impl<'a> TranscriptRows<'a> {
@@ -129,16 +132,18 @@ impl<'a> TranscriptRows<'a> {
         let base = self.revisions.get(turn_index).copied().unwrap_or(0);
         // One hasher over independent words; wrapping keeps it cheap and total.
         let retry_bits = u64::from(part == Part::Answer && self.retry_sent == Some(turn.id.as_str()));
-        base ^ fold_bits.rotate_left(21) ^ self.keys_version.rotate_left(42) ^ self.find.rotate_left(11) ^ self.images_version.rotate_left(31) ^ self.code_actions.rotate_left(53) ^ retry_bits.rotate_left(59) ^ self.opinions_version.rotate_left(7)
+        let pages_bits = if part == Part::Pages { self.pages_version } else { 0 };
+        pages_bits.rotate_left(17) ^ base ^ fold_bits.rotate_left(21) ^ self.keys_version.rotate_left(42) ^ self.find.rotate_left(11) ^ self.images_version.rotate_left(31) ^ self.code_actions.rotate_left(53) ^ retry_bits.rotate_left(59) ^ self.opinions_version.rotate_left(7)
     }
 }
 
-/// Which part follows the prompt: run, plan, answer, edit summary, in row order. The prompt
+/// Which part follows the prompt: run, pages, plan, answer, edit summary, in row order. The prompt
 /// itself is always row `start`; `index` counts the parts after it.
 pub(crate) fn part_at(turn: &Turn, index: usize) -> Option<Part> {
     let mut at = 0usize;
     for (part, yes) in [
         (Part::Process, turn.process.is_some()),
+        (Part::Pages, !turn.pages.is_empty()),
         (Part::Plan, turn.plan.is_some()),
         (Part::Answer, !turn.answer.is_empty()),
         (Part::WorkAfter, turn.work_after.is_some()),
@@ -156,6 +161,7 @@ pub(crate) fn part_at(turn: &Turn, index: usize) -> Option<Part> {
 /// How many rows a turn draws (without the tail).
 pub(crate) fn part_count(turn: &Turn) -> usize {
     usize::from(turn.process.is_some())
+        + usize::from(!turn.pages.is_empty())
         + usize::from(turn.plan.is_some())
         + usize::from(!turn.answer.is_empty())
         + usize::from(turn.work_after.is_some())
@@ -173,6 +179,7 @@ fn estimate_of(turn: &Turn, part: Part) -> f32 {
             let p = turn.process.as_ref();
             40.0 + p.map_or(0.0, |p| p.steps.len().min(12) as f32 * 33.0)
         }
+        Part::Pages => turn.pages.iter().map(|page| 60.0 + awui_view::rendered_page::empty_frame_height(page.height, page.heights.as_deref(), awui_view::rendered_page::COLUMN_WIDTH) as f32).sum(),
         Part::Plan => 120.0,
         Part::Answer => 40.0 + (turn.answer.lines().count().min(24) as f32) * 20.0,
         Part::WorkAfter => {
@@ -305,7 +312,7 @@ pub(crate) fn element(s: &State) -> rune::El {
         })
         .virtual_row_estimates_version(keys_version)
         .virtual_overscan(0.5, 0.25)
-        .on_visible_rows(|_s: &mut State, _range| false)
+        .on_visible_rows(crate::render_ui::seen)
 }
 
 /// A 2 000-turn demo transcript the `long-history` scene and the runtime tests draw: every even
@@ -326,7 +333,7 @@ pub(crate) fn long_history() -> Vec<Turn> {
                         .output("The complete retained output"),
                 )],
             }),
-            work_after: None, model_switch: None,
+            work_after: None, pages: Vec::new(), model_switch: None,
             answer: format!("Full answer {i}"),
             plan: None,
             files: Vec::new(),
@@ -356,7 +363,7 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let revisions = vec![1u64; 2000];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 0, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 0, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0 };
         assert_eq!(rows.row_count(), 5001, "five thousand parts plus the tail");
 
         // Every even turn is [Prompt, Process, Answer]; every odd one [Prompt, Answer].
@@ -406,21 +413,21 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let mut revisions = vec![7u64; 3];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0 };
         let before = rows.row_version(1, Part::Answer);
 
         // An unrelated turn's revision does not version this row.
         revisions[0] = 8;
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0 };
         assert_eq!(rows.row_version(1, Part::Answer), before);
 
         // This turn's revision does.
         revisions[1] = 9;
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0 };
         assert_ne!(rows.row_version(1, Part::Answer), before);
 
         // The chat's identity epoch versions every row.
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 4, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 4, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0 };
         assert_ne!(rows.row_version(1, Part::Answer), before);
     }
 
@@ -432,7 +439,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
-            work_after: None, model_switch: None,
+            work_after: None, pages: Vec::new(), model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
                 errors: Vec::new(), after: Vec::new(),
         };
@@ -464,7 +471,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
-            work_after: None, model_switch: None,
+            work_after: None, pages: Vec::new(), model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
                 errors: Vec::new(), after: Vec::new(),
         };
@@ -505,7 +512,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps: vec![crate::model::Step::Tool(call)], live: false }),
-            work_after: None, model_switch: None,
+            work_after: None, pages: Vec::new(), model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
                 errors: Vec::new(), after: Vec::new(),
         };
@@ -553,7 +560,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
-            work_after: None, model_switch: None,
+            work_after: None, pages: Vec::new(), model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
                 errors: Vec::new(), after: Vec::new(),
         };
@@ -608,7 +615,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
-            work_after: None, model_switch: None,
+            work_after: None, pages: Vec::new(), model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
                 errors: Vec::new(), after: Vec::new(),
         };

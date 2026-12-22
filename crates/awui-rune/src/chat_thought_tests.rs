@@ -64,7 +64,7 @@ fn turn_with_thoughts() -> Turn {
                 },
             ],
         }),
-        work_after: None, model_switch: None,
+        work_after: None, pages: Vec::new(), model_switch: None,
         answer: "Done.\n".into(),
         files: Vec::new(),
         plan: None,

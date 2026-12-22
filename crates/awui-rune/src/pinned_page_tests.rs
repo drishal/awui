@@ -133,7 +133,7 @@ fn share_copy_revoke_and_unpin_hit_the_exact_routes() {
             }
         }
     });
-    let mut rt = rune::Runtime::new(chat_state(&base), crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    let mut rt = rune::Runtime::new(chat_state(&base), crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     let clipboard = rune::clipboard::memory();
     rt.use_clipboard(&clipboard);
     open_page(&mut rt, &format!("[{}]", guest_json("pg1", true)), expires);

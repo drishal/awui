@@ -559,8 +559,8 @@ impl Client {
     pub fn review_status(&self, chat_id: &str, thread_id: &str, status: &str) -> Result<ReviewThread, ClientError> { self.decode(self.execute(api::endpoints::review_status(chat_id, thread_id, status)?, None)) }
     /// One owning chat's stored page, captured by the server's own browser into its image store.
     /// The answer carries `{id,url,console,width,height}`; the image bytes arrive through `image`.
-    pub fn render_preview(&self, chat_id: &str, render_id: &str, theme: &Value) -> Result<Value, ClientError> {
-        self.decode(self.execute(api::endpoints::render_preview(chat_id, render_id, theme)?, None))
+    pub fn render_preview(&self, page_path: &str, theme: &Value, appearance: &str, width: u32, scale: f64) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::render_preview(page_path, theme, appearance, width, scale)?, None))
     }
     /// Pin one of this chat's rendered pages to a bot or room; the server answers the pinned page.
     pub fn pin_page(&self, owner_kind: &str, owner_id: &str, chat_id: &str, render_id: &str) -> Result<Value, ClientError> {
