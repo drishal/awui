@@ -61,6 +61,7 @@ import {
   terminalCreateSchema,
   terminalWriteSchema,
   terminalResizeSchema,
+  type HtmlRenderPreviewInput,
   htmlRenderPreviewSchema,
   renderActionSchema,
   renderCallSchema,
@@ -2022,21 +2023,24 @@ export async function createApp(deps: AppDeps) {
 
   // Backend previews are requested by a signed-in contributor of an owning chat.
   // No free-form URL is accepted and external network is blocked in the renderer.
-  app.post("/api/chats/:id/html-render/:renderId/preview", requireGrant("chat.read"), async (req, res) => {
+  // A stored page as a picture, for a client that cannot host the live document: the caller has checked it may be read.
+  const sendPreview = async (res: Response, id: string, theme: HtmlRenderPreviewInput): Promise<void> => {
     if (!deps.stateDir) throw new ChatError(404, "render_off", "HTML preview is not wired on this server");
-    const chat = manager.get(req.params.id);
-    const id = req.params.renderId;
-    if (!isHtmlRenderId(id) || !chat.ownsHtmlRender(id)) throw new ChatError(404, "render_missing", "That page is not in this chat");
     const html = await readHtmlRender(deps.stateDir, id);
     if (!html) throw new ChatError(404, "render_missing", "That page is no longer in the render store");
-    const theme = body(htmlRenderPreviewSchema, req);
-    const preview = await previewHtmlRender(html, theme.theme, theme.appearance).catch((error: unknown) => {
+    const preview = await previewHtmlRender(html, theme.theme, theme.appearance, theme.width === undefined ? undefined : { width: theme.width, scale: theme.scale ?? 1 }).catch((error: unknown) => {
       if (error instanceof PreviewError) throw new ChatError(error.code === "browser_missing" ? 503 : 422, error.code, error.message);
       throw error;
     });
     const stored = rememberImage("image/png", preview.image.toString("base64"));
     if (!stored) throw new ChatError(422, "preview_failed", "The browser produced no image for this page");
     res.json({ id: stored.id, url: `/api/images/${stored.id}`, console: preview.console, width: preview.width, height: preview.height });
+  };
+  app.post("/api/chats/:id/html-render/:renderId/preview", requireGrant("chat.read"), async (req, res) => {
+    const chat = manager.get(req.params.id);
+    const id = req.params.renderId;
+    if (!isHtmlRenderId(id) || !chat.ownsHtmlRender(id)) throw new ChatError(404, "render_missing", "That page is not in this chat");
+    await sendPreview(res, id, body(htmlRenderPreviewSchema, req));
   });
 
   // A signed-in project's interactive terminal. The input route has no command
@@ -3011,6 +3015,11 @@ export async function createApp(deps: AppDeps) {
     const page = pages.list(pageOwnerOf(req), req.params.renderId);
     if (!page.versions.some((version) => version.id === req.params.renderId) || !deps.stateDir) throw new ChatError(404, "page_not_found", "That version does not belong to this pin");
     sendPageDocument(res, (await readHtmlRender(deps.stateDir, req.params.renderId)) ?? null);
+  });
+  app.post("/api/pages/:kind/:ownerId/document/:renderId/preview", requireGrant("chat.read"), async (req, res) => {
+    const page = pages.list(pageOwnerOf(req), req.params.renderId);
+    if (!page.versions.some((version) => version.id === req.params.renderId)) throw new ChatError(404, "page_not_found", "That version does not belong to this pin");
+    await sendPreview(res, req.params.renderId, body(htmlRenderPreviewSchema, req));
   });
   app.post("/api/pages/:kind/:ownerId/:renderId/guests", requireGrant("boards.manage"), express.json({ limit: "8kb" }), async (req, res) => {
     const owner = pageOwnerOf(req);

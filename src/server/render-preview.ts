@@ -10,6 +10,7 @@
 import { existsSync } from "node:fs";
 import type { Browser, Route } from "playwright-core";
 import type * as Playwright from "playwright-core";
+import { clampHtmlRenderHeight, htmlRenderThemeFragment, type HtmlRenderTheme } from "../shared/html-render.js";
 import { packagedRequire } from "./binary-runtime.js";
 
 // Chromium chooses CDP here, so the optional BiDi module is not loaded. Its
@@ -50,6 +51,12 @@ export class PreviewError extends Error {
     super(message.replace(/\s+/g, " ").trim());
   }
 }
+
+/** The whole page as a client's own frame would show it: the frame's width in CSS pixels and the screen's pixel ratio. */
+export interface PreviewFit { width: number; scale: number }
+
+/** The window a fitted page first lays out in, before its own height is read. */
+const FIT_START_HEIGHT = 150;
 
 /** A finished preview: the screenshot bytes, what the page said, and the viewport it drew in. */
 export interface PreviewResult {
@@ -125,11 +132,11 @@ function withDeadline<T>(work: Promise<T>): Promise<T> {
 }
 
 /** The browser side of one preview: serve the document, theme it, wait it out, shoot it. */
-async function renderPage(browser: Browser, html: string, style: string): Promise<PreviewResult> {
+async function renderPage(browser: Browser, html: string, theme: HtmlRenderTheme, fit?: PreviewFit): Promise<PreviewResult> {
   // A memory-only context: no storage state, no service workers, one viewport.
   const context = await browser.newContext({
-    viewport: { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT },
-    deviceScaleFactor: 1,
+    viewport: fit ? { width: fit.width, height: FIT_START_HEIGHT } : { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT },
+    deviceScaleFactor: fit?.scale ?? 1,
     serviceWorkers: "block",
     acceptDownloads: false,
   });
@@ -172,10 +179,20 @@ async function renderPage(browser: Browser, html: string, style: string): Promis
     }
   });
 
-  await page.goto(PREVIEW_URL, { waitUntil: "networkidle", timeout: PREVIEW_TIMEOUT_MS });
-  await page.addStyleTag({ content: style });
-  const image = await page.screenshot({ type: "png", fullPage: false, scale: "css", timeout: PREVIEW_TIMEOUT_MS });
-  return { image, console: consoleLines, width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT };
+  // The fragment is what the live frame gives the page's bootstrap, so the capture starts from the same base styles
+  // (the theme's background and font), not a browser's white page.
+  await page.goto(`${PREVIEW_URL}${htmlRenderThemeFragment(theme)}`, { waitUntil: "networkidle", timeout: PREVIEW_TIMEOUT_MS });
+  await page.addStyleTag({ content: themeVariableCss(theme.variables, theme.appearance) });
+  let size = { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT };
+  if (fit) {
+    const content = Number(await page.evaluate("Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement.scrollHeight)"));
+    size = { width: fit.width, height: clampHtmlRenderHeight(content) };
+    await page.setViewportSize(size);
+    // Two frames for the resize and what the page draws in answer to it, and a moment for an entrance animation.
+    await page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => done(true), 350))))");
+  }
+  const image = await page.screenshot({ type: "png", fullPage: false, scale: fit ? "device" : "css", timeout: PREVIEW_TIMEOUT_MS });
+  return { image, console: consoleLines, ...size };
 }
 
 /**
@@ -184,11 +201,11 @@ async function renderPage(browser: Browser, html: string, style: string): Promis
  * `PreviewError` when the preview could not run; the caller classifies by
  * `code`, and the browser is closed either way.
  */
-export async function previewHtmlRender(html: string, theme: Record<string, string>, appearance: "light" | "dark"): Promise<PreviewResult> {
+export async function previewHtmlRender(html: string, theme: Record<string, string>, appearance: "light" | "dark", fit?: PreviewFit): Promise<PreviewResult> {
   if (typeof html !== "string" || html.trim() === "") throw new PreviewError("failed", "HTML preview needs a document");
   const browser = await launchBrowser();
   try {
-    return await withDeadline(renderPage(browser, html, themeVariableCss(theme, appearance)));
+    return await withDeadline(renderPage(browser, html, { appearance, variables: theme }, fit));
   } catch (error) {
     throw previewError(error);
   } finally {

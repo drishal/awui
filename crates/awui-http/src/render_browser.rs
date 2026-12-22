@@ -28,12 +28,13 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use chromiumoxide::Browser;
 use chromiumoxide::cdp::browser_protocol::browser::{BrowserContextId, CloseParams};
+use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::cdp::browser_protocol::fetch::{EventRequestPaused, FailRequestParams, FulfillRequestParams, HeaderEntry};
 use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
 use chromiumoxide::cdp::browser_protocol::network::ErrorReason;
 use chromiumoxide::cdp::browser_protocol::page::CaptureScreenshotFormat;
 use chromiumoxide::cdp::browser_protocol::target::{CreateBrowserContextParams, CreateTargetParams};
-use chromiumoxide::cdp::js_protocol::runtime::{EventConsoleApiCalled, EventExceptionThrown, RemoteObject};
+use chromiumoxide::cdp::js_protocol::runtime::{EvaluateParams, EventConsoleApiCalled, EventExceptionThrown, RemoteObject};
 use chromiumoxide::error::CdpError;
 use chromiumoxide::handler::HandlerConfig;
 use chromiumoxide::handler::viewport::Viewport;
@@ -252,7 +253,7 @@ pub fn discover_browser() -> Result<PathBuf, DriverError> {
     if let Some(found) = known_os_browser() {
         return Ok(found);
     }
-    Err(DriverError::browser_missing("HTML preview is unavailable: no Chromium browser was found (set AWUI_BROWSER to its executable)"))
+    Err(DriverError::browser_missing("HTML preview is unavailable: no Chromium-family browser was found on the server (install Chromium, Chrome, Brave or Edge, or set AWUI_BROWSER to its executable)"))
 }
 
 /// Whether a preview can run at all here (TS's `previewBrowserInstalled`).
@@ -286,9 +287,17 @@ fn playwright_root(root: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Every Chromium-family program a person may already have, plain Chromium builds first. They all speak the same DevTools
+/// protocol and run here headless on a throwaway profile, so the person's own browser and its data are never touched.
+const BROWSER_NAMES: [&str; 20] = [
+    "google-chrome","google-chrome-stable","chromium","chromium-browser","chrome","ungoogled-chromium","google-chrome-beta","google-chrome-unstable",
+    "brave","brave-browser","brave-origin","brave-origin-stable","brave-origin-beta","brave-origin-nightly","brave-browser-beta","brave-browser-nightly",
+    "microsoft-edge","microsoft-edge-stable","vivaldi","helium",
+];
+
 fn path_browser() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    ["google-chrome","google-chrome-stable","chromium","chromium-browser","chrome"].iter().find_map(|name| {
+    BROWSER_NAMES.iter().find_map(|name| {
         std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
     })
 }
@@ -407,6 +416,10 @@ async fn launch_browser(launch_limit: Duration) -> Result<BrowserHandle, DriverE
     for (name, value) in browser_env(&profile) {
         command.env(name, value);
     }
+    // Its own process group: some packages (Brave's) start the browser from a shell script that waits for it instead of
+    // becoming it, so stopping the child alone would leave the browser behind. `end_group` stops the whole group.
+    #[cfg(unix)]
+    command.process_group(0);
     #[cfg(target_os = "linux")]
     unsafe {
         // Chromium is our child for the server's whole life. If the server dies without
@@ -438,6 +451,7 @@ async fn launch_browser(launch_limit: Duration) -> Result<BrowserHandle, DriverE
         }
     };
     let Some(stderr) = child.stderr.take() else {
+        end_group(&child);
         let _ = child.kill().await;
         let _ = child.wait().await;
         let _ = std::fs::remove_dir_all(&profile);
@@ -446,6 +460,7 @@ async fn launch_browser(launch_limit: Duration) -> Result<BrowserHandle, DriverE
     let (endpoint, reader, _tail) = match read_endpoint(stderr, launch_limit).await {
         Ok(found) => found,
         Err((message, tail)) => {
+            end_group(&child);
             let _ = child.kill().await;
             let _ = child.wait().await;
             let _ = std::fs::remove_dir_all(&profile);
@@ -487,6 +502,7 @@ async fn launch_browser(launch_limit: Duration) -> Result<BrowserHandle, DriverE
             Ok(BrowserHandle { browser: Arc::new(browser), alive, handler: task.abort_handle(), child, profile })
         }
         Err(error) => {
+            end_group(&child);
             let _ = child.kill().await;
             let _ = child.wait().await;
             let _ = std::fs::remove_dir_all(&profile);
@@ -533,10 +549,22 @@ fn tail_suffix(tail: &[String]) -> String {
 
 /// Stop a private or shared browser: close over CDP, abort the reader, kill and reap the
 /// child, and remove its profile. Each step is bounded so teardown never hangs.
+/// Kill everything in a browser's own process group. Only while the child is not yet reaped: after that its number may
+/// belong to another program.
+fn end_group(child: &Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL); }
+    }
+    #[cfg(not(unix))]
+    let _ = child;
+}
+
 async fn stop_browser(mut handle: BrowserHandle) {
     handle.alive.store(false, Ordering::SeqCst);
     let _ = tokio::time::timeout(Duration::from_secs(1), handle.browser.execute(CloseParams::default())).await;
     handle.handler.abort();
+    end_group(&handle.child);
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         let _ = handle.child.kill().await;
         let _ = handle.child.wait().await;
@@ -908,13 +936,24 @@ async fn inject_style(page: &Page, css: &str) -> Result<(), DriverError> {
 
 // --- Public surface consumed by the routes ---
 
-/// Render one stored page to a PNG, in a private browser closed when the run ends.
-pub async fn preview(_state_dir: &Path, html: &str, theme: &Value, appearance: &str) -> Result<Preview, DriverError> {
+/// A capture of the whole page as a client's own frame would show it: the frame's width in CSS pixels and the screen's
+/// pixel ratio. The desktop client has no web view, so this picture is how it draws the page.
+#[derive(Clone, Copy, Debug)]
+pub struct Fit { pub width: u32, pub scale: f64 }
+
+/// The page heights a fitted capture keeps to, the same range a web frame has (`HTML_RENDER_MIN_HEIGHT`/`MAX`).
+const FIT_HEIGHTS: std::ops::RangeInclusive<f64> = 80.0..=2000.0;
+/// The window a fitted page first lays out in, before its own height is read.
+const FIT_START_HEIGHT: u32 = 150;
+
+/// Render one stored page to a PNG, in a private browser closed when the run ends. Without a `fit` it is the fixed
+/// desktop window "Check appearance" shows.
+pub async fn preview(_state_dir: &Path, html: &str, theme: &Value, appearance: &str, fit: Option<Fit>) -> Result<Preview, DriverError> {
     if html.trim().is_empty() {
         return Err(DriverError::failed("HTML preview needs a document"));
     }
     let handle = launch_browser(LAUNCH_TIMEOUT).await?;
-    let result = tokio::time::timeout(PREVIEW_TIMEOUT, render_preview(&handle.browser, html, theme, appearance)).await;
+    let result = tokio::time::timeout(PREVIEW_TIMEOUT, render_preview(&handle.browser, html, theme, appearance, fit)).await;
     stop_browser(handle).await;
     match result {
         Ok(Ok(preview)) => Ok(preview),
@@ -923,7 +962,7 @@ pub async fn preview(_state_dir: &Path, html: &str, theme: &Value, appearance: &
     }
 }
 
-async fn render_preview(browser: &Browser, html: &str, theme: &Value, appearance: &str) -> Result<Preview, DriverError> {
+async fn render_preview(browser: &Browser, html: &str, theme: &Value, appearance: &str, fit: Option<Fit>) -> Result<Preview, DriverError> {
     let context = browser.create_browser_context(CreateBrowserContextParams::builder().build()).await.map_err(page_execution_error)?;
     let params = CreateTargetParams::builder().url("about:blank").browser_context_id(context.clone()).build().map_err(|error| DriverError::failed(error.to_string()))?;
     let page = browser.new_page(params).await.map_err(page_execution_error)?;
@@ -932,14 +971,35 @@ async fn render_preview(browser: &Browser, html: &str, theme: &Value, appearance
     tasks.push(spawn_preview_console(&page, Arc::clone(&logs)).await?);
     tasks.push(spawn_preview_errors(&page, Arc::clone(&logs)).await?);
     tasks.push(spawn_interception(&page, html.to_string()).await?);
-    page.goto(PREVIEW_URL).await.map_err(page_execution_error)?;
+    if let Some(fit) = fit { size_window(&page, fit, FIT_START_HEIGHT).await?; }
+    // The fragment is what the live frame gives the page's bootstrap, so the capture starts from the same base styles
+    // (the theme's background and font), not a browser's white page.
+    let payload = serde_json::json!({ "appearance": if appearance == "light" { "light" } else { "dark" }, "variables": theme });
+    page.goto(format!("{PREVIEW_URL}{}", theme_fragment(&payload))).await.map_err(page_execution_error)?;
     wait_ready(&page, false).await?;
     inject_style(&page, &theme_variable_css(theme, appearance)).await?;
+    let (mut width, mut height) = (PREVIEW_WIDTH, PREVIEW_HEIGHT);
+    if let Some(fit) = fit {
+        let content = page.evaluate_expression("Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement.scrollHeight)").await.map_err(script_error)?.into_value::<f64>().unwrap_or(0.0);
+        (width, height) = (fit.width, content.ceil().clamp(*FIT_HEIGHTS.start(), *FIT_HEIGHTS.end()) as u32);
+        size_window(&page, fit, height).await?;
+        // Two frames: the resize, then whatever the page draws in answer to it (a chart on its canvas); and a moment for
+        // an entrance animation, so the picture is not of a page still fading in.
+        let settled = "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => done(true), 350))))";
+        let settled = EvaluateParams::builder().expression(settled).await_promise(true).return_by_value(true).build().map_err(DriverError::failed)?;
+        page.evaluate_expression(settled).await.map_err(script_error)?;
+    }
     let image_base64 = screenshot(&page).await?;
     for task in tasks {
         task.abort();
     }
-    Ok(Preview { image_base64, console: logs.lock().map(|logs| logs.clone()).unwrap_or_default(), width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT })
+    Ok(Preview { image_base64, console: logs.lock().map(|logs| logs.clone()).unwrap_or_default(), width, height })
+}
+
+/// Give the page a window of the frame's width and this height, in the client's own pixel ratio.
+async fn size_window(page: &Page, fit: Fit, height: u32) -> Result<(), DriverError> {
+    page.execute(SetDeviceMetricsOverrideParams::new(i64::from(fit.width), i64::from(height), fit.scale, false)).await.map_err(page_execution_error)?;
+    Ok(())
 }
 
 async fn spawn_preview_console(page: &Page, logs: Arc<StdMutex<Vec<String>>>) -> Result<AbortHandle, DriverError> {
@@ -1087,6 +1147,7 @@ pub fn shutdown() {
     // SIGKILL is synchronous, so a test that calls shutdown sees a dead process at once;
     // the spawn only reaps and removes the profile. If the runtime is already gone, the
     // handle's kill_on_drop and Drop still stop the child and remove the profile.
+    end_group(&handle.child);
     let _ = handle.child.start_kill();
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         runtime.spawn(async move {

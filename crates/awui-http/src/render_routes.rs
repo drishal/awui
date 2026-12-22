@@ -66,13 +66,34 @@ pub async fn preview(State(state):State<AppState>,Path((id,render_id)):Path<(Str
     if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.read"){return refusal}
     let chat=match chat_or_404(&state,&id){Ok(chat)=>chat,Err(response)=>return response};
     if !is_render_id(&render_id)||!chat.items().into_iter().any(|item|item["kind"]=="tool"&&item["htmlRender"]["id"].as_str()==Some(render_id.as_str())){return error_response(StatusCode::NOT_FOUND,"render_missing","That page is not in this chat",None)}
-    if read(&state.config().state_dir,&render_id).is_none(){return error_response(StatusCode::NOT_FOUND,"render_missing","That page is no longer in the render store",None)}
+    capture(&state,&render_id,req).await
+}
+
+/// The same picture of one version of a pinned page, for a client that cannot host the live document.
+pub async fn pinned_preview(State(state):State<AppState>,Path((kind,owner_id,render_id)):Path<(String,String,String)>,req:Request)->Response{
+    if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.read"){return refusal}
+    if let Err(refusal)=crate::page_routes::pinned(&state,&kind,&owner_id,&render_id){return refusal}
+    capture(&state,&render_id,req).await
+}
+
+/// Draw a stored page the caller may read, as the request's theme and size ask, and keep the PNG in the image store.
+async fn capture(state:&AppState,render_id:&str,req:Request)->Response{
+    if read(&state.config().state_dir,render_id).is_none(){return error_response(StatusCode::NOT_FOUND,"render_missing","That page is no longer in the render store",None)}
     let body=match object_body(req,16*1024).await{Ok(body)=>body,Err(response)=>return response};
     if !matches!(body.get("appearance").and_then(Value::as_str),Some("light"|"dark")){return error_response(StatusCode::BAD_REQUEST,"invalid_request","appearance: light or dark",None)};
     let Some(theme)=body.get("theme").and_then(Value::as_object).filter(|theme|theme.len()<=32&&theme.iter().all(|(key,value)|key.starts_with("--")&&key.len()<=64&&key.bytes().all(|byte|byte==b'-'||byte.is_ascii_lowercase()||byte.is_ascii_digit())&&value.as_str().is_some_and(|value|value.len()<=1000&&!value.contains([';','{','}']))))else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","theme: at most 32 bounded CSS variables",None)};
     let appearance=body.get("appearance").and_then(Value::as_str).unwrap_or("dark");
-    let html=render_browser::read_page(&state.config().state_dir,&render_id).unwrap_or_default();
-    let preview=match render_browser::preview(&state.config().state_dir,&html,&Value::Object(theme.clone()),appearance).await{Ok(preview)=>preview,Err(error)=>return driver_refusal(error)};
+    // `width` asks for the whole page at a client's frame width, `scale` in its screen's pixels.
+    let fit=match body.get("width"){
+        None=>None,
+        Some(width)=>{
+            let scale=body.get("scale").map_or(Some(1.0),Value::as_f64).filter(|scale|(1.0..=3.0).contains(scale));
+            let (Some(width),Some(scale))=(width.as_u64().filter(|width|(200..=2000).contains(width)),scale)else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","width: 200 to 2000 CSS pixels; scale: 1 to 3",None)};
+            Some(render_browser::Fit{width:width as u32,scale})
+        }
+    };
+    let html=render_browser::read_page(&state.config().state_dir,render_id).unwrap_or_default();
+    let preview=match render_browser::preview(&state.config().state_dir,&html,&Value::Object(theme.clone()),appearance,fit).await{Ok(preview)=>preview,Err(error)=>return driver_refusal(error)};
     let Some(stored)=render_browser::remember_png(&preview.image_base64)else{return error_response(StatusCode::UNPROCESSABLE_ENTITY,"preview_failed","The browser produced no image for this page",None)};
     axum::Json(json!({"id":stored["id"],"url":format!("/api/images/{}",stored["id"].as_str().unwrap_or("")),"console":preview.console,"width":preview.width,"height":preview.height})).into_response()
 }

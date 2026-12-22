@@ -1787,7 +1787,12 @@ export const terminalCreateSchema = z
 export const terminalResizeSchema = z.object({ cols: z.number().int().min(10).max(400), rows: z.number().int().min(4).max(120) }).strict();
 export { TERMINAL_WRITE_MAX } from "./terminal-limits.js";
 export const terminalWriteSchema = z.object({ data: z.string().max(TERMINAL_WRITE_MAX) });
-export const htmlRenderPreviewSchema = z.object({ theme: z.record(z.string().regex(/^--[a-z0-9-]+$/), z.string().max(1000).refine((value) => !/[;{}]/.test(value))).refine((value) => Object.keys(value).length <= 32), appearance: z.enum(["light", "dark"]) });
+export const htmlRenderPreviewSchema = z.object({ theme: z.record(z.string().regex(/^--[a-z0-9-]+$/), z.string().max(1000).refine((value) => !/[;{}]/.test(value))).refine((value) => Object.keys(value).length <= 32), appearance: z.enum(["light", "dark"]),
+  /** The whole page at a client's own frame width (CSS pixels), for a client that draws the picture itself; without it, the fixed desktop window. */
+  width: z.number().int().min(200).max(2000).optional(),
+  /** That client's screen pixels per CSS pixel. */
+  scale: z.number().min(1).max(3).optional() });
+export type HtmlRenderPreviewInput = z.infer<typeof htmlRenderPreviewSchema>;
 export const gitHubPrSchema = z.object({ base: z.string().trim().min(1).max(120), title: z.string().trim().min(1).max(200), body: z.string().max(20_000).default("") });
 /** Ask the chat's own agent to draft a pull request for its project's branch against `base` (the panel's target branch). */
 export const prDraftSchema = z.object({ base: z.string().trim().min(1).max(120).regex(/^[^\s~^:?*[\\]+$/, "Not a branch name") }).strict();

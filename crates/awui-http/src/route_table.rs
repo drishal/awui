@@ -869,6 +869,12 @@ pub static ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
+        path: "/api/pages/:kind/:ownerId/document/:renderId/preview",
+        body: true,
+        local_only: false,
+    },
+    Route {
+        method: "POST",
         path: "/api/presence",
         body: true,
         local_only: false,

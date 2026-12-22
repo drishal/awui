@@ -301,6 +301,8 @@ async fn pinned_pages_survive_restart_and_page_guests_cannot_reach_chats(){
     let pin=call(&app,"POST","/api/pages",Some(json!({"owner":{"kind":"bot","id":lead["id"]},"renderId":render_id,"chatId":chat_id}))).await;assert_eq!(pin.0,201,"{pin:?}");
     let pages=call(&app,"GET",&format!("/api/team-pages/bot/{}",lead["id"].as_str().unwrap()),None).await;assert_eq!(pages.1["pages"][0]["renderId"],render_id);
     let doc=call(&app,"GET",&format!("/api/pages/bot/{}/document/{render_id}",lead["id"].as_str().unwrap()),None).await;assert_eq!(doc.0,200,"{doc:?}");assert!(doc.1["raw"].as_str().unwrap_or("").contains("Team report"));
+    // The picture of a version answers to the pin as the document does: an owned one gets as far as its body.
+    for (id,status) in [(render_id.to_string(),400),("0".repeat(32),404)]{let picture=call(&app,"POST",&format!("/api/pages/bot/{}/document/{id}/preview",lead["id"].as_str().unwrap()),Some(json!({}))).await;assert_eq!(picture.0,status,"{picture:?}");}
     let share=call(&app,"POST",&format!("/api/pages/bot/{}/{render_id}/guests",lead["id"].as_str().unwrap()),None).await;assert_eq!(share.0,201,"{share:?}");
     let guest_id=share.1["guest"]["id"].as_str().unwrap();let token=share.1["url"].as_str().unwrap().trim_start_matches("/page-guest/");
     let redeem=call_with_cookie(&app,"POST","/api/page-guest/redeem",Some(json!({"token":token})),None).await;assert_eq!(redeem.0,200,"{redeem:?}");

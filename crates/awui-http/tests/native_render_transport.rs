@@ -144,6 +144,57 @@ async fn preview_returns_a_bounded_png_from_the_installed_chromium(){
     assert!(!awui_http::render_browser::browser_running());
 }
 
+/// A client with no web view of its own asks for the page at its frame's width: the picture is the whole page at that
+/// width, as tall as the page is there, in the screen's pixels, and in the theme sent with it.
+#[tokio::test(flavor="current_thread")]
+async fn a_fitted_preview_is_the_whole_page_at_the_clients_width(){
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    require_chromium!();
+    let app=fixture().await;
+    let (chat,_render_id,_)=chat_with_page(&app).await;
+    // 1200 px tall when narrow, 300 when wide: a height read at another width would show.
+    let id=save_custom(&app,&chat,"<!doctype html><html><head><style>html,body{margin:0}div{height:300px}@media(max-width:600px){div{height:1200px}}</style></head><body><div></div></body></html>");
+    let path=format!("/api/chats/{}/html-render/{id}/preview",chat.chat_id);
+    for (width,scale,expected) in [(700,1.0,(700,300)),(400,2.0,(800,2400))]{
+        let (status,answer)=call(&app,"POST",&path,json!({"appearance":"dark","theme":{"--bg":"#203040"},"width":width,"scale":scale}),None).await;
+        assert_eq!(status,StatusCode::OK,"{answer}");
+        assert_eq!((answer["width"].as_u64(),answer["height"].as_u64()),(Some(width),Some((f64::from(expected.1)/scale) as u64)),"{answer}");
+        let stored=awui_core::image_store::stored_image(answer["id"].as_str().unwrap()).expect("the preview PNG");
+        assert_eq!(png_size(&stored.bytes),expected);
+    }
+    for bad in [json!({"width":100}),json!({"width":5000}),json!({"width":"700"}),json!({"width":700,"scale":9})]{
+        let mut body=json!({"appearance":"dark","theme":{}});
+        body.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        let (status,answer)=call(&app,"POST",&path,body,None).await;
+        assert_eq!(status,StatusCode::BAD_REQUEST,"{answer}");
+    }
+}
+
+/// A distribution's launcher is often a shell script that starts the browser as its own child (nixpkgs' Brave): ending
+/// only the script would leave a browser behind for every picture.
+#[cfg(target_os="linux")]
+#[tokio::test(flavor="current_thread")]
+async fn a_browser_behind_a_launcher_script_is_gone_with_its_picture(){
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    require_chromium!();
+    let app=fixture().await;
+    let (chat,render_id,_)=chat_with_page(&app).await;
+    let real=std::env::var("AWUI_BROWSER").unwrap();
+    let script=app.root.join("launcher");
+    let mark=app.root.join("browser.pid");
+    std::fs::write(&script,format!("#!/bin/sh\n'{real}' \"$@\" &\necho $! > '{}'\nwait\n",mark.display())).unwrap();
+    std::fs::set_permissions(&script,<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755)).unwrap();
+    unsafe{std::env::set_var("AWUI_BROWSER",&script)};
+    let (status,answer)=call(&app,"POST",&format!("/api/chats/{}/html-render/{render_id}/preview",chat.chat_id),json!({"appearance":"dark","theme":{}}),None).await;
+    unsafe{std::env::set_var("AWUI_BROWSER",&real)};
+    assert_eq!(status,StatusCode::OK,"{answer}");
+    let pid=std::fs::read_to_string(&mark).unwrap().trim().to_string();
+    // The reaper needs a moment: a killed process still has its /proc entry, as a zombie, until then.
+    let alive=||std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat|!stat.rsplit(") ").next().unwrap_or("").starts_with('Z'));
+    for _ in 0..100 {if !alive(){return}tokio::time::sleep(Duration::from_millis(20)).await;}
+    panic!("the browser behind the launcher outlived its picture");
+}
+
 #[tokio::test(flavor="current_thread")]
 async fn preview_of_a_looping_page_is_cut_by_the_timeout(){
     let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
