@@ -1419,7 +1419,8 @@ export function App() {
         setTabState((st) => placeChat(st, fresh, { background: true, ...(from ? { forKey: from } : {}) }));
       } else {
         setLanding({ chatId: snapshot.chatId, text: sent, images, key: startKey });
-        showChat(snapshot);
+        // A drawer opened while the harness started was opened on purpose: the chat arrives behind it.
+        showChat(snapshot, { keepDrawer: true });
         // The create snapshot predates the message, so it carries neither the title the prompt gives the
         // chat nor its session. Read the chat back once and name its tab: a user who switches tabs before
         // the stream's first snapshot would otherwise keep a tab called "New chat" for a named chat.
