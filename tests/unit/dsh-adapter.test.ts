@@ -1,5 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { zstdCompressSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Chat } from "../../src/server/chats/chat.js";
 import { bridgeRow, DshAdapter, flowOverlay, liveDshChildren, parseProfileTree } from "../../src/server/harness/dsh.js";
@@ -478,6 +479,23 @@ describe("the acp-flow overlay (no process)", () => {
     expect(bridgeRow(parseProfileTree("- id: acp\n  name: '@deepseek-ai/dsh-acp'\n  config:\n    model: !!js env.MODEL\n"))).toBeNull();
     expect(bridgeRow(parseProfileTree("- id: acp\n  name: '@deepseek-ai/dsh-acp'\n  disabled: true\n"))).toBeNull();
     expect(bridgeRow(parseProfileTree("- id: acp\n  name: '@me/my-bridge'\n"))).toBeNull();
+  });
+
+  it("dates a session by its last message, not by DSH opening it", async () => {
+    const { chat, live } = await openChat();
+    await chat.send("list me", "normal");
+    await until(() => chat.status === "idle" && answered(chat, "dsh says list me"));
+    const nativeId = live.nativeId as string;
+    const before = Date.now();
+    const file = path.join(dshHome, "sessions", "--" + project.slice(1).replaceAll("/", "-") + "--", nativeId, "session.v4.jsonl.zstd");
+    // What a resume leaves in the log, days later.
+    const later = new Date(before + 5 * 24 * 3600_000);
+    appendFileSync(file, zstdCompressSync(Buffer.from(`${JSON.stringify({ type: "session/end-seed", time: later.getTime(), data: {} })}\n`)));
+    utimesSync(file, later, later);
+    for (const row of [...(await adapter.listSessions(project)), ...(await adapter.listRecentSessions(10))]) {
+      expect(row.nativeId).toBe(nativeId);
+      expect(row.updatedAt?.getTime()).toBeLessThanOrEqual(before);
+    }
   });
 });
 

@@ -274,6 +274,14 @@ export function titleFromEvents(events: DshEvent[]): string | null {
 
 const oneLine = (text: string, max: number): string => text.replace(/\s+/g, " ").trim().slice(0, max);
 
+/** When the newest message in these events was written, in milliseconds. */
+export function lastSaid(events: DshEvent[]): number | null {
+  for (const event of events.slice().reverse()) {
+    if ((event.type === "user/message" || event.type === "assistant/message") && typeof event.time === "number") return event.time;
+  }
+  return null;
+}
+
 /** The first human prompt, for a session that has no title yet. */
 export function firstPrompt(events: DshEvent[]): string | null {
   for (const event of events) {

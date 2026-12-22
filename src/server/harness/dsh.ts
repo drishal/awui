@@ -43,6 +43,7 @@ import {
   decodeSessionLog,
   eventsFromText,
   firstPrompt,
+  lastSaid,
   foldAcpUpdate,
   headerFrom,
   isSessionId,
@@ -349,6 +350,22 @@ async function readLogHead(log: LogFile): Promise<string | null> {
     const read = await handle.read(buffer, 0, HEAD_BYTES, 0);
     const bytes = buffer.subarray(0, read.bytesRead);
     return log.zstd ? decodeSessionLog(bytes, HEAD_TEXT_BYTES) : bytes.toString("utf8");
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+/** The end of a log, from a whole frame on. */
+async function readLogTail(log: LogFile): Promise<string | null> {
+  const handle = await fs.open(log.file, "r").catch(() => null);
+  if (!handle) return null;
+  try {
+    const { size } = await handle.stat();
+    const buffer = Buffer.alloc(Math.min(size, HEAD_BYTES));
+    const read = await handle.read(buffer, 0, buffer.length, size - buffer.length);
+    const bytes = buffer.subarray(0, read.bytesRead);
+    if (!log.zstd) return bytes.toString("utf8");
+    return decodeSessionLog(size > buffer.length ? resyncZstd(bytes) : bytes);
   } finally {
     await handle.close().catch(() => undefined);
   }
@@ -1005,6 +1022,7 @@ export class DshAdapter implements HarnessAdapter {
   private modelCache: ModelInfo[] = [];
   private version: string | null = null;
   private readonly metaCache = new Map<string, { mtimeMs: number; size: number; head: SessionHead | null }>();
+  private readonly saidCache = new Map<string, { mtimeMs: number; size: number; at: Date }>();
   private readonly usageCache = new Map<string, { mtimeMs: number; size: number; usage: DshUsage }>();
 
   constructor(private readonly options: DshOptions) {
@@ -1295,6 +1313,18 @@ export class DshAdapter implements HarnessAdapter {
     return head;
   }
 
+  /** When a session was last talked in, from the end of its log. DSH also appends when a session is merely
+   * opened, so the file's own time would move an old chat to Today. */
+  private async saidAt(log: LogFile, stat: { mtimeMs: number; size: number }): Promise<Date> {
+    const cached = this.saidCache.get(log.file);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.at;
+    const text = await readLogTail(log).catch(() => null);
+    const at = new Date((text === null ? null : lastSaid(eventsFromText(text))) ?? stat.mtimeMs);
+    if (this.saidCache.size >= 5000) this.saidCache.clear();
+    this.saidCache.set(log.file, { mtimeMs: stat.mtimeMs, size: stat.size, at });
+    return at;
+  }
+
   private async sessionHeadFor(file: LogFile): Promise<SessionHead | null> {
     return this.headOf(file);
   }
@@ -1320,14 +1350,14 @@ export class DshAdapter implements HarnessAdapter {
       if (!head || head.header.origin === "subagent") continue;
       if ((await realpathOr(head.header.cwd)) !== (await realpathOr(cwd))) continue;
       const stat = await fs.stat(log.file).catch(() => null);
-      out.push({ ...this.summary(head), updatedAt: stat ? stat.mtime : null });
+      out.push({ ...this.summary(head), updatedAt: stat ? await this.saidAt(log, stat) : null });
     }
     return out.sort((a, b) => (b.updatedAt?.getTime() ?? 0) - (a.updatedAt?.getTime() ?? 0));
   }
 
   async listRecentSessions(limit: number): Promise<RecentNativeSession[]> {
     const root = this.sessionsRoot();
-    const found: Array<{ file: LogFile; mtimeMs: number }> = [];
+    const found: Array<{ file: LogFile; mtimeMs: number; size: number }> = [];
     for (const group of await fs.readdir(root, { withFileTypes: true }).catch(() => [])) {
       if (!group.isDirectory()) continue;
       for (const entry of await fs.readdir(path.join(root, group.name), { withFileTypes: true }).catch(() => [])) {
@@ -1335,7 +1365,7 @@ export class DshAdapter implements HarnessAdapter {
         const log = await logFileIn(path.join(root, group.name, entry.name));
         if (!log) continue;
         const stat = await fs.stat(log.file).catch(() => null);
-        if (stat?.isFile()) found.push({ file: log, mtimeMs: stat.mtimeMs });
+        if (stat?.isFile()) found.push({ file: log, mtimeMs: stat.mtimeMs, size: stat.size });
       }
     }
     found.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -1344,7 +1374,7 @@ export class DshAdapter implements HarnessAdapter {
       if (out.length >= limit) break;
       const head = await this.sessionHeadFor(entry.file);
       if (!head || head.header.origin === "subagent") continue;
-      out.push({ ...this.summary(head), updatedAt: new Date(entry.mtimeMs), cwd: head.header.cwd });
+      out.push({ ...this.summary(head), updatedAt: await this.saidAt(entry.file, entry), cwd: head.header.cwd });
     }
     return out;
   }
