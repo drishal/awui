@@ -600,7 +600,8 @@ if every test passes.
   ad-hoc venvs). If something is missing, use it temporarily with
   `nix shell nixpkgs#<pkg>` and say what should be added to the dotfiles.
 - **Playwright's browsers come from nixpkgs** through `PLAYWRIGHT_BROWSERS_PATH`,
-  and `@playwright/test` is pinned to the matching `playwright-driver` version.
+  and `@playwright/test` is pinned to the `playwright-driver` in `devenv.lock`: run
+  browser tests inside `devenv shell`.
   Never run `npx playwright install`.
 - **A real awui server may be running** on 127.0.0.1:4783 as a systemd user
   unit, with live chats in it. Tests use other ports (e2e 4791; unit tests pick

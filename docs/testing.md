@@ -70,10 +70,10 @@ It enforces each harness shutdown and disposes each scenario's chats; never run 
 - **The two-pane Settings** (`tests/e2e/settings.spec.ts`, its matching pure in `src/web/settings-search.ts` and `tests/unit/settings-search.test.ts`): switching sections keeps an unsaved edit for the one Save, and sizing follows content width-wise without blank tall panels; the search narrows the rail and the open section's rows, keeps a whole section its own name matched, says so when nothing matches, and Escape empties it rather than closing the dialog; a restart-pending setting's notice shows from another section; `?settings=network` lands on that section and drops the query; a 390 px phone is the list, then a section with **Sections** to go back, with nothing running off the side; and the rail takes Tab, the arrow keys, Home and End. Built-in harness-marks resolve by adapter id, custom marks use the neutral ACP shape before upload, and SVG-to-PNG upload, removal, real test-server restart, and browser cached-byte replacement are covered. API (`tests/unit/harness-marks.test.ts`) checks saved ACP id gating, PNG signature/IHDR/dimensions, actual state bytes, bootstrap revision, `chat.read` and `settings.manage` authorization, no external SVG service, and removal.
 - `AWUI_SCREENSHOTS=/tmp/awui-shots npx playwright test screenshots` renders the shipping desktop, narrow (320 px), and phone (390 px) screens over real app routing. Physical touch gestures need a separate hardware pass; emulated checks say what they can prove and not more.
 
-**NixOS.** Playwright browsers come from nixpkgs through `PLAYWRIGHT_BROWSERS_PATH`, and `@playwright/test` is pinned to the same version (1.63.0). Never run `npx playwright install`. Check the version with:
+**NixOS.** Playwright browsers come from nixpkgs through `PLAYWRIGHT_BROWSERS_PATH`, and `@playwright/test` and `playwright-core` are pinned to the version in this repository's `devenv.lock` (1.64.1). Run the browser tests inside `devenv shell`: a shell with another nixpkgs has other browser builds, which fail as "Executable doesn't exist". Never run `npx playwright install`. Check the version with:
 
 ```bash
-nix eval --raw ~/dotfiles/NixOS#nixosConfigurations.$(hostname).pkgs.playwright-driver.version
+devenv shell -- bash -c 'echo $PATH | tr : "\n" | grep playwright'
 ```
 
 ## Web modules and their Rust ports
