@@ -4,7 +4,7 @@
 // (the server's `inbox` mark), leaving it when settled. Rows are the classic SessionRow with the harness's
 // own logo in the leading column, so they keep every native open/resume/reclaim action and row menu.
 // Team opens the classic list's Team page; nothing here keeps a second session store.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { ProjectSession } from "../../shared/protocol.js";
 import { Sidebar, SessionRow, ActiveWash, SectionList, useListKeys, type SidebarProps } from "./Sidebar.js";
 import { heldPlaces, inboxByProject, inboxPlaces, inboxSections, stableOrder, useInboxGrouped, useUnifiedNavigation, type InboxPlace } from "../unified-navigation.js";
@@ -277,6 +277,7 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
       <SessionRow
         key={s.id}
         s={s}
+        now={now}
         active={active(s)}
         working={working(s)}
         harnessName={harness(s)?.displayName ?? s.harnessId}
@@ -284,8 +285,8 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
         pinMark
         tag={tag}
         slot={tag ? slots.get(tag.name) : undefined}
-        onOpen={(newTab) => props.onOpenSession(s, newTab)}
-        onMark={(change) => props.onMarkSession(s, change)}
+        onOpen={props.onOpenSession}
+        onMark={props.onMarkSession}
       />
     );
   };
@@ -473,10 +474,10 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
   );
 }
 
-export function UnifiedRecentSidebar({ props }: { props: SidebarProps }) {
+export const UnifiedRecentSidebar = memo(function UnifiedRecentSidebar({ props }: { props: SidebarProps }) {
   const [team, setTeam] = useState(false);
   // Team is the Awui harness's list of bots and rooms: offered where that harness runs, or a bot's thread exists.
   const teamAvailable = props.harnesses.some((h) => h.id === "awui") || props.overview.sessions.some((s) => s.bot !== undefined);
   if (team && teamAvailable) return <Sidebar {...props} neutralChrome harnessId="all" viewMode="team" onProjectsView={(view) => setTeam(view === "team")} onHarness={() => undefined} />;
   return <Inbox {...props} onTeam={teamAvailable ? () => setTeam(true) : null} />;
-}
+});

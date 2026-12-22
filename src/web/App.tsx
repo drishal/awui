@@ -27,7 +27,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { flushSync } from "react-dom";
 import { handoff, landTitle, viewTransition } from "./morph.js";
 import { boxOf } from "./measure.js";
-import { useLeave, usePane, useMediaQuery } from "./hooks.js";
+import { useLatestCallback, useLeave, usePane, useMediaQuery } from "./hooks.js";
 import { useMenuKeys } from "./menu-focus.js";
 import type {
   SessionMarkState,
@@ -619,7 +619,7 @@ export function App() {
   const themeMode = themeModeOf(themeInfo, boot?.ui.theme ?? null);
   // The theme library, shared by the theme menu, the palette, and Settings; read once signed in.
   const themeLib = useThemeList(boot !== null);
-  const themeChoices = themeOptions(themeLib.list);
+  const themeChoices = useMemo(() => themeOptions(themeLib.list), [themeLib.list]);
   const themeKey = currentThemeKey(boot?.ui, themeMode);
   // Another scheme chosen (here, in Settings, or by Undo): the page reads the one /api/theme now serves.
   const servedScheme = useRef(boot?.ui.themeScheme);
@@ -691,6 +691,7 @@ export function App() {
     if (conn === "connected") void checkForNewBuild();
   }, [conn]);
   const chatId = chat?.chatId ?? null;
+  const chatStatus = chat?.status ?? null;
 
   // ---- session tabs ---------------------------------------------------------------------
 
@@ -851,8 +852,13 @@ export function App() {
   }, [chat?.status]);
   const { limits, refresh: refreshLimits } = useLimits(Boolean(boot), settledRuns);
 
-  const tabStatus = (tab: Tab) =>
-    chat && tab.chatId === chat.chatId ? chat.status : (overview.sessions.find((x) => x.liveChatId !== undefined && x.liveChatId === tab.chatId)?.status ?? null);
+  const tabStatus = useCallback(
+    (tab: Tab) =>
+      chatId !== null && tab.chatId === chatId ? chatStatus : (overview.sessions.find((x) => x.liveChatId !== undefined && x.liveChatId === tab.chatId)?.status ?? null),
+    [chatId, chatStatus, overview.sessions],
+  );
+  const tabAsking = useCallback((tab: Tab) => tab.chatId !== null && askingIds.includes(tab.chatId), [askingIds]);
+  const tabHarnessName = useCallback((id: string) => boot?.harnesses.find((h) => h.id === id)?.displayName ?? id, [boot?.harnesses]);
 
   // ---- opening a chat at once -----------------------------------------------------------
 
@@ -2744,6 +2750,103 @@ export function App() {
     );
   };
 
+  // Stable props for the memoized sidebar, rail, and tab strip: the streaming chat state must not redraw them.
+  const stableMarkMany = useLatestCallback((ids: string[], change: MarkChange) => { void markMany(ids, change); });
+  const stableOpenRoom = useLatestCallback((id: string) => { openRoom(id); });
+  const stableNewRoom = useLatestCallback(() => setRoomEditor({ mode: "create" }));
+  const stableRefreshRooms = useLatestCallback(() => { void refreshRooms(); });
+  const stableNewBot = useLatestCallback(() => setBotEditor({ botId: null }));
+  const stableStarterTeam = useLatestCallback(() => setStarterTeamOpen(true));
+  const stableStartTask = useLatestCallback((botId: string) => startBotTaskById(botId));
+  const stableOpenBot = useLatestCallback((botId: string) => openTeam(botId));
+  const stableOpenSession = useLatestCallback((s: ProjectSession, newTab: boolean) => { leaveRoom(); void openSession(s, { newTab }); });
+  const stableWarmSession = useLatestCallback((s: ProjectSession, why: "hover" | "press") => warmSession(s, why));
+  const stableOpenBeside = useLatestCallback((s: ProjectSession) => { leaveRoom(); void openBeside(s); });
+  const stableMarkSession = useLatestCallback((s: ProjectSession, change: MarkChange) => { void markSessionAs(s, change); });
+  const stableReclaimSession = useLatestCallback((s: ProjectSession) => { void openSession(s, { reclaim: true }); });
+  const stableReorderSessions = useLatestCallback((harnessId: string, workspaceId: string, ids: string[]) => {
+    const before = overview.orders?.[`${harnessId}:${workspaceId}`];
+    orderSessions(`${harnessId}:${workspaceId}`, ids);
+    api<{ ids: string[] }>("/api/sessions/order", { body: { harnessId, workspaceId, ids } }).catch((e: unknown) => {
+      orderSessions(`${harnessId}:${workspaceId}`, before ?? []);
+      fail(e);
+    });
+  });
+  const stableNotice = useLatestCallback((text: string) => setBanner({ level: "info", text }));
+  const stableRefresh = useLatestCallback(() => { void refreshSessions(); });
+  const stableSettings = useLatestCallback(() => { setSettingsOpen(true); setDrawerOpen(false); });
+  const stableOpenAwuiSettings = useLatestCallback(() => { setSettingsSection("awui"); setSettingsOpen(true); setDrawerOpen(false); });
+  const stableClose = useLatestCallback(() => setDrawerOpen(false));
+  const stableCollapse = useLatestCallback(() => collapseSidebar(true));
+  const stableHarness = useLatestCallback((id: string) => chooseHarness(id));
+  const stableNewChat = useLatestCallback(() => newChatInFolder());
+  const stableNewChatIn = useLatestCallback((ws: WorkspaceInfo) => { void startIn(ws); });
+  const stableSearchAll = useLatestCallback((q: string) => { setChatSearch(q); setDrawerOpen(false); });
+  const stableExpand = useLatestCallback(() => collapseSidebar(false));
+  const stableSearch = useLatestCallback(() => setPaletteOpen(true));
+  const stableBrowse = useLatestCallback(() => setChatSearch(""));
+  const stableUsage = useLatestCallback(() => setUsageOpen(true));
+  const stableUsageInDrawer = useLatestCallback(() => { setUsageOpen(true); setDrawerOpen(false); });
+  const stableRailSettings = useLatestCallback(() => setSettingsOpen(true));
+  const stableOpenSessionRail = useLatestCallback((s: ProjectSession) => { leaveRoom(); void openSession(s); });
+  const stableActivateTab = useLatestCallback((index: number) => activateTab(index));
+  const stableCloseTab = useLatestCallback((index: number) => closeTabAt(index));
+  const stableMoveTab = useLatestCallback((from: number, to: number) => moveTabTo(from, to));
+  const stablePinTab = useLatestCallback((index: number, pinned: boolean) => pinTabAt(index, pinned));
+  const stableNewTab = useLatestCallback(() => newTab());
+  const stableChooseTheme = useLatestCallback((option: ThemeOption) => { void chooseTheme(option); });
+  const stableManageTheme = useLatestCallback(() => openThemeSettings());
+  const stableThemeRefresh = useLatestCallback(() => { void themeLib.refresh(); });
+  const stableCommitSidebarWidth = useLatestCallback((w: number) => commitSidebarWidth(w));
+  const themeMenu = useMemo(
+    () => (boot ? <ThemeMenu options={themeChoices} current={themeKey} onOpen={stableThemeRefresh} onChoose={stableChooseTheme} onManage={stableManageTheme} /> : null),
+    [boot, themeChoices, themeKey, stableThemeRefresh, stableChooseTheme, stableManageTheme],
+  );
+  const sidebarFooter = useMemo(
+    () => (
+      <button type="button" className="usage-link" onClick={stableUsageInDrawer}>
+        <IconGauge size={13} />
+        <span className="usage-link-label">Usage</span>
+      </button>
+    ),
+    [stableUsageInDrawer],
+  );
+  const sidebarResizer = useMemo(
+    () => <SidebarResizer width={sidebarWidth} onResize={setSidebarWidth} onCommit={stableCommitSidebarWidth} />,
+    [sidebarWidth, setSidebarWidth, stableCommitSidebarWidth],
+  );
+  const sidebarTabs = useMemo(
+    () =>
+      tabState.tabs.length >= 2 && boot ? (
+        <nav className="drawer-tabs" aria-label="Open tabs">
+          <p className="drawer-tabs-head">Open tabs</p>
+          <ul>
+            {tabState.tabs.map((tab, i) => (
+              <li key={tab.key} className={i === tabState.active ? "is-active" : undefined}>
+                <button
+                  type="button"
+                  className="drawer-tab"
+                  aria-current={i === tabState.active ? "page" : undefined}
+                  onClick={() => {
+                    stableActivateTab(i);
+                    setDrawerOpen(false);
+                  }}
+                >
+                  <span className="drawer-tab-title">{plainTitle(tab.title) || "New chat"}</span>
+                  <span className="drawer-tab-harness">{tab.roomId ? "Room" : (boot.harnesses.find((h) => h.id === tab.harnessId)?.displayName ?? tab.harnessId)}</span>
+                </button>
+                {tab.pinned ? null : (
+                  <button type="button" className="icon-btn drawer-tab-close" aria-label={`Close tab ${tab.title || "New chat"}`} onClick={() => stableCloseTab(i)}>
+                    ×
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </nav>
+      ) : null,
+    [tabState, boot, stableActivateTab, stableCloseTab],
+  );
   if (signedOut) {
     return <LoginForm />;
   }
@@ -2794,8 +2897,6 @@ export function App() {
   // Its memory's size, on the same line: the profile the mark came from carries the bytes, and the
   // chip goes as soon as memory is off or empty, so the row never wears a placeholder.
   const headerMemory = memoryChipWords(headerBot && !headerBot.deleted ? botsList?.find((b) => b.id === headerBot.id) : null);
-  // One theme menu for both footers: the sidebar's tray, and the rail that stands in for it when folded.
-  const themeMenu = boot ? <ThemeMenu options={themeChoices} current={themeKey} onOpen={() => void themeLib.refresh()} onChoose={(option) => void chooseTheme(option)} onManage={() => openThemeSettings()} /> : null;
 
   return (
     <ToolStyleContext.Provider value={toolStyle}>
@@ -2808,18 +2909,15 @@ export function App() {
           overview={overview}
           harnesses={offered}
           harnessId={harnessId}
-          onHarness={chooseHarness}
-          onExpand={() => collapseSidebar(false)}
-          onNewChat={newChatInFolder}
-          onSearch={() => setPaletteOpen(true)}
-          onBrowse={() => setChatSearch("")}
+          onHarness={stableHarness}
+          onExpand={stableExpand}
+          onNewChat={stableNewChat}
+          onSearch={stableSearch}
+          onBrowse={stableBrowse}
           newChatLabel="New chat"
-          onOpenSession={(s) => {
-            leaveRoom();
-            void openSession(s);
-          }}
-          onUsage={() => setUsageOpen(true)}
-          onSettings={() => setSettingsOpen(true)}
+          onOpenSession={stableOpenSessionRail}
+          onUsage={stableUsage}
+          onSettings={stableRailSettings}
           themeMenu={themeMenu}
         />
       ) : null}
@@ -2827,125 +2925,57 @@ export function App() {
         home={boot.home}
         picked={folderPicks}
         limits={limits}
-        onMarkMany={(ids, change) => void markMany(ids, change)}
-        resizer={<SidebarResizer width={sidebarWidth} onResize={setSidebarWidth} onCommit={commitSidebarWidth} />}
-        footer={
-          <button
-            type="button"
-            className="usage-link"
-            onClick={() => {
-              setUsageOpen(true);
-              setDrawerOpen(false);
-            }}
-          >
-            <IconGauge size={13} />
-            <span className="usage-link-label">Usage</span>
-          </button>
-        }
+        onMarkMany={stableMarkMany}
+        resizer={sidebarResizer}
+        footer={sidebarFooter}
         themeMenu={themeMenu}
-        tabs={
-          tabState.tabs.length >= 2 ? (
-            <nav className="drawer-tabs" aria-label="Open tabs">
-              <p className="drawer-tabs-head">Open tabs</p>
-              <ul>
-                {tabState.tabs.map((tab, i) => (
-                  <li key={tab.key} className={i === tabState.active ? "is-active" : undefined}>
-                    <button
-                      type="button"
-                      className="drawer-tab"
-                      aria-current={i === tabState.active ? "page" : undefined}
-                      onClick={() => {
-                        activateTab(i);
-                        setDrawerOpen(false);
-                      }}
-                    >
-                      <span className="drawer-tab-title">{plainTitle(tab.title) || "New chat"}</span>
-                      <span className="drawer-tab-harness">{tab.roomId ? "Room" : (boot.harnesses.find((h) => h.id === tab.harnessId)?.displayName ?? tab.harnessId)}</span>
-                    </button>
-                    {tab.pinned ? null : (
-                      <button type="button" className="icon-btn drawer-tab-close" aria-label={`Close tab ${tab.title || "New chat"}`} onClick={() => closeTabAt(i)}>
-                        ×
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </nav>
-          ) : null
-        }
+        tabs={sidebarTabs}
         open={drawerOpen}
         harnesses={offered}
         harnessId={harnessId}
-        onHarness={chooseHarness}
+        onHarness={stableHarness}
         workspace={workspace}
-        onNewChat={newChatInFolder}
+        onNewChat={stableNewChat}
         newChatDisabled={newChatDisabled}
         canStartChat={Boolean(currentHarness?.available) && !opening}
-        onNewChatIn={(ws) => void startIn(ws)}
+        onNewChatIn={stableNewChatIn}
         overview={overview}
         sessionsError={sessionsError}
         sessionsLoading={sessionsLoading}
         query={query}
         onQuery={setQuery}
-        onSearchAll={(q) => {
-          setChatSearch(q);
-          setDrawerOpen(false);
-        }}
+        onSearchAll={stableSearchAll}
         // While a chat opens, its row is the current one already (its tab is in place). A room is not a session row.
         activeSessionId={room.roomId ? null : heading ? (tabState.tabs[tabState.active]?.sessionId ?? null) : (chat?.sessionId ?? null)}
         activeChatId={room.roomId ? null : heading ? (tabState.tabs[tabState.active]?.chatId ?? null) : chatId}
-        activeStatus={room.roomId ? null : heading ? null : (chat?.status ?? null)}
+        activeStatus={room.roomId ? null : heading ? null : chatStatus}
         rooms={roomsList}
         roomsError={roomsError}
         roomsLoading={roomsLoading}
         activeRoomId={room.roomId}
-        onOpenRoom={openRoom}
-        onNewRoom={() => setRoomEditor({ mode: "create" })}
-        onRefreshRooms={() => void refreshRooms()}
+        onOpenRoom={stableOpenRoom}
+        onNewRoom={stableNewRoom}
+        onRefreshRooms={stableRefreshRooms}
         bots={botsList}
         routines={routinesList}
-        onNewBot={() => setBotEditor({ botId: null })}
-        onStarterTeam={() => setStarterTeamOpen(true)}
+        onNewBot={stableNewBot}
+        onStarterTeam={stableStarterTeam}
         onOpenPage={setPageDialog}
-        onStartTask={startBotTaskById}
-        onOpenBot={(botId) => openTeam(botId)}
+        onStartTask={stableStartTask}
+        onOpenBot={stableOpenBot}
         focusBot={teamFocus}
-        onOpenSession={(s, newTab) => {
-          leaveRoom();
-          void openSession(s, { newTab });
-        }}
-        onWarmSession={warmSession}
-        onOpenBeside={
-          wide
-            ? (s) => {
-                leaveRoom();
-                void openBeside(s);
-              }
-            : undefined
-        }
-        onMarkSession={(s, change) => void markSessionAs(s, change)}
-        onReclaimSession={(s) => void openSession(s, { reclaim: true })}
-        onReorderSessions={(harnessId, workspaceId, ids) => {
-          const before = overview.orders?.[`${harnessId}:${workspaceId}`];
-          orderSessions(`${harnessId}:${workspaceId}`, ids);
-          api<{ ids: string[] }>("/api/sessions/order", { body: { harnessId, workspaceId, ids } }).catch((e: unknown) => {
-            orderSessions(`${harnessId}:${workspaceId}`, before ?? []);
-            fail(e);
-          });
-        }}
-        onNotice={(text) => setBanner({ level: "info", text })}
-        onRefresh={() => void refreshSessions()}
-        onSettings={() => {
-          setSettingsOpen(true);
-          setDrawerOpen(false);
-        }}
-        onOpenAwuiSettings={() => {
-          setSettingsSection("awui");
-          setSettingsOpen(true);
-          setDrawerOpen(false);
-        }}
-        onClose={() => setDrawerOpen(false)}
-        onCollapse={() => collapseSidebar(true)}
+        onOpenSession={stableOpenSession}
+        onWarmSession={stableWarmSession}
+        onOpenBeside={wide ? stableOpenBeside : undefined}
+        onMarkSession={stableMarkSession}
+        onReclaimSession={stableReclaimSession}
+        onReorderSessions={stableReorderSessions}
+        onNotice={stableNotice}
+        onRefresh={stableRefresh}
+        onSettings={stableSettings}
+        onOpenAwuiSettings={stableOpenAwuiSettings}
+        onClose={stableClose}
+        onCollapse={stableCollapse}
       />
       {routinesOpen && boot ? <Suspense fallback={<Loader label="Opening routines…" overlay />}><RoutinesDialog harnesses={available} workspaces={overview.workspaces} bots={botsList ?? []} rooms={roomsList ?? []} onClose={() => { setRoutinesOpen(false); void refreshRoutines(); }} onOpenChat={(id) => void openChatById(id)} /></Suspense> : null}
       {settingsOpen ? (
@@ -2999,13 +3029,13 @@ export function App() {
             tabs={tabState.tabs}
             active={tabState.active}
             statusOf={tabStatus}
-            askingOf={(tab) => tab.chatId !== null && askingIds.includes(tab.chatId)}
-            harnessName={(id) => boot.harnesses.find((h) => h.id === id)?.displayName ?? id}
-            onActivate={activateTab}
-            onClose={closeTabAt}
-            onMove={moveTabTo}
-            onPin={pinTabAt}
-            onNew={newTab}
+            askingOf={tabAsking}
+            harnessName={tabHarnessName}
+            onActivate={stableActivateTab}
+            onClose={stableCloseTab}
+            onMove={stableMoveTab}
+            onPin={stablePinTab}
+            onNew={stableNewTab}
             newDisabled={newChatDisabled !== null}
           />
         ) : null}

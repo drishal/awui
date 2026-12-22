@@ -4,11 +4,11 @@
 // more" past a page), or Team, bots and rooms in the Awui scope alone — from the server's sessions overview. Rows warm their chat on hover, show a hover
 // card, carry a menu (new tab, resume command, pin, snooze, archive, move), and, in the Projects view,
 // drag to a new place inside their date section. On phones it is the drawer.
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { BotProfile, ChatStatus, Checkout, HarnessStatus, ProjectSession, RoomSummary, Routine, PinnedPageView, SessionsOverview, WorkspaceInfo } from "../../shared/protocol.js";
 import { RoomList } from "./RoomList.js";
 import { TeamList } from "./TeamList.js";
-import { useDismiss, useLeave, useNow, useViewSlide } from "../hooks.js";
+import { useDismiss, useLatestCallback, useLeave, useNow, useViewSlide } from "../hooks.js";
 import { projectScoped } from "../harness-policy.js";
 import { sessionCardWarmth, useHoverCard, type CardSide } from "../hover-card.js";
 import { menuStep, useMenuKeys } from "../menu-focus.js";
@@ -70,22 +70,20 @@ export const TEXT_SCALES: Array<[string, number]> = [
   ["Larger", 1.22],
 ];
 
-function relativeTime(iso: string | null): string {
-  return iso ? shortAgo(new Date(iso).getTime()) : "";
+function relativeTime(iso: string | null, now = Date.now()): string {
+  return iso ? shortAgo(new Date(iso).getTime(), now) : "";
 }
 
 export type MarkChange = { pinned?: boolean; archived?: boolean; settled?: boolean; snoozedUntil?: number | null; unread?: boolean };
 /** A row's moves inside its date section: whether it can go up or down, and the move. */
 type Mover = { up: boolean; down: boolean; by: (delta: -1 | 1) => void };
 
-/** A row's part in a drag: its handlers, and how it shows (being dragged, or the drop above or below it). */
-type RowDrag = {
-  dragging: boolean;
-  drop: "before" | "after" | null;
-  onStart: (e: React.DragEvent<HTMLLIElement>) => void;
-  onOver: (e: React.DragEvent<HTMLLIElement>) => void;
-  onLeave: () => void;
-  onDrop: (e: React.DragEvent<HTMLLIElement>) => void;
+/** A row's drag handlers, shared by every row in one list; the row passes itself as the subject. */
+type RowDragHandlers = {
+  onStart: (s: ProjectSession, e: React.DragEvent<HTMLLIElement>) => void;
+  onOver: (s: ProjectSession, e: React.DragEvent<HTMLLIElement>) => void;
+  onLeave: (s: ProjectSession) => void;
+  onDrop: (s: ProjectSession, e: React.DragEvent<HTMLLIElement>) => void;
   onEnd: () => void;
 };
 
@@ -401,7 +399,7 @@ function RowMenu({
  */
 function RunElapsed({ s }: { s: ProjectSession }) {
   const now = useNow(true, 1000);
-  return <span className="session-time is-elapsed">{runElapsed(s, now) ?? relativeTime(s.updatedAt)}</span>;
+  return <span className="session-time is-elapsed">{runElapsed(s, now) ?? relativeTime(s.updatedAt, now)}</span>;
 }
 
 /**
@@ -444,8 +442,9 @@ function TagLine({ tag, fact }: { tag: ProjectTag; fact: TagFact | null }) {
 }
 
 export { SessionRow, ActiveWash, useListKeys, SectionList };
-function SessionRow({
+const SessionRow = memo(function SessionRow({
   s,
+  now,
   active,
   working,
   harnessName,
@@ -457,14 +456,20 @@ function SessionRow({
   showHarness = true,
   onOpen,
   onMark,
-  move,
-  drag,
+  moveUp = false,
+  moveDown = false,
+  onMoveBy,
+  draggable = false,
+  dragging = false,
+  drop = null,
+  dragHandlers,
   slot,
   provenance,
   harnessLogo,
   pinMark = false,
 }: {
   s: ProjectSession;
+  now: number;
   active: boolean;
   working: boolean;
   harnessName: string;
@@ -493,12 +498,17 @@ function SessionRow({
   /** Why this row is where it is (a routine started it, it is quiet, on the default branch); its hover card says it. */
   provenance?: string | null;
   /** `newTab`: Ctrl/⌘-click or middle-click, as in a browser. */
-  onOpen: (newTab: boolean) => void;
-  onMark: (change: MarkChange) => void;
+  onOpen: (s: ProjectSession, newTab: boolean) => void;
+  onMark: (s: ProjectSession, change: MarkChange) => void;
   /** Moving it inside its date section (menu, Alt+↑/↓); absent where the list has no hand order. */
-  move?: Mover;
+  moveUp?: boolean;
+  moveDown?: boolean;
+  onMoveBy?: (s: ProjectSession, delta: -1 | 1) => void;
   /** Dragging it inside its date section. */
-  drag?: RowDrag;
+  draggable?: boolean;
+  dragging?: boolean;
+  drop?: "before" | "after" | null;
+  dragHandlers?: RowDragHandlers;
 }) {
   const [menuAt, setMenuAt] = useState<DOMRect | null>(null);
   // The snooze dialog: opened from the row's menu, which closes as it does.
@@ -542,7 +552,7 @@ function SessionRow({
       {pinMark && s.pinned ? <span className="session-pin" role="img" aria-label="Pinned"><IconPin size={11} /></span> : null}
       {state.word ? (
         <span className={`session-state is-${state.word.tone}`}>{state.word.text}</span>
-      ) : (s.snoozedUntil ?? 0) > Date.now() ? (
+      ) : (s.snoozedUntil ?? 0) > now ? (
         <span className="session-wake" title="Snoozed until then">
           <IconClock size={11} /> {wakeLabel(s.snoozedUntil as number)}
         </span>
@@ -551,7 +561,7 @@ function SessionRow({
       ) : (
         // Inside its own section the mark (a run's ring, the amber dot of a question) says the state and the
         // heading names it: the age stays muted, a third amber cue for one fact.
-        <span className="session-time">{relativeTime(s.updatedAt)}</span>
+        <span className="session-time">{relativeTime(s.updatedAt, now)}</span>
       )}
     </span>
   );
@@ -561,7 +571,7 @@ function SessionRow({
     { label: s.archived ? "Unarchive" : "Archive", icon: <IconArchive size={16} />, change: { archived: !s.archived } },
     { label: "Snooze", icon: <IconClock size={16} />, change: { snoozedUntil: snoozeOptions()[0]?.until ?? Date.now() + 3_600_000 } },
   ];
-  const swipe = useRowSwipe(markable && !selection.on && coarse(), swipeActions.length, () => onMark(swipeActions[0]?.change ?? {}));
+  const swipe = useRowSwipe(markable && !selection.on && coarse(), swipeActions.length, () => onMark(s, swipeActions[0]?.change ?? {}));
   const hover = useRef(0);
   // The row's id outlives its node: the switch a click starts redraws the list under the pointer, and the
   // press must keep the card away past that.
@@ -570,6 +580,7 @@ function SessionRow({
   const [cardSide, setCardSide] = useState<CardSide>("right");
   const cardId = useId();
   useEffect(() => () => window.clearTimeout(hover.current), []);
+  const move: Mover | undefined = onMoveBy ? { up: moveUp, down: moveDown, by: (delta) => onMoveBy(s, delta) } : undefined;
   return (
     <li
       data-row-swipe=""
@@ -579,20 +590,20 @@ function SessionRow({
         // Readiness comes from the pointer delta, never from a box with an in-flight transition.
         return { "--reveal": `${swipe.reveal}px`, "--swipe-opacity": ready.opacity, "--swipe-scale": ready.scale } as React.CSSProperties;
       })() : undefined}
-      className={`session-item${swipe.reveal > 0 ? " is-swiped" : ""}${swipe.dragging ? " is-swiping" : ""}${menuAt ? " is-menu-open" : ""}${drag?.dragging ? " is-dragging" : ""}${drag?.drop ? ` is-drop-${drag.drop}` : ""}`}
-      draggable={drag ? true : undefined}
-      onDragStart={drag?.onStart}
-      onDragOver={drag?.onOver}
-      onDragLeave={drag?.onLeave}
-      onDrop={drag?.onDrop}
-      onDragEnd={drag?.onEnd}
+      className={`session-item${swipe.reveal > 0 ? " is-swiped" : ""}${swipe.dragging ? " is-swiping" : ""}${menuAt ? " is-menu-open" : ""}${dragging ? " is-dragging" : ""}${drop ? ` is-drop-${drop}` : ""}`}
+      draggable={draggable ? true : undefined}
+      onDragStart={draggable && dragHandlers ? (e) => dragHandlers.onStart(s, e) : undefined}
+      onDragOver={draggable && dragHandlers ? (e) => dragHandlers.onOver(s, e) : undefined}
+      onDragLeave={draggable && dragHandlers ? () => dragHandlers.onLeave(s) : undefined}
+      onDrop={draggable && dragHandlers ? (e) => dragHandlers.onDrop(s, e) : undefined}
+      onDragEnd={draggable && dragHandlers ? () => dragHandlers.onEnd() : undefined}
     >
       {/* The drawn line can clip any of its parts — a compact row does not draw a project beside a fact at
           all — so the tooltip carries the whole of them, bounded; the accessible name stays what is drawn. */}
       <button
         ref={rowRef}
         type="button"
-        className={`session${active ? " is-active" : ""}${selection.ids.has(s.id) ? " is-selected" : ""}${working && !s.asking ? " is-working" : ""}${s.asking ? " is-asking" : ""}${avatar ? " has-avatar" : ""}${state.unread ? " is-unread" : ""}${s.archived || s.settled || (s.snoozedUntil ?? 0) > Date.now() ? " is-archived" : ""}`}
+        className={`session${active ? " is-active" : ""}${selection.ids.has(s.id) ? " is-selected" : ""}${working && !s.asking ? " is-working" : ""}${s.asking ? " is-asking" : ""}${avatar ? " has-avatar" : ""}${state.unread ? " is-unread" : ""}${s.archived || s.settled || (s.snoozedUntil ?? 0) > now ? " is-archived" : ""}`}
         data-session-id={s.id}
         onClick={(e) => {
           // Menu interactions have no session-press; otherwise a reordered DOM row cannot steal an already captured click.
@@ -604,7 +615,7 @@ function SessionRow({
             return;
           }
           handoff("sidebar-title", firstLineBox(titleRef.current));
-          onOpen(isModKey(e));
+          onOpen(s, isModKey(e));
         }}
         onMouseDown={(e) => {
           if (e.button === 1) e.preventDefault();
@@ -641,7 +652,7 @@ function SessionRow({
         onAuxClick={(e) => {
           if (e.button !== 1) return;
           e.preventDefault();
-          onOpen(true);
+          onOpen(s, true);
         }}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -737,7 +748,7 @@ function SessionRow({
               aria-description={a === swipeActions[0] && swipe.dragging && swipe.full ? `Release to ${a.label}` : undefined}
               onClick={() => {
                 swipe.close();
-                onMark(a.change);
+                onMark(s, a.change);
               }}
             >
               {a.icon}
@@ -753,8 +764,8 @@ function SessionRow({
           anchor={menuAt}
           opener={menuFrom}
           markable={markable}
-          onOpenNewTab={() => onOpen(true)}
-          onMark={onMark}
+          onOpenNewTab={() => onOpen(s, true)}
+          onMark={(change) => onMark(s, change)}
           onSnoozeAt={() => setSnoozeOpen(true)}
           {...(move ? { onMove: move } : {})}
           onClose={() => setMenuAt(null)}
@@ -764,14 +775,14 @@ function SessionRow({
         <SnoozeUntil
           onPick={(at) => {
             setSnoozeOpen(false);
-            onMark({ snoozedUntil: at });
+            onMark(s, { snoozedUntil: at });
           }}
           onClose={() => setSnoozeOpen(false)}
         />
       ) : null}
     </li>
   );
-}
+});
 
 /**
  * A calendar heading: its words, and how many sessions the bucket holds at the age column's end. When the
@@ -907,6 +918,9 @@ let washTravellingUntil = 0;
 
 function ActiveWash() {
   const ref = useRef<HTMLLIElement>(null);
+  const firstPlacement = useRef(true);
+  const domChanged = useRef(false);
+  const domObserver = useRef<MutationObserver | null>(null);
   const previous = useRef<{ row: HTMLElement | null; box: Box | null }>({ row: null, box: null });
   const following = useRef<number | null>(null);
   const wake = useRef<() => void>(() => {});
@@ -943,10 +957,32 @@ function ActiveWash() {
     if (following.current !== null) cancelAnimationFrame(following.current);
     following.current = null;
   };
+  // The effect below reads the list's DOM, not props or state, so a dependency list cannot name what it waits
+  // for. Watch mutations instead: an unchanged render skips the layout reads that the effect would force.
+  useLayoutEffect(() => {
+    const list = ref.current?.parentElement;
+    if (!list || typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(() => {
+      domChanged.current = true;
+    });
+    observer.observe(list, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["class", "aria-current", "data-session-id"] });
+    domObserver.current = observer;
+    return () => {
+      observer.disconnect();
+      if (domObserver.current === observer) domObserver.current = null;
+      firstPlacement.current = true;
+    };
+  }, []);
   useLayoutEffect(() => {
     const el = ref.current;
     const list = el?.parentElement;
     if (!el || !list) return;
+    const changed = domObserver.current?.takeRecords() ?? [];
+    // A wash whose row left is waiting for it to appear in another list, which this observer does not watch.
+    const settled = leavingSince.current === 0;
+    if (settled && !firstPlacement.current && !domChanged.current && changed.length === 0) return;
+    firstPlacement.current = false;
+    domChanged.current = false;
     const row = ownRow(list);
     // A row that is not laid out has no box to mark — its section is folded, or its body has not grown yet —
     // and the wash must not keep painting the one it had.
@@ -1139,6 +1175,43 @@ function ProjectGroupView({
     if (ids) onReorder(ids);
   };
 
+  const dragState = useRef({ dragged, drop, all, groupOf, reorder });
+  dragState.current = { dragged, drop, all, groupOf, reorder };
+  const onRowDragStart = useLatestCallback((s: ProjectSession, e: React.DragEvent<HTMLLIElement>) => {
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", s.title);
+    setDragged(s.id);
+  });
+  const onRowDragOver = useLatestCallback((s: ProjectSession, e: React.DragEvent<HTMLLIElement>) => {
+    const current = dragState.current;
+    if (!current.dragged || current.dragged === s.id || current.groupOf(current.dragged) !== current.groupOf(s.id)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const box = e.currentTarget.getBoundingClientRect();
+    const place = e.clientY < box.top + box.height / 2 ? "before" : "after";
+    if (current.drop?.id !== s.id || current.drop.place !== place) setDrop({ id: s.id, place });
+  });
+  const onRowDragLeave = useLatestCallback((s: ProjectSession) => setDrop((d) => (d?.id === s.id ? null : d)));
+  const onRowDragDrop = useLatestCallback((s: ProjectSession, e: React.DragEvent<HTMLLIElement>) => {
+    e.preventDefault();
+    const current = dragState.current;
+    if (current.dragged && current.drop?.id === s.id) current.reorder(movedOrder(current.all, current.dragged, { target: s.id, place: current.drop.place }));
+    setDragged(null);
+    setDrop(null);
+  });
+  const onRowDragEnd = useLatestCallback(() => {
+    setDragged(null);
+    setDrop(null);
+  });
+  const dragHandlers = useMemo(
+    () => ({ onStart: onRowDragStart, onOver: onRowDragOver, onLeave: onRowDragLeave, onDrop: onRowDragDrop, onEnd: onRowDragEnd }),
+    [onRowDragStart, onRowDragOver, onRowDragLeave, onRowDragDrop, onRowDragEnd],
+  );
+  const onRowMove = useLatestCallback((s: ProjectSession, delta: -1 | 1) => {
+    const current = dragState.current;
+    current.reorder(movedOrder(current.all, s.id, { delta }));
+  });
+
   const rows: React.ReactNode[] = [];
   let count = 0;
   // A preview is a folder's first few rows: its dates are not worth a heading until the folder is opened,
@@ -1153,7 +1226,7 @@ function ProjectGroupView({
     }
     if (!searching && count >= limit) break;
     count++;
-    const { s, group: section } = r;
+    const { s } = r;
     const markable = !s.id.includes(":live-");
     const up = movedOrder(all, s.id, { delta: -1 }) !== null;
     const down = movedOrder(all, s.id, { delta: 1 }) !== null;
@@ -1161,6 +1234,7 @@ function ProjectGroupView({
       <SessionRow
         key={s.id}
         s={s}
+        now={now}
         active={isActive(s)}
         working={isWorking(s)}
         harnessName={harnessName(s.harnessId)}
@@ -1168,41 +1242,15 @@ function ProjectGroupView({
         branch={checkout?.branch ?? null}
         query={query}
         groupBranch={headBranch}
-        onOpen={(newTab) => onOpen(s, newTab)}
-        onMark={(change) => onMark(s, change)}
-        {...(arranging && markable && (up || down) ? { move: { up, down, by: (delta) => reorder(movedOrder(all, s.id, { delta })) } } : {})}
-        {...(arranging && markable
-          ? {
-              drag: {
-                dragging: dragged === s.id,
-                drop: drop?.id === s.id ? drop.place : null,
-                onStart: (e) => {
-                  e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("text/plain", s.title);
-                  setDragged(s.id);
-                },
-                onOver: (e) => {
-                  if (!dragged || dragged === s.id || groupOf(dragged) !== section) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  const box = e.currentTarget.getBoundingClientRect();
-                  const place = e.clientY < box.top + box.height / 2 ? "before" : "after";
-                  if (drop?.id !== s.id || drop.place !== place) setDrop({ id: s.id, place });
-                },
-                onLeave: () => setDrop((d) => (d?.id === s.id ? null : d)),
-                onDrop: (e) => {
-                  e.preventDefault();
-                  if (dragged && drop?.id === s.id) reorder(movedOrder(all, dragged, { target: s.id, place: drop.place }));
-                  setDragged(null);
-                  setDrop(null);
-                },
-                onEnd: () => {
-                  setDragged(null);
-                  setDrop(null);
-                },
-              },
-            }
-          : {})}
+        onOpen={onOpen}
+        onMark={onMark}
+        moveUp={arranging && markable && (up || down) ? up : false}
+        moveDown={arranging && markable && (up || down) ? down : false}
+        onMoveBy={arranging && markable && (up || down) ? onRowMove : undefined}
+        draggable={arranging && markable}
+        dragging={dragged === s.id}
+        drop={drop?.id === s.id ? drop.place : null}
+        dragHandlers={arranging && markable ? dragHandlers : undefined}
       />,
     );
   }
@@ -1435,6 +1483,42 @@ function FocusedProjectView({
   };
   const [dragged, setDragged] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; place: "before" | "after" } | null>(null);
+  const dragState = useRef({ dragged, drop, projRows, groupOf, reorder });
+  dragState.current = { dragged, drop, projRows, groupOf, reorder };
+  const onRowDragStart = useLatestCallback((s: ProjectSession, e: React.DragEvent<HTMLLIElement>) => {
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", s.title);
+    setDragged(s.id);
+  });
+  const onRowDragOver = useLatestCallback((s: ProjectSession, e: React.DragEvent<HTMLLIElement>) => {
+    const current = dragState.current;
+    if (!current.dragged || current.dragged === s.id || current.groupOf(current.dragged) !== current.groupOf(s.id)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const box = e.currentTarget.getBoundingClientRect();
+    const place = e.clientY < box.top + box.height / 2 ? "before" : "after";
+    if (current.drop?.id !== s.id || current.drop.place !== place) setDrop({ id: s.id, place });
+  });
+  const onRowDragLeave = useLatestCallback((s: ProjectSession) => setDrop((d) => (d?.id === s.id ? null : d)));
+  const onRowDragDrop = useLatestCallback((s: ProjectSession, e: React.DragEvent<HTMLLIElement>) => {
+    e.preventDefault();
+    const current = dragState.current;
+    if (current.dragged && current.drop?.id === s.id) current.reorder(movedOrder(current.projRows, current.dragged, { target: s.id, place: current.drop.place }));
+    setDragged(null);
+    setDrop(null);
+  });
+  const onRowDragEnd = useLatestCallback(() => {
+    setDragged(null);
+    setDrop(null);
+  });
+  const dragHandlers = useMemo(
+    () => ({ onStart: onRowDragStart, onOver: onRowDragOver, onLeave: onRowDragLeave, onDrop: onRowDragDrop, onEnd: onRowDragEnd }),
+    [onRowDragStart, onRowDragOver, onRowDragLeave, onRowDragDrop, onRowDragEnd],
+  );
+  const onRowMove = useLatestCallback((s: ProjectSession, delta: -1 | 1) => {
+    const current = dragState.current;
+    current.reorder(movedOrder(current.projRows, s.id, { delta }));
+  });
   const rows: React.ReactNode[] = [];
   let count = 0;
   for (const sec of sections) {
@@ -1446,11 +1530,11 @@ function FocusedProjectView({
       const markable = !s.id.includes(":live-");
       const up = movedOrder(projRows, s.id, { delta: -1 }) !== null;
       const down = movedOrder(projRows, s.id, { delta: 1 }) !== null;
-      const section = groupOf(s.id) ?? "recent";
       rows.push(
         <SessionRow
           key={s.id}
           s={s}
+          now={now}
           active={isActive(s)}
           working={isWorking(s)}
           harnessName={harnessName(s.harnessId)}
@@ -1458,41 +1542,15 @@ function FocusedProjectView({
           branch={checkout?.branch ?? null}
           query={query}
           groupBranch={checkout?.branch ?? null}
-          onOpen={(newTab) => onOpen(s, newTab)}
-          onMark={(change) => onMark(s, change)}
-          {...(markable && (up || down) ? { move: { up, down, by: (delta) => reorder(movedOrder(projRows, s.id, { delta })) } } : {})}
-          {...(markable
-            ? {
-                drag: {
-                  dragging: dragged === s.id,
-                  drop: drop?.id === s.id ? drop.place : null,
-                  onStart: (e) => {
-                    e.dataTransfer.effectAllowed = "move";
-                    e.dataTransfer.setData("text/plain", s.title);
-                    setDragged(s.id);
-                  },
-                  onOver: (e) => {
-                    if (!dragged || dragged === s.id || groupOf(dragged) !== section) return;
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = "move";
-                    const box = e.currentTarget.getBoundingClientRect();
-                    const place = e.clientY < box.top + box.height / 2 ? "before" : "after";
-                    if (drop?.id !== s.id || drop.place !== place) setDrop({ id: s.id, place });
-                  },
-                  onLeave: () => setDrop((d) => (d?.id === s.id ? null : d)),
-                  onDrop: (e) => {
-                    e.preventDefault();
-                    if (dragged && drop?.id === s.id) reorder(movedOrder(projRows, dragged, { target: s.id, place: drop.place }));
-                    setDragged(null);
-                    setDrop(null);
-                  },
-                  onEnd: () => {
-                    setDragged(null);
-                    setDrop(null);
-                  },
-                },
-              }
-            : {})}
+          onOpen={onOpen}
+          onMark={onMark}
+          moveUp={markable && (up || down) ? up : false}
+          moveDown={markable && (up || down) ? down : false}
+          onMoveBy={markable && (up || down) ? onRowMove : undefined}
+          draggable={markable}
+          dragging={dragged === s.id}
+          drop={drop?.id === s.id ? drop.place : null}
+          dragHandlers={markable ? dragHandlers : undefined}
         />,
       );
     }
@@ -1517,17 +1575,16 @@ function FocusedProjectView({
   );
 }
 
-export type SidebarProps = React.ComponentProps<typeof Sidebar>;
-export function NavigationSidebar(props: SidebarProps) {
+export const NavigationSidebar = memo(function NavigationSidebar(props: SidebarProps) {
   const [unified] = useUnifiedNavigation();
   return <SidebarGate props={props} unified={unified} />;
-}
+});
 
 function SidebarGate({ props, unified }: { props: SidebarProps; unified: boolean }) {
   if (unified) return <UnifiedRecentSidebar props={props} />;
   return <Sidebar {...props} />;
 }
-export function Sidebar(props: {
+export const Sidebar = memo(function Sidebar(props: {
   open: boolean;
   /** The home folder (the server's), so the project menu shows `~/…/name` rather than a cut-off absolute path. */
   home: string;
@@ -1619,7 +1676,7 @@ export function Sidebar(props: {
 }) {
   const current = props.harnesses.find((h) => h.id === props.harnessId);
   const names = useMemo(() => new Map(props.harnesses.map((h) => [h.id as string, h.displayName])), [props.harnesses]);
-  const resumable = (s: ProjectSession) => props.harnesses.some((h) => h.id === s.harnessId && h.capabilities.supportsResumeCommand);
+  const resumable = useLatestCallback((s: ProjectSession) => props.harnesses.some((h) => h.id === s.harnessId && h.capabilities.supportsResumeCommand));
   // The drawer's list wears a 12px fade under the head once it has scrolled: the row being cut off reads as
   // scrolled, not as broken. Desktop draws its sticky date head instead.
   const [listScrolled, setListScrolled] = useState(false);
@@ -1866,28 +1923,33 @@ export function Sidebar(props: {
   // switch menu and on the flat list's rows; the sort inside projectSlots is what makes that stable.
   const badgeSlots = useMemo(() => projectSlots(overview.workspaces.map((w) => w.name)), [overview.workspaces]);
   const tagSlot = (tag: ProjectTag | null): ProjectMonogram["slot"] | undefined => (tag === null ? undefined : badgeSlots.get(tag.name));
-  const sectionRow = (s: ProjectSession, stateTone?: "needs" | "working") => (
-    <SessionRow
-      key={s.id}
-      s={s}
-      active={isActive(s)}
-      working={isWorking(s)}
-      harnessName={names.get(s.harnessId) ?? s.harnessId}
-      showHarness={marks}
-      stateTone={stateTone}
-      query={props.query}
-      tag={projectTag(overview, s)}
-      slot={tagSlot(projectTag(overview, s))}
-      provenance={provenanceOf(s, hideCtx)}
-      onOpen={(newTab) => props.onOpenSession(s, newTab)}
-      onMark={(change) => props.onMarkSession(s, change)}
-    />
-  );
+  const sectionRow = (s: ProjectSession, stateTone?: "needs" | "working") => {
+    const tag = projectTag(overview, s);
+    return (
+      <SessionRow
+        key={s.id}
+        s={s}
+        now={now}
+        active={isActive(s)}
+        working={isWorking(s)}
+        harnessName={names.get(s.harnessId) ?? s.harnessId}
+        showHarness={marks}
+        stateTone={stateTone}
+        query={props.query}
+        tag={tag}
+        slot={tagSlot(tag)}
+        provenance={provenanceOf(s, hideCtx)}
+        onOpen={props.onOpenSession}
+        onMark={props.onMarkSession}
+      />
+    );
+  };
   // The flat list's rows: one line, the project it is out of as its tag.
   const flatRow = (s: ProjectSession, tag: ProjectTag | null) => (
     <SessionRow
       key={s.id}
       s={s}
+      now={now}
       active={isActive(s)}
       working={isWorking(s)}
       harnessName={names.get(s.harnessId) ?? s.harnessId}
@@ -1896,13 +1958,26 @@ export function Sidebar(props: {
       tag={tag}
       slot={tagSlot(tag)}
       provenance={provenanceOf(s, hideCtx)}
-      onOpen={(newTab) => props.onOpenSession(s, newTab)}
-      onMark={(change) => props.onMarkSession(s, change)}
+      onOpen={props.onOpenSession}
+      onMark={props.onMarkSession}
     />
+  );
+  const rowActions = useMemo(
+    () => ({
+      warm: props.onWarmSession,
+      snoozeReset: limitResetAt(props.limits),
+      ...(props.onOpenBeside ? { beside: props.onOpenBeside } : {}),
+      resumable,
+      ...(props.onReclaimSession ? { reclaim: props.onReclaimSession } : {}),
+      notice: props.onNotice,
+      bots: props.bots,
+      openBot: props.onOpenBot,
+    }),
+    [props.onWarmSession, props.limits, props.onOpenBeside, resumable, props.onReclaimSession, props.onNotice, props.bots, props.onOpenBot],
   );
 
   return (
-    <RowActions.Provider value={{ warm: props.onWarmSession, snoozeReset: limitResetAt(props.limits), ...(props.onOpenBeside ? { beside: props.onOpenBeside } : {}), resumable, ...(props.onReclaimSession ? { reclaim: props.onReclaimSession } : {}), notice: props.onNotice, bots: props.bots, openBot: props.onOpenBot }}>
+    <RowActions.Provider value={rowActions}>
       <div className={`backdrop${props.open ? " is-open" : ""}`} onClick={props.onClose} aria-hidden="true" />
       <aside
         ref={asideRef}
@@ -2278,4 +2353,6 @@ export function Sidebar(props: {
       </aside>
     </RowActions.Provider>
   );
-}
+});
+
+export type SidebarProps = React.ComponentProps<typeof Sidebar>;

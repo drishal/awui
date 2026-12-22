@@ -2,7 +2,7 @@
 // and two counts that open what they count — the chats waiting on you, and the ones running. A narrower
 // window keeps the full hide, where the chat header's expand button is the only way back. The rail reads the
 // same overview the sidebar does and owns nothing: opening a row opens a chat, exactly as the list does.
-import { useMemo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import type { HarnessStatus, ProjectSession, SessionsOverview } from "../../shared/protocol.js";
 import { HarnessMenu } from "./HarnessMenu.js";
 import { sidebarSections } from "../session-groups.js";
@@ -17,7 +17,7 @@ import { WorkingRing } from "./WorkingRing.js";
 
 type Peek = { kind: "needs" | "working"; at: DOMRect };
 
-export function SidebarRail({
+export const SidebarRail = memo(function SidebarRail({
   overview,
   harnesses,
   harnessId,
@@ -168,4 +168,4 @@ export function SidebarRail({
       </div>
     </aside>
   );
-}
+});
