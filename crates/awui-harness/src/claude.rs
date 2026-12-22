@@ -267,6 +267,9 @@ struct Step {
     end: Value,
     started_at: i64,
     tools: Vec<(String, String, Value)>,
+    /// Results that came back before the call that asked for them was closed: a quick Read can answer
+    /// ahead of `message_stop`, and its end must follow its start or the row runs forever.
+    results: Vec<HarnessEvent>,
 }
 
 #[derive(Default)]
@@ -363,6 +366,8 @@ struct Rpc {
     exit_listeners: Mutex<Vec<Arc<dyn Fn(String) + Send + Sync>>>,
     /// Retained until all callers read the exit. A receiver disconnect must not hide this failure.
     exit_message: Mutex<Option<String>>,
+    /// The child's death has reached the chat: startup and the exit listener both notice it, one tells.
+    death_told: Arc<AtomicBool>,
 }
 
 impl Rpc {
@@ -512,6 +517,7 @@ impl Fold {
                         end: Value::Null,
                         started_at: now_ms(),
                         tools: Vec::new(),
+                        results: Vec::new(),
                     });
                 }
                 self.emit(HarnessEvent::AssistantStart { model: (!model.is_empty()).then_some(model) });
@@ -581,10 +587,10 @@ impl Fold {
         self.note_cache(&step.end, step.started_at);
         self.emit(HarnessEvent::AssistantEnd { text: step.text, thinking: step.thinking, error: None, usage: Some(usage) });
         for (id, name, input) in step.tools {
-            if let Ok(mut state) = self.state.lock() {
-                state.calls.insert(id.clone(), (name.clone(), input.clone()));
-            }
             self.emit(HarnessEvent::ToolStart { tool_call_id: id, name, args: input });
+        }
+        for result in step.results {
+            self.emit(result);
         }
     }
 
@@ -671,12 +677,20 @@ impl Fold {
                     }
                 }
             }
-            self.emit(HarnessEvent::ToolEnd {
-                tool_call_id: id,
+            let end = HarnessEvent::ToolEnd {
+                tool_call_id: id.clone(),
                 output,
                 is_error: block.get("is_error").and_then(Value::as_bool) == Some(true),
                 details,
-            });
+            };
+            let end = match self.state.lock() {
+                Ok(mut state) => match state.step.as_mut().filter(|step| step.tools.iter().any(|(held, _, _)| *held == id)) {
+                    Some(step) => { step.results.push(end); None }
+                    None => Some(end),
+                },
+                Err(_) => Some(end),
+            };
+            if let Some(end) = end { self.emit(end); }
         }
     }
 
@@ -1172,6 +1186,7 @@ impl Adapter for ClaudeAdapter {
             stderr: Mutex::new(String::new()),
             exit_listeners: Mutex::new(Vec::new()),
             exit_message: Mutex::new(None),
+            death_told: Default::default(),
         });
         let fold = Arc::new(Fold {
             state: Mutex::new(State { session: session.clone(), model: Some("default".to_string()), permission_mode: "default".to_string(), ..State::default() }),
@@ -1183,14 +1198,17 @@ impl Adapter for ClaudeAdapter {
         // The exit listener cancels open cards and says the child is gone.
         {
             let fold = Arc::clone(&fold);
-            let rpc = Arc::clone(&rpc);
+            // Only the flag: a listener holding the Rpc that holds it would never be freed.
+            let told = Arc::clone(&rpc.death_told);
             if let Ok(mut listeners) = rpc.exit_listeners.lock() {
                 listeners.push(Arc::new(move |message: String| {
                     let outstanding: Vec<String> = fold.with(|state| state.withdrawn.iter().chain(state.questions.keys()).cloned().collect());
                     for id in outstanding {
                         fold.emit(HarnessEvent::RequestCancelled { request_id: id });
                     }
-                    fold.emit(HarnessEvent::Fatal { message: format!("claude stopped unexpectedly ({message})") });
+                    if !told.swap(true, Ordering::SeqCst) {
+                        fold.emit(HarnessEvent::Fatal { message: format!("claude stopped unexpectedly ({message})") });
+                    }
                 }));
             }
         }
@@ -1199,7 +1217,7 @@ impl Adapter for ClaudeAdapter {
         let resumed = resume.and_then(|id| self.resumed_state(cwd, id));
         if let Err(error) = start(&chat, rpc.as_ref(), fold.as_ref(), resumed, &session) {
             // Startup refused (or the child died): report before disposal, or the fatal notice is lost.
-            let _ = events.send(HarnessEvent::Fatal { message: error.clone() });
+            if !rpc.death_told.swap(true, Ordering::SeqCst) { let _ = events.send(HarnessEvent::Fatal { message: error.clone() }); }
             let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error });
             chat.dispose();
             return (Box::new(chat), rx);
@@ -1208,6 +1226,7 @@ impl Adapter for ClaudeAdapter {
         // Preserve that failure for the consumer that attaches a moment later.
         if rpc.exited.load(Ordering::SeqCst)
             && let Some(message) = rpc.exit_message.lock().ok().and_then(|message| message.clone())
+            && !rpc.death_told.swap(true, Ordering::SeqCst)
         {
             let _ = events.send(HarnessEvent::Fatal { message });
         }
@@ -1651,6 +1670,7 @@ impl ClaudeAdapter {
             stderr: Mutex::new(String::new()),
             exit_listeners: Mutex::new(Vec::new()),
             exit_message: Mutex::new(None),
+            death_told: Default::default(),
         });
         // This probe emits no events. Its frames still pass through the ordinary reader and response unwrapping.
         let fold = Arc::new(Fold { state: Mutex::new(State::default()), events: { let (events, _rx) = tokio::sync::mpsc::unbounded_channel(); events }, compact: Mutex::new(None) });
@@ -1704,6 +1724,7 @@ impl ClaudeChat {
             stderr: Mutex::new(String::new()),
             exit_listeners: Mutex::new(Vec::new()),
             exit_message: Mutex::new(None),
+            death_told: Default::default(),
         });
         let fold = Arc::new(Fold { state: Mutex::new(State { session: session.clone(), permission_mode: "default".to_string(), ..State::default() }), events: events.clone(), compact: Mutex::new(None) });
         ClaudeChat { native_id: Arc::new(Mutex::new(session)), rpc, fold, cwd: PathBuf::new(), env: Default::default(), cache_file: Mutex::new(None) }
@@ -2211,6 +2232,26 @@ mod tests {
     fn answered(chat: &Chat, text: &str) -> bool {
         chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("assistant")
             && item.get("text").and_then(Value::as_str).is_some_and(|said| said.contains(text)))
+    }
+
+    /// Recorded from Claude Code: a Read answers 13 ms after its call, before the call's own `message_stop`.
+    #[tokio::test]
+    async fn a_result_that_beats_the_end_of_its_call_is_told_after_the_start() {
+        let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let chat = ClaudeChat::detached("s".to_string(), events);
+        chat.fold.on_stream_event(&json!({"type": "message_start", "message": {"model": "haiku"}}));
+        chat.fold.on_assistant(&json!({"message": {"content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "a"}}]}}));
+        chat.fold.on_user(&json!({"message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "text"}]}}));
+        chat.fold.on_stream_event(&json!({"type": "message_stop"}));
+        let mut order = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                HarnessEvent::ToolStart { tool_call_id, .. } => order.push(format!("start {tool_call_id}")),
+                HarnessEvent::ToolEnd { tool_call_id, output, .. } => order.push(format!("end {tool_call_id} {output}")),
+                _ => {}
+            }
+        }
+        assert_eq!(order, ["start t1", "end t1 text"]);
     }
 
     #[test]

@@ -63,6 +63,7 @@ import { DialogTracker, EventHub } from "./event-hub.js";
 import type {
   HarnessAdapter,
   HarnessDiscovery,
+  HarnessEvent,
   HarnessEventListener,
   HarnessUsage,
   LiveChat,
@@ -381,6 +382,8 @@ interface Step {
    */
   startedAt: number;
   tools: Array<{ id: string; name: string; input: unknown }>;
+  /** Results that came back before this call closed; each is told after its own start. */
+  results: HarnessEvent[];
 }
 
 class ClaudeLiveChat implements LiveChat {
@@ -554,7 +557,7 @@ class ClaudeLiveChat implements LiveChat {
     switch (event.type) {
       case "message_start": {
         const message = isObj(event.message) ? event.message : {};
-        this.step = { ...(str(message.model) ? { model: str(message.model) } : {}), text: "", thinking: "", start: isObj(message.usage) ? message.usage : {}, end: {}, startedAt: Date.now(), tools: [] };
+        this.step = { ...(str(message.model) ? { model: str(message.model) } : {}), text: "", thinking: "", start: isObj(message.usage) ? message.usage : {}, end: {}, startedAt: Date.now(), tools: [], results: [] };
         this.emit({ type: "assistant_start", ...(this.step.model ? { model: this.step.model } : {}) });
         return;
       }
@@ -598,9 +601,9 @@ class ClaudeLiveChat implements LiveChat {
     this.noteCache(step.end, step.startedAt);
     this.emit({ type: "assistant_end", text: step.text, thinking: step.thinking, usage });
     for (const tool of step.tools) {
-      this.calls.set(tool.id, { name: tool.name, args: tool.input });
       this.emit({ type: "tool_start", toolCallId: tool.id, name: tool.name, args: tool.input });
     }
+    for (const result of step.results) this.emit(result);
   }
 
   /**
@@ -658,7 +661,10 @@ class ClaudeLiveChat implements LiveChat {
       this.calls.delete(id);
       const facts = this.callFacts(call, structured, output);
       const toolKind = call?.name === "ExitPlanMode" || call?.name === "exit_plan_mode" ? "plan" : call?.name === "TodoWrite" ? "todo" : undefined;
-      this.emit({ type: "tool_end", toolCallId: id, output, isError: block.is_error === true, ...details, ...(facts ? { facts } : {}), ...(toolKind ? { toolKind } : {}) });
+      const end: HarnessEvent = { type: "tool_end", toolCallId: id, output, isError: block.is_error === true, ...details, ...(facts ? { facts } : {}), ...(toolKind ? { toolKind } : {}) };
+      // A quick call can answer before the step that asked for it closed: its end waits for its start.
+      if (this.step?.tools.some((tool) => tool.id === id)) this.step.results.push(end);
+      else this.emit(end);
     }
   }
 
