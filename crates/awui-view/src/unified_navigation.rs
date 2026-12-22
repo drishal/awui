@@ -24,6 +24,12 @@ pub struct InboxSections {
     pub done: Vec<ProjectSession>,
 }
 
+fn descending_recency_key(s: &ProjectSession) -> std::cmp::Reverse<u64> {
+    let bits = recency(s).to_bits();
+    let ordered = if bits & (1 << 63) != 0 { !bits } else { bits | (1 << 63) };
+    std::cmp::Reverse(ordered)
+}
+
 /// Place only sessions worked here, pinned, asking, or running in the unified inbox.
 pub fn inbox_sections_with(sessions: &[ProjectSession], now: f64, working: impl Fn(&ProjectSession) -> bool) -> InboxSections {
     let mut out = InboxSections::default();
@@ -39,13 +45,15 @@ pub fn inbox_sections_with(sessions: &[ProjectSession], now: f64, working: impl 
             else { &mut out.idle };
         rows.push(session.clone());
     }
-    let by_recency = |a: &ProjectSession, b: &ProjectSession| recency(b).total_cmp(&recency(a));
-    out.pinned.sort_by(|a, b| {
-        let rank = |s: &ProjectSession| if s.asking == Some(true) { 0 } else if working(s) { 1 } else { 2 };
-        rank(a).cmp(&rank(b)).then_with(|| by_recency(a, b))
+    out.pinned.sort_by_cached_key(|s| {
+        let rank = if s.asking == Some(true) { 0u8 } else if working(s) { 1 } else { 2 };
+        (rank, descending_recency_key(s))
     });
-    out.needs.sort_by(by_recency); out.working.sort_by(by_recency); out.idle.sort_by(by_recency); out.done.sort_by(by_recency);
-    out.snoozed.sort_by_key(|s| s.snoozed_until.unwrap_or(0));
+    out.needs.sort_by_cached_key(|s| descending_recency_key(s));
+    out.working.sort_by_cached_key(|s| descending_recency_key(s));
+    out.idle.sort_by_cached_key(|s| descending_recency_key(s));
+    out.done.sort_by_cached_key(|s| descending_recency_key(s));
+    out.snoozed.sort_by_cached_key(|s| s.snoozed_until.unwrap_or(0));
     out
 }
 pub fn inbox_sections(sessions: &[ProjectSession], now: f64) -> InboxSections { inbox_sections_with(sessions, now, |s| is_working(s.status.as_ref())) }

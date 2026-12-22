@@ -92,7 +92,10 @@ pub struct SessionNav {
     /// Keyboard focus anywhere in the unified panel pins displayed places until focus leaves it.
     pub unified_focus: bool,
     /// The deliberate-mark signature whose last update took effect immediately.
-    pub unified_marks: String,
+    pub unified_marks: Option<u64>,
+    /// The place-input signature and hold state last folded into `unified_places`.
+    pub unified_sig: Option<u64>,
+    pub unified_hold: bool,
     pub recent_page: usize,
     pub row_menu: Option<usize>,
     pub selection: HashSet<String>,
@@ -121,47 +124,65 @@ pub struct SessionNav {
 
 impl Default for SessionNav {
     fn default() -> Self {
-        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, filters: awui_view::unified_navigation::empty_browser_filters(), browse_filter: None, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, grouped_changed_at: None, header_hover: false, options_focus: false, unified_hover_row: None, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, more_focus: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
+        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, filters: awui_view::unified_navigation::empty_browser_filters(), browse_filter: None, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, grouped_changed_at: None, header_hover: false, options_focus: false, unified_hover_row: None, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: None, unified_sig: None, unified_hold: false, recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, more_focus: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
     }
 }
 
 /// Every list mode reads this filtered view; only the original server answer is authoritative.
 pub fn filtered(s: &State) -> SessionsOverview {
     let ctx = HideContext { now: wall_ms(), checkouts: s.sessions.checkouts.clone(), ..Default::default() };
-    let quick = apply_quick(&s.sessions, s.nav.quick, wall_ms(), local_offset_ms());
-    apply_hidden(&quick, &s.nav.hide, &ctx)
+    let quick = if s.nav.quick.is_some() { apply_quick(&s.sessions, s.nav.quick, wall_ms(), local_offset_ms()) } else { s.sessions.clone() };
+    if s.nav.hide.is_empty() { quick } else { apply_hidden(&quick, &s.nav.hide, &ctx) }
+}
+
+/// The filtered overview without cloning it when neither a quick filter nor a hide rule is set.
+pub fn filtered_ref(s: &State) -> std::borrow::Cow<'_, SessionsOverview> {
+    if s.nav.quick.is_none() && s.nav.hide.is_empty() {
+        std::borrow::Cow::Borrowed(&s.sessions)
+    } else {
+        std::borrow::Cow::Owned(filtered(s))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListItem { Group(usize, usize), Session(usize), Project { id: String, count: usize, current: bool, heading: bool }, ProjectDate(String), ProjectMore(usize), RecentDivider(String, usize, usize), ShowMore(usize), Tail }
 
+/// The classic sidebar's list and the tail counts it draws, from one filtered overview.
+pub struct SidebarModel {
+    pub items: Vec<ListItem>,
+    pub counts: awui_view::session_groups::PlaceCounts,
+}
 
 /// Ordinary rows keep their original indices, so `open_row` and mark actions retain session identity.
 pub fn items(s: &State) -> Vec<ListItem> {
+    sidebar_model(s).items
+}
+
+pub fn sidebar_model(s: &State) -> SidebarModel {
     // Each listed session finds its row through one index, not a scan of every row: with ~700
     // sessions the scans (and a re-filtered overview per row in the classic list) made this
     // quadratic, and it runs on every redraw. Classic lists carry every session, including those
     // the unified inbox excludes; their project/status subline must come from the complete model.
-    let full = crate::inbox::inbox_for(&s.sessions, crate::wall_ms(), s.remote.filter.as_deref());
     let mut row_of: std::collections::HashMap<&str, usize> = std::collections::HashMap::with_capacity(s.rows.len());
     for (index, row) in s.rows.iter().enumerate() { row_of.entry(row.id.as_str()).or_insert(index); }
     let row_index = |id: &str| row_of.get(id).copied();
     if unified_sidebar::enabled(s) && s.nav.project_focus.is_none() && s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.hide.is_empty() && s.nav.query.text.is_empty() {
-        return s.items.iter().filter_map(|item| match *item {
+        let items = s.items.iter().filter_map(|item| match *item {
             crate::inbox::SidebarItem::GroupHead { group: group_index, count } => Some(ListItem::Group(group_index, count)),
             crate::inbox::SidebarItem::Session(inbox_row) => { let row = s.inbox.rows.get(inbox_row)?; row_index(&row.id).map(ListItem::Session) }
         }).collect();
+        return SidebarModel { items, counts: Default::default() };
     }
-    let listed = &full;
     let mut out = Vec::new();
     if s.nav.view == SidebarView::Recent {
         let opts = GroupOptions { query: s.nav.query.text.clone(), ..group_options(s) };
-        let filtered = filtered(s);
+        let filtered = filtered_ref(s);
         // Classic Recent draws Needs you, Working and Pinned ahead of the ordinary dated page.
         // `sidebarSections` returns no attention lists during a title search. Searching only
         // narrows the ordinary page; prepending Needs you / Working / Pinned here would resurrect
         // rows the query missed and leave their empty headings behind.
         let sections = awui_view::session_groups::sidebar_sections(&filtered, &opts);
+        let counts = sections.counts.clone();
         for (index, sessions) in [(1, sections.needs), (2, sections.working), (0, sections.pinned)] {
             if sessions.is_empty() { continue; }
             out.push(ListItem::Group(index, sessions.len()));
@@ -176,12 +197,14 @@ pub fn items(s: &State) -> Vec<ListItem> {
         let hidden = page.hidden;
         if hidden > 0 { out.push(ListItem::ShowMore(hidden)); }
         if s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.project_focus.is_none() && s.nav.query.text.trim().is_empty() { out.push(ListItem::Tail); }
-        return out;
+        return SidebarModel { items: out, counts };
     }
     if s.nav.view == SidebarView::Projects {
         out.extend(project_rows(s));
     } else {
-        let shown = filtered(s);
+        let full = crate::inbox::inbox_for(&s.sessions, crate::wall_ms(), s.remote.filter.as_deref());
+        let listed = &full;
+        let shown = filtered_ref(s);
         let shown: std::collections::HashSet<&str> = shown.sessions.iter().map(|session| session.id.as_str()).collect();
         for (index, section) in listed.sections.iter().enumerate() {
             let rows = section.iter().filter(|index| s.rows.get(**index).is_some_and(|row| shown.contains(row.id.as_str()))).collect::<Vec<_>>();
@@ -190,7 +213,7 @@ pub fn items(s: &State) -> Vec<ListItem> {
             if !s.folded[index] { out.extend(rows.into_iter().map(|index| ListItem::Session(*index))); }
         }
     }
-    out
+    SidebarModel { items: out, counts: Default::default() }
 }
 
 impl SessionNav {
@@ -403,7 +426,7 @@ pub fn edit_query(s: &mut State) { set_query(s, s.nav.query.text.clone()); }
 
 /// Enter falls through to the full-text form only when the title query has no local matches.
 pub fn no_local_matches(s: &State) -> bool {
-    awui_view::session_groups::visible_sessions(&filtered(s), &group_options(s)).is_empty()
+    awui_view::session_groups::visible_sessions(&filtered_ref(s), &group_options(s)).is_empty()
 }
 
 pub fn set_query(s: &mut State, query: String) {
@@ -761,14 +784,14 @@ pub fn group_options(s: &State) -> GroupOptions {
 }
 
 #[cfg(test)]
-pub fn recent_hidden(s: &State) -> usize { recent_rows(&filtered(s), &group_options(s), s.nav.recent_page).hidden }
+pub fn recent_hidden(s: &State) -> usize { recent_rows(&filtered_ref(s), &group_options(s), s.nav.recent_page).hidden }
 
 pub fn tail_counts(s: &State) -> awui_view::session_groups::PlaceCounts {
-    awui_view::session_groups::sidebar_sections(&filtered(s), &group_options(s)).counts
+    awui_view::session_groups::sidebar_sections(&filtered_ref(s), &group_options(s)).counts
 }
 
 pub fn project_rows(s: &State) -> Vec<ListItem> {
-    let mut out = awui_view::sidebar_nav::sidebar_rows(&filtered(s), &group_options(s), &HashSet::new()).into_iter().filter_map(|row| match row {
+    let mut out = awui_view::sidebar_nav::sidebar_rows(&filtered_ref(s), &group_options(s), &HashSet::new()).into_iter().filter_map(|row| match row {
         awui_view::sidebar_nav::SidebarRow::Section { id, count, .. } => Some(ListItem::Group(match id { awui_view::sidebar_nav::SectionId::Needs => 1, awui_view::sidebar_nav::SectionId::Working => 2, awui_view::sidebar_nav::SectionId::Pinned => 0 }, count)),
         awui_view::sidebar_nav::SidebarRow::Session { s: session, .. } => s.rows.iter().position(|row| row.id == session.id).map(ListItem::Session),
         _ => None,
@@ -778,7 +801,7 @@ pub fn project_rows(s: &State) -> Vec<ListItem> {
 }
 
 fn project_rows_impl(s: &State) -> Vec<ListItem> {
-    let overview = filtered(s);
+    let overview = filtered_ref(s);
     let opts = GroupOptions { current_id: s.nav.project_focus.clone().or_else(|| current_project(s)), query: s.nav.query.text.clone(), ..group_options(s) };
     let mut out = Vec::new();
     for project in awui_view::sidebar_nav::sidebar_projects(&overview, &opts) {
@@ -909,7 +932,7 @@ pub fn titles(s: &State) -> Vec<ProjectSession> {
 pub fn move_permutation(s: &State, source: usize, up: bool) -> Option<Vec<String>> {
     if s.nav.selecting || !s.nav.query.text.trim().is_empty() || unified_sidebar::enabled(s) { return None; }
     let current = s.rows.get(source)?;
-    let values = filtered(s).sessions.iter().filter(|session| session.workspace_id == current.workspace).cloned().collect::<Vec<_>>();
+    let values = filtered_ref(s).sessions.iter().filter(|session| session.workspace_id == current.workspace).cloned().collect::<Vec<_>>();
     let opts = GroupOptions { current_id: current_project(s), ..group_options(s) };
     awui_view::session_groups::moved_order(&awui_view::session_groups::project_rows(&values, &opts), &current.id, &awui_view::session_groups::MoveTo::Delta { delta: if up { -1 } else { 1 } })
 }

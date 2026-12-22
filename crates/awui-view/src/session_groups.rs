@@ -329,11 +329,12 @@ pub fn sidebar_sections(overview: &SessionsOverview, opts: &GroupOptions) -> Sid
     if !opts.query.trim().is_empty() {
         return out;
     }
-    for session in visible_sessions(overview, opts) {
-        match place_of(&session, opts) {
-            Place::Needs => out.needs.push(session),
-            Place::Working => out.working.push(session),
-            Place::Pinned => out.pinned.push(session),
+    for session in &overview.sessions {
+        if !(opts.harness_id.as_deref() == Some("all") || Some(session.harness_id.as_str()) == opts.harness_id.as_deref()) { continue; }
+        match place_of(session, opts) {
+            Place::Needs => out.needs.push(session.clone()),
+            Place::Working => out.working.push(session.clone()),
+            Place::Pinned => out.pinned.push(session.clone()),
             Place::Snoozed => out.counts.snoozed += 1,
             Place::Settled => out.counts.settled += 1,
             Place::Archived => out.counts.archived += 1,
