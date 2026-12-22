@@ -27,10 +27,20 @@ pub enum RoutineCadence {
 /// Offset in milliseconds east of UTC at an instant, or `None` for a name the provider does not know.
 pub trait ZoneLookup { fn offset_ms(&self, zone: &str, at_ms: f64) -> Option<f64>; }
 
-/// An explicit zoneinfo directory, normally `/usr/share/zoneinfo`. Its contents are data, not an ambient clock choice.
+/// A zoneinfo directory. Its contents are data, not an ambient clock choice. The default is where this machine keeps it:
+/// `$TZDIR` first, then `/usr/share/zoneinfo`, then `/etc/zoneinfo` (NixOS has no `/usr/share`).
 #[derive(Debug, Clone)]
 pub struct SystemTimeZone { root: PathBuf }
-impl Default for SystemTimeZone { fn default() -> Self { Self { root: "/usr/share/zoneinfo".into() } } }
+impl Default for SystemTimeZone {
+    fn default() -> Self {
+        let named = std::env::var_os("TZDIR").map(PathBuf::from).filter(|dir| dir.is_absolute());
+        Self { root: first_folder(named.into_iter().chain(["/usr/share/zoneinfo".into(), "/etc/zoneinfo".into()])) }
+    }
+}
+/// The first candidate that exists, else the conventional one, which then knows no zone.
+fn first_folder(candidates: impl IntoIterator<Item = PathBuf>) -> PathBuf {
+    candidates.into_iter().find(|dir| dir.is_dir()).unwrap_or_else(|| "/usr/share/zoneinfo".into())
+}
 impl SystemTimeZone { pub fn new(root: impl Into<PathBuf>) -> Self { Self { root: root.into() } } }
 
 fn zone_name(zone: &str) -> bool { !zone.is_empty() && !zone.starts_with('/') && !zone.contains('\0') && !zone.contains('\\') && zone.split('/').all(|part| !part.is_empty() && part != "." && part != "..") }
@@ -244,6 +254,13 @@ mod tests {
     use super::*;
     const WEEK: &str = "Europe/Berlin";
     fn at(day: i64, hour: f64, minute: f64) -> f64 { utc_ms(2026, 10, day, hour, minute) }
+
+    #[test]
+    fn the_zone_folder_is_the_first_that_exists() {
+        let (missing, here) = (PathBuf::from("/nowhere/zoneinfo"), std::env::temp_dir());
+        assert_eq!(first_folder([missing.clone(), here.clone(), "/".into()]), here);
+        assert_eq!(first_folder([missing]), PathBuf::from("/usr/share/zoneinfo"));
+    }
 
     #[test]
     fn recurrence_is_strictly_after_now_and_calendar_days_not_elapsed_days() {
