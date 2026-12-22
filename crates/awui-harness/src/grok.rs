@@ -125,7 +125,7 @@ impl GrokStore {
             }
         }
         candidates.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
-        candidates.into_iter().filter_map(|(mtime, dir)| read_summary(&dir).map(|meta| (meta, last_said(&dir).unwrap_or(mtime)))).filter_map(|(meta, at)| {
+        candidates.into_iter().filter_map(|(mtime, dir)| read_summary(&dir).map(|meta| { let at = last_said(&dir).or(meta.created).unwrap_or(mtime); (meta, at) })).filter_map(|(meta, at)| {
             let title = meta.summary.generated_title.clone().or(meta.prompt).unwrap_or_else(|| "New chat".into());
             Some(SessionRow { native_id: meta.summary.id, cwd: Some(meta.summary.cwd), updated_at: Some(at), title })
         }).take(limit).collect()
@@ -141,7 +141,12 @@ impl GrokStore {
         self.transcript(cwd, child).map(|(_, items)| items)
     }
 }
-struct Meta { summary: grok_transcript::Summary, prompt: Option<String> }
+struct Meta {
+    summary: grok_transcript::Summary, prompt: Option<String>,
+    /// When an empty session was started: with no message to date it, and every load rewriting `updated_at`,
+    /// this is the only date that stays put.
+    created: Option<i64>,
+}
 /// When a session was last talked in, from the end of its log. Grok rewrites `summary.json`, its
 /// `last_active_at` included, whenever a session is loaded, so a chat only opened would jump to Today.
 fn last_said(dir: &Path) -> Option<i64> {
@@ -156,7 +161,8 @@ fn read_summary(dir: &Path) -> Option<Meta> {
     let file = dir.join("summary.json");
     let stat = std::fs::metadata(&file).ok()?;
     if !stat.is_file() || stat.len() > MAX_SUMMARY { return None }
-    let summary = grok_transcript::parse_summary(&serde_json::from_slice::<Value>(&std::fs::read(&file).ok()?).ok()?)?;
+    let raw = serde_json::from_slice::<Value>(&std::fs::read(&file).ok()?).ok()?;
+    let summary = grok_transcript::parse_summary(&raw)?;
     if summary.id != dir.file_name()?.to_string_lossy() { return None }
     let prompt = (summary.generated_title.is_none()).then(|| {
         let file = dir.join("updates.jsonl");
@@ -165,7 +171,9 @@ fn read_summary(dir: &Path) -> Option<Meta> {
         handle.take(HEAD).read_to_end(&mut bytes).ok()?;
         grok_transcript::first_prompt(&String::from_utf8_lossy(&bytes))
     }).flatten();
-    Some(Meta { summary, prompt })
+    let empty = summary.generated_title.is_none() && prompt.is_none();
+    let created = empty.then(|| raw.get("created_at").and_then(Value::as_str).and_then(crate::claude_sessions::rfc3339_ms)).flatten();
+    Some(Meta { summary, prompt, created })
 }
 
 // ---- the models and session options -----------------------------------------------------------
@@ -479,6 +487,10 @@ impl GrokState {
             self.send(HarnessEvent::ToolEnd { tool_call_id:id, output:String::new(), is_error:true, details:None });
         }
         self.assistant_open.store(false, Ordering::SeqCst);
+        // Stop ends the run in the chat itself, at once. The stopped turn's own end comes later, and a prompt
+        // sent in between would be settled by it before its answer began, which lost that answer.
+        let turn = *self.turn_id.lock().unwrap();
+        if turn > 0 && turn == self.stopped_turn.load(Ordering::SeqCst) { return }
         // Empty text: the streamed bubble stays; this only closes the turn and counts it.
         self.send(HarnessEvent::AssistantEnd { text:String::new(), thinking:String::new(), error:None, usage:step });
         self.send(HarnessEvent::Settled);
@@ -487,10 +499,6 @@ impl GrokState {
         for (id, request) in std::mem::take(&mut *self.permissions.lock().unwrap()) {
             self.client.respond(&request.wire, json!({"outcome":{"outcome":"cancelled"}}));
             self.send(HarnessEvent::RequestCancelled { request_id:id });
-        // Stop ends the run in the chat itself, at once. The stopped turn's own end comes later, and a prompt
-        // sent in between would be settled by it before its answer began, which lost that answer.
-        let turn = *self.turn_id.lock().unwrap();
-        if turn > 0 && turn == self.stopped_turn.load(Ordering::SeqCst) { return }
         }
     }
     fn usage(&self) -> Value { self.usage.lock().map(|usage| usage.to_json()).unwrap_or_else(|_| json!({})) }
@@ -965,6 +973,12 @@ mod tests {
         assert_eq!(store.transcript(&project,ID).unwrap().0.as_deref(),Some("Named session"));
         assert!(previous>0,"the fixture is not rewritten by GrokStore");
     }
+    #[test]fn an_empty_session_keeps_the_date_it_was_started(){
+        let scratch=crate::testing::Scratch::new("grok-empty");let project=scratch.path.join("project");std::fs::create_dir_all(&project).unwrap();
+        plant(&scratch.path.clone(),&project,ID,&[],None);
+        let rows=GrokStore::new(scratch.path.clone()).recent(10);
+        assert_eq!((rows[0].title.as_str(),rows[0].updated_at),("New chat",crate::claude_sessions::rfc3339_ms("2026-12-05T00:00:00Z")),"opening it rewrote only updated_at");
+    }
     #[test]fn a_sibling_cwd_marker_and_parent_owned_subagent_are_read(){
         let scratch=crate::testing::Scratch::new("grok-children");let project=scratch.path.join("project");std::fs::create_dir_all(&project).unwrap();
         let group="a-very-long-slug-and-hash";
@@ -1189,6 +1203,8 @@ mod live {
         let id = chat.session_id().unwrap().split_once(':').unwrap().1.to_string();
         assert_eq!(scene.adapter.native_usage(scene.path(), &id)[0].input, 10);
         assert_eq!(scene.adapter.recent_sessions(&[scene.path().to_path_buf()], 10).len(), 1);
+        // A workspace root holds its projects' sessions too, not only those started in the root itself.
+        assert_eq!(scene.adapter.recent_sessions(&[scene.path().parent().unwrap().to_path_buf()], 10).len(), 1);
         assert_eq!(scene.adapter.resume_command(scene.path(), &id).unwrap(), vec!["grok", "--resume", id.as_str()]);
         chat.dispose("done");
     }
@@ -1207,8 +1223,6 @@ mod live {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn turn_completed_settles_even_when_the_prompt_answer_is_late() {
-        // A workspace root holds its projects' sessions too, not only those started in the root itself.
-        assert_eq!(scene.adapter.recent_sessions(&[scene.path().parent().unwrap().to_path_buf()], 10).len(), 1);
         let scene = Scene::new();
         let chat = scene.open();
         chat.send("unanswered");

@@ -1131,7 +1131,7 @@ fn timestamp(value: &Value) -> Option<i64> {
 }
 
 /// `2026-12-06T16:34:54.501Z` as milliseconds, which is all a listing needs.
-fn rfc3339_ms(text: &str) -> Option<i64> {
+pub(crate) fn rfc3339_ms(text: &str) -> Option<i64> {
     let bytes = text.as_bytes();
     if bytes.len() < 20 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' || bytes[13] != b':' || bytes[16] != b':' {
         return None;
