@@ -2,6 +2,8 @@
 // for seven days so agents may re-read it, then expires; unsent files delete now. The
 // client may only reference ids the server itself issued.
 import { existsSync, readFileSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ChatSnapshot } from "../../src/shared/protocol.js";
 import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
@@ -81,7 +83,7 @@ describe("paste attachments", () => {
     const content = () => session.messages.filter((entry) => (entry as { role?: string }).role === "user").map((entry) => (entry as { content?: unknown }).content);
     const paths = () => {
       const text = JSON.stringify(content());
-      return [...text.matchAll(/Image is saved as (\/tmp\/awui-pastes\/\S+?)\. Read/g)].map((match) => match[1]).filter((file): file is string => file !== undefined);
+      return [...text.matchAll(/Image is saved as (\S+?)\. Read/g)].map((match) => match[1]).filter((file): file is string => file?.startsWith(path.join(tmpdir(), "awui-pastes")) === true);
     };
     const inline = () => content().flatMap((body) => Array.isArray(body) ? body.filter((block) => (block as { type?: string }).type === "image") : []);
 
