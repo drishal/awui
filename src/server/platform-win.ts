@@ -189,6 +189,9 @@ export function spawnHarness(command: string, args: string[], opts: SpawnOptions
     // A project's .envrc is not a per-chat credential channel: its own AWUI_* never reach
     // the child, whatever the server's shell inherited.
     const projectEnv = applyPerChatToolEnv({ ...envForSpawn(dir).env });
+    // Only what the project changes: the rest is the server's own environment again, and laying that
+    // over the adapter's would undo every variable the adapter set (its agent folder, a test's HOME).
+    for (const name of Object.keys(projectEnv)) if (projectEnv[name] === process.env[name]) delete projectEnv[name];
     const env = { ...spawnEnv, ...projectEnv };
     // PATH is special: it both locates the harness binary (which the project's direnv
     // env doesn't know about — pi lives in ~/.pi/agent/bin, only on the server's PATH)
