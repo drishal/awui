@@ -114,7 +114,9 @@ let sessionDir = null;
 let createdAt = null;
 let updatedAt = null;
 let messages = 0;
-let cancelled = false;
+/** How many prompts have been taken, and up to which one a cancel has stopped them. */
+let turns = 0;
+let cancelledTo = 0;
 let generatedTitle = null;
 let toolSeq = 0;
 
@@ -134,7 +136,8 @@ function writeSummary() {
 }
 
 /** One session/update on the wire, and the same line in the session's jsonl unless `keep` is false (a replay). */
-function send(update, keep = true) {
+/** `promptId` is Grok's own id of the prompt an answer's words belong to, on the frame's `_meta`. */
+function send(update, keep = true, promptId) {
   // The store is the record, so it is durable before the client is told the update happened:
   // a chat that settles on the notification may read history or usage at once.
   if (keep && sessionDir) {
@@ -142,7 +145,7 @@ function send(update, keep = true) {
     const line = { timestamp: Math.floor(Date.now() / 1000), method: "session/update", params: { update } };
     appendFileSync(path.join(sessionDir, "updates.jsonl"), `${JSON.stringify(line)}\n`);
   }
-  notify("session/update", { sessionId, update });
+  notify("session/update", { sessionId, update, ...(promptId ? { _meta: { promptId } } : {}) });
 }
 
 function startSession(id, params) {
@@ -209,6 +212,8 @@ function askClient(method, params) {
 
 async function turn(id, text) {
   record("prompts", text);
+  const turnNo = ++turns;
+  const stopped = () => turnNo <= cancelledTo;
   messages += 1;
   // The real CLI does not echo the prompt. "noecho" is that shape; anything else
   // still echoes, so a second user row in the chat is a bug.
@@ -246,11 +251,13 @@ async function turn(id, text) {
 
   if (text.includes("slow")) {
     for (const char of `grok says ${text}`) {
-      if (cancelled) break;
+      if (stopped()) break;
       await sleep(5);
-      send({ sessionUpdate: "agent_message_chunk", content: [{ type: "text", text: char }] });
+      send({ sessionUpdate: "agent_message_chunk", content: [{ type: "text", text: char }] }, true, `p-${turnNo}`);
     }
-    respond(id, { stopReason: cancelled ? "cancelled" : "end_turn" });
+    respond(id, { stopReason: stopped() ? "cancelled" : "end_turn" });
+    // Grok 1.0 reports a stopped turn's end after its prompt's answer, with no usage, and by then the next prompt may be running.
+    if (text.includes("lateend")) setTimeout(() => send({ sessionUpdate: "turn_completed", prompt_id: `p-${turnNo}`, stop_reason: "cancelled", elapsed_ms: 620 }), 100);
     return;
   }
 
@@ -451,7 +458,7 @@ rl.on("line", (line) => {
     return;
   }
   if (frame.method === "session/cancel") {
-    cancelled = true;
+    cancelledTo = turns;
     record("cancels", frame.params?.sessionId ?? null);
     return;
   }
