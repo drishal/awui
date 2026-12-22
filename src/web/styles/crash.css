@@ -1,0 +1,53 @@
+/* The card a crash guard draws where a part of the page could not be (CrashGuard.tsx). The dock's own notice face
+   and the notices' radius: it is a notice that stays where the missing part was. */
+.crash-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin: 8px 0;
+  padding: 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-lg);
+  background: var(--notice-face);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.crash-words {
+  display: grid;
+  flex: 1 1 220px;
+  gap: 2px;
+  min-width: 0;
+}
+
+.crash-words > span {
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.crash-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* A dialog has no place of its own on the page: its card hangs under the chat's header, clear of
+   the composer, and blocks nothing. */
+.crash-card.is-floating {
+  position: fixed;
+  left: 50%;
+  top: calc(var(--top-chrome-h) + 8px);
+  z-index: 60;
+  width: min(480px, calc(100vw - 24px));
+  margin: 0;
+  translate: -50% 0;
+  box-shadow: var(--shadow-float);
+  animation: rise-in var(--dur-open) var(--spring);
+}
+
+/* Nothing else is left to draw: alone in the middle of the window. */
+.crash-card.is-page {
+  width: min(480px, calc(100vw - 24px));
+  margin: 30vh auto 0;
+}

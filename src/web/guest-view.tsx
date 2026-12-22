@@ -5,6 +5,7 @@ import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
 import { api, errorText } from "./api.js";
+import { CrashGuard } from "./components/CrashGuard.js";
 import "./styles.css";
 
 interface GuestMeta {
@@ -210,7 +211,7 @@ export function mountGuestOrApp(): void {
   const page = location.pathname.match(/^\/page-guest\/([A-Za-z0-9_-]+)\/?$/);
   if (page) {
     void import("./guest-view.js").then(({ PageGuestView }) => {
-      createRoot(root).render(<StrictMode><PageGuestView token={page[1]!} /></StrictMode>);
+      createRoot(root).render(<StrictMode><CrashGuard what="This page" place="page"><PageGuestView token={page[1]!} /></CrashGuard></StrictMode>);
     });
     return;
   }
@@ -218,7 +219,7 @@ export function mountGuestOrApp(): void {
     import("./guest-view.js").then(({ GuestView }) => {
       createRoot(root).render(
         <StrictMode>
-          <GuestView token={match[1]!} />
+          <CrashGuard what="This chat" place="page"><GuestView token={match[1]!} /></CrashGuard>
         </StrictMode>,
       );
     });
@@ -226,7 +227,7 @@ export function mountGuestOrApp(): void {
   }
   createRoot(root).render(
     <StrictMode>
-      <App />
+      <CrashGuard what="awui" place="page"><App /></CrashGuard>
     </StrictMode>,
   );
 }

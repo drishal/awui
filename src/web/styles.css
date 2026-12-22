@@ -20,6 +20,7 @@
 @import "./styles/indicator.css";
 @import "./styles/conversation.css";
 @import "./styles/toasts.css";
+@import "./styles/crash.css";
 @import "./styles/composer.css";
 @import "./styles/status-stack.css";
 @import "./styles/approvals.css";

@@ -23,7 +23,7 @@ import { isLiveTurn, liveInvocations, oldestSeq } from "./room-state.js";
 import { ActionSheet } from "./components/ActionSheet.js";
 import { HarnessMark } from "./components/HarnessMark.js";
 import { RoomHeadActions, RoomHeadSub } from "./components/RoomHeader.js";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { handoff, landTitle, viewTransition } from "./morph.js";
 import { boxOf } from "./measure.js";
@@ -72,6 +72,7 @@ import { Dialog } from "./components/Dialog.js";
 import { Composer, releasePastes } from "./components/Composer.js";
 import { Conversation } from "./components/Conversation.js";
 import { UpdateBanner } from "./components/UpdateBanner.js";
+import { CrashGuard, GuardedSuspense } from "./components/CrashGuard.js";
 import { Loader } from "./components/Loader.js";
 import { PageActionProvider } from "./components/PageActionProvider.js";
 import { PinnedPageDialog } from "./components/PinnedPageDialog.js";
@@ -170,7 +171,7 @@ const RestoreDialog = lazy(() => import("./components/RestoreDialog.js").then((m
 // project workflow unless someone actually opens one of these dialogs.
 
 function LazyPanel({ children, overlay = false, contextPanel = false }: { children: React.ReactNode; overlay?: boolean; contextPanel?: boolean | string }) {
-  return <Suspense fallback={contextPanel ? <aside className={`context-panel is-expanded${typeof contextPanel === "string" ? contextPanel : ""}`} aria-label="Chat context"><Loader label="Opening…" /></aside> : <Loader label="Opening…" overlay={overlay} />}>{children}</Suspense>;
+  return <GuardedSuspense what="This panel" place={overlay ? "floating" : "inline"} fallback={contextPanel ? <aside className={`context-panel is-expanded${typeof contextPanel === "string" ? contextPanel : ""}`} aria-label="Chat context"><Loader label="Opening…" /></aside> : <Loader label="Opening…" overlay={overlay} />}>{children}</GuardedSuspense>;
 }
 
 /** The tab Back shows when a room has no remembered chat tab: the nearest non-room tab, else none. */
@@ -2929,6 +2930,7 @@ export function App() {
           themeMenu={themeMenu}
         />
       ) : null}
+      <CrashGuard what="The sidebar">
       <Sidebar
         home={boot.home}
         picked={folderPicks}
@@ -2985,9 +2987,10 @@ export function App() {
         onClose={stableClose}
         onCollapse={stableCollapse}
       />
-      {routinesOpen && boot ? <Suspense fallback={<Loader label="Opening routines…" overlay />}><RoutinesDialog harnesses={available} workspaces={overview.workspaces} bots={botsList ?? []} rooms={roomsList ?? []} onClose={() => { setRoutinesOpen(false); void refreshRoutines(); }} onOpenChat={(id) => void openChatById(id)} /></Suspense> : null}
+      </CrashGuard>
+      {routinesOpen && boot ? <GuardedSuspense what="Routines" fallback={<Loader label="Opening routines…" overlay />}><RoutinesDialog harnesses={available} workspaces={overview.workspaces} bots={botsList ?? []} rooms={roomsList ?? []} onClose={() => { setRoutinesOpen(false); void refreshRoutines(); }} onOpenChat={(id) => void openChatById(id)} /></GuardedSuspense> : null}
       {settingsOpen ? (
-        <Suspense fallback={<Loader label="Opening settings…" overlay />}>
+        <GuardedSuspense what="Settings" fallback={<Loader label="Opening settings…" overlay />}>
         <SettingsDialog
           themes={themeLib}
           onThemeFile={(id) => {
@@ -3027,7 +3030,7 @@ export function App() {
             });
           }}
         />
-        </Suspense>
+        </GuardedSuspense>
       ) : null}
 
       {/* A phone's sidebar is a modal: with the drawer open, the chat behind it is inert (no focus, no clicks). */}
@@ -3392,7 +3395,7 @@ export function App() {
         >
           <div className="chat-body" data-pane="main" inert={mainHiddenByWork && !contextVisible || undefined}>
             {splash && !splash.leaving ? null : room.roomId ? (
-              <Suspense fallback={<Loader label="Opening room…" />}>
+              <GuardedSuspense what="Room" place="inline" fallback={<Loader label="Opening room…" />}>
               <RoomView
                 key={room.roomId}
                 roomId={room.roomId}
@@ -3429,7 +3432,7 @@ export function App() {
                   }
                 }}
               />
-              </Suspense>
+              </GuardedSuspense>
             ) : chat && !hasPrompt && !holding ? (
               <div className="hero">
                 <div className="hero-inner">
@@ -3481,6 +3484,7 @@ export function App() {
             ) : chat && !holding ? (
               <>
                 <PageActionProvider surface={headerBot ? { kind: "chat", chatId: chat.chatId, botId: headerBot.id } : null} bot={headerBot?.deleted ? null : botsList?.find((bot) => bot.id === headerBot?.id) ?? null} rooms={roomsList}>
+                <CrashGuard what="This conversation" resetKey={chat.chatId}>
                 <Conversation
                   chatId={chat.chatId}
                   items={chat.items}
@@ -3516,7 +3520,9 @@ export function App() {
                   onActiveChapter={setActiveChapter}
                   chapterJump={chapterJump}
                 />
+                </CrashGuard>
                 {chat.gone ? <div className="banner banner-info">{chat.gone}</div> : null}
+                <CrashGuard what="The composer" resetKey={chat.chatId}>
                 <Composer
                   key={chat.chatId}
                   chat={chat}
@@ -3539,6 +3545,7 @@ export function App() {
                   limits={limits}
                   followupMode={boot.ui.followupMode}
                 />
+                </CrashGuard>
                 </PageActionProvider>
               </>
             ) : available.length === 0 ? (
@@ -3547,6 +3554,7 @@ export function App() {
                 <p className="muted">Install Pi or omp, run it once in a terminal, and log in.</p>
               </div>
             ) : (
+              <CrashGuard what="The new chat screen">
               <StartScreen
                 key={landing ? landing.key : `${startSeed ? "seeded" : "plain"}${restoreSerial ? `:${restoreSerial}` : ""}`}
                 landing={holding ? landing : null}
@@ -3590,6 +3598,7 @@ export function App() {
                   else startDrafts.current.set(key, { text, images });
                 }}
               />
+              </CrashGuard>
             )}
             {splash && (splash.leaving || splashReady) ? <SwitchSplash target={splash.target} leaving={splash.leaving} /> : null}
           </div>
@@ -3604,10 +3613,11 @@ export function App() {
             // new chat's folder must not be asked for the old document while it slides out.
             const doc = documentPane.value;
             const where = doc ? overview.workspaces.find((w) => w.id === doc.workspaceId) ?? workspace : null;
-            return doc && where ? <Suspense fallback={<Loader label="Opening the document…" overlay />}><div className={`document-pane-slot${documentPane.motion}`} data-work-active={activationSerial.current - (workActivation.current.get("document") ?? 0)} inert={contextVisible || (window.innerWidth >= 820 && crowdedKinds.has("document"))} aria-hidden={contextVisible || undefined}><DocumentReader key={`${doc.workspaceId}:${doc.path ?? "picker"}`} workspace={where} request={doc.path} motion="" resizer={<PaneResizer kind="document" label="Resize the document" width={panes.widths.document ?? null} onCommit={panes.commit} />} onClose={() => setReadingDocument(null)} /></div></Suspense> : null;
+            return doc && where ? <GuardedSuspense what="Document" fallback={<Loader label="Opening the document…" overlay />}><div className={`document-pane-slot${documentPane.motion}`} data-work-active={activationSerial.current - (workActivation.current.get("document") ?? 0)} inert={contextVisible || (window.innerWidth >= 820 && crowdedKinds.has("document"))} aria-hidden={contextVisible || undefined}><DocumentReader key={`${doc.workspaceId}:${doc.path ?? "picker"}`} workspace={where} request={doc.path} motion="" resizer={<PaneResizer kind="document" label="Resize the document" width={panes.widths.document ?? null} onCommit={panes.commit} />} onClose={() => setReadingDocument(null)} /></div></GuardedSuspense> : null;
           })()}
           {sidePane.value ? (
             <div inert={contextVisible || crowdedKinds.has("side")} aria-hidden={contextVisible || undefined} className={`side-slot-presence${sidePane.motion}`} data-work-active={activationSerial.current - (workActivation.current.get("side") ?? 0)}>
+            <CrashGuard what="The chat beside">
             <SidePane
               initial={sidePane.value.initial}
               generation={sidePane.value.n}
@@ -3630,6 +3640,7 @@ export function App() {
               onClose={() => setSide(null)}
               onSignedOut={() => setSignedOut(true)}
             />
+            </CrashGuard>
             </div>
           ) : null}
         </div>
@@ -3696,7 +3707,7 @@ export function App() {
       {racesOpen ? <LazyPanel><RacePanel initialRaceId={racesOpen.raceId} harnesses={boot.harnesses} breakdown={boot.breakdown} onOpenChat={(chatId) => void openChatById(chatId)} onClose={() => setRacesOpen(null)} /></LazyPanel> : null}
 
       {roomEditor ? (
-        <Suspense fallback={<Loader label="Opening the room editor…" overlay />}>
+        <GuardedSuspense what="Room editor" fallback={<Loader label="Opening the room editor…" overlay />}>
         <RoomEditor
           room={roomEditor.mode === "edit" ? room.state?.room ?? null : null}
           bots={botsList}
@@ -3719,10 +3730,10 @@ export function App() {
           }}
           onClose={() => setRoomEditor(null)}
         />
-        </Suspense>
+        </GuardedSuspense>
       ) : null}
       {starterTeamOpen ? (
-        <Suspense fallback={<Loader label="Opening the starter team…" overlay />}>
+        <GuardedSuspense what="Starter team" fallback={<Loader label="Opening the starter team…" overlay />}>
         <StarterTeamDialog
           harnesses={offered}
           workspaces={boardWorkspaces}
@@ -3736,7 +3747,7 @@ export function App() {
           onNotice={(text) => setBanner({ level: "info", text })}
           onClose={() => setStarterTeamOpen(false)}
         />
-        </Suspense>
+        </GuardedSuspense>
       ) : null}
       {pageDialog ? (
         <PinnedPageDialog
@@ -3751,7 +3762,7 @@ export function App() {
         />
       ) : null}
       {botEditor ? (
-        <Suspense fallback={<Loader label="Opening the bot editor…" overlay />}>
+        <GuardedSuspense what="Bot editor" fallback={<Loader label="Opening the bot editor…" overlay />}>
         <BotEditor
           bot={botEditor.botId ? botsList?.find((b) => b.id === botEditor.botId) ?? null : null}
           focus={botEditor.focus ?? null}
@@ -3765,7 +3776,7 @@ export function App() {
           onNotice={(text) => setBanner({ level: "info", text })}
           onClose={() => setBotEditor(null)}
         />
-        </Suspense>
+        </GuardedSuspense>
       ) : null}
       {/* Which bot starts the task the palette asked for: one row per profile, with its harness's mark. */}
       {botTaskOpen ? (
@@ -3810,7 +3821,7 @@ export function App() {
         </Dialog>
       ) : null}
       {herdrAsk ? (
-        <Suspense fallback={<Loader label="Opening the herdr dialog…" overlay />}>
+        <GuardedSuspense what="Herdr dialog" fallback={<Loader label="Opening the herdr dialog…" overlay />}>
         <HerdrDialog
           session={herdrAsk.s}
           harnessName={boot.harnesses.find((h) => h.id === herdrAsk.s.harnessId)?.displayName ?? herdrAsk.s.harnessId}
@@ -3821,10 +3832,10 @@ export function App() {
             void refreshSessions();
           }}
         />
-        </Suspense>
+        </GuardedSuspense>
       ) : null}
       {handoverAsk ? (
-        <Suspense fallback={<Loader label="Opening the handover dialog…" overlay />}>
+        <GuardedSuspense what="Handover dialog" fallback={<Loader label="Opening the handover dialog…" overlay />}>
         <HandoverDialog
           session={handoverAsk.s}
           harnessName={boot.harnesses.find((h) => h.id === handoverAsk.s.harnessId)?.displayName ?? handoverAsk.s.harnessId}
@@ -3835,11 +3846,11 @@ export function App() {
             void refreshSessions();
           }}
         />
-        </Suspense>
+        </GuardedSuspense>
       ) : null}
-      {sideThreadTurn !== null && chat ? <Suspense fallback={<Loader label="Opening the side thread…" overlay />}><SideThreadDialog turn={sideThreadTurn} enforcedReadOnly={chat.capabilities.supportsReadOnlyOpen === true} onSubmit={askSideThread} onClose={() => setSideThreadTurn(null)} /></Suspense> : null}
+      {sideThreadTurn !== null && chat ? <GuardedSuspense what="Side thread" fallback={<Loader label="Opening the side thread…" overlay />}><SideThreadDialog turn={sideThreadTurn} enforcedReadOnly={chat.capabilities.supportsReadOnlyOpen === true} onSubmit={askSideThread} onClose={() => setSideThreadTurn(null)} /></GuardedSuspense> : null}
       {opinionTurn !== null && chat ? (
-        <Suspense fallback={<Loader label="Opening the second opinion…" overlay />}>
+        <GuardedSuspense what="Second opinion" fallback={<Loader label="Opening the second opinion…" overlay />}>
         <SecondOpinionDialog
           turn={opinionTurn}
           from={chat.harnessId}
@@ -3847,7 +3858,7 @@ export function App() {
           onSubmit={askOpinion}
           onClose={() => setOpinionTurn(null)}
         />
-        </Suspense>
+        </GuardedSuspense>
       ) : null}
       {restoreTurn !== null && chat ? (
         <RestoreDialog
@@ -3859,7 +3870,7 @@ export function App() {
         />
       ) : null}
       {reviewOpen && chat ? (
-        <Suspense fallback={<Loader label="Opening the review panel…" overlay />}>
+        <GuardedSuspense what="Review panel" fallback={<Loader label="Opening the review panel…" overlay />}>
         <ReviewPanel
           key={chat.chatId}
           chatId={chat.chatId}
@@ -3879,13 +3890,13 @@ export function App() {
           }}
           onClose={() => setReviewOpen(false)}
         />
-        </Suspense>
+        </GuardedSuspense>
       ) : null}
       {paletteOpen ? <CommandPalette items={paletteItems()} onClose={() => setPaletteOpen(false)} onPreviewEnd={endPreview} /> : null}
       {shortcutsOpen ? <ShortcutSheet onClose={() => setShortcutsOpen(false)} /> : null}
-      {promptsOpen ? <Suspense fallback={<Loader label="Opening saved prompts…" overlay />}><SavedPromptsDialog {...promptsOpen} onClose={() => setPromptsOpen(null)} /></Suspense> : null}
+      {promptsOpen ? <GuardedSuspense what="Saved prompts" fallback={<Loader label="Opening saved prompts…" overlay />}><SavedPromptsDialog {...promptsOpen} onClose={() => setPromptsOpen(null)} /></GuardedSuspense> : null}
       {timelineOpen && chat ? (
-        <Suspense fallback={<Loader label="Opening file timeline…" overlay />}>
+        <GuardedSuspense what="File timeline" fallback={<Loader label="Opening file timeline…" overlay />}>
         <TimelineDialog
           key={chat.chatId}
           chatId={chat.chatId}
@@ -3895,15 +3906,15 @@ export function App() {
           }}
           onClose={() => setTimelineOpen(false)}
         />
-        </Suspense>
+        </GuardedSuspense>
       ) : null}
       {usageOpen ? (
-        <Suspense fallback={<Loader label="Opening usage…" overlay />}>
+        <GuardedSuspense what="Usage" fallback={<Loader label="Opening usage…" overlay />}>
         <UsageDialog harnesses={boot.harnesses} limits={limits} onRefresh={refreshLimits} onOpenSession={(s, ws) => void openSession(s, ws ? { workspace: ws } : {})} onClose={() => setUsageOpen(false)} />
-        </Suspense>
+        </GuardedSuspense>
       ) : null}
       {dashboardOpen ? (
-        <Suspense fallback={<Loader label="Opening the dashboard…" overlay />}>
+        <GuardedSuspense what="Dashboard" fallback={<Loader label="Opening the dashboard…" overlay />}>
         <Dashboard
           overview={overview}
           rooms={roomsList}
@@ -3921,11 +3932,11 @@ export function App() {
           }}
           onClose={() => surfaceSwap(() => setDashboardOpen(false))}
         />
-        </Suspense>
+        </GuardedSuspense>
       ) : null}
-      {viewer && searchWorkspace ? <Suspense fallback={<Loader label="Opening the file viewer…" overlay />}><FileViewer workspace={searchWorkspace} request={viewer.request} changes={chat ? changes : []} onClose={() => setViewer(null)} /></Suspense> : null}
+      {viewer && searchWorkspace ? <GuardedSuspense what="File viewer" fallback={<Loader label="Opening the file viewer…" overlay />}><FileViewer workspace={searchWorkspace} request={viewer.request} changes={chat ? changes : []} onClose={() => setViewer(null)} /></GuardedSuspense> : null}
       {chatSearch !== null ? (
-        <Suspense fallback={<Loader label="Opening chat search…" overlay />}>
+        <GuardedSuspense what="Chat search" fallback={<Loader label="Opening chat search…" overlay />}>
         <ChatSearch
           harnesses={available}
           initialQuery={chatSearch}
@@ -3936,7 +3947,7 @@ export function App() {
           }}
           onClose={() => setChatSearch(null)}
         />
-        </Suspense>
+        </GuardedSuspense>
       ) : null}
       {searchOpen && searchWorkspace ? <ProjectSearch workspace={searchWorkspace} onClose={() => setSearchOpen(false)} /> : null}
       {pairOpen ? <PairDialog urls={boot.pairing.urls} username={boot.auth.username} onClose={() => setPairOpen(false)} /> : null}

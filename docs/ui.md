@@ -77,6 +77,7 @@ src/web/styles/` finds a class's rules.
 | A save, copy, or confirm answer | `SaveButton.tsx`, `CopyButton.tsx`, `ConfirmButton.tsx`, `HoldButton.tsx` | `controls.css` |
 | A notice | the toast stack (`toast-stack.ts`) | `toasts.css` |
 | A spinner or progress | `Loader.tsx`, `WorkingRing.tsx` | `loader.css` |
+| A part that may fail to draw or to load (a lazy dialog, a pane, a turn) | `CrashGuard`, or `GuardedSuspense` in place of `Suspense` (`CrashGuard.tsx`): a card in that part's place, the rest of the page untouched | `crash.css` |
 
 The question to ask of every new rule: which existing rule would a person
 expect this to look like, and why is it not that rule?
