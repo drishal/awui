@@ -161,18 +161,14 @@ pub fn latest_todos(messages: &[Value]) -> Vec<crate::types::TodoItem> {
     Vec::new()
 }
 
-/// The session's whole usage, computed from its own steps.
-pub fn usage_totals(messages: &[Value]) -> crate::types::StepUsage {
-    let mut total = crate::types::StepUsage::default();
-    for message in messages {
-        let usage = step_usage(message);
-        total.input += usage.input;
-        total.output += usage.output;
-        total.cache_read += usage.cache_read;
-        total.cache_write += usage.cache_write;
-        if let Some(cost) = usage.cost { total.cost = Some(total.cost.unwrap_or(0.0) + cost); }
-    }
-    total
+/// What a reopened session's context holds: its last model call's own tokens. The session's totals count every
+/// call's re-read prompt again and pass the window within a few turns. After a compaction nothing is known until the next call.
+pub fn context_tokens(messages: &[Value]) -> u64 {
+    messages.iter().rev()
+        .take_while(|message| !(message.get("type").and_then(Value::as_str) == Some("compaction") && message.get("status").and_then(Value::as_str) != Some("failed")))
+        .filter(|message| message.get("type").and_then(Value::as_str) == Some("assistant"))
+        .map(|message| { let usage = usage_event(message); usage.input + usage.cache_read + usage.cache_write + usage.output })
+        .find(|tokens| *tokens > 0).unwrap_or(0)
 }
 /// Models, context windows, and default thinking levels, without the provider's settings.
 pub fn models(raw: &Value) -> (Vec<Value>, std::collections::BTreeMap<String, u64>) {
@@ -214,17 +210,6 @@ pub fn config_of(session: &Value, raw_models: &Value, raw_agents: &Value, defaul
 /// Compare structural floats, not bare integer coercion (step costs are fractional).
 fn number(value: Option<&Value>) -> f64 { value.and_then(Value::as_f64).unwrap_or(0.0) }
 
-/// A completed message's measured tokens, independent of the live step fold.
-pub fn step_usage(data: &Value) -> crate::types::StepUsage {
-    let tokens = data.get("tokens").unwrap_or(&Value::Null);
-    crate::types::StepUsage {
-        input: number(tokens.get("input")) as u64,
-        output: number(tokens.get("output")) as u64 + number(tokens.get("reasoning")) as u64,
-        cache_read: number(tokens.get("cache").and_then(|cache| cache.get("read"))) as u64,
-        cache_write: number(tokens.get("cache").and_then(|cache| cache.get("write"))) as u64,
-        cost: data.get("cost").and_then(Value::as_f64),
-    }
-}
 /// One settled model call, as the aggregate report reads it.
 pub fn usage_of(messages: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
@@ -270,6 +255,15 @@ pub fn reference_of(key: &str, level: Option<&str>) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_reopened_context_is_the_last_calls_tokens_not_the_sessions_total() {
+        let call = |input: u64| json!({"type":"assistant","tokens":{"input":input,"output":10,"reasoning":5,"cache":{"read":1000,"write":0}}});
+        let unfinished = json!({"type":"assistant"});
+        assert_eq!(context_tokens(&[call(100), call(200), unfinished.clone()]), 1215);
+        assert_eq!(context_tokens(&[call(100), json!({"type":"compaction","status":"failed"})]), 1115);
+        assert_eq!(context_tokens(&[call(100), json!({"type":"compaction","status":"completed"}), unfinished]), 0);
+        assert_eq!(context_tokens(&[]), 0);
+    }
     #[test]
     fn catalog_keeps_roles_and_hides_workers_and_provider_settings() {
         let raw = json!([{"providerID": "opencode", "id": "fast-free", "name": "Fast Free", "capabilities": {"input": ["text", "image"]}, "variants": [{"id": "low"},{"id":"high"},{"id":"none"}], "limit": {"context": 100000}, "settings": {"apiKey": "secret"}}]);

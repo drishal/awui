@@ -412,7 +412,6 @@ impl Adapter for OpenCodeAdapter {
         let catalog = retry_catalog(&conn,&directory,events.clone());
         let record = resume.and_then(|id| conn.call("GET",&format!("/api/session/{id}"),None).ok()?.get("data").cloned()).unwrap_or_else(|| fresh_record(&catalog));
         let prior = resume.map(|id| read_messages(&conn,id)).unwrap_or_default();
-        let usage = messages::usage_totals(&prior);
         // The last answer already in the stored transcript: a reconnect must not show it again.
         let answered = prior.iter().rev().find(|message| message.get("type").and_then(Value::as_str) == Some("assistant")).and_then(|message| message.get("id").and_then(Value::as_str)).unwrap_or("").to_string();
         let session_id = resume.unwrap_or("").to_string();
@@ -420,7 +419,7 @@ impl Adapter for OpenCodeAdapter {
             server:Arc::clone(&self.server),cwd:directory.clone(),record:Mutex::new(record),catalog:Mutex::new(catalog),session:Mutex::new(session_id),
             creating:Mutex::new(false),ready:Notify::new(),events,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),
             todos:Mutex::new(messages::latest_todos(&prior)),inbox:Mutex::new(Vec::new()),
-            tokens:Mutex::new(usage.input+usage.cache_read+usage.cache_write+usage.output),
+            tokens:Mutex::new(messages::context_tokens(&prior)),
             streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream_ready:Notify::new(),stream_open:std::sync::atomic::AtomicBool::new(false),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(answered),disposed:std::sync::atomic::AtomicBool::new(false),
             tool_env: options.tool_env.unwrap_or_default(),
             tool_servers: Mutex::new(None),

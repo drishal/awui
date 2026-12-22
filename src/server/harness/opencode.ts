@@ -43,6 +43,7 @@ import {
   delegationResult,
   formQuestions,
   formValue,
+  contextTokens,
   latestTodos,
   levelOf,
   modelKey,
@@ -223,6 +224,7 @@ class OpenCodeChat implements LiveChat {
     this.watch(this.sessionId);
     const messages = await this.adapter.messages(this.sessionId).catch(() => []);
     this.todos = latestTodos(messages);
+    this.lastTokens = contextTokens(messages);
     this.usage.turns = promptIds(messages).length;
     await this.wireTools(info);
     // A request that waits from before this chat opened (another client, a restart of the page).

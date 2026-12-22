@@ -243,6 +243,21 @@ export function usageOf(messages: unknown[]): UsageEntry[] {
   return out;
 }
 
+/**
+ * What a reopened session's context holds: its last model call's own tokens (the session's totals count every
+ * call's re-read prompt again). After a compaction nothing is known until the next call.
+ */
+export function contextTokens(messages: unknown[]): number {
+  for (const m of messages.toReversed()) {
+    if (!isObj(m)) continue;
+    if (m.type === "compaction" && m.status !== "failed") return 0;
+    const [call] = usageOf([m]);
+    const tokens = call ? call.input + call.cachedInput + call.cacheWrite + call.output : 0;
+    if (tokens > 0) return tokens;
+  }
+  return 0;
+}
+
 export interface FormQuestion {
   key: string;
   request: InteractionRequest;
