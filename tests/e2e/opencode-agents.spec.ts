@@ -20,6 +20,8 @@ const fixture = () => JSON.parse(readFileSync(process.env.AWUI_OPENCODE_STATE as
 
 
 test("OpenCode primary agents are catalogued, chosen through the API, and kept on resume", async ({ page }) => {
+  // The stand-in's record is the whole server's: other specs may have made OpenCode chats before this one.
+  const before: Partial<FixtureState> = existsSync(process.env.AWUI_OPENCODE_STATE as string) ? fixture() : {};
   const chatId = await openCodeChat(page);
   await expect(page.getByTestId("connection")).toHaveText("Connected");
   const trigger = page.getByTestId("agent-picker");
@@ -42,8 +44,8 @@ test("OpenCode primary agents are catalogued, chosen through the API, and kept o
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.getByTestId("answer")).toContainText("Echo: on the plugin primary", { timeout: 15_000 });
   await expect(page.getByTestId("chat-status")).toHaveText("Idle");
-  expect(fixture().createdAgents).toEqual(["orchestrator"]);
-  expect(fixture().modelSet).toBeUndefined(); // No session model was silently overridden by this role pick.
+  expect(fixture().createdAgents?.slice(before.createdAgents?.length ?? 0)).toEqual(["orchestrator"]);
+  expect(fixture().modelSet).toBe(before.modelSet); // No session model was silently overridden by this role pick.
 
   const modelsBefore = fixture().modelSet ?? 0;
   await trigger.click();
