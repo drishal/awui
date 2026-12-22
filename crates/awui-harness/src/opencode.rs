@@ -1606,7 +1606,7 @@ mod tests {
         // From the stored messages the page is still there.
         let native=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();
         let stored=scene.adapter.history(scene.path(),&native);
-        assert!(stored.iter().any(|item|item.get("details").and_then(|details|details.get("htmlRender"))==Some(&page)));
+        assert!(stored.iter().any(|item|item.get("htmlRender")==Some(&page)));
     }
 
     /// A form left pending on the session (`waitform`): a chat reopened on that session

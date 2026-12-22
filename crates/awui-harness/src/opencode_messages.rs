@@ -33,56 +33,82 @@ pub fn primary_agents(raw: &Value) -> Vec<Value> {
     out
 }
 
-/// Stored steps and calls as display items. Creates exactly one user or assistant item
-/// per source item, then its tool calls; idle and config-change rows are not transcript turns.
-pub fn transcript_of(messages: &[Value]) -> Vec<Value> {
+/// Stored messages as the rows a transcript draws: worded as the Pi family's message list, then folded by the
+/// one history fold every such harness shares, so a stored call has the paths, category, line and diff a live one has.
+pub fn transcript_of(messages: &[Value]) -> Vec<Value> { crate::history::messages_items(&pi_messages(messages), &[]) }
+
+/// OpenCode's messages, oldest first, as the list the history fold reads (`transcriptOf`).
+fn pi_messages(messages: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     for message in messages {
-        let timestamp = message.get("time").and_then(|time| time.get("created")).cloned().unwrap_or(Value::Null);
-        let mut add = |mut item: Value| { let next = out.len(); item["id"] = json!(format!("h{next}")); out.push(item); };
+        let created = message.get("time").and_then(|time| time.get("created")).cloned().unwrap_or(Value::Null);
         match message.get("type").and_then(Value::as_str) {
-            Some("user") => add(json!({"kind":"user","text":message.get("text").and_then(Value::as_str).unwrap_or(""),"at":timestamp})),
-            Some("assistant") => {
-                // One assistant item carries the step's thought and words; its calls follow as
-                // their own rows, each with the result the message recorded.
-                let text = message.get("content").and_then(Value::as_array).into_iter().flatten()
-                    .filter(|part|part.get("type").and_then(Value::as_str)==Some("text"))
-                    .filter_map(|part|part.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("");
-                let thinking = message.get("content").and_then(Value::as_array).into_iter().flatten()
-                    .filter(|part|part.get("type").and_then(Value::as_str)==Some("reasoning"))
-                    .filter_map(|part|part.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("");
-                let error = message.get("error").and_then(|err| err.get("message")).and_then(Value::as_str).filter(|text|!text.is_empty());
-                if !text.is_empty() || !thinking.is_empty() || error.is_some() {
-                    add(json!({"kind":"assistant","text":text,"thinking":thinking,"model":message.get("model").and_then(model_key),"error":error,"at":timestamp,"endedAt":timestamp}));
-                }
-                for part in message.get("content").and_then(Value::as_array).into_iter().flatten() {
-                    if part.get("type").and_then(Value::as_str) != Some("tool") { continue }
-                    let state = part.get("state").cloned().unwrap_or_else(|| json!({}));
-                    let failed = state.get("status").and_then(Value::as_str) == Some("error");
-                    let name = part.get("name").and_then(Value::as_str).unwrap_or("tool");
-                    let raw = if failed {
-                        state.get("error").and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or("Tool failed").to_string()
-                    } else {
-                        state.get("content").and_then(Value::as_array).into_iter().flatten().filter_map(|content| content.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")
-                    };
-                    // A completed render call carries its page on the marker line; the row shows the
-                    // words and the page card takes the reference.
-                    let marked = (!failed && crate::render_token::is_html_render_call(name, &json!({}))).then(|| crate::render_token::split_render_marker(&raw));
-                    let output = marked.as_ref().map(|(text, _)| text.clone()).unwrap_or_else(|| raw.clone());
-                    let mut details = delegation_results(name, &state, &raw, failed).or_else(|| tool_details(state.get("metadata").unwrap_or(&Value::Null)));
-                    if let Some((_, Some(page))) = &marked {
-                        let details = details.get_or_insert_with(|| json!({}));
-                        details["htmlRender"] = json!(page);
-                    }
-                    let summary = if output.is_empty() { "Tool failed".to_string() } else { output };
-                    add(json!({"kind":"tool","toolCallId":part.get("id"),"name":name,"args":state.get("input"),"output":summary,"summary":summary,"status":if failed {json!("error")} else {json!("done")},"details":details}));
-                }
+            Some("user") => {
+                let mut content = vec![json!({"type":"text","text":message.get("text").and_then(Value::as_str).unwrap_or("")})];
+                content.extend(message.get("files").and_then(Value::as_array).into_iter().flatten().filter(|file| is_image(file)).map(|_| json!({"type":"image"})));
+                out.push(json!({"role":"user","content":content,"timestamp":created}));
             }
-            Some("compaction") if message.get("status").and_then(Value::as_str) != Some("failed") => add(json!({"kind":"compaction","at":timestamp})),
+            Some("assistant") => {
+                let (mut content, mut results) = (Vec::new(), Vec::new());
+                for part in message.get("content").and_then(Value::as_array).into_iter().flatten() {
+                    let text = part.get("text").and_then(Value::as_str).unwrap_or("");
+                    match part.get("type").and_then(Value::as_str) {
+                        Some("reasoning") if !text.is_empty() => content.push(json!({"type":"thinking","thinking":text})),
+                        Some("text") if !text.is_empty() => content.push(json!({"type":"text","text":text})),
+                        Some("tool") => {
+                            let state = part.get("state").cloned().unwrap_or_else(|| json!({}));
+                            let name = part.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).unwrap_or("tool");
+                            content.push(json!({"type":"toolCall","id":part.get("id"),"name":name,"arguments":state.get("input").cloned().unwrap_or_else(|| json!({}))}));
+                            // A call with no end recorded gets no result: the fold marks it unfinished.
+                            if let Some(result) = stored_result(name, part, &state) { results.push(result); }
+                        }
+                        _ => {}
+                    }
+                }
+                let mut row = json!({"role":"assistant","content":content,"timestamp":created});
+                if let Some(model) = message.get("model").and_then(model_key) { row["model"] = json!(model); }
+                if let Some(error) = message.get("error").filter(|error| error.is_object()) {
+                    if error.get("type").and_then(Value::as_str) == Some("aborted") { row["stopReason"] = json!("aborted"); }
+                    else { row["stopReason"] = json!("error"); row["errorMessage"] = error.get("message").cloned().unwrap_or(Value::Null); }
+                }
+                out.push(row);
+                out.append(&mut results);
+            }
+            Some("compaction") if message.get("status").and_then(Value::as_str) != Some("failed") => out.push(json!({"role":"compactionSummary","timestamp":created})),
+            // idle, model-switched, agent-switched, system, synthetic: nothing to draw.
             _ => {}
         }
     }
     out
+}
+
+fn is_image(file: &Value) -> bool {
+    let name = file.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    file.get("uri").and_then(Value::as_str).is_some_and(|uri| uri.starts_with("data:image/")) || [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|end| name.ends_with(end))
+}
+
+/// A stored call's result once it ended: its words, whether it failed, and its structured side.
+fn stored_result(name: &str, part: &Value, state: &Value) -> Option<Value> {
+    let failed = match state.get("status").and_then(Value::as_str) { Some("error") => true, Some("completed") => false, _ => return None };
+    let raw = if failed {
+        let error = state.get("error");
+        error.and_then(|error| error.get("message")).or(error).and_then(Value::as_str).filter(|text| !text.is_empty()).unwrap_or("Tool failed").to_string()
+    } else {
+        state.get("content").and_then(Value::as_array).into_iter().flatten().filter_map(|content| match content.get("type").and_then(Value::as_str) {
+            Some("file") => Some(format!("[file {}]", content.get("uri").or_else(|| content.get("name")).and_then(Value::as_str).unwrap_or(""))),
+            _ => content.get("text").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string),
+        }).collect::<Vec<_>>().join("\n")
+    };
+    // A completed render call carries its page on the marker line; the row shows the
+    // words and the page card takes the reference.
+    let (output, page) = if !failed && crate::render_token::is_html_render_call(name, &json!({})) { crate::render_token::split_render_marker(&raw) } else { (raw.clone(), None) };
+    let mut details = delegation_results(name, state, &raw, failed).or_else(|| if failed { None } else { tool_details(state.get("metadata").unwrap_or(&Value::Null)) });
+    if let Some(page) = page { details.get_or_insert_with(|| json!({}))["htmlRender"] = page; }
+    let exit = state.get("metadata").and_then(|metadata| metadata.get("exit")).and_then(Value::as_i64);
+    let mut result = json!({"role":"toolResult","toolCallId":part.get("id"),"toolName":name,"content":[{"type":"text","text":output}],
+        "isError":failed || exit.is_some_and(|exit| exit != 0),"timestamp":part.get("time").and_then(|time| time.get("completed"))});
+    if let Some(details) = details { result["details"] = details; }
+    Some(result)
 }
 
 /// The ids of the session's prompts, oldest first: rewind and fork address a turn by them.
@@ -299,15 +325,32 @@ mod tests {
             json!({"id":"k1","type":"compaction","time":{"created":6},"status":"completed"}),
         ];
         let rows = transcript_of(&messages);
-        assert_eq!(rows.iter().map(|row|row["kind"].as_str().unwrap()).collect::<Vec<_>>(),["user","assistant","tool","tool","assistant","compaction"]);
+        assert_eq!(rows.iter().map(|row|row["kind"].as_str().unwrap()).collect::<Vec<_>>(),["user","assistant","tool","tool","assistant","notice"]);
         assert_eq!(rows[1]["thinking"],json!("read it"));
         assert_eq!(rows[2]["name"],json!("read"));
         assert_eq!(rows[2]["status"],json!("done"));
         assert_eq!(rows[2]["output"],json!("1: # Probe"));
         assert_eq!(rows[3]["status"],json!("error"));
         assert_eq!(rows[3]["output"],json!("Denied"));
-        assert_eq!(rows[4]["error"],json!("Step interrupted"));
+        assert_eq!(rows[4]["error"],json!("Stopped"));
+        // Every field the clients read without asking: a row without them stopped the web composer from drawing.
+        for tool in &rows[2..4] { for field in ["id","args","output","truncated","category","summary","paths"] { assert!(!tool[field].is_null(), "{field} is missing: {tool}"); } }
+        assert_eq!((&rows[2]["paths"],&rows[2]["category"],&rows[2]["summary"]),(&json!(["README.md"]),&json!("read"),&json!("README.md")));
+        assert_eq!((&rows[3]["category"],&rows[3]["summary"]),(&json!("command"),&json!("false")));
         assert_eq!(prompt_ids(&messages),vec!["u1".to_string()]);
+    }
+    /// A stored edit keeps its patch as a diff, a command that exited badly says so, and a call cut off is unfinished.
+    #[test]
+    fn a_stored_call_keeps_its_diff_its_exit_and_its_missing_end() {
+        let messages = vec![json!({"id":"a1","type":"assistant","time":{"created":1},"content":[
+            {"type":"tool","id":"c1","name":"edit","state":{"status":"completed","input":{"path":"a.ts"},"content":[{"type":"text","text":"Edited"}],"metadata":{"files":[{"patch":"--- a/a.ts\n+++ b/a.ts\n@@ -1 +1,2 @@\n one\n+two\n"}]}}},
+            {"type":"tool","id":"c2","name":"shell","state":{"status":"completed","input":{"command":"false"},"content":[],"metadata":{"exit":1}}},
+            {"type":"tool","id":"c3","name":"shell","state":{"status":"running","input":{"command":"sleep 9"}}}
+        ]})];
+        let rows = transcript_of(&messages);
+        assert_eq!(rows[0]["diffStat"],json!({"added":1,"removed":0}));
+        assert_eq!((&rows[1]["status"],&rows[1]["exitCode"]),(&json!("error"),&json!(1)));
+        assert_eq!(rows[2]["unfinished"],json!(true));
     }
     /// A completed render call's page is taken off its marker line into the row's details.
     #[test]
@@ -318,17 +361,17 @@ mod tests {
             "state":{"status":"completed","input":{},"content":[{"type":"text","text":format!("Rendered\nawui-html-render: {page}")}]}}]})];
         let rows = transcript_of(&messages);
         let tool = rows.iter().find(|row|row["kind"]==json!("tool")).expect("the row");
-        assert_eq!(tool["details"]["htmlRender"],page);
+        assert_eq!(tool["htmlRender"],page);
         assert!(!tool["output"].as_str().unwrap().contains("awui-html-render:"));
     }
     /// A stored delegation call keeps its child as one run row, as the live fold writes it.
     #[test]
     fn a_stored_delegation_carries_its_run() {
-        let name = "awui-o-0123456789abcdef_delegate_task";
+        let name = "subagent";
         let messages = vec![json!({"id":"a1","type":"assistant","content":[{"type":"tool","id":"c1","name":name,
             "state":{"status":"completed","input":{"agent":"explorer"},"content":[{"type":"text","text":"Found it"}],"metadata":{"sessionID":"ses_child","status":"completed"}}}]})];
         let tool = transcript_of(&messages).into_iter().find(|row|row["kind"]==json!("tool")).expect("the row");
-        let run = &tool["details"]["results"][0];
+        let run = &tool["subagents"]["runs"][0];
         assert_eq!(run["id"],json!("ses_child"));
         assert_eq!(run["agent"],json!("explorer"));
         assert_eq!(run["status"],json!("done"));
@@ -339,7 +382,6 @@ mod tests {
         let messages = vec![json!({"id":"a1","type":"assistant","content":[{"type":"tool","id":"c1","name":"session/read",
             "state":{"status":"completed","input":{},"content":[{"type":"text","text":"body"}],"metadata":{"sessionID":"ses_child"}}}]})];
         let tool = transcript_of(&messages).into_iter().find(|row|row["kind"]==json!("tool")).expect("the row");
-        assert!(tool["details"].get("results").is_none());
-        assert_eq!(tool["details"]["sessionID"],json!("ses_child"));
+        assert!(tool.get("subagents").is_none());
     }
 }
