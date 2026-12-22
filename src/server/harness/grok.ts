@@ -36,6 +36,7 @@ import {
   emptyUsage,
   encodedCwd,
   firstPrompt,
+  lastSaid,
   foldSessionUpdate,
   foldsFromJsonl,
   GrokSubagentBook,
@@ -70,6 +71,8 @@ const ABORT_WAIT_MS = 30_000;
 const MAX_SESSION_BYTES = 8 * 1024 * 1024;
 /** A session with no generated title takes its first prompt from this much of the jsonl head. */
 const HEAD_BYTES = 64 * 1024;
+/** How much of a session's log is read back for its last message; a load adds a few kilobytes after it. */
+const TAIL_BYTES = 256 * 1024;
 /** `agent --no-leader`: a child of its own, so no other Grok surface shares this session's writer. */
 const AGENT_ARGS = ["agent", "--no-leader"];
 const MODE = "stdio";
@@ -861,6 +864,19 @@ export class GrokAdapter implements HarnessAdapter {
     }
   }
 
+  private async lastSaid(dir: string): Promise<number | null> {
+    const handle = await fs.open(path.join(dir, "updates.jsonl"), "r").catch(() => null);
+    if (!handle) return null;
+    try {
+      const { size } = await handle.stat();
+      const buffer = Buffer.alloc(Math.min(size, TAIL_BYTES));
+      const read = await handle.read(buffer, 0, buffer.length, size - buffer.length);
+      return lastSaid(buffer.subarray(0, read.bytesRead).toString("utf8"));
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
+  }
+
   /** summary.json's metadata, reparsed only when the file's size or mtime changes. */
   private async meta(dir: string): Promise<SessionMeta | null> {
     const file = path.join(dir, "summary.json");
@@ -886,7 +902,9 @@ export class GrokAdapter implements HarnessAdapter {
     const parsed: ParsedSummary | null = parseSummary(raw);
     if (!parsed) return null;
     const title = parsed.generatedTitle ?? (await this.promptHead(dir)) ?? "New chat";
-    const at = parsed.updatedAt ? Date.parse(parsed.updatedAt) : NaN;
+    // Grok rewrites the summary, its dates included, whenever a session is loaded: the log's last message says
+    // when it was talked in, so a chat only opened does not jump to Today.
+    const at = (await this.lastSaid(dir)) ?? (parsed.updatedAt ? Date.parse(parsed.updatedAt) : NaN);
     return {
       id: parsed.id,
       cwd: parsed.cwd,

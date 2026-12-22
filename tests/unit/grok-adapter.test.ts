@@ -381,6 +381,14 @@ describe("the grok adapter (scripted CLI)", () => {
     expect(await adapter.resumeCommand({ cwd: project, nativeId: "00000000-0000-4000-8000-000000000000" })).toBeNull();
   });
 
+  it("dates a session by its last message, not by what Grok writes when it is loaded", async () => {
+    plantSession("66666666-6666-4666-8666-666666666666", project, { updates: [{ sessionUpdate: "user_message_chunk", content: [{ type: "text", text: "hi" }] }, { sessionUpdate: "turn_completed" }] });
+    const log = path.join(grokSessions(project), "66666666-6666-4666-8666-666666666666", "updates.jsonl");
+    writeFileSync(log, `${readFileSync(log, "utf8")}${JSON.stringify({ timestamp: 1797939861, method: "_x.ai/session/update", params: { update: { sessionUpdate: "memory_dream_completed" } } })}\n`);
+    expect((await adapter.listSessions(project)).map((s) => s.updatedAt?.getTime())).toEqual([1792245548000]);
+    expect((await adapter.listRecentSessions(10)).map((s) => s.updatedAt?.getTime())).toEqual([1792245548000]);
+  });
+
   it("leaves out a session whose own cwd is elsewhere", async () => {
     const other = path.join(home, "other");
     mkdirSync(other);

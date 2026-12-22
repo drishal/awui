@@ -17,6 +17,8 @@ use crate::types::*;
 
 const MAX_SESSION: u64 = 8 * 1024 * 1024;
 const HEAD: u64 = 64 * 1024;
+/// How much of a session's log is read back for its last message; a load adds a few kilobytes after it.
+const TAIL: u64 = 256 * 1024;
 const MAX_SUMMARY: u64 = 64 * 1024;
 /// The initialize or session handshake: a child that never answers must not hold a chat forever.
 const READY: Duration = Duration::from_secs(60);
@@ -123,9 +125,9 @@ impl GrokStore {
             }
         }
         candidates.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
-        candidates.into_iter().filter_map(|(mtime, dir)| read_summary(&dir).map(|meta| (meta, mtime))).filter_map(|(meta, mtime)| {
+        candidates.into_iter().filter_map(|(mtime, dir)| read_summary(&dir).map(|meta| (meta, last_said(&dir).unwrap_or(mtime)))).filter_map(|(meta, at)| {
             let title = meta.summary.generated_title.clone().or(meta.prompt).unwrap_or_else(|| "New chat".into());
-            Some(SessionRow { native_id: meta.summary.id, cwd: Some(meta.summary.cwd), updated_at: Some(mtime), title })
+            Some(SessionRow { native_id: meta.summary.id, cwd: Some(meta.summary.cwd), updated_at: Some(at), title })
         }).take(limit).collect()
     }
     /// The small parent-side record proves the child belongs to this session, not merely this project.
@@ -140,6 +142,16 @@ impl GrokStore {
     }
 }
 struct Meta { summary: grok_transcript::Summary, prompt: Option<String> }
+/// When a session was last talked in, from the end of its log. Grok rewrites `summary.json`, its
+/// `last_active_at` included, whenever a session is loaded, so a chat only opened would jump to Today.
+fn last_said(dir: &Path) -> Option<i64> {
+    let mut handle = std::fs::File::open(dir.join("updates.jsonl")).ok()?;
+    let size = handle.metadata().ok()?.len();
+    handle.seek(SeekFrom::Start(size.saturating_sub(TAIL))).ok()?;
+    let mut bytes = Vec::new();
+    handle.take(TAIL).read_to_end(&mut bytes).ok()?;
+    grok_transcript::last_said(&String::from_utf8_lossy(&bytes))
+}
 fn read_summary(dir: &Path) -> Option<Meta> {
     let file = dir.join("summary.json");
     let stat = std::fs::metadata(&file).ok()?;
@@ -937,6 +949,10 @@ mod tests {
         assert_eq!(store.transcript(&project,ID).unwrap().1.iter().map(|item|item["kind"].as_str().unwrap()).collect::<Vec<_>>(),["user","assistant"]);
         assert_eq!(store.usage(&project,ID).unwrap().cost,Some(0.01));
         assert_eq!(store.recent(10)[0].title,"hi");
+        let log=store.find(&project,ID).unwrap().join("updates.jsonl");
+        let loaded=json!({"timestamp":1797939861,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"memory_dream_completed","result":"cancelled"}}});
+        std::fs::write(&log,format!("{}{loaded}\n",std::fs::read_to_string(&log).unwrap())).unwrap();
+        assert_eq!(store.recent(10)[0].updated_at,Some(1792245548000),"loading a session is not talking in it");
         assert!(store.transcript(&scratch.path,ID).is_none());
         assert!(store.transcript(&project,"../../etc/passwd").is_none());
         assert_eq!(store.resume_command(&project,ID).unwrap(),["grok","--resume",ID]);

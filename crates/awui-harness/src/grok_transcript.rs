@@ -249,6 +249,17 @@ pub fn folds_from_jsonl(text: &str) -> Vec<GrokFold> {
         (!matches!(fold,GrokFold::Ignore)).then_some(fold)
     }).collect()
 }
+/// When the newest message or turn end in this stretch of `updates.jsonl` was written, in milliseconds. The log
+/// also takes hooks, tasks, and memory runs, which Grok adds whenever a session is merely loaded.
+pub fn last_said(jsonl: &str) -> Option<i64> {
+    jsonl.lines().rev().filter(|line| line.contains("_message_chunk") || line.contains("turn_completed")).find_map(|line| {
+        let record = serde_json::from_str::<Value>(line).ok()?;
+        let kind = record.pointer("/params/update/sessionUpdate")?.as_str()?;
+        if !matches!(kind, "user_message_chunk" | "agent_message_chunk" | "turn_completed") { return None }
+        record.get("timestamp")?.as_i64().filter(|at| *at > 0).map(|at| at * 1000)
+    })
+}
+
 pub fn first_prompt(head: &str) -> Option<String> {
     folds_from_jsonl(head).into_iter().find_map(|fold|match fold { GrokFold::User{text,..} if !text.trim().is_empty()=>Some(one(&text,80)), _=>None })
 }
