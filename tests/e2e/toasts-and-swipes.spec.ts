@@ -73,8 +73,9 @@ test("two background chats finishing stack as cards that fan out on hover and op
   await expect(cards(page).filter({ hasText: "stacked one" })).toHaveCount(0);
 
   // The dismiss button sends the other away.
-  await cards(page).getByRole("button", { name: "Dismiss" }).click();
-  await expect(cards(page)).toHaveCount(0);
+  const other = cards(page).filter({ hasText: "stacked two" });
+  await other.getByRole("button", { name: "Dismiss" }).click();
+  await expect(other).toHaveCount(0);
 });
 
 test("a notice wears the dock's face — a hairline, the shared radius, and no frost", async ({ page }) => {

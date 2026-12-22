@@ -173,6 +173,8 @@ test("the row menu is one tab stop: arrows walk it, Escape hands the focus back 
   const menu = page.getByRole("menu");
   await expect(menu).toBeVisible();
   await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  // The resume command is read when the menu opens, and the arrows step over it until it is there.
+  await expect(page.getByRole("menuitem", { name: "Copy resume command" })).toBeEnabled();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("menuitem", { name: "Copy resume command" })).toBeFocused();

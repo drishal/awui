@@ -245,6 +245,8 @@ test("choosing Harness default after a role opens a new chat on the default", as
   await openCodeChat(page);
   await page.getByRole("textbox", { name: "Message" }).fill("before the default");
   await page.getByRole("button", { name: "Send", exact: true }).click();
+  // "Idle" is also what the chat says before the run begins: the answer is what says it is over.
+  await expect(page.getByTestId("answer").last()).toContainText("Echo: before the default", { timeout: 15_000 });
   await expect(page.getByTestId("chat-status")).toHaveText("Idle");
   const before = page.url();
   // The chat's config picker, not the start screen's creation chip.
@@ -588,12 +590,15 @@ test("the phone shows the full summary with non-overlapping 44px core controls",
     await expect(page.getByTestId("config-chip")).toContainText("Fast Free · Build · Default");
     // The ring arrives with the first usage figures, just after the answer.
     await expect(page.locator(".composer-card .context-ring")).toBeVisible();
-    const boxes = await page.locator(".composer-card").evaluate((card) => [...card.querySelectorAll<HTMLElement>(".composer-attach,.composer-input,.composer-config-chip,.context-ring,.round-btn")].map((el) => {
+    const measure = () => page.locator(".composer-card").evaluate((card) => [...card.querySelectorAll<HTMLElement>(".composer-attach,.composer-input,.composer-config-chip,.context-ring,.round-btn")].map((el) => {
       const r = el.getBoundingClientRect();
       return { name: el.className, width: r.width, height: r.height, left: r.left, right: r.right, owned: el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) };
     }));
-    expect(boxes.length).toBeGreaterThanOrEqual(5);
-    expect(boxes.every((box) => box.width >= 44 && box.height >= 44 && box.left >= 0 && box.right <= 390 && box.owned)).toBe(true);
+    // The ring pops in, so its box is only its own once that has landed; every control is measured then.
+    await expect.poll(async () => {
+      const boxes = await measure();
+      return boxes.length < 5 ? boxes : boxes.filter((box) => !(box.width >= 44 && box.height >= 44 && box.left >= 0 && box.right <= 390 && box.owned));
+    }).toEqual([]);
     expect(await page.getByTestId("config-chip").locator(".config-summary").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await settleComposer(page);
     promptActionsAboveSettings(await phoneRows(page));

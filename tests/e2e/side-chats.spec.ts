@@ -172,6 +172,8 @@ test("a side approval shows Needs attention in the rail, and the row opens it", 
   await signInAndOpen(page);
   await openChat(page);
   await command(page, "/btw ask me something");
+  // Wait for the pane before closing it: one that arrives after Context has opened takes the slot from it.
+  await expect(sidePane(page)).toBeVisible();
   // Close the pane first: the row is the way back to the waiting card, and the rail has no width beside it.
   await openContext(page);
   const row = sideSection(page).locator(".context-row").first();

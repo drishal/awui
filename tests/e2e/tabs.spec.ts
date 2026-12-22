@@ -761,11 +761,14 @@ test("a distant keyboard jump arrives without sweeping, and Simple bars lands at
   expect(arrived.some((f) => f.opacity > 0 && f.opacity < 1), "TAB_IN arrives in place with no text movement").toBe(true);
   await page.evaluate(() => document.documentElement.removeAttribute("data-fluid-effects"));
   await page.evaluate(() => window.dispatchEvent(new Event("awui:motion-preference")));
+  // The click returns before the page has drawn the choice; the line is in place by the time the tab says it is shown.
   await tab(page, "glide beta").click();
+  await expect(tab(page, "glide beta")).toHaveAttribute("aria-selected", "true");
   const beta = (await tab(page, "glide beta").boundingBox())!;
   expect((await line.boundingBox())!.x).toBeCloseTo(beta.x, 0);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await tab(page, "glide gamma").click();
+  await expect(tab(page, "glide gamma")).toHaveAttribute("aria-selected", "true");
   const gamma = (await tab(page, "glide gamma").boundingBox())!;
   expect((await line.boundingBox())!.x).toBeCloseTo(gamma.x, 0);
   expect(await line.evaluate((el) => el.getAnimations().length)).toBe(0);
