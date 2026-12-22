@@ -2297,6 +2297,8 @@ where
             let folder = std::path::PathBuf::from(&workspace.path);
             let read = read.clone();
             jobs.spawn(async move { (id, read(folder).await) });
+/// Past this a reading is too old to show at all, and the listing waits for a new one.
+const CHECKOUT_STALE: std::time::Duration = std::time::Duration::from_secs(600);
         }
         let Some(done) = jobs.join_next().await else { break };
         // A read that panicked costs its own project's checkouts, never the whole listing.
@@ -2363,22 +2365,32 @@ where
     F: FnOnce(std::path::PathBuf) -> Fut,
     Fut: std::future::Future<Output = Option<Value>>,
 {
-    let current = entry.entry.lock().await;
-    if let Some(cached) = current.as_ref()
-        && cached.at.elapsed() < CHECKOUT_TTL
-        && entry.id == awui_core::workspaces::workspace_id(&entry.root)
-    {
-        return cached.value.clone();
-    }
-    drop(current);
+    if let Some(value) = kept_checkout(entry, CHECKOUT_TTL).await { return value }
     let _serial = entry.load.lock().await;
     let mut cached = entry.entry.lock().await;
     if let Some(cached) = cached.as_ref()
         && cached.at.elapsed() < CHECKOUT_TTL
     {
+    // The sidebar asks every few seconds, and rereading every project's checkout held one listing in thirty
+    // back by most of a second. A slightly old answer goes out at once and the reread lands behind it.
+    if kept_checkout(&entry, CHECKOUT_TTL).await.is_none()
+        && let Some(value) = kept_checkout(&entry, CHECKOUT_STALE).await
+    {
+        if entry.load.try_lock().is_ok() {
+            tokio::spawn(async move { fresh_checkout(&entry, |path| async move { read_checkout(&path).await }).await });
+        }
+        return value;
+    }
         return cached.value.clone();
     }
     let value = read(entry.root.clone()).await;
+/// The kept reading, when it is younger than `age` (its own `None` is a folder outside git).
+async fn kept_checkout(entry: &CheckoutEntry, age: std::time::Duration) -> Option<Option<Value>> {
+    entry.entry.lock().await.as_ref()
+        .filter(|cached| cached.at.elapsed() < age && entry.id == awui_core::workspaces::workspace_id(&entry.root))
+        .map(|cached| cached.value.clone())
+}
+
     *cached = Some(CachedCheckout { at: std::time::Instant::now(), value: value.clone() });
     value
 }
@@ -9282,6 +9294,15 @@ mod tests {
             let entry = entry.clone();
             tokio::spawn(async move { fresh_checkout(&entry, |_| async { panic!("a warm wait must not reread") }).await.unwrap() })
         }).collect::<Vec<_>>();
+    #[tokio::test]
+    async fn a_checkout_past_its_minute_is_still_shown_while_it_is_reread() {
+        let entry = CheckoutEntry { root: std::path::PathBuf::from("/x"), id: awui_core::workspaces::workspace_id(std::path::Path::new("/x")), entry: Default::default(), load: Default::default() };
+        let long_ago = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(45)).unwrap();
+        *entry.entry.lock().await = Some(CachedCheckout { at: long_ago, value: Some(json!("main")) });
+        assert_eq!(kept_checkout(&entry, CHECKOUT_TTL).await, None);
+        assert_eq!(kept_checkout(&entry, CHECKOUT_STALE).await, Some(Some(json!("main"))));
+    }
+
         release_tx.send(()).unwrap();
         let expected = task.await.unwrap();
         for result in others {
