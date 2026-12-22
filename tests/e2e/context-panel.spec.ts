@@ -936,6 +936,11 @@ test("a live notice reserves room exactly once for the floating card", async ({ 
   // The face occupies the host's right side with its fixed 12px inset during the spring.
   const faceLeft = (host?.x ?? 1280) + (host?.width ?? 0) - 12;
   expect((notice?.x ?? 0) + (notice?.width ?? 0)).toBeLessThanOrEqual(faceLeft - 4);
+  // Both runs end here: one still going would drop its notice over the next test's pane.
+  await expect.poll(async () => {
+    const { sessions } = (await (await page.request.get("/api/sessions")).json()) as { sessions: Array<{ title: string; status: string }> };
+    return sessions.filter((s) => s.title.includes("quiet float notice") && s.status !== "idle").length;
+  }, { timeout: 25_000 }).toBe(0);
 });
 
 test("desktop and portrait columns keep their widgets and share one right slot with work", async ({ page }) => {

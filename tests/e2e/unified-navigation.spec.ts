@@ -114,8 +114,12 @@ test("the inbox names each row's harness, settles and snoozes into folds, and se
   await expect(list.locator(".session").first().getByRole("img", { name: "Pinned" })).toBeVisible();
   await rowAction(page, "a fake session for the inbox", "Unpin");
 
+  // A mark lands once the server has it, and then moves its row to another section, which shuts a menu opened on it before
+  // that: each step waits for the last one's move.
+  await expect(list.getByRole("img", { name: "Pinned" })).toHaveCount(0);
   await quiet(page);
   await rowAction(page, "a fake session for the inbox", "Settle");
+  await expect(list.locator(".session-item", { hasText: "a fake session for the inbox" })).toHaveCount(0);
   await quiet(page);
   await rowAction(page, "a fake b session for the inbox", "Snooze");
   await page.getByRole("menuitem", { name: "For an hour", exact: true }).click();
