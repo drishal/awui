@@ -10,7 +10,7 @@ import type { ChatSnapshot, DelegatedTaskView, RaceSummary, ReviewThread, Second
 import { api, errorText } from "../api.js";
 import { save, load } from "../storage.js";
 import { motionOff } from "../morph.js";
-import { IconAgents, IconChat, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning } from "../icons.js";
+import { IconAgents, IconChat, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning, IconX } from "../icons.js";
 import { chapters, type ChapterMark } from "../chapters.js";
 import { MIN_PROMPTS } from "../turn-spy.js";
 import { buildTurns } from "../turns.js";
@@ -373,7 +373,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
     {detail ? resizer : null}
     <div className="context-top">
       <h2 className="context-eyebrow">Active work</h2>
-      <button type="button" className="icon-btn" aria-label="Close chat context" onClick={closeDetail}><IconStop size={16} /></button>
+      <button type="button" className="icon-btn" aria-label="Close chat context" onClick={closeDetail}><IconX size={16} /></button>
     </div>
     <nav className="context-jumps" aria-label="Jump to section">
       {hasChapters ? <JumpButton icon={<IconMenu size={16} />} chapters label="Jump to chapters" count={chapterItems.length} onClick={() => jump("chapters")} /> : null}
