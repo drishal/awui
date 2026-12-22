@@ -66,7 +66,8 @@ export function jobProgress(items: ChatItem[], busy: boolean): JobProgress | nul
 
 /** The strip's one line: "3 running jobs" with the rest as "1 queued · 1 failed" meta (omp words it done/total; we lead with what's moving). */
 export function jobLine(p: JobProgress): { label: string; meta: string } {
-  const label = p.running > 0 ? `${p.running} running ${p.mode === "background" ? "jobs" : "agents"}` : `${p.queued} queued ${p.mode === "background" ? "jobs" : "agents"}`;
+  const [count, state] = p.running > 0 ? [p.running, "running"] : [p.queued, "queued"];
+  const label = `${count} ${state} ${p.mode === "background" ? "job" : "agent"}${count === 1 ? "" : "s"}`;
   const states = [
     p.queued > 0 && p.running > 0 ? `${p.queued} queued` : "",
     p.done > 0 ? `${p.done}/${p.total} done` : "",
