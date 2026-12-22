@@ -935,7 +935,8 @@ export class OmpAdapter implements HarnessAdapter {
     const problem = this.workspaceProblem(req.cwd);
     if (problem) throw new Error(problem);
     const chat = new OmpLiveChat(this.cliCommand, () => this.env(), req.cwd, req.toolEnv, this.options.args, req.readOnly === true);
-    await chat.start(req.resumeNativeId ?? null);
+    const resumeId = req.resumeNativeId ?? null;
+    await chat.start(resumeId, resumeId ? await this.sessionFile(resumeId) : null);
     return chat;
   }
 
@@ -1000,14 +1001,16 @@ class OmpLiveChat implements LiveChat {
   }
 
   /** Spawn the omp child with its normal tool set (no --tools); stale-child events are ignored. */
-  async start(resumeId: string | null): Promise<void> {
+  async start(resumeId: string | null, file: string | null = null): Promise<void> {
     const generation = ++this.generation;
     // omp ignores an extension tool's prompt guideline, so awui's words go in as its own system-prompt addition.
     const guidance = orchestrationInstructionsFor(this.toolEnv);
     // A read-only chat loads none of awui's own extensions either: it has no use for rewind, a page, or delegating.
     const ours = this.readOnly ? [] : [...rewindExtensionArgs(), ...renderHtmlExtensionArgs(), ...orchestrateExtensionArgs(this.toolEnv)];
     const args = ["--mode", "rpc-ui", ...ours, ...(guidance ? ["--append-system-prompt", guidance] : []), ...this.extraArgs, ...(this.readOnly ? OMP_READ_ONLY_ARGS : []), "--cwd", this.cwd];
-    if (resumeId) args.push("--resume", resumeId);
+    // By its file where awui can see it: omp looks an id up only in the folder it names after the project now,
+    // so a session an older omp filed under another name was "not found".
+    if (resumeId) args.push("--resume", file ?? resumeId);
     const rpc = new OmpRpc(
       this.command,
       args,

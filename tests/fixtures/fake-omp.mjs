@@ -10,7 +10,7 @@
 //   "form"  raise omp 19.1's whole-HTML-form request, then report its data
 // State lives in $FAKE_OMP_STATE (JSON) so separate processes share sessions.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import readline from "node:readline";
 
 const args = process.argv.slice(2);
@@ -24,7 +24,9 @@ function load() {
   }
 }
 function save(state) {
-  writeFileSync(statePath, JSON.stringify(state, null, 2));
+  // Whole or not at all: a test reads this file while the stand-in runs.
+  writeFileSync(`${statePath}.${process.pid}.tmp`, JSON.stringify(state, null, 2));
+  renameSync(`${statePath}.${process.pid}.tmp`, statePath);
 }
 // Like omp: protocol v1 caps a frame at 1 MiB (an oversized response fails);
 // after negotiate_protocol 2, an oversized frame goes out as rpc_chunk slices.
@@ -102,7 +104,8 @@ if (args[0] === "acp") {
       process.exit(2);
     }
   }
-  const resume = flag("--resume");
+  // An id, or the session's file (`<time>_<id>.jsonl`), as the real one takes both.
+  const resume = flag("--resume")?.replace(/^.*_([^_/]+)\.jsonl$/, "$1");
   const state = load();
   state.spawns.push({ args, envPiDir: process.env.PI_CODING_AGENT_DIR ?? null });
   let sessionId = resume;
