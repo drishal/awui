@@ -145,7 +145,8 @@ struct ToolStart{tool_call_id:String,name:String,args:Value}struct ToolEnd{tool_
 impl Shared { fn emit(&self,group:HarnessEventGroup){match group{HarnessEventGroup::Start(t)=>self.send(HarnessEvent::ToolStart{tool_call_id:t.tool_call_id,name:t.name,args:t.args}),HarnessEventGroup::End(t)=>self.send(HarnessEvent::ToolEnd{tool_call_id:t.tool_call_id,output:t.output,is_error:t.is_error,details:t.details}),HarnessEventGroup::Nothing=>{}}} }
 
 /// One configured ACP agent. Fields stay compatible with the existing registry factory.
-pub struct AcpAdapter{pub id:String,pub display_name:String,pub program:String,pub args:Vec<String>,pub env:Vec<(String,String)>,pub auth_method:Option<String>,pub state_dir:Option<PathBuf>,pub home:Option<PathBuf>,live:Arc<Mutex<Vec<std::sync::Weak<Shared>>>>,listing:Arc<Mutex<Option<(std::time::Instant,Vec<SessionRow>)>>>}
+#[derive(Clone)]
+pub struct AcpAdapter{pub id:String,pub display_name:String,pub program:String,pub args:Vec<String>,pub env:Vec<(String,String)>,pub auth_method:Option<String>,pub state_dir:Option<PathBuf>,pub home:Option<PathBuf>,live:Arc<Mutex<Vec<std::sync::Weak<Shared>>>>,listing:Arc<Mutex<Option<(std::time::Instant,Vec<SessionRow>)>>>,relisting:Arc<AtomicBool>}
 impl Default for AcpAdapter{fn default()->Self{Self::with_config("acp","ACP","")}}
 /// Discovery and listing run on the sidebar's request path; an agent that never answers `initialize` must cost seconds, not the
 /// transport's two-minute model-turn bound (a `dsh` that is not in ACP mode stalled every `/api/sessions` for 120 s).
@@ -154,13 +155,13 @@ const LISTING_BOUND:std::time::Duration=std::time::Duration::from_secs(8);
 /// two-minute default cut off any longer turn as if the agent had finished.
 const TURN_BOUND: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 impl AcpAdapter{
-    pub fn with_config(id:&str,name:&str,program:&str)->Self{Self{id:id.into(),display_name:name.into(),program:program.into(),args:vec![],env:vec![],auth_method:None,state_dir:None,home:None,live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None))}}
+    pub fn with_config(id:&str,name:&str,program:&str)->Self{Self{id:id.into(),display_name:name.into(),program:program.into(),args:vec![],env:vec![],auth_method:None,state_dir:None,home:None,live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None)),relisting:Arc::new(AtomicBool::new(false))}}
     pub fn from_agent(agent:&awui_core::user_config::AcpAgentDef,home:&Path,state_dir:&Path)->Self{
         let name=agent.name.as_deref().unwrap_or(&agent.id);
         let command=awui_core::platform::expand_home(&agent.command,home).to_string_lossy().into_owned();
         Self::configured(&agent.id,name,&command,agent.args.clone(),agent.env.clone(),agent.auth_method.clone(),home.to_path_buf(),state_dir.join("acp").join(&agent.id))
     }
-    pub fn configured(id:&str,name:&str,command:&str,args:Vec<String>,env:Vec<(String,String)>,auth_method:Option<String>,home:PathBuf,state_dir:PathBuf)->Self{Self{id:id.into(),display_name:if name.is_empty(){id.into()}else{name.into()},program:command.into(),args,env,auth_method,home:Some(home),state_dir:Some(state_dir),live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None))}}
+    pub fn configured(id:&str,name:&str,command:&str,args:Vec<String>,env:Vec<(String,String)>,auth_method:Option<String>,home:PathBuf,state_dir:PathBuf)->Self{Self{id:id.into(),display_name:if name.is_empty(){id.into()}else{name.into()},program:command.into(),args,env,auth_method,home:Some(home),state_dir:Some(state_dir),live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None)),relisting:Arc::new(AtomicBool::new(false))}}
     pub fn same_agent(&self,agent:&awui_core::user_config::AcpAgentDef)->bool{
         let command=awui_core::platform::expand_home(&agent.command,self.home.as_deref().unwrap_or_else(||Path::new(""))).to_string_lossy().into_owned();
         command==self.program&&agent.args==self.args&&agent.env==self.env&&agent.auth_method==self.auth_method&&agent.name.as_deref().unwrap_or(&agent.id)==self.display_name
@@ -176,6 +177,11 @@ impl AcpAdapter{
     let (year,month,day)=(ymd[0],ymd[1],ymd[2]);let days_from_civil=|y:i64,m:i64,d:i64|{let y=y-(m<=2)as i64;let era=if y>=0{y}else{y-399}/400;let yoe=y-era*400;let doy=(153*(m+if m>2{-3}else{9})+2)/5+d-1;let doe=yoe*365+yoe/4-yoe/100+doy;era*146097+doe-719468};
     Some(days_from_civil(year,month,day)*86_400_000+clock[0] as i64*3_600_000+clock[1] as i64*60_000+(clock.get(2).copied().unwrap_or(0.0)*1000.0)as i64)
 })});}let next=result.get("nextCursor").and_then(Value::as_str);if next.is_none()||next==cursor.as_deref(){break}cursor=next.map(str::to_string);}client.kill();out}
+    async fn relist(&self,cwd:&Path)->Vec<SessionRow>{
+        let rows=self.stored_sessions(cwd).await;
+        if let Ok(mut cached)=self.listing.lock(){*cached=Some((std::time::Instant::now(),rows.clone()))}
+        rows
+    }
     /// Generic ACP does not expose usage without asking the running agent itself.
     pub fn native_usage(&self,_cwd:&Path,_id:&str)->Vec<Value>{Vec::new()}
 }
@@ -208,7 +214,25 @@ impl Adapter for AcpAdapter{
     fn acp_idle(&self)->Option<bool>{Some(self.live.lock().map(|live|live.iter().all(|child|child.upgrade().is_none_or(|child|child.disposed.load(Ordering::SeqCst)))).unwrap_or(false))}
     fn capabilities(&self)->Capabilities{Capabilities{supports_steer:false,supports_follow_up:false,supports_thinking_level:true,supports_compact:false,supports_extensions:false,supports_interactive_requests:true,supports_rename:false,supports_model_selection:true,supports_fork:false,supports_branches:false,supports_read_only_open:false,read_only_harness:false,supports_account_selection:false,supports_handoff:false,supports_rewind:false,supports_html_render:true,supports_queue_edit:false,read_only_steering:false,supports_permission_mode:true,supports_thinking_default:false,supports_agent_selection:false,supports_resume_command:false,jobs_survive_restart:false,supports_project_folders:true,web_only:false}}
     fn replays_on_open(&self)->bool{true}
-    fn recent_sessions(&self,roots:&[PathBuf],limit:usize)->Vec<SessionRow>{let Some(cwd)=roots.first()else{return vec![]};let Some(handle)=tokio::runtime::Handle::try_current().ok()else{return vec![]};let fresh=self.listing.lock().ok().and_then(|cached|cached.as_ref().filter(|(at,rows)|at.elapsed()<if rows.is_empty(){std::time::Duration::from_secs(120)}else{std::time::Duration::from_secs(30)}).map(|(_,rows)|rows.clone()));let rows=match fresh{Some(rows)=>rows,None=>{let rows=tokio::task::block_in_place(||handle.block_on(self.stored_sessions(cwd)));if let Ok(mut cached)=self.listing.lock(){*cached=Some((std::time::Instant::now(),rows.clone()))}rows}};rows.into_iter().take(limit).collect()}
+    fn recent_sessions(&self,roots:&[PathBuf],limit:usize)->Vec<SessionRow>{
+        let Some(cwd)=roots.first()else{return vec![]};
+        let Some(handle)=tokio::runtime::Handle::try_current().ok()else{return vec![]};
+        let kept=self.listing.lock().ok().and_then(|cached|cached.clone());
+        let rows=match kept{
+            Some((at,rows))=>{
+                let age=std::time::Duration::from_secs(if rows.is_empty(){120}else{30});
+                // Asking means starting the agent, which held the whole sidebar's listing back by half a second
+                // twice a minute. The kept rows go out now, and one ask lands behind them.
+                if at.elapsed()>=age && !self.relisting.swap(true,Ordering::SeqCst){
+                    let(agent,cwd)=(self.clone(),cwd.clone());
+                    handle.spawn(async move{agent.relist(&cwd).await;agent.relisting.store(false,Ordering::SeqCst)});
+                }
+                rows
+            }
+            None=>tokio::task::block_in_place(||handle.block_on(self.relist(cwd))),
+        };
+        rows.into_iter().take(limit).collect()
+    }
     fn open(&self,resume:Option<&str>,cwd:&Path,options:OpenChat)->(Box<dyn LiveChat>,UnboundedReceiver<HarnessEvent>){
         let mut env=self.child_env();env.extend(options.tool_env.clone().unwrap_or_default());
         match Client::spawn_with_env(&self.program,&self.args,cwd,&env){
@@ -320,6 +344,23 @@ mod tests {
     #[test]fn initialize_reads_auth_and_resume_shapes(){let probe=probe_from(&json!({"agentInfo":{"title":"Fake ACP","version":"0.9.1"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"mcpCapabilities":{"http":true},"sessionCapabilities":{"list":{}}},"authMethods":[{"id":"api-key"}]}));assert!(probe.load_session&&probe.list_sessions&&probe.image&&probe.mcp_http);assert_eq!(probe.auth_methods,["api-key"]);}
     #[test]fn modes_are_bounded_in_the_config(){let modes=modes_from(&json!({"currentModeId":"default","availableModes":[{"id":"default","name":"Default","description":"Ask"},{"id":"yolo","name":"Auto"}]})).unwrap();assert_eq!(modes["current"],"default");assert_eq!(modes["available"].as_array().unwrap().len(),2);}
     #[test]fn grouped_flat_options_become_one_model_list(){let map=options_from(&json!([{"id":"model","category":"model","currentValue":"a","options":[{"group":"x","options":[{"value":"a","name":"A"}]},{"options":[{"value":"b"}]}]},{"id":"verbose","type":"boolean","currentValue":true}]));assert_eq!(models_from(&map,"x").iter().map(|m|m["key"].as_str().unwrap()).collect::<Vec<_>>(),["a","b"]);}
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_old_listing_goes_out_at_once_and_is_reread_behind() {
+        let fixture = extension_file("../tests/fixtures/fake-acp.mjs");
+        let scratch = crate::testing::Scratch::new("acp-relist");
+        let adapter = AcpAdapter::configured("acp", "Fake ACP", "node", vec![fixture.to_string_lossy().into()], vec![("FAKE_ACP_STATE".into(), scratch.path.join("state.json").to_string_lossy().into())], None, scratch.path.clone(), scratch.path.join("state"));
+        let long_ago = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(300)).unwrap();
+        let old = SessionRow { native_id: "old".into(), title: "Old".into(), cwd: None, updated_at: None };
+        *adapter.listing.lock().unwrap() = Some((long_ago, vec![old]));
+        let rows = adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10);
+        assert_eq!(rows.iter().map(|row| row.native_id.as_str()).collect::<Vec<_>>(), ["old"]);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while adapter.listing.lock().unwrap().as_ref().unwrap().0 == long_ago {
+            assert!(std::time::Instant::now() < end, "nothing reread the listing");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10).iter().all(|row| row.native_id != "old"));
+    }
     #[tokio::test]async fn the_scripted_agent_completes_a_full_session_and_resume(){let fixture=extension_file("../tests/fixtures/fake-acp.mjs");assert!(fixture.exists());let scratch=crate::testing::Scratch::new("acp-full");let state=scratch.path.join("state.json");let adapter=AcpAdapter::configured("acp","Fake ACP","node",vec![fixture.to_string_lossy().to_string()],vec![("FAKE_ACP_STATE".into(),state.to_string_lossy().to_string())],None,scratch.path.clone(),scratch.path.join("state"));let(chats,workspace)=(crate::chats::Chats::new(),awui_core::workspaces::WorkspaceInfo{id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(),direnv:None});let chat=chats.create(&adapter,workspace.clone());chat.send("tool diff");let end=std::time::Instant::now()+std::time::Duration::from_secs(10);while chat.status()!=crate::chats::Status::Idle&&std::time::Instant::now()<end{tokio::time::sleep(std::time::Duration::from_millis(20)).await;}assert_eq!(chat.status(),crate::chats::Status::Idle);let tools=chat.items().into_iter().filter(|i|i["kind"]=="tool").collect::<Vec<_>>();assert_eq!(tools.len(),2);assert_eq!(tools[0]["category"],"read");assert_eq!(tools[1]["category"],"edit");assert_eq!(tools[1]["diffStat"]["added"],1);let native=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();let(live,mut events)=adapter.open(Some(&native),&scratch.path,crate::types::OpenChat::default());assert_eq!(live.native_id(),native);let end=std::time::Instant::now()+std::time::Duration::from_secs(5);while std::time::Instant::now()<end{match events.try_recv(){Ok(HarnessEvent::Session{native_id})=>{assert_eq!(native_id,native);break},Ok(_)=>{},Err(tokio::sync::mpsc::error::TryRecvError::Empty)=>tokio::time::sleep(std::time::Duration::from_millis(20)).await,Err(_)=>panic!("closed")}}let history=live.history();assert!(history.iter().any(|i|i["text"]=="first answer"));}
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_reference_only_attachment_obeys_the_initial_image_capability() {
