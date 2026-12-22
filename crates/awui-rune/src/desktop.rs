@@ -166,11 +166,12 @@ pub fn start() -> Result<Option<Shell>, String> {
 /// What a fresh listing says that a person away from the window would want to hear: a session that was working and
 /// now is not ("finished"), and one that started asking. Rows are matched by session id; a new row says nothing.
 pub fn alerts(old: &[Row], new: &[Row]) -> Vec<(String, String)> {
+    let previous_states: std::collections::HashMap<&str, RowState> = old.iter().map(|row| (row.id.as_str(), row.state)).collect();
     let mut out = Vec::new();
     for row in new.iter().filter(|r| !r.id.is_empty()) {
-        let Some(before) = old.iter().find(|o| o.id == row.id) else { continue };
+        let Some(previous) = previous_states.get(row.id.as_str()).copied() else { continue };
         let title = if row.title.is_empty() { "A chat".to_string() } else { row.title.clone() };
-        match (before.state, row.state) {
+        match (previous, row.state) {
             (prev, RowState::Asking) if prev != RowState::Asking => out.push((title, "Needs your answer".to_string())),
             (RowState::Working, RowState::Done | RowState::Idle) => out.push((title, "Finished".to_string())),
             _ => {}

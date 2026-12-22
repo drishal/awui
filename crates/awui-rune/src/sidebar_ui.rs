@@ -111,16 +111,24 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
     // One virtual list holds the heads and the rows together, so a folded section keeps its head. It is one
     // roving focus group (`focus_group`): Tab lands on the list once and the arrows walk it, which is what keeps
     // 300 rows from being 300 Tab stops.
-    // The list is computed once per view and shared by the row callbacks. `items` walks every session the server
-    // listed (dates parsed, titles flattened, rows rebuilt), and layout calls the height callback for every item and
-    // the key and build callbacks for every row shown: calling `items` in each one cost dozens of full passes a frame.
-    // The element tree is rebuilt whenever state changes, so the captured list always matches the `&State` passed in.
-    let items = std::rc::Rc::new(crate::session_nav::items(s));
-    let count = items.len();
-    let counts = crate::session_nav::tail_counts(s);
-    let tail_rows = [counts.snoozed, counts.settled, counts.archived].into_iter().filter(|count| *count > 0).count();
-    let (key_items, build_items, height_items) = (items.clone(), items.clone(), items);
-    let list = if unified { unified_list(s) } else if s.team.sidebar { crate::team_ui::sidebar(s) } else {
+    let mut classic_list_empty = false;
+    let list = if unified {
+        unified_list(s)
+    } else if s.team.sidebar {
+        classic_list_empty = crate::session_nav::items(s).is_empty();
+        crate::team_ui::sidebar(s)
+    } else {
+        // The list is computed once per view and shared by the row callbacks. `items` walks every session the server
+        // listed (dates parsed, titles flattened, rows rebuilt), and layout calls the height callback for every item and
+        // the key and build callbacks for every row shown: calling `items` in each one cost dozens of full passes a frame.
+        // The element tree is rebuilt whenever state changes, so the captured list always matches the `&State` passed in.
+        let model = crate::session_nav::sidebar_model(s);
+        let items = std::rc::Rc::new(model.items);
+        let count = items.len();
+        classic_list_empty = count == 0;
+        let counts = model.counts;
+        let tail_rows = [counts.snoozed, counts.settled, counts.archived].into_iter().filter(|count| *count > 0).count();
+        let (key_items, build_items, height_items) = (items.clone(), items.clone(), items);
         col().key("sessions-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(
             col()
                 .key("sessions-rows")
@@ -149,7 +157,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                         Some(ListItem::ProjectDate(label)) => views::project_date_head(s, label),
                         Some(ListItem::RecentDivider(label, count, shown)) => date_head(s, label, count, shown),
                         Some(ListItem::ProjectMore(count)) | Some(ListItem::ShowMore(count)) => show_more(s, count),
-                        Some(ListItem::Tail) => tail(s),
+                        Some(ListItem::Tail) => tail(s, &counts),
                         None => el(),
                     },
                 )
@@ -211,7 +219,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         // Classic navigation adds nothing between search and list when it has nothing to show: an empty
         // placeholder in the column still costs a gap, which read as an empty band above "Yesterday".
         shell = shell.child(search);
-        if !s.nav.query.text.trim().is_empty() && count == 0 {
+        if !s.nav.query.text.trim().is_empty() && classic_list_empty {
             shell = shell.child(crate::classic_sidebar::empty(s));
         }
         if let Some(bar) = crate::browse_ui::bulk_bar(s) {

@@ -295,9 +295,8 @@ pub fn date_head(s: &State, label: String, count: usize, shown: usize) -> El {
 }
 
 /// Recent's three quiet tails are individually reversible; they do not belong to the sidebar's hide filters.
-pub fn tail(s: &State) -> El {
+pub fn tail(s: &State, counts: &awui_view::session_groups::PlaceCounts) -> El {
     let t = &s.theme;
-    let counts = crate::session_nav::tail_counts(s);
     let mut list = col().key("recent-tail").w_full().px(10.0);
     for (kind, count, glyph) in [("snoozed", counts.snoozed, icons::CLOCK), ("settled", counts.settled, icons::CHECK), ("archived", counts.archived, icons::ARCHIVE)] {
         if count == 0 { continue; }

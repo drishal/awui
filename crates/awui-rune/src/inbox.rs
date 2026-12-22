@@ -162,10 +162,12 @@ pub fn inbox_for(overview: &SessionsOverview, now_ms: f64, computer: Option<&str
         }
     }
     // Unified skips ordinary local sessions never worked in here. Classic still needs every row addressable.
+    let seen: std::collections::HashSet<&str> = out.rows.iter().map(|row| row.id.as_str()).collect();
     let mut extra: Vec<&ProjectSession> = sessions.iter().filter(|session| {
         (session.archived == Some(true) || (session.computer.is_none() && session.inbox != Some(true) && session.pinned != Some(true)))
-            && !out.rows.iter().any(|row| row.id == session.id)
+            && !seen.contains(session.id.as_str())
     }).collect();
+    drop(seen);
     extra.sort_by(|a, b| recency(b).total_cmp(&recency(a)));
     for session in extra {
         let state = if session.asking == Some(true) { crate::feed::RowState::Asking } else if session.settled == Some(true) { crate::feed::RowState::Done } else { crate::feed::RowState::Idle };

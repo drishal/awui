@@ -69,6 +69,7 @@ pub fn apply_arrivals(stack: &mut Stack, before: &[Row], rows: &[Row], open_chat
         // The first listing establishes a baseline: everything in it is old, not an arrival.
         return;
     }
+    let previous_states: std::collections::HashMap<&str, RowState> = before.iter().map(|row| (row.id.as_str(), row.state)).collect();
     for row in rows {
         if row.id.is_empty() {
             continue;
@@ -77,7 +78,7 @@ pub fn apply_arrivals(stack: &mut Stack, before: &[Row], rows: &[Row], open_chat
         if focused {
             continue;
         }
-        let previous = before.iter().find(|o| o.id == row.id).map(|o| o.state);
+        let previous = previous_states.get(row.id.as_str()).copied();
         let Some(arrival) = row_arrival(previous, row.state) else { continue };
         let (verb, kind) = match arrival {
             Arrival::Asking => ("needs you", Kind::Warn),

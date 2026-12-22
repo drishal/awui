@@ -35,6 +35,8 @@ mod job_ui;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod perf_bench_tests;
+#[cfg(test)]
 mod composer_prompts_tests;
 #[cfg(test)]
 mod composer_keys_tests;
@@ -3113,8 +3115,9 @@ impl State {
         let open_chat_id = self.session.as_ref().map(|s| s.chat_id.clone());
         // A background tab whose run just finished takes its unread dot (the web's markUnread),
         // on the same Working-to-settled transition the dock's arrival card reads.
+        let previous_states: std::collections::HashMap<&str, crate::feed::RowState> = self.rows.iter().map(|row| (row.id.as_str(), row.state)).collect();
         let finished = rows.iter().filter_map(|row| {
-            let prev = self.rows.iter().find(|o| o.id == row.id).map(|o| o.state);
+            let prev = previous_states.get(row.id.as_str()).copied();
             toasts::row_arrival(prev, row.state).filter(|a| *a == toasts::Arrival::Finished).map(|_| row.id.clone())
         }).collect::<Vec<_>>();
         if !finished.is_empty() { self.tab_lifecycle.mark_finished(&finished); }

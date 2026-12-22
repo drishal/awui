@@ -2,7 +2,7 @@
 //! Needs-you, working, and pinned rows live above this list. Calendar headings carry their whole
 //! bucket's count as well as the portion one page draws, so paging never misstates what it hides.
 
-use crate::session_groups::{GroupOptions, Place, ProjectSession, SessionsOverview, date_group, is_trunk_branch, place_of, recency, visible_sessions};
+use crate::session_groups::{GroupOptions, Place, ProjectSession, SessionsOverview, date_group, is_trunk_branch, place_of, recency};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -66,28 +66,34 @@ pub fn recent_rows(overview: &SessionsOverview, opts: &RecentOptions, limit: usi
     let now = opts.now.unwrap_or(0.0);
     let week_starts_on = opts.week_starts_on.unwrap_or(1);
     let offset = opts.utc_offset_ms.unwrap_or(0.0);
-    let mut list = visible_sessions(overview, opts).into_iter().filter(|s| in_flat_list(s, opts, searching)).collect::<Vec<_>>();
-    list.sort_by(|a, b| recency(b).total_cmp(&recency(a)));
+    let q = opts.query.trim().to_lowercase();
+    let mut list: Vec<(f64, &ProjectSession)> = overview.sessions.iter()
+        .filter(|s| (opts.harness_id.as_deref() == Some("all") || Some(s.harness_id.as_str()) == opts.harness_id.as_deref())
+            && (q.is_empty() || s.title.to_lowercase().contains(&q))
+            && in_flat_list(s, opts, searching))
+        .map(|s| (recency(s), s))
+        .collect();
+    list.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut counts = BTreeMap::<String, usize>::new();
-    for session in &list {
-        *counts.entry(date_group(recency(session), now, week_starts_on, offset).key).or_default() += 1;
+    for (at, _) in &list {
+        *counts.entry(date_group(*at, now, week_starts_on, offset).key).or_default() += 1;
     }
     let mut rows = Vec::new();
     let mut drawn = BTreeMap::<String, usize>::new();
     let mut hidden = 0;
     let mut key = String::new();
-    for (index, session) in list.into_iter().enumerate() {
+    for (index, (at, session)) in list.iter().enumerate() {
         if index >= limit {
             hidden += 1;
             continue;
         }
-        let group = date_group(recency(&session), now, week_starts_on, offset);
+        let group = date_group(*at, now, week_starts_on, offset);
         if group.key != key {
             key = group.key.clone();
             rows.push(RecentRow::Divider { key: key.clone(), label: group.label, count: counts.get(&key).copied().unwrap_or(0), shown: 0 });
         }
         *drawn.entry(group.key).or_default() += 1;
-        rows.push(RecentRow::Session { tag: project_tag(overview, &session), s: session });
+        rows.push(RecentRow::Session { tag: project_tag(overview, session), s: (*session).clone() });
     }
     for row in &mut rows {
         if let RecentRow::Divider { key, shown, .. } = row { *shown = drawn.get(key).copied().unwrap_or(0); }

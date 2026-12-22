@@ -197,6 +197,17 @@ fn external_marks_move_immediately_even_during_row_hover() {
 
 
 #[test]
+fn a_snooze_that_ends_places_its_row_without_a_new_listing() {
+    let mut s = state();
+    s.sessions.sessions[5].snoozed_until = Some((wall_ms() + 80.0) as _);
+    unified_sidebar::refresh_places(&mut s, 1.0);
+    assert!(!s.nav.unified_places.iter().any(|(id, _)| id == "demo-5"));
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    unified_sidebar::refresh_places(&mut s, 1.1);
+    assert!(s.nav.unified_places.iter().any(|(id, place)| id == "demo-5" && place == "idle"));
+}
+
+#[test]
 fn unified_listing_rebuild_keeps_done_rows_outside_the_classic_quick_filter() {
     let mut s = state();
     s.prefs.set_flag("inboxGrouped", false);

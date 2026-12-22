@@ -19,12 +19,19 @@ const POINTER_HOLD_SECONDS: f64 = 0.65;
 pub(crate) fn enabled(s: &State) -> bool { s.prefs.value("unifiedNavigation").as_bool().unwrap_or_else(|| s.prefs.flag("unifiedSessions")) }
 pub(crate) fn grouped(s: &State) -> bool { s.prefs.flag("inboxGrouped") }
 
+fn active_inputs(s: &State) -> (Option<&str>, bool) {
+    let active = s.session.as_ref().map(|session| session.chat_id.as_str());
+    let active_id = active.and_then(|active| s.rows.iter().find(|row| row.live_chat.as_deref() == Some(active)).map(|row| row.id.as_str()));
+    let active_working = s.working || s.turns.iter().any(|turn| turn.running);
+    (active_id, active_working)
+}
+
 /// The active chat is fresher than an overview whose next delta is still in flight.
 pub(crate) fn sections(s: &State) -> InboxSections {
-    let active = s.session.as_ref().map(|session| session.chat_id.as_str());
+    let (active_id, active_working) = active_inputs(s);
     inbox_sections_with(&s.sessions.sessions, crate::wall_ms(), |session: &ProjectSession| {
-        if s.rows.iter().find(|row| row.id == session.id).and_then(|row| row.live_chat.as_deref()).filter(|live| Some(*live) == active).is_some() {
-            s.working || s.turns.iter().any(|turn| turn.running)
+        if Some(session.id.as_str()) == active_id {
+            active_working
         } else {
             awui_view::session_groups::is_working(session.status.as_ref())
         }
@@ -35,65 +42,120 @@ fn fallbacks(s: &State) -> Vec<(String, String)> {
     inbox_places(&sections(s)).into_iter().map(|row| (row.id, row.place)).collect()
 }
 
+/// Everything `sections` reads to place a row, the wall clock's answer about a snooze included (`refresh_places` is
+/// handed the frame clock, in seconds, which says nothing about when a snooze ends).
+fn place_signature(s: &State, active_id: Option<&str>, active_working: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let now = crate::wall_ms();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    active_id.hash(&mut h);
+    active_working.hash(&mut h);
+    for session in &s.sessions.sessions {
+        session.id.hash(&mut h);
+        session.updated_at.hash(&mut h);
+        awui_view::session_groups::is_working(session.status.as_ref()).hash(&mut h);
+        session.asking.hash(&mut h);
+        session.settled.hash(&mut h);
+        session.pinned.hash(&mut h);
+        session.snoozed_until.hash(&mut h);
+        session.snoozed_until.is_some_and(|at| at as f64 > now).hash(&mut h);
+        session.archived.hash(&mut h);
+        session.inbox.hash(&mut h);
+        session.live_chat_id.hash(&mut h);
+    }
+    h.finish()
+}
 
 /// Update remembered identities and places, never the underlying server rows.
 /// Hover focus and explicit marks share the web's holding and immediate-move rules.
 pub(crate) fn refresh_places(s: &mut State, now: f64) {
-    let actual = fallbacks(s);
     let marks = mark_signature(&s.sessions.sessions);
-    let holding = marks == s.nav.unified_marks && (s.nav.unified_focus || s.nav.unified_hover_since.is_some_and(|since| now - since < POINTER_HOLD_SECONDS));
-    let ordered_ids = stable_order(&s.nav.unified_places.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), &actual.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), holding);
-    let next = held_places(&s.nav.unified_places, &actual_ids(&actual), holding);
-    if next != s.nav.unified_places {
-        s.nav.unified_places = ordered_ids.into_iter().filter_map(|id| next.iter().find(|(other, _)| other == &id).cloned()).collect();
+    let holding = Some(marks) == s.nav.unified_marks && (s.nav.unified_focus || s.nav.unified_hover_since.is_some_and(|since| now - since < POINTER_HOLD_SECONDS));
+    let (active_id, active_working) = active_inputs(s);
+    let sig = place_signature(s, active_id, active_working);
+    if Some(sig) == s.nav.unified_sig && holding == s.nav.unified_hold {
+        return;
     }
-    s.nav.unified_marks = marks;
+    let actual = fallbacks(s);
+    if !holding {
+        if actual != s.nav.unified_places {
+            s.nav.unified_places = actual;
+        }
+    } else {
+        let ordered_ids = stable_order(&s.nav.unified_places.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), &actual.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), holding);
+        let next = held_places(&s.nav.unified_places, &actual_ids(&actual), holding);
+        if next != s.nav.unified_places {
+            s.nav.unified_places = ordered_ids.into_iter().filter_map(|id| next.iter().find(|(other, _)| other == &id).cloned()).collect();
+        }
+    }
+    s.nav.unified_marks = Some(marks);
+    s.nav.unified_sig = Some(sig);
+    s.nav.unified_hold = holding;
 }
 
 fn actual_ids(actual: &[(String, String)]) -> Vec<awui_view::unified_navigation::InboxRowPlace> {
     actual.iter().map(|(id, place)| awui_view::unified_navigation::InboxRowPlace { id: id.clone(), place: place.clone() }).collect()
 }
 
-pub(crate) fn mark_signature(sessions: &[ProjectSession]) -> String {
-    sessions.iter().filter(|session| matches!(session.pinned, Some(true)) || matches!(session.settled, Some(true)) || session.snoozed_until.is_some() || matches!(session.archived, Some(true)))
-        .map(|session| format!("{}:{}:{}/{:?}/{:?}", session.id, session.pinned.unwrap_or(false), session.settled.unwrap_or(false), session.snoozed_until, session.archived.unwrap_or(false))).collect::<Vec<_>>().join("\0")
+pub(crate) fn mark_signature(sessions: &[ProjectSession]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for session in sessions {
+        if matches!(session.pinned, Some(true)) || matches!(session.settled, Some(true)) || session.snoozed_until.is_some() || matches!(session.archived, Some(true)) {
+            session.id.hash(&mut h);
+            session.pinned.unwrap_or(false).hash(&mut h);
+            session.settled.unwrap_or(false).hash(&mut h);
+            session.snoozed_until.hash(&mut h);
+            session.archived.unwrap_or(false).hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 /// The marks route confirms deliberate changes into the listing just like web props changing under a held row.
 pub(crate) fn note_marks(s: &mut State, ids: &[String]) {
     s.nav.unified_places.retain(|(id, _)| !ids.contains(id));
-    s.nav.unified_marks.clear();
+    s.nav.unified_marks = None;
+    s.nav.unified_sig = None;
+    s.nav.unified_hold = false;
 }
 
 fn groups(s: &State) -> [Vec<ProjectSession>; 6] {
     use std::collections::HashMap;
     let actual = sections(s);
-    let preferred = s.nav.unified_places.iter().map(|(id, place)| (id.clone(), place.clone())).collect::<HashMap<_, _>>();
-    let actual_places = inbox_places(&actual).into_iter().map(|place| (place.id, place.place)).collect::<HashMap<_, _>>();
-    let place = |id: &str| preferred.get(id).map(String::as_str).or_else(|| actual_places.get(id).map(String::as_str)).unwrap_or("idle");
-    let held = |rows: &[ProjectSession], key: &str| rows.iter().filter(|session| place(&session.id) == key).cloned().collect::<Vec<_>>();
-    let mut placed = [
-        held(&actual.pinned, "pinned"), held(&actual.needs, "needs"), held(&actual.working, "working"), actual.done, held(&actual.idle, "idle"), actual.snoozed,
-    ];
-    let order = s.nav.unified_places.iter().enumerate().map(|(index, (id, _))| (id.clone(), index)).collect::<HashMap<_, _>>();
-    for rows in &mut placed { rows.sort_by_key(|session| order.get(&session.id).copied().unwrap_or(usize::MAX)); }
+    let preferred: HashMap<&str, &str> = s.nav.unified_places.iter().map(|(id, place)| (id.as_str(), place.as_str())).collect();
+    let order: HashMap<&str, usize> = s.nav.unified_places.iter().enumerate().map(|(index, (id, _))| (id.as_str(), index)).collect();
+    fn place_held(placed: &mut [Vec<ProjectSession>; 6], rows: Vec<ProjectSession>, key: &str, preferred: &std::collections::HashMap<&str, &str>) {
+        for session in rows {
+            let target = preferred.get(session.id.as_str()).copied().unwrap_or(key);
+            let slot = match target { "pinned" => 0, "needs" => 1, "working" => 2, "idle" => 4, _ => continue };
+            placed[slot].push(session);
+        }
+    }
+    let mut placed: [Vec<ProjectSession>; 6] = Default::default();
+    place_held(&mut placed, actual.pinned, "pinned", &preferred);
+    place_held(&mut placed, actual.needs, "needs", &preferred);
+    place_held(&mut placed, actual.working, "working", &preferred);
+    placed[3] = actual.done;
+    place_held(&mut placed, actual.idle, "idle", &preferred);
+    placed[5] = actual.snoozed;
+    for rows in &mut placed { rows.sort_by_key(|session| order.get(session.id.as_str()).copied().unwrap_or(usize::MAX)); }
     // Grouping now reads the category map once, not all categories for every row.
     placed
 }
 
-fn row_index(s: &State, session: &ProjectSession) -> Option<usize> {
-    s.rows.iter().position(|row| row.id == session.id)
-}
 /// Grouped mode puts all active rows in their project, including done rows; Snoozed keeps its own foot fold.
 pub(crate) fn projected_items(s: &State) -> Vec<UnifiedItem> {
+    let row_of: std::collections::HashMap<&str, usize> = s.rows.iter().enumerate().map(|(index, row)| (row.id.as_str(), index)).collect();
+    let row_index = |session: &ProjectSession| row_of.get(session.id.as_str()).copied();
     let [pinned, needs, working, done, idle, snoozed] = groups(s);
     if grouped(s) {
         let top = [pinned, needs, working, done, idle].into_iter().flatten().collect::<Vec<_>>();
-        let mut out = grouped_projects(s, &top);
+        let mut out = grouped_projects(s, &top, &row_of);
         if !snoozed.is_empty() {
             out.push(UnifiedItem::Head("Snoozed".into(), snoozed.len()));
             if !crate::sidebar_ui::section_open(s, "inboxSnoozedOpen") { return out; }
-            out.extend(snoozed.iter().filter_map(|session| row_index(s, session)).map(UnifiedItem::Session));
+            out.extend(snoozed.iter().filter_map(|session| row_index(session)).map(UnifiedItem::Session));
         }
         return out;
     }
@@ -104,20 +166,20 @@ pub(crate) fn projected_items(s: &State) -> Vec<UnifiedItem> {
         out.push(UnifiedItem::Head(name.into(), if name == "Done" { rows.len().min(s.done_limit) } else { rows.len() }));
         if !crate::sidebar_ui::section_open(s, pref) { continue; }
         if name == "Done" {
-            out.extend(rows.iter().take(s.done_limit).filter_map(|session| row_index(s, session)).map(UnifiedItem::Session));
+            out.extend(rows.iter().take(s.done_limit).filter_map(|session| row_index(session)).map(UnifiedItem::Session));
             let remaining = rows.len().saturating_sub(s.done_limit).min(DONE_STEP);
             if remaining > 0 { out.push(UnifiedItem::DoneMore(remaining)); }
         } else {
-            out.extend(rows.iter().filter_map(|session| row_index(s, session)).map(UnifiedItem::Session));
+            out.extend(rows.iter().filter_map(|session| row_index(session)).map(UnifiedItem::Session));
         }
     }
     out
 }
 
-fn grouped_projects(s: &State, sessions: &[ProjectSession]) -> Vec<UnifiedItem> {
+fn grouped_projects(s: &State, sessions: &[ProjectSession], row_of: &std::collections::HashMap<&str, usize>) -> Vec<UnifiedItem> {
     let mut out = Vec::new();
     for project in awui_view::unified_navigation::inbox_by_project(sessions) {
-        let rows = project.sessions.iter().filter_map(|session| row_index(s, session)).collect::<Vec<_>>();
+        let rows = project.sessions.iter().filter_map(|session| row_of.get(session.id.as_str()).copied()).collect::<Vec<_>>();
         if rows.is_empty() { continue; }
         out.push(UnifiedItem::Project(project.workspace_id.clone(), rows.len()));
         if !s.nav.project_folds.contains(&project.workspace_id) { out.extend(rows.into_iter().map(UnifiedItem::Session)); }
