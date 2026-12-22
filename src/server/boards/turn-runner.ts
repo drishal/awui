@@ -183,12 +183,13 @@ export class TurnRunner {
       onStatus: () => undefined,
       onRequest: (request) => {
         host.addPending({ id: request.id, turnId: host.active.view.id, memberId: args.member.id, invocationId, request });
-        void host.updateTurn("waiting_for_user");
+        // Nobody awaits these two status writes, and the next one repeats them: a failed save is not the run's.
+        void host.updateTurn("waiting_for_user").catch(() => undefined);
         host.notify("ask", host.room.name, `@${args.member.handle} asks: ${request.title}`, request);
       },
       onRequestResolved: (requestId, outcome, denialReason) => {
         host.removePending(requestId, outcome, denialReason);
-        if (host.pendingCount() === 0) void host.updateTurn("running");
+        if (host.pendingCount() === 0) void host.updateTurn("running").catch(() => undefined);
       },
       onNativeSession: (native) => host.persistNative(args.member.id, native),
     };
