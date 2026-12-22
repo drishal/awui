@@ -22,6 +22,7 @@ pub mod idempotency;
 pub mod invites;
 pub mod limits;
 mod memory_routes;
+pub mod model_catalog;
 mod memory_tools;
 pub mod network;
 pub mod notify;

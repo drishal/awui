@@ -449,6 +449,8 @@ pub trait Adapter: Send + Sync {
     fn usage_limits(&self) -> Option<serde_json::Value> { None }
     /// Project-scoped models and primary agents for a start screen, before a chat exists.
     fn project_catalog(&self, _cwd: &std::path::Path) -> Option<serde_json::Value> { None }
+    /// Drop any model list held in memory, so the next `project_catalog` asks the harness (the picker's Refresh).
+    fn forget_models(&self) {}
     /// Stored provider accounts as opaque provider/index pairs, never identities or tokens.
     /// None means this harness cannot select one; the live-chat pin gate then says unsupported.
     fn accounts(&self, _cwd: &std::path::Path) -> Option<Vec<serde_json::Value>> { None }

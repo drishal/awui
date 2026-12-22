@@ -121,6 +121,8 @@ struct Inner {
     handovers: crate::handover::Handovers,
     /// Projects' icon picks, and what each folder holds (project_icons.rs).
     project_icons: crate::project_icons::ProjectIcons,
+    /// The start screen's models per harness and project, kept across restarts (model_catalog.rs).
+    model_catalog: crate::model_catalog::ModelCatalog,
     /// Side chats' durable records (side_chats.rs).
     side_chats: crate::side_chats::SideChats,
     /// herdr's panes, when the integration is on: its socket, read quietly.
@@ -309,6 +311,7 @@ impl AppState {
 
                 handoff_writers: std::sync::Mutex::new(std::collections::HashMap::new()),
                 session_orders: crate::session_order::SessionOrders::open(&state_dir),
+                model_catalog: crate::model_catalog::ModelCatalog::open(Some(state_dir.join("start-catalog.json"))),
                 handovers,
                 project_icons,
                 side_chats,
@@ -697,6 +700,18 @@ impl AppState {
         self.inner.adapters.read().map(|adapters| adapters.clone()).unwrap_or_default()
     }
 
+    /// The harnesses worth asking for a model list before anyone looks: installed, and on in Settings.
+    pub fn catalog_adapters(&self) -> Vec<std::sync::Arc<dyn awui_harness::types::Adapter>> {
+        let off = self.user_config().map(|read| read.config.harnesses_off).unwrap_or_default();
+        let unavailable = self.harnesses().into_iter().filter(|status| !status.available).map(|status| status.id).collect::<Vec<_>>();
+        self.adapters().into_iter()
+            .filter(|adapter| !off.iter().any(|id| id == adapter.id()) && !unavailable.iter().any(|id| id == adapter.id()))
+            .collect()
+    }
+
+    /// Bring the kept model lists up to date behind startup (model_catalog.rs).
+    pub fn warm_model_catalog(&self) { self.inner.model_catalog.warm_saved(self.catalog_adapters()) }
+
     /// A saved ACP list replaces idle adapters only; live chats never lose their writer.
     pub fn sync_acp_agents(&self, saved: &[awui_core::user_config::AcpAgentDef]) -> Vec<String> {
         let mut adapters = self.adapters();
@@ -755,6 +770,12 @@ pub fn build_app(
     // parents' lists are re-read on a short clock, so a rail never says Running while the
     // child waits on the person, and a settle reaches the rail without a reload.
     if tokio::runtime::Handle::try_current().is_ok() {
+        let warming = state.clone();
+        tokio::spawn(async move {
+            // After the first page has loaded: each ask is a harness starting.
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            warming.warm_model_catalog();
+        });
         let refresher = state.clone();
         tokio::spawn(async move {
             loop {
@@ -2276,6 +2297,8 @@ async fn set_session_order(State(state): State<AppState>, req: Request) -> Respo
 /// folders, while a per-workspace load lock shares a cold read rather than serializing all git.
 const CHECKOUT_FANOUT: usize = 8;
 const CHECKOUT_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+/// Past this a reading is too old to show at all, and the listing waits for a new one.
+const CHECKOUT_STALE: std::time::Duration = std::time::Duration::from_secs(600);
 async fn checkouts_json(projects: &[WorkspaceInfo]) -> Value {
     bounded_checkouts(projects, |path: std::path::PathBuf| async move { checkout_of(&path).await }).await
 }
@@ -2297,8 +2320,6 @@ where
             let folder = std::path::PathBuf::from(&workspace.path);
             let read = read.clone();
             jobs.spawn(async move { (id, read(folder).await) });
-/// Past this a reading is too old to show at all, and the listing waits for a new one.
-const CHECKOUT_STALE: std::time::Duration = std::time::Duration::from_secs(600);
         }
         let Some(done) = jobs.join_next().await else { break };
         // A read that panicked costs its own project's checkouts, never the whole listing.
@@ -2357,7 +2378,24 @@ async fn checkout_of(folder: &std::path::Path) -> Option<Value> {
             load: tokio::sync::Mutex::new(()),
         }))).1.clone()
     };
+    // The sidebar asks every few seconds, and rereading every project's checkout held one listing in thirty
+    // back by most of a second. A slightly old answer goes out at once and the reread lands behind it.
+    if kept_checkout(&entry, CHECKOUT_TTL).await.is_none()
+        && let Some(value) = kept_checkout(&entry, CHECKOUT_STALE).await
+    {
+        if entry.load.try_lock().is_ok() {
+            tokio::spawn(async move { fresh_checkout(&entry, |path| async move { read_checkout(&path).await }).await });
+        }
+        return value;
+    }
     fresh_checkout(&entry, |path| async move { read_checkout(&path).await }).await
+}
+
+/// The kept reading, when it is younger than `age` (its own `None` is a folder outside git).
+async fn kept_checkout(entry: &CheckoutEntry, age: std::time::Duration) -> Option<Option<Value>> {
+    entry.entry.lock().await.as_ref()
+        .filter(|cached| cached.at.elapsed() < age && entry.id == awui_core::workspaces::workspace_id(&entry.root))
+        .map(|cached| cached.value.clone())
 }
 
 async fn fresh_checkout<F, Fut>(entry: &CheckoutEntry, read: F) -> Option<Value>
@@ -2371,26 +2409,9 @@ where
     if let Some(cached) = cached.as_ref()
         && cached.at.elapsed() < CHECKOUT_TTL
     {
-    // The sidebar asks every few seconds, and rereading every project's checkout held one listing in thirty
-    // back by most of a second. A slightly old answer goes out at once and the reread lands behind it.
-    if kept_checkout(&entry, CHECKOUT_TTL).await.is_none()
-        && let Some(value) = kept_checkout(&entry, CHECKOUT_STALE).await
-    {
-        if entry.load.try_lock().is_ok() {
-            tokio::spawn(async move { fresh_checkout(&entry, |path| async move { read_checkout(&path).await }).await });
-        }
-        return value;
-    }
         return cached.value.clone();
     }
     let value = read(entry.root.clone()).await;
-/// The kept reading, when it is younger than `age` (its own `None` is a folder outside git).
-async fn kept_checkout(entry: &CheckoutEntry, age: std::time::Duration) -> Option<Option<Value>> {
-    entry.entry.lock().await.as_ref()
-        .filter(|cached| cached.at.elapsed() < age && entry.id == awui_core::workspaces::workspace_id(&entry.root))
-        .map(|cached| cached.value.clone())
-}
-
     *cached = Some(CachedCheckout { at: std::time::Instant::now(), value: value.clone() });
     value
 }
@@ -7765,14 +7786,16 @@ async fn harness_models(
         Ok(workspace) => workspace,
         Err(response) => return response,
     };
+    let folder = std::path::Path::new(&workspace.path);
+    let refresh = query_param(&req, "refresh").as_deref() == Some("1");
     if let Some(adapter) = state.adapter_for(&id)
-        && let Some(mut catalog) = adapter.project_catalog(std::path::Path::new(&workspace.path))
+        && let Some(mut catalog) = state.inner.model_catalog.get(adapter, folder, refresh).await
     {
         if let Some(fields) = catalog.as_object_mut() {
-            let fallback = adapter.default_model(std::path::Path::new(&workspace.path));
-            fields.insert("defaultModel".to_string(), fallback.unwrap_or(Value::Null));
             fields.insert("defaultPermissionMode".to_string(), Value::Null);
         }
+        // The other harnesses' answers for this project, behind this one, so switching harness is instant too.
+        state.inner.model_catalog.warm(state.catalog_adapters(), folder);
         return Json(catalog).into_response();
     }
     // The start screen needs the same catalog a fresh chat reads: models, levels, the harness's own
@@ -9271,6 +9294,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[tokio::test]
+    async fn a_checkout_past_its_minute_is_still_shown_while_it_is_reread() {
+        let entry = CheckoutEntry { root: std::path::PathBuf::from("/x"), id: awui_core::workspaces::workspace_id(std::path::Path::new("/x")), entry: Default::default(), load: Default::default() };
+        let long_ago = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(45)).unwrap();
+        *entry.entry.lock().await = Some(CachedCheckout { at: long_ago, value: Some(json!("main")) });
+        assert_eq!(kept_checkout(&entry, CHECKOUT_TTL).await, None);
+        assert_eq!(kept_checkout(&entry, CHECKOUT_STALE).await, Some(Some(json!("main"))));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn checkout_misses_share_one_cached_load() {
         let root = std::env::temp_dir().join(format!("awui-checkout-one-{}-{}", std::process::id(), rand::random::<u64>()));
@@ -9294,15 +9326,6 @@ mod tests {
             let entry = entry.clone();
             tokio::spawn(async move { fresh_checkout(&entry, |_| async { panic!("a warm wait must not reread") }).await.unwrap() })
         }).collect::<Vec<_>>();
-    #[tokio::test]
-    async fn a_checkout_past_its_minute_is_still_shown_while_it_is_reread() {
-        let entry = CheckoutEntry { root: std::path::PathBuf::from("/x"), id: awui_core::workspaces::workspace_id(std::path::Path::new("/x")), entry: Default::default(), load: Default::default() };
-        let long_ago = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(45)).unwrap();
-        *entry.entry.lock().await = Some(CachedCheckout { at: long_ago, value: Some(json!("main")) });
-        assert_eq!(kept_checkout(&entry, CHECKOUT_TTL).await, None);
-        assert_eq!(kept_checkout(&entry, CHECKOUT_STALE).await, Some(Some(json!("main"))));
-    }
-
         release_tx.send(()).unwrap();
         let expected = task.await.unwrap();
         for result in others {

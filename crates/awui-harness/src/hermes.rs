@@ -1975,6 +1975,56 @@ impl HermesAdapter {
         Ok((self.program.clone(), self.args.clone()))
     }
 
+    /// A chat with no gateway behind it yet: what `open` connects, and what a model listing asks through.
+    fn unopened(&self, events: tokio::sync::mpsc::UnboundedSender<HarnessEvent>, deferred: bool) -> Arc<HermesChat> {
+        let adapter = Arc::new(HermesAdapter {
+            id: self.id.clone(),
+            display_name: self.display_name.clone(),
+            launcher: self.launcher.clone(),
+            program: self.program.clone(),
+            args: self.args.clone(),
+            home_override: self.home_override.clone(),
+            home: self.home.clone(),
+            hermes_home: self.hermes_home.clone(),
+            env: self.env.clone(),
+            direct: self.direct,
+            verdict: self.verdict.clone(),
+            attach_support: Mutex::new(None),
+        });
+        Arc::new(HermesChat {
+            link: Mutex::new(None),
+            core: Mutex::new(Core::default()),
+            ready: Arc::new((Mutex::new(false), Condvar::new())),
+            events,
+            adapter,
+            deferred,
+        })
+    }
+
+    /// Every model the profile offers, and the one a new chat starts on: `model.options` without a session,
+    /// asked of the running gateway, or of a child of our own when none serves this home. A listing never
+    /// starts or recovers a gateway; only a chat does.
+    fn probe_models(&self, cwd: &Path) -> Option<Value> {
+        let (events, _unread) = tokio::sync::mpsc::unbounded_channel();
+        let chat = self.unopened(events, false);
+        let home = self.home();
+        let attached = if self.direct { None } else { self.attach(&home, Arc::clone(&chat), false) };
+        let link = match attached {
+            Some(link) => link,
+            None if !self.direct && gateway_owner(&home).is_some() => return None,
+            None => {
+                let (program, args) = self.spawn_spec().ok()?;
+                StdioLink::spawn(&program, &args, cwd, &self.child_env(), Arc::clone(&chat)).ok()? as Arc<dyn Link>
+            }
+        };
+        if let Ok(mut held) = chat.link.lock() { *held = Some(Arc::clone(&link)); }
+        let models = link.ready().and_then(|_| chat.read_models(None, false));
+        let default_key = chat.core.lock().map(|core| str_of(core.info.get("defaultKey"))).unwrap_or_default();
+        chat.dispose();
+        let default_model = (!default_key.is_empty()).then(|| json!({ "model": default_key, "thinkingLevel": null }));
+        Some(json!({ "models": models.ok()?, "agents": [], "thinkingLevels": REASONING_LEVELS, "defaultModel": default_model }))
+    }
+
     fn open_link(&self, cwd: &str, chat: Arc<HermesChat>) -> Result<Arc<dyn Link>, String> {
         if !self.direct {
             let home = self.home();
@@ -2154,35 +2204,14 @@ impl Adapter for HermesAdapter {
 
     fn replays_on_open(&self) -> bool { true }
 
+    fn project_catalog(&self, cwd: &Path) -> Option<Value> { self.probe_models(cwd) }
     fn open(&self, resume: Option<&str>, cwd: &Path, options: OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (events, rx) = tokio::sync::mpsc::unbounded_channel();
-        let adapter = Arc::new(HermesAdapter {
-            id: self.id.clone(),
-            display_name: self.display_name.clone(),
-            launcher: self.launcher.clone(),
-            program: self.program.clone(),
-            args: self.args.clone(),
-            home_override: self.home_override.clone(),
-            home: self.home.clone(),
-            hermes_home: self.hermes_home.clone(),
-            env: self.env.clone(),
-            direct: self.direct,
-            verdict: self.verdict.clone(),
-            attach_support: Mutex::new(None),
-        });
-        let chat = Arc::new(HermesChat {
-            link: Mutex::new(None),
-            core: Mutex::new(Core::default()),
-            ready: Arc::new((Mutex::new(false), Condvar::new())),
-            events,
-            adapter: Arc::clone(&adapter),
-            deferred: options.deferred,
-        });
+        let chat = self.unopened(events, options.deferred);
         let cwd_text = cwd.to_string_lossy().to_string();
         let resume = resume.map(str::to_string);
         let opening = Arc::clone(&chat);
         std::thread::spawn(move || {
-            let _keep = adapter;
             opening.connect(cwd_text, resume);
         });
         (Box::new(ChatHolder(chat)), rx)
@@ -3076,6 +3105,16 @@ mod attach_tests {
         let assistant = chat.items().into_iter().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"));
         assert_eq!(assistant.and_then(|item| item.get("text").and_then(Value::as_str).map(str::to_string)), Some("hermes says ask please".to_string()));
         chat.dispose("Closed by user");
+    }
+
+    #[test]
+    fn the_start_screen_lists_models_through_the_owner_without_a_session() {
+        let Some(owner) = owner("hermes-attach-models", &[]) else { return };
+        let catalog = adapter_for(&owner).project_catalog(&owner.home).expect("the owner lists its models");
+        assert!(catalog["models"].as_array().unwrap().iter().any(|model| model["key"] == "fake/fake-mini"), "{catalog}");
+        assert!(catalog["defaultModel"]["model"].is_string(), "{catalog}");
+        let calls = canonical_calls(&owner);
+        assert!(!names(&calls).iter().any(|name| name == "session.create"), "a listing leaves no session behind");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
