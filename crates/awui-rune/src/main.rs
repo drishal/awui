@@ -159,6 +159,8 @@ mod pane_fixes_tests;
 #[cfg(test)]
 mod status_stack_tests;
 #[cfg(test)]
+mod island_tests;
+#[cfg(test)]
 mod v13_stream_tests;
 #[cfg(test)]
 mod v13_review_git_tests;
@@ -242,6 +244,7 @@ mod clocks;
 mod completion;
 mod gesture_motion;
 mod indicator;
+mod island_ui;
 mod image_store;
 #[cfg(test)]
 mod image_tests;
@@ -646,8 +649,8 @@ struct State {
     shortcuts_open: bool,
     /// The shortcut sheet's filter box (`ShortcutSheet.tsx`'s query): narrows the table by label or key.
     shortcuts_query: TextEdit,
-    /// The status stack is folded behind its "Show status" chip, and the pointer is over the dock (which shows the open chip).
-    stack_hidden: bool,
+    /// The status island above the composer: open or shut, and what it is telling just now.
+    island: island_ui::IslandUi,
     /// Which of the dock's rows beside the composer card it last laid out (`composer_ui::dock_rows`, hashed): a row
     /// coming or going is no resize of the card's, so the dock lands at once instead of gliding.
     dock_rows_seen: u64,
@@ -656,8 +659,6 @@ struct State {
     /// Draft length from the last view: text getting shorter selects the quick height exit on the next change.
     draft_text_seen: usize,
     dock_shrink_seen: bool,
-    /// The pointer is over the open stack's chevron: the web keeps it out of sight until its own hover.
-    chip_hover: bool,
     /// The pointer is over the transcript's stage: the jump button waits out of sight on a desk until then.
     stage_hover: bool,
     /// The server-backed Active work sections (tasks, side chats, comparisons, opinions, review comments) for the open chat,
@@ -1077,12 +1078,11 @@ impl State {
             palette_open: false,
             shortcuts_open: false,
             shortcuts_query: TextEdit::new(""),
-            stack_hidden: false,
+            island: Default::default(),
             dock_rows_seen: 0,
             dock_height_seen: 0.0,
             draft_text_seen: 0,
             dock_shrink_seen: false,
-            chip_hover: false,
             stage_hover: false,
             work: awui_view::work::WorkView::default(),
             work_chat: None,
@@ -2926,6 +2926,7 @@ impl State {
 
     /// Draw the open chat from its record: the turns, what waits on the person, the checklist, whether it runs.
     fn apply_session(&mut self) {
+        self.island.dirty = true;
         let Some(session) = &self.session else { return };
         if let Some(pending) = self.rotation.as_ref()
             && (pending.chat_id != session.chat_id || session.busy()) {
@@ -4050,7 +4051,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.images.any_loading() { tx.wake_after(Duration::from_millis(16)); }
     // The preview's worker: the capture's reference, then the image bytes, decoded on the worker.
     if render_ui::receive(s) { changed = true; }
-    if git_panel_ui::poll(s, tx) { changed = true; }
+    if git_panel_ui::poll(s, tx) { changed = true; s.island.dirty = true; }
+    if island_ui::poll(s, t, tx) { changed = true; }
     if s.render_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     if let Some(rx) = &s.github_rx {
         match rx.try_recv() {
@@ -6965,6 +6967,14 @@ fn main() {
             ("status-git-panel", |s| crate::git_panel_ui::scene(s, true)),
             ("status-git-light", |s| { crate::git_panel_ui::scene(s, true); s.set_scheme(true); }),
             ("status-git-base16", |s| { crate::git_panel_ui::scene(s, true); base16_ocean(s); }),
+            ("island", |s| island_ui::scene(s, None)),
+            ("island-plan", |s| island_ui::scene(s, Some(awui_view::island::Section::Plan))),
+            ("island-activity", |s| island_ui::scene(s, Some(awui_view::island::Section::Activity))),
+            ("island-queue", |s| island_ui::scene(s, Some(awui_view::island::Section::Queue))),
+            ("island-git", |s| island_ui::scene(s, Some(awui_view::island::Section::Git))),
+            ("island-light", |s| { island_ui::scene(s, None); s.set_scheme(true); }),
+            ("island-plan-light", |s| { island_ui::scene(s, Some(awui_view::island::Section::Plan)); s.set_scheme(true); }),
+            ("island-plan-base16", |s| { island_ui::scene(s, Some(awui_view::island::Section::Plan)); base16_ocean(s); }),
             ("status-todos", |s| crate::composer_ui::scene_todos(s, true)),
             ("status-todos-phone", |s| { crate::composer_ui::scene_todos(s, true); s.status_place = awui_api::StatusPlace::Composer; s.open.insert("background".to_string()); s.open.insert("todos".to_string()); }),
             ("status-todos-idle", |s| crate::composer_ui::scene_todos(s, false)),
@@ -7469,14 +7479,13 @@ fn main() {
                 s.load_fixture("showcase");
                 FROM_END.with(|end| end.set(400.0));
                 s.scrolled_up = true;
-                s.chip_hover = true;
                 s.stage_hover = true;
             }),
-            ("stack-hidden", |s| {
+            ("island-open", |s| {
                 s.load_fixture("showcase");
                 FROM_END.with(|end| end.set(400.0));
                 s.scrolled_up = true;
-                s.stack_hidden = true;
+                s.island.open = true;
                 s.stage_hover = true;
             }),
             ("end-pill", |s| {

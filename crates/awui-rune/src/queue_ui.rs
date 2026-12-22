@@ -159,13 +159,24 @@ mod tests {
 
     #[test]
     fn a_confirmed_prompt_travels_out_of_its_queue_row() {
+        travels(true, "queued-occurrence-q1-0");
+    }
+
+    /// With the row out of sight the pill stands for it.
+    #[test]
+    fn a_confirmed_prompt_travels_out_of_the_shut_island() {
+        travels(false, "island-flight-0");
+    }
+
+    fn travels(open: bool, leaves: &str) {
         let mut state = State::new();
         scene_delivery(&mut state, false);
+        if open { state.island.open_at(awui_view::island::Section::Queue); }
         let mut rt = rune::Runtime::new(state, crate::view, (1280.0,800.0), rune::Env::new(true, 1.0));
         rt.poll = Some(crate::poll);
         rt.frame(0.0);
         for _ in 0..29 { rt.frame(1.0/60.0); }
-        let from = rt.presented("queued-occurrence-q1-0").unwrap().0;
+        let from = rt.presented(leaves).unwrap().0;
         for _ in 0..4 { rt.frame(1.0/60.0); }
         let mid = rt.presented("bubble-sent").unwrap().0;
         for _ in 0..60 { rt.frame(1.0/60.0); }

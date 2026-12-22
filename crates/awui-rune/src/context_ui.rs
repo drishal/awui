@@ -565,7 +565,7 @@ fn list() -> El {
 }
 
 /// One row: a 24 px icon column, the title and its second line, the status at the end. `current` takes the chosen wash.
-fn context_row(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, current: bool, t: &Theme) -> El {
+pub(crate) fn context_row(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, current: bool, t: &Theme) -> El {
     // A chapter is one line (`.is-chapter`: 32 px, centred, a single-line title); every other row may wrap to two.
     let chapter = key.starts_with("chapter-");
     // HTML's ordinary title whitespace rule: an embedded paragraph separator collapses,
@@ -606,7 +606,7 @@ fn chevron_aside(t: &Theme) -> El {
     el().h_full().center().child(icon("go", icons::CHEVRON_RIGHT, 13.0, t.muted))
 }
 
-fn readout(tone: &str, word: &str, t: &Theme) -> El {
+pub(crate) fn readout(tone: &str, word: &str, t: &Theme) -> El {
     let (ink, dot) = match tone {
         "working" => (t.accent, t.accent),
         "waiting" => (t.warn, t.warn),

@@ -301,6 +301,7 @@ mod tests {
     fn the_paused_chain_draws_its_steps_and_remove_puts_the_rest() {
         let (base, rx) = serve_chain();
         let mut s = chain_state(&base);
+        s.island.open_at(awui_view::island::Section::Queue);
         s.draft = rune::TextEdit::new("later");
         s.draft.focused = true;
         let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
@@ -319,7 +320,8 @@ mod tests {
     #[test]
     fn resume_puts_the_same_steps_with_the_flag_and_clear_puts_none() {
         let (base, rx) = serve_chain();
-        let s = chain_state(&base);
+        let mut s = chain_state(&base);
+        s.island.open_at(awui_view::island::Section::Queue);
         let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         rt.click("chain-resume");

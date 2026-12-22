@@ -541,10 +541,8 @@ fn composer_chips_settle_in_as_the_web_frame_by_frame() {
     }
 }
 
-/// The dock's status stack against the web (`motion.css`'s `stack-grow`): the stack fades in where it belongs over
-/// 0.18 s on `--ease-out`, never rising, and a queued row added to a standing stack fades in alone on the same clock.
-/// A row mounted with the stack rides the stack's fade here (Rune plays only the outermost new node's entrance) where
-/// CSS multiplies the two; that residual is in docs/ui.md and is not asserted.
+/// The status island against the web (`motion.css`'s `stack-grow`): it fades in where it belongs over 0.18 s on
+/// `--ease-out`, never rising, and a prompt queued while its queue is open fades in alone on the same clock.
 pub(crate) fn stack_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     let mut out = Vec::new();
     let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
@@ -553,18 +551,13 @@ pub(crate) fn stack_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)>
     rt.frame(FRAME);
     // A run is going, so the queue waits (an idle chat sends it at once).
     rt.update(|s, _| { s.working = true; s.queue.follow_up.push("then the docs".into()); s.queued = crate::queue_ui::rows(&s.queue); });
-    let first = format!("queued-{}-0", rt.state.queued.first().expect("a queued row").id);
-    let both: Vec<(Option<Shot>, Option<Shot>)> = (0..40).map(|_| {
-        rt.frame(FRAME);
-        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], opacity: o });
-        (at("status-stack"), at(first.as_str()))
-    }).collect();
+    let island = shots(rt, "status-island", 40);
     settle(rt);
-    let rest = rt.presented("status-stack").expect("the stack stands").0;
-    let (stack, row): (Vec<_>, Vec<_>) = both.into_iter().unzip();
-    add("stack open y", table("stack open: y - rest", &stack, |_| 0.0, |s| s.y - rest[1]));
-    add("stack open opacity", table("stack open: opacity", &stack, grow, |s| s.opacity));
-    let _ = row;
+    let rest = rt.presented("status-island").expect("the island stands").0;
+    add("island y", table("island: y - rest", &island, |_| 0.0, |s| s.y - rest[1]));
+    add("island opacity", table("island: opacity", &island, grow, |s| s.opacity));
+    rt.update(|s, _| s.island.open = true);
+    settle(rt);
     rt.settle_all();
     rt.frame(FRAME);
     rt.update(|s, _| { s.queue.follow_up.push("and the changelog".into()); s.queued = crate::queue_ui::rows(&s.queue); });
@@ -575,7 +568,7 @@ pub(crate) fn stack_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)>
 }
 
 #[test]
-fn the_status_stack_fades_in_as_the_web_frame_by_frame() {
+fn the_status_island_fades_in_as_the_web_frame_by_frame() {
     let mut rt = runtime(false);
     // The app's poll hook re-reads the recorded (idle) session's queue every frame; this one holds what the test sets.
     rt.poll = None;
@@ -598,7 +591,7 @@ fn turns(rt: &mut Runtime<State>, key: &str, full: f32, frames: usize) -> Vec<Op
 
 /// Chevrons outside the transcript against the web: a pill trigger's (`.pill-trigger > .icon:last-child`, the composer's
 /// chips) turns half a turn over 150 ms on `--ease-out` both ways; a disclosure's (`.fold-chevron`, here the status
-/// stack's chip) turns on `--spring` over `--dur-open` both ways.
+/// island's pill) turns on `--spring` over `--dur-open` both ways.
 pub(crate) fn chevron_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     let mut out = Vec::new();
     let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
@@ -614,21 +607,21 @@ pub(crate) fn chevron_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32
     rt.update(|s, _| s.close_pops());
     let shut = turns(rt, "effort-chevron", pi, 30);
     add("pill chevron shut", table("pill chevron shut: share of its half turn", &shut, |t| 1.0 - ease_out(t, 0.15), |s| s.y));
-    // The stack chip's chevron: the stack needs a row (a queued prompt, held with the poll hook off).
+    // The island's chevron, up while it is shut: the island needs a row (a queued prompt, held with the poll hook off).
     rt.settle_all();
     rt.frame(FRAME);
     rt.update(|s, _| { s.working = true; s.queue.follow_up.push("then the docs".into()); s.queued = crate::queue_ui::rows(&s.queue); });
     settle(rt);
     rt.settle_all();
     rt.frame(FRAME);
-    rt.update(|s, _| s.stack_hidden = true);
-    let fold = turns(rt, "stack-chip-turn", pi, 56);
-    add("disclosure chevron shut", table("stack chip chevron: share of its half turn", &fold, spring, |s| s.y));
+    rt.update(|s, _| s.island.open = true);
+    let unfold = turns(rt, "island-chevron", pi, 56);
+    add("disclosure chevron open", table("island chevron: share of its half turn", &unfold, |t| 1.0 - spring(t), |s| s.y));
     rt.settle_all();
     rt.frame(FRAME);
-    rt.update(|s, _| s.stack_hidden = false);
-    let unfold = turns(rt, "stack-chip-turn", pi, 56);
-    add("disclosure chevron open", table("stack chip chevron back: share of its half turn", &unfold, |t| 1.0 - spring(t), |s| s.y));
+    rt.update(|s, _| s.island.open = false);
+    let fold = turns(rt, "island-chevron", pi, 56);
+    add("disclosure chevron shut", table("island chevron back: share of its half turn", &fold, spring, |s| s.y));
     out
 }
 

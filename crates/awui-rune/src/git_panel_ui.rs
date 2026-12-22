@@ -328,64 +328,77 @@ fn count_word(t: &Theme, word: &str, clean: bool) -> El {
         .child(text(word.to_string()).font(theme::small()).color(ink))
 }
 
-/// The branch lane (`GitRow`): branch, operation, sync, the counts and the tally, opening the
-/// panel. Sits at the stack's base and folds with it.
-pub fn git_row(s: &State) -> Option<El> {
-    let git = s.git_ui.status()?;
+/// The branch's own words (`GitWords`): branch, operation, sync, the counts and the tally. `spread` puts the counts at the
+/// far end of a row; without it they follow on, as the island's pill says them.
+fn words_of(s: &State, git: &GitStatus, spread: bool, tight: bool) -> Vec<El> {
     let t = &s.theme;
     let clean = git.files.is_empty();
     let counts = counts_line(git.files.len(), git.counts);
-    // In the context panel the lane is about 250 px: the counts are one text that ends in an ellipsis,
-    // and "not pushed" is left to the Git panel the lane opens.
-    let tight = crate::composer_ui::status_in_panel(s);
-    let mut r = row()
-        .key("git-row")
-        .w_full()
-        .min_h(34.0)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
-        .radius(12.0)
-        .clip_rounded(12.0)
-        .fill(t.card())
-        .border(1.0, t.hairline())
-        .role("button")
-        .label("Git status: open for files and diffs")
-        .help("Git status: open for files and diffs")
-        .focusable(true)
-        .hover(t.hover())
-        .on_press(|st: &mut State| st.git_ui.open = true)
-        .child(icon("git-branch", icons::FORK, 14.0, t.muted))
-        .child(text(branch_words(git.branch.as_deref(), git.head.as_deref())).key("git-branch-words").font(theme::small()).color(t.text).truncate().min_w(0.0).shrink());
+    let mut parts = vec![
+        icon("git-branch", icons::FORK, 14.0, t.muted),
+        text(branch_words(git.branch.as_deref(), git.head.as_deref())).key("git-branch-words").font(theme::small()).color(t.text).truncate().min_w(0.0).shrink(),
+    ];
     if let Some(operation) = git.operation.as_deref().and_then(operation_label) {
-        r = r.child(el().key("git-op").radius(999.0).clip_rounded(999.0).fill(t.warn.alpha(0.18)).px(6.0).py(1.0).shrink().child(text(operation).font(theme::label()).color(t.warn)));
+        parts.push(el().key("git-op").radius(999.0).clip_rounded(999.0).fill(t.warn.alpha(0.18)).px(6.0).py(1.0).shrink().child(text(operation).font(theme::label()).color(t.warn)));
     }
     if git.upstream.is_none() {
-        if !tight { r = r.child(text("not pushed").key("git-sync").font(theme::label()).color(t.muted).shrink()); }
+        if !tight { parts.push(text("not pushed").key("git-sync").font(theme::label()).color(t.muted).shrink()); }
     } else if git.ahead == 0.0 && git.behind == 0.0 {
-        r = r.child(el().key("git-sync").shrink().center().child(icon("git-even", icons::CHECK, 11.0, t.ok)));
+        parts.push(el().key("git-sync").shrink().center().child(icon("git-even", icons::CHECK, 11.0, t.ok)));
     } else {
-        r = r.child(text(sync_words_of(git.upstream.as_deref(), git.ahead, git.behind)).key("git-sync").font(theme::label()).color(t.info).shrink());
+        parts.push(text(sync_words_of(git.upstream.as_deref(), git.ahead, git.behind)).key("git-sync").font(theme::label()).color(t.info).shrink());
     }
+    if spread { parts.push(el().grow(1.0).min_w(0.0)); }
     if tight {
-        r = r.child(el().grow(1.0).min_w(0.0)).child(text(counts).key("git-counts").font(theme::small()).color(if clean { t.muted } else { t.warn }).truncate().min_w(0.0).shrink());
+        parts.push(text(counts).key("git-counts").font(theme::small()).color(if clean { t.muted } else { t.warn }).truncate().min_w(0.0).shrink());
     } else {
-        r = r.child(el().grow(1.0).min_w(0.0));
-        for word in counts.split(" · ") { r = r.child(count_word(t, word, clean)); }
+        parts.extend(counts.split(" · ").map(|word| count_word(t, word, clean)));
     }
     if git.added != 0.0 || git.removed != 0.0 {
-        r = r.child(diff_badge(s, git.added, git.removed));
+        parts.push(diff_badge(s, git.added, git.removed));
     }
-    r = r.child(icon("git-open", icons::CHEVRON_RIGHT, 13.0, t.muted));
-    // The row itself carries the card face (`.git-row` over the dock face), one lane tall.
-    Some(r.h(34.0))
+    parts
 }
 
-/// The .envrc's blocked consent notice (web `DirenvNote`), or its loaded lane (`DirenvRow`).
-pub fn direnv_row(s: &State) -> Option<El> {
+/// The branch's words for the island's pill, when git is all there is to say.
+pub(crate) fn git_words(s: &State) -> Option<Vec<El>> {
+    Some(words_of(s, s.git_ui.status()?, false, crate::ui::narrow()))
+}
+
+/// The branch lane (`GitRow`): the words above and a mark that says it opens the panel. In the context panel it is about
+/// 250 px wide and a card of its own: the counts are one text that ends in an ellipsis, and "not pushed" is left to the
+/// Git panel the lane opens. In the island it lies on the island's face.
+pub fn git_row(s: &State) -> Option<El> {
+    let git = s.git_ui.status()?;
+    let t = &s.theme;
+    let tight = crate::composer_ui::status_in_panel(s);
+    let row = crate::composer_ui::lane(s, row()).key("git-row").w_full().h(34.0).gap(8.0).center_y();
+    let row = if tight { row.radius(12.0).clip_rounded(12.0).fill(t.card()).border(1.0, t.hairline()) } else { row };
+    Some(
+        row.role("button")
+            .label("Git status: open for files and diffs")
+            .help("Git status: open for files and diffs")
+            .focusable(true)
+            .hover(t.hover())
+            .on_press(|st: &mut State| {
+                st.island.close();
+                st.git_ui.open = true;
+            })
+            .children(words_of(s, git, true, tight || crate::ui::narrow()))
+            .child(icon("git-open", icons::CHEVRON_RIGHT, 13.0, t.muted)),
+    )
+}
+
+/// Whether the project's environment is loaded into its agents (`DirenvRow` has something to say).
+pub(crate) fn env_loaded(s: &State) -> bool {
+    s.git_ui.reading.as_ref().and_then(|reading| reading.direnv.as_ref()).is_some_and(|direnv| direnv.rc_path.is_some() && !direnv.blocked && direnv_shown(direnv))
+}
+
+/// The .envrc's blocked consent notice (web `DirenvNote`).
+pub(crate) fn direnv_note(s: &State) -> Option<El> {
     let direnv = s.git_ui.reading.as_ref()?.direnv.as_ref()?;
-    if direnv.rc_path.is_none() { return None; }
-    if direnv.blocked {
+    if direnv.rc_path.is_none() || !direnv.blocked { return None; }
+    {
         if s.git_ui.direnv_dismissed.as_deref() == Some(direnv.rc_path.as_deref().unwrap_or("")) { return None; }
         let t = &s.theme;
         let mut row_ = row()
@@ -408,25 +421,19 @@ pub fn direnv_row(s: &State) -> Option<El> {
         if let Some(error) = &s.git_ui.direnv_error {
             row_ = row_.child(text(error.clone()).key("direnv-error").font(theme::label()).color(t.warn).wrap().w_full());
         }
-        return Some(row_);
+        Some(row_)
     }
-    if !direnv_shown(direnv) {
-        return None;
-    }
+}
+
+/// The environment's loaded lane (`DirenvRow`), beside the branch's.
+pub fn direnv_row(s: &State) -> Option<El> {
+    if !env_loaded(s) { return None; }
     let t = &s.theme;
-    let path = direnv.rc_path.clone().unwrap_or_default();
+    let path = s.git_ui.reading.as_ref()?.direnv.as_ref()?.rc_path.clone()?;
+    let row = crate::composer_ui::lane(s, row()).key("direnv-row").w_full().h(34.0).gap(8.0).center_y();
+    let row = if crate::composer_ui::status_in_panel(s) { row.radius(12.0).clip_rounded(12.0).fill(t.card()).border(1.0, t.hairline()) } else { row };
     Some(
-        row()
-            .key("direnv-row")
-            .w_full()
-            .h(34.0)
-            .px(12.0)
-            .gap(8.0)
-            .center_y()
-            .radius(12.0)
-            .clip_rounded(12.0)
-            .fill(t.card())
-            .border(1.0, t.hairline())
+        row
             .help(format!("direnv loads {path} into every agent this project starts"))
             .child(icon("direnv-icon", icons::TERMINAL, 14.0, t.muted))
             .child(text("direnv").font(theme::small()).color(t.text_2))

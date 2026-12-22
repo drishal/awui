@@ -259,10 +259,12 @@ mod tests {
         for width in [1280.0, 820.0] {
             let mut s = State::new();
             seed_job(&mut s);
+            s.island.open_at(awui_view::island::Section::Activity);
             let rt = rt(s, (width, 1200.0));
             let detail = rt.elements().iter().position(|element| element.key.as_deref() == Some("job-detail"));
             if detail.is_some() { assert_detail_job_inside(&rt); }
-            assert_text_within(&rt, "background-card", 12.0);
+            // The island holds the other 4 px of the 12.
+            assert_text_within(&rt, "background-card", 8.0);
         }
     }
 

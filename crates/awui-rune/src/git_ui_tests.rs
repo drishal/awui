@@ -6,6 +6,7 @@ use rune::Runtime;
 
 use crate::State;
 use crate::git_panel_ui::{GitReply, Reading, poll, sample_reading};
+use awui_view::island::Section;
 
 fn any_key(elements: &[rune::ElementInfo], key: &str) -> bool {
     elements.iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
@@ -63,11 +64,16 @@ fn the_stack_shows_the_notice_direnv_and_the_full_git_lane() {
     let mut rt = Runtime::new(state("http://127.0.0.1:4783/"), crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
+    // The harness's status line, word for word, in the island's Activity.
+    rt.update(|s, _| s.island.open_at(Section::Activity));
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(any_key(&elements, "harness-status-card"));
+    assert!(texts(&elements).iter().any(|text| text == "Provider temporarily unavailable — retrying in 69s"), "{:?}", texts(&elements));
+    rt.update(|s, _| s.island.open_at(Section::Git));
+    rt.frame(0.0);
     let elements = rt.elements();
     let texts = texts(&elements);
-    // The harness's status line, word for word.
-    assert!(any_key(&elements, "harness-status-card"));
-    assert!(texts.iter().any(|text| text == "Provider temporarily unavailable — retrying in 69s"), "{texts:?}");
     // The direnv lane: its word, the .envrc's name, the check.
     assert!(any_key(&elements, "direnv-row"));
     assert!(texts.iter().any(|text| text == "direnv"));
@@ -86,7 +92,9 @@ fn the_stack_shows_the_notice_direnv_and_the_full_git_lane() {
 
 #[test]
 fn the_git_lane_opens_the_panel_with_facts_groups_and_file_rows() {
-    let mut rt = Runtime::new(state("http://127.0.0.1:4783/"), crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
+    let mut s = state("http://127.0.0.1:4783/");
+    s.island.open_at(Section::Git);
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
     let elements = rt.elements();
@@ -149,7 +157,9 @@ fn stage_all_posts_the_paths_then_refetches_the_reading() {
         let body = serde_json::json!({"status": status, "direnv": {"rcPath": "/projects/awui/.envrc", "blocked": false, "allowed": true}}).to_string();
         socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).unwrap();
     });
-    let mut rt = Runtime::new(state(&base), crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
+    let mut s = state(&base);
+    s.island.open_at(Section::Git);
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
     rt.click("git-row");
@@ -173,7 +183,9 @@ fn opening_a_file_fetches_its_diff_and_draws_the_lines() {
         let body = r#"{"diff":{"added":1,"removed":0,"lines":[{"kind":"add","line":3,"text":"const port = 4783;"}]},"note":null}"#;
         socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).unwrap();
     });
-    let mut rt = Runtime::new(state(&base), crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
+    let mut s = state(&base);
+    s.island.open_at(Section::Git);
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
     rt.click("git-row");
@@ -213,6 +225,8 @@ fn allowing_envrc_posts_to_the_project_then_uses_the_refreshed_state() {
     rt.click("direnv-allow");
     assert!(rt.state.git_ui.direnv_busy);
     fold_until(&mut rt, |s| !s.git_ui.direnv_busy);
+    rt.update(|s, _| s.island.open_at(Section::Git));
+    rt.frame(0.0);
     let elements = rt.elements();
     assert!(!any_key(&elements, "direnv-note"), "a confirmed approval no longer asks for consent");
     assert!(any_key(&elements, "direnv-row"), "the normal allowed lane follows");
@@ -243,7 +257,7 @@ fn a_blocked_direnv_offers_allow_and_a_no_write_dismiss() {
     let elements = rt.elements();
     assert!(any_key(&elements, "direnv-note"), "a blocked .envrc offers its explicit Allow action");
     assert!(!any_key(&elements, "harness-status-card"));
-    assert!(any_key(&elements, "git-row"), "the git lane still stands");
+    assert!(any_key(&elements, "island-words-git"), "the island still names the branch");
     rt.click("direnv-dismiss");
     rt.frame(0.0);
     let dismissed = rt.elements();

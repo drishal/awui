@@ -183,6 +183,7 @@ pub mod chat_width;
 pub mod worker_plan;
 pub mod orchestration_card;
 pub mod interaction_form;
+pub mod island;
 pub mod routine_schedule;
 pub mod acp_command;
 pub mod acp_presets;

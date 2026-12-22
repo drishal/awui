@@ -634,11 +634,22 @@ fn label_width(text: &str) -> f32 {
 }
 
 pub(crate) fn segmented_enabled_width(t: &Theme, key: &str, options: &[&str], chosen: usize, width: Option<f32>, enabled: bool, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
+    segmented_slots(t, key, options, chosen, width, 4.0, enabled, on_pick)
+}
+
+/// The choice exactly as wide as `width`, for one that shares both edges with the rows under it.
+pub(crate) fn segmented_filling(t: &Theme, key: &str, options: &[&str], chosen: usize, width: f32, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
+    segmented_slots(t, key, options, chosen, Some(width), 0.0, true, on_pick)
+}
+
+/// `step` is what equal slots are rounded down to, 0 for no rounding.
+fn segmented_slots(t: &Theme, key: &str, options: &[&str], chosen: usize, width: Option<f32>, step: f32, enabled: bool, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
     let count = options.len().max(1);
     let texts: Vec<f32> = options.iter().map(|name| label_width(name)).collect();
     let widths: Vec<f32> = if let Some(width) = width {
         let available = (width - 4.0).max(0.0);
-        let uniform = (available / count as f32 / 4.0).floor() * 4.0;
+        let share = available / count as f32;
+        let uniform = if step > 0.0 { (share / step).floor() * step } else { share };
         let widest = texts.iter().copied().fold(0.0f32, f32::max);
         if widest + 2.0 <= uniform {
             vec![uniform; options.len()]
@@ -667,7 +678,9 @@ pub(crate) fn segmented_enabled_width(t: &Theme, key: &str, options: &[&str], ch
     let at = chosen.min(options.len().saturating_sub(1));
     let offset: f32 = widths.iter().take(at).sum();
     let chosen_width = widths.get(at).copied().unwrap_or(0.0);
-    let (left, face_width, _) = crate::sliding_indicator::place(key, 2.0 + offset, chosen_width, false, false);
+    // A group that takes its room's width is another group at another width: its face is in place then, not gliding there.
+    let flight = if step > 0.0 { key.to_string() } else { format!("{key}@{}", width.unwrap_or(0.0)) };
+    let (left, face_width, _) = crate::sliding_indicator::place(&flight, 2.0 + offset, chosen_width, false, false);
     let mut group = row().key(key.to_string()).h(32.0).padding(2.0).gap(0.0).radius(10.0).fill(t.hover());
     group = group.child(
         el().key(format!("{key}-pill"))
