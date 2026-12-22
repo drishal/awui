@@ -171,7 +171,7 @@ const commands = {
   get_commands: (id) => ({ id, type: "response", command: "get_commands", success: true, data: { commands: [{ name: "fixture-action", source: "extension" }] } }),
   get_messages: (id) => ({ id, type: "response", command: "get_messages", success: true, data: { messages: [] } }),
   get_entries: (id) => ({ id, type: "response", command: "get_entries", success: true, data: { entries: [] } }),
-  get_session_stats: (id) => ({ id, type: "response", command: "get_session_stats", success: true, data: { userMessages: 0, assistantMessages: 0, tokens: { input: 10, cacheRead: 0, cacheWrite: 0, output: 5 }, cost: 0 } }),
+  get_session_stats: (id) => ({ id, type: "response", command: "get_session_stats", success: true, data: { userMessages: 0, assistantMessages: 0, tokens: { input: 10, cacheRead: 0, cacheWrite: 0, output: 5 }, cost: 0, contextUsage: { tokens: 50_000, contextWindow: 200_000, percent: null } } }),
   // Pi's own queue frames: steering for this run, follow-ups for the next.
   steer: async (id, command) => {
     if (command.message === "/fixture-action") {
