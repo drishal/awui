@@ -32,9 +32,11 @@ test("a running chat runs its persistent marks and pauses them hidden or under r
   for (const count of before.counts) expect(count / before.ms * 1000).toBeGreaterThan(20);
   for (const [i, count] of before.counts.entries()) if (!before.native[i]) expect(count / before.ms * 1000).toBeLessThan(35);
   const hidden = await page.evaluate(async () => {
-    const before = [...document.querySelectorAll(".working-ring, .rays, .spinner, .round-btn.is-stop")].flatMap((el) => el.getAnimations({ subtree: true })).map((a) => Number(a.currentTime));
     Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
     document.dispatchEvent(new Event("visibilitychange"));
+    // The browser lands a compositor mark's pause with the next frame, so the held time is read after it.
+    for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+    const before = [...document.querySelectorAll(".working-ring, .rays, .spinner, .round-btn.is-stop")].flatMap((el) => el.getAnimations({ subtree: true })).map((a) => Number(a.currentTime));
     await new Promise((resolve) => setTimeout(resolve, 50));
     for (let frame = 0; frame < 12; frame++) await new Promise(requestAnimationFrame);
     const after = [...document.querySelectorAll(".working-ring, .rays, .spinner, .round-btn.is-stop")].flatMap((el) => el.getAnimations({ subtree: true })).map((a) => Number(a.currentTime));
