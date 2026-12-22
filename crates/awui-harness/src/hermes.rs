@@ -1319,7 +1319,7 @@ impl LiveChat for HermesChat {
             .filter(|row| row.get("role").and_then(Value::as_str) == Some("user")).cloned().collect();
         let Some(target) = users.get(turn.saturating_sub(1) as usize) else { return false };
         let mut params = json!({ "session_id": id, "text": text, "confirm_truncate": true });
-        match num_of(target.get("row_id")) {
+        match target.get("row_id").and_then(Value::as_i64) {
             Some(row) => params["truncate_before_row_id"] = json!(row),
             None => params["truncate_before_user_ordinal"] = json!(turn.saturating_sub(1)),
         }
@@ -2292,7 +2292,7 @@ impl HermesAdapter {
             if !str_of(row.get("tool_call_id")).is_empty() { message["tool_call_id"] = row.get("tool_call_id").cloned().unwrap_or(Value::Null) }
             if !str_of(row.get("reasoning")).is_empty() { message["reasoning"] = row.get("reasoning").cloned().unwrap_or(Value::Null) }
             if let Some(at) = num_of(row.get("timestamp")) { message["timestamp"] = json!(at) }
-            if let Some(id) = num_of(row.get("id")) { message["row_id"] = json!(id) }
+            if let Some(id) = row.get("id").and_then(Value::as_i64) { message["row_id"] = json!(id) }
             messages.push(message);
         }
         Some(transcript_items(&messages))

@@ -23,8 +23,11 @@ use crate::hermes_gateway::{GatewayEndpoint, GatewayGrant, Link, RpcError, Socke
 fn str_of(value: Option<&Value>) -> String {
     value.and_then(Value::as_str).unwrap_or_default().to_string()
 }
-fn num_of(value: Option<&Value>) -> Option<f64> {
-    value.and_then(Value::as_f64).filter(|number| number.is_finite())
+/// Every number on this wire is a revision, a generation or a row id. They stay integers: Hermes checks
+/// the type, and a fence written back as `5.0` was refused with a bare `invalid_params`.
+fn num_of(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    value.as_i64().or_else(|| value.as_f64().filter(|number| number.is_finite()).map(|number| number as i64))
 }
 
 /// What `runtime.describe` promised: the create contract this owner accepts.
@@ -41,8 +44,8 @@ struct Tracked {
     /// The durable id a resume is addressed by (the session survives this link).
     stored_id: String,
     subscription_id: String,
-    revision: f64,
-    generation: f64,
+    revision: i64,
+    generation: i64,
 }
 
 /// A pending approval/clarify, keyed by the prompt id its `…respond` verb wants back.
@@ -50,7 +53,7 @@ struct Tracked {
 struct Control {
     approval: bool,
     session_id: String,
-    generation: f64,
+    generation: i64,
     prompt_id: String,
 }
 
@@ -69,12 +72,12 @@ fn project_snapshot(snapshot: &Value) -> Vec<Value> {
     for row in &raw {
         let call = str_of(row.get("tool_call_id"));
         if !call.is_empty() { by_call.insert(call, row); }
-        if let Some(id) = num_of(row.get("row_id")) { by_row.insert(id as i64, row); }
+        if let Some(id) = num_of(row.get("row_id")) { by_row.insert(id, row); }
     }
     let source = if display.is_empty() { raw } else { display };
     source.into_iter().map(|row| {
         let call = str_of(row.get("tool_call_id"));
-        let stored = by_call.get(&call).copied().or_else(|| num_of(row.get("row_id")).and_then(|id| by_row.get(&(id as i64)).copied()));
+        let stored = by_call.get(&call).copied().or_else(|| num_of(row.get("row_id")).and_then(|id| by_row.get(&id).copied()));
         let mut out = row.as_object().cloned().unwrap_or_default();
         let text = str_of(row.get("text"));
         let content = row.get("content").cloned().or_else(|| stored.and_then(|stored| stored.get("content").cloned()));
@@ -138,7 +141,7 @@ pub struct CanonicalLink {
     info: Mutex<Value>,
     controls: Mutex<HashMap<String, Control>>,
     /// Owner events may precede the create/resume response that first identifies this session.
-    early_fences: Mutex<Option<(String, String, f64, f64)>>,
+    early_fences: Mutex<Option<(String, String, i64, i64)>>,
     on_event: Arc<dyn Fn(Value) + Send + Sync>,
     on_request: Arc<dyn Fn(Value) + Send + Sync>,
     event_listener: Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>,
@@ -267,8 +270,8 @@ impl CanonicalLink {
             session_id: session_id.clone(),
             stored_id: if stored_id.is_empty() { session_id.clone() } else { stored_id },
             subscription_id,
-            revision: num_of(snapshot.get("revision")).unwrap_or(0.0),
-            generation: num_of(snapshot.get("execution_generation")).unwrap_or(0.0),
+            revision: num_of(snapshot.get("revision")).unwrap_or(0),
+            generation: num_of(snapshot.get("execution_generation")).unwrap_or(0),
         };
         // The owner can send running-execution events while adopting the new viewer. A
         // snapshot's older fences must never roll these newer values backwards.
@@ -309,7 +312,7 @@ impl CanonicalLink {
             // The stdio dialect cuts by turn number; the canonical wire rewinds to a row.
             let history = self.history(&session.session_id)?;
             let users: Vec<Value> = history.get("messages").and_then(Value::as_array).into_iter().flatten().filter(|row| row.get("role").and_then(Value::as_str) == Some("user")).cloned().collect();
-            let ordinal = num_of(params.get("truncate_before_user_ordinal")).unwrap_or(0.0) as usize;
+            let ordinal = num_of(params.get("truncate_before_user_ordinal")).unwrap_or(0) as usize;
             target = users.get(ordinal).and_then(|row| num_of(row.get("row_id")));
         }
         if let Some(target) = target {
@@ -430,7 +433,7 @@ impl CanonicalLink {
             if prompt_id.is_empty() { return }
             let held = self.session.lock().ok().and_then(|session| session.clone());
             let session_id = if str_of(params.get("session_id")).is_empty() { held.as_ref().map(|session| session.session_id.clone()).unwrap_or_default() } else { str_of(params.get("session_id")) };
-            let generation = num_of(payload.get("execution_generation")).or_else(|| held.as_ref().map(|session| session.generation)).unwrap_or(0.0);
+            let generation = num_of(payload.get("execution_generation")).or_else(|| held.as_ref().map(|session| session.generation)).unwrap_or(0);
             if let Ok(mut controls) = self.controls.lock() {
                 controls.insert(prompt_id.clone(), Control { approval: kind == "approval.request", session_id, generation, prompt_id: prompt_id.clone() });
             }
@@ -464,8 +467,8 @@ impl CanonicalLink {
                 *early = Some((
                     session_id,
                     kind.to_string(),
-                    revision.max(payload_revision.unwrap_or(0.0)),
-                    generation_so_far.max(generation.unwrap_or(0.0)),
+                    revision.max(payload_revision.unwrap_or(0)),
+                    generation_so_far.max(generation.unwrap_or(0)),
                 ));
             }
             return;
