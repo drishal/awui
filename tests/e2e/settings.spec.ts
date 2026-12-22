@@ -583,6 +583,8 @@ test.describe("shared look in config.yml", () => {
     await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
     expect(readFileSync(configFile, "utf8")).toContain("followup_mode: queue");
     await settings.getByRole("button", { name: "Close" }).click();
+    // A closing dialog holds the page behind it until its exit ends: words typed before that go nowhere.
+    await expect(settings).toHaveCount(0);
     const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
     const opened = await page.request.post(`${base}/api/workspaces/open`, { data: { path: project } });
     const workspaceId = ((await opened.json()) as { id: string }).id;
@@ -594,6 +596,8 @@ test.describe("shared look in config.yml", () => {
     const side = page.getByRole("region", { name: "Chat beside" });
     // Both pills before this test can leave the linked chat beside a new main screen; a real
     // narrow navigating person promotes it instead of assuming a particular pane assignment.
+    // It arrives a moment after the link, so wait for either before asking which.
+    await expect(page.getByTestId("chat-status").or(side.getByRole("button", { name: "Make main" })).first()).toBeVisible();
     if (await side.getByRole("button", { name: "Make main" }).isVisible()) {
       await side.getByRole("button", { name: "Make main" }).click();
     }
