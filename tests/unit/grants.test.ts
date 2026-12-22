@@ -299,7 +299,7 @@ describe("limited sign-ins end to end", () => {
     const created = await createInvite(fullCookie, "Phone", ["chat.read"]);
     // A wrong secret for a live invitation, and a secret for an unknown one: both 401,
     // with no cookie minted (the invitation is the credential, not a label).
-    const wrong = await inviteSignIn(created.invite.id, `${created.secret.slice(0, -2)}AA`);
+    const wrong = await inviteSignIn(created.invite.id, `${created.secret.startsWith("A") ? "B" : "A"}${created.secret.slice(1)}`);
     expect(wrong.status).toBe(401);
     expect(wrong.body.code).toBe("bad_invite");
     expect(wrong.headers["set-cookie"]).toBeUndefined();
