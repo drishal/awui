@@ -96,10 +96,6 @@ struct Inner {
     /// Canonical workspace roots, resolved once at startup; a listing must not re-stat
     /// the roots on every request.
     canonical_roots: Vec<std::path::PathBuf>,
-    /// Serializes the check-and-create of a resumed session, so two concurrent opens of
-    /// one session attach to one writer instead of spawning a second child (one live
-    /// writer per native session).
-    resume_lock: tokio::sync::Mutex<()>,
     build: String,
     pressure: SharedPressure,
     idempotency: Idempotency,
@@ -300,7 +296,6 @@ impl AppState {
                 security,
                 compression: CompressionCache::new(),
                 canonical_roots,
-                resume_lock: tokio::sync::Mutex::new(()),
                 build,
                 pressure: SharedPressure::new(),
                 idempotency: Idempotency::new(),
@@ -512,11 +507,6 @@ impl AppState {
     /// The workspace roots as canonicalized at startup, for session listings.
     pub(crate) fn canonical_workspace_roots(&self) -> &[std::path::PathBuf] {
         &self.inner.canonical_roots
-    }
-
-    /// The lock that makes resume check-and-create atomic (see Inner::resume_lock).
-    pub(crate) fn resume_lock(&self) -> &tokio::sync::Mutex<()> {
-        &self.inner.resume_lock
     }
 
     pub fn pressure(&self) -> &SharedPressure {
@@ -2427,25 +2417,34 @@ async fn read_checkout(folder: &std::path::Path) -> Option<Value> {
     }))
 }
 
-
 /// Warm the saved-session listing in the background right after startup, so the first
 /// sidebar request does not pay the cold parse of every harness store. Each adapter
 /// listing runs on a blocking worker and only fills its persisted fold progress; the
-/// answer is discarded and startup never waits for it. Unavailable harnesses are not
-/// warmed: warming one would start its shared server before anyone asked.
+/// answer is discarded and startup never waits for it. Only the harnesses whose listing
+/// reads files are warmed: OpenCode, Codex and the custom ACP agents answer from a process of
+/// their own, which must not start before anyone asks.
 pub fn warm_session_listings(state: &AppState) {
     let roots = state.canonical_workspace_roots().to_vec();
     if roots.is_empty() { return; }
     let rows = state.harnesses();
     let available: std::collections::HashSet<String> = rows.iter().filter(|row| row.available).map(|row| row.id.clone()).collect();
     for adapter in state.adapters() {
-        if !available.contains(adapter.id()) { continue; }
+        if !available.contains(adapter.id()) || !matches!(adapter.id(), "pi" | "omp" | "claude" | "hermes" | "grok" | "dsh") { continue; }
         let roots = roots.clone();
         tokio::spawn(async move {
             let _ = tokio::task::spawn_blocking(move || adapter.recent_sessions(&roots, 200)).await;
         });
     }
 }
+
+/// A saved session's record, read on a blocking worker: a long transcript must not hold up
+/// every other request and stream. `None` when the read itself failed, which is never the same
+/// as an empty session.
+pub(crate) async fn read_history(adapter: &Arc<dyn awui_harness::types::Adapter>, cwd: &str, native: &str) -> Option<Vec<Value>> {
+    let (reader, cwd, native) = (adapter.clone(), std::path::PathBuf::from(cwd), native.to_string());
+    tokio::task::spawn_blocking(move || reader.history(&cwd, &native)).await.ok()
+}
+
 async fn list_sessions(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
@@ -2914,23 +2913,17 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
             None,
         );
     }
-    // A concurrent resume may have opened this session while the transcript was being
-    // read: attach to that writer. The lock makes this check-and-create atomic, so one
-    // native session never gets two live writers.
-    let _resume_guard = state.resume_lock().lock().await;
-    if let Some(chat) = state.chats().live_for(harness_id, native) {
+    // Another open may have taken this session while its transcript was being read: attach to it.
+    let options = side.as_ref().map(|_| awui_harness::chats::Chats::side_options(adapter.as_ref()));
+    let (chat, created) = state.chats().attach_or_create(adapter.as_ref(), workspace, native, history, options);
+    if !created {
         resume_after_explicit_open(&state, &chat);
         return Json(chat.snapshot_json()).into_response();
     }
-    let chat = if let Some(record) = side {
+    if let Some(record) = side {
         state.side_chats().opened(&record.id);
-        let chat = state.chats().create_side_read_only(adapter.as_ref(), workspace, Some(native), history);
         chat.attach_side(awui_harness::chats::SideMeta { id: record.id, parent_session_id: record.parent_session_id, read_only: record.read_only, context_mode: record.context_mode, anchor_turn: record.anchor_turn, through_turn: record.through_turn, created_at: record.created_at });
-        chat
-    } else {
-        state.chats().create_with(adapter.as_ref(), workspace, Some(native), history)
-    };
-    drop(_resume_guard);
+    }
     attach_metadata(&state,&chat).await;
     resume_after_explicit_open(&state, &chat);
     (StatusCode::CREATED, Json(chat.snapshot_json())).into_response()
@@ -3019,21 +3012,14 @@ async fn restart_chat(State(state): State<AppState>, axum::extract::Path(id): ax
         let command=state.handovers().get(&session_id).unwrap_or_else(||"its command is no longer retained".to_string());
         return error_response(StatusCode::CONFLICT,"session_handed",&format!("This session was handed to a terminal ({command}); reclaim it before resuming it here"),None);
     }
-    let workspace = old.workspace.clone();
-    // The transcript read runs on a blocking worker; the dispose-and-reopen below holds
-    // the resume lock, so a concurrent resume cannot slip a second writer between them.
-    let history = {
-        let reader = adapter.clone();
-        let cwd = std::path::PathBuf::from(&workspace.path);
-        let native_owned = native.to_string();
-        tokio::task::spawn_blocking(move || reader.history(&cwd, &native_owned)).await.unwrap_or_default()
+    // Nothing is closed until the record is in hand: a failed read leaves the chat as it was.
+    let Some(history) = read_history(&adapter, &old.workspace.path, native).await else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "history_failed", "This session's transcript could not be read", None);
     };
-    let _resume_guard = state.resume_lock().lock().await;
     // The old child lets go of the session before another opens it: one live writer per session.
-    old.dispose("Restarted");
-    state.chats().remove(&old.chat_id);
-    let chat = state.chats().create_with(adapter.as_ref(), workspace, Some(native), history);
-    drop(_resume_guard);
+    let Some(chat) = state.chats().replace(&old, adapter.as_ref(), native, history) else {
+        return error_response(StatusCode::CONFLICT, "busy", "Wait until the agent is idle", None);
+    };
     attach_metadata(&state,&chat).await;
     Json(chat.snapshot_json()).into_response()
 }
@@ -6558,22 +6544,11 @@ async fn deliver_watch(state: &AppState, watch: &awui_core::pr_watches::PrWatch,
     if chat.is_none() {
         let ws = state.workspaces().get(&watch.workspace_id).await.map_err(|error| awui_core::pr_shared::Error::new(error.status, error.code, error.message))?;
         let adapter = state.adapter_for(&watch.harness_id).ok_or_else(|| awui_core::pr_shared::Error::new(404, "unknown_harness", "Unknown harness"))?;
-        // The transcript read is blocking file work; a chat opened meanwhile wins below.
-        let history = {
-            let reader = adapter.clone();
-            let cwd = std::path::PathBuf::from(&ws.path);
-            let native_owned = native.to_string();
-            tokio::task::spawn_blocking(move || reader.history(&cwd, &native_owned)).await.unwrap_or_default()
-        };
-        if chat.is_none() {
-            chat = state.chats().list().into_iter().find(|chat| chat.session_id().as_deref() == Some(watch.native_id.as_str()));
-        }
-        if chat.is_none() && history.is_empty() && !adapter.replays_on_open() {
+        let history = read_history(&adapter, &ws.path, native).await.unwrap_or_default();
+        if history.is_empty() && !adapter.replays_on_open() {
             return Err(awui_core::pr_shared::Error::new(404, "session_not_found", "This watched session is no longer available"));
         }
-        if chat.is_none() {
-            chat = Some(state.chats().create_with(adapter.as_ref(), ws, Some(native), history));
-        }
+        chat = Some(state.chats().attach_or_create(adapter.as_ref(), ws, native, history, None).0);
     }
     let chat = chat.ok_or_else(|| awui_core::pr_shared::Error::new(404, "session_not_found", "This watched session is no longer available"))?;
     if chat.status() == awui_harness::chats::Status::Running {
@@ -9393,18 +9368,14 @@ async fn resume_side(state: &AppState, record: &crate::side_chats::SideChatRecor
     if record.read_only&&!adapter.capabilities().supports_read_only_open {return Err(error_response(StatusCode::CONFLICT,"side_read_only_unavailable",&format!("{} can no longer open a session read-only, so this side chat cannot be reopened safely",adapter.display_name()),None));}
     let prefix = format!("{}:", record.harness_id);
     let Some(native) = record.session_id.strip_prefix(&prefix) else{return Err(error_response(StatusCode::CONFLICT,"side_not_found","That side chat has no saved session to open",None));};
-    let history = if record.session_id.is_empty() { Vec::new() } else {
-        let reader = adapter.clone();
-        let cwd = std::path::PathBuf::from(&workspace.path);
-        let native_owned = native.to_string();
-        tokio::task::spawn_blocking(move || reader.history(&cwd, &native_owned)).await.unwrap_or_default()
-    };
-    // A reopen opened this side chat while its transcript was being read: attach to it.
-    if let Some(chat) = live_side(state, &record.id) { return Ok(chat); }
     let chat = if record.session_id.is_empty() {
-        state.chats().create_side_read_only(adapter.as_ref(), workspace, None, history)
+        state.chats().create_side_read_only(adapter.as_ref(), workspace, None, Vec::new())
     } else {
-        state.chats().create_side_read_only(adapter.as_ref(), workspace, Some(native), history)
+        let Some(history) = read_history(&adapter, &workspace.path, native).await else {
+            return Err(error_response(StatusCode::INTERNAL_SERVER_ERROR, "history_failed", "This side chat's transcript could not be read", None));
+        };
+        let options = awui_harness::chats::Chats::side_options(adapter.as_ref());
+        state.chats().attach_or_create(adapter.as_ref(), workspace, native, history, Some(options)).0
     };
     chat.attach_side(awui_harness::chats::SideMeta {
         id: record.id.clone(),

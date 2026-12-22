@@ -247,7 +247,7 @@ impl Sessions {
             .as_ref()
             .map(|native| native.native_id.clone());
         // A live chat for this session wins without reading its file at all; otherwise the
-        // transcript read runs on a blocking worker, then live chats are re-checked.
+        // transcript is read on a blocking worker and the open attaches to whoever came first.
         let existing = native_id
             .as_deref()
             .and_then(|id| state.chats().live_for(adapter.id(), id))
@@ -255,16 +255,10 @@ impl Sessions {
         let chat = if let Some(existing) = existing {
             existing
         } else if let Some(id) = native_id.as_deref() {
-            let history = {
-                let reader = adapter.clone();
-                let cwd = std::path::PathBuf::from(&workspace.path);
-                let native_owned = id.to_string();
-                tokio::task::spawn_blocking(move || reader.history(&cwd, &native_owned)).await.unwrap_or_default()
-            };
-            match state.chats().live_for(adapter.id(), id).filter(|chat| !matches!(chat.status(), Status::Disposed)) {
-                Some(existing) => existing,
-                None => state.chats().create_with(adapter.as_ref(), workspace.clone(), Some(id), history),
-            }
+            let history = crate::app::read_history(&adapter, &workspace.path, id)
+                .await
+                .ok_or_else(|| conflict("history_failed", "This bot's session could not be read"))?;
+            state.chats().attach_or_create(adapter.as_ref(), workspace.clone(), id, history, None).0
         } else {
             state.chats().create_bare(adapter.as_ref(), workspace.clone(), false)
         };

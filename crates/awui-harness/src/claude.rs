@@ -1085,6 +1085,7 @@ impl Adapter for ClaudeAdapter {
             }
             return cached.items;
         }
+        let stamp = crate::transcript_cache::stamp(&file);
         let (meta, items) = crate::claude_sessions::transcript_and_meta_file(&file, native_id);
         let Some(meta) = meta else { return Vec::new() };
         if let Some(ran) = &meta.cwd
@@ -1093,7 +1094,7 @@ impl Adapter for ClaudeAdapter {
             return Vec::new();
         }
         let meta_cwd = meta.cwd.clone();
-        crate::transcript_cache::put(&file, items.clone(), meta_cwd);
+        if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, items.clone(), meta_cwd); }
         items
     }
     fn resume_command(&self, cwd: &Path, native_id: &str) -> Option<Vec<String>> {

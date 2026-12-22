@@ -86,7 +86,7 @@ pub fn remember_image(mime_type: &str, base64: &str) -> Option<Value> {
     // falls through to the decode below, and an evicted id is decoded and stored again.
     let text_key = text_memo_key(base64);
     if let Some(id) = text_memo_get(&text_key)
-        && store().lock().is_ok_and(|held| held.images.contains_key(&id))
+        && still_stored(std::slice::from_ref(&id))
     {
         return Some(json!({ "id": id, "mimeType": mime_type }));
     }
@@ -112,6 +112,15 @@ pub fn remember_image(mime_type: &str, base64: &str) -> Option<Value> {
     }
     text_memo_put(text_key, id.clone());
     Some(json!({ "id": id, "mimeType": mime_type }))
+}
+
+/// Whether every one of these pictures can still be served, marking them all as just used. A
+/// kept transcript asks before it is shown again: one evicted picture means reading the file anew.
+pub fn still_stored(ids: &[String]) -> bool {
+    let Ok(mut held) = store().lock() else { return false };
+    if !ids.iter().all(|id| held.images.contains_key(id)) { return false; }
+    for id in ids { held.touch(id); }
+    true
 }
 
 /// text_memo bounds: distinct pictures a server remembers, cleared whole past the cap
