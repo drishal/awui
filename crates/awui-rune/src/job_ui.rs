@@ -241,7 +241,7 @@ fn job_card_titled(s: &State, job: &JobView, variant: Variant, titled: bool) -> 
     }
     if !flat {
         head = head.child(
-            el().key("job-id").px(7.0).py(1.0).radius(999.0).fill(t.text.alpha(0.08)).center().shrink()
+            el().key("job-id").px(7.0).py(1.0).radius(999.0).fill(t.text.alpha(0.08)).center().shrink_by(0.0).max_w(140.0)
                 .child(text(job.id.clone()).font(theme::mono_small()).color(t.text_2).truncate().min_w(0.0).shrink()),
         );
     }

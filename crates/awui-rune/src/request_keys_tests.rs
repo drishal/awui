@@ -330,7 +330,7 @@ fn a_pending_request_replaces_the_input_and_hands_focus_back_after_the_last_answ
     let mut rt = runtime_at(s, 1280.0, 800.0);
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("composer-input")), "the request card replaces the input");
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("composer-card")), "no second composer card sits below the request");
-    let stack = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("status-stack")).map(|e| e.rect).unwrap_or_else(|| panic!("status stack drawn"));
+    let stack = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("status-island")).map(|e| e.rect).unwrap_or_else(|| panic!("status island drawn"));
     let card = front_card(&rt);
     assert!(stack[1] + stack[3] <= card[1] + 1.0, "status comes before the request, as the web's StatusStack does: {stack:?} {card:?}");
     rt.update(|s, tx| {

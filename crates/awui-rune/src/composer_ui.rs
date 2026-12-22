@@ -60,14 +60,10 @@ pub(crate) fn save_draft_now(s: &mut State) {
 }
 
 /// The band above the dock's first card, in points, as the web's `.conversation-wrap::after`: the transcript runs on under
-/// the dock and dissolves into the page over the band's top `FADE_H`, so it is gone before the "Show status" chip and the
-/// jump arrow that float in the band's solid part, and the page is solid behind every card.
+/// the dock and dissolves into the page over the band's top `FADE_H`, so it is gone before the
+/// jump arrow that floats in the band's solid part, and the page is solid behind every card.
 pub const SCRIM_H: f32 = 50.0;
 pub const FADE_H: f32 = 24.0;
-/// The status chip's face (`.chip-face`, 24 px) and the gap it keeps above the first card.
-const CHIP_H: f32 = 24.0;
-const CHIP_GAP: f32 = 4.0;
-
 /// The whole dock: stack, request cards, composer.
 pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     // The dock floats over the transcript: its own face is a scrim that is the page's colour from the bottom up to a
@@ -89,12 +85,14 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     // The web renders the status stack first (`Composer.tsx`'s StatusStack), then the approval in
     // place of the composer card. The field and its draft stay in state, unsent and untouched, so
     // answering the last request takes focus back to the same words and staged images.
-    let in_panel = status_in_panel(s);
-    let chip = status_count(s).filter(|_| !in_panel).map(|count| status_chip(s, count));
-    if !s.stack_hidden && !in_panel {
-        if let Some(stack) = status_stack(s) {
-            dock = dock.child(stack).child(el().h(6.0));
-        }
+    let island = crate::island_ui::view(s);
+    let has_island = island.is_some();
+    if let Some(island) = island {
+        dock = dock.child(island).child(el().h(6.0));
+    }
+    // A project's environment that waits for a word from the person asks for it in the open, not inside the island.
+    if !status_in_panel(s) && let Some(note) = crate::git_panel_ui::direnv_note(s) {
+        dock = dock.child(note.max_w(ui::dock_col(s))).child(el().h(6.0));
     }
     // The answered card's quiet last moment above the composer (ApprovalFolded), leaving on its own clock.
     if s.requests.is_empty() {
@@ -135,12 +133,12 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     // height on the web's curve unless one of those rows has just come or gone, when it lands at once.
     let rows = {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        std::hash::Hash::hash(&dock_rows(s), &mut hasher);
+        std::hash::Hash::hash(&dock_rows(s, has_island), &mut hasher);
         std::hash::Hasher::finish(&hasher)
     };
     // The web's anchored height uses --spring on growth and the quick --ease-out exit on removal.
     // The measured layout handler picks the quick curve only for a smaller native target.
-    let dock = dock
+    dock
         .frame_motion(if rows != s.dock_rows_seen { rune::Anim::INSTANT } else if s.dock_shrink_seen { rune::Curve::tween_proportional(0.12, theme::EASE_OUT) } else { rune::Anim::from(theme::SPRING_ANIM) })
         .on_layout_tx(move |s: &mut State, rect: [f32; 4], tx: &mut rune::Tx| {
             if s.dock_height_seen > 0.0 { s.dock_shrink_seen = rect[3] < s.dock_height_seen; }
@@ -150,21 +148,15 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
                 return;
             }
             s.dock_rows_seen = rows;
-        });
-    match chip {
-        Some(chip) => dock.child(chip),
-        None => dock,
-    }
+        })
 }
 
 /// The dock's rows that stand apart from the composer card, by key, and whether each is drawn now: one appearing or
 /// leaving is no resize of the card's, so the dock does not glide for it (the last laid-out set is `dock_rows_seen`).
-fn dock_rows(s: &State) -> Vec<(String, bool)> {
-    let in_panel = status_in_panel(s);
-    let stack = !s.stack_hidden && !in_panel && status_stack_shown(s);
+fn dock_rows(s: &State, island: bool) -> Vec<(String, bool)> {
     let mut rows = vec![
-        ("status-stack".into(), stack),
-        ("status-chip".into(), status_count(s).is_some() && !in_panel),
+        ("status-island".into(), island),
+        ("direnv-note".into(), !status_in_panel(s) && crate::git_panel_ui::direnv_note(s).is_some()),
         ("approvals".into(), s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty()),
         ("limit-recovery".into(), limit_card(s).is_some()),
         ("rotation-hint".into(), crate::rotation_ui::card(s).is_some()),
@@ -355,7 +347,7 @@ fn phone_stack() -> bool {
 
 /// A stack group's openness: picked open, or its default (`awui_view::status_stack`) until the
 /// person picks it shut — the `-shut` marker in the open set, as a live process fold does.
-fn group_open(s: &State, key: &str, default: bool) -> bool {
+pub(crate) fn group_open(s: &State, key: &str, default: bool) -> bool {
     s.is_open(key) || (default && !s.is_open(&format!("{key}-shut")))
 }
 
@@ -372,52 +364,9 @@ fn pick_group(s: &mut State, key: &str, open: bool) {
 
 /// The background jobs to show now, whole (`jobs.ts`'s `shownJobs` over the typed record):
 /// still running, and one that just ended, each as its full view with its widget intact.
-fn shown_background(s: &State) -> Vec<awui_view::jobs::JobView> {
+pub(crate) fn shown_background(s: &State) -> Vec<awui_view::jobs::JobView> {
     let all = awui_view::jobs::chat_jobs(&s.chat_items);
     awui_view::jobs::shown_jobs(&all, s.wall_now()).iter().map(awui_view::jobs::job_view).collect()
-}
-
-/// The stack's one hide/show control (`.stack-chip`): a pill centred in the band's solid part, just above the first card.
-/// Folded, it names what it does and carries the count; open, it is a bare chevron that shows only under its own pointer,
-/// as the web's does on a desk, so it never sits over the text the dock's fade is trying to clear. The chevron turns on the spring between the two.
-fn status_chip(s: &State, count: usize) -> El {
-    let t = &s.theme;
-    let hidden = s.stack_hidden;
-    let mut face = row()
-        .key("status-chip")
-        .role("button")
-        .label(if hidden { "Show status" } else { "Hide status" })
-        .expanded(!hidden)
-        .focusable(true)
-        .h(CHIP_H)
-        .px(10.0)
-        .gap(8.0)
-        .radius(CHIP_H / 2.0)
-        .center_y()
-        .fill(t.card())
-        .border(1.0, t.hairline())
-        .hover(t.raised())
-        .opacity(if hidden || s.chip_hover { 1.0 } else { 0.0 })
-        .motion(theme::SPRING)
-        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.chip_hover = inside)
-        .on_press(|s: &mut State| s.stack_hidden = !s.stack_hidden)
-        .child(
-            el().key("stack-chip-turn").size(12.0, 12.0)
-                .rotate(if hidden { std::f32::consts::PI } else { 0.0 })
-                .rotate_motion(theme::FOLD_TURN)
-                .child(icon("chip-chevron", icons::CHEVRON_DOWN, 12.0, t.muted)),
-        );
-    if hidden {
-        face = face
-            .child(text("Show status").font(TextStyle::new(12.0, 600.0).lh(16.0)).color(t.text_2))
-            .child(text(format!("{count}")).font(theme::label()).color(t.muted));
-    }
-    col()
-        .key("status-chip-slot")
-        .absolute(0.0, SCRIM_H - CHIP_H - CHIP_GAP)
-        .w_full()
-        .items_center()
-        .child(crate::ripple::on(face, "status-chip", CHIP_H / 2.0, t.text, 0.12))
 }
 
 /// A face a stack card wears: the composer's own, a step quieter, with the hairline and the 12 px radius.
@@ -433,22 +382,47 @@ pub(crate) fn stack_card(s: &State, t: &Theme, key: &str) -> El {
         .growth(GrowthSpec::default())
 }
 
-/// The cards above the prompt, in the web's order (`StatusStack.tsx`): the delegated-run line,
-/// Background's full job cards, the queue, the chain, the Work recap, then Todos.
-/// Whether the status stack has a row to draw (`status_stack`'s own test, without building it).
-fn status_stack_shown(s: &State) -> bool {
-    !(s.queued.is_empty() && s.recap().is_none() && s.todos.is_empty() && s.jobs.is_none() && crate::chain_ui::steps(s).is_empty()
-        && shown_background(s).is_empty() && crate::git_panel_ui::harness_notice(s).is_none() && crate::git_panel_ui::direnv_row(s).is_none()
-        && crate::git_panel_ui::git_row(s).is_none() && !s.lost_queue_notice)
+/// What a group of the status wears: a card of its own in the context panel, and nothing in the island, whose one face
+/// holds them all.
+fn group_face(s: &State, key: &str) -> El {
+    if status_in_panel(s) { stack_card(s, &s.theme, key) } else { col().key(key.to_string()).w_full().growth(GrowthSpec::default()) }
 }
 
+/// A row of a group: 12 px in from its card's edge, or, in the island, 8 px inside a rounded wash that is itself 4 px in.
+pub(crate) fn lane(s: &State, row: El) -> El {
+    if status_in_panel(s) { row.px(12.0) } else { row.px(8.0).radius(8.0) }
+}
+
+/// A group's head: its chevron, its name, and what it holds.
+pub(crate) fn group_head(s: &State, key: &'static str, name: &str, meta: String, open: bool) -> El {
+    let t = &s.theme;
+    lane(s, row())
+        .key(format!("{key}-head"))
+        .w_full()
+        .h(34.0)
+        .gap(8.0)
+        .center_y()
+        .role("button")
+        .label(name.to_string())
+        .expanded(open)
+        .focusable(true)
+        .hover(t.hover())
+        .on_press(move |st: &mut State| pick_group(st, key, open))
+        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
+        .child(text(name.to_string()).font(theme::small()).color(t.text_2))
+        .child(el().grow(1.0))
+        .child(text(meta).font(theme::label()).color(t.muted))
+}
+
+/// The status as the context panel's slot draws it: a card per group, in the web's order (`StatusStack.tsx`). Above the
+/// composer the same groups are the island's sections (`island_ui.rs`).
 fn status_stack(s: &State) -> Option<El> {
     let t = &s.theme;
     let recap = s.recap();
     let chain = crate::chain_ui::steps(s);
     let background = shown_background(s);
     let notice = crate::git_panel_ui::harness_notice(s);
-    let direnv = crate::git_panel_ui::direnv_row(s);
+    let direnv = crate::git_panel_ui::direnv_note(s).or_else(|| crate::git_panel_ui::direnv_row(s));
     let git = crate::git_panel_ui::git_row(s);
     if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() && s.jobs.is_none() && chain.is_empty() && background.is_empty() && notice.is_none() && direnv.is_none() && git.is_none() && !s.lost_queue_notice {
         return None;
@@ -474,16 +448,7 @@ fn status_stack(s: &State) -> Option<El> {
         stack = stack.child(lost_queue_card(s));
     }
     if !s.queued.is_empty() {
-        // One 36px row per prompt, within the card's border. The panel changes it to a grid instead.
-        let flat = s.queued.len() > 1 && !status_in_panel(s);
-        let mut card = stack_card(s, t, "queue-card").py(if flat { 1.0 } else { 0.0 });
-        // Web StatusStack's stack-queue: one genuine row per prompt, not an invented summary
-        // header. The prompt keeps its text; actions stay subordinate at its row end.
-        for (i, q) in s.queued.iter().enumerate() {
-            let body = if s.queue_edit.is_some() && matches!(&s.queue_edit,Some(edit) if edit.steering==q.steering && s.index_for_edit(edit)==Some(i)) { crate::queue_ui::editor(s) } else { queue_row(s, q, i) };
-            card = card.child(body);
-        }
-        stack = stack.child(card);
+        stack = stack.child(queue_card(s));
     }
     if !chain.is_empty() {
         stack = stack.child(chain_card(s, &chain));
@@ -500,15 +465,24 @@ fn status_stack(s: &State) -> Option<El> {
     Some(stack)
 }
 
+/// The queued prompts (`.stack-queue`): one genuine row per prompt, no summary head.
+pub(crate) fn queue_card(s: &State) -> El {
+    let mut card = group_face(s, "queue-card");
+    for (i, q) in s.queued.iter().enumerate() {
+        let edited = matches!(&s.queue_edit, Some(edit) if edit.steering == q.steering && s.index_for_edit(edit) == Some(i));
+        card = card.child(if edited { crate::queue_ui::editor(s) } else { queue_row(s, q, i) });
+    }
+    card
+}
+
 /// `StatusStack.tsx`'s recoverable lost queue edit: keep the notice and its count until Dismiss.
-fn lost_queue_card(s: &State) -> El {
+pub(crate) fn lost_queue_card(s: &State) -> El {
     let t = &s.theme;
-    stack_card(s, t, "queue-lost-card").child(
-        row()
+    group_face(s, "queue-lost-card").child(
+        lane(s, row())
             .key("queue-lost-notice")
             .w_full()
             .min_h(34.0)
-            .px(12.0)
             .gap(8.0)
             .center_y()
             .role("status")
@@ -520,14 +494,13 @@ fn lost_queue_card(s: &State) -> El {
 
 /// The harness's own status line as one stack row (`StatusStack.tsx`'s `stack-notice`): the clock
 /// mark and its words, saying what the run is doing when that is not plain thinking.
-fn notice_card(s: &State, notice: &str) -> El {
+pub(crate) fn notice_card(s: &State, notice: &str) -> El {
     let t = &s.theme;
-    stack_card(s, t, "harness-status-card").child(
-        row()
+    group_face(s, "harness-status-card").child(
+        lane(s, row())
             .key("harness-status")
             .w_full()
             .min_h(34.0)
-            .px(12.0)
             .gap(8.0)
             .center_y()
             .role("status")
@@ -539,7 +512,7 @@ fn notice_card(s: &State, notice: &str) -> El {
 
 /// The delegated runs as one stack row (`.stack-jobs`): what moves leads ("2 running agents"), the rest follows as quiet
 /// metadata. Backgrounded jobs wear the agents mark, since they go on while the chat is idle; inline ones turn the rays.
-fn jobs_row(s: &State, jobs: &awui_view::job_progress::JobProgress) -> El {
+pub(crate) fn jobs_row(s: &State, jobs: &awui_view::job_progress::JobProgress) -> El {
     let t = &s.theme;
     let line = awui_view::job_progress::job_line(jobs);
     let mark = if jobs.mode == "background" {
@@ -548,11 +521,10 @@ fn jobs_row(s: &State, jobs: &awui_view::job_progress::JobProgress) -> El {
         let rays = icon("jobs-mark", icons::RAYS, 12.0, t.accent);
         if s.reduced { rays } else { crate::indicator::indicator(rays, rune::LoopSpec::rotation(2.6)) }
     };
-    row()
+    lane(s, row())
         .key("jobs-row")
         .w_full()
         .h(34.0)
-        .px(12.0)
         .gap(8.0)
         .center_y()
         .role("status")
@@ -570,7 +542,6 @@ fn jobs_row(s: &State, jobs: &awui_view::job_progress::JobProgress) -> El {
 /// into view with its run open, where the call it names is.
 fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
     use awui_view::status_stack::{StackGroup, group_default_open};
-    use awui_view::work_recap::EvidenceKind;
     let t = &s.theme;
     let open = group_open(s, "recap", group_default_open(StackGroup::Recap, phone_stack(), s.working));
     let head = row()
@@ -591,12 +562,19 @@ fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
         .child(text("Work recap").font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.muted))
         .child(el().grow(1.0))
         .child(text(awui_view::work_recap::recap_counts(&recap.recap)).font(theme::label()).color(t.muted));
-    let mut card = stack_card(s, t, "recap-card").child(head);
-    if open {
+    let card = stack_card(s, t, "recap-card").child(head);
+    if open { card.child(recap_body(s, recap)) } else { card }
+}
+
+/// The recap's rows. A press that leads into the transcript or a file takes the island out of its way.
+pub(crate) fn recap_body(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
+    use awui_view::work_recap::EvidenceKind;
+    let t = &s.theme;
+    {
         let mut body = col()
             .key("recap-body")
             .w_full()
-            .px(4.0)
+            .px(if status_in_panel(s) { 4.0 } else { 0.0 })
             .pb(6.0)
             .gap(0.0)
             .transition(Transition::opacity())
@@ -639,6 +617,7 @@ fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
                     .focusable(true)
                     .hover(t.hover())
                     .on_press(move |st: &mut State, tx: &mut rune::Tx| {
+                        st.island.close();
                         if let Some(path) = &path {
                             st.read_file(path);
                             return;
@@ -654,42 +633,23 @@ fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
                     .child(words),
             );
         }
-        card = card.child(body);
+        body
     }
-    card
 }
 
 /// The Background group (`StatusStack.tsx`): the head names the group and how much of it runs;
 /// opened, each shown job stands as its full card (`job_ui`), one gap apart.
-fn background_card(s: &State, jobs: &[awui_view::jobs::JobView]) -> El {
+pub(crate) fn background_card(s: &State, jobs: &[awui_view::jobs::JobView]) -> El {
     use awui_view::status_stack::{StackGroup, background_meta, group_default_open};
-    let t = &s.theme;
     let default = group_default_open(StackGroup::Background, phone_stack(), s.working);
     let open = group_open(s, "background", default);
     let running = jobs.iter().filter(|job| job.status == "running").count();
-    let head = row()
-        .key("background-head")
-        .w_full()
-        .h(34.0)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
-        .role("button")
-        .label("Background")
-        .expanded(open)
-        .focusable(true)
-        .hover(t.hover())
-        .on_press(move |st: &mut State| pick_group(st, "background", open))
-        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
-        .child(text("Background").font(theme::small()).color(t.text_2))
-        .child(el().grow(1.0))
-        .child(text(background_meta(running)).font(theme::label()).color(t.muted));
-    let mut card = stack_card(s, t, "background-card").child(head);
+    let mut card = group_face(s, "background-card").child(group_head(s, "background", "Background", background_meta(running), open));
     if open {
         let mut body = col()
             .key("background-body")
             .w_full()
-            .px(12.0)
+            .px(if status_in_panel(s) { 12.0 } else { 8.0 })
             .pb(10.0)
             .gap(6.0)
             .transition(Transition::opacity())
@@ -753,33 +713,22 @@ fn todo_job_chip(s: &State, job: &awui_view::jobs::ChatJob) -> El {
 /// ring, numeral, name and done/total, its tasks hanging under it, a task naming a background
 /// job carrying that job's chip. A finished phase folds itself away until picked.
 fn todos_card(s: &State) -> El {
-    use awui_view::status_stack::{StackGroup, group_default_open, phase_default_open};
-    let t = &s.theme;
+    use awui_view::status_stack::{StackGroup, group_default_open};
     let open = group_open(s, "todos", group_default_open(StackGroup::Todos, phone_stack(), s.working));
     let done = s.todos.iter().filter(|x| awui_view::todo_tree::is_done(&x.status)).count();
-    let head = row()
-        .key("todos-head")
-        .w_full()
-        .h(34.0)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
-        .role("button")
-        .label("Todos")
-        .expanded(open)
-        .focusable(true)
-        .hover(t.hover())
-        .on_press(move |st: &mut State| pick_group(st, "todos", open))
-        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
-        .child(text("Todos").font(theme::small()).color(t.text_2))
-        .child(el().grow(1.0))
-        .child(text(format!("{done}/{}", s.todos.len())).font(theme::label()).color(t.muted));
-    let mut card = stack_card(s, t, "todos-card").child(head);
-    if open {
+    let card = stack_card(s, &s.theme, "todos-card").child(group_head(s, "todos", "Todos", format!("{done}/{}", s.todos.len()), open));
+    if open { card.child(todos_body(s)) } else { card }
+}
+
+/// The checklist's phases, without a head of their own (the island's Plan section is this alone).
+pub(crate) fn todos_body(s: &State) -> El {
+    use awui_view::status_stack::phase_default_open;
+    let t = &s.theme;
+    {
         let mut body = col()
             .key("todos-body")
             .w_full()
-            .px(12.0)
+            .px(if status_in_panel(s) { 12.0 } else { 0.0 })
             .pb(10.0)
             .gap(2.0)
             .transition(Transition::opacity())
@@ -814,7 +763,7 @@ fn todos_card(s: &State) -> El {
         for (p, phase) in tree.iter().enumerate() {
             if flat {
                 for item in &phase.items {
-                    body = body.child(todo_row(index, item));
+                    body = body.child(todo_row(index, item).px(if status_in_panel(s) { 0.0 } else { 8.0 }));
                     index += 1;
                 }
                 continue;
@@ -852,7 +801,7 @@ fn todos_card(s: &State) -> El {
             if phase_open {
                 // The branch indent (15 px margin + 11 px padding in the web): the tasks hang
                 // under their phase, past its ring.
-                let mut branch = col().key(format!("todo-branch-{p}")).ml(26.0).pb(1.0).gap(0.0);
+                let mut branch = col().key(format!("todo-branch-{p}")).ml(26.0).pr(if status_in_panel(s) { 0.0 } else { 8.0 }).pb(1.0).gap(0.0);
                 for item in &phase.items {
                     branch = branch.child(todo_row(index, item));
                     index += 1;
@@ -862,18 +811,18 @@ fn todos_card(s: &State) -> El {
                 index += phase.items.len();
             }
         }
-        card = card.child(body);
+        body
     }
-    card
 }
 
 /// The still's record (`status-todos` scenes): a working chat whose checklist runs in phases,
 /// one task naming the running background job whose widget the Background group draws whole.
-/// Job timestamps are patched to now, so the shown-jobs window holds whenever the still runs.
-pub fn scene_todos(s: &mut State, working: bool) {
+/// The job started a minute ago, so the shown-jobs window holds whenever the still runs.
+pub(crate) fn todos_record(working: bool) -> serde_json::Value {
+    let started = crate::wall_ms() - 60_000.0;
     let job = serde_json::json!({
         "id": "bg_1", "kind": "shell", "status": "running", "label": "npm run test:e2e:fast",
-        "title": "Running the e2e suite", "startedAt": 1_700_000_000_000_u64,
+        "title": "Running the e2e suite", "startedAt": started as u64,
         "widget": {
             "title": "e2e fast · 12 tests", "stage": "running shard 3",
             "headline": {"text": "8", "label": "passed"},
@@ -884,7 +833,7 @@ pub fn scene_todos(s: &mut State, working: bool) {
             ],
         },
     });
-    let record = serde_json::json!({
+    serde_json::json!({
         "status": if working { "running" } else { "idle" }, "title": "Ship the diff view", "pending": [],
         "items": [
             {"kind": "user", "id": "u1", "text": "Ship the diff view", "at": 1_700_000_000_000_u64},
@@ -897,18 +846,11 @@ pub fn scene_todos(s: &mut State, working: bool) {
             {"kind": "tool", "id": "call-bash", "name": "bash", "category": "command", "args": "{\"command\":\"npm run test:e2e:fast\"}", "status": "done", "output": "Backgrounded as job bg_1.", "truncated": false, "summary": "", "paths": [], "at": 1_700_000_003_000_u64, "endedAt": 1_700_000_004_000_u64, "jobs": [job]},
             {"kind": "assistant", "id": "a1", "text": "Suite is running in the background.", "at": 1_700_000_005_000_u64},
         ],
-    });
-    s.load_record(&record.to_string());
-    let started = crate::wall_ms() - 60_000.0;
-    for item in s.chat_items.iter_mut() {
-        if let awui_view::turns::ChatItem::Tool(tool) = item {
-            if let Some(jobs) = tool.extra.get_mut("jobs").and_then(serde_json::Value::as_array_mut) {
-                for job in jobs.iter_mut() {
-                    job["startedAt"] = serde_json::json!(started as u64);
-                }
-            }
-        }
-    }
+    })
+}
+
+pub fn scene_todos(s: &mut State, working: bool) {
+    s.load_record(&todos_record(working).to_string());
 }
 
 /// One queued prompt: the web's queue glyph, text, and explicit edit/remove actions. The
@@ -918,8 +860,8 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
     let kind = if q.steering { "steering" } else { "follow-up" };
     let steering = q.steering;
     let edit_text = q.text.clone();
-    let body = col().key("queue-prompt-inset")
-        .child(text(q.text.clone()).key(format!("queued-{}-{index}__prompt", q.id)).font(theme::small()).color(t.text_2).wrap().min_w(0.0).shrink());
+    let prompt = text(q.text.clone()).key(format!("queued-{}-{index}__prompt", q.id)).font(theme::small()).color(t.text_2).wrap().min_w(0.0).shrink();
+    let body = col().key("queue-prompt-inset").child(if status_in_panel(s) { prompt } else { prompt.max_lines(2) });
     let editable = s.session.as_ref().is_none_or(|session| session.capability("supportsQueueEdit")
         && !(steering && session.capability("readOnlySteering")));
     let actions = editable && (crate::ui::narrow() || s.queue_hover == Some(index) || s.queue_focus == Some(index));
@@ -947,13 +889,12 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .gap(if inline { 8.0 } else { 10.0 })
         .radius(if inline { 8.0 } else { 0.0 })
         .items_start()
-        .offset(if !status_in_panel(s) { 1.0 } else { 0.0 }, 0.0)
         .hover(t.hover())
         .child(if inline {
             let kind = row().key("queue-inline-kind").gap(8.0).center_y().mt(2.0)
                 .child(el().w(14.0).h(18.0).center().child(icon("lead", if q.steering { icons::STEER } else { icons::QUEUE }, 13.0, t.muted)))
                 .child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(t.muted).max_lines(2));
-            row().grow(1.0).w_full().min_w(0.0).gap(8.0).flex_wrap().child(kind).child(body)
+            row().grow(1.0).w_full().min_w(0.0).gap(8.0).items_start().child(kind.shrink_by(0.0)).child(body.grow(1.0).min_w(0.0).shrink())
         } else {
             col().grow(1.0).w_full().min_w(0.0).items_start()
                 .child(row().w_full().gap(10.0).center_y().child(el().w(14.0).h(18.0).center().child(icon("lead", icons::QUEUE, 14.0, t.muted))).child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()).max_lines(2).grow(1.0).min_w(0.0)))
@@ -967,9 +908,9 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
 /// The chain's card (`.stack-chain`): a paused chain says why it waits and offers Resume and
 /// Clear; each step names its place (Then, and then), its words, and a remove mark that puts
 /// the remaining steps back whole.
-fn chain_card(s: &State, chain: &[crate::chain_ui::ChainStep]) -> El {
+pub(crate) fn chain_card(s: &State, chain: &[crate::chain_ui::ChainStep]) -> El {
     let t = &s.theme;
-    let mut card = stack_card(s, t, "chain-card");
+    let mut card = group_face(s, "chain-card");
     let paused = crate::chain_ui::paused(s);
     if let Some(reason) = &paused {
         let resume = rune_kit::Button::new("Resume")
@@ -985,11 +926,10 @@ fn chain_card(s: &State, chain: &[crate::chain_ui::ChainStep]) -> El {
             .build(&s.kit)
             .key("chain-clear");
         card = card.child(
-            row()
+            lane(s, row())
                 .key("chain-paused")
                 .w_full()
                 .min_h(36.0)
-                .px(12.0)
                 .gap(8.0)
                 .center_y()
                 .role("status")
@@ -1017,11 +957,10 @@ fn chain_row(s: &State, step: &crate::chain_ui::ChainStep, n: usize) -> El {
     };
     let words = crate::chain_ui::step_text(s, step);
     let id = step.id().to_string();
-    row()
+    lane(s, row())
         .key(format!("chain-row-{n}"))
         .w_full()
         .min_h(36.0)
-        .px(12.0)
         .gap(10.0)
         .center_y()
         .hover(t.hover())

@@ -54,7 +54,7 @@ fn a_completion_sweep_follows_the_two_clocks_on_a_live_row_and_not_on_history() 
     let mut s = State::new();
     s.prefs = crate::prefs::Prefs::memory();
     s.todos = vec![crate::model::Todo { phase: None, text: "Finish this one".into(), status: "pending".into(), done: false }, crate::model::Todo { phase: None, text: "Another step".into(), status: "pending".into(), done: false }];
-    s.open.insert("todos".into());
+    s.island.open_at(awui_view::island::Section::Plan);
     s.working = true;
     let mut rt = runtime(s, 1280.0);
     for _ in 0..3 { rt.frame(0.016); }
@@ -62,12 +62,13 @@ fn a_completion_sweep_follows_the_two_clocks_on_a_live_row_and_not_on_history() 
     rt.frame(0.05);
     assert!(by_key(&rt.elements(), "todo-glyph-0").rect[2] <= 14.0 && by_key(&rt.elements(), "todo-glyph-0").rect[2] > 0.0, "trimmed check bounds stay the control's width");
     rt.update(|s, _tx| { s.now = 2.3; });
-    rt.frame(0.2);
+    for _ in 0..30 { rt.frame(0.016); }
     assert_eq!(by_key(&rt.elements(), "todo-text-0").text_color, Some(rt.state.theme.muted));
     let mut history = State::new();
     history.prefs = crate::prefs::Prefs::memory();
     history.todos = vec![crate::model::Todo { phase: None, text: "Historical work".into(), status: "completed".into(), done: true }, crate::model::Todo { phase: None, text: "Still doing another step".into(), status: "in_progress".into(), done: false }];
     history.working = true;
+    history.island.open_at(awui_view::island::Section::Plan);
     let mut history = runtime(history, 1280.0);
     for _ in 0..2 { history.frame(0.016); }
     assert_eq!(by_key(&history.elements(), "todo-text-0").text_color, Some(history.state.theme.muted));
