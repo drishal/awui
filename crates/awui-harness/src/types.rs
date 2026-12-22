@@ -647,6 +647,12 @@ pub struct SessionRow {
     pub updated_at: Option<i64>,
 }
 
+/// Why a frame could not be written to `agent`. A closed pipe only means the child is gone, and
+/// "Broken pipe (os error 32)" in a chat says that to nobody.
+pub(crate) fn write_problem(agent: &str, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::BrokenPipe { format!("{agent} is not running") } else { error.to_string() }
+}
+
 #[cfg(test)]
 mod dead_chat_tests {
     use super::*;
@@ -660,5 +666,11 @@ mod dead_chat_tests {
         assert_eq!(rx.recv().await, Some(HarnessEvent::Settled));
         chat.stop();
         assert_eq!(rx.recv().await, Some(HarnessEvent::Settled));
+    }
+
+    #[test]
+    fn a_closed_pipe_reads_as_an_agent_that_is_gone() {
+        assert_eq!(write_problem("pi", &std::io::Error::from(std::io::ErrorKind::BrokenPipe)), "pi is not running");
+        assert_eq!(write_problem("pi", &std::io::Error::other("disk full")), "disk full");
     }
 }

@@ -208,8 +208,7 @@ impl Client {
         let Some(stdin) = guard.as_mut() else {
             return Err("the child has no stdin".to_string());
         };
-        writeln!(stdin, "{frame}").map_err(|error| error.to_string())?;
-        stdin.flush().map_err(|error| error.to_string())
+        writeln!(stdin, "{frame}").and_then(|()| stdin.flush()).map_err(|error| crate::types::write_problem("the agent", &error))
     }
 
     /// Kill the child and reap it. A disposed chat can keep this client alive (its readers hold the `Arc`),

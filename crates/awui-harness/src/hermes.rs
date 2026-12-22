@@ -1680,8 +1680,7 @@ impl StdioLink {
     fn write(&self, frame: &Value) -> Result<(), RpcError> {
         let mut guard = self.stdin.lock().map_err(|_| RpcError::new("the child's stdin is poisoned"))?;
         let Some(stdin) = guard.as_mut() else { return Err(RpcError::new("the child has no stdin")) };
-        writeln!(stdin, "{frame}").map_err(|error| RpcError::new(error.to_string()))?;
-        stdin.flush().map_err(|error| RpcError::new(error.to_string()))
+        writeln!(stdin, "{frame}").and_then(|()| stdin.flush()).map_err(|error| RpcError::new(crate::types::write_problem("hermes", &error)))
     }
 }
 
