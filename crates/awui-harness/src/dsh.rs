@@ -1008,6 +1008,7 @@ mod live {
         // handshake, not a historical assistant row, before continuing the native log.
         scene.wait(||resumed.status()==crate::chats::Status::Idle && resumed.snapshot()["config"]["model"].is_string(),3).await;
         assert_eq!(resumed.snapshot()["usage"]["turns"],1);
+        assert_eq!(resumed.talked_at(),None,"opening a session is not talking in it");
         resumed.send_with_images("image please",vec![json!({"mimeType":"image/png","data":"aGk="})]);
         assert!(resumed.items().iter().any(|item|item["kind"]=="notice"&&item["text"].as_str().is_some_and(|text|text.contains("cannot take images"))));
         assert_eq!(scene.record("prompts"),vec![json!("hello there")]);

@@ -1577,9 +1577,16 @@ impl Chat {
         self.last_seen.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
         // Opening must not promote the chat: only real conversation counts for the sidebar's
         // order. What a harness says while it starts (config, title, usage, context) stays quiet.
-        if matches!(event, HarnessEvent::UserMessage { .. } | HarnessEvent::AssistantEnd { .. })
-            && let Ok(mut state) = self.state.lock()
-        {
+        // Grok and DSH close a resumed session's load with an empty reply to carry its usage: with
+        // no run going and nothing said, that is part of opening too.
+        let said = match &event {
+            HarnessEvent::UserMessage { .. } => true,
+            HarnessEvent::AssistantEnd { text, thinking, error, .. } => {
+                !text.is_empty() || !thinking.is_empty() || error.is_some() || self.status() == Status::Running
+            }
+            _ => false,
+        };
+        if said && let Ok(mut state) = self.state.lock() {
             state.talked_at = Some(now_ms());
         }
         let before = self.status();
