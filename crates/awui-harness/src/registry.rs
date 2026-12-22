@@ -161,6 +161,7 @@ impl Adapter for Instance {
     fn project_catalog(&self, cwd: &Path) -> Option<serde_json::Value> {
         if self.refusal.is_some() { None } else { self.adapter.project_catalog(cwd) }
     }
+    fn forget_models(&self) { self.adapter.forget_models() }
     fn default_model(&self, cwd: &Path) -> Option<serde_json::Value> {
         if self.refusal.is_some() { None } else { self.adapter.default_model(cwd) }
     }

@@ -665,6 +665,10 @@ impl Adapter for GrokAdapter {
         let current = table.current.clone().filter(|model| table.models.iter().any(|entry| entry.get("key").and_then(Value::as_str) == Some(model)));
         Some(json!({"models":table.models,"agents":[],"thinkingLevels":[],"defaultModel":current.map(|model| json!({"model":model,"thinkingLevel":null}))}))
     }
+    fn forget_models(&self) {
+        if let Ok(mut held) = self.models.lock() { *held = None; }
+        if let Some(file) = self.cache_file() { let _ = std::fs::remove_file(file); }
+    }
     fn default_model(&self, cwd: &Path) -> Option<Value> {
         let table = self.models_for(cwd)?;
         let current = table.current.clone().filter(|model| table.models.iter().any(|entry| entry.get("key").and_then(Value::as_str) == Some(model)))?;

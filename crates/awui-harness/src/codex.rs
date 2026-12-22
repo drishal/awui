@@ -1216,6 +1216,10 @@ impl Adapter for CodexAdapter {
         if let Ok(mut held) = self.limits_cache.lock() { *held = Some((now_ms(), account.clone())); }
         Some(account)
     }
+    fn forget_models(&self) {
+        if let Ok(mut held) = self.catalog.lock() { *held = None; }
+        if let Ok(mut missed) = self.catalog_miss.lock() { *missed = None; }
+    }
     fn default_model(&self, _cwd: &Path) -> Option<Value> { let catalog = self.catalog()?; Some(json!({ "model": catalog.default_model, "thinkingLevel": catalog.default_effort })) }
     fn project_catalog(&self, cwd: &Path) -> Option<Value> { let catalog = self.catalog()?; Some(json!({ "models": catalog.models, "permissionModes": permission_modes(), "default": self.default_model(cwd) })) }
     fn fork_session(&self, _cwd: &Path, native_id: &str, through_turns: u32) -> Result<String, String> {

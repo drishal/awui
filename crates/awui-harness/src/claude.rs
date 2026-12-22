@@ -1156,6 +1156,7 @@ impl Adapter for ClaudeAdapter {
         let probe = self.probe(cwd)?;
         Some(json!({ "models": probe.models, "permissionModes": permission_mode_list().into_iter().chain([bypass_mode()]).collect::<Vec<_>>(), "default": probe.default_model }))
     }
+    fn forget_models(&self) { if let Ok(mut held) = self.models.lock() { *held = None; } }
     fn default_model(&self, cwd: &Path) -> Option<Value> {
         Some(self.probe(cwd)?.default_model)
     }

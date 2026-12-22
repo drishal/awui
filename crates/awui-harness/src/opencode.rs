@@ -282,9 +282,13 @@ fn reported_url(line: &str) -> Option<String> {
     if found == "http://127.0.0.1:" { None } else { Some(found) }
 }
 fn wait_catalog(connection:&Connection, cwd:&str)->Option<Value> {
-    let until=std::time::Instant::now()+std::time::Duration::from_secs(25);
+    let began=std::time::Instant::now();
+    let until=began+std::time::Duration::from_secs(25);
     loop {
-        if let Ok(catalog)=connection.catalog(cwd) { return Some(catalog); }
+        // A server that has just started answers with no models until its providers are read: give those a
+        // moment, then take the empty list for what it is (nobody signed in).
+        if let Ok(catalog)=connection.catalog(cwd)
+            && (began.elapsed()>std::time::Duration::from_secs(4) || catalog.get("models").and_then(Value::as_array).is_some_and(|models|!models.is_empty())) { return Some(catalog); }
         if std::time::Instant::now()>=until { return None; }
         std::thread::sleep(std::time::Duration::from_millis(120));
     }
