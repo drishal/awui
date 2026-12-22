@@ -580,6 +580,36 @@ async function dropFiles(page: Page, files: Array<{ name: string; type: string; 
   );
 }
 
+test("@ in the middle of a sentence lists the project's files, and the picked one becomes a chip", async ({ page }) => {
+  const project = path.join(process.env.AWUI_E2E_ROOT ?? "", "at-files");
+  mkdirSync(path.join(project, "web"), { recursive: true });
+  writeFileSync(path.join(project, "plan.md"), "# plan\n");
+  writeFileSync(path.join(project, "web", "find.ts"), "export {};\n");
+  await signInAndOpen(page, "at-files");
+  await openChat(page);
+  const menu = page.getByRole("listbox", { name: "Project files" });
+
+  await box(page).click();
+  await page.keyboard.type("me@example.com, look at ");
+  await expect(menu).toHaveCount(0);
+  await page.keyboard.type("@");
+  await expect(menu.getByRole("option")).toHaveCount(2);
+  await page.keyboard.type("fin");
+  await expect(menu.getByRole("option")).toHaveCount(1);
+  await expect(menu.getByRole("option", { name: "find.ts web/" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+  await expect(menu).toHaveCount(0);
+  await expectDraft(box(page)).toBe("me@example.com, look at @web/find.ts ");
+  await expect(box(page).locator(".draft-chip")).toHaveCount(1);
+
+  // Escape leaves what was typed, and Enter then sends rather than picks.
+  await page.keyboard.type("and @pla");
+  await expect(menu.getByRole("option")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expectDraft(box(page)).toBe("me@example.com, look at @web/find.ts and @pla");
+});
+
 test("a dropped file that is not an image becomes an @path when the project has it, and is added when it does not", async ({ page }) => {
   const project = path.join(process.env.AWUI_E2E_ROOT ?? "", "drop-files");
   mkdirSync(path.join(project, "web"), { recursive: true });

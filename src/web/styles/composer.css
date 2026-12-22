@@ -143,6 +143,15 @@
   color: color-mix(in srgb, var(--thinking) 70%, var(--text));
 }
 
+/* The "@" menu: a file's name, then its folder; a name past the menu's width is cut, not the row. */
+.command-menu.is-files .command-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .command-foot {
   display: flex;
   align-items: center;

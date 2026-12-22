@@ -1,7 +1,7 @@
 // Files dropped on the composer that are not images: which of the project's own
 // files each one is (by name: a browser never gives a dropped file's path), what
 // stops one from being added to the project, and where its `@path` goes in the
-// draft. Pure, so the decisions are unit-tested; Composer.tsx does the asking
+// draft, whether it was dropped or picked from the "@" menu. Pure, so the decisions are unit-tested; Composer.tsx does the asking
 // and the drawing.
 
 /** The upload route's body limit (app.ts reads at most 8 MB). */
@@ -59,4 +59,18 @@ export function insertReference(text: string, from: number, to: number, ref: str
   const inserted = `${lead}${ref}${trail}`;
   // Past a space that was already there, so the next reference does not start with one.
   return { text: `${before}${inserted}${after}`, caret: before.length + inserted.length + (trail === "" ? 1 : 0) };
+}
+
+/**
+ * The `@token` being typed at `caret`, or null: an `@` at the start of the draft or after a space
+ * (so `me@example.com` stays an address), with no space typed since.
+ */
+export function fileMention(text: string, caret: number): { start: number; end: number; query: string } | null {
+  const end = Math.min(caret, text.length);
+  const match = /(?:^|\s)@(\S*)$/.exec(text.slice(0, end));
+  if (!match) return null;
+  const query = match[1] as string;
+  // The nearest `@` starts the token, as the native clients read it: "@a@b" is no mention.
+  if (query.includes("@")) return null;
+  return { start: end - query.length - 1, end, query };
 }

@@ -14,12 +14,12 @@ import type { ChatState } from "../chat-state.js";
 import { APP_COMMANDS, isSkill, mergeCommands, skillMenu, skillName, slashMenu } from "../commands.js";
 import { blanks, matchPrompts, nextBlank, promptGist } from "../prompt-blanks.js";
 import { managePrompts, useSavedPrompts } from "../saved-prompts.js";
-import { IconArrowUp, IconImage, IconLink, IconPlan, IconPlus, IconSpark, IconScreen, IconStash, IconTerminal, IconX } from "../icons.js";
+import { IconArrowUp, IconFile, IconImage, IconLink, IconPlan, IconPlus, IconSpark, IconScreen, IconStash, IconTerminal, IconX } from "../icons.js";
 import { draftImages, saveDraftImages } from "../draft-images.js";
 import { dataUrl, imageFiles, type PendingImage, pendingImage, prepareImage } from "../images.js";
 import { imageRef, type ImageRefRange } from "../draft-chips.js";
 import { normalizeImageTags, refsAfterTextEdit, removeImageRefAt } from "../image-tags.js";
-import { addQuestion, dropHint, insertReference, matchProjectFile, MAX_CHOICES, otherFiles, uploadProblem } from "../file-drop.js";
+import { addQuestion, dropHint, fileMention, insertReference, matchProjectFile, MAX_CHOICES, otherFiles, uploadProblem } from "../file-drop.js";
 import { UploadError, uploadToProject } from "../upload.js";
 import { canCaptureScreen, captureScreen } from "../screen-capture.js";
 import { ImageViewer, imageSize } from "./ImageViewer.js";
@@ -230,10 +230,14 @@ export function Composer({
     setPromptHeight(next);
     save("composerHeight", next);
   };
+  // Where the caret was when the draft was last typed in, or moved to while the "@" menu is up:
+  // that menu, unlike the others, opens inside a sentence.
+  const [typedAt, setTypedAt] = useState<number | null>(null);
   const editText = (next: string) => {
     const updated = normalizeImageTags(next, imageRefs.length > 0 ? refsAfterTextEdit(imageRefs, text, next) : []);
     setImageRefs(updated.refs);
     setText(updated.text);
+    setTypedAt(area.current?.selectionEnd ?? updated.text.length);
   };
   const filePicker = useRef<HTMLInputElement>(null);
   const caps = chat.capabilities;
@@ -648,6 +652,35 @@ export function Composer({
   // "#" lists the saved prompts (the server's, for every device), where there are any.
   const savedPrompts = useSavedPrompts();
   const promptQuery = /^#(\S*)$/.exec(text)?.[1];
+  // "@" lists the project's files, wherever in the sentence it is typed. Not for an agent that has no project.
+  const mention = !closed && caps.supportsProjectFolders !== false && typedAt !== null ? fileMention(text, typedAt) : null;
+  const mentionQuery = mention?.query;
+  const [files, setFiles] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (mentionQuery === undefined) return setFiles(null);
+    let cancelled = false;
+    // The last list stays up while the next is read, so typing never blinks the menu.
+    const timer = window.setTimeout(() => {
+      api<{ files: string[] }>(`/api/workspaces/${encodeURIComponent(chat.workspace.id)}/files?q=${encodeURIComponent(mentionQuery)}`).then(
+        (r) => !cancelled && setFiles(r.files),
+        () => !cancelled && setFiles([]),
+      );
+    }, mentionQuery === "" ? 0 : 60);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mentionQuery, chat.workspace.id]);
+  const mentioning = mentionQuery !== undefined;
+  useEffect(() => {
+    if (!mentioning) return;
+    const moved = () => {
+      const at = area.current?.selectionEnd;
+      if (at !== undefined) setTypedAt(at);
+    };
+    document.addEventListener("selectionchange", moved);
+    return () => document.removeEventListener("selectionchange", moved);
+  }, [mentioning]);
   const skillCount = commands ? commands.filter(isSkill).length : 0;
   const menuKind =
     closed || menuDismissed
@@ -658,7 +691,9 @@ export function Composer({
           ? "skill"
           : promptQuery !== undefined && (savedPrompts?.length ?? 0) > 0
             ? "prompt"
-            : null;
+            : mention && files !== null
+              ? "file"
+              : null;
   const menuOpen = menuKind !== null;
   const { render: renderMenu, leaving: menuLeaving } = useLeave(menuOpen);
   const promptMatches = menuKind === "prompt" ? matchPrompts(savedPrompts ?? [], promptQuery ?? "") : [];
@@ -667,7 +702,10 @@ export function Composer({
       ? slashMenu(commands ?? APP_COMMANDS, slashQuery ?? "")
       : menuKind === "skill"
         ? skillMenu(commands ?? [], skillQuery ?? "")
-        : promptMatches.map((p): SlashCommand => ({ name: p.name, description: promptGist(p), source: "saved" }));
+        : menuKind === "file"
+          ? // A path's folder is the row's quiet half.
+            (files ?? []).map((path): SlashCommand => ({ name: path, description: path.slice(0, path.lastIndexOf("/") + 1), source: "file" }))
+          : promptMatches.map((p): SlashCommand => ({ name: p.name, description: promptGist(p), source: "saved" }));
   const activeCommand = menuItems[Math.min(menuIndex, menuItems.length - 1)];
   // The furl keeps showing what was open: while it plays, menuKind is already null.
   const lastMenu = useRef({ kind: menuKind, items: menuItems });
@@ -692,8 +730,8 @@ export function Composer({
 
   useEffect(() => {
     setMenuIndex(0);
-    if (slashQuery === undefined && skillQuery === undefined && promptQuery === undefined) setMenuDismissed(false);
-  }, [slashQuery, skillQuery, promptQuery]);
+    if (slashQuery === undefined && skillQuery === undefined && promptQuery === undefined && mentionQuery === undefined) setMenuDismissed(false);
+  }, [slashQuery, skillQuery, promptQuery, mentionQuery]);
 
   useEffect(() => {
     if (menuOpen) document.getElementById(`${menuId}-${menuIndex}`)?.scrollIntoView({ block: "nearest" });
@@ -703,6 +741,16 @@ export function Composer({
     if (menuKind === "prompt") {
       const p = promptMatches.find((x) => x.name === c.name);
       if (p) insertPrompt(p.text);
+      return;
+    }
+    if (menuKind === "file") {
+      if (!mention) return;
+      const next = insertReference(text, mention.start, mention.end, `@${c.name}`);
+      const updated = normalizeImageTags(next.text, imageRefs.length > 0 ? refsAfterTextEdit(imageRefs, text, next.text) : []);
+      setImageRefs(updated.refs);
+      setTextAt(updated.text, next.caret);
+      setTypedAt(null);
+      area.current?.focus();
       return;
     }
     setText(`/${c.name} `);
@@ -1231,19 +1279,21 @@ export function Composer({
           ) : null}
           {renderMenu ? (
             <div
-              className={`command-menu${renderKind === "skill" ? " is-skills" : renderKind === "prompt" ? " is-prompts" : ""}${menuLeaving ? " is-leaving" : ""}`}
+              className={`command-menu${renderKind === "skill" ? " is-skills" : renderKind === "prompt" ? " is-prompts" : renderKind === "file" ? " is-files" : ""}${menuLeaving ? " is-leaving" : ""}`}
               id={menuId}
               role="listbox"
-              aria-label={renderKind === "skill" ? "Skills" : renderKind === "prompt" ? "Saved prompts" : "Commands"}
+              aria-label={renderKind === "skill" ? "Skills" : renderKind === "prompt" ? "Saved prompts" : renderKind === "file" ? "Project files" : "Commands"}
             >
               <div className="command-menu-head" aria-hidden="true">
-                {renderKind === "skill" ? dotted(["Skills", skillCount]) : renderKind === "prompt" ? dotted(["Saved prompts", savedPrompts?.length ?? 0]) : "Commands"}
+                {renderKind === "skill" ? dotted(["Skills", skillCount]) : renderKind === "prompt" ? dotted(["Saved prompts", savedPrompts?.length ?? 0]) : renderKind === "file" ? "Project files" : "Commands"}
               </div>
               {renderItems.length === 0 ? (
                 <div className="command-empty">
                   {renderKind === "prompt"
                     ? `No saved prompt matches #${promptQuery}`
-                    : commands === null
+                    : renderKind === "file"
+                      ? `No file matches @${mentionQuery ?? ""}`
+                      : commands === null
                       ? "Loading commands…"
                       : renderKind === "skill"
                         ? `No skill matches $${skillQuery}`
@@ -1257,7 +1307,7 @@ export function Composer({
                     role="option"
                     aria-selected={i === menuIndex}
                     className={`command-item${i === menuIndex ? " is-active" : ""}`}
-                    title={c.description ? `${renderKind === "skill" ? `$${skillName(c)}` : `/${c.name}`}${c.hint ? ` ${c.hint}` : ""}: ${c.description}` : undefined}
+                    title={renderKind === "file" ? c.name : c.description ? `${renderKind === "skill" ? `$${skillName(c)}` : `/${c.name}`}${c.hint ? ` ${c.hint}` : ""}: ${c.description}` : undefined}
                     onPointerMove={() => setMenuIndex(i)}
                     onMouseDown={(e) => {
                       // Keep the caret in the composer.
@@ -1269,10 +1319,12 @@ export function Composer({
                       <IconSpark size={14} className="command-icon-skill" />
                     ) : renderKind === "prompt" ? (
                       <IconPlan size={14} className="command-icon-prompt" />
+                    ) : renderKind === "file" ? (
+                      <IconFile size={14} />
                     ) : (
                       <IconTerminal size={14} />
                     )}
-                    <span className="command-name">{renderKind === "skill" ? `$${skillName(c)}` : renderKind === "prompt" ? `#${c.name}` : `/${c.name}`}</span>
+                    <span className="command-name">{renderKind === "skill" ? `$${skillName(c)}` : renderKind === "prompt" ? `#${c.name}` : renderKind === "file" ? c.name.slice(c.name.lastIndexOf("/") + 1) : `/${c.name}`}</span>
                     {c.description ? <span className="command-desc">{c.description}</span> : null}
                     {renderKind === "slash" && (c.source === "skill" || c.source === "prompt" || c.source === "app") ? <span className="command-source">{c.source}</span> : null}
                   </div>
