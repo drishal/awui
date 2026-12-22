@@ -236,22 +236,33 @@ impl Adapter for AcpAdapter{
     fn open(&self,resume:Option<&str>,cwd:&Path,options:OpenChat)->(Box<dyn LiveChat>,UnboundedReceiver<HarnessEvent>){
         let mut env=self.child_env();env.extend(options.tool_env.clone().unwrap_or_default());
         match Client::spawn_with_env(&self.program,&self.args,cwd,&env){
-            Ok((client,updates))=>{
+            Ok((client,_))=>{
                 let(tx,rx)=tokio::sync::mpsc::unbounded_channel();
                 let shared=blank_shared(client,tx,&self.display_name,resume,self.auth_method.clone(),options.tool_env.unwrap_or_default());
                 // A disposed child no longer owns a writer; discard it from the registry
                 // only then, even while a read task briefly retains the shared transport.
                 if let Ok(mut live)=self.live.lock(){live.push(Arc::downgrade(&shared))}
-                let resume=resume.map(str::to_string);let cwd=cwd.to_path_buf();start_handshake(Arc::clone(&shared),resume,cwd);
-                let read=Arc::clone(&shared);tokio::spawn(async move{read_updates(read,updates).await});
+                let resume=resume.map(str::to_string);let cwd=cwd.to_path_buf();fold_updates(&shared);start_handshake(Arc::clone(&shared),resume,cwd);
                 (Box::new(AcpChat{shared}),rx)
             }
             Err(error)=>{let(tx,rx)=tokio::sync::mpsc::unbounded_channel();let message=format!("{} could not start: {error}",self.display_name);let _=tx.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:message.clone()});(Box::new(crate::types::DeadChat{message,events:tx}),rx)}
         }
     }
 }
-async fn read_updates(shared:Arc<Shared>,mut updates:UnboundedReceiver<In>){
-    while let Some(message)=updates.recv().await{match message{In::Notify{method,params}if method=="session/update"=>{let outer=text(params.get("sessionId"));let mine=shared.native_id.lock().map(|id|id.clone()).unwrap_or_default();if !outer.is_empty()&&!mine.is_empty()&&outer!=mine{continue}let Some(update)=params.get("update")else{continue};shared.on_update(update);},In::Request{id,method,params}if method=="session/request_permission"=>shared.request_permission(id,&params),In::Request{id,method,..}=>shared.client.refuse(&id,&method),_=>{}}}
+/// Fold the agent's frames on the transport's own reader, in the order they came. Read from a queue beside it, a
+/// quick turn's answer (a `session/prompt` result) could overtake the text sent just before it: the chat settled,
+/// and the text then arrived for a turn that was over and was dropped.
+fn fold_updates(shared:&Arc<Shared>){
+    let held=Arc::downgrade(shared);
+    shared.client.fold_frames(move|message|{
+        let Some(shared)=held.upgrade()else{return};
+        match message{
+            In::Notify{method,params}if method=="session/update"=>{let outer=text(params.get("sessionId"));let mine=shared.native_id.lock().map(|id|id.clone()).unwrap_or_default();if !outer.is_empty()&&!mine.is_empty()&&outer!=mine{return}if let Some(update)=params.get("update"){shared.on_update(update);}}
+            In::Request{id,method,params}if method=="session/request_permission"=>shared.request_permission(id,&params),
+            In::Request{id,method,..}=>shared.client.refuse(&id,&method),
+            _=>{}
+        }
+    });
 }
 fn start_handshake(shared:Arc<Shared>,resume:Option<String>,cwd:PathBuf){tokio::spawn(async move{
     let init=shared.client.call("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"awui","version":"dev"}})).await;
