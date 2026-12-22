@@ -48,7 +48,7 @@ async fn configured_fields_reach_the_registry_and_its_real_acp_child() {
             if client.get_chat(&chat.chat_id).is_ok_and(|chat|chat.status==awui_api::ChatStatus::Idle&&chat.items.iter().any(|item|matches!(item,ChatItem::Assistant(answer)if answer.text=="acp says ok"))){break}
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.expect("the configured ACP chat answered");
+    }).await.unwrap_or_else(|_|panic!("the configured ACP chat did not answer: {:?}",client.get_chat(&chat.chat_id).map(|chat|(chat.status,chat.items))));
     client.close(&chat.chat_id).unwrap();
     let log:serde_json::Value=serde_json::from_reader(std::fs::File::open(state).unwrap()).unwrap();
     assert_eq!(log["authenticate"],json!([{"methodId":"agent-login"}]));
