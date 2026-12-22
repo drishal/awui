@@ -576,7 +576,10 @@ impl LiveChat for DshChat {
         let Some(value) = catalog.values.get(&model).or_else(|| catalog.values.values().find(|value| value.as_str() == model)).cloned() else { return false };
         let level = patch.get("thinkingLevel").and_then(Value::as_str).map(str::to_string);
         if level.as_ref().is_some_and(|level| !catalog.levels.contains(level)) { return false }
-        if !self.state.ready_done.load(Ordering::SeqCst) || !self.state.accepting.load(Ordering::SeqCst) { return false }
+        // A resumed chat is on screen while the agent still starts: a pick made then waits for it.
+        let end = Instant::now() + READY;
+        while !self.state.ready_done.load(Ordering::SeqCst) && Instant::now() < end { std::thread::sleep(Duration::from_millis(20)); }
+        if !self.state.accepting.load(Ordering::SeqCst) { return false }
         let change_model = patch.get("model").is_some();
         let state = self.state.clone();
         tokio::spawn(async move {

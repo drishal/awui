@@ -565,6 +565,9 @@ impl LiveChat for GrokChat {
         self.state.client.respond(&permission.wire, chosen.map_or_else(|| json!({"outcome":{"outcome":"cancelled"}}), |option| json!({"outcome":{"outcome":"selected","optionId":option}})));
     }
     fn set_config(&self, patch: &Value) -> bool {
+        // A resumed chat is on screen while the agent still starts: a pick made then waits for it.
+        let end = Instant::now() + READY;
+        while !self.state.ready_done.load(Ordering::SeqCst) && Instant::now() < end { std::thread::sleep(Duration::from_millis(20)); }
         if !self.state.accepting.load(Ordering::SeqCst) { return false }
         let model = self.state.model.lock().unwrap().clone();
         let next = patch.get("model").and_then(Value::as_str).map(str::to_string).or_else(|| model.clone());

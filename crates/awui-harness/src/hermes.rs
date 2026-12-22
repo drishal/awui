@@ -1425,6 +1425,8 @@ impl LiveChat for HermesChat {
     }
 
     fn set_config(&self, patch: &Value) -> bool {
+        // The start screen's picks arrive the moment the chat is made, before the session is up.
+        self.wait_ready();
         let Some(id) = self.runtime() else { return false };
         if let Some(model) = patch.get("model").and_then(Value::as_str) {
             let value = self.switch_target(model);
@@ -1464,6 +1466,7 @@ impl LiveChat for HermesChat {
     }
 
     fn commands(&self) -> Vec<Value> {
+        self.wait_ready();
         let id = self.runtime().unwrap_or_default();
         let Ok(result) = self.request("complete.slash", json!({ "text": "/", "session_id": id })) else { return Vec::new() };
         result.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(|item| {
@@ -3134,6 +3137,20 @@ mod attach_tests {
         assert!(params.get("expected_generation").and_then(Value::as_f64).is_some());
         let reasoning = calls.iter().find(|call| str_of(call.get("name")) == "session.mutate" && str_of(call.get("params").and_then(|params| params.get("operation"))) == "reasoning").expect("a reasoning mutation");
         assert_eq!(reasoning.get("params").and_then(|params| params.get("payload")), Some(&json!({ "effort": "xhigh" })));
+        chat.send("whoami");
+        assert!(until(|| chat.items().iter().any(|item| item.get("text").and_then(Value::as_str) == Some("on fake as fake-mini")), 15_000));
+        chat.dispose("Closed by user");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pick_sent_before_the_session_is_up_waits_for_it() {
+        let Some(owner) = owner("hermes-attach-early-pick", &[]) else { return };
+        let adapter = adapter_for(&owner);
+        let chats = crate::chats::Chats::new();
+        let workspace = awui_core::workspaces::WorkspaceInfo { id: "w".to_string(), path: owner.home.to_string_lossy().to_string(), name: "w".to_string(), direnv: None };
+        // The start screen's order: the chat is made and its picks follow at once.
+        let chat = chats.create(&adapter, workspace);
+        chat.set_config(&json!({ "model": "fake/fake-mini" })).expect("the pick waits for the session");
         chat.send("whoami");
         assert!(until(|| chat.items().iter().any(|item| item.get("text").and_then(Value::as_str) == Some("on fake as fake-mini")), 15_000));
         chat.dispose("Closed by user");
