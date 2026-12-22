@@ -229,7 +229,9 @@ impl LiveChat for PiChat {
     fn raw_tool_names(&self) -> bool { true }
     fn history(&self) -> Vec<Value> {
         let messages = self.method("get_messages",json!({})).ok().and_then(|data| data.get("messages").and_then(Value::as_array).cloned()).unwrap_or_default();
-        crate::history::messages_items(&messages)
+        // A page a script published is an entry of its own; asked for only when there is a script to show it on.
+        let pages = if !self.omp && crate::history::has_script(&messages) { self.method("get_entries",json!({})).ok().map(|answer| crate::history::script_pages(&answer)).unwrap_or_default() } else { Vec::new() };
+        crate::history::messages_items(&messages,&pages)
     }
 }
 

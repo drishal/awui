@@ -577,6 +577,7 @@ class EventReducer {
         if (!item || item.kind !== "tool") break;
         const next: ToolItem = { ...item, script: mergeScript(item.script, [event.call]) };
         if (event.facts?.jobs) next.jobs = mergeCallJobs(item.jobs, event.facts.jobs);
+        if (event.facts?.htmlRender) next.htmlRender = event.facts.htmlRender;
         next.toolKind = this.toolKinds.get(event.toolCallId) ?? toolKindOf(next);
         this.upsert(next);
         this.dirtyTools.add(item.id);

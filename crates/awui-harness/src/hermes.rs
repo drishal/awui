@@ -335,7 +335,7 @@ fn transcript_items(messages: &[Value]) -> Vec<Value> {
         }
         rows.extend(converted);
     }
-    crate::history::messages_items(&rows).into_iter().map(|mut item| {
+    crate::history::messages_items(&rows,&[]).into_iter().map(|mut item| {
         if item.get("kind").and_then(Value::as_str) == Some("tool")
             && str_of(item.get("summary")).is_empty()
             && let Some(context) = item.get("id").and_then(Value::as_str).and_then(|id| contexts.get(id))

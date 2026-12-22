@@ -1,0 +1,8 @@
+{"type": "session", "id": "s", "version": 3, "cwd": "/tmp/proj", "timestamp": "2026-12-22T00:00:00.000Z"}
+{"type": "message", "id": "a", "parentId": null, "message": {"role": "user", "content": "draw it", "timestamp": 1}}
+{"type": "message", "id": "b", "parentId": "a", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "s1", "name": "codemode", "arguments": {"code": "await tools.render_html({html})"}}, {"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"command": "ls"}}], "timestamp": 2}}
+{"type": "custom", "id": "x", "parentId": "b", "customType": "awui-render-page", "data": {"toolCallId": "s1/1", "htmlRender": {"id": "ffffffffffffffffffffffffffffffff", "title": "An abandoned branch", "height": 400}}}
+{"type": "custom", "id": "c", "parentId": "b", "customType": "awui-render-page", "data": {"toolCallId": "s1/1", "htmlRender": {"id": "0123456789abcdef0123456789abcdef", "title": "Architecture", "height": 400}}}
+{"type": "custom", "id": "d", "parentId": "c", "customType": "awui-render-page", "data": {"toolCallId": "c1/1", "htmlRender": {"id": "ffffffffffffffffffffffffffffffff", "title": "Not a script's", "height": 400}}}
+{"type": "message", "id": "e", "parentId": "d", "message": {"role": "toolResult", "toolCallId": "s1", "toolName": "codemode", "content": [{"type": "text", "text": "Script completed\nWall time 0.1 seconds\nOutput:\nrendered"}], "nestedCalls": {"calls": [{"id": "s1/1", "name": "render_html", "arguments": {"title": "Architecture"}, "status": "ok"}], "complete": true}, "isError": false, "timestamp": 3}}
+{"type": "message", "id": "f", "parentId": "e", "message": {"role": "toolResult", "toolCallId": "c1", "toolName": "bash", "content": [{"type": "text", "text": "a.ts"}], "isError": false, "timestamp": 4}}

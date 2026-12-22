@@ -92,6 +92,8 @@ enum Projection {
     Result(ToolResult),
     Compaction { at: Option<i64>, kept: Option<String> },
     BranchSummary,
+    /// A page a script's inner call published: the script's call id and the reference.
+    ScriptPage(String, Value),
     Custom { kind: Option<String>, text: String, details: Option<Value>, display: bool, at: Option<i64> },
 }
 
@@ -167,6 +169,8 @@ fn project_line(entry: &serde_json::Map<String, Value>, kind: &str) -> Projectio
         }
         "compaction" => Projection::Compaction { at: entry.get("timestamp").and_then(timestamp).filter(|at| *at != 0), kept: entry.get("firstKeptEntryId").and_then(Value::as_str).map(str::to_string) },
         "branch_summary" => Projection::BranchSummary,
+        "custom" if entry.get("customType").and_then(Value::as_str) == Some(crate::render_token::SCRIPT_PAGE_ENTRY) =>
+            entry.get("data").and_then(crate::render_token::script_page).map_or(Projection::Empty, |(script, page)| Projection::ScriptPage(script, page)),
         "custom_message" => Projection::Custom {
             kind: entry.get("customType").and_then(Value::as_str).map(str::to_string),
             text: text_of(entry.get("content"), false), details: entry.get("details").cloned(),
@@ -258,6 +262,12 @@ impl History {
             tool.script = Some(crate::codemode::merge(&previous,Some(&record)));
             if let Some(script) = &mut tool.script { crate::codemode::settle(script); }
         }
+    }
+
+    fn script_page(&mut self, script: &str, page: Value) {
+        let Some(index) = self.tools.get(script).copied() else { return };
+        let Some(Item::Tool(tool)) = self.items.get_mut(index).and_then(Option::as_mut) else { return };
+        if tool.name == "codemode" { tool.render = Some(page); }
     }
 
     fn report_jobs(&mut self, reports: &[crate::jobs::BackgroundJob]) {
@@ -365,14 +375,41 @@ fn stamp(row: &mut Value, at: Option<i64>) { if let Some(at) = at { row["at"] = 
 /// Streaming a session and projecting one whole string take the same branch and fold.
 /// A live `get_messages` answer shares the on-disk history fold. Each message gets a distinct
 /// append-only parent, retaining this live native list's order rather than inventing a file fork.
-pub(crate) fn messages_items(messages: &[Value]) -> Vec<Value> {
+/// `pages` are the session's own page entries (`script_pages`), which no message carries.
+pub(crate) fn messages_items(messages: &[Value], pages: &[Value]) -> Vec<Value> {
     let mut entries = Entries::default();
     for (at,message) in messages.iter().enumerate() {
         let mut entry = json!({"type":"message","id":format!("live-{at}"),"parentId":if at == 0 { Value::Null } else { json!(format!("live-{}",at-1)) },"message":message});
         if message.get("timestamp").is_none() { entry["message"]["timestamp"] = message.get("timestamp").cloned().unwrap_or(Value::Null); }
         entries.line(&entry.to_string());
     }
+    for (at,page) in pages.iter().enumerate() {
+        let at = at + messages.len();
+        let entry = json!({"type":"custom","customType":page["customType"],"data":page["data"],"id":format!("live-{at}"),"parentId":if at == 0 { Value::Null } else { json!(format!("live-{}",at-1)) }});
+        entries.line(&entry.to_string());
+    }
     finish_pi(entries)
+}
+
+/// Whether a live message list holds a script, the only call whose pages are kept beside the messages.
+pub(crate) fn has_script(messages: &[Value]) -> bool {
+    messages.iter().filter_map(|message| message.get("content").and_then(Value::as_array)).flatten()
+        .any(|block| block.get("type").and_then(Value::as_str) == Some("toolCall") && block.get("name").and_then(Value::as_str) == Some("codemode"))
+}
+
+/// The page entries on the branch a live `get_entries` answer is on, oldest first.
+pub(crate) fn script_pages(answer: &Value) -> Vec<Value> {
+    let entries = answer.get("entries").and_then(Value::as_array).map_or(&[] as &[Value], Vec::as_slice);
+    let by_id: HashMap<&str, &Value> = entries.iter().filter_map(|entry| Some((entry.get("id")?.as_str()?, entry))).collect();
+    let mut current = answer.get("leafId").and_then(Value::as_str).and_then(|id| by_id.get(id).copied()).or_else(|| entries.last());
+    let (mut pages, mut seen) = (Vec::new(), HashSet::new());
+    while let Some(entry) = current {
+        if entry.get("id").and_then(Value::as_str).is_some_and(|id| !seen.insert(id)) { break; }
+        if entry.get("customType").and_then(Value::as_str) == Some(crate::render_token::SCRIPT_PAGE_ENTRY) { pages.push(entry.clone()); }
+        current = entry.get("parentId").and_then(Value::as_str).and_then(|id| by_id.get(id).copied());
+    }
+    pages.reverse();
+    pages
 }
 
 pub(crate) fn pi_items(text: &str) -> Vec<Value> {
@@ -464,6 +501,7 @@ pub(crate) fn pi_items_file(file: &std::path::Path) -> std::io::Result<Vec<Value
             Projection::Compaction { .. } => {},
             Projection::BranchSummary => history.push(Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None }),
             Projection::Custom { kind, text, details, display, at } => history.custom(kind.as_deref(), &text, details.as_ref(), display, at),
+            Projection::ScriptPage(script, page) => history.script_page(&script, page),
             Projection::Empty => {}
         }
     }
@@ -499,6 +537,7 @@ fn finish_pi(mut entries: Entries) -> Vec<Value> {
             Projection::Compaction { .. } => {},
             Projection::BranchSummary => history.push(Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None }),
             Projection::Custom { kind, text, details, display, at } => history.custom(kind.as_deref(), &text, details.as_ref(), display, at),
+            Projection::ScriptPage(script, page) => history.script_page(&script, page),
             Projection::Empty => {}
         }
     }
@@ -801,7 +840,7 @@ mod tests {
             json!({"role":"toolResult","toolCallId":"c1","content":[{"type":"text","text":"ok"}],"timestamp":3}),
             json!({"role":"assistant","content":[{"type":"thinking","thinking":"now answer"},{"type":"text","text":"Delete the line."}],"timestamp":4}),
         ];
-        let items = messages_items(&messages);
+        let items = messages_items(&messages,&[]);
         let ids: Vec<&str> = items.iter().map(|item| item["id"].as_str().expect("every row has an id")).collect();
         assert_eq!(ids, ["hu0", "ha1", "t:c1", "ha2"], "ids in creation order: {ids:?}");
     }
@@ -811,12 +850,26 @@ mod tests {
         let items = messages_items(&[
             json!({"role":"assistant","content":[{"type":"toolCall","id":"ins1","name":"insert","arguments":{"anchor":"a1b2c3","direction":"after","text":"Added line"}}]}),
             json!({"role":"toolResult","toolCallId":"ins1","content":[{"type":"text","text":"Added (+1 -0)"}],"details":{"snapshotId":"v2|/tmp/proj/src/readme.md|7|10|11|30","patch":" 1 unchanged\n+2 Added line","batch":{"batched":true}}}),
-        ]);
+        ],&[]);
         assert_eq!(items.len(),1);
         let tool = &items[0];
         assert_eq!(tool["category"],"edit");
         assert_eq!(tool["paths"],json!(["/tmp/proj/src/readme.md"]));
         assert_eq!(tool["diffStat"],json!({"added":1,"removed":0}));
         assert_eq!(tool["diff"]["lines"][1]["text"],"Added line");
+    }
+
+    #[test]
+    fn a_page_a_script_published_comes_back_with_its_script() {
+        let text = include_str!("../../../tests/fixtures/pi-1.10/script-page.jsonl");
+        let entries: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let messages: Vec<Value> = entries.iter().filter_map(|entry| entry.get("message").cloned()).collect();
+        assert!(has_script(&messages) && !has_script(&messages[..1]));
+        let live = messages_items(&messages,&script_pages(&json!({"entries":entries,"leafId":"f"})));
+        for items in [pi_items(text), live] {
+            let row = |id: &str| items.iter().find(|item| item["id"] == id).unwrap().clone();
+            assert_eq!(row("t:s1")["htmlRender"],json!({"id":"0123456789abcdef0123456789abcdef","title":"Architecture","height":400}));
+            assert!(row("t:c1").get("htmlRender").is_none(),"only a script's row takes a page from an entry");
+        }
     }
 }

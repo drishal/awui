@@ -7,6 +7,23 @@ pub const RENDER_TOOL: &str = "render_html";
 pub const RENDER_MARKER: &str = "awui-html-render:";
 pub const MCP_TOOL: &str = "mcp__awui__render_html";
 
+/// The session entry awui's Pi extension writes when a script's inner call published a page. Pi keeps an inner
+/// call's name and arguments but never its result, so this entry is the only record a reload can read.
+pub const SCRIPT_PAGE_ENTRY: &str = "awui-render-page";
+
+/// A script page entry's data -> the script's call id and its page.
+pub fn script_page(data: &Value) -> Option<(String, Value)> {
+    let (script, _) = data.get("toolCallId")?.as_str()?.split_once('/')?;
+    Some((script.to_string(), html_render_ref(data)?))
+}
+
+/// The page one of a script's inner calls just published, from its own live result.
+pub fn nested_page(details: &Value) -> Option<Value> {
+    details.get("nestedCalls")?.get("calls")?.as_array()?.iter().rev().filter(|call| call["status"] == "done").find_map(|call| {
+        html_render_from_details(call.get("name")?.as_str()?, call.get("arguments").unwrap_or(&Value::Null), call.get("details")?)
+    })
+}
+
 pub fn is_html_render_call(name: &str, args: &Value) -> bool {
     crate::tool_kind::is_render_call(name, Some(args)) || matches!(name, MCP_TOOL | "awui.render_html")
         || crate::opencode_tools::tool_name(name,"render")==Some("render_html")

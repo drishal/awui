@@ -2346,6 +2346,8 @@ impl Chat {
             let todos = crate::codemode::todos(item.get("script").unwrap_or(&Value::Null));
             if !todos.is_empty() { item["todos"] = json!(todos); }
             item["toolKind"] = json!("script");
+            // A page an inner call published is the script's to show: the inner call has no row of its own.
+            if let Some(page) = details.and_then(crate::render_token::nested_page) { item["htmlRender"] = page; }
         } else if let Some(script) = details.filter(|details| details.get("nestedCalls").is_some()) {
             item["script"] = crate::codemode::merge(item.get("script").unwrap_or(&Value::Null),Some(script));
         }
@@ -4365,6 +4367,25 @@ mod tests {
         assert_eq!(chat.items()[0]["jobs"][0]["status"],"done");
         assert_eq!(chat.items()[0]["jobs"][0]["endedAt"],42);
         assert_eq!(chat.items()[0]["jobs"][0]["output"],"3 passed");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_page_an_inner_call_publishes_shows_on_its_script_and_no_other_tool_can() {
+        let page = json!({"htmlRender":{"id":"0123456789abcdef0123456789abcdef","title":"Architecture","height":400}});
+        for (tool,failed,shown) in [("render_html",false,true),("render_html",true,false),("bash",false,false)] {
+            let chats = Chats::new();
+            let chat = chats.create(&FakeAdapter::default(),workspace());
+            chat.seed(json!([{"kind":"tool","id":"outer","name":"codemode","args":"// draw","category":"other","summary":"","paths":[],"status":"running","output":"","script":{"calls":[]}}]).as_array().unwrap().clone());
+            let mut fold = crate::pi_events::PiFold::default();
+            for event in [
+                json!({"type":"tool_execution_start","toolCallId":"outer/1","parentToolCallId":"outer","toolName":tool,"args":{"title":"Architecture"}}),
+                json!({"type":"tool_execution_end","toolCallId":"outer/1","parentToolCallId":"outer","toolName":tool,"isError":failed,"result":{"content":[{"type":"text","text":"Rendered"}],"details":page}}),
+                json!({"type":"tool_execution_end","toolCallId":"outer","toolName":"codemode","isError":false,"result":{"content":[{"type":"text","text":"done"}],"nestedCalls":{"calls":[{"id":"outer/1","name":tool,"arguments":{"title":"Architecture"},"status":"ok"}]}}}),
+            ] { for event in fold.record(&event,false) { chat.apply(event); } }
+            let item = &chat.items()[0];
+            assert_eq!(item["status"],"done");
+            assert_eq!(item.get("htmlRender").is_some_and(|page| page["title"] == "Architecture"),shown,"{tool} failed={failed}: {item}");
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
