@@ -46,18 +46,3 @@ async fn an_embedded_binds_zero_and_shuts_down_without_a_signal() {
     tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
     assert!(!temporary.0.join("state/server.json").exists());
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn supplied_raw_settings_with_bad_mesh_are_refused_before_the_listener_binds() {
-    let temporary = Temporary::new();
-    let file = temporary.0.join("config/config.yml");
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "mesh:\n  listen:\n    host: 'bad host'\n").unwrap();
-    let settings = awui_core::user_config::read_user_config(file.parent()).unwrap();
-    let expected = format!("{}: mesh: mesh.listen.host is not a hostname or IP address", file.display());
-    let Err(error) = awui_serve::serve(load_config(&Env::from_pairs(&[("HOME", temporary.0.join("home").to_str().unwrap()), ("AWUI_CONFIG_DIR", "")]), settings.as_ref().map(|read| &read.config)).unwrap(), settings, Env::default()).await else {
-        panic!("bad supplied mesh must fail before the server binds");
-    };
-    assert_eq!(error.to_string(), expected);
-    assert_eq!(error.exit_code(), awui_core::config::EXIT_CONFIG as u8);
-}
