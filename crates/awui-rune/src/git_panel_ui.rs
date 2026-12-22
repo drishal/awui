@@ -335,6 +335,9 @@ pub fn git_row(s: &State) -> Option<El> {
     let t = &s.theme;
     let clean = git.files.is_empty();
     let counts = counts_line(git.files.len(), git.counts);
+    // In the context panel the lane is about 250 px: the counts are one text that ends in an ellipsis,
+    // and "not pushed" is left to the Git panel the lane opens.
+    let tight = crate::composer_ui::status_in_panel(s);
     let mut r = row()
         .key("git-row")
         .w_full()
@@ -358,16 +361,17 @@ pub fn git_row(s: &State) -> Option<El> {
         r = r.child(el().key("git-op").radius(999.0).clip_rounded(999.0).fill(t.warn.alpha(0.18)).px(6.0).py(1.0).shrink().child(text(operation).font(theme::label()).color(t.warn)));
     }
     if git.upstream.is_none() {
-        r = r.child(text("not pushed").key("git-sync").font(theme::label()).color(t.muted).shrink());
+        if !tight { r = r.child(text("not pushed").key("git-sync").font(theme::label()).color(t.muted).shrink()); }
     } else if git.ahead == 0.0 && git.behind == 0.0 {
         r = r.child(el().key("git-sync").shrink().center().child(icon("git-even", icons::CHECK, 11.0, t.ok)));
     } else {
         r = r.child(text(sync_words_of(git.upstream.as_deref(), git.ahead, git.behind)).key("git-sync").font(theme::label()).color(t.info).shrink());
     }
-    r = r.child(el().grow(1.0).min_w(0.0));
-    for (i, word) in counts.split(" · ").enumerate() {
-        let _ = i;
-        r = r.child(count_word(t, word, clean));
+    if tight {
+        r = r.child(el().grow(1.0).min_w(0.0)).child(text(counts).key("git-counts").font(theme::small()).color(if clean { t.muted } else { t.warn }).truncate().min_w(0.0).shrink());
+    } else {
+        r = r.child(el().grow(1.0).min_w(0.0));
+        for word in counts.split(" · ") { r = r.child(count_word(t, word, clean)); }
     }
     if git.added != 0.0 || git.removed != 0.0 {
         r = r.child(diff_badge(s, git.added, git.removed));

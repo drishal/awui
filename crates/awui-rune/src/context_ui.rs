@@ -309,7 +309,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .center_y()
         .child(text(if sheet { "Active chat context" } else { "Active work" }).font(theme::heading()).color(t.text_2).max_lines(2).grow(1.0))
         .child(if sheet { el().size(0.0, 0.0) } else { el() })
-        .child(icon_button("collapse-context", if sheet { icons::X } else { icons::STOP }, "Close chat context", t.muted, t).on_press(move |s: &mut State| {
+        .child(icon_button("collapse-context", icons::X, "Close chat context", t.muted, t).on_press(move |s: &mut State| {
             if sheet { s.ctx_sheet = false; } else { s.ctx_open = false; s.ctx_selected = false; s.prefs.set_flag("context.open", false); }
         }))
         .child(el().key("context-divider").w_full().absolute(0.0, HEAD_H - 1.0).h(1.0).fill(t.hairline()));
