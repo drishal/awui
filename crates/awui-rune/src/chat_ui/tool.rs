@@ -102,7 +102,8 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
         .py(if zen { 0.0 } else if line_skin { 3.0 } else { 5.0 })
         .gap(if zen { 8.0 } else { 10.0 })
         .center_y()
-        .child(el().w(lead_box).h(lead_box).center().child(lead))
+        // A mixed script's glyphs sit side by side, so the slot grows with them instead of centring them over the card's edge.
+        .child(el().min_w(lead_box).h(lead_box).center().child(lead))
         .child(sentence);
     if zen {
         // The head reaches 6 px back toward the rail for its hover wash.
