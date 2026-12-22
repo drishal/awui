@@ -83,3 +83,11 @@ nix eval --raw ~/dotfiles/NixOS#nixosConfigurations.$(hostname).pkgs.playwright-
 on any difference, or on a case whose function has no Rust port wired in. After a deliberate change to a ported TS
 module, rewrite its file with `AWUI_GOLDEN=write npx vitest run tests/unit/view-golden.test.ts`, then make the port agree
 (`cargo test -p awui-view`). Cases pass the clock in (`now`) and avoid locale-dependent output.
+
+## Measuring the web UI's speed
+
+`npm run perf:ui -- --web dist/web` runs a sandbox server (fake harness, its own state folder) and a headless page
+with its CPU slowed four times, a 40-turn chat and 700 sidebar rows, then prints dropped frames and script, style and
+layout time for loading, switching chats, scrolling, typing, streaming, and opening the main surfaces. It needs
+`target/release/awui-serve`. Compare two builds by pointing `--web` at each; `--profile <dir>` also writes a CPU
+profile per step (build with `npx vite build --minify false --outDir <dir>` for readable names).

@@ -28,6 +28,7 @@
     "test:orchestration-evals": "vitest run --reporter=verbose tests/evals/orchestration-replay.test.ts",
     "test:normalizer-evals": "vitest run --reporter=verbose tests/evals/normalizer-replay.test.ts",
     "eval:normalizer": "node scripts/normalizer-eval.mjs",
+    "perf:ui": "tsx scripts/ui-perf.ts",
     "test:e2e": "npm run build && playwright test",
     "build": "vite build && tsc -p tsconfig.server.json",
     "build:binary": "vite build && node scripts/package-serve.mjs",
