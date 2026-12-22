@@ -1056,25 +1056,37 @@ export class OpenCodeAdapter implements HarnessAdapter {
     return [];
   }
 
-  private summary(s: Obj): NativeSessionSummary {
+  /**
+   * A listed session, dated by when it was last talked in. OpenCode moves `updated` for any change, awui's
+   * own tool rules on open among them, so a chat only opened would jump to Today: its last run's times say
+   * it instead. A session from before OpenCode kept those has neither, and once awui has scoped it only its
+   * last message can tell.
+   */
+  private async summary(s: Obj): Promise<NativeSessionSummary> {
     const time = isObj(s.time) ? s.time : {};
-    const at = num(time.updated) || num(time.created);
+    const ran = Math.max(num(time.idle), num(time.busy));
+    const said = !ran && Array.isArray(s.permissions) && deniesAwui(s.permissions) ? await this.lastMessageAt(str(s.id)) : 0;
+    const at = ran || said || num(time.updated) || num(time.created);
     return { nativeId: str(s.id), title: str(s.title) || "Untitled", updatedAt: at ? new Date(at) : null };
+  }
+
+  private async lastMessageAt(id: string): Promise<number> {
+    const page = await this.server.call<{ data?: unknown[] }>("GET", `/api/session/${id}/message?order=desc&limit=1`).catch(() => null);
+    const last = page?.data?.[0];
+    return isObj(last) && isObj(last.time) ? num(last.time.created) : 0;
   }
 
   async listSessions(cwd: string): Promise<NativeSessionSummary[]> {
     const found = await this.server.call<{ data?: unknown[] }>("GET", `/api/session?${locationQuery(cwd)}&parentID=null&limit=200`);
     const here = path.resolve(cwd);
-    return (found?.data ?? [])
-      .filter((s): s is Obj => isObj(s) && isObj(s.location) && path.resolve(str(s.location.directory)) === here && !str(s.parentID))
-      .map((s) => this.summary(s));
+    const mine = (found?.data ?? []).filter((s): s is Obj => isObj(s) && isObj(s.location) && path.resolve(str(s.location.directory)) === here && !str(s.parentID));
+    return Promise.all(mine.map((s) => this.summary(s)));
   }
 
   async listRecentSessions(limit: number): Promise<RecentNativeSession[]> {
     const found = await this.server.call<{ data?: unknown[] }>("GET", `/api/session?parentID=null&limit=${Math.max(1, Math.min(limit, 200))}`);
-    return (found?.data ?? [])
-      .filter((s): s is Obj => isObj(s) && isObj(s.location) && Boolean(str(s.location.directory)) && !str(s.parentID))
-      .map((s) => ({ ...this.summary(s), cwd: str((s.location as Obj).directory) }));
+    const placed = (found?.data ?? []).filter((s): s is Obj => isObj(s) && isObj(s.location) && Boolean(str(s.location.directory)) && !str(s.parentID));
+    return Promise.all(placed.map(async (s) => ({ ...(await this.summary(s)), cwd: str((s.location as Obj).directory) })));
   }
 
   /** OpenCode's own fork, before the prompt after `throughTurns` (the whole session when there is none). */

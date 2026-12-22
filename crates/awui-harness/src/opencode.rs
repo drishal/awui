@@ -349,7 +349,7 @@ impl Adapter for OpenCodeAdapter {
                 native_id:session.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
                 title:session.get("title").and_then(Value::as_str).unwrap_or("Untitled").to_string(),
                 cwd:session.get("location").and_then(|location|location.get("directory")).and_then(Value::as_str).map(str::to_string),
-                updated_at:session.get("time").and_then(|time|time.get("updated")).and_then(Value::as_i64),
+                updated_at:session_date(&session,||last_message_at(&connection,session.get("id").and_then(Value::as_str).unwrap_or(""))),
             }).collect()
     }
     fn history(&self, cwd: &std::path::Path, native_id: &str) -> Vec<Value> {
@@ -751,6 +751,20 @@ fn retry_catalog(connection:&Connection,cwd:&str,events:UnboundedSender<HarnessE
     json!({"models":[],"agents":[],"thinkingLevels":[],"defaultModel":null})
 }
 
+/// When a session was last talked in. OpenCode moves `updated` for any change, awui's own tool rules on open
+/// among them, so a chat only opened would jump to Today: its last run's times say it instead. A session from
+/// before OpenCode kept those has neither, and once awui has scoped it only its last message can tell.
+fn session_date(session:&Value,last_message:impl FnOnce()->Option<i64>)->Option<i64> {
+    let time=|key:&str|session.get("time").and_then(|time|time.get(key)).and_then(Value::as_i64).filter(|at|*at>0);
+    if let Some(ran)=time("idle").max(time("busy")) { return Some(ran) }
+    let scoped=session.get("permissions").and_then(Value::as_array).is_some_and(|rules|crate::opencode_tools::denies_awui(rules));
+    scoped.then(last_message).flatten().or_else(||time("updated")).or_else(||time("created"))
+}
+fn last_message_at(connection:&Connection,native_id:&str)->Option<i64> {
+    let response=connection.call("GET",&format!("/api/session/{native_id}/message?order=desc&limit=1"),None).ok()?;
+    response.get("data")?.get(0)?.get("time")?.get("created")?.as_i64()
+}
+
 fn read_messages(connection:&Connection,native_id:&str)->Vec<Value> {
     let response = connection.call("GET",&format!("/api/session/{native_id}/message?order=asc&limit=200"),None);
     response.ok().and_then(|response|response.get("data").and_then(Value::as_array).cloned()).unwrap_or_default()
@@ -1122,6 +1136,20 @@ fn model_patch(chat:&OpenCodeChat,patch:&Value)->Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_is_dated_by_its_runs_not_by_being_opened() {
+        let rules=json!([crate::opencode_tools::deny_rule()]);
+        let ran=json!({"time":{"created":1,"updated":900,"busy":20,"idle":30},"permissions":rules});
+        assert_eq!(session_date(&ran,||panic!("its run already says when")),Some(30));
+        let running=json!({"time":{"created":1,"updated":900,"busy":40,"idle":30}});
+        assert_eq!(session_date(&running,||panic!("its run already says when")),Some(40));
+        let opened=json!({"time":{"created":1,"updated":900},"permissions":rules});
+        assert_eq!(session_date(&opened,||Some(12)),Some(12));
+        assert_eq!(session_date(&opened,||None),Some(900),"nothing said in it: OpenCode's own date");
+        let untouched=json!({"time":{"created":1,"updated":900}});
+        assert_eq!(session_date(&untouched,||panic!("awui never touched it")),Some(900));
+    }
 
     #[test]
     fn a_fresh_chat_names_its_default_model_without_a_null_variant() {

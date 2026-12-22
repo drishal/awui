@@ -549,6 +549,8 @@ const server = http.createServer(async (req, res) => {
       }
       // A session's own permission rules: awui scopes its chats with a deny and two allows.
       if (Array.isArray(body.permissions)) s.permissions = body.permissions;
+      // The real server moves this for any change to the session, not only for a turn.
+      s.time.updated = Date.now();
       save();
       return send(res, 200, { data: info(s) });
     }
