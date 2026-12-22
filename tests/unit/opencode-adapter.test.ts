@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "../../src/server/chats/chat.js";
 import { OpenCodeAdapter } from "../../src/server/harness/opencode.js";
 import { liveOpenCodeServers } from "../../src/server/harness/opencode-server.js";
-import { formQuestions, formValue, primaryAgents, permissionCard, permissionReply, toModelInfo, transcriptOf, usageOf } from "../../src/server/harness/opencode-messages.js";
+import { contextTokens, formQuestions, formValue, primaryAgents, permissionCard, permissionReply, toModelInfo, transcriptOf, usageOf } from "../../src/server/harness/opencode-messages.js";
 import { historyToItems } from "../../src/server/harness/agent-events.js";
 import type { HarnessEvent, LiveChat } from "../../src/server/harness/types.js";
 import type { WorkspaceInfo } from "../../src/shared/protocol.js";
@@ -368,6 +368,11 @@ describe("OpenCode's shapes", () => {
     expect(items[3]).toMatchObject({ name: "shell", status: "error", output: "Denied" });
     expect(items[4]).toMatchObject({ text: "partial", error: "Stopped" });
     expect(usageOf(messages)).toEqual([{ at: 2, model: "opencode/m", input: 10, cachedInput: 5, cacheWrite: 0, output: 3, cost: 0 }]);
+    // A reopened chat's context is its last call's tokens, never the sum of them all, and unknown after a compaction.
+    const calls = messages.filter((m) => m.type !== "compaction");
+    expect(contextTokens([...calls, ...calls])).toBe(18);
+    expect(contextTokens([...calls, { type: "compaction", status: "completed" }])).toBe(0);
+    expect(contextTokens([...calls, { type: "compaction", status: "failed" }])).toBe(18);
   });
 
   it("filters only visible primary roles, with no raw model, prompt, or permission config", () => {
