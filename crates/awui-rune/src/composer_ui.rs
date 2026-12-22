@@ -1613,14 +1613,11 @@ pub(super) fn send_button(s: &State) -> El {
     }
 }
 
-/// The send/stop glyph's bounded fixed-place swap. No hit-target or tooltip changes wait on motion.
-fn send_state_glyph(s: &State, busy: bool) -> El {
+/// The arrow, muted while there is nothing to send. Its transition is the bounded fixed-place swap
+/// with Stop's square; no hit-target or tooltip change waits on motion.
+fn send_state_glyph(s: &State, disabled: bool) -> El {
     let t = &s.theme;
-    if busy {
-        icon("send-arrow", icons::STOP, 16.0, t.danger)
-    } else {
-        icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg)
-    }
+    icon("send-arrow", icons::ARROW_UP, 16.0, if disabled { t.muted } else { t.accent_fg })
     .transition(Transition::scale(0.85).combined(Transition::opacity()))
     .transition_motion(theme::PRESS_DOWN, theme::LEAVE)
     .transition_opacity_motion(theme::PRESS_DOWN, theme::LEAVE)
@@ -1660,6 +1657,20 @@ fn stop_orbit(s: &State) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing typed and nothing running: Send waits, muted, and never wears the running chat's Stop square.
+    #[test]
+    fn an_empty_idle_composer_shows_a_waiting_send_not_a_stop() {
+        let mut s = crate::State::new();
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "idle", serde_json::json!({"chatId": "idle", "harnessId": "fake", "status": "idle", "items": [], "pending": []})));
+        s.player.no_stream = true;
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let send = elements.iter().find(|e| e.key.as_deref() == Some("composer-send")).expect("send");
+        assert_eq!(send.label.as_deref(), Some("Send"));
+        assert!(elements.iter().any(|e| e.key.as_deref() == Some("send-arrow")) && !elements.iter().any(|e| e.key.as_deref() == Some("stop")));
+    }
 
     #[test]
     fn the_bar_gives_things_up_as_the_column_narrows_and_never_the_other_way() {
