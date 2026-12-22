@@ -1353,7 +1353,9 @@ mod live {
         assert_eq!(resumed.items().iter().filter(|item| item["kind"] == "user").count(), 1);
         assert!(!serde_json::to_string(&resumed.items()).unwrap().contains("REPLAY"));
         assert_eq!(resumed.snapshot()["usage"]["cost"], 0.01);
+        assert_eq!(resumed.talked_at(), None, "opening a session is not talking in it");
         scene.prompt(&resumed, "and again").await;
+        assert!(resumed.talked_at().is_some());
         let users = resumed.items().into_iter().filter(|item| item["kind"] == "user").map(|item| item["text"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
         assert_eq!(users, ["hello there", "and again"]);
         assert_eq!(resumed.snapshot()["usage"]["turns"], 2);
