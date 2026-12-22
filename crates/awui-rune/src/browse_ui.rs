@@ -309,13 +309,12 @@ pub fn row_actions(s: &State, index: usize) -> El {
         + if snooze_choices_count > 0 { 3.0 } else { 0.0 }
         + 10.0;
     if let (Some(anchor), Some(root)) = (
-        rune::memo::layout_with(&format!("session-menu-anchor-{index}"), |r| r),
+        // Where the window shows the row now: a plain layout read leaves the list's scroll out.
+        rune::memo::window_layout_with(&format!("session-menu-anchor-{index}"), |r| r),
         rune::memo::layout_with("root", |r| r),
     ) {
         let room_below = root[1] + root[3] - (anchor[1] + anchor[3]) - 12.0;
-        let row_top = rune::memo::layout_with(&format!("session-{index}"), |r| r[1])
-            .or_else(|| rune::memo::layout_with(&format!("session-{}", entry.id), |r| r[1]))
-            .unwrap_or_else(|| anchor[1] - ((crate::appearance_ui::sidebar_row_height(s) - 2.0 - anchor[3]) / 2.0).max(0.0));
+        let row_top = anchor[1] - ((crate::appearance_ui::sidebar_row_height(s) - 2.0 - anchor[3]) / 2.0).max(0.0);
         let room_above = row_top - root[1] - 12.0;
         let ceiling = rune::memo::layout_with("sessions-list", |r| r[1] + 4.0).unwrap_or(root[1] + 8.0);
         if est_h > room_below && room_above > room_below {
@@ -340,7 +339,9 @@ pub fn preview(s: &State) -> Option<El> {
     let index = s.nav.hover?;
     let data = session_nav::hover_card(s)?;
     let t = &s.theme;
-    let [x, y, width, height] = rune::memo::layout_with(&format!("session-menu-anchor-{index}"), |r| r)?;
+    // Where the window shows the row now: a plain layout read leaves the list's scroll out, and in a scrolled
+    // list the card then opened that far below the row under the pointer.
+    let [x, y, width, height] = rune::memo::window_layout_with(&format!("session-menu-anchor-{index}"), |r| r)?;
     // The menu button is inset and centered on the row; preview beside the row, not beside the button.
     let inset = crate::sidebar_ui::SESSION_ROW_INSET;
     let row_top = y - (crate::appearance_ui::sidebar_row_height(s) - 2.0 - height) / 2.0;

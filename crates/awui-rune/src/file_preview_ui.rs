@@ -151,7 +151,8 @@ pub fn preview(s: &State) -> Option<El> {
         }
         card = card.child(code);
     }
-    let anchor = rune::memo::layout_with(&anchor_key, |r| r)?;
+    // A window read: the link sits in the scrolled transcript, which a plain layout read ignores.
+    let anchor = rune::memo::window_layout_with(&anchor_key, |r| r)?;
     let root = rune::memo::layout_with("root", |r| r).unwrap_or([0.0, 0.0, 1280.0, 800.0]);
     let last = rune::memo::layout_with("file-preview-card", |r| r);
     let est_h = last.map_or(40.0 + first.len() as f32 * 17.0, |r| r[3]);

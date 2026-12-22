@@ -869,6 +869,41 @@ fn row_menu_snooze_fold_is_a_railed_indented_group() {
     assert!((first_choice.rect[0] - (group.rect[0] + 9.0)).abs() <= 1.5, "choice x {} vs {}", first_choice.rect[0], group.rect[0] + 9.0);
 }
 
+/// In a scrolled list the preview card opens beside the row under the pointer, not as far below it as the
+/// list has scrolled, and stays with whichever row a quick sweep ends on.
+#[test]
+fn hover_card_opens_beside_the_pointed_row_in_a_scrolled_list() {
+    let mut s = State::new();
+    crate::scene_session_nav(&mut s, "row-hover");
+    s.nav.hover = None;
+    let seed = s.sessions.sessions[0].clone();
+    for i in 0..60 {
+        let mut session = seed.clone();
+        session.id = format!("fake:scrolled-{i}");
+        session.title = format!("Scrolled {i}");
+        s.sessions.sessions.push(session);
+    }
+    s.prefs.set_flag("unifiedNavigation", true);
+    crate::session_nav::rebuild(&mut s);
+    let mut rt = runtime_at(s, 1280.0, 800.0);
+    rt.pointer_move(120.0, 500.0);
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    rt.wheel_xy(120.0, 500.0, 0.0, -361.0);
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    assert!(rt.scroll_offset_f64("sessions-list").is_some_and(|(_, y)| y.abs() > 100.0), "the list scrolled: {:?}", rt.scroll_offset_f64("sessions-list"));
+    for y in [620.0, 540.0, 460.0, 380.0, 300.0] {
+        rt.pointer_move(120.0, y);
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    let index = rt.state.nav.hover.expect("the pointer rests on a row");
+    let title = rt.state.rows[index].title.clone();
+    let row = rt.elements().into_iter().find(|e| e.role == "button" && e.label.as_deref().is_some_and(|label| label.starts_with(&format!("{title} \u{2014}")))).expect("the hovered row");
+    assert!(row.rect[1] <= 300.0 && row.rect[1] + row.rect[3] >= 299.0, "the hover is the row under the pointer: {:?}", row.rect);
+    let card = by_key(&rt, "session-preview-card");
+    assert!((card.rect[1] - row.rect[1]).abs() < 1.0, "card top {} beside row top {}", card.rect[1], row.rect[1]);
+}
+
 /// Near the bottom of the window the row menu flips above the whole session row (clearing its
 /// title, not only the ⋯ button on its subline), matching web `Sidebar.tsx` RowMenu.
 #[test]
