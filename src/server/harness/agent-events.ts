@@ -999,6 +999,12 @@ export function historyToItems(messages: unknown[], extension?: { entries: Obj[]
           // A render call's page reference survives in its result's details, so a reload re-arms the frame.
           const page = renderCall ? htmlRenderRef(raw.details) ?? htmlRenderRef(marked?.details) : undefined;
           if (page) tool.htmlRender = page;
+          // A session from before the page entry existed: a script that returned the render call's own answer
+          // still carries the reference line. Only a script whose render call worked is read for one.
+          if (tool.name === "codemode" && !tool.htmlRender && tool.script?.calls.some((call) => call.name === "render_html" && call.status === "done")) {
+            const kept = htmlRenderRef(splitRenderMarker(bounded.text).details);
+            if (kept) tool.htmlRender = kept;
+          }
           // A shell call's exit rides on the item when the harness reported one (OpenCode does).
           if (tool.category === "command") {
             const exitCode = exitCodeOf(raw.details);

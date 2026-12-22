@@ -41,6 +41,19 @@ describe("a page rendered from inside a script", () => {
   });
 });
 
+describe("a session from before the page entry", () => {
+  const read = (inner: string, status: string) => historyToItems([
+    { role: "assistant", content: [{ type: "toolCall", id: "s1", name: "codemode", arguments: { code: "return await tools.render_html({ html })" } }] },
+    { role: "toolResult", toolCallId: "s1", content: [{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" }, { type: "text", text: `Rendered\nawui-html-render: ${JSON.stringify(page)}` }], details: { calls: [{ id: "s1/1", name: inner, args: "{}", status }] } },
+  ]).find(isTool)?.htmlRender;
+
+  it("shows the page a script returned, only when its render call worked", () => {
+    expect(read("render_html", "ok")).toEqual(page);
+    expect(read("render_html", "error")).toBeUndefined();
+    expect(read("bash", "ok")).toBeUndefined();
+  });
+});
+
 describe("the extension", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

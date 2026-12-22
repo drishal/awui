@@ -260,6 +260,11 @@ impl History {
             if let Some(nested) = result.nested { record["nestedCalls"] = nested; }
             let previous = tool.script.clone().unwrap_or_else(||json!({"calls":[]}));
             tool.script = Some(crate::codemode::merge(&previous,Some(&record)));
+            // A session from before the page entry existed: a script that returned the render call's own answer
+            // still carries the reference line. Only a script whose render call worked is read for one.
+            let rendered = tool.name == "codemode" && tool.script.as_ref().and_then(|script| script["calls"].as_array())
+                .is_some_and(|calls| calls.iter().any(|call| call["name"] == crate::render_token::RENDER_TOOL && call["status"] == "done"));
+            if rendered && tool.render.is_none() { tool.render = render_marker(&tool.output); }
             if let Some(script) = &mut tool.script { crate::codemode::settle(script); }
         }
     }
@@ -871,5 +876,15 @@ mod tests {
             assert_eq!(row("t:s1")["htmlRender"],json!({"id":"0123456789abcdef0123456789abcdef","title":"Architecture","height":400}));
             assert!(row("t:c1").get("htmlRender").is_none(),"only a script's row takes a page from an entry");
         }
+    }
+
+    #[test]
+    fn an_older_script_that_returned_its_render_answer_still_shows_the_page() {
+        let read = |inner: &str, status: &str| messages_items(&[
+            json!({"role":"assistant","content":[{"type":"toolCall","id":"s1","name":"codemode","arguments":{"code":"return await tools.render_html({html})"}}]}),
+            json!({"role":"toolResult","toolCallId":"s1","content":[{"type":"text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},{"type":"text","text":"Rendered\nawui-html-render: {\"id\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Old\",\"height\":660}"}],"details":{"calls":[{"id":"s1/1","name":inner,"args":"{}","status":status}]}}),
+        ],&[])[0].get("htmlRender").cloned();
+        assert_eq!(read("render_html","ok").expect("the page")["title"],"Old");
+        assert!(read("render_html","error").is_none() && read("bash","ok").is_none(),"only a render call that worked can have published one");
     }
 }
