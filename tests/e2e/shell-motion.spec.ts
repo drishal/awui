@@ -55,6 +55,8 @@ isolatedTest("a reversed selection starts where the moving wash was painted", as
   });
   expect(Math.abs(before - previous)).toBeGreaterThan(0);
   await original.click();
+  // The held run stays until the reversal's own replaces it.
+  await expect.poll(() => wash.evaluate(el => el.getAnimations().some(a => a.id === "morph:session-active" && a.playbackRate !== 0))).toBe(true);
   const [start, next] = await wash.evaluate(el => {
     const run = el.getAnimations().find(a => a.id === "morph:session-active")!;
     run.currentTime = 0;
