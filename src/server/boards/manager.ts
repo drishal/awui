@@ -1009,7 +1009,7 @@ export class RoomManager implements BoardManager {
     scheduler.remember(input.clientId, view);
     await this.persistRuntime(roomId);
     this.events.emit(roomId, { type: "queue", queued: this.queuedViews(room, scheduler) });
-    void this.pump(roomId);
+    this.startPump(roomId);
     return { turn: view, queued: this.queuedViews(room, scheduler) };
   }
 
@@ -1196,8 +1196,13 @@ export class RoomManager implements BoardManager {
       this.pumping.delete(roomId);
       const scheduler = this.schedulers.get(roomId);
       // A post that arrived between the loop's last check and the flag clearing starts the pump again.
-      if (scheduler && !scheduler.running && scheduler.queued.length > 0) void this.pump(roomId);
+      if (scheduler && !scheduler.running && scheduler.queued.length > 0) this.startPump(roomId);
     }
+  }
+
+  /** Nobody awaits a room's pump, so what it could not write (a full disk, a removed state folder) is logged here. */
+  private startPump(roomId: string): void {
+    void this.pump(roomId).catch((error: unknown) => this.deps.log?.(`boards: a room's turn could not be saved: ${errorMessage(error)}`));
   }
 
   private async finishTurn(room: StoredRoom, active: ActiveTurn, state: RoomTurnState, budget: TurnBudget): Promise<void> {
