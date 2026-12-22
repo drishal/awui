@@ -25,6 +25,50 @@
   }
 }
 
+/* What the island says tints its face: one wash per kind of news, barely there at rest and plain while it peeks. */
+.is-tone-live { --tone: var(--accent); }
+.is-tone-warn { --tone: var(--warn); }
+.is-tone-bad { --tone: var(--danger); }
+.is-tone-good { --tone: var(--ok); }
+.is-tone-still { --tone: var(--text); }
+
+/* One breath of light around the pill when it has news, in the news' colour. It is the surface's own shadow, so it goes
+   wherever the springs take the pill. */
+.island.is-peek {
+  animation: island-glow calc(var(--dur-spring) * 2.6) var(--ease-out);
+}
+
+@keyframes island-glow {
+  22% {
+    box-shadow: var(--glass-rim), var(--shadow-soft), 0 0 30px 3px color-mix(in srgb, var(--tone) 42%, transparent);
+  }
+}
+
+.island,
+.island-bubble,
+.island-neck,
+.island-neck stop {
+  --tint: 4%;
+  --face: color-mix(in srgb, var(--dock-face), var(--tone) var(--tint));
+  --edge: color-mix(in srgb, var(--hairline), var(--tone) calc(var(--tint) * 2));
+}
+
+.island.is-tone-still,
+.island-bubble.is-tone-still,
+.island-neck.is-tone-still,
+.island-neck stop.is-tone-still {
+  --tint: 0%;
+}
+
+.island.is-peek,
+.island.is-tone-warn {
+  --tint: 11%;
+}
+
+.island.is-peek.is-tone-still {
+  --tint: 4%;
+}
+
 /* No blur: it would repaint on every frame of a spring over a transcript that streams. The face is nearly opaque
    instead, so the words are as readable over a code block as over the page. */
 .island,
@@ -33,11 +77,15 @@
   bottom: 0;
   left: 50%;
   box-sizing: border-box;
-  border: 1px solid var(--hairline);
-  background: color-mix(in srgb, var(--dock-face) var(--glass-tint-solid), transparent);
+  border: 1px solid var(--edge);
+  background: color-mix(in srgb, var(--face) var(--glass-tint-solid), transparent);
   box-shadow: var(--glass-rim), var(--shadow-soft);
   color: var(--text-2);
   pointer-events: auto;
+  transition:
+    background-color var(--dur-spring) var(--ease-out),
+    border-color var(--dur-spring) var(--ease-out),
+    box-shadow var(--dur-spring) var(--ease-out);
 }
 
 .island {
@@ -46,17 +94,16 @@
   overflow: hidden;
   border-radius: calc(var(--island-h) / 2);
   transform: translateX(-50%);
+  /* Its foot stays on the row whatever its size does. */
+  transform-origin: 50% 100%;
   contain: layout paint;
 }
 
 /* Open, it lies over the transcript with words of its own: even a trace of the lines behind reads as a smudge. */
 .status-stack.is-open .island {
+  --tint: 0%;
   background: var(--dock-face);
   box-shadow: var(--glass-rim), var(--shadow-float);
-}
-
-.island.is-moving {
-  will-change: width, height, transform;
 }
 
 /* The pill lies along the surface's foot for its whole life, so what was pressed to open is what closes. */
@@ -76,8 +123,47 @@
   cursor: pointer;
 }
 
-.island-pill:hover {
-  background: var(--hover);
+/* A finger leaves :hover behind on what it touched, so only a pointer that hovers lights anything. */
+@media (hover: hover) {
+  /* The chevron leans the way the press goes, and the mark comes forward with it. */
+  .island-pill:hover .island-nudge {
+    transform: translateY(-2px);
+  }
+
+  .status-stack.is-open .island-pill:hover .island-nudge {
+    transform: translateY(2px);
+  }
+
+  .is-island :is(.island-pill, .island-bubble):hover :is(.island-mark, .island-ring) {
+    scale: 1.14;
+  }
+
+  .is-island:has(> .island:hover) .island-neck stop:first-child {
+    --face: color-mix(in srgb, color-mix(in srgb, var(--dock-face), var(--tone) var(--tint)), var(--text) 7%);
+  }
+
+  .status-stack.is-island:not(.is-open) .island:hover,
+  .island-bubble:hover {
+    --face: color-mix(in srgb, color-mix(in srgb, var(--dock-face), var(--tone) var(--tint)), var(--text) 7%);
+    border-color: color-mix(in srgb, var(--hairline-strong), var(--tone) 20%);
+    box-shadow: var(--glass-rim), var(--shadow-float);
+  }
+}
+
+.island-nudge {
+  display: inline-flex;
+  flex: none;
+  transition: transform var(--dur-spring) var(--spring);
+}
+
+.is-island :is(.island-mark, .island-ring) {
+  transition: scale var(--dur-spring) var(--spring);
+}
+
+/* The press's ink belongs to the pill: what opens out of it takes the light over at once. */
+.status-stack.is-open .island-pill > .ripple-clip {
+  opacity: 0;
+  transition: opacity var(--dur-hover) var(--ease-out);
 }
 
 /* The surface clips, so the ring is drawn inside it. */
@@ -102,26 +188,40 @@
   padding: 0 12px;
   transform: translateX(-50%);
   white-space: nowrap;
-  animation: island-in var(--dur-enter) var(--ease-out);
+  animation: island-in var(--dur-spring) var(--spring);
 }
 
 .island-words.is-leaving {
-  animation: island-out var(--dur-hover) ease forwards;
+  animation: island-out var(--dur-enter) var(--ease-out) forwards;
 }
 
+/* What is said next rises into the pill as what was said goes up out of it. */
 @keyframes island-in {
   from {
     opacity: 0;
-    filter: blur(5px);
-    transform: translateX(-50%) scale(0.94);
+    filter: blur(4px);
+    transform: translate(-50%, 14px) scale(0.92);
   }
 }
 
 @keyframes island-out {
   to {
     opacity: 0;
-    filter: blur(5px);
-    transform: translateX(-50%) scale(0.96);
+    filter: blur(4px);
+    transform: translate(-50%, -12px) scale(0.94);
+  }
+}
+
+/* A new mark lands a beat after its words. */
+.island-words:not(.is-leaving) > :is(.island-mark, .island-ring) {
+  animation: island-mark var(--dur-spring) var(--spring) backwards;
+  animation-delay: calc(var(--dur-hover) / 2);
+}
+
+@keyframes island-mark {
+  from {
+    opacity: 0;
+    scale: 0.2;
   }
 }
 
@@ -212,11 +312,27 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: pointer;
-  transform-origin: left center;
 }
 
-.island-bubble:hover {
-  background: color-mix(in srgb, var(--dock-face), var(--text) 6%);
+/* The liquid between the two while they part (island-motion.ts draws it): from the pill's face to the bubble's, its
+   hairline only on the two curves. */
+.island-neck {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  z-index: 3;
+  overflow: visible;
+  pointer-events: none;
+  transform: translateY(1px);
+}
+
+.island-neck stop {
+  stop-color: var(--face);
+}
+
+.island-neck .is-edge {
+  fill: none;
+  stroke: var(--edge);
 }
 
 .island-short {
@@ -224,7 +340,7 @@
 }
 
 /* The open sections, above the pill at the width the surface is going to: they are uncovered, never re-wrapped, while
-   it grows. */
+   it grows. How clear they are is the springs' too (StatusIsland.tsx). */
 .island-body {
   position: absolute;
   bottom: calc(var(--island-h) - 2px);
@@ -233,19 +349,6 @@
   width: calc(var(--island-open, 560px) - 2px);
   padding: 12px 12px 4px;
   transform: translateX(-50%);
-  animation: island-body-in var(--dur-enter) var(--ease-out);
-}
-
-.island-body.is-leaving {
-  opacity: 0;
-  transition: opacity var(--dur-hover) ease;
-}
-
-@keyframes island-body-in {
-  from {
-    opacity: 0;
-    filter: blur(5px);
-  }
 }
 
 .island-body .segmented {
@@ -261,7 +364,63 @@
   max-height: min(40vh, 340px);
   padding-bottom: 0;
   mask-image: none;
-  animation: stack-grow var(--dur-enter) var(--ease-out);
+}
+
+/* Opening, the tabs and then each row rise into place one after the other. */
+.island-body > .segmented,
+.island-body .stack-body:not(.is-turned, .is-leaving) > *,
+.island-body .stack-body:not(.is-turned, .is-leaving) .stack-row {
+  animation: island-rise var(--dur-spring) var(--spring) backwards;
+}
+
+/* A step is a third of a hover's clock; past the sixth row they arrive together, so a long list is never waited for. */
+.island-body .stack-body > *,
+.island-body .stack-body .stack-row {
+  animation-delay: calc(var(--dur-hover) / 3 * var(--nth, 1));
+}
+
+.island-body .stack-body :nth-child(2) { --nth: 2; }
+.island-body .stack-body :nth-child(3) { --nth: 3; }
+.island-body .stack-body :nth-child(4) { --nth: 4; }
+.island-body .stack-body :nth-child(5) { --nth: 5; }
+.island-body .stack-body :nth-child(n + 6) { --nth: 6; }
+
+@keyframes island-rise {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+}
+
+/* Another section comes in from the side its tab is on, as the one before it leaves by the other. */
+.island-pages {
+  position: relative;
+}
+
+.island-body .stack-body.is-turned {
+  animation: island-page-in var(--dur-spring) var(--spring);
+}
+
+.island-body .stack-body.is-leaving {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  animation: island-page-out var(--dur-enter) var(--ease-out) forwards;
+}
+
+@keyframes island-page-in {
+  from {
+    opacity: 0;
+    transform: translateX(calc(var(--page) * 72px));
+  }
+}
+
+@keyframes island-page-out {
+  to {
+    opacity: 0;
+    transform: translateX(calc(var(--page) * -72px));
+  }
 }
 
 /* Inside the island everything is on its one face: the panel's cards lose their own. */
@@ -274,6 +433,10 @@
 
 .island-body :is(.git-row, .direnv-row, .stack-body > *)::before {
   content: none;
+}
+
+.island-body .git-row {
+  transition: background-color var(--dur-hover) ease;
 }
 
 .island-body .git-row:hover {

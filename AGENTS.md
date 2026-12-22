@@ -278,6 +278,7 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   header-order.ts             The chat header's icon row in the person's order: a stored order made whole, a move among the shown icons written back
                               with the hidden ones left in place, and the drag's slot and step-aside geometry (pure); components/HeaderTools.tsx drags it.
   pane-widths.ts              Every pane beside the chat (side chat, terminal, GitHub, document, Active work) as wide as last dragged: bounds that leave the chat 360px, keys, widths saved per browser only once set; components/PaneResizer.tsx is the handle on each pane's inner edge.
+  island-motion.ts            How the status island moves, as numbers: a spring per part damped for the trip it makes, and the neck to its bubble (pure).
   island.ts                   The composer's status island as rules: which live thing the pill names, which waits in the bubble, and which changes
                               peek (pure; components/StatusIsland.tsx draws it, awui-view's island.rs is the same model for Rune's island_ui.rs).
   status-place.ts             Where the composer's status pills sit (config.yml's `status_place`): the context panel's slot the composer
