@@ -336,6 +336,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stored_call_keeps_its_own_words_when_the_chat_is_opened() {
+        let item = json!({"kind":"tool","id":"t1","name":"shell","args":"{\n  \"command\": \"ls -la\"\n}","status":"done","output":"a","truncated":false,"category":"command","summary":"ls -la","paths":[]});
+        let opened = serde_json::to_value(awui_api::ChatItem::from_value(item)).unwrap();
+        let call: crate::turns::ToolItem = serde_json::from_value(opened).unwrap();
+        assert_eq!(crate::tool_row::tool_sentence(&call, "/p").text, "Ran ls -la");
+    }
+
+    #[test]
     fn a_recorded_session_does_not_drain_its_inert_fixture_stream() {
         let mut session = Session::recorded("http://127.0.0.1:1", "chat", serde_json::json!({"items":[]}));
         session.live = true;

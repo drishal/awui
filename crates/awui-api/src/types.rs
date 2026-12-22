@@ -554,10 +554,14 @@ pub struct DiffStat {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ToolResultFacts {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<ToolDiff>,
     pub paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub script: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
     pub todos: Vec<TodoItem>,
     pub jobs: Vec<Value>,
@@ -565,7 +569,8 @@ pub struct ToolResultFacts {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Structured tool fields are named separately from `extra` so callers can render them directly.
+/// Structured tool fields are named separately from `extra` so callers can render them directly. An absent field
+/// stays absent when written again: the views read a present `script` or `subagents` as what the call is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolItem {
@@ -578,30 +583,30 @@ pub struct ToolItem {
     pub output: String,
     #[serde(default)]
     pub truncated: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfinished: Option<bool>,
     pub category: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_kind: Option<String>,
     #[serde(default)]
     pub summary: String,
     #[serde(default)]
     pub paths: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_stat: Option<DiffStat>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<ToolDiff>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<ToolResultFacts>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html_render: Option<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
     #[serde(default)]
     pub images: Vec<ImageRef>,
@@ -609,11 +614,11 @@ pub struct ToolItem {
     pub jobs: Vec<Value>,
     #[serde(default)]
     pub candidates: Vec<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided: Option<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Timestamp>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<Timestamp>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -1096,6 +1101,16 @@ mod tests {
         let item = ChatItem::from_value(json!({"kind":"user","id":"u1","text":"hi","at":1}));
         let back = serde_json::to_value(&item).unwrap();
         assert_eq!(back["id"], "u1", "an item serializes as its own JSON, not wrapped in its variant name");
+    }
+
+    #[test]
+    fn a_calls_absent_fields_stay_absent_when_written_again() {
+        // A client opens a chat by writing the parsed snapshot back as JSON: a null `script` there made every stored call a script.
+        let wire = json!({"kind":"tool","id":"t1","name":"shell","args":"{}","status":"done","output":"ok","truncated":false,"category":"command","summary":"ls","paths":[],"facts":{"exitCode":0}});
+        let back = serde_json::to_value(ChatItem::from_value(wire)).unwrap();
+        assert!(back.as_object().unwrap().values().all(|value| !value.is_null()), "{back}");
+        assert!(back["facts"].as_object().unwrap().values().all(|value| !value.is_null()), "{back}");
+        assert_eq!(back["facts"]["exitCode"], 0);
     }
 
     #[test]
