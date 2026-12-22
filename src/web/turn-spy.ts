@@ -41,7 +41,6 @@ export function sameTurnReading(a: TurnReading, b: TurnReading): boolean {
  * when a reply, an older-turn batch or a viewport resize can have changed actual layout bounds. */
 export function watchTurns(scroller: HTMLDivElement | null, ids: readonly string[], update: (reading: TurnReading) => void): () => void {
   let frame = 0;
-  let geometryChanged = true;
   if (!scroller) return () => {};
   let bounds: TurnBound[] = [];
   const measure = () => {
@@ -61,16 +60,15 @@ export function watchTurns(scroller: HTMLDivElement | null, ids: readonly string
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      if (geometryChanged) measure();
-      geometryChanged = false;
       update(turnReading(bounds, ids, scroller.scrollTop));
     });
   };
-  const observer = new ResizeObserver(() => { geometryChanged = true; request(); });
+  // Measured inside the observer: the browser has just laid the page out, so these reads cost no layout of their
+  // own (a frame later, a streamed word would have dirtied it again). It also reports once on observe, the first read.
+  const observer = new ResizeObserver(() => { measure(); request(); });
   observer.observe(scroller);
   if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
   scroller.addEventListener("scroll", request, { passive: true });
-  request();
   return () => {
     if (frame) cancelAnimationFrame(frame);
     observer.disconnect();
