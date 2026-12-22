@@ -638,13 +638,14 @@
   font-size: 11px;
 }
 
+/* Its own words set its width, so a narrow panel shortens the branch and these together; text rather than a flex
+   row, so what does not fit ends in an ellipsis instead of losing its first letters. */
 .git-counts {
-  display: inline-flex;
-  flex: 1;
-  justify-content: flex-end;
-  gap: 10px;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
