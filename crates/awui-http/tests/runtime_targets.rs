@@ -245,6 +245,18 @@ async fn unfinished_history_fails_once_on_startup_without_touching_finished_reco
     let _=std::fs::remove_dir_all(&root);
 }
 
+/// One thread, so nothing the server left to the background has run before the routine does.
+#[tokio::test(flavor="current_thread")]
+async fn a_run_started_as_the_server_starts_stays_in_its_history(){
+    let app=fixture().await;
+    let routine=app.save_routine("early",None,Some("missing-bot".into())).await;
+    let mut held=app.state.routine_runs().lock().await;
+    let run=held.start(&routine,1).await.unwrap();
+    drop(held);
+    for _ in 0..20 { tokio::time::sleep(std::time::Duration::from_millis(5)).await; }
+    assert_eq!(app.state.routine_runs().lock().await.list(Some("early"),1).first().map(|kept|kept.id.clone()),Some(run.id));
+}
+
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn failures_before_a_launch_have_real_history_reasons(){
     let app=fixture().await;

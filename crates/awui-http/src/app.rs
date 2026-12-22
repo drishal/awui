@@ -267,12 +267,9 @@ impl AppState {
         let render_tokens=std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<String,String>::new()));
         let notifier = crate::notify::Notifier::open(&options.config.state_dir);
         let limits = std::sync::Arc::new(crate::limits::Limits::open(&options.config.state_dir));
-        let routine_runs = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::RoutineRuns::read(&options.config.state_dir)));
+        let routine_runs = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::RoutineRuns::recovered(&options.config.state_dir)));
         // Unfinished runs failed once at application construction; ordinary reads never rewrite history.
         let state_dir=state_dir_for_recovery.clone();
-        let replacing=routine_runs.clone();
-        let recovery_dir=state_dir.clone();
-        tokio::spawn(async move { *replacing.lock().await = crate::routines::RoutineRuns::open(&recovery_dir).await; });
         let routines = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::Routines::open(&options.config.state_dir)));
         let heartbeats = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::Heartbeats::open(&options.config.state_dir)));
         let mut initial_adapters = options.adapters.clone();
@@ -330,12 +327,12 @@ impl AppState {
             }),
         };
         state.ensure_pr_watch_polling();
+        // The history is recovered already; only its write waits for the runtime. Swapping in a second read of the
+        // file here lost any run a routine started in between.
         let recovered=state.routine_runs().clone();
-        let state_dir=state.config().state_dir.clone();
         if let Ok(handle)=tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                let restored=crate::routines::RoutineRuns::open(&state_dir).await;
-                *recovered.lock().await=restored;
+                let _=recovered.lock().await.persist().await;
             });
         }
         state.install_chat_hooks();
