@@ -1169,7 +1169,7 @@ export function App() {
    * tab shows, and the first prompt fills the same tab in (placeChat takes the shown
    * tab's place, since a draft matches no chat).
    */
-  const newTab = () => {
+  const newTab = (folder = workspace?.path ?? "") => {
     // New tabs share the dock's box with the new start form: outgoing and incoming halves stay the same spring.
     const oldCard = document.querySelector<HTMLElement>(".chat-body > .composer > .composer-card");
     handoff("start-card", oldCard ? boxOf(oldCard) : null);
@@ -1180,7 +1180,7 @@ export function App() {
     setRestoreSerial((n) => n + 1);
     startTabKey.current = null;
     // Placed from the ref, not inside a state updater: React runs an updater later, and the key is read at once.
-    const placed = placeTab(tabsRef.current, draftTab(harnessId ?? "", workspace?.path ?? ""), { newTab: true });
+    const placed = placeTab(tabsRef.current, draftTab(harnessId ?? "", folder), { newTab: true });
     tabsRef.current = placed;
     setTabState(placed);
     startTabKey.current = placed.tabs[placed.active]?.key ?? null;
@@ -1198,15 +1198,22 @@ export function App() {
   const startTabKey = useRef<string | null>(null);
   /** A project's +: a fresh draft tab in that folder, preserving the shown chat. */
   const startIn = async (ws: WorkspaceInfo) => {
-    try {
-      await enterWorkspace(ws);
-    } catch (e) {
-      fail(e);
-      return;
-    }
+    const before = workspace;
+    // The screen opens on the press, and the server hears about the folder behind it: waiting for that answer left the
+    // last chat's box up, where words typed at once were taken for that chat and gone from this one.
+    if (ws.id !== before?.id) setWorkspace(ws);
     setFolderPicks((n) => n + 1);
-    newTab();
+    newTab(ws.path);
     setStartFocus((n) => n + 1);
+    if (ws.id === before?.id) return;
+    try {
+      const opened = await api<WorkspaceInfo>("/api/workspaces/open", { body: { path: ws.path } });
+      setWorkspace((now) => (now?.id === ws.id ? opened : now));
+      setRecent(rememberWorkspace(opened.path));
+    } catch (e) {
+      setWorkspace((now) => (now?.id === ws.id ? before : now));
+      fail(e);
+    }
   };
 
   /** The sidebar's New chat: the start screen, with the folder picker open over it. */
