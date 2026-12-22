@@ -568,8 +568,13 @@ impl RoutineRuns {
         Self::load(state_dir, false)
     }
 
+    /// The history as a fresh start finds it: runs the last process left open are closed as failed. Nothing is written.
+    pub fn recovered(state_dir: &Path) -> Self {
+        Self::load(state_dir, true)
+    }
+
     pub async fn open(state_dir: &Path) -> Self {
-        let store = Self::load(state_dir, true);
+        let store = Self::recovered(state_dir);
         let _ = store.persist().await;
         store
     }
@@ -710,7 +715,7 @@ impl RoutineRuns {
         }
     }
 
-    async fn persist(&self) -> std::io::Result<()> {
+    pub(crate) async fn persist(&self) -> std::io::Result<()> {
         awui_core::state::write_json(&self.file, &json!({ "runs": self.runs, "hidden": self.hidden })).await
     }
 }
