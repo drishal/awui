@@ -31,7 +31,7 @@
 // delegation with a child that reports (announcement, running, idle); "childerror" runs one
 // whose child reports idle with stopReason "error".
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 const argv = process.argv.slice(2);
 // As a CLI answers it, so discovery finds a version.
@@ -48,7 +48,9 @@ const record = (key, value) => {
     state = JSON.parse(readFileSync(statePath, "utf8"));
   } catch {}
   state[key] = [...(state[key] ?? []), value];
-  writeFileSync(statePath, JSON.stringify(state));
+  // Whole or not at all: a test reads this file while the stand-in runs.
+  writeFileSync(`${statePath}.${process.pid}.tmp`, JSON.stringify(state));
+  renameSync(`${statePath}.${process.pid}.tmp`, statePath);
 };
 
 const out = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
