@@ -92,6 +92,8 @@ pub fn title_from_events(events:&[Value])->Option<String>{events.iter().filter(|
 fn block_text(content:Option<&Value>)->String{match content{Some(Value::String(text))=>text.clone(),Some(Value::Array(blocks))=>blocks.iter().filter(|block|block["type"]=="text").filter_map(|block|block.get("text")).filter_map(Value::as_str).collect::<Vec<_>>().join("\n"),_=>String::new()}}
 fn image_count(content:Option<&Value>)->usize{content.and_then(Value::as_array).map_or(0,|blocks|blocks.iter().filter(|block|block["type"]=="image").count())}
 fn time(event:&Value)->Option<i64>{event.get("time").and_then(Value::as_i64)}
+/// When the newest message in these events was written, in milliseconds.
+pub fn last_said(events:&[Value])->Option<i64>{events.iter().rev().filter(|event|matches!(event["type"].as_str(),Some("user/message")|Some("assistant/message"))).find_map(time)}
 pub fn first_prompt(events:&[Value])->Option<String>{events.iter().find(|event|event["type"]=="user/message").and_then(|event|event.get("data")).map(|data|block_text(data.get("content")).split_whitespace().take(80).collect::<Vec<_>>().join(" ")).filter(|text|!text.is_empty())}
 pub fn message_count(events:&[Value])->u64{events.iter().filter(|event|matches!(event["type"].as_str(),Some("user/message")|Some("assistant/message"))).count()as u64}
 

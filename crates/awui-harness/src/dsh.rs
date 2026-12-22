@@ -78,6 +78,17 @@ fn head_of(file: &Path, size: u64, zstd: bool) -> Option<Head> {
     })
 }
 
+/// When a session was last talked in, from the end of its log. DSH also appends when a session is merely
+/// opened, so the file's own time would move an old chat to Today.
+fn last_said(file: &Path, size: u64, zstd: bool) -> Option<i64> {
+    let at = size.saturating_sub(HEAD);
+    let bytes = read_prefix(file, at, HEAD)?;
+    let text = if !zstd { String::from_utf8_lossy(&bytes).into_owned() }
+        else if at == 0 { dsh_transcript::decode_session_log(&bytes, 8 * 1024 * 1024) }
+        else { dsh_transcript::decode_session_log(&dsh_transcript::resync_zstd(&bytes), 8 * 1024 * 1024) };
+    dsh_transcript::last_said(&dsh_transcript::events_from_text(&text))
+}
+
 struct SessionFile { file: PathBuf, size: u64, zstd: bool, head: Head }
 fn find_session(agent: &Path, cwd: &Path, id: &str) -> Option<SessionFile> {
     if !dsh_transcript::is_session_id(id) { return None }
@@ -658,10 +669,11 @@ impl Adapter for DshAdapter {
             let Some(head) = head_of(&file, size, zstd) else { continue };
             if head.header.get("origin").and_then(Value::as_str) == Some("subagent") { continue }
             let Some(cwd) = head.header.get("cwd").and_then(Value::as_str) else { continue };
-            if !roots.is_empty() && !roots.iter().any(|root| *root == realpath(Path::new(cwd))) { continue }
+            let folder = realpath(Path::new(cwd));
+            if !roots.is_empty() && !roots.iter().any(|root| folder.starts_with(root)) { continue }
             let id = head.header.get("id").and_then(Value::as_str).unwrap_or("").to_string();
             if id.is_empty() || !seen.insert(id.clone()) { continue }
-            out.push(SessionRow { native_id:id, title:head.title.or(head.prompt).unwrap_or_else(|| "New chat".into()), cwd:Some(cwd.into()), updated_at:Some(mtime) });
+            out.push(SessionRow { native_id:id, title:head.title.or(head.prompt).unwrap_or_else(|| "New chat".into()), cwd:Some(cwd.into()), updated_at:Some(last_said(&file, size, zstd).unwrap_or(mtime)) });
         }
         out
     }
@@ -833,6 +845,38 @@ fn permission(state: &DshState, wire: Value, params: &Value) {
     let title = known.as_ref().map(|(name, _)| name.as_str()).or_else(|| call.get("title").and_then(Value::as_str)).unwrap_or("Allow this?");
     state.permissions.lock().unwrap().insert(request_id.clone(), Permission { wire, options:choices.iter().map(|(id, name)| (name.clone(), id.clone())).collect() });
     state.send(HarnessEvent::Request(InteractionRequest { id:request_id, kind:"select".into(), title:title.into(), message, options:Some(choices.into_iter().map(|(_, name)| name).collect()), option_details:None, secret:None, created_at:crate::chats::now_ms() }));
+}
+
+#[cfg(test)]
+mod listing {
+    use super::*;
+
+    #[test]
+    fn a_session_is_dated_by_its_last_message_and_listed_from_a_folder_inside_the_root() {
+        let scratch = crate::testing::Scratch::new("dsh-listing");
+        let project = scratch.path.join("code/project");
+        std::fs::create_dir_all(&project).unwrap();
+        let dsh = scratch.path.join("home/.dsh");
+        let session = dsh.join("sessions/--project--/s-1");
+        std::fs::create_dir_all(&session).unwrap();
+        let said = 1_790_000_000_000i64;
+        let lines = [
+            json!({"type":"session","version":4,"id":"s-1","createdAt":said - 1000,"cwd":project}),
+            json!({"type":"user/message","time":said - 500,"data":{"content":"list me"}}),
+            // Longer than the tail that is read, so the date comes from a log cut inside a frame.
+            json!({"type":"tool/result","time":said - 100,"data":{"noise":(0..200_000).map(|n| (n * 7919 % 104_729).to_string()).collect::<String>()}}),
+            json!({"type":"assistant/message","time":said,"data":{"content":"yes"}}),
+            json!({"type":"session/end-seed","time":said + 432_000_000,"data":{}}),
+        ];
+        let bytes = lines.iter().flat_map(|line| zstd::encode_all(format!("{line}\n").as_bytes(), 1).unwrap()).collect::<Vec<_>>();
+        assert!(bytes.len() as u64 > HEAD, "the log is longer than its tail");
+        std::fs::write(session.join("session.v4.jsonl.zstd"), bytes).unwrap();
+        let env = vec![("DSH_HOME".into(), dsh.to_string_lossy().into_owned())];
+        let adapter = DshAdapter::new(scratch.path.join("home"), "dsh".into(), vec![], env, scratch.path.join("state"));
+        let rows = adapter.recent_sessions(&[scratch.path.join("code")], 10);
+        assert_eq!(rows.iter().map(|row| (row.native_id.as_str(), row.title.as_str(), row.updated_at)).collect::<Vec<_>>(), [("s-1", "list me", Some(said))]);
+        assert!(adapter.recent_sessions(&[scratch.path.join("elsewhere")], 10).is_empty());
+    }
 }
 
 #[cfg(test)]
