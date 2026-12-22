@@ -145,6 +145,41 @@ pub fn stream_lines(file: &Path, mut entry: impl FnMut(&str)) -> std::io::Result
     }
 }
 
+/// Like stream_lines, but each kept line also reports the byte offset where it starts, so a
+/// caller can index a file shallowly (ids and parents only) and re-read just the lines a branch
+/// needs, instead of projecting every attempt a fork left behind.
+pub fn stream_lines_offset(file: &Path, mut entry: impl FnMut(u64, &str)) -> std::io::Result<()> {
+    use std::io::BufRead;
+    let mut reader = std::io::BufReader::with_capacity(CHUNK_BYTES, open_session(file)?);
+    let mut line = String::new();
+    let mut offset: u64 = 0;
+    loop {
+        line.clear();
+        let read = reader.read_line(&mut line)?;
+        if read == 0 { return Ok(()); }
+        let start = offset;
+        offset += read as u64;
+        if !line.trim().is_empty() { entry(start, line.trim()); }
+    }
+}
+
+/// The lines starting at offsets, in the order given; a truncated file line is None.
+pub fn read_lines_at(file: &Path, offsets: &[u64]) -> std::io::Result<Vec<Option<String>>> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    let handle = open_session(file)?;
+    let mut out = Vec::with_capacity(offsets.len());
+    // One buffered reader serves every seek: seeking it discards the buffer, so a line
+    // never reads past its offset into the next, and no per-line allocation is made.
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, handle);
+    let mut line = String::new();
+    for offset in offsets {
+        reader.seek(SeekFrom::Start(*offset))?;
+        line.clear();
+        if reader.read_line(&mut line)? == 0 { out.push(None); } else { out.push(Some(line.clone())); }
+    }
+    Ok(out)
+}
+
 /// Fold the whole file on a first or changed-head read; otherwise fold only its suffix.
 /// A complete final object without a newline counts in the result but not in saved progress.
 pub fn fold_lines<S, F>(store: &mut FoldStore<S>, file: &Path, init: F, mut entry: impl FnMut(&mut S, &str)) -> Option<S>

@@ -160,7 +160,7 @@ pub fn list_recent_sessions(cache: &mut crate::jsonl::FoldStore<ClaudeMetaFold>,
 /// Listing files through one cache; the helper keeps one-project and all-project reads alike.
 fn map_files(cache: &mut crate::jsonl::FoldStore<ClaudeMetaFold>, files: impl Iterator<Item = PathBuf>) -> Vec<ClaudeSession> {
     let files = files.collect::<Vec<_>>();
-    crate::jsonl::fold_jsonl_parallel(cache, files.clone(), ClaudeMetaFold::default, fold_meta_entry).into_iter().zip(files).filter_map(|(fold, path)| {
+    crate::jsonl::fold_lines_parallel(cache, files.clone(), ClaudeMetaFold::default, fold_meta_line).into_iter().zip(files).filter_map(|(fold, path)| {
         let fold = fold?;
         let fallback = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("");
         finish_meta(fold, fallback)
@@ -250,8 +250,288 @@ pub fn session_items(text: &str) -> Vec<Value> {
     session_items_in_order(&entries)
 }
 
+/// One entry indexed shallowly: branch fields and listing fields, held small so a long file
+/// is never retained as parsed values just to find its visible branch or its listing row.
+struct HeadRec {
+    offset: u64,
+    ty: String,
+    subtype: String,
+    uuid: Option<String>,
+    parent: Option<String>,
+    sidechain: bool,
+    compact_summary: bool,
+}
+
+struct LineParts {
+    rec: HeadRec,
+    cwd: Option<String>,
+    session_id: Option<String>,
+    title: Option<String>,
+    at: Option<i64>,
+    prompt: Option<String>,
+}
+
+fn raw_string(raw: Option<&serde_json::value::RawValue>) -> Option<String> {
+    raw.and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+}
+
+fn raw_bool(raw: Option<&serde_json::value::RawValue>) -> bool {
+    raw.is_some_and(|raw| raw.get().trim() == "true")
+}
+
+#[derive(serde::Deserialize)]
+struct RawHead<'a> {
+    #[serde(rename = "type", borrow)]
+    ty: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    subtype: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    uuid: Option<&'a serde_json::value::RawValue>,
+    #[serde(rename = "parentUuid", borrow)]
+    parent: Option<&'a serde_json::value::RawValue>,
+    #[serde(rename = "isSidechain", borrow)]
+    sidechain: Option<&'a serde_json::value::RawValue>,
+    #[serde(rename = "isCompactSummary", borrow)]
+    compact_summary: Option<&'a serde_json::value::RawValue>,
+    #[serde(rename = "isMeta", borrow)]
+    is_meta: Option<&'a serde_json::value::RawValue>,
+    #[serde(rename = "isVisibleInTranscriptOnly", borrow)]
+    visible_only: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    timestamp: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    cwd: Option<&'a serde_json::value::RawValue>,
+    #[serde(rename = "sessionId", borrow)]
+    session_id: Option<&'a serde_json::value::RawValue>,
+    #[serde(rename = "customTitle", borrow)]
+    custom_title: Option<&'a serde_json::value::RawValue>,
+    #[serde(rename = "aiTitle", borrow)]
+    ai_title: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    message: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    attachment: Option<&'a serde_json::value::RawValue>,
+}
+
+/// The tail of classify_user, on the text and marks a shallow read already took.
+fn classify_tail(text: &str, has_tool_result: bool, has_image: bool) -> Option<String> {
+    if has_tool_result { return None; }
+    let trimmed = text.trim();
+    if trimmed.is_empty() && !has_image { return None; }
+    if trimmed.starts_with("[Request interrupted by user") && trimmed.ends_with(']') { return None; }
+    if let Some(command) = tag(trimmed, "command-name") {
+        let name = if command.starts_with('/') { command } else { format!("/{command}") };
+        return Some(match tag(trimmed, "command-args") { Some(args) => format!("{name} {args}"), None => name });
+    }
+    if tag(trimmed, "local-command-stdout").is_some() { return None; }
+    for marker in ["<local-command-caveat>", "<local-command-stderr>", "<system-reminder>"] {
+        if trimmed.starts_with(marker) { return None; }
+    }
+    Some(trimmed.to_string())
+}
+
+/// prompt_text on the shallow head: a queued attachment prompt, else a user entry reading.
+/// Err asks the caller to fall back to the full-Value reader for this line.
+fn shallow_prompt(ty: &str, head: &RawHead<'_>) -> Result<Option<String>, ()> {
+    if ty == "attachment" {
+        let Some(att) = head.attachment else { return Ok(None) };
+        #[derive(serde::Deserialize)]
+        struct Att<'a> {
+            #[serde(rename = "type", borrow)]
+            kind: Option<&'a serde_json::value::RawValue>,
+            #[serde(borrow)]
+            prompt: Option<&'a serde_json::value::RawValue>,
+        }
+        let att = serde_json::from_str::<Att<'_>>(att.get()).map_err(|_| ())?;
+        if raw_string(att.kind).as_deref() != Some("queued_command") { return Ok(None); }
+        let prompt = raw_string(att.prompt).filter(|prompt| !prompt.trim().is_empty());
+        return Ok(prompt.filter(|prompt| !prompt.trim_start().starts_with("<task-notification>")));
+    }
+    if ty != "user" { return Ok(None); }
+    if raw_bool(head.is_meta) || raw_bool(head.visible_only) || raw_bool(head.compact_summary) { return Ok(None); }
+    let Some(message) = head.message else { return Ok(None) };
+    #[derive(serde::Deserialize)]
+    struct Msg<'a> {
+        #[serde(borrow)]
+        content: Option<&'a serde_json::value::RawValue>,
+    }
+    let message = serde_json::from_str::<Msg<'_>>(message.get()).map_err(|_| ())?;
+    let Some(content) = message.content else { return Ok(None) };
+    let raw = content.get().trim();
+    let (text, has_tool_result, has_image) = if raw.starts_with('"') {
+        (serde_json::from_str::<String>(raw).map_err(|_| ())?, false, false)
+    } else if raw.starts_with('[') {
+        #[derive(serde::Deserialize)]
+        struct Block<'a> {
+            #[serde(rename = "type", borrow)]
+            kind: Option<std::borrow::Cow<'a, str>>,
+            #[serde(borrow)]
+            text: Option<std::borrow::Cow<'a, str>>,
+        }
+        let blocks = serde_json::from_str::<Vec<Block<'_>>>(raw).map_err(|_| ())?;
+        let mut text = String::new();
+        let (mut has_tool_result, mut has_image) = (false, false);
+        for block in &blocks {
+            match block.kind.as_deref() {
+                Some("text") => if let Some(part) = &block.text { text.push_str(part); },
+                Some("tool_result") => has_tool_result = true,
+                Some("image") => has_image = true,
+                _ => {}
+            }
+        }
+        (text, has_tool_result, has_image)
+    } else { (String::new(), false, false) };
+    Ok(classify_tail(&text, has_tool_result, has_image))
+}
+
+fn shallow_parts(head: &RawHead<'_>) -> Result<LineParts, ()> {
+    let ty = raw_string(head.ty).unwrap_or_default();
+    let prompt = shallow_prompt(&ty, head)?;
+    let title = match ty.as_str() {
+        "custom-title" => raw_string(head.custom_title),
+        "ai-title" => raw_string(head.ai_title),
+        _ => None,
+    };
+    Ok(LineParts {
+        rec: HeadRec { offset: 0, ty, subtype: raw_string(head.subtype).unwrap_or_default(), uuid: raw_string(head.uuid), parent: raw_string(head.parent), sidechain: raw_bool(head.sidechain), compact_summary: raw_bool(head.compact_summary) },
+        cwd: raw_string(head.cwd),
+        session_id: raw_string(head.session_id),
+        title,
+        at: head.timestamp.and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok()).and_then(|value| timestamp(&value)),
+        prompt,
+    })
+}
+
+/// One entry as a shallow index record plus its listing fields. The fast path borrows
+/// scalars and keeps message raw; a refusal (duplicate keys, a typed field the shallow
+/// shape rejects) falls back to the full-Value reader, so odd lines keep the old reading.
+fn line_parts(line: &str) -> Option<LineParts> {
+    if let Ok(head) = serde_json::from_str::<RawHead<'_>>(line)
+        && let Ok(parts) = shallow_parts(&head)
+    {
+        return Some(parts);
+    }
+    let value = serde_json::from_str::<Value>(line).ok()?;
+    let entry = value.as_object()?;
+    let ty = entry.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+    let title = match ty.as_str() {
+        "custom-title" => entry.get("customTitle").and_then(Value::as_str).map(str::to_string),
+        "ai-title" => entry.get("aiTitle").and_then(Value::as_str).map(str::to_string),
+        _ => None,
+    };
+    Some(LineParts {
+        rec: HeadRec { offset: 0, ty, subtype: entry.get("subtype").and_then(Value::as_str).unwrap_or("").to_string(), uuid: entry.get("uuid").and_then(Value::as_str).map(str::to_string), parent: entry.get("parentUuid").and_then(Value::as_str).map(str::to_string), sidechain: entry.get("isSidechain").and_then(Value::as_bool) == Some(true), compact_summary: entry.get("isCompactSummary").and_then(Value::as_bool) == Some(true) },
+        cwd: entry.get("cwd").and_then(Value::as_str).map(str::to_string),
+        session_id: entry.get("sessionId").and_then(Value::as_str).map(str::to_string),
+        title,
+        at: entry.get("timestamp").and_then(timestamp),
+        prompt: prompt_text(&value),
+    })
+}
+
+/// fold_meta_entry on shallow parts, in its order: folder and id first, titles, time,
+/// then the prompt count (a sidechain turn is not the person prompt).
+fn fold_meta_parts(fold: &mut ClaudeMetaFold, parts: &LineParts) {
+    if fold.cwd.is_none() { fold.cwd = parts.cwd.clone(); }
+    if fold.session_id.is_none() { fold.session_id = parts.session_id.clone(); }
+    match parts.rec.ty.as_str() {
+        "custom-title" => {
+            if let Some(title) = parts.title.as_deref().map(str::trim).filter(|title| !title.is_empty()) {
+                fold.custom_title = Some(title.to_string());
+            }
+        }
+        "ai-title" => {
+            if let Some(title) = parts.title.as_deref().map(str::trim).filter(|title| !title.is_empty()) {
+                fold.ai_title = Some(title.to_string());
+            }
+        }
+        _ => {}
+    }
+    if let Some(at) = parts.at {
+        fold.last = Some(fold.last.map_or(at, |seen| seen.max(at)));
+    }
+    if parts.rec.sidechain { return; }
+    if let Some(prompt) = &parts.prompt {
+        fold.prompts += 1;
+        if fold.first_prompt.is_none() { fold.first_prompt = Some(collapse(prompt)); }
+    }
+}
+
+/// The listing fold on one raw line: the shallow index reader, no parsed entry retained,
+/// so a cold listing scans bytes instead of building a value tree per line.
+pub fn fold_meta_line(fold: &mut ClaudeMetaFold, line: &str) {
+    if let Some(parts) = line_parts(line) { fold_meta_parts(fold, &parts); }
+}
+
+/// The visible branch as record indexes, root first, and whether a compaction cut it.
+/// The same walk visible_branch makes on parsed entries, on the shallow records.
+fn branch_indices(records: &[HeadRec]) -> (Vec<usize>, bool) {
+    let boundary = records.iter().rposition(|record| record.ty == "system" && record.subtype == "compact_boundary" && !record.sidechain);
+    let mut by_id: HashMap<String, usize> = HashMap::new();
+    let mut leaf: Option<usize> = None;
+    for (at, record) in records.iter().enumerate() {
+        if record.sidechain { continue; }
+        if !CONVERSATION_TYPES.contains(&record.ty.as_str()) { continue; }
+        let Some(uuid) = &record.uuid else { continue };
+        by_id.insert(uuid.clone(), at);
+        leaf = Some(at);
+    }
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    let mut current = leaf;
+    while let Some(at) = current {
+        let uuid = records[at].uuid.clone().unwrap_or_default();
+        if !seen.insert(uuid) { break; }
+        chain.push(at);
+        current = records[at].parent.as_ref().and_then(|parent| by_id.get(parent).copied());
+    }
+    chain.reverse();
+    let Some(boundary) = boundary else { return (chain, false) };
+    let boundary_uuid = records[boundary].uuid.clone().unwrap_or_default();
+    let mut head_ids: HashSet<String> = records[boundary].uuid.iter().cloned().collect();
+    for record in &records[boundary + 1..] {
+        if record.ty == "user" && record.compact_summary && record.parent.as_deref() == Some(boundary_uuid.as_str())
+            && let Some(uuid) = &record.uuid { head_ids.insert(uuid.clone()); }
+    }
+    let position: HashMap<String, usize> = records.iter().enumerate().filter_map(|(at, record)| record.uuid.as_ref().map(|uuid| (uuid.clone(), at))).collect();
+    let chain = chain.into_iter().filter(|at| {
+        let record = &records[*at];
+        record.uuid.as_ref().is_some_and(|uuid| position.get(uuid).is_some_and(|seen_at| *seen_at > boundary) && !head_ids.contains(uuid))
+    }).collect();
+    (chain, true)
+}
+
+/// One file transcript and its listing metadata in one shallow pass: index every entry
+/// cheaply, fully parse only the visible branch lines, fold them as the parsed-entry
+/// reader does. A file that says it ran elsewhere is the caller check to make.
+pub fn transcript_and_meta_file(file: &Path, fallback_id: &str) -> (Option<ClaudeSession>, Vec<Value>) {
+    let mut records: Vec<HeadRec> = Vec::new();
+    let mut fold = ClaudeMetaFold::default();
+    let _ = crate::jsonl::stream_lines_offset(file, |offset, line| {
+        if let Some(mut parts) = line_parts(line) {
+            fold_meta_parts(&mut fold, &parts);
+            parts.rec.offset = offset;
+            records.push(parts.rec);
+        }
+    });
+    let meta = finish_meta(fold, fallback_id);
+    let (chain, compacted) = branch_indices(&records);
+    let offsets: Vec<u64> = chain.iter().map(|at| records[*at].offset).collect();
+    let lines = crate::jsonl::read_lines_at(file, &offsets).unwrap_or_default();
+    let mut session_fold = SessionFold::default();
+    if compacted {
+        let id = session_fold.new_id();
+        session_fold.items.push(json!({ "kind": "notice", "id": id, "level": "info", "text": "Earlier conversation was compacted", "at": 0 }));
+    }
+    for line in lines.iter().flatten() {
+        if let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(line.trim()) { session_fold.entry(&value); }
+    }
+    session_fold.settle();
+    (meta, session_fold.items)
+}
+
 pub fn session_items_file(file: &Path) -> std::io::Result<Vec<Value>> {
-    Ok(session_items_of(&read_entries(file)))
+    Ok(transcript_and_meta_file(file, "").1)
 }
 
 /// Every entry of one file; a torn last line while the CLI appends still leaves the rest.

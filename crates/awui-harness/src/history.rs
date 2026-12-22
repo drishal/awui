@@ -381,10 +381,93 @@ pub(crate) fn pi_items(text: &str) -> Vec<Value> {
     finish_pi(entries)
 }
 
+/// The file active branch, without projecting the attempts a fork left behind. The first pass
+/// reads only each entry id, parent and kind (a shallow borrowed parse, with a full parse as
+/// the fallback for a line the shallow shape refuses); the second pass projects just the
+/// branch lines. A long-lived session file is mostly dead branches and tool output, and
+/// projecting all of it cost seconds where the branch is a hundred lines.
 pub(crate) fn pi_items_file(file: &std::path::Path) -> std::io::Result<Vec<Value>> {
-    let mut entries = Entries::default();
-    crate::jsonl::stream_lines(file, |line| entries.line(line))?;
-    Ok(finish_pi(entries))
+    #[derive(serde::Deserialize)]
+    struct Head<'a> {
+        #[serde(rename = "type", borrow)]
+        kind: Option<&'a serde_json::value::RawValue>,
+        #[serde(borrow)]
+        id: Option<&'a serde_json::value::RawValue>,
+        #[serde(rename = "parentId", borrow)]
+        parent: Option<&'a serde_json::value::RawValue>,
+        #[serde(rename = "firstKeptEntryId", borrow)]
+        kept: Option<&'a serde_json::value::RawValue>,
+    }
+    fn raw_string(raw: Option<&serde_json::value::RawValue>) -> Option<String> {
+        raw.and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+    }
+    struct Indexed { offset: u64, parent: Option<usize>, is_compaction: bool, compaction_kept: Option<String> }
+    let mut indexed: Vec<Indexed> = Vec::new();
+    let mut latest: HashMap<String, usize> = HashMap::new();
+    let mut saw_header = false;
+    crate::jsonl::stream_lines_offset(file, |offset, line| {
+        // The fields the full-Value reader in Entries::line reads, in its order.
+        let fields = match serde_json::from_str::<Head<'_>>(line) {
+            Ok(head) => (raw_string(head.kind).unwrap_or_default(), raw_string(head.id), raw_string(head.parent), raw_string(head.kept)),
+            Err(_) => {
+                let Ok(value) = serde_json::from_str::<Value>(line) else { return };
+                let Some(entry) = value.as_object() else { return };
+                (entry.get("type").and_then(Value::as_str).unwrap_or("").to_string(),
+                 entry.get("id").and_then(Value::as_str).map(str::to_string),
+                 entry.get("parentId").and_then(Value::as_str).map(str::to_string),
+                 entry.get("firstKeptEntryId").and_then(Value::as_str).map(str::to_string))
+            }
+        };
+        let (kind, id, parent_id, kept) = fields;
+        if !saw_header && matches!(kind.as_str(), "title" | "session") {
+            saw_header |= kind == "session";
+            return;
+        }
+        let index = indexed.len();
+        let parent = parent_id.as_deref().and_then(|id| latest.get(id).copied());
+        if let Some(id) = id { latest.insert(id, index); }
+        indexed.push(Indexed { offset, parent, is_compaction: kind == "compaction", compaction_kept: (kind == "compaction").then(|| kept).flatten() });
+    })?;
+    let mut branch = Vec::new();
+    let mut seen = HashSet::new();
+    let mut current = indexed.len().checked_sub(1);
+    while let Some(index) = current {
+        if !seen.insert(index) { break; }
+        branch.push(index);
+        current = indexed.get(index).and_then(|record| record.parent);
+    }
+    branch.reverse();
+    let compaction = branch.iter().rposition(|index| indexed[*index].is_compaction);
+    let mut history = History::default();
+    let range: Vec<usize> = if let Some(at) = compaction {
+        let comp = branch[at];
+        // The notice stands first, minted before every branch item: read its time now.
+        let at_ts = crate::jsonl::read_lines_at(file, &[indexed[comp].offset])?.into_iter().next().flatten()
+            .and_then(|line| serde_json::from_str::<Value>(line.trim()).ok())
+            .and_then(|value| value.get("timestamp").and_then(timestamp).filter(|at| *at != 0));
+        history.push(Item::Notice { id: String::new(), title: None, text: "Earlier conversation was compacted".to_string(), detail: None, format: None, at: at_ts });
+        let kept_pos = indexed[comp].compaction_kept.as_ref().and_then(|id| latest.get(id)).and_then(|index| branch.iter().position(|at| at == index));
+        let mut range = Vec::new();
+        if let Some(kept) = kept_pos.filter(|kept| *kept < at) { range.extend_from_slice(&branch[kept..at]); }
+        range.extend_from_slice(&branch[at + 1..]);
+        range
+    } else { branch };
+    let offsets: Vec<u64> = range.iter().map(|index| indexed[*index].offset).collect();
+    let lines = crate::jsonl::read_lines_at(file, &offsets)?;
+    for line in lines.iter().flatten() {
+        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else { continue };
+        let Some(entry) = value.as_object() else { continue };
+        let kind = entry.get("type").and_then(Value::as_str).unwrap_or("");
+        match project_line(entry, kind) {
+            Projection::Items(items) => history.append(items),
+            Projection::Result(result) => history.result(result),
+            Projection::Compaction { .. } => {},
+            Projection::BranchSummary => history.push(Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None }),
+            Projection::Custom { kind, text, details, display, at } => history.custom(kind.as_deref(), &text, details.as_ref(), display, at),
+            Projection::Empty => {}
+        }
+    }
+    Ok(history.finish())
 }
 
 fn finish_pi(mut entries: Entries) -> Vec<Value> {
