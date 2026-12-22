@@ -26,12 +26,16 @@ pub struct Prefs {
 }
 
 impl Prefs {
-    /// The device's file, read once at start. `AWUI_RUNE_STATE` names another folder (tests, a second profile).
+    /// The device's file, read once at start. `AWUI_RUNE_STATE` names another folder (tests, a second profile); without it, a
+    /// demo or headless run keeps its choices in memory.
     pub fn load() -> Prefs {
         // `State::new()` loads the device's prefs, and hundreds of tests build a State: under test they would read and
         // overwrite the person's real tabs and settings. A test that wants a file names one with `Prefs::at`.
         if cfg!(test) { return Prefs::memory(); }
-        let dir =std::env::var_os("AWUI_RUNE_STATE").map(PathBuf::from).or_else(|| {
+        let named = std::env::var_os("AWUI_RUNE_STATE").map(PathBuf::from);
+        // A scene, a still or the demo fills the client with invented tabs and drafts: saved, they would replace the person's own.
+        if named.is_none() && (throwaway(std::env::args().skip(1)) || crate::DEMO.load(std::sync::atomic::Ordering::Relaxed)) { return Prefs::memory(); }
+        let dir = named.or_else(|| {
             std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))).map(|state| state.join("awui-rune"))
         });
         dir.map_or_else(Prefs::memory, |dir| Prefs::at(dir.join("prefs.json")))
@@ -233,9 +237,25 @@ impl Prefs {
     }
 }
 
+/// Whether these arguments ask for a run nobody keeps: the demo, or one of Rune's headless captures (also against a live server).
+fn throwaway(args: impl IntoIterator<Item = String>) -> bool {
+    args.into_iter().any(|a| matches!(a.as_str(), "--demo" | "--scene" | "--snap" | "--shot" | "--tree" | "--script" | "--bench"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scenes_stills_and_the_demo_never_keep_their_choices() {
+        let run = |line: &str| throwaway(line.split_whitespace().map(str::to_string));
+        for line in ["--demo", "--scene compare --snap x.png", "--live http://127.0.0.1:4783 --shot x.png", "--scene browse --tree t.json", "--script s.json", "--bench 5"] {
+            assert!(run(line), "{line}");
+        }
+        for line in ["", "--light", "--live http://127.0.0.1:4783"] {
+            assert!(!run(line), "{line}");
+        }
+    }
 
     #[test]
     fn a_tab_draft_comes_back_after_a_reload_and_a_cleared_one_does_not() {
