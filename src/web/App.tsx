@@ -98,7 +98,7 @@ import { setPreviewWorkspace, useFileRequests, type FileRequest } from "./file-b
 import { isModKey, isNewChatKey, isShortcutsKey, shortcutHint, tabStep } from "./shortcuts.js";
 import { attentionCount, badgedIcon, chime, primeAudio, titleWith } from "./attention.js";
 import { useEdgeSwipe } from "./gestures.js";
-import { useLaunchActions } from "./launch.js";
+import { launchStartsFresh, useLaunchActions } from "./launch.js";
 import { useOverviewStream } from "./overview-stream.js";
 import { ToastStack, useToasts } from "./components/ToastStack.js";
 import { WorkspacePicker } from "./components/WorkspacePicker.js";
@@ -1804,6 +1804,9 @@ export function App() {
 
   // On load, the shown tab reattaches unless the URL already names a chat; a room
   // hash (a deep link) or a room tab restores that room instead.
+  // A launch that writes something new (the home-screen's New chat, a share, a prompt link) keeps the start screen:
+  // the restored chat would land over it. Read at mount, since the launch drops its query once it has run.
+  const [fresh] = useState(() => launchStartsFresh(window.location.search));
   const restored = useRef(false);
   useEffect(() => {
     if (!boot || restored.current) return;
@@ -1811,6 +1814,7 @@ export function App() {
     const hashRoom = roomIdFromHash();
     const tab = tabsRef.current.tabs[tabsRef.current.active];
     if (hashRoom) openRoom(hashRoom, { push: false });
+    else if (fresh && !chatIdFromHash()) setTabState((st) => ({ ...st, active: -1 }));
     else if (tab?.roomId && !chatIdFromHash()) openRoom(tab.roomId, { title: tab.title, push: false });
     else if (tab && !chatIdFromHash()) void loadTab(tab);
   }, [boot]);

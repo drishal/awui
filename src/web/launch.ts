@@ -42,6 +42,12 @@ export interface LaunchSeed {
   hidden?: number;
 }
 
+/** Whether a URL opens the app to write something new (a new chat, a share, a prompt link): the start screen shows, not the last chat. */
+export function launchStartsFresh(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return params.has("new") || params.has("share") || Boolean(params.get("prompt"));
+}
+
 /**
  * `booted`: the app is up (enough to show the sessions). `ready`: a chat can
  * be started too (a project is open), which a new chat or a share waits for.
