@@ -35,7 +35,7 @@ describe("jobProgress", () => {
   it("keeps showing a background call's runs after its tool item settled", () => {
     const p = jobProgress([toolItem("t1", [run("a", "running")], { background: true, status: "done" })], true);
     expect(p).toMatchObject({ total: 1, active: 1, mode: "background" });
-    expect(jobLine(p!)).toEqual({ label: "1 running jobs", meta: "" });
+    expect(jobLine(p!)).toEqual({ label: "1 running job", meta: "" });
   });
 
   it("labels a wholly queued fan-out", () => {

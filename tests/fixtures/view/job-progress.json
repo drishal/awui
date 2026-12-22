@@ -16,5 +16,5 @@
 {"fn":"jobProgress","args":[[{"kind":"tool","id":"t1","name":"task","args":"{}","status":"running","output":"","truncated":false,"category":"agent","summary":"","paths":[],"subagents":{"runs":[{"id":"a","agent":"scout","task":"t","status":"failed"},{"id":"b","agent":"scout","task":"t","status":"stopped"},{"id":"c","agent":"scout","task":"t","status":"pending"},{"id":"d","agent":"scout","task":"t","status":"running"}]}}],true],"out":{"total":4,"running":1,"queued":1,"done":0,"failed":1,"stopped":1,"active":2,"mode":"inline"}},
 {"fn":"jobLine","args":[{"total":4,"running":2,"queued":1,"done":1,"failed":0,"stopped":0,"active":3,"mode":"inline"}],"out":{"label":"2 running agents","meta":"1 queued · 1/4 done"}},
 {"fn":"jobLine","args":[{"total":6,"running":2,"queued":1,"done":1,"failed":1,"stopped":1,"active":3,"mode":"background"}],"out":{"label":"2 running jobs","meta":"1 queued · 1/6 done · 1 failed · 1 stopped"}},
-{"fn":"jobLine","args":[{"total":1,"running":0,"queued":1,"done":0,"failed":0,"stopped":0,"active":1,"mode":"inline"}],"out":{"label":"1 queued agents","meta":""}}
+{"fn":"jobLine","args":[{"total":1,"running":0,"queued":1,"done":0,"failed":0,"stopped":0,"active":1,"mode":"inline"}],"out":{"label":"1 queued agent","meta":""}}
 ]}

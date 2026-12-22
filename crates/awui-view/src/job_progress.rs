@@ -71,11 +71,7 @@ pub fn job_progress(items: &[ChatItem], busy: bool) -> Option<JobProgress> {
 
 /// The strip's one line: the moving jobs lead; queued/done/failed/stopped counts follow as metadata.
 pub fn job_line(progress: &JobProgress) -> JobLine {
-    let noun = match progress.mode.as_str() {
-        "background" if progress.shell_jobs && progress.total == 1 && progress.running == 1 && progress.queued == 0 => "jobs",
-        "background" => "jobs",
-        _ => "agents",
-    };
+    let noun = if progress.mode == "background" { "job" } else { "agent" };
     let (count, state) = if progress.running > 0 { (progress.running, "running") } else { (progress.queued, "queued") };
     let states = [
         (progress.queued > 0 && progress.running > 0).then(|| format!("{} queued", progress.queued)),
@@ -83,7 +79,7 @@ pub fn job_line(progress: &JobProgress) -> JobLine {
         (progress.failed > 0).then(|| format!("{} failed", progress.failed)),
         (progress.stopped > 0).then(|| format!("{} stopped", progress.stopped)),
     ];
-    JobLine { label: format!("{count} {state} {noun}"), meta: states.into_iter().flatten().collect::<Vec<_>>().join(" · ") }
+    JobLine { label: format!("{count} {state} {noun}{}", if count == 1 { "" } else { "s" }), meta: states.into_iter().flatten().collect::<Vec<_>>().join(" · ") }
 }
 
 /// What the status stack draws.
@@ -125,7 +121,7 @@ mod tests {
     fn keeps_background_runs_while_the_tool_has_settled() {
         let p = job_progress(&[tool("t1", vec![run("a", "running")], true, "done")], true).unwrap();
         assert_eq!(p.mode, "background");
-        assert_eq!(job_line(&p), JobLine { label: "1 running jobs".into(), meta: "".into() });
+        assert_eq!(job_line(&p), JobLine { label: "1 running job".into(), meta: "".into() });
         let queued = job_progress(&[tool("t1", vec![run("a", "pending"), run("b", "pending")], true, "running")], true).unwrap();
         assert_eq!(job_line(&queued), JobLine { label: "2 queued jobs".into(), meta: "".into() });
     }
