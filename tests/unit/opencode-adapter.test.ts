@@ -73,6 +73,12 @@ describe("opencode adapter (scripted server)", () => {
     expect(JSON.stringify(models)).not.toContain("sk-fake");
   });
 
+  it("waits out the empty model list a folder is answered with first", async () => {
+    const late = new OpenCodeAdapter({ command: script, env: { ...process.env, FAKE_OPENCODE_STATE: state, FAKE_OPENCODE_LATE_MODELS: "300" } });
+    extras.push(late);
+    expect((await late.listModels(project)).map((model) => model.key)).toEqual(["opencode/fast-free", "acme/plain"]);
+  });
+
   it("names the server's default model for a new session", async () => {
     expect(await adapter.defaultModel(project)).toEqual({ model: "opencode/fast-free", thinkingLevel: null });
   });

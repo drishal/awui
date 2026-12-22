@@ -66,6 +66,8 @@ let counter = 0;
 const id = (prefix) => `${prefix}_${Date.now().toString(16)}${(counter++).toString(36).padStart(4, "0")}${randomBytes(4).toString("hex")}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** When each folder's models were first asked for (FAKE_OPENCODE_LATE_MODELS). */
+const modelsAsked = new Map();
 const MODELS = [
   {
     id: "fast-free",
@@ -475,7 +477,13 @@ const server = http.createServer(async (req, res) => {
       req.on("close", () => streams.delete(res));
       return;
     }
-    if (p === "/api/model" && m === "GET") return send(res, 200, { location: { directory: q.get("location[directory]") }, data: MODELS });
+    if (p === "/api/model" && m === "GET") {
+      // The real server (2.4.2) answers a folder's first question with no models, and with the list a moment later.
+      const folder = q.get("location[directory]");
+      if (process.env.FAKE_OPENCODE_LATE_MODELS && !modelsAsked.has(folder)) modelsAsked.set(folder, Date.now());
+      const late = Date.now() - (modelsAsked.get(folder) ?? 0) < Number(process.env.FAKE_OPENCODE_LATE_MODELS ?? 0);
+      return send(res, 200, { location: { directory: folder }, data: late ? [] : MODELS });
+    }
     if (p === "/api/model/default") return send(res, 200, { data: MODELS[0] });
     if (p === "/api/command") return send(res, 200, { data: COMMANDS });
     if (p === "/api/agent" && m === "GET") return send(res, 200, { location: { directory: q.get("location[directory]") }, data: AGENTS });

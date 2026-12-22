@@ -74,6 +74,8 @@ import type {
 } from "./types.js";
 
 const MODEL_CACHE_MS = 5 * 60_000;
+/** How long an empty model list is asked again before it is believed. */
+const EMPTY_MODELS_GRACE_MS = 4000;
 /** Messages are read a page at a time, and no more than this many (history, previews, usage). */
 const PAGE = 200;
 const MAX_MESSAGES = 5000;
@@ -1002,6 +1004,17 @@ export class OpenCodeAdapter implements HarnessAdapter {
   }
 
   private async readModels(cwd: string): Promise<Catalog> {
+    // OpenCode answers a folder's first question with no models, and with the list a moment later (0.1-0.5 s measured
+    // on 2.4.2): ask again before an empty list is taken for what it says (nobody signed in).
+    const until = Date.now() + EMPTY_MODELS_GRACE_MS;
+    for (;;) {
+      const read = await this.readModelsOnce(cwd);
+      if (read.models.length > 0 || Date.now() >= until) return read;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+  }
+
+  private async readModelsOnce(cwd: string): Promise<Catalog> {
     // The default a new session there starts on is the server's own answer (a chat's currentModel asks the same).
     const [found, fallback, roles] = await Promise.all([
       this.server.call<{ data?: unknown[] }>("GET", `/api/model?${locationQuery(cwd)}`),
