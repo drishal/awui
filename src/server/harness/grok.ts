@@ -970,7 +970,9 @@ export class GrokAdapter implements HarnessAdapter {
     const rpc = new GrokRpc(this.cliCommand, [...AGENT_ARGS, MODE], this.childEnv(), cwd, () => undefined, () => undefined);
     try {
       const init = await rpc.request<Obj>("initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "awui", version: CLIENT_VERSION } }, READY_TIMEOUT_MS);
-      return modelsFrom(isObj(init.modelState) ? init.modelState : {});
+      // Grok 1.0 moved the table under `_meta`, where ACP keeps an agent's own fields.
+      const state = isObj(init.modelState) ? init.modelState : isObj(init._meta) ? init._meta.modelState : null;
+      return modelsFrom(isObj(state) ? state : {});
     } finally {
       await rpc.kill().catch(() => undefined);
     }

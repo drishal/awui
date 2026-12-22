@@ -44,7 +44,11 @@ fn fetch_models_sync(command: &str, env: &[(String, String)], cwd: &Path) -> Opt
     let (client, _updates) = Client::spawn_with_env(command, &[ "agent".into(), "--no-leader".into(), MODE.into() ], cwd, env).ok()?;
     let answer = crate::jsonrpc::block_on(client.call_with_timeout("initialize", init_params(), LISTING_BOUND));
     client.kill();
-    answer.ok().map(|init| init.get("modelState").cloned().unwrap_or(Value::Null))
+    answer.ok().map(|init| model_state(&init).clone())
+}
+/// `initialize`'s model table: Grok 1.0 moved it under `_meta`, where ACP keeps an agent's own fields.
+fn model_state(init: &Value) -> &Value {
+    init.get("modelState").or_else(|| init.pointer("/_meta/modelState")).unwrap_or(&Value::Null)
 }
 
 #[derive(Clone)]
@@ -785,7 +789,7 @@ async fn drive(adapter: GrokAdapter, state: Arc<GrokState>, mut updates: Unbound
     let images = init.get("promptCapabilities").and_then(|caps| caps.get("image")).and_then(Value::as_bool) == Some(true)
         || crate::acp::probe_from(&init).image;
     state.images.store(images, Ordering::SeqCst);
-    let table = ModelTable::from_state(init.get("modelState").unwrap_or(&Value::Null));
+    let table = ModelTable::from_state(model_state(&init));
     if !table.models.is_empty() { *state.models.lock().unwrap() = table; }
     // Grok resumes through `session/load` alone: its load answer names no id (the requested one
     // is the session's), and native history comes from the store, never from generic ACP replay.
