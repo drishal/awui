@@ -195,10 +195,10 @@ test("a phone puts the real primary agent in Chat settings without narrowing the
   expect(paneMotion.present, "the role pane uses its own composed transition").toBe(true);
   expect(paneMotion.clip).toBe("none");
   expect(paneMotion.opacity).toBeGreaterThanOrEqual(0.72);
-  expect(await menu.getByRole("option").evaluateAll(rows => rows.every(row => row.getBoundingClientRect().bottom <= row.closest("dialog")!.getBoundingClientRect().bottom))).toBe(true);
   expect(paneMotion.roleCount).toBe(4);
   // This is an animated native dialog, so measure steady hit geometry once it has actually settled.
   await menu.evaluate(async (el) => { await Promise.all((el.closest("dialog")?.getAnimations({ subtree: true }) ?? []).map((a) => a.finished.catch(() => undefined))); });
+  expect(await menu.getByRole("option").evaluateAll(rows => rows.every(row => row.getBoundingClientRect().bottom <= row.closest("dialog")!.getBoundingClientRect().bottom))).toBe(true);
   await expect(menu).not.toHaveClass(/harness-menu/);
   expect(await menu.evaluate(el => getComputedStyle(el).animationName)).toBe("none");
   await expect(menu).toBeFocused();
@@ -891,7 +891,8 @@ test("the desktop handoff names its action and opens the real native choices", a
   })).toEqual({ withinChip: true, precedesSettings: true });
   await expect(trigger).toHaveAttribute("title", /fresh native session/);
   const label = trigger.locator(".harness-row-name");
-  expect(await label.evaluate(el => ({ position: getComputedStyle(el).position, width: el.getBoundingClientRect().width }))).toEqual({ position: "static", width: expect.closeTo(65.59375, 1) });
+  // In the row's flow and shown whole; its exact width is the installed font's business.
+  expect(await label.evaluate(el => ({ position: getComputedStyle(el).position, whole: el.clientWidth > 40 && el.scrollWidth <= el.clientWidth }))).toEqual({ position: "static", whole: true });
   await expect(trigger).toContainText(/^OpenCode$/);
   await trigger.click();
   const menu = page.getByRole("listbox", { name: "Hand off to" });
