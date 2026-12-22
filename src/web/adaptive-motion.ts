@@ -1,7 +1,11 @@
-// Persistent CSS indicators share a 30 Hz sample clock. Paused CSS animations
-// receive explicit currentTime samples: their existing curve and duration decide
-// appearance; this module only decides when a visible indicator draws. Finite
-// entrance, spring, and gesture animations never belong to this clock.
+// Persistent CSS indicators, run as cheaply as each one can be. A mark that only moves or fades (transform,
+// opacity) belongs to the browser's compositor: it plays natively, at the display's own rate, and keeps its
+// pace while the page is busy, since no script and no style pass touches it. The rest (a gradient's sheen, a
+// path inside an SVG) cost a style and a paint per step, so those are held paused and stepped together by one
+// 30 Hz sample clock. Either way the CSS curve and duration decide appearance; this module only decides when a
+// mark runs. Finite entrance, spring, and gesture animations never belong here.
+// A mark is found by the browser's own animationstart event, never by searching the page: a scan per DOM
+// change read every row's animations (and so forced a style pass) on each streamed word.
 // Visibility is per element: one off-screen call cannot stop a visible Stop mark.
 
 import { FrameScheduler, type FrameDeps } from "./terminal/frame-scheduler.js";
@@ -36,9 +40,8 @@ export function browserIndicatorSchedule(): IndicatorSchedule {
         for (const entry of entries) callbacks.get(entry.target)?.(entry.isIntersecting);
       });
       callbacks.set(element, callback);
-      const box = element.getBoundingClientRect();
-      callback(box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth);
-      // Observe hidden nodes too. Scrolling into view must restart their clock.
+      // The observer answers in the next frame without a layout read here, and it answers for hidden nodes too:
+      // scrolling into view must restart their clock.
       observer.observe(element);
       return () => { callbacks.delete(element); observer?.unobserve(element); };
     },
@@ -61,14 +64,32 @@ export function browserIndicatorSchedule(): IndicatorSchedule {
   };
 }
 
+/** What the compositor can run by itself: nothing here is laid out or painted again per step. */
+const COMPOSITED = new Set(["transform", "translate", "rotate", "scale", "opacity"]);
+const KEYFRAME_FACTS = new Set(["offset", "computedOffset", "easing", "composite"]);
+
+/** Whether the browser can play this animation off the main thread. A shape inside an SVG never can. */
+export function runsOnCompositor(animation: Animation): boolean {
+  const effect = animation.effect as KeyframeEffect | null;
+  const frames = effect?.getKeyframes?.();
+  if (!frames || frames.length === 0) return false;
+  const svg = (effect?.target as SVGElement | null | undefined)?.ownerSVGElement;
+  return !svg && frames.every((frame) => Object.keys(frame).every((name) => KEYFRAME_FACTS.has(name) || COMPOSITED.has(name)));
+}
+
+interface Mark {
+  unobserve: () => void;
+  visible: boolean;
+  /** Its endless animations, and whether each plays by itself (true) or is stepped by the clock. */
+  animations: Map<Animation, boolean>;
+}
+
 /** Persistent clocks in this window. Inactive clocks return to ordinary CSS. */
 export class IndicatorClock {
-  private readonly watched = new Map<HTMLElement, () => void>();
-  private readonly visible = new Set<HTMLElement>();
+  private readonly marks = new Map<HTMLElement, Mark>();
+  /** The stepped animations of the marks that can be seen, by the time each was last given. */
   private readonly sampled = new Map<Animation, number>();
-  private activeAnimations = new Set<Animation>();
   private readonly scheduler: FrameScheduler;
-  private mutations?: MutationObserver;
   private stopListening?: () => void;
 
   constructor(private readonly schedule: IndicatorSchedule = browserIndicatorSchedule(), private readonly now: () => number = () => performance.now()) {
@@ -78,57 +99,89 @@ export class IndicatorClock {
 
   start(): void {
     if (this.stopListening) return;
-    this.stopListening = this.schedule.listen(() => this.scan());
-    if (typeof MutationObserver !== "undefined") {
-      this.mutations = new MutationObserver(() => this.scan());
-      this.mutations.observe(document.documentElement, { childList: true, subtree: true });
-    }
+    const unlisten = this.schedule.listen(() => this.update());
+    // Both events bubble, and a pseudo-element's name the element it belongs to.
+    const changed = (event: Event) => {
+      const element = (event.target as Element | null)?.closest?.<HTMLElement>(INDICATORS);
+      if (element) this.adopt(element);
+    };
+    document.addEventListener?.("animationstart", changed);
+    document.addEventListener?.("animationcancel", changed);
+    this.stopListening = () => {
+      unlisten();
+      document.removeEventListener?.("animationstart", changed);
+      document.removeEventListener?.("animationcancel", changed);
+    };
     this.scan();
   }
 
-  /** Reconcile mounted nodes before looking at their CSS animations. */
+  /** Read every indicator on the page afresh: what was already running when the clock starts. */
   scan(): void {
-    for (const element of document.querySelectorAll<HTMLElement>(INDICATORS)) {
-      if (this.watched.has(element)) continue;
-      this.watched.set(element, this.schedule.observe(element, (visible) => {
-        if (visible) this.visible.add(element); else this.visible.delete(element);
-        this.reconcile();
-      }));
-    }
-    for (const [element, unobserve] of this.watched) {
-      if (element.isConnected) continue;
-      unobserve();
-      this.visible.delete(element);
-      this.watched.delete(element);
-    }
-    this.reconcile();
+    for (const element of document.querySelectorAll<HTMLElement>(INDICATORS)) this.read(element);
+    this.update();
   }
 
-  private reconcile(): void {
+  private adopt(element: HTMLElement): void {
+    this.read(element);
+    this.update();
+  }
+
+  /** One element's endless animations, as the browser has them now. An element with none is not watched. */
+  private read(element: HTMLElement): void {
+    const animations = new Map<Animation, boolean>();
+    const known = this.marks.get(element);
+    for (const animation of element.getAnimations({ subtree: true })) {
+      const timing = animation.effect?.getTiming();
+      if (timing?.iterations !== Infinity || timing.duration === 0) continue;
+      animations.set(animation, known?.animations.get(animation) ?? runsOnCompositor(animation));
+    }
+    if (known) {
+      for (const animation of known.animations.keys()) if (!animations.has(animation)) this.sampled.delete(animation);
+      known.animations = animations;
+      return;
+    }
+    if (animations.size === 0) return;
+    // Until the observer has answered, the mark simply runs as its CSS says.
+    const mark: Mark = { unobserve: () => undefined, visible: true, animations };
+    this.marks.set(element, mark);
+    mark.unobserve = this.schedule.observe(element, (visible) => {
+      mark.visible = visible;
+      this.update();
+    });
+  }
+
+  private forget(element: HTMLElement, mark: Mark): void {
+    mark.unobserve();
+    for (const animation of mark.animations.keys()) this.sampled.delete(animation);
+    this.marks.delete(element);
+  }
+
+  /** Bring every mark in step with what can be seen and whether this window is in use. */
+  private update(): void {
     const active = this.schedule.active() && this.schedule.still?.() !== true;
-    const next = new Set<Animation>();
-    for (const element of this.watched.keys()) {
-      const on = active && this.visible.has(element);
-      element.toggleAttribute("data-motion-still", !on || this.schedule.still?.() === true);
-      if (!on) continue;
-      for (const animation of element.getAnimations({ subtree: true })) {
-        const timing = animation.effect?.getTiming();
-        if (timing?.iterations !== Infinity || timing.duration === 0) continue;
-        next.add(animation);
-        if (!this.activeAnimations.has(animation)) {
+    for (const [element, mark] of this.marks) {
+      if (!element.isConnected || mark.animations.size === 0) {
+        element.toggleAttribute("data-motion-still", false);
+        this.forget(element, mark);
+        continue;
+      }
+      const on = active && mark.visible;
+      element.toggleAttribute("data-motion-still", !on);
+      for (const [animation, composited] of mark.animations) {
+        if (composited) {
+          if (on) { if (animation.playState === "paused") animation.play(); }
+          else if (animation.playState === "running") animation.pause();
+        } else if (!on) {
+          // CSS does no work while an element is offscreen or this page is hidden: held at the known phase.
+          animation.pause();
+          this.sampled.delete(animation);
+        } else if (!this.sampled.has(animation)) {
           animation.pause();
           this.sampled.set(animation, this.now());
         }
       }
     }
-    // CSS does no work while an element is offscreen or this page is hidden.
-    // Stay paused at the known phase; a new run never shares this clock.
-    for (const animation of this.activeAnimations) if (!next.has(animation)) {
-      animation.pause();
-      this.sampled.delete(animation);
-    }
-    this.activeAnimations = next;
-    if (next.size === 0 || !active) {
+    if (this.sampled.size === 0) {
       this.scheduler.setVisible(false);
       this.scheduler.dispose();
       return;
@@ -138,25 +191,37 @@ export class IndicatorClock {
   }
 
   private draw(time: number): void {
-    for (const animation of this.activeAnimations) {
-      const before = this.sampled.get(animation);
-      if (before === undefined) continue;
+    let gone = false;
+    for (const [animation, before] of this.sampled) {
+      // A removed node fires no event the page can hear, so its clock ends here.
+      if ((animation.effect as KeyframeEffect | null)?.target?.isConnected === false) { gone = true; continue; }
       animation.currentTime = Number(animation.currentTime ?? 0) + (time - before) * animation.playbackRate;
       this.sampled.set(animation, time);
     }
-    // A settled no-iteration indicator must stop even without a DOM mutation.
-    this.scan();
+    if (gone) this.prune();
+    if (this.sampled.size > 0) this.scheduler.request();
+  }
+
+  /** Let go of what left the page, whole marks and single animations alike. */
+  private prune(): void {
+    for (const [element, mark] of this.marks) {
+      if (!element.isConnected) { this.forget(element, mark); continue; }
+      for (const animation of mark.animations.keys()) {
+        if ((animation.effect as KeyframeEffect | null)?.target?.isConnected !== false) continue;
+        mark.animations.delete(animation);
+        this.sampled.delete(animation);
+      }
+    }
   }
 
   dispose(): void {
     this.stopListening?.();
     this.stopListening = undefined;
-    this.mutations?.disconnect();
-    for (const unobserve of this.watched.values()) unobserve();
-    for (const animation of this.activeAnimations) animation.pause();
-    this.watched.clear();
-    this.visible.clear();
-    this.activeAnimations.clear();
+    for (const mark of this.marks.values()) {
+      mark.unobserve();
+      for (const animation of mark.animations.keys()) animation.pause();
+    }
+    this.marks.clear();
     this.sampled.clear();
     this.scheduler.dispose();
   }

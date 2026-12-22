@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IndicatorClock, INDICATOR_STEP_MS } from "../../src/web/adaptive-motion.js";
+import { IndicatorClock, INDICATOR_STEP_MS, runsOnCompositor } from "../../src/web/adaptive-motion.js";
 
 function browser() {
   let next = 1, time = 0, activeState = true;
@@ -87,6 +87,28 @@ describe("persistent indicators", () => {
     b.setVisible(hidden, true);
     expect(b.pending).toBe(1);
     clock.dispose();
+  });
+  it("leaves a transform or opacity mark to the compositor, and only pauses it out of view", () => {
+    const { b, el: stepped, clock } = setup();
+    const ring = element();
+    const native = { ...runningAnimation(), effect: { getTiming: () => ({ iterations: Infinity }), getKeyframes: () => [{ offset: 0, easing: "linear", transform: "none" }, { offset: 1, easing: "linear", transform: "rotate(1turn)" }] } };
+    ring.getAnimations.mockReturnValue([native]);
+    document.querySelectorAll = vi.fn(() => [stepped, ring]) as never;
+    clock.scan();
+    for (let frame = 0; frame < 6; frame++) b.displayFrame();
+    expect(native.pause).not.toHaveBeenCalled();
+    expect(native.currentTime).toBe(100);
+    b.setVisible(ring, false);
+    expect(native.playState).toBe("paused");
+    b.setVisible(ring, true);
+    expect(native.playState).toBe("running");
+    clock.dispose();
+  });
+  it("steps a gradient, and a shape inside an SVG even when it only fades", () => {
+    const made = (frame: Record<string, unknown>, target: unknown) => ({ effect: { getKeyframes: () => [frame], target } }) as unknown as Animation;
+    expect(runsOnCompositor(made({ opacity: "1" }, {}))).toBe(true);
+    expect(runsOnCompositor(made({ backgroundPosition: "0 0" }, {}))).toBe(false);
+    expect(runsOnCompositor(made({ opacity: "1" }, { ownerSVGElement: {} }))).toBe(false);
   });
   it("low data draws the same semantic still mark without a pending clock", () => {
     const { b, el, animation, clock } = setup();

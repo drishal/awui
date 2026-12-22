@@ -224,13 +224,17 @@ or hit area. The button and 14 px glyph keep their settled geometry. The 22° st
 the edge and stays on the disabled spinner until the server settles. Approval cards replace the
 composer and keep their text Stop actions without a ring. At settlement, the arc holds its final
 angle and fades over `--dur-quick` (120 ms). Reduced motion and Simple bars leave the arc static.
-The shared visibility scheduler samples it at 30 Hz and sleeps when the window loses focus.
+It is a transform, so the browser's compositor turns it at the display's own rate; it holds when the window loses focus.
 
-**Adaptive persistent clocks.** `--indicator-fps` (30 Hz; Rune
-`theme::INDICATOR_FPS`) caps working rings, rays and spinners without changing
-their curves. `adaptive-motion.ts` samples only visible CSS indicators, and stops
-RAF for an offscreen element, hidden/unfocused window, reduced motion or
-reduced-data mode. `useNow` uses `aligned-clock.ts`: elapsed labels tick on
+**Adaptive persistent clocks.** A persistent mark that only moves or fades
+(transform, opacity) plays on the browser's compositor at the display's rate, so
+it stays even while the page is busy. The others (a gradient's sheen, a shape
+inside an SVG) are stepped by `adaptive-motion.ts` at `--indicator-fps` (30 Hz;
+Rune's `theme::INDICATOR_FPS` caps all of its marks, which it paints itself), so
+draw a new mark with transform or opacity where you can. Marks are found by the
+`animationstart` event, never by scanning the page, and both kinds hold for an
+offscreen element, a hidden or unfocused window, reduced motion or reduced-data
+mode. `useNow` uses `aligned-clock.ts`: elapsed labels tick on
 coherent period boundaries and stay parked while hidden. Rune's `indicator.rs`
 applies the same helper to every persistent rotation/pulse, leaving its native
 offscreen/hidden-window loop gating intact. A loading spinner keeps its turn
