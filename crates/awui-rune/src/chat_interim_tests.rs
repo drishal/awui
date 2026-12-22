@@ -1,5 +1,5 @@
 //! Runtime proof for CHAT-01a slice 2: interim replies. A reply between calls stands between its
-//! work stretches in the web's order, the stretches fold together, and work after the answer
+//! work stretches in the web's order, each stretch folds alone, and work after the answer
 //! folds below it. Driven through the real fold from a recorded snapshot, drawn in a `Runtime`.
 
 use rune::Runtime;
@@ -83,4 +83,34 @@ fn a_reply_stands_between_its_work_stretches_and_work_after_the_answer_folds_bel
     // The reply's own thought closed its stretch, as a thought; the reply itself is no thought row.
     assert!(rect(&rt, "thought-a1-thought").is_some(), "the reply's thought stands in the first stretch");
     assert!(rect(&rt, "thought-a1-reply").is_none(), "the reply is not drawn as a thought");
+}
+
+#[test]
+fn pressing_one_stretch_or_one_call_leaves_the_others_as_they_were() {
+    let call = |id: &str, at: u64| json!({"id":id,"kind":"tool","name":"bash","category":"command","status":"done","args":"{}","paths":[],"summary":format!("run {id}"),"output":"ok","at":at,"endedAt":at + 50});
+    let mut rt = runtime_with_snapshot(json!({"items":[
+        {"id":"u1","kind":"user","text":"do it in two parts","at":1000u64},
+        call("t1", 1100), call("t2", 1200),
+        {"id":"a1","kind":"assistant","text":"First part done.","thinking":"","streaming":false,"at":1500u64,"endedAt":1600u64},
+        call("t3", 1700), call("t4", 1800),
+        {"id":"a2","kind":"assistant","text":"All done.","thinking":"","streaming":false,"at":2600u64,"endedAt":3000u64}
+    ],"status":"idle","title":"interim","workspace":{"path":"/workspace/demo"}}));
+    rt.poll = crate::fold_give::stepped(Runtime::new(State::new(), crate::view, (10.0, 10.0), rune::Env::new(true, 1.0))).poll;
+    settle(&mut rt, 20);
+    let (first, second) = ("proc-process-u1-0-seg0", "proc-process-u1-0-seg1");
+    let shown = |rt: &Runtime<State>| ["t1", "t2", "t3", "t4"].map(|id| rect(rt, &format!("call-{id}-head")).is_some());
+    assert_eq!(shown(&rt), [false; 4], "both stretches start shut");
+    rt.click(&format!("{second}-head"));
+    settle(&mut rt, 90);
+    assert_eq!(shown(&rt), [false, false, true, true], "only the pressed stretch opens");
+    rt.click(&format!("{first}-head"));
+    settle(&mut rt, 90);
+    assert_eq!(shown(&rt), [true; 4]);
+    rt.click("call-t1-head");
+    settle(&mut rt, 90);
+    let open = |rt: &Runtime<State>| ["t1", "t2", "t3", "t4"].map(|id| rect(rt, &format!("call-{id}-unfurl")).is_some());
+    assert_eq!(open(&rt), [true, false, false, false], "a pressed call opens alone");
+    rt.click(&format!("{second}-head"));
+    settle(&mut rt, 90);
+    assert_eq!(shown(&rt), [true, true, false, false], "and only the pressed stretch shuts");
 }

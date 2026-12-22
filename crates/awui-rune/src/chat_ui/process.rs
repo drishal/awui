@@ -34,7 +34,7 @@ pub(super) fn process_card(s: &State, t: &Turn, p: &Process) -> El {
     }
     let key = format!("proc-{}", p.id);
     let open = fold_open(s, &key, p.live);
-    fold_card(s, t, &key, &p.label, &p.steps, p, open, &[key.clone()], None)
+    fold_card(s, t, &key, &p.label, &p.steps, p, open, None)
 }
 
 /// One stretch of work and the reply that follows it (the web's `WorkSegment`).
@@ -81,7 +81,7 @@ fn segmented_card(s: &State, t: &Turn, p: &Process) -> El {
             let open = fold_open(s, &seg_keys[n], live_seg);
             // Only the first fold carries the duration; a settled later stretch's head is its counts.
             let label = if n == 0 || live_seg { p.label.as_str() } else { "" };
-            out = out.child(crate::fold_give::riding(s, fold_card(s, t, &seg_keys[n], label, segment.steps, p, open, &seg_keys, Some(n))));
+            out = out.child(crate::fold_give::riding(s, fold_card(s, t, &seg_keys[n], label, segment.steps, p, open, Some(n))));
         }
         if let Some(Step::Reply { id, text, streaming }) = segment.reply {
             out = out.child(crate::fold_give::riding(s, crate::arrivals::arrive(s, id, interim_reply(s, id, text, *streaming))));
@@ -101,10 +101,9 @@ fn interim_reply(s: &State, id: &str, text: &str, streaming: bool) -> El {
 
 /// One fold: the head ("Worked for 1s · Used 8 tools" on the first, its counts alone on a later
 /// settled stretch), a chevron that turns with the body's spring, and when open one row per step.
-/// `toggle_keys` are every fold the head moves together (a segmented turn's stretches share one
-/// open state, as the web's do); a lone fold moves only itself.
+/// The head moves its own fold only: a turn's stretches open and shut one by one, as the web's do.
 #[allow(clippy::too_many_arguments)]
-fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Process, open: bool, toggle_keys: &[String], segment: Option<usize>) -> El {
+fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Process, open: bool, segment: Option<usize>) -> El {
     let th = &s.theme;
     let count = steps.iter().map(|step| match step {
         Step::Tool(_) => 1,
@@ -144,26 +143,19 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
         head = head.hover(th.hover());
     }
     {
-        // Every key the head moves takes the wanted openness: opened through the open set (so
-        // find's and a call row's reveal, which insert there, still open), a live fold shut by
-        // hand through its `-shut` marker, which only its own head clears.
-        let keys = toggle_keys.to_vec();
-        let last = split_segments(&p.steps, p.live).len() - 1;
-        let flags: Vec<bool> = (0..keys.len()).map(|i| p.live && segment.map_or(true, |_| i == last)).collect();
+        // Opened through the open set (so find's and a call row's reveal, which insert there, still
+        // open), a live fold shut by hand through its `-shut` marker, which only its own head clears.
+        let fold = key.to_string();
         head = head.on_press(move |st: &mut State, tx: &mut rune::Tx| {
-            let open_all = keys.iter().zip(&flags).any(|(k, live)| !fold_open(st, k, *live));
-            for (k, live) in keys.iter().zip(&flags) {
-                // Only a fold this press moves gives; a stretch already where it goes stays still.
-                if fold_open(st, k, *live) != open_all {
-                    crate::fold_give::start(st, k, open_all, tx);
-                }
-                if open_all {
-                    st.open.insert(k.clone());
-                    st.open.remove(&format!("{k}-shut"));
-                } else {
-                    st.open.remove(k);
-                    st.open.insert(format!("{k}-shut"));
-                }
+            let opening = !fold_open(st, &fold, live_here);
+            crate::fold_give::start(st, &fold, opening, tx);
+            let shut = format!("{fold}-shut");
+            if opening {
+                st.open.insert(fold.clone());
+                st.open.remove(&shut);
+            } else {
+                st.open.remove(&fold);
+                st.open.insert(shut);
             }
         });
     }
