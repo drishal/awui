@@ -7,6 +7,18 @@ import type { ChatStatus, Checkout, ProjectSession, SessionsOverview, WorkspaceI
 
 const BUSY: ReadonlySet<ChatStatus> = new Set(["starting", "running", "stopping", "compacting"]);
 
+// Building an Intl.DateTimeFormat is expensive; the sidebar formats dates and times for many rows.
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
+function dateFormat(locale: string | string[] | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = `${Array.isArray(locale) ? locale.join(",") : locale ?? ""}\0${JSON.stringify(options)}`;
+  let format = dateFormats.get(key);
+  if (!format) {
+    format = new Intl.DateTimeFormat(locale, options);
+    dateFormats.set(key, format);
+  }
+  return format;
+}
+
 /** A live chat that is doing something (the sidebar's working spinner). */
 export function isBusy(status: ChatStatus | null | undefined): boolean {
   return status !== null && status !== undefined && BUSY.has(status);
@@ -155,13 +167,13 @@ export function archivedCount(overview: SessionsOverview, harnessId: string | nu
 /** When a snooze ends, said briefly: "4:30 PM", "Tomorrow 9:00 AM", "Mon 9:00 AM". */
 export function wakeLabel(at: number, now = Date.now()): string {
   const when = new Date(at);
-  const time = when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const time = dateFormat([], { hour: "numeric", minute: "2-digit" }).format(at);
   const day = new Date(now);
   day.setHours(0, 0, 0, 0);
   const dayMs = 86_400_000;
   if (at < day.getTime() + dayMs) return time;
   if (at < day.getTime() + 2 * dayMs) return `Tomorrow ${time}`;
-  return `${when.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  return `${dateFormat([], { weekday: "short" }).format(when)} ${time}`;
 }
 
 /** Snooze presets: an hour from now, tomorrow at 9:00, next Monday at 9:00. */
@@ -259,12 +271,17 @@ export function sessionScope(overview: SessionsOverview, opts: GroupOptions): Ar
 
 
 /** The locale's first day of the week (0 Sunday … 6 Saturday); Monday when the browser does not say. */
+let weekStartLanguage: string | null = null;
+let weekStartValue = 1;
 export function localeWeekStart(): number {
   try {
     if (typeof navigator === "undefined") return 1;
+    if (weekStartLanguage === navigator.language) return weekStartValue;
     const locale = new Intl.Locale(navigator.language) as Intl.Locale & { getWeekInfo?: () => { firstDay: number }; weekInfo?: { firstDay: number } };
     const first = locale.getWeekInfo?.().firstDay ?? locale.weekInfo?.firstDay;
-    return typeof first === "number" ? first % 7 : 1;
+    weekStartValue = typeof first === "number" ? first % 7 : 1;
+    weekStartLanguage = navigator.language;
+    return weekStartValue;
   } catch {
     return 1;
   }
@@ -292,7 +309,7 @@ export function dateGroup(ms: number, now = Date.now(), weekStartsOn = 1): { key
   if (day >= lastWeek) return { key: "last-week", label: "Last week" };
   const sameYear = day.getFullYear() === today.getFullYear();
   if (sameYear && day.getMonth() === today.getMonth()) return { key: "this-month", label: "Earlier this month" };
-  const month = day.toLocaleDateString("en-US", { month: "long" });
+  const month = dateFormat("en-US", { month: "long" }).format(day);
   return { key: `m-${day.getFullYear()}-${day.getMonth()}`, label: sameYear ? month : `${month} ${day.getFullYear()}` };
 }
 

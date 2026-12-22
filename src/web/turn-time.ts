@@ -8,6 +8,18 @@ import { formatDuration } from "../shared/time-words.js";
 
 const DAY_MS = 86_400_000;
 
+// Building an Intl.DateTimeFormat is expensive; the sidebar and turn rows format the same shapes many times.
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
+function dateFormat(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = `${locale ?? ""}\0${JSON.stringify(options)}`;
+  let format = dateFormats.get(key);
+  if (!format) {
+    format = new Intl.DateTimeFormat(locale, options);
+    dateFormats.set(key, format);
+  }
+  return format;
+}
+
 /** The days between two moments' calendar dates, in the local zone (a day is a date change, not 24 hours, so DST cannot skew it). */
 function calendarDays(from: number, to: number): number {
   const a = new Date(from);
@@ -17,7 +29,7 @@ function calendarDays(from: number, to: number): number {
 
 /** "3:41 pm": the locale's short clock time, with a 12-hour locale's AM/PM in lower case and a plain space. */
 function clock(at: number, locale: string | undefined): string {
-  return new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" })
+  return dateFormat(locale, { hour: "numeric", minute: "2-digit" })
     .format(at)
     .replace(/[  ]/g, " ")
     .replace(/\b(AM|PM)\b/, (m) => m.toLowerCase());
@@ -31,15 +43,18 @@ export function formatWhen(at: number, now = Date.now(), locale?: string): strin
   const days = calendarDays(at, now);
   const time = clock(at, locale);
   if (days === 0) return time;
-  if (days > 0 && days < 7) return `${new Intl.DateTimeFormat(locale, { weekday: "short" }).format(at)} ${time}`;
+  if (days > 0 && days < 7) return `${dateFormat(locale, { weekday: "short" }).format(at)} ${time}`;
   const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
-  const date = new Intl.DateTimeFormat(locale, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" }).format(at);
+  const date = dateFormat(locale, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" }).format(at);
   return `${date}, ${time}`;
 }
 
+/** What `toLocaleString()` shows: a formatter with no options gives the date alone. */
+const FULL: Intl.DateTimeFormatOptions = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" };
+
 /** The full local date and time, for a title attribute. */
 export function formatFullWhen(at: number, locale?: string): string {
-  return new Date(at).toLocaleString(locale);
+  return dateFormat(locale, FULL).format(at);
 }
 
 /** A span of time: tenths of a second under ten seconds ("1.2s"), where a whole second hides what is worth seeing, else the fold's "2m 5s". */
