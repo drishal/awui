@@ -4,10 +4,6 @@ use std::sync::Arc;
 
 use awui_view::tab_order::{TabDrag, TabRect};
 
-thread_local! {
-    pub(crate) static SELECTED_TAB_FOR_NEXT_COMMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
 use rune::{Anim, Align, Color, Drag, El, KeyEvent, Phase, ScrollSpec, Side, Transition, col, el, row, text};
 
 use crate::{State, theme, ui};
@@ -85,7 +81,6 @@ impl State {
     pub(crate) fn activate_tab(&mut self, index: usize) {
         if index >= self.tab_lifecycle.state.tabs.len() { return; }
         self.tab_controls.keyboard_jump.set(false);
-        SELECTED_TAB_FOR_NEXT_COMMIT.with(|pending| pending.set(Some(index)));
         self.tab_controls.action = None;
         self.tab_controls.overflow = false;
         self.tab_lifecycle.clear_unread(index);
@@ -221,7 +216,14 @@ pub fn strip(s: &State) -> El {
         // SlidingIndicator on web: one box under the active tab, never a fresh line under each.
         .children(widgets)
         .child(active_line(s, drag.map_or(s.active_tab, |drag| drag.from), drag, &widths));
+    // Keeps the shown tab in view, as the web's effect on [active, tabs.length] does. Its key names all
+    // that can push the tab out of the strip (which one it is, how many there are, how wide the strip is),
+    // so any of them changing makes a new element, and a new element is laid out once.
+    let active = s.active_tab;
+    let reveal = el().key(format!("tabs-reveal-{active}-{}-{}", tabs.len(), available.round())).size(0.0, 0.0)
+        .on_layout_tx(move |_s: &mut State, _rect: [f32; 4], tx: &mut rune::Tx| tx.scroll_into_view_in("tabs-scroll", format!("tab-{active}")));
     let strip = row().key("tabs").h(ui::TAB_H).w_full()
+        .child(reveal)
         // Web `.tab-list { flex: 0 1 auto }`: the scroller hugs its tabs, so New tab follows the last one.
         .child(el().key("tabs-scroll").shrink().min_w(0.0).h(ui::TAB_H).scroll_x().child(list))
         .child(if needs_overflow {
@@ -318,9 +320,6 @@ fn all_tabs_menu(s: &State) -> El {
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 s.activate_tab(index);
                 tx.scroll_into_view_in("tabs-scroll", format!("tab-{index}"));
-                if SELECTED_TAB_FOR_NEXT_COMMIT.with(|pending| pending.get()) != Some(index) {
-                    SELECTED_TAB_FOR_NEXT_COMMIT.with(|pending| pending.set(Some(index)));
-                }
             })
             .child(text(display_title(tab)).font(rune::TextStyle::new(13.5, 400.0).lh(19.5)).color(s.theme.text).truncate().min_w(0.0).shrink())
             .children(word.map(|word| text(word).font(theme::subline()).color(s.theme.muted)))
@@ -435,12 +434,6 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
         // (instant under reduced motion, which the runtime turns every spring into), and the drop
         // lands in place when the class goes with the new order. Tree order never changes mid-drag.
         .offset(offset, 0.0)
-        .on_layout_tx(move |_s: &mut State, _rect: [f32; 4], tx: &mut rune::Tx| {
-            if SELECTED_TAB_FOR_NEXT_COMMIT.with(|pending| pending.get()) == Some(index) {
-                tx.scroll_into_view(format!("tab-{index}"));
-                SELECTED_TAB_FOR_NEXT_COMMIT.with(|pending| pending.set(None));
-            }
-        })
         .offset_motion(if lifted { Anim::INSTANT } else { theme::SPRING_CURVE.into() })
         .frame_motion(theme::SPRING_CURVE)
         .motion(theme::SPRING)
@@ -756,6 +749,29 @@ mod native_interaction_tests {
         }
     }
 
+    /// A chat that starts in a new tab, and a pane that then narrows the strip, both leave the shown tab in view.
+    #[test]
+    fn the_shown_tab_stays_in_view_when_it_arrives_and_when_the_strip_narrows() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        for index in 0..8 { s.adopt_native_session(fixture(&format!("fake:start-{index}"))); }
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 700.0), rune::Env::new(true, 1.0));
+        for _ in 0..8 { rt.frame(1.0 / 60.0); }
+        let shown = |rt: &rune::Runtime<State>, when: &str| {
+            let elements = rt.elements();
+            let find = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect;
+            let (tab, strip) = (find(&format!("tab-{}", rt.state.active_tab)), find("tabs-scroll"));
+            assert!(tab[0] >= strip[0] - 1.0 && tab[0] + tab[2] <= strip[0] + strip[2] + 1.0, "{when}: tab {tab:?}, strip {strip:?}");
+        };
+        rt.update(|s: &mut State, _| s.adopt_native_session(fixture("fake:new")));
+        for _ in 0..32 { rt.frame(1.0 / 60.0); }
+        assert_eq!(rt.state.active_tab, 8);
+        shown(&rt, "a new tab");
+        rt.set_viewport((760.0, 700.0), 1.0);
+        for _ in 0..32 { rt.frame(1.0 / 60.0); }
+        shown(&rt, "a narrower strip");
+    }
+
     #[test]
     fn selection_at_twelve_tabs_stays_readable_and_end_enters_last_tab() {
         let mut s = State::new();
@@ -769,10 +785,10 @@ mod native_interaction_tests {
         assert!(tabs.iter().all(|tab| tab.rect[2] >= 120.0 - 0.5), "tabs never crush to a title fragment: {:?}", tabs.iter().map(|tab| tab.rect).collect::<Vec<_>>());
         assert!(elements.iter().any(|element| element.key.as_deref() == Some("tab-overflow")), "overflow retains its ordinary chevron menu");
         assert!(rt.elements().iter().filter(|element| element.text.as_deref().is_some_and(|text| text.chars().count() > 2)).count() > 0);
-        let first = elements.iter().find(|element| element.key.as_deref() == Some("tab-0")).expect("first tab laid out");
+        let shown = elements.iter().find(|element| element.key.as_deref() == Some("tab-11")).expect("the shown tab laid out");
         let viewport = elements.iter().find(|element| element.key.as_deref() == Some("tabs-scroll")).expect("horizontal scroll viewport");
-        assert!(first.rect[0] >= viewport.rect[0] - 1.0 && first.rect[0] + first.rect[2] <= viewport.rect[0] + viewport.rect[2] + 1.0,
-            "first selected tab is visible: {:?} vs {:?}", first.rect, viewport.rect);
+        assert!(shown.rect[0] >= viewport.rect[0] - 1.0 && shown.rect[0] + shown.rect[2] <= viewport.rect[0] + viewport.rect[2] + 1.0,
+            "the shown tab is visible: {:?} vs {:?}", shown.rect, viewport.rect);
         assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:overflow-11", "adoption foregrounds the last cached tab");
         rt.update(|_, tx| tx.focus("tab-0", true));
         for _ in 0..3 { rt.frame(0.0); }
