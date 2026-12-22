@@ -395,6 +395,32 @@ async fn browse_filters_metadata_and_reports_an_unreadable_harness_honestly() {
     assert_eq!(ids, vec!["probe:probe-s2"]);
 }
 
+/// Opening an old session is looking at it: its row keeps the saved date, on every list and in
+/// the live event, until someone sends a message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_session_keeps_its_date_until_someone_talks_in_it() {
+    let app = fixture().await;
+    let saved = app.probe.rows.iter().find(|row| row.native_id == "probe-s2").and_then(|row| row.updated_at).unwrap();
+    let saved = awui_harness::chats::iso_of(saved);
+    let workspace = app.state.workspaces().open(app.probe.rows[1].cwd.as_deref().unwrap()).await.unwrap();
+    let date = async || {
+        let response = app.router.clone().oneshot(request("/api/sessions")).await.unwrap();
+        let (_, body) = body(response).await;
+        let row = body["sessions"].as_array().unwrap().iter().find(|row| row["id"] == "probe:probe-s2").cloned().unwrap();
+        row["updatedAt"].as_str().unwrap().to_string()
+    };
+    assert_eq!(date().await, saved);
+    let chat = app.state.chats().create_with(app.probe.as_ref(), workspace.clone(), Some("probe-s2"), app.probe.transcripts["probe-s2"].clone());
+    assert_eq!(date().await, saved, "opened, not talked in");
+    let (_, listed) = harness_sessions(&app, "probe", &workspace.id).await;
+    assert_eq!(listed["sessions"][0]["updatedAt"], saved.as_str());
+    assert_eq!(chat.overview_meta()["updatedAt"], Value::Null, "the live event claims no date");
+
+    chat.send("back again");
+    assert!(date().await > saved, "a message is activity");
+    assert!(chat.overview_meta()["updatedAt"].as_str().unwrap() > saved.as_str());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_live_chat_is_read_in_memory_and_its_saved_transcript_is_not_used() {
     let app = fixture().await;

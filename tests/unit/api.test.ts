@@ -1,3 +1,4 @@
+import { noteChat, overviewEvents } from "../../src/server/overview-events.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -966,10 +967,17 @@ describe("sessions across projects", () => {
     const updated = async () => ((await agent.get("/api/sessions").expect(200)).body as SessionsOverview).sessions.find((s) => s.id === "fake:o1")?.updatedAt;
     const chat = (await agent.post("/api/chats/resume").send({ harnessId: "fake", workspaceId: ws.id, sessionId: "fake:o1" }).expect(200)).body as ChatSnapshot;
     expect(await updated()).toBe(old.toISOString());
+    // The live event says the same: an open names no date, a message does.
+    const dates: Array<string | null> = [];
+    const leave = overviewEvents.subscribe({ send: (_id, event) => { if (event.type === "session" && event.nativeId.endsWith("o1")) dates.push(event.updatedAt); }, close: () => undefined }, undefined);
+    noteChat(t.manager.get(chat.chatId));
+    expect(dates).toEqual([null]);
     const sse = openSse(t, chat.chatId, agent.cookie);
     await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "back again" });
     await sse.waitFor(() => t.manager.get(chat.chatId).status === "idle" && t.manager.get(chat.chatId).talkedAt !== null);
     sse.close();
+    leave();
+    expect(Date.parse(dates.at(-1) ?? "")).toBeGreaterThan(Date.now() - 60_000);
     expect(Date.parse((await updated()) ?? "")).toBeGreaterThan(Date.now() - 60_000);
   });
 });

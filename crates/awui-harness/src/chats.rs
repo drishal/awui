@@ -124,9 +124,13 @@ struct State {
     session_id: Option<String>,
     title: String,
     run_started_at: Option<i64>,
-    /// When this chat was last worked in, in milliseconds. A session list orders by it,
-    /// so it must be the chat's own time rather than the moment the list is built.
-    talked_at: i64,
+    /// When someone last talked in this chat here (a prompt sent, a reply finished), in
+    /// milliseconds; `None` until then. A session list orders by it, and opening an old
+    /// session is not talking in it: the saved session's own date stands until this is set.
+    talked_at: Option<i64>,
+    /// The record's newest item, or the moment a chat with no record was made: the date of a
+    /// chat nobody has talked in here and no saved session dates.
+    last_activity: i64,
     next_item: u64,
     /// The item an open assistant reply streams into. It does not exist until the
     /// reply says something: a run that answers nothing leaves no empty bubble.
@@ -439,7 +443,7 @@ impl Chat {
             if state.status != Status::Running {
                 state.status = Status::Running;
                 state.run_started_at = Some(now_ms());
-                state.talked_at = now_ms();
+                state.talked_at = Some(now_ms());
                 started = Some(state.run_started_at);
             }
         }
@@ -459,9 +463,15 @@ impl Chat {
         }
     }
 
-    /// When this chat was last worked in, in milliseconds.
-    pub fn talked_at(&self) -> i64 {
-        self.state.lock().map(|state| state.talked_at).unwrap_or(0)
+    /// When someone last talked in this chat here, in milliseconds; `None` for one only opened.
+    pub fn talked_at(&self) -> Option<i64> {
+        self.state.lock().ok().and_then(|state| state.talked_at)
+    }
+
+    /// The chat's own date where no saved session gives one: its last talk here, else its
+    /// record's newest item, else when it was made.
+    pub fn last_activity(&self) -> i64 {
+        self.state.lock().map(|state| state.talked_at.unwrap_or(state.last_activity)).unwrap_or(0)
     }
 
     /// Whether a person ran a turn in this chat here: its session belongs in the inbox.
@@ -735,7 +745,7 @@ impl Chat {
             if state.run_started_at.is_none() {
                 state.run_started_at = Some(now_ms());
             }
-            state.talked_at = now_ms();
+            state.talked_at = Some(now_ms());
             // The user's own prompt takes the place of a scheduled continuation.
             let had = state.continue_at.is_some();
             state.continue_at = None;
@@ -1382,6 +1392,10 @@ impl Chat {
                         .collect::<String>()
                 })
                 .unwrap_or_default();
+            let newest = items.iter().filter_map(|item| {
+                item.get("at").and_then(Value::as_i64).or_else(|| item.get("endedAt").and_then(Value::as_i64))
+            }).max().filter(|at| *at > 0);
+            if let Some(at) = newest { state.last_activity = at; }
             state.items = items;
         }
         self.sync_checkpoint_turns();
@@ -1512,7 +1526,7 @@ impl Chat {
             "title": if state.title.is_empty() { "New chat" } else { state.title.as_str() },
             "liveChatId": self.chat_id,
             "status": state.status.as_str(),
-            "updatedAt": iso_of(state.talked_at),
+            "updatedAt": iso_of(state.talked_at.unwrap_or(state.last_activity)),
         });
         // A request waiting on a person is the sidebar's "Needs you" mark.
         if !state.pending.is_empty()
@@ -1531,6 +1545,14 @@ impl Chat {
         event
     }
 
+    /// The row as a live event tells it: a chat only opened names no date (null), so a client
+    /// keeps the one its saved session has.
+    pub fn overview_meta(&self) -> Value {
+        let mut meta = self.session_meta();
+        if self.talked_at().is_none() { meta["updatedAt"] = Value::Null; }
+        meta
+    }
+
     /// The usage report's metadata, including only the harness's own small usage record.
     pub fn usage_meta(&self) -> Option<Value> {
         let state = self.state.lock().ok()?;
@@ -1539,7 +1561,7 @@ impl Chat {
         let mut meta = json!({
             "sessionId": state.session_id,
             "title": state.title,
-            "talkedAt": state.talked_at,
+            "talkedAt": state.talked_at.unwrap_or(state.last_activity),
             "usage": usage,
             "model": model,
         });
@@ -1553,8 +1575,12 @@ impl Chat {
     /// Take one event from the adapter into the items and the log.
     fn apply(&self, event: HarnessEvent) {
         self.last_seen.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
-        if let Ok(mut state) = self.state.lock() {
-            state.talked_at = now_ms();
+        // Opening must not promote the chat: only real conversation counts for the sidebar's
+        // order. What a harness says while it starts (config, title, usage, context) stays quiet.
+        if matches!(event, HarnessEvent::UserMessage { .. } | HarnessEvent::AssistantEnd { .. })
+            && let Ok(mut state) = self.state.lock()
+        {
+            state.talked_at = Some(now_ms());
         }
         let before = self.status();
         let pending_before = self.pending_requests().len();
@@ -3135,7 +3161,8 @@ impl Chats {
                 session_id: resume.map(|native| format!("{}:{native}",adapter.id())),
                 title: String::new(),
                 run_started_at: None,
-                talked_at: now_ms(),
+                talked_at: None,
+                last_activity: now_ms(),
                 next_item: 0,
                 stream_item: None,
                 current_model: None,
@@ -3347,7 +3374,7 @@ impl OverviewSink {
     /// One metadata row: a chat's status, title or last activity, with the marks a
     /// sidebar places it by.
     fn emit(&self, chat: &Chat) {
-        let mut event = chat.session_meta();
+        let mut event = chat.overview_meta();
         let native_id = event["id"].as_str().unwrap_or("").to_string();
         event["type"] = json!("session");
         event["nativeId"] = json!(native_id.split_once(':').map(|(_, native)| native).unwrap_or(""));

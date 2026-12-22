@@ -30,6 +30,11 @@ describe("lightweight overview reconciliation", () => {
     expect(idle.overview.sessions[0]?.inbox).toBe(true);
   });
 
+  it("keeps a session's date when its chat was only opened", () => {
+    const opened = mergeSessionOverview(base, { type: "session", nativeId: "abc", harnessId: "fake", workspaceId: "w1", title: "Old", updatedAt: null, liveChatId: "c1", status: "idle" });
+    expect(opened.overview.sessions[0]?.updatedAt).toBe(session.updatedAt);
+  });
+
   it("keeps a session's saved title while its live chat has none yet", () => {
     const next = mergeSessionOverview(base, { type: "session", nativeId: "abc", harnessId: "fake", workspaceId: "w1", title: "", updatedAt: null, liveChatId: "c1", status: "running" });
     expect(next.overview.sessions[0]?.title).toBe("Old");

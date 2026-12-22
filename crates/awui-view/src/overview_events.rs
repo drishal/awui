@@ -67,7 +67,8 @@ pub fn merge_session_overview(overview: &SessionsOverview, event: &Value) -> Ses
     let session = &mut overview.sessions[at];
     // A resumed chat has no live title until the harness names it: keep the saved one.
     if !event.title.is_empty() { session.title = event.title; }
-    session.updated_at = event.updated_at;
+    // No date means nobody has talked in the chat here: opening it leaves the row where it was.
+    if event.updated_at.is_some() { session.updated_at = event.updated_at; }
     if event.message_count.is_some() { session.message_count = event.message_count; }
     if event.disposed == Some(true) {
         session.status = Some(awui_client::ChatStatus::Disposed);
@@ -141,6 +142,12 @@ mod tests {
         disposed["status"] = json!("disposed");
         let idle = merge_session_overview(&worked.overview, &disposed);
         assert_eq!(idle.overview.sessions[0].inbox, Some(true));
+    }
+
+    #[test]
+    fn an_undated_event_leaves_the_rows_date() {
+        let opened = merge_session_overview(&overview(), &event(None));
+        assert_eq!(opened.overview.sessions[0].updated_at.as_deref(), Some("2026-01-01T00:00:00.000Z"));
     }
 
     #[test]

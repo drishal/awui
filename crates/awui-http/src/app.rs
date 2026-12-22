@@ -2565,7 +2565,18 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
             let hidden_ids = adapter.hidden_session_ids();
             for session in history {
                 let id = format!("{}:{}", adapter.id(), session.native_id);
-                if live.contains(&id) || state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || hidden_ids.contains(&session.native_id) {
+                if live.contains(&id) {
+                    // The live row wins, but a chat only opened here has no date of its own:
+                    // it keeps the saved session's, so opening never moves a row.
+                    if let Some(at) = session.updated_at
+                        && state.chats().live_for(adapter.id(), &session.native_id).is_some_and(|chat| chat.talked_at().is_none())
+                        && let Some(row) = sessions.iter_mut().find(|row| row["id"] == id.as_str())
+                    {
+                        row["updatedAt"] = json!(awui_harness::chats::iso_of(at));
+                    }
+                    continue;
+                }
+                if state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || hidden_ids.contains(&session.native_id) {
                     continue;
                 }
                 // The project is the session's own folder, which is the workspace a person
