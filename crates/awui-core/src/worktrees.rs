@@ -277,7 +277,7 @@ async fn ignore_control_area(root: &Path) -> std::io::Result<()> {
     let control = root.join(".awui");
     tokio::fs::create_dir_all(&control).await?;
     match tokio::fs::OpenOptions::new().write(true).create_new(true).open(control.join(".gitignore")).await {
-        Ok(mut file) => { use tokio::io::AsyncWriteExt; file.write_all(b"*\n").await },
+        Ok(mut file) => { use tokio::io::AsyncWriteExt; file.write_all(b"*\n").await?; file.flush().await },
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error),
     }
