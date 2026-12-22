@@ -747,6 +747,12 @@ fn rate_limits_account(snapshot: &Value) -> Value {
     })
 }
 
+/// When a thread was last talked in. Codex moves `updatedAt` whenever a thread is resumed (it records the
+/// settings it applied), so a chat only opened would jump to Today; `recencyAt` moves with its turns.
+fn thread_date(thread: &Value) -> Option<i64> {
+    ["recencyAt", "updatedAt", "createdAt"].iter().find_map(|key| thread.get(*key).and_then(Value::as_i64).filter(|at| *at > 0)).map(|at| at * 1000)
+}
+
 fn native_rollout_rows(sessions_dir: &Path, limit: usize) -> Vec<SessionRow> {
     let mut rows = crate::codex_transcript::numeric_paths(sessions_dir).into_iter().filter_map(|file| {
         let stamp = file.metadata().and_then(|metadata| metadata.modified()).ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map(|time| time.as_millis() as i64);
@@ -1174,8 +1180,7 @@ impl Adapter for CodexAdapter {
             let cwd = thread.get("cwd").and_then(Value::as_str).map(str::to_string).or_else(|| thread.get("environments").and_then(Value::as_array).into_iter().flatten().find_map(|environment| environment.get("cwd").and_then(Value::as_str).map(str::to_string)))?;
             if !roots.is_empty() && !roots.iter().any(|root| Path::new(&cwd).starts_with(root)) { return None; }
             let title = one_line(thread.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).or_else(|| thread.get("preview").and_then(Value::as_str)).unwrap_or("Untitled"));
-            let at = thread.get("updatedAt").or_else(|| thread.get("recencyAt")).or_else(|| thread.get("createdAt")).and_then(Value::as_i64).map(|at| at * 1000);
-            Some(SessionRow { native_id, title, cwd: Some(cwd), updated_at: at })
+            Some(SessionRow { native_id, title, cwd: Some(cwd), updated_at: thread_date(thread) })
         }).collect()
     }
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
@@ -1308,6 +1313,14 @@ fn child_env(own: &awui_core::user_config::EnvMap, options: &OpenChat) -> Vec<(S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_is_dated_by_its_turns_not_by_being_opened() {
+        assert_eq!(thread_date(&json!({"createdAt": 10, "updatedAt": 900, "recencyAt": 20})), Some(20_000));
+        assert_eq!(thread_date(&json!({"createdAt": 10, "updatedAt": 900, "recencyAt": null})), Some(900_000));
+        assert_eq!(thread_date(&json!({"createdAt": 10})), Some(10_000));
+        assert_eq!(thread_date(&json!({})), None);
+    }
 
     #[tokio::test]
     async fn a_detached_chat_settles_a_prompt_instead_of_running_for_good() {
