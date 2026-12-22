@@ -1262,15 +1262,16 @@ fn write_session(target: &Path, body: &str) -> Result<(), String> {
 type Spawned = (Child, ChildStdin, std::process::ChildStdout);
 
 fn spawn_child(program: &str, args: &[String], cwd: &Path, env: &[(String, String)]) -> std::io::Result<Spawned> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .current_dir(cwd)
         .env_clear()
         .envs(env.iter().cloned())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    let mut child = awui_core::process::spawn_kept(command)?;
     let stdout = child.stdout.take().expect("stdout is piped");
     let stdin = child.stdin.take().expect("stdin is piped");
     Ok((child, stdin, stdout))

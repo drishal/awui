@@ -420,7 +420,13 @@ async fn launch_browser(launch_limit: Duration) -> Result<BrowserHandle, DriverE
             Ok(())
         });
     }
-    let mut child = match command.spawn() {
+    // The signal above follows the thread that started the child, so that thread must be one that never ends.
+    let runtime = tokio::runtime::Handle::current();
+    let started = awui_core::process::on_spawner(move || {
+        let _entered = runtime.enter();
+        command.spawn()
+    });
+    let mut child = match started {
         Ok(child) => child,
         Err(error) => {
             let _ = std::fs::remove_dir_all(&profile);

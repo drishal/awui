@@ -241,7 +241,7 @@ impl Server {
         }
         command.env("OPENCODE_SERVER_PASSWORD",&password)
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = command.spawn().ok()?;
+        let mut child = awui_core::process::spawn_kept(command).ok()?;
         let mut stdout = child.stdout.take()?;
         let (reported, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

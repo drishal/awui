@@ -74,3 +74,63 @@ fn kill_descendants(pid: u32) {
 fn kill_descendants(pid: u32) {
     let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
 }
+
+/// Start a long-lived child from the one thread that never ends. Linux ties a child's "parent died"
+/// signal (`PR_SET_PDEATHSIG`) to the *thread* that started it, not to the process, and tokio retires
+/// an idle blocking thread after ten seconds. Grok sets that signal for itself, so a chat opened from
+/// a pool thread lost its agent a few seconds after the first answer; any CLI may do the same.
+pub fn on_spawner<T: Send + 'static>(start: impl FnOnce() -> T + Send + 'static) -> T {
+    type Job = Box<dyn FnOnce() + Send>;
+    static SPAWNER: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> = std::sync::OnceLock::new();
+    let spawner = SPAWNER.get_or_init(|| {
+        let (jobs, queue) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new().name("awui-spawner".to_string()).spawn(move || {
+            for job in queue {
+                // One caller's panic is its own: the thread every later child depends on goes on.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            }
+        }).expect("the spawner thread starts");
+        jobs
+    });
+    let (answer, answered) = std::sync::mpsc::sync_channel(1);
+    spawner.send(Box::new(move || { let _ = answer.send(start()); })).expect("the spawner thread lives as long as the process");
+    answered.recv().expect("starting a child does not panic")
+}
+
+/// `Command::spawn`, from that thread.
+pub fn spawn_kept(mut command: std::process::Command) -> std::io::Result<std::process::Child> {
+    on_spawner(move || command.spawn())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn children_are_started_by_one_thread_that_outlives_its_callers() {
+        let id = || on_spawner(|| std::thread::current().id());
+        let first = std::thread::spawn(id).join().unwrap();
+        let second = std::thread::spawn(id).join().unwrap();
+        assert_eq!(first, second);
+        assert_ne!(first, std::thread::current().id());
+    }
+
+    /// What Grok does: a child that asks to be told when the thread that started it ends.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_with_a_parent_death_signal_survives_the_thread_that_asked_for_it() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::thread::spawn(|| {
+            let mut command = std::process::Command::new("sleep");
+            command.arg("30");
+            // SAFETY: prctl is async-signal-safe and touches only the new child.
+            unsafe { command.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
+            spawn_kept(command).unwrap()
+        }).join().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let alive = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(alive);
+    }
+}
