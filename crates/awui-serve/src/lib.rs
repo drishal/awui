@@ -407,22 +407,28 @@ fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessSta
     rows
 }
 
-/// The web bundle: `AWUI_WEB_DIR`, else a `dist/web` folder in the working directory
-/// with a built shell, else the copy this binary carries.
-/// Write embedded extension sources without replacing an older or locally modified copy.
+/// Write this binary's extension sources into the state folder, where Pi and omp load them from. A copy that differs
+/// is an older awui's: kept, it would run last month's extension against today's server. (An extension of one's own
+/// goes in `AWUI_EXTENSIONS_DIR`, which is never written.)
 fn materialize_extensions(state_dir: &Path) {
     let dir = state_dir.join("extensions");
     let _ = std::fs::create_dir_all(&dir);
     for (name,bytes) in embedded_extensions::EMBEDDED_EXTENSIONS {
         let target = dir.join(name);
-        if target.exists() { continue }
-        // create_new keeps an operator's extension edit intact, and 0600 keeps the file private.
-        #[cfg(unix)] {
-            use std::os::unix::fs::OpenOptionsExt;
+        if std::fs::read(&target).is_ok_and(|current| current == *bytes) { continue }
+        // Renamed into place, so a chat starting now never loads half a file; 0600 keeps it private.
+        let partial = dir.join(format!("{name}.{}.tmp",std::process::id()));
+        let written = (|| {
             use std::io::Write as _;
-            if let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&target) {
-                let _ = file.write_all(bytes);
-            }
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)] std::os::unix::fs::OpenOptionsExt::mode(&mut options,0o600);
+            options.open(&partial)?.write_all(bytes)?;
+            std::fs::rename(&partial,&target)
+        })();
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&partial);
+            eprintln!("awui: could not update {}: {error}",target.display());
         }
     }
 }
@@ -431,6 +437,8 @@ mod embedded_extensions {
     include!(concat!(env!("OUT_DIR"), "/extensions_embed.rs"));
 }
 
+/// The web bundle: `AWUI_WEB_DIR`, else a `dist/web` folder in the working directory
+/// with a built shell, else the copy this binary carries.
 fn web_assets() -> WebAssets {
     let disk = std::env::var_os("AWUI_WEB_DIR").map(PathBuf::from).filter(|dir| dir.join("index.html").is_file()).or_else(|| {
         let dir = PathBuf::from("dist").join("web");
@@ -473,6 +481,19 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_extension_in_the_state_folder_is_replaced_at_start() {
+        let state = std::env::temp_dir().join(format!("awui-extensions-{}",std::process::id()));
+        std::fs::create_dir_all(state.join("extensions")).unwrap();
+        std::fs::write(state.join("extensions/render-html.ts"),"// last month's").unwrap();
+        materialize_extensions(&state);
+        for (name,bytes) in embedded_extensions::EMBEDDED_EXTENSIONS {
+            assert_eq!(std::fs::read(state.join("extensions").join(name)).unwrap(),*bytes,"{name}");
+        }
+        assert_eq!(std::fs::read_dir(state.join("extensions")).unwrap().count(),embedded_extensions::EMBEDDED_EXTENSIONS.len(),"no partial file is left");
+        let _ = std::fs::remove_dir_all(&state);
+    }
 
     #[test]
     fn iso_timestamps_read_as_utc() {
