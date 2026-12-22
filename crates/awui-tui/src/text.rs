@@ -48,65 +48,47 @@ pub fn wrap(parts: &[Cell], limit: usize) -> Vec<Vec<Cell>> { wrap_indented(part
 /// Reserve the continuation indent inside each row so a long answer never
 /// outruns the terminal. `indent = 0` leaves all existing rows unchanged.
 pub fn wrap_indented(parts: &[Cell], limit: usize, indent: usize) -> Vec<Vec<Cell>> {
-    let indent = indent.min(limit.saturating_sub(1));
     if limit == 0 { return Vec::new(); }
+    let indent = indent.min(limit - 1);
     let mut lines: Vec<Vec<Cell>> = Vec::new();
     let mut current: Vec<Glyph> = Vec::new();
-    let mut used = 0;
-    let mut first_row = true;
-    let push = |lines: &mut Vec<Vec<Cell>>, current: &mut Vec<Glyph>, used: &mut usize, first_row: &mut bool| {
-        let replace = std::mem::take(current);
-        if replace.is_empty() && *used == 0 { lines.push(Vec::new()); return; }
-        let replace = replace.into_iter().skip(if lines.is_empty() { 0 } else { indent }).collect::<Vec<_>>();
-        if replace.is_empty() { return; }
-        let mut output = row(&replace);
-        if indent > 0 && !*first_row { output.insert(0, span(&" ".repeat(indent), Role::Muted)); }
+    // An empty row stays empty: padding it would only add cells nobody sees.
+    let push = |lines: &mut Vec<Vec<Cell>>, glyphs: &[Glyph]| {
+        let mut output = row(glyphs);
+        if indent > 0 && !lines.is_empty() && !output.is_empty() { output.insert(0, span(&" ".repeat(indent), Role::Muted)); }
         lines.push(output);
-        *current = (0..indent).map(|_| Glyph { ch: ' ', role: Role::Muted, bold: false, link: None }).collect();
-        *used = indent;
-        *first_row = false;
     };
+    let measure = |glyphs: &[Glyph]| glyphs.iter().map(|glyph| UnicodeWidthChar::width(glyph.ch).unwrap_or(0)).sum::<usize>();
     for part in parts {
         for character in part.text.chars() {
-            let role = part.role;
-            let bold = part.bold;
-            if character == '\n' { push(&mut lines, &mut current, &mut used, &mut first_row); continue; }
-            for ch in if character == '\t' { vec![' '; 4] } else if character.is_control() { vec![' '; 1] } else { vec![character] } {
-                let glyph = Glyph { ch, role, bold, link: part.link.clone() };
-                let w = UnicodeWidthChar::width(ch).unwrap_or(0);
-                if used + w <= limit { current.push(glyph); used += w; continue; }
-                // The indentation is not a word boundary. A partial word never
-                // disappears between rows even when the continuation is indented.
-                let at_space = current.iter().enumerate().rposition(|(index, glyph)| index >= if first_row { 0 } else { indent } && glyph.ch == ' ');
-                if ch == ' ' { push(&mut lines, &mut current, &mut used, &mut first_row); continue; }
-                if let Some(boundary) = at_space {
-                    let remainder = current.split_off(boundary + 1);
-                    current.truncate(boundary);
-                    while current.len() > indent && current.last().is_some_and(|glyph| glyph.ch == ' ') { current.pop(); }
-                    push(&mut lines, &mut current, &mut used, &mut first_row);
-                    let padding = (0..indent).map(|_| Glyph { ch: ' ', role: Role::Muted, bold: false, link: None }).collect();
-                    current = padding;
-                    used = indent;
-                    for glyph in remainder {
-                        let width = UnicodeWidthChar::width(glyph.ch).unwrap_or(0);
-                        if glyph.ch != ' ' { current.push(glyph); used += width; }
+            if character == '\n' { push(&mut lines, &std::mem::take(&mut current)); continue; }
+            for _ in 0..if character == '\t' { 4 } else { 1 } {
+                let ch = if character.is_control() { ' ' } else { character };
+                let room = if lines.is_empty() { limit } else { limit - indent };
+                if measure(&current) + UnicodeWidthChar::width(ch).unwrap_or(0) > room {
+                    if ch == ' ' { push(&mut lines, &std::mem::take(&mut current)); continue; }
+                    // Leading spaces are not a word boundary, so a long word after them breaks where it is.
+                    let word = current.iter().position(|glyph| glyph.ch != ' ').unwrap_or(0);
+                    let rest = match current.iter().rposition(|glyph| glyph.ch == ' ').filter(|at| *at > word) {
+                        Some(at) => { let rest = current.split_off(at + 1); while current.last().is_some_and(|glyph| glyph.ch == ' ') { current.pop(); } rest }
+                        None => Vec::new(),
+                    };
+                    push(&mut lines, &current);
+                    current = rest;
+                    // A word that filled the wider first row can be too long for an indented one.
+                    while measure(&current) + UnicodeWidthChar::width(ch).unwrap_or(0) > limit - indent && !current.is_empty() {
+                        let mut fit = current.len();
+                        while fit > 1 && measure(&current[..fit]) > limit - indent { fit -= 1; }
+                        let tail = current.split_off(fit);
+                        push(&mut lines, &current);
+                        current = tail;
                     }
-                    if used + w <= limit { current.push(glyph); used += w; }
-                    else if used == indent { push(&mut lines, &mut current, &mut used, &mut first_row); }
-                } else {
-                    push(&mut lines, &mut current, &mut used, &mut first_row);
-                    current.push(glyph);
-                    used += w;
                 }
+                current.push(Glyph { ch, role: part.role, bold: part.bold, link: part.link.clone() });
             }
         }
     }
-    if !current.is_empty() || lines.is_empty() {
-        let output_start = if lines.is_empty() { 0 } else { indent };
-        let mut output = row(&current[output_start.min(current.len())..]);
-        if indent > output_start { output.insert(0, span(&" ".repeat(indent), Role::Muted)); }
-        lines.push(output);
-    }
+    if !current.is_empty() || lines.is_empty() { push(&mut lines, &current); }
     lines
 }
 
@@ -148,5 +130,8 @@ mod tests {
         assert!(plain[1].starts_with("  "), "{plain:?}");
         assert!(rows.iter().all(|row| row.iter().map(|cell| width(&cell.text)).sum::<usize>() <= 12), "{plain:?}");
         assert_eq!(plain.join(" ").split_whitespace().collect::<Vec<_>>(), vec!["one","two","three","four","five","six"]);
+        let long = wrap_indented(&[span("a abcdefghijk1234567", Role::Text)], 12, 4);
+        let long = long.iter().map(|row| row.iter().map(|cell| cell.text.trim()).collect::<String>()).collect::<Vec<_>>();
+        assert_eq!(long.concat(), "aabcdefghijk1234567", "{long:?}");
     }
 }
