@@ -2,7 +2,7 @@
 // preview): a short rest of the mouse (or keyboard focus) before it shows, a
 // scroll or a press that takes it away again, and a place that keeps it inside
 // the window. The placement is pure so it can be tested without a browser.
-import { useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 export type CardSide = "right" | "below";
 
@@ -99,6 +99,9 @@ export function cardRest(delay: number, open: (el: Element) => void, close: () =
   };
 }
 
+/** Whether the pointer or the keyboard focus is on `el` right now. */
+const restsOn = (el: Element): boolean => el.isConnected && (el.matches(":hover") || el.contains(document.activeElement));
+
 /**
  * The anchor's rect once the pointer (or focus) has rested for `delay` ms,
  * else null. `show(element)` starts the wait, `hide()` ends it and `hold()`
@@ -109,12 +112,24 @@ export function cardRest(delay: number, open: (el: Element) => void, close: () =
  */
 export function useHoverCard(delay: number, key: string | null = null, warm?: CardWarmth) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
-  const card = useMemo(() => cardRest(delay, (el) => setAnchor(el.getBoundingClientRect()), () => setAnchor(null), key, warm), [delay, key, warm]);
+  const on = useRef<Element | null>(null);
+  const card = useMemo(() => cardRest(delay, (el) => {
+    // The list can reorder under a still pointer, and a node that is moved gets no leave: by now it may be elsewhere.
+    if (!restsOn(el)) return;
+    on.current = el;
+    setAnchor(el.getBoundingClientRect());
+  }, () => setAnchor(null), key, warm), [delay, key, warm]);
   useEffect(() => () => card.clear(), [card]);
   useEffect(() => {
     if (!anchor) return;
+    // The same missing leave once the card is up: the pointer turning up anywhere else is what says it left.
+    const over = () => { if (on.current && !restsOn(on.current)) card.clear(); };
     window.addEventListener("scroll", card.clear, { capture: true, passive: true });
-    return () => window.removeEventListener("scroll", card.clear, { capture: true });
+    window.addEventListener("pointerover", over, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("scroll", card.clear, { capture: true });
+      window.removeEventListener("pointerover", over, { capture: true });
+    };
   }, [anchor, card]);
   return { anchor, show: card.rest, hold: card.hold, hide: card.leave };
 }

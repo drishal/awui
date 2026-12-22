@@ -370,6 +370,36 @@ test("the harness title is its name and chevron, and its own label", async ({ pa
   await expect(head).toHaveCSS("font-weight", "500");
 });
 
+test("the hover card follows the row that a finished chat brings under a still pointer", async ({ page, request }) => {
+  const root = process.env.AWUI_E2E_ROOT as string;
+  const ws = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/alpha` } })).json()) as { id: string };
+  const tag = `shuffle ${Date.now().toString(36)}`;
+  const say = (id: string, text: string) => request.post(`/api/chats/${id}/messages`, { data: { text, mode: "normal" } });
+  const start = async (text: string) => {
+    const { chatId } = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
+    await say(chatId, text);
+    return chatId;
+  };
+  await signInAndOpen(page);
+  await showSidebar(page);
+  await page.getByRole("searchbox", { name: "Search sessions" }).fill(tag);
+  const rows = page.locator(".sidebar .flat-group .session-item");
+  const older = await start(`${tag} older`);
+  await expect(rows).toHaveCount(1, { timeout: 20_000 });
+  await start(`${tag} newer`);
+  await expect(rows).toHaveCount(2, { timeout: 20_000 });
+  await expect(rows.first()).toContainText("newer");
+  await rows.first().hover();
+  const card = page.locator(".session-card");
+  await expect(card).toContainText(`${tag} newer`);
+  // The older chat answers again and takes the top place. The mouse has not moved, and the card says the row it is on.
+  // Its first answer may still be arriving, and a message is refused until that is over.
+  await expect.poll(async () => (await say(older, "once more")).ok()).toBe(true);
+  await expect(rows.first()).toContainText("older", { timeout: 20_000 });
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText(`${tag} older`);
+});
+
 test("the list's bottom fade is a scrim under the rows, and the list masks nothing", async ({ page, request }) => {
   const root = process.env.AWUI_E2E_ROOT as string;
   // Its own rows: 14, so the list scrolls and its page leaves a fold — the control that measured 1.35:1

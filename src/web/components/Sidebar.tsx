@@ -114,6 +114,8 @@ const RowActions = createContext<{
 const HOVER_WARM_MS = 90;
 /** How long the mouse rests on a row before its hover card shows. */
 const HOVER_CARD_MS = 500;
+/** The row the mouse is on, so moving between its own parts is not another arrival. */
+let pointedRow: Element | null = null;
 
 /** A rule between a menu's groups: five short tasks read faster than thirteen flat actions. */
 function MenuSeparator() {
@@ -628,15 +630,19 @@ const SessionRow = memo(function SessionRow({
           holdCard();
           if (e.pointerType === "mouse" && (e.button === 0 || e.button === 1)) warm(s, "press");
         }}
-        onPointerEnter={(e) => {
-          if (e.pointerType !== "mouse") return;
+        // Over, not enter: when a chat finishing reorders the list under a still pointer, the row that arrives there
+        // gets an over whose other end is the moved node, and React makes no enter of it.
+        onPointerOver={(e) => {
+          if (e.pointerType !== "mouse" || pointedRow === e.currentTarget) return;
+          pointedRow = e.currentTarget;
           window.clearTimeout(hover.current);
           hover.current = window.setTimeout(() => warm(s, "hover"), HOVER_WARM_MS);
           setCardSide("right");
           if (markable) showCard(e.currentTarget);
           else hideCard();
         }}
-        onPointerLeave={() => {
+        onPointerLeave={(e) => {
+          if (pointedRow === e.currentTarget) pointedRow = null;
           window.clearTimeout(hover.current);
           hideCard();
         }}
