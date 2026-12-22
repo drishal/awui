@@ -1,7 +1,7 @@
 // The primary-agent selector in a real OpenCodeAdapter chat: its choices, API
 // effects and the phone sheet. Model inference is still the scripted fixture.
 import { test, expect, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { signInAndOpen, openCodeChat, newChat, chooseHarness } from "./helpers.js";
 
 
@@ -440,10 +440,13 @@ test("the model listbox keeps keyboard focus separate from the actually selected
 test("OpenCode's thinking default is a named stop with a real way back", async ({ page }) => {
   const chatId = await openCodeChat(page);
   // The fixture counts model writes for the whole server; measure this test's own writes.
-  const modelSetBefore = fixture().modelSet;
+  // The stand-in writes its state file on the first change, so a run of this test alone starts without one.
+  const modelSetBefore = existsSync(process.env.AWUI_OPENCODE_STATE as string) ? fixture().modelSet : 0;
   const think = page.getByTestId("thinking-picker");
   await page.getByRole("textbox", { name: "Message" }).fill("ticking");
   await page.getByRole("button", { name: "Send", exact: true }).click();
+  // The answer first: a chat reads "Idle" before its run begins too, and it has no native session until then.
+  await expect(page.getByTestId("answer").last()).toContainText("Echo: ticking", { timeout: 15_000 });
   await expect(page.getByTestId("chat-status")).toHaveText("Idle");
   const session = await (await page.request.get(`/api/chats/${chatId}`)).json();
   expect(session.sessionId).toMatch(/^opencode:ses_/);
@@ -583,6 +586,8 @@ test("the phone shows the full summary with non-overlapping 44px core controls",
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await expect(page.getByTestId("answer").last()).toContainText("Echo: ticking", { timeout: 15_000 });
     await expect(page.getByTestId("config-chip")).toContainText("Fast Free · Build · Default");
+    // The ring arrives with the first usage figures, just after the answer.
+    await expect(page.locator(".composer-card .context-ring")).toBeVisible();
     const boxes = await page.locator(".composer-card").evaluate((card) => [...card.querySelectorAll<HTMLElement>(".composer-attach,.composer-input,.composer-config-chip,.context-ring,.round-btn")].map((el) => {
       const r = el.getBoundingClientRect();
       return { name: el.className, width: r.width, height: r.height, left: r.left, right: r.right, owned: el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) };
