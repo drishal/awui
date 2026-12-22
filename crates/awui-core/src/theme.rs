@@ -447,6 +447,18 @@ impl ThemeInfo {
     }
 }
 
+/// `log` for a line that is news: every page load reads the theme, and would repeat it.
+fn say_once(line: &str, log: &dyn Fn(&str)) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut said) = SAID.lock() else { return log(line) };
+    if said.iter().any(|before| before == line) { return }
+    // A person editing their scheme makes many; the oldest may be said again.
+    if said.len() == 32 { said.remove(0); }
+    said.push(line.to_string());
+    drop(said);
+    log(line);
+}
+
 /// A scheme's info, logging the roles whose contrast was raised.
 pub fn scheme_info(scheme: &Scheme, log: &dyn Fn(&str)) -> ThemeInfo {
     let (vars, adjusted) = build_theme_vars(scheme);
@@ -669,7 +681,7 @@ impl ThemeStore {
         }
         match std::fs::read_to_string(&real) {
             Ok(text) => match parse_scheme(&text) {
-                Ok(scheme) => scheme_info(&scheme, log),
+                Ok(scheme) => scheme_info(&scheme, &|line| say_once(line, log)),
                 Err(error) => Self::log_none(log, Some(format!("theme file rejected: {error}"))),
             },
             Err(_) => Self::log_none(log, Some("theme file is not readable".to_string())),
@@ -699,7 +711,7 @@ impl ThemeStore {
         }
         let text = std::fs::read_to_string(&real).ok()?;
         match parse_scheme(&text) {
-            Ok(scheme) => Some(scheme_info(&scheme, log).with_scheme(Some(id.to_string()))),
+            Ok(scheme) => Some(scheme_info(&scheme, &|line| say_once(line, log)).with_scheme(Some(id.to_string()))),
             Err(error) => Some(ThemeInfo {
                 problem: Some(error.0),
                 ..ThemeInfo::none(None)
