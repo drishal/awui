@@ -269,6 +269,7 @@ export function SidePane({
                 onRestore={() => undefined}
                 onSend={(text) => void actions?.send(text, "normal")}
                 asking={chat.pending.length > 0}
+                dock={actions !== null}
                 pane="side"
                 onOpenChat={onOpenChat}
                 promptActions={{

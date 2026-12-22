@@ -10,16 +10,18 @@
    column's floor (the composer measures itself into --dock-h on the column), the thread keeps that much room under
    its last line so a row at rest still clears the dock, and the floor's own fade (::after) dissolves the text into
    the page over the 32px above the dock's top, then holds the page solid behind the dock's cards. It stops short of
-   the scrollbar, which keeps its whole track, and takes no pointer. The composer stands over it (z3). */
-.conversation-wrap:has(~ .composer:not(.is-hero)) {
+   the scrollbar, which keeps its whole track, and takes no pointer. The composer stands over it (z3).
+   `has-dock` and `has-sticky` are set by Conversation, not asked with :has(): a :has() anchored this high made
+   every row that arrived in the transcript restyle the whole chat. */
+.conversation-wrap.has-dock {
   margin-bottom: calc(-1 * var(--dock-h, 0px));
 }
 
-.conversation-wrap:has(~ .composer:not(.is-hero)) .thread {
+.conversation-wrap.has-dock .thread {
   padding-bottom: calc(6px + var(--dock-h, 0px));
 }
 
-.conversation-wrap:has(~ .composer:not(.is-hero))::after {
+.conversation-wrap.has-dock::after {
   content: "";
   position: absolute;
   right: 10px;
@@ -54,7 +56,7 @@
 
 /* With the opaque sticky prompt mounted, start below its STICKY_BAR_PX height: the fade then belongs to its edge,
    not to the next prompt under it. The bar-less rule stays at the scroll area's edge. Height matches the two-row fade. */
-.conversation-wrap:has(.sticky-prompt)::before {
+.conversation-wrap.has-sticky::before {
   top: 32px;
   height: 40px;
   background: linear-gradient(to bottom, var(--bg) 8px, transparent);

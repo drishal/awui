@@ -1659,6 +1659,7 @@ export function Conversation({
   onReview,
   onActiveChapter,
   chapterJump = null,
+  dock = true,
 }: {
   chatId: string;
   items: ChatItem[];
@@ -1705,6 +1706,8 @@ export function Conversation({
   onActiveChapter?: (id: string | null) => void;
   /** Jump to this chapter's prompt: a card row in the Active work panel; each new `nonce` jumps again. */
   chapterJump?: { id: string; nonce: number } | null;
+  /** A composer stands under it: the transcript runs on beneath the dock and fades out there. */
+  dock?: boolean;
 }) {
   const [arrivals] = useState(() => new Arrivals());
   arrivals.update(chatId, items);
@@ -2132,10 +2135,11 @@ export function Conversation({
     clearPaint();
   };
   useEffect(() => () => clearPaint(), [clearPaint]);
+  const stickyShown = find === null && turns.some((turn) => turn.id === reading.sticky && turn.prompt !== null);
   const step = (by: 1 | -1) => setFind((f) => (f ? { ...f, current: stepMatch(f.current, ranges.current.length, by) } : f));
 
   return (
-    <div className="conversation-wrap" ref={wrap}>
+    <div className={`conversation-wrap${dock ? " has-dock" : ""}${stickyShown ? " has-sticky" : ""}${asking ? " is-asking" : ""}`} ref={wrap}>
       {find ? (
         <div className="find-bar" role="search" aria-label="Find in chat">
           <IconSearch size={13} />

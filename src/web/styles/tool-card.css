@@ -84,20 +84,21 @@
 }
 
 /* While an approval waits, the user is the bottleneck, not the model: the run's own motion settles to one quiet
-   count, and the approval's edge is the only thing left moving. The transcript reaches the composer's state through
-   the pane (a prop would have to cross every fold), and the card's label leaves its shimmer to its phase. */
-.chat-body:has(.approval-card) .process-card.is-live .process-label .phase {
+   count, and the approval's edge is the only thing left moving. Conversation marks its wrap while
+   something is asked (a prop would have to cross every fold, and a :has() on the pane restyled all of it for every
+   row that arrived), and the card's label leaves its shimmer to its phase. */
+.conversation-wrap.is-asking .process-card.is-live .process-label .phase {
   background: none;
   color: var(--text);
   animation: none;
 }
 
-.chat-body:has(.approval-card) .process-card.is-live .process-time .roll {
+.conversation-wrap.is-asking .process-card.is-live .process-time .roll {
   background: none;
   animation: none;
 }
 
-.chat-body:has(.approval-card) .process.is-live:not(.process-card) .process-label {
+.conversation-wrap.is-asking .process.is-live:not(.process-card) .process-label {
   background: none;
   color: var(--text-2);
   animation: none;
