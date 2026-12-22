@@ -258,12 +258,7 @@ async fn roster(state: &AppState) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
     let mut seen: HashSet<String> = HashSet::new();
     let mut workspaces: HashMap<String, Option<WorkspaceInfo>> = HashMap::new();
 
-    let roots: Vec<PathBuf> = state
-        .config()
-        .workspace_roots
-        .iter()
-        .filter_map(|root| std::fs::canonicalize(root).ok())
-        .collect();
+    let roots: Vec<PathBuf> = state.canonical_workspace_roots().to_vec();
     let adapters: Vec<Arc<dyn Adapter>> = state
         .adapters()
         .into_iter()

@@ -180,6 +180,9 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     };
     options.orchestration = Some(awui_http::orchestration::OrchestrationService::open(options.chats.clone(), options.adapters.clone(), &config.state_dir, address.port(), std::sync::Arc::new(service_settings), options.log.clone()).await.map_err(|error|ServeError::new(format!("awui: orchestration could not start: {error}")))?);
     let (router, app_state) = build_app(options, invites, boards, prompts);
+    // Warm the saved-session listing off the startup path: the first sidebar request then
+    // meets warm folds instead of paying the cold parse of every harness store.
+    awui_http::app::warm_session_listings(&app_state);
     // Arm linked computers only after the router owns AppState; absent config keeps the socket closed.
     if let Some(settings)=awui_http::computers::LinkSettings::resolve(app_state.user_config().as_ref().map(|read|&read.config)).await.map_err(ServeError::new)? {
         let computers=awui_http::computers::Computers::open(app_state.clone(),settings).map_err(ServeError::new)?;

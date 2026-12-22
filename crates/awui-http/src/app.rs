@@ -93,6 +93,13 @@ struct Inner {
     prompts: SavedPrompts,
     security: Arc<Security>,
     compression: CompressionCache,
+    /// Canonical workspace roots, resolved once at startup; a listing must not re-stat
+    /// the roots on every request.
+    canonical_roots: Vec<std::path::PathBuf>,
+    /// Serializes the check-and-create of a resumed session, so two concurrent opens of
+    /// one session attach to one writer instead of spawning a second child (one live
+    /// writer per native session).
+    resume_lock: tokio::sync::Mutex<()>,
     build: String,
     pressure: SharedPressure,
     idempotency: Idempotency,
@@ -276,6 +283,7 @@ impl AppState {
                 initial_adapters.push(Arc::new(awui_harness::acp::AcpAdapter::from_agent(agent, &options.config.home, &options.config.state_dir)));
             }
         }
+        let canonical_roots: Vec<std::path::PathBuf> = options.config.workspace_roots.iter().filter_map(|root| std::fs::canonicalize(root).ok()).collect();
         let state = Self {
             inner: Arc::new(Inner {                options,
                 adapters: std::sync::RwLock::new(initial_adapters),
@@ -291,6 +299,8 @@ impl AppState {
                 prompts,
                 security,
                 compression: CompressionCache::new(),
+                canonical_roots,
+                resume_lock: tokio::sync::Mutex::new(()),
                 build,
                 pressure: SharedPressure::new(),
                 idempotency: Idempotency::new(),
@@ -497,6 +507,16 @@ impl AppState {
 
     pub fn compression(&self) -> &CompressionCache {
         &self.inner.compression
+    }
+
+    /// The workspace roots as canonicalized at startup, for session listings.
+    pub(crate) fn canonical_workspace_roots(&self) -> &[std::path::PathBuf] {
+        &self.inner.canonical_roots
+    }
+
+    /// The lock that makes resume check-and-create atomic (see Inner::resume_lock).
+    pub(crate) fn resume_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.inner.resume_lock
     }
 
     pub fn pressure(&self) -> &SharedPressure {
@@ -1263,7 +1283,7 @@ async fn compress_api(State(state): State<AppState>, req: Request, next: Next) -
     };
     match state
         .compression()
-        .get(&key, encoding, Arc::new(collected.to_vec()), false)
+        .get(&key, encoding, collected.clone(), false)
         .await
     {
         Some(compressed) => {
@@ -1279,7 +1299,7 @@ async fn compress_api(State(state): State<AppState>, req: Request, next: Next) -
             parts
                 .headers
                 .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-            let body = Body::from(Bytes::from(compressed.as_ref().to_vec()));
+            let body = Body::from(compressed.as_ref().clone());
             Response::from_parts(parts, body)
         }
         None => Response::from_parts(parts, Body::from(collected)),
@@ -2407,6 +2427,25 @@ async fn read_checkout(folder: &std::path::Path) -> Option<Value> {
     }))
 }
 
+
+/// Warm the saved-session listing in the background right after startup, so the first
+/// sidebar request does not pay the cold parse of every harness store. Each adapter
+/// listing runs on a blocking worker and only fills its persisted fold progress; the
+/// answer is discarded and startup never waits for it. Unavailable harnesses are not
+/// warmed: warming one would start its shared server before anyone asked.
+pub fn warm_session_listings(state: &AppState) {
+    let roots = state.canonical_workspace_roots().to_vec();
+    if roots.is_empty() { return; }
+    let rows = state.harnesses();
+    let available: std::collections::HashSet<String> = rows.iter().filter(|row| row.available).map(|row| row.id.clone()).collect();
+    for adapter in state.adapters() {
+        if !available.contains(adapter.id()) { continue; }
+        let roots = roots.clone();
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || adapter.recent_sessions(&roots, 200)).await;
+        });
+    }
+}
 async fn list_sessions(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
@@ -2419,6 +2458,8 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
         _ => None,
     };
     let mut projects: Vec<WorkspaceInfo> = current.into_iter().collect();
+    // Project membership by id set: the per-row scan below was linear in open projects.
+    let mut project_ids: std::collections::HashSet<String> = projects.iter().map(|project| project.id.clone()).collect();
     let herdr_panes = match state.herdr() {
         Some(herdr) => herdr.by_session().await,
         None => std::collections::HashMap::new(),
@@ -2435,7 +2476,7 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
             continue;
         }
         let workspace = chat.workspace.clone();
-        if !projects.iter().any(|project| project.id == workspace.id) {
+        if project_ids.insert(workspace.id.clone()) {
             projects.push(workspace.clone());
         }
         let session_id = row["id"].as_str().unwrap_or("").to_string();
@@ -2471,12 +2512,7 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
     // The sessions each harness already has on disk, for projects inside a workspace root. A
     // live chat's row wins: the same session opened here is one row, not two. Each session's own
     // folder is a project row too, because that is what its `workspaceId` names.
-    let roots: Vec<std::path::PathBuf> = state
-        .config()
-        .workspace_roots
-        .iter()
-        .filter_map(|root| std::fs::canonicalize(root).ok())
-        .collect();
+    let roots: Vec<std::path::PathBuf> = state.canonical_workspace_roots().to_vec();
     if !roots.is_empty() {
         let live: std::collections::HashSet<String> = sessions
             .iter()
@@ -2493,9 +2529,11 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
         }
         while let Some(result) = listings.join_next().await {
             let Ok((adapter, history)) = result else { continue };
+            // Fetched once per adapter, not cloned per row.
+            let hidden_ids = adapter.hidden_session_ids();
             for session in history {
                 let id = format!("{}:{}", adapter.id(), session.native_id);
-                if live.contains(&id) || state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || adapter.hidden_session_ids().contains(&session.native_id) {
+                if live.contains(&id) || state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || hidden_ids.contains(&session.native_id) {
                     continue;
                 }
                 // The project is the session's own folder, which is the workspace a person
@@ -2504,7 +2542,7 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
                 // workspaces, so a folder named here but never opened answered "unknown_workspace".
                 let Some(cwd) = session.cwd.as_deref() else { continue };
                 let Some(workspace) = crate::session_discovery::workspace_for(&state, &mut opened, cwd).await else { continue };
-                if !projects.iter().any(|project| project.id == workspace.id) {
+                if project_ids.insert(workspace.id.clone()) {
                     projects.push(workspace.clone());
                 }
                 let mut row = json!({
@@ -2849,10 +2887,23 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     if reclaiming {
         state.handovers().take(session_id);
     }
-    if let Err(guard) = crate::resume_safety::check_lease(&state, adapter.as_ref(), native) {
-        return error_response(StatusCode::from_u16(guard.status).unwrap_or(StatusCode::CONFLICT),guard.code,&guard.message,None);
-    }
-    let history = adapter.history(std::path::Path::new(&workspace.path), native);
+    // Reading a saved transcript is synchronous file work, and the lease probe can wait
+    // on a harness subprocess: both run on a blocking worker, never an async one. A
+    // failed blocking read reads as no history, which the empty check below refuses.
+    let history = {
+        let reader = adapter.clone();
+        let probe_state = state.clone();
+        let cwd = std::path::PathBuf::from(&workspace.path);
+        let native_owned = native.to_string();
+        match tokio::task::spawn_blocking(move || {
+            if let Err(guard) = crate::resume_safety::check_lease(&probe_state, reader.as_ref(), &native_owned) { return Err(guard); }
+            Ok(reader.history(&cwd, &native_owned))
+        }).await {
+            Ok(Ok(history)) => history,
+            Ok(Err(guard)) => return error_response(StatusCode::from_u16(guard.status).unwrap_or(StatusCode::CONFLICT),guard.code,&guard.message,None),
+            Err(_) => Vec::new(),
+        }
+    };
     // A harness that replays a loaded session over the wire needs no file read here: its record
     // arrives as events, so an empty history is not a missing session.
     if history.is_empty() && !adapter.replays_on_open() {
@@ -2863,6 +2914,14 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
             None,
         );
     }
+    // A concurrent resume may have opened this session while the transcript was being
+    // read: attach to that writer. The lock makes this check-and-create atomic, so one
+    // native session never gets two live writers.
+    let _resume_guard = state.resume_lock().lock().await;
+    if let Some(chat) = state.chats().live_for(harness_id, native) {
+        resume_after_explicit_open(&state, &chat);
+        return Json(chat.snapshot_json()).into_response();
+    }
     let chat = if let Some(record) = side {
         state.side_chats().opened(&record.id);
         let chat = state.chats().create_side_read_only(adapter.as_ref(), workspace, Some(native), history);
@@ -2871,6 +2930,7 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     } else {
         state.chats().create_with(adapter.as_ref(), workspace, Some(native), history)
     };
+    drop(_resume_guard);
     attach_metadata(&state,&chat).await;
     resume_after_explicit_open(&state, &chat);
     (StatusCode::CREATED, Json(chat.snapshot_json())).into_response()
@@ -2960,11 +3020,20 @@ async fn restart_chat(State(state): State<AppState>, axum::extract::Path(id): ax
         return error_response(StatusCode::CONFLICT,"session_handed",&format!("This session was handed to a terminal ({command}); reclaim it before resuming it here"),None);
     }
     let workspace = old.workspace.clone();
-    let history = adapter.history(std::path::Path::new(&workspace.path), native);
+    // The transcript read runs on a blocking worker; the dispose-and-reopen below holds
+    // the resume lock, so a concurrent resume cannot slip a second writer between them.
+    let history = {
+        let reader = adapter.clone();
+        let cwd = std::path::PathBuf::from(&workspace.path);
+        let native_owned = native.to_string();
+        tokio::task::spawn_blocking(move || reader.history(&cwd, &native_owned)).await.unwrap_or_default()
+    };
+    let _resume_guard = state.resume_lock().lock().await;
     // The old child lets go of the session before another opens it: one live writer per session.
     old.dispose("Restarted");
     state.chats().remove(&old.chat_id);
     let chat = state.chats().create_with(adapter.as_ref(), workspace, Some(native), history);
+    drop(_resume_guard);
     attach_metadata(&state,&chat).await;
     Json(chat.snapshot_json()).into_response()
 }
@@ -4804,11 +4873,23 @@ async fn fork_chat(
     let Some(adapter) = state.adapter_for(&chat.harness_id) else { return error_response(StatusCode::NOT_FOUND,"unknown_harness","Unknown harness",None) };
     if !adapter.capabilities().supports_fork { return error_response(StatusCode::BAD_REQUEST,"unsupported",&format!("{} sessions cannot be forked",adapter.display_name()),None) }
     let Some(native_id) = chat.session_id().and_then(|session| session.strip_prefix(&format!("{}:",chat.harness_id)).map(str::to_string)) else { return error_response(StatusCode::CONFLICT,"not_started","This chat has no session to fork yet",None) };
-    let native_id = match adapter.fork_session(std::path::Path::new(&chat.workspace.path),&native_id,through as u32) {
-        Ok(id) => id,
-        Err(message) => return error_response(StatusCode::INTERNAL_SERVER_ERROR,"fork_failed",&message,None),
+    // Forking copies the session file and reads it back: synchronous file work, on a
+    // blocking worker, so a large session stalls no other request.
+    let forked = {
+        let reader = adapter.clone();
+        let cwd = std::path::PathBuf::from(&chat.workspace.path);
+        let source = native_id.clone();
+        match tokio::task::spawn_blocking(move || -> Result<(String, Vec<Value>), String> {
+            let forked_id = reader.fork_session(&cwd, &source, through as u32)?;
+            let history = reader.history(&cwd, &forked_id);
+            Ok((forked_id, history))
+        }).await {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(message)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR,"fork_failed",&message,None),
+            Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR,"fork_failed","The fork did not finish",None),
+        }
     };
-    let history = adapter.history(std::path::Path::new(&chat.workspace.path),&native_id);
+    let (native_id, history) = forked;
     let forked = state.chats().create_with(adapter.as_ref(),chat.workspace.clone(),Some(&native_id),history);
     (StatusCode::CREATED,Json(forked.snapshot_json())).into_response()
 }
@@ -6477,11 +6558,22 @@ async fn deliver_watch(state: &AppState, watch: &awui_core::pr_watches::PrWatch,
     if chat.is_none() {
         let ws = state.workspaces().get(&watch.workspace_id).await.map_err(|error| awui_core::pr_shared::Error::new(error.status, error.code, error.message))?;
         let adapter = state.adapter_for(&watch.harness_id).ok_or_else(|| awui_core::pr_shared::Error::new(404, "unknown_harness", "Unknown harness"))?;
-        let history = adapter.history(std::path::Path::new(&ws.path), native);
-        if history.is_empty() && !adapter.replays_on_open() {
+        // The transcript read is blocking file work; a chat opened meanwhile wins below.
+        let history = {
+            let reader = adapter.clone();
+            let cwd = std::path::PathBuf::from(&ws.path);
+            let native_owned = native.to_string();
+            tokio::task::spawn_blocking(move || reader.history(&cwd, &native_owned)).await.unwrap_or_default()
+        };
+        if chat.is_none() {
+            chat = state.chats().list().into_iter().find(|chat| chat.session_id().as_deref() == Some(watch.native_id.as_str()));
+        }
+        if chat.is_none() && history.is_empty() && !adapter.replays_on_open() {
             return Err(awui_core::pr_shared::Error::new(404, "session_not_found", "This watched session is no longer available"));
         }
-        chat = Some(state.chats().create_with(adapter.as_ref(), ws, Some(native), history));
+        if chat.is_none() {
+            chat = Some(state.chats().create_with(adapter.as_ref(), ws, Some(native), history));
+        }
     }
     let chat = chat.ok_or_else(|| awui_core::pr_shared::Error::new(404, "session_not_found", "This watched session is no longer available"))?;
     if chat.status() == awui_harness::chats::Status::Running {
@@ -7771,13 +7863,23 @@ async fn fork_branch(State(state):State<AppState>, axum::extract::Path(id):axum:
     let Some(leaf) = body.get("leafId").and_then(Value::as_str).filter(|leaf| (1..=128).contains(&leaf.len()) && leaf.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte,b'-'|b'_'|b'.'))) else { return error_response(StatusCode::BAD_REQUEST,"invalid_request","leafId must identify a branch",None) };
     let Some(adapter) = state.adapter_for(&chat.harness_id) else { return error_response(StatusCode::NOT_FOUND,"unknown_harness","Unknown harness",None) };
     let Some(native_id) = native_session(&chat) else { return error_response(StatusCode::NOT_FOUND,"session_not_found","This chat has no native session yet",None) };
-    match adapter.fork_branch(std::path::Path::new(&chat.workspace.path),&native_id,leaf) {
-        Ok(native_id) => {
-            let history = adapter.history(std::path::Path::new(&chat.workspace.path),&native_id);
+    // Forking a branch copies the session file and reads it back: blocking-worker work.
+    let reader = adapter.clone();
+    let cwd = std::path::PathBuf::from(&chat.workspace.path);
+    let source = native_id.clone();
+    let leaf_owned = leaf.to_string();
+    let forked = tokio::task::spawn_blocking(move || -> Result<(String, Vec<Value>), String> {
+        let forked_id = reader.fork_branch(&cwd, &source, &leaf_owned)?;
+        let history = reader.history(&cwd, &forked_id);
+        Ok((forked_id, history))
+    }).await;
+    match forked {
+        Ok(Ok((native_id, history))) => {
             let forked = state.chats().create_with(adapter.as_ref(),chat.workspace.clone(),Some(&native_id),history);
             (StatusCode::CREATED,Json(forked.snapshot_json())).into_response()
         }
-        Err(message) => error_response(StatusCode::NOT_FOUND,"session_not_found",&message,None),
+        Ok(Err(message)) => error_response(StatusCode::NOT_FOUND,"session_not_found",&message,None),
+        Err(_) => error_response(StatusCode::INTERNAL_SERVER_ERROR,"fork_failed","The fork did not finish",None),
     }
 }
 
@@ -9291,8 +9393,14 @@ async fn resume_side(state: &AppState, record: &crate::side_chats::SideChatRecor
     if record.read_only&&!adapter.capabilities().supports_read_only_open {return Err(error_response(StatusCode::CONFLICT,"side_read_only_unavailable",&format!("{} can no longer open a session read-only, so this side chat cannot be reopened safely",adapter.display_name()),None));}
     let prefix = format!("{}:", record.harness_id);
     let Some(native) = record.session_id.strip_prefix(&prefix) else{return Err(error_response(StatusCode::CONFLICT,"side_not_found","That side chat has no saved session to open",None));};
-    let path = std::path::Path::new(&workspace.path);
-    let history = if record.session_id.is_empty() { Vec::new() } else { adapter.history(path, native) };
+    let history = if record.session_id.is_empty() { Vec::new() } else {
+        let reader = adapter.clone();
+        let cwd = std::path::PathBuf::from(&workspace.path);
+        let native_owned = native.to_string();
+        tokio::task::spawn_blocking(move || reader.history(&cwd, &native_owned)).await.unwrap_or_default()
+    };
+    // A reopen opened this side chat while its transcript was being read: attach to it.
+    if let Some(chat) = live_side(state, &record.id) { return Ok(chat); }
     let chat = if record.session_id.is_empty() {
         state.chats().create_side_read_only(adapter.as_ref(), workspace, None, history)
     } else {

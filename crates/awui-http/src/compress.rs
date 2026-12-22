@@ -127,7 +127,7 @@ impl CompressionCache {
         &self,
         key: &str,
         encoding: Encoding,
-        body: Arc<Vec<u8>>,
+        body: Bytes,
         asset: bool,
     ) -> Option<Arc<Bytes>> {
         let at = format!("{}:{key}", encoding.as_str());
