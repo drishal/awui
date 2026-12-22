@@ -290,12 +290,15 @@ test("a prompt link fills the start screen's box, hidden characters taken out", 
 test("the page title and favicon count a chat that finished out of sight", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
+  // Chats other tests left waiting on the shared server count too, so this one is measured as one more.
+  const count = async () => Number(/^\((\d+)\) /.exec(await page.title())?.[1] ?? 0);
   await send(page, "slow please for the title");
+  const before = await count();
   await page.getByRole("button", { name: "New chat in a new tab" }).click();
-  await expect(page).toHaveTitle(/^\(1\) /, { timeout: 20_000 });
+  await expect.poll(count, { timeout: 20_000 }).toBe(before + 1);
   await expect.poll(() => page.locator('link[rel="icon"]').first().getAttribute("href")).toMatch(/^data:image\/png/);
   await page.getByRole("tablist", { name: "Open tabs" }).getByRole("tab", { name: /slow please for the title/ }).click();
-  await expect(page).not.toHaveTitle(/^\(\d+\) /);
+  await expect.poll(count).toBe(before);
 });
 
 test("the composer draws one focus ring, not two", async ({ page }) => {
