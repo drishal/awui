@@ -155,6 +155,8 @@ fn project_line(entry: &serde_json::Map<String, Value>, kind: &str) -> Projectio
                     }
                     Projection::Items(items)
                 }
+                // A harness whose own list keeps what stood before its compaction (OpenCode): the notice, nothing dropped.
+                "compactionSummary" => Projection::Items(vec![Item::Notice { id: String::new(), title: None, text: "Earlier conversation was compacted".to_string(), detail: None, format: None, at }]),
                 "toolResult" => {
                     let output = text_of(message.get("content"), true);
                     let details = message.get("details").cloned();
@@ -736,7 +738,7 @@ fn render_reference(details: &Value) -> Option<Value> {
     let page = details.get("htmlRender")?;
     let id = page.get("id").and_then(Value::as_str)?;
     if id.len() != 32 || !id.chars().all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch)) { return None; }
-    Some(json!({"id":id,"title":page.get("title").and_then(Value::as_str).unwrap_or(""),"height":page.get("height").and_then(Value::as_f64)?.round().clamp(80.0,2000.0)}))
+    Some(json!({"id":id,"title":page.get("title").and_then(Value::as_str).unwrap_or(""),"height":page.get("height").and_then(Value::as_f64)?.round().clamp(80.0,2000.0) as i64}))
 }
 fn render_marker(output: &str) -> Option<Value> {
     let marker = output.strip_prefix("awui-html-render:").or_else(|| output.rsplit_once("\nawui-html-render:").map(|(_, tail)| tail))?;
