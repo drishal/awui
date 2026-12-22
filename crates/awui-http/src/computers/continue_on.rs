@@ -134,6 +134,9 @@ impl Computers {
             index += 1;
             if index > git::MAX_BUNDLE_BYTES / UPLOAD_CHUNK_BYTES as u64 + 2 { return Err(refused(StatusCode::BAD_GATEWAY, "invalid_export", "The export did not end within its bounded chunk count")); }
         }
+        // Tokio's `write_all` returns while the last write is still on its way, and dropping the file does
+        // not wait for it: without this the digest below could read a file missing its end.
+        tokio::io::AsyncWriteExt::flush(&mut sink).await.map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "write_failed", "The return bundle could not be written"))?;
         drop(sink);
         if received != exported.size { return Err(refused(StatusCode::BAD_GATEWAY, "truncated_export", format!("The export delivered {received} of {} bytes", exported.size))); }
         if git::sha256(&file).await.map_err(|error| refused(StatusCode::INTERNAL_SERVER_ERROR, "hash_failed", error.to_string()))? != exported.sha256 { return Err(refused(StatusCode::BAD_GATEWAY, "digest_mismatch", "The export did not match its declared digest")); }
