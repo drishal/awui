@@ -1045,8 +1045,11 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "child did not settle: {tasks:?}");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        let wakes = parent.items().iter().filter(|item| item["kind"] == "user" && item["text"].as_str().unwrap_or("").contains("Echo: child")).count();
-        assert_eq!(wakes, 1, "one child report became one ordinary parent prompt: {:?}", parent.items());
+        // The task is done a moment before its report reaches the parent; a second report would come as soon.
+        let reports = || parent.items().iter().filter(|item| item["kind"] == "user" && item["text"].as_str().unwrap_or("").contains("Echo: child")).count();
+        while reports() == 0 && std::time::Instant::now() < deadline { tokio::time::sleep(Duration::from_millis(25)).await; }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(reports(), 1, "one child report became one ordinary parent prompt: {:?}", parent.items());
         let saved = std::fs::read_to_string(root.join("orchestration/tasks.json")).unwrap();
         assert!(saved.contains("Echo: child"));
         let _ = std::fs::remove_dir_all(root);
