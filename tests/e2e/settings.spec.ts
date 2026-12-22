@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Locator } from "@playwright/test";
@@ -73,7 +73,8 @@ test.describe("shared look in config.yml", () => {
     await expect(toggle).toBeChecked();
     await toggle.click();
     await settings.getByRole("button", { name: "Save", exact: true }).click();
-    await expect.poll(() => parseYaml(readFileSync(configFile, "utf8")).auto_resume).toBe(false);
+    // The first save creates the file, so until it lands there is nothing to read.
+    await expect.poll(() => (existsSync(configFile) ? parseYaml(readFileSync(configFile, "utf8")).auto_resume : undefined)).toBe(false);
 
     const other = await browser.newContext();
     try {
