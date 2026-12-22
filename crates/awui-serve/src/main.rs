@@ -220,9 +220,9 @@ mod tests {
         start_config(&env, &mut settings).unwrap();
         assert!(settings.as_ref().unwrap().config.mesh.as_ref().is_some_and(|mesh| mesh.get("enabled").is_some()));
 
-        std::fs::write(config.join(awui_core::user_config::CONFIG_FILE), "mesh:\n  listen:\n    host: 'bad host'\n").unwrap();
+        std::fs::write(config.join(awui_core::user_config::CONFIG_FILE), "port: nope\n").unwrap();
         assert!(matches!(start_config(&env, &mut settings), Err(code) if code == EXIT_CONFIG as u8));
-        // Core alone retains the invalid YAML untouched.
+        // A refused file leaves the last good settings in place.
         assert!(settings.as_ref().unwrap().config.mesh.as_ref().is_some_and(|mesh| mesh.get("enabled").is_some()));
         std::fs::remove_dir_all(root).unwrap();
     }
