@@ -1577,7 +1577,7 @@ impl StdioLink {
     fn spawn(program: &str, args: &[String], cwd: &Path, env: &[(String, String)], chat: Arc<HermesChat>) -> Result<Arc<StdioLink>, String> {
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd).envs(env.iter().cloned()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|error| format!("could not start hermes ({error})"))?;
+        let mut child = awui_core::process::spawn_kept(command).map_err(|error| format!("could not start hermes ({error})"))?;
         let stdout = child.stdout.take().ok_or_else(|| "hermes child has no stdout".to_string())?;
         let stderr = child.stderr.take();
         let stderr_done = Arc::new((Mutex::new(stderr.is_none()), Condvar::new()));

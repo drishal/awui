@@ -95,13 +95,13 @@ impl Client {
         for (key, value) in env {
             command.env(key, value);
         }
-        let mut child = command
+        command
             .args(args)
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(if stderr { Stdio::piped() } else { Stdio::null() })
-            .spawn()?;
+            .stderr(if stderr { Stdio::piped() } else { Stdio::null() });
+        let mut child = awui_core::process::spawn_kept(command)?;
         let stdout = child.stdout.take();
         let stdin = child.stdin.take();
         let id_seed = rand::random::<u32>();
@@ -119,7 +119,10 @@ impl Client {
         });
         let writer = Arc::clone(&client);
         if let Some(stdout) = stdout {
-            std::thread::spawn(move || read_frames(stdout, pending, frames, writer));
+            std::thread::spawn(move || {
+                read_frames(stdout, pending, frames, Arc::clone(&writer));
+                writer.reap_after_exit();
+            });
         }
         Ok((client, incoming))
     }
@@ -219,6 +222,23 @@ impl Client {
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
+        }
+    }
+}
+
+impl Client {
+    /// A child that ended by itself is reaped here, or it stays a zombie for as long as its chat is open.
+    /// It keeps its handle until it is gone, so a child that only closed its output can still be killed.
+    fn reap_after_exit(&self) {
+        for _ in 0..100 {
+            match self.child.lock() {
+                Ok(mut held) => match held.as_mut().map(Child::try_wait) {
+                    Some(Ok(None)) => {}
+                    _ => { *held = None; return }
+                },
+                Err(_) => return,
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 }

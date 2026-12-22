@@ -40,7 +40,8 @@ impl PiRpc {
     pub fn spawn(program: &str, args: &[String], cwd: &std::path::Path, env: &[(String, String)]) -> std::io::Result<(Arc<Self>, ChildStdout)> {
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd).env_clear().envs(env.iter().cloned());
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = awui_core::process::spawn_kept(command)?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("pi child has no stdout"))?;
         let stdin = child.stdin.take();
         Ok((Arc::new(Self {
