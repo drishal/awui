@@ -2274,7 +2274,11 @@ impl Chat {
                     state.status = Status::Idle;
                     state.run_started_at = None;
                     state.stream_item = None;
-                    state.expected_echo = None;
+                    // A prompt stopped before the harness took it is still echoed a moment later: while its
+                    // row is the last one, that echo belongs to it. Pi's echoes match any text, so not there.
+                    let unanswered = !matches!(self.harness_id.as_str(), "pi" | "omp" | "awui")
+                        && state.expected_echo.as_ref().is_some_and(|(id, _)| state.items.last().is_some_and(|item| item["id"] == *id));
+                    if !unanswered { state.expected_echo = None; }
                     state.steer_images.clear();
                 }
                 self.refresh_context();
@@ -3637,6 +3641,28 @@ mod tests {
         }
         assert_eq!(chat.status(),Status::Error);
     }
+    #[tokio::test]
+    async fn a_prompt_stopped_before_its_echo_stays_one_row() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.seed(Vec::new());
+        let echo = |text: &str| HarnessEvent::UserMessage { text: text.to_string(), image_count: None, images: Vec::new(), source: None, interjected: false };
+        {
+            let mut state = chat.state.lock().unwrap();
+            state.items.push(json!({ "kind": "user", "id": "mine", "text": "a long story" }));
+            state.expected_echo = Some(("mine".to_string(), "a long story".to_string()));
+        }
+        // The stop settles the run before the harness has said it took the prompt.
+        chat.apply(HarnessEvent::Settled);
+        chat.apply(echo("a long story"));
+        let said = |chat: &Chat| chat.items().iter().filter(|item| item["kind"] == "user").count();
+        assert_eq!(said(&chat), 1, "the late echo is that prompt's own");
+        chat.apply(HarnessEvent::Settled);
+        chat.apply(echo("a long story"));
+        assert_eq!(said(&chat), 2, "one prompt answers to one echo");
+        chat.dispose("test");
+    }
+
     #[tokio::test]
     async fn a_steer_echo_is_one_inline_interjection_not_another_prompt() {
         let chats = Chats::new();
