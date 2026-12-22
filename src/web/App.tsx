@@ -1857,6 +1857,21 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [opinionChatId, waitingOpinions, loadOpinions]);
 
+  /**
+   * Put a chat that has just arrived beside the main one, or in the main column where there is no room for two; true when
+   * it went beside. The width is read here, not from `wide`: every caller awaited the chat, and a window narrowed
+   * meanwhile has already closed its side pane, so a chat sent there would show nowhere.
+   */
+  const showBeside = (snapshot: ChatSnapshot, { newTab = true }: { newTab?: boolean } = {}): boolean => {
+    if (!window.matchMedia(SPLIT_QUERY).matches) {
+      showChat(snapshot, { newTab });
+      return false;
+    }
+    activateWork("side");
+    setSide((v) => ({ initial: snapshot, n: (v?.n ?? 0) + 1 }));
+    return true;
+  };
+
   /** Open a chat beside the main one: `s` at once, or the pane's picker. */
   const openBeside = async (s?: ProjectSession) => {
     if (!s) {
@@ -1866,8 +1881,7 @@ export function App() {
     if (!target) return;
     try {
       const { snapshot } = await fetchSession(s, target);
-      activateWork("side");
-      setSide((v) => ({ initial: snapshot, n: (v?.n ?? 0) + 1 }));
+      showBeside(snapshot);
     } catch (e) {
       fail(e);
     }
@@ -1890,8 +1904,7 @@ export function App() {
   const openChatById = async (chatId: string) => {
     try {
       const snapshot = await api<ChatSnapshot>(`/api/chats/${chatId}`);
-      if (wide) { activateWork("side"); setSide((v) => ({ initial: snapshot, n: (v?.n ?? 0) + 1 })); }
-      else showChat(snapshot, { newTab: true });
+      showBeside(snapshot);
     } catch (e) {
       fail(e);
     }
@@ -1907,8 +1920,7 @@ export function App() {
       showStart();
       return;
     }
-    if (wide) { activateWork("side"); setSide((v) => ({ initial: snapshot, n: (v?.n ?? 0) + 1 })); }
-    else showChat(snapshot, { newTab: false });
+    showBeside(snapshot, { newTab: false });
   };
 
   /** A delegated task's child chat, from the panel above the composer. */
@@ -2270,8 +2282,7 @@ export function App() {
     const result = await api<SecondOpinionResult>(`/api/chats/${chat.chatId}/second-opinion`, { body: { turn, harness, ...(ask ? { ask } : {}) } });
     setOpinions((list) => [result.opinion, ...list.filter((opinion) => opinion.id !== result.opinion.id)]);
     setOpinionTurn(null);
-    if (wide) { activateWork("side"); setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 })); }
-    else showChat(result.snapshot, { newTab: true });
+    showBeside(result.snapshot);
   };
 
   /** Ask a side question about a turn: the answer arrives in a chat of its own, opened beside this one. */
@@ -2279,8 +2290,7 @@ export function App() {
     if (!chat || sideThreadTurn === null) return;
     const result = await api<SideThreadResult>(`/api/chats/${chat.chatId}/side`, { body: { turn: sideThreadTurn, question }, idempotencyKey: idempotencyKey() });
     setSideThreadTurn(null);
-    if (wide) { activateWork("side"); setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 })); }
-    else showChat(result.snapshot, { newTab: true });
+    showBeside(result.snapshot);
   };
 
   /**
@@ -2297,8 +2307,7 @@ export function App() {
         ...(command.arg ? { idempotencyKey: idempotencyKey() } : {}),
       });
       setBanner(null);
-      if (wide) { activateWork("side"); setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 })); }
-      else showChat(result.snapshot, { newTab: true });
+      showBeside(result.snapshot);
       return true;
     } catch (e) {
       fail(e);
@@ -2689,11 +2698,7 @@ export function App() {
     if (!chat) return;
     try {
       const result = await api<SideThreadResult>(`/api/chats/${chat.chatId}/side`, { body: { sideId: side.id } });
-      if (wide) { activateWork("side"); setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 })); }
-      else {
-        setContextSheet(false);
-        showChat(result.snapshot, { newTab: true });
-      }
+      if (!showBeside(result.snapshot)) setContextSheet(false);
     } catch (e) {
       fail(e);
     }
