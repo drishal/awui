@@ -387,7 +387,11 @@ impl GrokState {
         });
         let older = first_heard.is_some_and(|heard| heard < turn);
         // The last words of a stopped turn are not the opening words of the next one's answer.
-        if older && matches!(fold, GrokFold::Delta { .. }) { return }
+        // Stop leaves the chat idle at once, so the next prompt can be in the chat before its own turn
+        // opens here: until then the stopped turn is still the current one, and its words are as late.
+        let stopped = self.stopped_turn.load(Ordering::SeqCst);
+        let heard = first_heard.unwrap_or(turn);
+        if (older || heard > 0 && heard == stopped) && matches!(fold, GrokFold::Delta { .. }) { return }
         if update.get("sessionUpdate").and_then(Value::as_str) == Some("turn_completed") {
             // Grok reports a turn's end seconds after answering its prompt, when the next prompt may
             // already be running: closing that one instead lost its whole answer. A stopped turn can end
