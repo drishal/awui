@@ -62,8 +62,7 @@ impl PiRpc {
     pub fn write(&self, frame: &Value) -> Result<(), String> {
         let mut guard = self.stdin.lock().map_err(|_| "the child's stdin is poisoned".to_string())?;
         let Some(stdin) = guard.as_mut() else { return Err("the child has no stdin".to_string()) };
-        writeln!(stdin, "{frame}").map_err(|error| error.to_string())?;
-        stdin.flush().map_err(|error| error.to_string())
+        writeln!(stdin, "{frame}").and_then(|()| stdin.flush()).map_err(|error| crate::types::write_problem("pi", &error))
     }
 
     /// Send a command without waiting, for a dialog's answer.

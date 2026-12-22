@@ -376,7 +376,7 @@ impl Rpc {
             return Err("claude is not running".to_string());
         }
         let mut io = self.io.lock().map_err(|_| "the child state is poisoned".to_string())?;
-        io.as_mut().ok_or_else(|| "claude is not running".to_string())?.write(frame).map_err(|error| error.to_string())
+        io.as_mut().ok_or_else(|| "claude is not running".to_string())?.write(frame).map_err(|error| crate::types::write_problem("claude", &error))
     }
 
     fn request(&self, request: Value, timeout: Duration) -> Result<Value, String> {
