@@ -462,8 +462,8 @@ rl.on("line", (line) => {
   }
   switch (frame.method) {
     case "initialize":
-      // No session directory: a listing must not leave one behind.
-      respond(frame.id, { protocolVersion: 1, promptCapabilities: { image: false }, modelState: modelState() });
+      // No session directory: a listing must not leave one behind. The model table sits under `_meta`, as Grok 1.0 sends it.
+      respond(frame.id, { protocolVersion: 1, promptCapabilities: { image: false }, _meta: { modelState: modelState() } });
       return;
     case "session/new":
       startSession(frame.id, params);
