@@ -153,9 +153,9 @@ fn calls_section(s: &State, item: &ToolItem, script: &Value) -> El {
     crate::tool_body::io_section(s, "Calls", rows)
 }
 
-/// The source section: the script's code coloured as JavaScript, folded past
+/// The source section: a script's code, or a published page's document, coloured in `lang` and folded past
 /// ten lines behind "Show all N lines", with a bottom fade over the last lines.
-fn source_section(s: &State, item: &ToolItem, code: &str) -> El {
+pub(crate) fn source_section(s: &State, item: &ToolItem, code: &str, lang: &str, label: &str) -> El {
     let th = &s.theme;
     let code = code.trim_end_matches('\n');
     let total = code.split('\n').count();
@@ -163,7 +163,7 @@ fn source_section(s: &State, item: &ToolItem, code: &str) -> El {
     let all = s.is_open(&fold_key);
     let shown = script_output::source_shown(total, all);
     let folded = shown < total;
-    let tokens = highlight::highlight_lines(code, Some("js"));
+    let tokens = highlight::highlight_lines(code, Some(lang));
     let src_font = rune::TextStyle::new(12.0, 400.0).lh(18.0).mono();
     let mut lines_col = col().key("script-source-lines").w_full().gap(0.0);
     for (i, line) in code.split('\n').enumerate().take(shown) {
@@ -184,7 +184,7 @@ fn source_section(s: &State, item: &ToolItem, code: &str) -> El {
     if folded {
         wrap = wrap.child(more_button(s, "script-source-more".into(), &fold_key, script_output::source_all_label(total)));
     }
-    crate::tool_body::io_section(s, "Script", wrap)
+    crate::tool_body::io_section(s, label, wrap)
 }
 
 fn labelled(s: &State, key: &str, label: &str, content: String, ink: Color) -> El {
@@ -207,7 +207,7 @@ pub fn script_body(s: &State, c: &ToolCall, item: &ToolItem) -> El {
     }
     let source = awui_view::tool_row::script_source(item);
     if !source.trim().is_empty() {
-        sections.push(source_section(s, item, &source));
+        sections.push(source_section(s, item, &source, "js", "Script"));
         before += 1;
     }
     // The diff the script's edits made, on the shared renderer (typed lines

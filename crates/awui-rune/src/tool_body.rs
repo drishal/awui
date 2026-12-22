@@ -166,17 +166,22 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
         let highlight = matches!(c.kind, Kind::Command | Kind::Test) && (c.status == Status::Failed || c.fact.contains("failed"));
         return crate::chat_ui::output_block_styled(s, c, &c.output, highlight);
     };
-    // A published page is body content, not a synthesized success tale under raw tool JSON.
-    // The real owning chat ID, not the harness-native session id, scopes the server's page route.
-    if let Some(render) = item.html_render.as_ref() {
-        let mut out = col().key("render-body").w_full().gap(8.0)
-            .child(col().w_full().px(12.0).pt(10.0).child(crate::render_ui::card(s, s.session.as_ref().map_or(t.id.as_str(), |session| session.chat_id.as_str()), render)));
-        if !item.args.trim().is_empty() {
-            out = out.child(crate::ui::hairline(&s.theme)).child(generic_input(s, item));
+    // A published page stands above the answer (`render_ui::pages`), as on the web; its row holds what made it. The
+    // document itself is long, so it folds like a script's source.
+    if item.html_render.is_some() {
+        if item.extra.contains_key("script") { return crate::script_ui::script_body(s, c, item); }
+        let parsed = args(item);
+        let mut out = col().key("render-body").w_full();
+        if let Some(html) = parsed.get("html").and_then(Value::as_str) {
+            if parsed.keys().any(|key| key != "html") {
+                out = out.child(io_section(s, "Input", text_rows(s, argument_rows(&parsed, &["html"]))).key("arguments")).child(crate::ui::hairline(&s.theme));
+            }
+            out = out.child(crate::script_ui::source_section(s, item, html, "html", "Page"));
+        } else if !item.args.trim().is_empty() {
+            out = out.child(generic_input(s, item));
         }
         if c.status == Status::Failed && !c.error.is_empty() { out = out.child(col().px(12.0).child(error_block(s, &c.error))); }
-        out = out.child(crate::ui::hairline(&s.theme)).child(output_section(s, item, "Output"));
-        return out;
+        return out.child(crate::ui::hairline(&s.theme)).child(output_section(s, item, "Output"));
     }
     // A call that watched background jobs shows them flat here and nothing else
     // (`Conversation.tsx`'s `watchedJobs`): the full progress lives with the composer.

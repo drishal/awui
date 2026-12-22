@@ -292,6 +292,8 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
             file
         }).collect(),
         plan,
+        // From the items themselves: a turn the web's grouping could not be matched to still shows its pages.
+        pages: group.iter().filter(|item| kind_of(item) == "tool").filter_map(|item| serde_json::from_value(item.get("htmlRender")?.clone()).ok()).collect(),
         running,
         answer_streaming,
         answer_error,
@@ -1202,6 +1204,19 @@ impl<T: AsRef<str>> OrEmpty for T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pages a turn rendered stand on it whether or not every item is one the typed protocol knows.
+    #[test]
+    fn a_turn_keeps_its_pages_beside_an_item_the_protocol_does_not_know() {
+        let page = serde_json::json!({"id":"0123456789abcdef0123456789abcdef","title":"Chart","height":300});
+        let tool = serde_json::json!({"id":"c1","kind":"tool","name":"render_html","category":"other","status":"done","args":"{}","output":"","paths":[],"truncated":false,"summary":"","at":2,"htmlRender":page});
+        for extra in [None, Some(serde_json::json!({"id":"x","kind":"thinking"}))] {
+            let mut items = vec![serde_json::json!({"id":"u1","kind":"user","text":"go","at":1}), tool.clone()];
+            items.extend(extra);
+            let folded = fold(&serde_json::json!({"chatId":"c","status":"idle","items":items}));
+            assert_eq!(folded.turns[0].pages.iter().map(|page| page.title.as_str()).collect::<Vec<_>>(), ["Chart"]);
+        }
+    }
     use crate::model::background_jobs;
     use serde_json::json;
 

@@ -466,9 +466,20 @@ pub fn second_opinion(chat_id: &str, turn: u64, harness: &str, ask: &str) -> Res
     Req::json(Method::Post, format!("/api/chats/{}/second-opinion", path_segment(chat_id)), &body)
 }
 
-/// One owning chat's stored page, captured as the server's own PNG (`html-render/:renderId/preview`).
-pub fn render_preview(chat_id: &str, render_id: &str, theme: &Value) -> Result<Req, ApiError> {
-    Req::json(Method::Post, format!("/api/chats/{}/html-render/{}/preview", path_segment(chat_id), path_segment(render_id)), &json!({"theme":theme,"appearance":theme.get("appearance").and_then(Value::as_str).unwrap_or("dark")}))
+/// Where a chat's stored page is served, the live document itself.
+pub fn chat_page_path(chat_id: &str, render_id: &str) -> String {
+    format!("/api/chats/{}/html-render/{}", path_segment(chat_id), path_segment(render_id))
+}
+
+/// Where one version of a bot's or room's pinned page is served.
+pub fn pinned_page_path(owner_kind: &str, owner_id: &str, render_id: &str) -> String {
+    format!("/api/pages/{}/{}/document/{}", path_segment(owner_kind), path_segment(owner_id), path_segment(render_id))
+}
+
+/// A stored page (one of the two paths above) captured as the server's own PNG: the whole page at `width` CSS pixels, in
+/// the screen's `scale`, themed with `theme` in `appearance`.
+pub fn render_preview(page_path: &str, theme: &Value, appearance: &str, width: u32, scale: f64) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("{page_path}/preview"), &json!({"theme":theme,"appearance":appearance,"width":width,"scale":scale}))
 }
 
 /// Pin one of this chat's rendered pages to a bot or room (`POST /api/pages`, `pinPageSchema`).
