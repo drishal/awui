@@ -81,6 +81,22 @@ export function htmlRenderFromDetails(toolName: string, args: unknown, details: 
   return isHtmlRenderCall(toolName, args) ? htmlRenderRef(details) : undefined;
 }
 
+/**
+ * The session entry awui's Pi extension writes when a script's inner call published a page
+ * (extensions/render-html.ts spells the same name). Pi keeps an inner call's name and arguments but
+ * never its result, so this entry is the only record a reload can read.
+ */
+export const SCRIPT_PAGE_ENTRY = "awui-render-page";
+
+/** A script page entry → the script's call id and its page, or null for any other entry. */
+export function scriptPage(entry: Record<string, unknown>): { scriptCallId: string; page: HtmlRenderRef } | null {
+  if (entry.type !== "custom" || entry.customType !== SCRIPT_PAGE_ENTRY) return null;
+  const page = htmlRenderRef(entry.data);
+  const id = page ? (entry.data as Record<string, unknown>).toolCallId : undefined;
+  if (!page || typeof id !== "string" || !id.includes("/")) return null;
+  return { scriptCallId: id.split("/")[0] as string, page };
+}
+
 /** A render call's result details → its page reference, or undefined when malformed. */
 export function htmlRenderRef(details: unknown): HtmlRenderRef | undefined {
   if (typeof details !== "object" || details === null || Array.isArray(details)) return undefined;

@@ -10,7 +10,7 @@ import { isPlanCall, orchestrationTool } from "../../shared/tool-row.js";
 import { argsDiff, callPaths, resultDiff } from "./tool-diff.js";
 import { imageRefs } from "../image-store.js";
 import { applyReports, asyncReports, detailReports, hasAgentCells, isAgentTool, notifyReports, runsFromArgs, runsFromDetails, settleRuns, type AgentReport } from "./subagents.js";
-import { htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "./render-token.js";
+import { htmlRenderFromDetails, htmlRenderRef, isHtmlRenderCall, scriptPage, splitRenderMarker } from "./render-token.js";
 import { planFromArgs } from "./plans.js";
 import { parseNumbered } from "./tool-diff.js";
 import { applyJobReports, backgroundTasksFromState, jobReports, jobsFromCall } from "./jobs.js";
@@ -640,7 +640,10 @@ export function normalizeAgentEvent(event: unknown, settledType: string): Harnes
     const details = event.type === "tool_execution_end" && isObj(event.result) ? event.result.details : undefined;
     const jobs = jobsFromCall(String(event.toolName ?? "tool"), event.args, details, "");
     const todoSnapshot = isObj(details) && (Array.isArray(details.tasks) || Array.isArray(details.todos) || Array.isArray(details.phases));
-    return [{ type: "script_call", toolCallId: parent, call, ...(todoSnapshot || jobs !== null ? { facts: { ...(todoSnapshot ? { todos: todoItemsFromDetails(details), todoSnapshot: true } : {}), ...(jobs !== null ? { jobs } : {}) } } : {}) }];
+    // A page an inner call published is the script's to show: the inner call has no row of its own.
+    const htmlRender = event.isError === true ? undefined : htmlRenderFromDetails(String(event.toolName ?? "tool"), event.args, details);
+    const facts = { ...(todoSnapshot ? { todos: todoItemsFromDetails(details), todoSnapshot: true } : {}), ...(jobs !== null ? { jobs } : {}), ...(htmlRender ? { htmlRender } : {}) };
+    return [{ type: "script_call", toolCallId: parent, call, ...(Object.keys(facts).length > 0 ? { facts } : {}) }];
   }
   switch (event.type) {
     case "agent_start":
@@ -860,6 +863,7 @@ export function historyToItems(messages: unknown[], extension?: { entries: Obj[]
   // branch's state; an old branch or another script must not donate its jobs to this history.
   const branch = extension ? typeof extension.leafId === "string" ? chainTo(extension.entries, extension.leafId) : activeBranch(extension.entries) : [];
   const history = extension ? branchMessagesOfEntries(branch) : messages;
+  const scriptPages = new Map(branch.flatMap((entry) => { const found = scriptPage(entry); return found ? [[found.scriptCallId, found.page] as const] : []; }));
   const scripts = new Map<string, Obj[]>();
   if (extension) {
     for (const message of messages) {
@@ -943,7 +947,11 @@ export function historyToItems(messages: unknown[], extension?: { entries: Obj[]
             ...stamp,
           };
           // A script (Pi's codemode) is one from its name; it may have made no calls to say so by.
-          if (piToolKind(name, block.arguments) === "script") tool.toolKind = "script";
+          if (piToolKind(name, block.arguments) === "script") {
+            tool.toolKind = "script";
+            const page = scriptPages.get(id);
+            if (page) tool.htmlRender = page;
+          }
           if (isHtmlRenderCall(name, block.arguments)) renderCalls.add(id);
           toolArgs.set(id, block.arguments);
           tools.set(id, tool);

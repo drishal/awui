@@ -12,6 +12,12 @@
 // forwarded to POST <url>/call; the server validates it and builds the result
 // text, including the page reference line. The result's data carries the page
 // reference this extension returns in details.htmlRender for the tool card.
+//
+// Pi's codemode can call these tools from inside a script, as `<script>/<n>`. The
+// script's one row shows the page, and Pi never stores an inner call's result, so
+// the reference is also written to the session as an entry of awui's own: that is
+// what a reopened chat reads. One row shows one page, so a script's second page is
+// refused with the reason instead of quietly replacing the first.
 import { readFileSync } from "node:fs";
 
 interface ToolContent {
@@ -38,7 +44,14 @@ interface Api {
   registerTool(tool: Record<string, unknown> & {
     execute(toolCallId: string, params: Record<string, unknown>): Promise<ToolResult>;
   }): void;
+  /** Persist an entry the model never sees. */
+  appendEntry?(customType: string, data: unknown): void;
 }
+
+/** The entry's name, as the server reads it (SCRIPT_PAGE_ENTRY in src/server/harness/render-token.ts). */
+const SCRIPT_PAGE_ENTRY = "awui-render-page";
+/** The tool that publishes a page; the others act on one. */
+const PAGE_TOOL = "render_html";
 
 // Loaded twice (from a project's extensions folder and again with -e), it registers once.
 const LOADED = Symbol.for("awui-render-html.loaded");
@@ -101,6 +114,18 @@ export default function renderHtml(pi: Api): void {
   if (!Array.isArray(document.tools)) return;
   const guideline = typeof document.instructions === "string" ? document.instructions.trim() : "";
   const definitions = document.tools;
+  // The script whose page is shown or on its way: scripts run one at a time, but one may call twice at once.
+  let paged = "";
+  const run = async (toolCallId: string, name: string, params: Record<string, unknown>): Promise<ToolResult> => {
+    const script = typeof toolCallId === "string" && toolCallId.includes("/") ? (toolCallId.split("/")[0] ?? "") : "";
+    if (script === "" || name !== PAGE_TOOL) return callTool(url, token, name, params);
+    if (paged === script) return failure("One script shows one page, and this script already published its page. Put everything in that page, or call this tool directly, once per page.");
+    paged = script;
+    const result = await callTool(url, token, name, params);
+    if (result.isError || result.details.htmlRender === undefined) paged = "";
+    else pi.appendEntry?.(SCRIPT_PAGE_ENTRY, { toolCallId, htmlRender: result.details.htmlRender });
+    return result;
+  };
   definitions.forEach((candidate, index) => {
     if (typeof candidate !== "object" || candidate === null) return;
     const definition = candidate as Record<string, unknown>;
@@ -114,7 +139,7 @@ export default function renderHtml(pi: Api): void {
       label: `awui · ${name}`,
       exposure: "direct",
       parameters: definition.parameters ?? { type: "object", properties: {} },
-      execute: (_toolCallId: string, params: Record<string, unknown>) => callTool(url, token, name, params ?? {}),
+      execute: (toolCallId: string, params: Record<string, unknown>) => run(toolCallId, name, params ?? {}),
     };
     entry["description"] = description;
     if (snippet) entry["promptSnippet"] = snippet;

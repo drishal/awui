@@ -451,7 +451,7 @@ impl Adapter for FakeAdapter {
     /// A portable record becomes a separate fake session, exactly as a real adapter's seed file does.
     fn seed_session(&self, cwd: &std::path::Path, seed: &crate::handoff::Seed) -> Result<String,String> {
         let id = new_session_id();
-        let records = crate::history::messages_items(&crate::handoff::session_entries(seed).into_iter().filter_map(|entry| entry.get("message").cloned()).collect::<Vec<_>>());
+        let records = crate::history::messages_items(&crate::handoff::session_entries(seed).into_iter().filter_map(|entry| entry.get("message").cloned()).collect::<Vec<_>>(),&[]);
         self.sessions.lock().map_err(|_| "session lock poisoned".to_string())?.insert(id.clone(),records);
         self.meta.lock().map_err(|_| "session lock poisoned".to_string())?.insert(id.clone(),(cwd.to_string_lossy().to_string(),now_millis()));
         Ok(id)
