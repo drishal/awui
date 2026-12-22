@@ -58,6 +58,8 @@ pub fn fold_event(event: &Value, session: &str, streamed: &mut String) -> Vec<Ha
             }]
         }
         "session.step.ended" => vec![HarnessEvent::AssistantEnd { text: String::new(), thinking: String::new(), error: None, usage: Some(usage_event(&data)) }],
+        // A person's own stop fails the step as "aborted"; the interrupted run below already says it stopped.
+        "session.step.failed" if data.get("error").and_then(|error| error.get("type")).and_then(Value::as_str) == Some("aborted") => Vec::new(),
         "session.step.failed" => vec![HarnessEvent::Notice { level: NoticeLevel::Error, text: data.get("error").and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or("Request failed").to_string() }],
         "session.execution.succeeded" => vec![HarnessEvent::Settled],
         "session.execution.interrupted" => vec![HarnessEvent::Notice { level: NoticeLevel::Warning, text: "Stopped".to_string() }, HarnessEvent::Settled],
@@ -116,6 +118,12 @@ mod tests {
         assert_eq!(run["agent"], "explorer");
         assert_eq!(run["status"], "done");
         assert_eq!(run["output"], "Found README.md, a fake project.");
+    }
+    #[test]
+    fn a_stopped_step_is_not_also_reported_as_an_error() {
+        let failed = |error: Value| fold_event(&json!({"type":"session.step.failed","data":{"sessionID":"ses_1","error":error}}), "ses_1", &mut String::new());
+        assert!(failed(json!({"type":"aborted","message":"Step interrupted"})).is_empty());
+        assert!(matches!(failed(json!({"type":"provider","message":"No credit"})).as_slice(), [HarnessEvent::Notice { level: NoticeLevel::Error, text }] if text == "No credit"));
     }
     #[test]
     fn an_other_tool_cannot_become_a_delegation_through_its_display_name() {
