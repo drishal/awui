@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { newChat, openChat, sendAndWait, signInAndOpen, expectDraft } from "./helpers.js";
+import { expectDraft, newChat, openChat, openIsland, sendAndWait, signInAndOpen } from "./helpers.js";
 
 const box = (page: Page) => page.getByRole("textbox", { name: "Message" });
 
@@ -456,6 +456,7 @@ test("Then queues a message on the server for after the run, and a stop pauses t
   await page.getByRole("menuitem", { name: "Then…", exact: true }).click();
   await page.getByRole("menuitem", { name: "Then, after the run", exact: false }).click();
   await expectDraft(box(page)).toBe("");
+  await openIsland(page, "Queue");
   const chain = page.getByTestId("chain");
   await expect(chain.getByTestId("chain-row")).toHaveText([/Then, after the run\s*the second, by itself/]);
   // With the page reloaded mid-run, the server still holds it, and runs it once the run is over.
@@ -470,8 +471,11 @@ test("Then queues a message on the server for after the run, and a stop pauses t
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
   await box(page).fill("not yet");
   await page.keyboard.press("Control+Shift+Enter");
+  await openIsland(page, "Queue");
   await expect(page.getByTestId("chain-row")).toHaveCount(1);
   await page.getByRole("button", { name: "Stop the agent" }).click();
+  await expect(page.getByTestId("island-pill")).toContainText("Next steps paused");
+  await openIsland(page, "Queue");
   await expect(page.getByTestId("chain")).toContainText("Paused: Stopped");
   await page.getByTestId("chain").getByRole("button", { name: "Resume" }).click();
   await expect(page.getByTestId("turn").last()).toContainText("not yet", { timeout: 20_000 });

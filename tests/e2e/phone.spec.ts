@@ -434,16 +434,14 @@ test("the status pills live in the context sheet, and its button counts them", a
   await sendAndWait(page, "make a todo list");
   // Nothing stacks above the composer on a phone: the prompt box is the only thing under the transcript.
   await expect(page.locator(".composer .status-stack")).toHaveCount(0);
-  await expect(page.locator(".composer .stack-chip")).toHaveCount(0);
   // The header's context button says the todos are there, and opens the sheet they now lead.
   await page.getByRole("button", { name: "Expand chat context, 1 in status", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "Active chat context" });
   const todos = sheet.getByRole("button", { name: /^Todos/ });
   await expect(todos).toBeVisible();
-  // First in the sheet, ahead of the panel's own cards, and no hide chip: the sheet is what folds them.
+  // First in the sheet, ahead of the panel's own cards: the sheet is what folds them.
   const order = await sheet.locator(".context-details").evaluate((el) => (el.firstElementChild as HTMLElement).className);
   expect(order).toBe("context-dock");
-  await expect(sheet.locator(".stack-chip")).toHaveCount(0);
   await todos.click();
   await expect(todos).toHaveAttribute("aria-expanded", "true");
   // Shut, the count is back on the button.
@@ -473,79 +471,24 @@ test("an open card in the context sheet's status stack takes its full height ins
   expect(stack.overlaps, "no card is drawn over its neighbour").toBe(false);
 });
 
-// A touch tablet is wider than a phone: its dock stays above the composer, with a finger's chip.
+// A touch tablet is wider than a phone: its island stays above the composer, at a finger's height.
 test.describe("a touch tablet", () => {
   test.use({ viewport: { width: 834, height: 1112 }, hasTouch: true, isMobile: true });
 
-test("a status group keeps its touch grip row", async ({ page, request }) => {
-  // Made through the API: a tablet's sidebar is a drawer, and this test is about the dock, not getting to it.
-  const root = process.env.AWUI_E2E_ROOT as string;
-  const ws = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/alpha` } })).json()) as { id: string };
-  const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
-  await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text: "make a todo list", mode: "normal" } });
-  await page.goto(`/#chat=${chat.chatId}`);
-  const stack = page.getByTestId("status-stack");
-  await expect(stack.getByRole("button", { name: /^Todos/, exact: false })).toHaveAttribute("aria-expanded", "false");
-  // A finger cannot find a chip that waits for a hover, so it is always in view and keeps a row of its own.
-  const chip = stack.locator(".stack-chip");
-  await expect(chip).toHaveCSS("position", "static");
-  await expect(chip).toHaveCSS("opacity", "1");
-  const geometry = await stack.evaluate((el) => {
-    const button = el.querySelector(".stack-chip") as HTMLElement;
-    const body = el.querySelector(".stack-body") as HTMLElement;
-    return { height: button.getBoundingClientRect().height, reserved: body.getBoundingClientRect().top - el.getBoundingClientRect().top };
-  });
-  // The row it takes is a finger's target, not the mouse's 24px: the pill inside it stays as tight as it is.
-  expect(geometry.height).toBeGreaterThanOrEqual(44);
-  expect(geometry.reserved).toBeGreaterThanOrEqual(44);
-  // Folded, a finger's chip never fades: it is the only way back, and a finger has no hover to wake it with.
-  await chip.click();
-  await expect(stack).toHaveClass(/is-hidden/);
-  await expect(chip).toHaveCSS("opacity", "1");
-  await page.waitForTimeout(3_400);
-  await expect(chip).toHaveCSS("opacity", "1");
-  const folded = await stack.evaluate((el) => ({ chip: el.querySelector(".stack-chip")!.getBoundingClientRect().height, row: Math.round(el.getBoundingClientRect().height) }));
-  expect(folded.chip).toBeGreaterThanOrEqual(44);
-  expect(folded.row).toBeGreaterThanOrEqual(44);
-});
-
-test("a lone branch lane's chip sits above the lane, not on its hairline", async ({ page, request }) => {
+test("the island above a tablet's composer is a finger's target, shut and open", async ({ page, request }) => {
+  // Made through the API: a tablet's sidebar is a drawer, and this test is about the island, not getting to it.
   const root = process.env.AWUI_E2E_ROOT as string;
   const ws = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/gamma` } })).json()) as { id: string };
   const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
+  await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text: "make a todo list", mode: "normal" } });
   await page.goto(`/#chat=${chat.chatId}`);
-  const lane = page.getByTestId("git-row");
-  await expect(lane).toBeVisible();
-  const geometry = await page.evaluate(() => {
-    const chip = document.querySelector(".status-stack.is-base-only .stack-chip") as HTMLElement;
-    const row = document.querySelector('[data-testid="git-row"]') as HTMLElement;
-    const chipBox = chip.getBoundingClientRect();
-    const laneBox = row.getBoundingClientRect();
-    return {
-      position: getComputedStyle(chip).position,
-      chipBottom: chipBox.bottom,
-      chipHeight: chipBox.height,
-      laneTop: laneBox.top,
-      // The lane's own middle is the lane's: the chip above it never takes the tap.
-      overLane: (document.elementFromPoint(laneBox.left + laneBox.width / 2, laneBox.top + laneBox.height / 2) as Element | null)?.closest('[data-testid="git-row"]') !== null,
-    };
-  });
-  // In flow above the lane, so the lane's hairline and corner stay whole and the chip is a finger's target.
-  expect(geometry.position).toBe("static");
-  expect(geometry.chipBottom).toBeLessThanOrEqual(geometry.laneTop);
-  expect(geometry.chipHeight).toBeGreaterThanOrEqual(44);
-  expect(geometry.overLane).toBe(true);
-  // The chip itself takes a tap, and the lane comes back with it.
-  await page.locator(".status-stack.is-base-only .stack-chip").click();
-  await expect(lane).toBeHidden();
-  // A finger keeps the fold's row and the chip in it, with no idle fade: nothing hunts for a hover it does not have.
-  const chip = page.locator(".status-stack .stack-chip");
-  await expect(chip).toHaveCSS("opacity", "1");
-  await page.waitForTimeout(3_400);
-  await expect(chip).toHaveCSS("opacity", "1");
-  expect(await page.locator(".status-stack").evaluate((el) => Math.round(el.getBoundingClientRect().height))).toBeGreaterThanOrEqual(44);
-  await page.getByRole("button", { name: "Show status" }).click();
-  await expect(lane).toBeVisible();
+  const pill = page.getByTestId("island-pill");
+  await expect(pill).toContainText("1/3");
+  for (const target of [page.locator(".island"), page.getByTestId("git-row")]) expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await pill.tap();
+  await expect(page.getByRole("list", { name: "Todo phases" })).toBeVisible();
+  await pill.tap();
+  await expect(page.getByRole("list", { name: "Todo phases" })).toHaveCount(0);
 });
 });
 

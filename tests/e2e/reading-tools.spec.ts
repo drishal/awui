@@ -1,7 +1,7 @@
 // A genuine end-to-end check of the new reading controls and model picker.
 // Browser selects the existing fake harness's real emitted tool/Markdown frames.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { newChat, openChat, openContext, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
+import { newChat, openChat, openContext, openIsland, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
 
 test("a long reply, its code block, and a long prompt render in full, with no reading fold", async ({ page }) => {
   await signInAndOpen(page);
@@ -97,11 +97,7 @@ test("chapters and evidence navigate to actual turn/work results", async ({ page
   const card = await openChapters(page);
   await expect(card.locator(".context-row")).toHaveCount(3);
   await sendAndWait(page, "testrun");
-  // The evidence lives inside the group's body, and a settled chat folds that group: open it as a reader would.
-  const recap = page.locator(".work-recap").last();
-  const recapHead = recap.locator(".stack-group-head");
-  await expect(recapHead).toBeVisible();
-  if ((await recapHead.getAttribute("aria-expanded")) !== "true") await recapHead.click();
+  const recap = await openIsland(page, "Recap");
   await expect(recap).toContainText("1 failed");
   await expect(recap.locator(".work-evidence.is-test")).toContainText("1 passed");
   await expect(recap).not.toContainText("All tests passed");
@@ -264,9 +260,7 @@ test("Work recap evidence rows sit on the card, carry severity on their mark, an
   await sendAndWait(page, "longcode");
   // A passing check, a failing check and a failed call in one turn (the fake's own summaries).
   await sendAndWait(page, "ticking testrun toolfail edit");
-  const recap = page.locator(".work-recap").last();
-  const head = recap.locator(".stack-group-head");
-  if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+  const recap = await openIsland(page, "Recap");
   const rows = recap.locator(".work-evidence");
   const failed = recap.locator(".work-evidence.is-test.is-failed");
   const passed = recap.locator(".work-evidence.is-test:not(.is-failed)");
@@ -323,7 +317,8 @@ test("Work recap keeps amber on the asking dot and its message in the text token
   await signInAndOpen(page);
   await openChat(page);
   await send(page, "quiz please");
-  const recap = page.locator(".work-recap").last();
+  await expect(page.getByTestId("approval-card")).toBeVisible();
+  const recap = await openIsland(page, "Recap");
   const waiting = recap.getByRole("button", { name: /^Needs you: / });
   await expect(waiting).toBeVisible();
   const dot = waiting.locator(".session-asking-dot");

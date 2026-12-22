@@ -34,9 +34,10 @@ function Counts({ git }: { git: GitStatus }) {
   return <>{countsLine(git).split(" · ").map((word, i) => <span key={i} className={`git-count-word${/changed|conflict|staged/.test(word) ? " is-changed" : ""}${/new|untracked/.test(word) ? " is-untracked" : ""}`}>{i > 0 ? " · " : ""}{word}</span>)}</>;
 }
 
-export function GitRow({ git, onOpen }: { git: GitStatus; onOpen: () => void }) {
+/** The branch in one line, for the status island's pill: the same words as the row, none of its width. */
+export function GitWords({ git }: { git: GitStatus }) {
   return (
-    <button type="button" className="git-row" onClick={onOpen} data-testid="git-row" title="Git status: open for files and diffs">
+    <>
       <IconBranch size={14} className="git-branch-icon" />
       <span className="git-branch">{branchWords(git)}</span>
       {git.operation ? <span className="git-op">{OPERATION_LABEL[git.operation]}</span> : null}
@@ -45,6 +46,14 @@ export function GitRow({ git, onOpen }: { git: GitStatus; onOpen: () => void }) 
         <Counts git={git} />
       </span>
       <DiffBadge added={git.added} removed={git.removed} />
+    </>
+  );
+}
+
+export function GitRow({ git, onOpen }: { git: GitStatus; onOpen: () => void }) {
+  return (
+    <button type="button" className="git-row" onClick={onOpen} data-testid="git-row" title="Git status: open for files and diffs">
+      <GitWords git={git} />
       <IconChevronRight size={13} className="git-open" />
     </button>
   );

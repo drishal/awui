@@ -65,8 +65,6 @@ test("the hint is a card of the strip's family, in the strip's rhythm", async ({
   await hint.evaluate(async (el) => {
     await Promise.all(el.getAnimations().map((a) => a.finished.catch(() => undefined)));
   });
-  // The lane folds in on a Collapse: measure its resting layout, not a frame of that grow.
-  await expect(page.locator(".status-stack .collapse").first()).toHaveClass(/is-settled/);
 
   const facts = await page.evaluate(() => {
     const corners = (el: Element) => {
@@ -84,7 +82,7 @@ test("the hint is a card of the strip's family, in the strip's rhythm", async ({
     const prompt = document.querySelector(".composer-card") as Element;
     return {
       hint: card(hint),
-      lane: card(document.querySelector('[data-testid="git-row"]') as Element),
+      lane: card(document.querySelector(".island") as Element),
       dock: box(dock),
       prompt: box(prompt),
       radiusToken: getComputedStyle(document.documentElement).getPropertyValue("--r-lg").trim(),
@@ -93,15 +91,11 @@ test("the hint is a card of the strip's family, in the strip's rhythm", async ({
     };
   });
 
-  // The same face as the branch lane: 92% of the dock's face, so the hint sits at the dock's height in both
-  // schemes instead of being a card of its own colour.
-  expect(facts.hint.face).toBe(facts.lane.face);
   expect(facts.hint.face).not.toBe("rgba(0, 0, 0, 0)");
   // A hairline and the dock's corners, not a literal 12px that could drift from the token.
   expect(facts.hint.edge).toBe("1px");
-  expect(facts.hint.corners).toEqual(facts.lane.corners);
   expect(facts.hint.corners).toEqual([Number.parseFloat(facts.radiusToken), Number.parseFloat(facts.radiusToken), Number.parseFloat(facts.radiusToken), Number.parseFloat(facts.radiusToken)]);
-  // One row tall while the sentence fits on one line, as tall as the lane above it.
+  // One row tall while the sentence fits on one line, as tall as the island above it.
   expect(facts.hint.height).toBe(32);
   expect(facts.lane.height).toBe(32);
   // The strip's gap on both sides: the lane above, the prompt below.

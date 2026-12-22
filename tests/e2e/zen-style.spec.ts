@@ -67,7 +67,9 @@ async function showcaseIn(page: Page, style: "cards" | "lines" | "zen"): Promise
 
 const opacityOf = (el: Locator) => el.evaluate((node) => Number(getComputedStyle(node).opacity));
 
-test.use({ viewport: { width: 1200, height: 900 } });
+// Shorter than the showcase run: a thread with room to spare stands on the prompt box and grows upward, so a row opened in
+// one does move.
+test.use({ viewport: { width: 1200, height: 800 } });
 
 test("a zen line is slim, shows its chevron only under the pointer, and opens without moving its words", async ({ page }) => {
   await showcaseIn(page, "zen");

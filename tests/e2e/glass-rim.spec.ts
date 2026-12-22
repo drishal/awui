@@ -12,13 +12,13 @@ async function insetCount(page: Page, selector: string, pseudo: string): Promise
   }, pseudo);
 }
 
-test("the glass rim draws two inset layers on the chip face and the tool card", async ({ page }) => {
+test("the glass rim draws two inset layers on the status island and the tool card", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "showcase");
-  // The chip's pill face carries the rim itself: the top edge light plus the fainter leading-edge light, two inset layers.
-  const chip = await insetCount(page, ".status-stack .chip-face", "");
-  expect(chip).toBe(2);
+  // The island's own surface carries the rim itself: the top edge light plus the fainter leading-edge light, two inset layers.
+  const island = await insetCount(page, ".island", "");
+  expect(island).toBe(2);
   // The tool card keeps its hairline over the rows and draws the rim after it: the same two inset lights.
   const card = await insetCount(page, ".process-card", "after");
   expect(card).toBe(3);

@@ -638,8 +638,8 @@ test.describe("shared look in config.yml", () => {
     await page.goto(`${base}/#chat=${chatId}`);
     const composer = page.locator(".composer");
     let panel = page.locator(".context-panel.is-expanded");
-    // Automatic on a desk: the todos sit above the composer, as they always have.
-    await expect(composer.getByRole("button", { name: /^Todos/ })).toBeVisible();
+    // Automatic on a desk: the plan is in the island above the composer.
+    await expect(composer.getByTestId("island-pill")).toContainText("1/3");
 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
@@ -676,10 +676,10 @@ test.describe("shared look in config.yml", () => {
     await settings.getByRole("button", { name: "Close" }).click();
     if (await page.getByRole("button", { name: "Show chat context", exact: true }).count()) {
       await page.getByRole("button", { name: "Show chat context", exact: true }).click();
-      await expect(composer.getByRole("button", { name: /^Todos/ })).toBeVisible();
+      await expect(composer.getByTestId("island-pill")).toContainText("1/3");
     }
     await page.getByRole("button", { name: "Hide chat context", exact: true }).click();
-    await expect(composer.getByRole("button", { name: /^Todos/ })).toBeVisible();
+    await expect(composer.getByTestId("island-pill")).toContainText("1/3");
     await expect(panel.getByRole("button", { name: /^Todos/ })).toHaveCount(0);
   });
 

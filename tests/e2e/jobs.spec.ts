@@ -4,7 +4,7 @@
 // so one job is not one progress bar per call that watched it. A reload draws
 // the same from the transcript.
 import { expect, test, type Page } from "@playwright/test";
-import { newChat, send, signInAndOpen } from "./helpers.js";
+import { newChat, openIsland, send, signInAndOpen } from "./helpers.js";
 
 /** Open the last turn's work, which a reloaded (settled) turn draws folded. */
 async function openFold(page: Page) {
@@ -22,6 +22,7 @@ test("a background job shows its progress above the composer and in the wait tha
   await signInAndOpen(page);
   await newChat(page);
   await send(page, "bgjob");
+  await openIsland(page, "Activity");
   const background = page.getByTestId("background-jobs");
   const card = background.getByTestId("job-card");
   await expect(card).toHaveAttribute("data-job", "bg_1", { timeout: 10_000 });
@@ -52,6 +53,8 @@ test("a background job shows its progress above the composer and in the wait tha
   await openFold(page);
   await expect(page.locator('[data-tool="wait"] .tool-sentence')).toHaveText("Waited on bg_1: Running the e2e suite");
   await expect(page.locator('[data-tool="bash"] .tool-fact')).toHaveText("in background · bg_1");
+  // The press on the fold shut the island; the job stays in it for a moment after its end.
+  await openIsland(page, "Activity");
   await expect(card.getByRole("img", { name: "Done" })).toBeVisible();
   // The command that started the job draws its card too, not only the wait that watched it.
   const started = page.locator('[data-tool="bash"]');

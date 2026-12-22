@@ -1,7 +1,7 @@
 // Gentle motion: a turn that arrives live rises in (a loaded history does not),
 // and none of it runs when the system asks for reduced motion.
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { newChat, openContext, send, sendAndWait, signInAndOpen } from "./helpers.js";
+import { newChat, openContext, openIsland, send, sendAndWait, signInAndOpen } from "./helpers.js";
 
 const animation = (el: Locator) => el.evaluate((node) => ({ name: getComputedStyle(node).animationName, duration: getComputedStyle(node).animationDuration }));
 
@@ -106,10 +106,10 @@ const foldFrames = (head: Locator) =>
 test("a status group unfurls and folds on the spring, its chevron turning with it, and cuts under reduced motion", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
-  await sendAndWait(page, "make a todo list");
-  const head = page.getByTestId("status-stack").getByRole("button", { name: /^Todos/ });
+  await sendAndWait(page, "delegate a task to another agent");
+  await openIsland(page, "Activity");
+  const head = page.getByTestId("status-stack").getByRole("button", { name: /^Delegated/ });
   await expect(head).toBeVisible();
-  // An idle chat leaves its todos folded to the head's count; open them first, and let the dock settle.
   if ((await head.getAttribute("aria-expanded")) === "false") await head.click();
   await expect(head).toHaveAttribute("aria-expanded", "true");
   await page.waitForTimeout(500);
