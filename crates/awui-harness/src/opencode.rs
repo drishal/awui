@@ -281,18 +281,23 @@ fn reported_url(line: &str) -> Option<String> {
     let found: String = line[at..].chars().take_while(|c|c.is_ascii_alphanumeric()||matches!(c,':'|'/'|'.'|'-'|'_')).collect();
     if found == "http://127.0.0.1:" { None } else { Some(found) }
 }
-fn wait_catalog(connection:&Connection, cwd:&str)->Option<Value> {
+/// How long an empty model list is asked again before it is taken for what it is (nobody signed in). OpenCode answers
+/// each folder's first question with no models, and with the list a moment later (0.1-0.5 s measured on 2.4.2).
+const EMPTY_CATALOG_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
+/// When an opened chat looks at the list again: a server just started can answer with every model it knows of first,
+/// and leave only the signed-in providers' seconds later.
+const CATALOG_SETTLED: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn has_models(catalog:&Value)->bool { catalog.get("models").and_then(Value::as_array).is_some_and(|models|!models.is_empty()) }
+fn poll_catalog(connection:&Connection,cwd:&str,within:std::time::Duration)->Result<Value,String> {
     let began=std::time::Instant::now();
-    let until=began+std::time::Duration::from_secs(25);
     loop {
-        // A server that has just started answers with no models until its providers are read: give those a
-        // moment, then take the empty list for what it is (nobody signed in).
-        if let Ok(catalog)=connection.catalog(cwd)
-            && (began.elapsed()>std::time::Duration::from_secs(4) || catalog.get("models").and_then(Value::as_array).is_some_and(|models|!models.is_empty())) { return Some(catalog); }
-        if std::time::Instant::now()>=until { return None; }
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        let answer=connection.catalog(cwd);
+        if answer.as_ref().is_ok_and(|catalog|has_models(catalog)||began.elapsed()>EMPTY_CATALOG_GRACE) || began.elapsed()>=within { return answer; }
+        std::thread::sleep(std::time::Duration::from_millis(60));
     }
 }
+fn wait_catalog(connection:&Connection, cwd:&str)->Option<Value> { poll_catalog(connection,cwd,std::time::Duration::from_secs(25)).ok() }
 
 impl Adapter for OpenCodeAdapter {
     fn id(&self) -> &str { &self.id }
@@ -432,6 +437,7 @@ impl Adapter for OpenCodeAdapter {
             register_tools(&state);
         }
         start_events(state.clone());
+        settle_catalog(&state);
         if resume.is_some() {
             // A request that waits from before this chat opened (another client, a restart of
             // the page): the session's pending cards are re-asked, and a card this connection
@@ -738,17 +744,29 @@ fn fresh_record(catalog:&Value)->Value {
 }
 
 fn retry_catalog(connection:&Connection,cwd:&str,events:UnboundedSender<HarnessEvent>)->Value {
-    let started = std::time::Instant::now();
-    let mut error: String = "OpenCode's server did not become ready".to_string();
-    while started.elapsed() <= std::time::Duration::from_secs(20) {
-        match connection.catalog(cwd) {
-            Ok(catalog) => return catalog,
-            Err(e) => error = e,
+    match poll_catalog(connection,cwd,std::time::Duration::from_secs(20)) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            let _=events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:format!("OpenCode's server did not become ready: {error}") });
+            json!({"models":[],"agents":[],"thinkingLevels":[],"defaultModel":null})
         }
-        std::thread::sleep(std::time::Duration::from_millis(60));
     }
-    let _=events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:format!("OpenCode's server did not become ready: {error}") });
-    json!({"models":[],"agents":[],"thinkingLevels":[],"defaultModel":null})
+}
+
+/// Read the list once more after the open, and tell the chat only when it changed.
+fn settle_catalog(state:&Arc<ChatState>) {
+    let state=Arc::downgrade(state);
+    std::thread::spawn(move || {
+        std::thread::sleep(CATALOG_SETTLED);
+        let Some(state)=state.upgrade() else { return };
+        let Some(catalog)=state.conn().and_then(|conn|conn.catalog(&state.cwd).ok()).filter(has_models) else { return };
+        {
+            let Ok(mut known)=state.catalog.lock() else { return };
+            if *known==catalog { return; }
+            *known=catalog;
+        }
+        publish_config_from(state);
+    });
 }
 
 /// When a session was last talked in. OpenCode moves `updated` for any change, awui's own tool rules on open
@@ -1159,6 +1177,18 @@ mod tests {
         assert_eq!(levelled["model"], json!({"providerID":"opencode-go","id":"mini","variant":"high"}));
         // No default at all: no model, which the prompt body then leaves out for OpenCode to choose.
         assert_eq!(fresh_record(&json!({"defaultModel":null}))["model"], Value::Null);
+    }
+
+    /// A folder's first model answer is empty and the list comes a moment later: the chat opens with the list.
+    #[test]
+    fn a_chat_waits_out_a_folders_empty_first_model_list() {
+        let scene = Scene::new_with_env("late-models", &[("FAKE_OPENCODE_LATE_MODELS","300")]);
+        let connection = scene.adapter.connect(scene.path()).expect("the stand-in");
+        let cwd = scene.path().to_string_lossy();
+        assert!(!has_models(&connection.catalog(&cwd).unwrap()), "the stand-in answers empty first, as OpenCode does");
+        let (events,mut said) = tokio::sync::mpsc::unbounded_channel();
+        assert!(has_models(&retry_catalog(&connection,&cwd,events)));
+        assert!(said.try_recv().is_err(), "and nothing is reported as wrong");
     }
 
     /// One shared scripted server on an OS-chosen port, and the scratch folder it serves. Its pid
