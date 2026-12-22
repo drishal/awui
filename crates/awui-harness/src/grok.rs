@@ -487,6 +487,10 @@ impl GrokState {
         for (id, request) in std::mem::take(&mut *self.permissions.lock().unwrap()) {
             self.client.respond(&request.wire, json!({"outcome":{"outcome":"cancelled"}}));
             self.send(HarnessEvent::RequestCancelled { request_id:id });
+        // Stop ends the run in the chat itself, at once. The stopped turn's own end comes later, and a prompt
+        // sent in between would be settled by it before its answer began, which lost that answer.
+        let turn = *self.turn_id.lock().unwrap();
+        if turn > 0 && turn == self.stopped_turn.load(Ordering::SeqCst) { return }
         }
     }
     fn usage(&self) -> Value { self.usage.lock().map(|usage| usage.to_json()).unwrap_or_else(|_| json!({})) }
