@@ -289,7 +289,8 @@ test("the filter is a glyph in the field, and its popover is a short rail-wide d
   const zero = popover.locator('.filter-row[data-count="0"]').first();
   await expect(zero).toHaveCSS("opacity", "1");
   await expect(zero.locator(".filter-label")).toHaveCSS("color", await painted(page, "--text-2"));
-  await expect(zero.getByRole("radio")).toBeEnabled();
+  // A quick filter's radio, or a hide row's checkbox when another test's chats leave no quick filter at zero.
+  await expect(zero.getByRole("radio").or(zero.getByRole("checkbox"))).toBeEnabled();
   // Actions read as plain menu rows in the second ink, not a wrapping button bar.
   await expect(popover.locator(".filter-actions")).toHaveCSS("flex-direction", "column");
   const listActions = popover.locator(".filter-actions").getByText("List actions", { exact: true });
