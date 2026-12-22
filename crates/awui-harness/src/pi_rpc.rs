@@ -25,7 +25,10 @@ const BASE64: base64::engine::general_purpose::GeneralPurpose = base64::engine::
 #[derive(Default)]
 pub(crate) struct Answers {
     done: HashMap<String, Result<Value, String>>,
+    /// awui ended the child on purpose.
     pub(crate) closed: bool,
+    /// The child's output ended, whoever ended it: no answer can come any more.
+    ended: bool,
 }
 
 /// A child plus the answer table filled by its reader thread.
@@ -89,6 +92,7 @@ impl PiRpc {
         loop {
             if answers.closed { return Err("pi is not running".to_string()) }
             if let Some(answer) = answers.done.remove(&id) { return answer; }
+            if answers.ended { return Err("pi is not running".to_string()) }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() { return Err(format!("pi did not answer {kind} in {}s", timeout.as_secs())) }
             let (next, _) = wake.wait_timeout(answers, left).map_err(|_| "pi answer state is poisoned".to_string())?;
@@ -139,6 +143,16 @@ pub(crate) fn read_records(
     mut take: impl FnMut(&Value) -> Vec<crate::types::HarnessEvent>,
     events: tokio::sync::mpsc::UnboundedSender<crate::types::HarnessEvent>,
 ) {
+    // Every way out of the read wakes the callers: without it a child that died left them waiting out
+    // their whole timeout (two minutes for an open).
+    struct Ended(Arc<(Mutex<Answers>, Condvar)>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            if let Ok(mut answers) = self.0.0.lock() { answers.ended = true; }
+            self.0.1.notify_all();
+        }
+    }
+    let _ended = Ended(Arc::clone(&answers));
     let mut chunks = ChunkJoiner::default();
     let reader = BufReader::new(stdout);
     for line in reader.split(b'\n') {

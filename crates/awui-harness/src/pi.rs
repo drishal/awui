@@ -423,7 +423,9 @@ impl PiAdapter {
         if self.is_awui() { args.extend(["--exclude-tools".to_string(),AWUI_WRITE_TOOLS.to_string()]); }
         if self.is_omp() {
             args.extend(["--cwd".to_string(),cwd.to_string_lossy().to_string()]);
-            if let Some(id) = resume { args.extend(["--resume".to_string(),id.to_string()]); }
+            // By its file where awui can see it: omp looks an id up only in the folder it names after the
+            // project now, so a session an older omp filed under another name was "not found".
+            if let Some(id) = resume { args.extend(["--resume".to_string(),self.file_for(cwd,id).map_or_else(|| id.to_string(),|file| file.to_string_lossy().to_string())]); }
         } else {
             if let Some(dir) = self.session_override(cwd) { args.extend(["--session-dir".to_string(),dir.to_string_lossy().to_string()]); }
             if let Some(id) = resume {
@@ -1153,6 +1155,34 @@ mod tests {
                 assert_eq!(flat_usage.len(),2,"a flat Pi override wins even when the default bucket exists: {flat_usage:?}");
             }
         }
+    }
+
+    #[test]
+    fn omp_resumes_a_session_by_its_file_whatever_its_folder_is_called() {
+        let scratch = crate::testing::Scratch::new("omp-old-folder");
+        let adapter = omp_adapter(&scratch);
+        let bucket = scratch.path.join("sessions").join("-old-name");
+        std::fs::create_dir_all(&bucket).unwrap();
+        let file = bucket.join("2026-01-01T00-00-00-000Z_01a1b671-149f-7398-a649-fdbacb9eb515.jsonl");
+        std::fs::write(&file,"{\"type\":\"session\",\"version\":3,\"id\":\"01a1b671-149f-7398-a649-fdbacb9eb515\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/work\"}\n").unwrap();
+        let resumed = |id: &str| { let args = adapter.spawn_args(&scratch.path,Some(id),&OpenChat::default()); args[args.iter().position(|arg| arg == "--resume").unwrap() + 1].clone() };
+        assert_eq!(resumed("01a1b671-149f-7398-a649-fdbacb9eb515"),file.to_string_lossy());
+        assert_eq!(resumed("not-on-disk"),"not-on-disk");
+    }
+
+    #[test]
+    fn a_child_that_exits_fails_its_open_call_at_once() {
+        let scratch = crate::testing::Scratch::new("omp-exits");
+        let env = vec![("PATH".to_string(),std::env::var("PATH").unwrap())];
+        let (rpc,stdout) = PiRpc::spawn("node",&["-e".to_string(),"process.stdin.once('data', () => process.exit(1))".to_string()],&scratch.path,&env).unwrap();
+        let (events,_) = tokio::sync::mpsc::unbounded_channel();
+        let answer_state = Arc::clone(&rpc.answers);
+        std::thread::spawn(move || crate::pi_rpc::read_records(stdout,answer_state,true,|_|Vec::new(),events));
+        let started = std::time::Instant::now();
+        assert_eq!(rpc.call_timeout("get_state",serde_json::json!({}),std::time::Duration::from_secs(30)),Err("pi is not running".to_string()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(20),"it waited out the whole timeout");
+        assert!(!rpc.is_closed(),"nobody closed it: the exit is still reported as unexpected");
+        rpc.kill();
     }
 
     #[test]

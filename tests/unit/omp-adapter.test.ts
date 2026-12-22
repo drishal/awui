@@ -69,6 +69,22 @@ describe("omp adapter (scripted omp)", () => {
     expect(adapter.workspaceProblem(project)).toBeNull();
   });
 
+  it("resumes a session by its file, whatever an older omp named the project's folder", async () => {
+    const { live, chat } = await openChat();
+    await chat.send("hello", "normal");
+    await until(() => chat.status === "idle" && chat.snapshot().items.length >= 2);
+    const id = live.nativeId as string;
+    await live.dispose();
+    const bucket = path.join(home, ".omp", "agent", "sessions", "-old-name");
+    mkdirSync(bucket, { recursive: true });
+    const file = path.join(bucket, `2026-01-01T00-00-00-000Z_${id}.jsonl`);
+    writeFileSync(file, `${JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-01-01T00:00:00.000Z", cwd: project })}\n`);
+    const { live: again } = await openChat(id);
+    expect(again.nativeId).toBe(id);
+    const args = readState().spawns.at(-1)?.args ?? [];
+    expect(args[args.indexOf("--resume") + 1]).toBe(file);
+  });
+
   it("softens the version warning to older builds and new major lines", () => {
     expect(ompVersionWarning("19.0.1")).toBeNull();
     expect(ompVersionWarning("19.0.2")).toBeNull();
