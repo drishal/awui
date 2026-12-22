@@ -1507,6 +1507,8 @@ test("a folded dock's chip on a desk waits over the seam, fades idle, and comes 
   // Idle: a few seconds after the last sign of the pointer, the pill fades and stops taking presses. Nothing else on
   // the page moves, and the prompt box keeps the place it had with the chip in view.
   const cardTop = () => page.locator(".composer-card").evaluate((el) => Math.round(el.getBoundingClientRect().top));
+  // The dock is still folding when it is first called hidden: the place to compare is where the box comes to rest.
+  await stack.evaluate((el) => Promise.all((el.closest(".composer") ?? el.parentElement ?? el).getAnimations({ subtree: true }).filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => undefined))));
   const shownTop = await cardTop();
   await expect(chip).toHaveCSS("opacity", "1");
   await page.mouse.move(4, 4);
