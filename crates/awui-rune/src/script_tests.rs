@@ -49,6 +49,20 @@ fn record_runtime(record: &str, call_id: &str) -> Runtime<State> {
 
 const CODEMODE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/codemode.json"));
 
+/// A script of several kinds leads with a glyph for each: they keep the row's own inset and stay clear of its words.
+#[test]
+fn a_mixed_scripts_glyphs_stay_inside_the_card_and_off_its_words() {
+    let mut rt = record_runtime(CODEMODE, "fake-codemode-1");
+    for _ in 0..3 { rt.frame(0.0); }
+    let elements = rt.elements();
+    let row = by_key(&elements, "call-fake-codemode-1").rect;
+    let kinds = elements.iter().find(|e| e.key.as_deref() == Some("kinds") && e.rect[1] >= row[1] && e.rect[1] < row[1] + 40.0).expect("the script's glyphs").rect;
+    assert!(kinds[0] >= row[0] + 9.5, "glyphs {kinds:?} in row {row:?}");
+    let words = elements.iter().filter(|e| e.text.is_some() && e.rect[1] < kinds[1] + kinds[3] && e.rect[1] + e.rect[3] > kinds[1] && e.rect[0] >= kinds[0] + 20.0)
+        .map(|e| e.rect[0]).fold(f32::MAX, f32::min);
+    assert!(kinds[0] + kinds[2] <= words, "glyphs {kinds:?} run into words at {words}");
+}
+
 #[test]
 fn the_recorded_script_draws_calls_source_fold_console_and_returns() {
     let mut rt = record_runtime(CODEMODE, "fake-codemode-1");
