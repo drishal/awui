@@ -298,7 +298,7 @@ async fn roster(state: &AppState) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
                 "id": id,
                 "harnessId": harness_id,
                 "title": session.title,
-                "updatedAt": latest_iso(session.updated_at, live.as_ref().map(|chat| chat.talked_at())),
+                "updatedAt": latest_iso(session.updated_at, live.as_ref().and_then(|chat| chat.talked_at())),
                 "workspaceId": workspace.id,
             });
             if let Some(chat) = &live {
@@ -584,7 +584,7 @@ pub async fn harness_sessions(
             "id": format!("{}:{}", adapter.id(), session.native_id),
             "harnessId": adapter.id(),
             "title": session.title,
-            "updatedAt": latest_iso(session.updated_at, live.as_ref().map(|chat| chat.talked_at())),
+            "updatedAt": latest_iso(session.updated_at, live.as_ref().and_then(|chat| chat.talked_at())),
         });
         if let Some(chat) = &live {
             apply_live_summary(&mut row, chat);
@@ -618,7 +618,7 @@ pub async fn harness_sessions(
             "id": id,
             "harnessId": adapter.id(),
             "title": if chat.title().is_empty() { "New chat".to_string() } else { chat.title() },
-            "updatedAt": iso_or_null(Some(chat.talked_at())),
+            "updatedAt": iso_or_null(Some(chat.last_activity())),
             "liveChatId": chat.chat_id,
             "status": chat.status().as_str(),
         }));

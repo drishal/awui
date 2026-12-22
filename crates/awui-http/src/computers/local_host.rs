@@ -733,7 +733,7 @@ fn overview_event(event: &Value, host: &LocalComputerHost) -> Option<OverviewEve
     let chat=host.state.chats().get(chat_id).filter(|chat|host.visible_chat(chat));
     let chat=chat?;
     let row={
-        let mut row=chat.session_meta();
+        let mut row=chat.overview_meta();
         row["type"]=json!("session");
         row["nativeId"]=chat.session_id().and_then(|id|id.split_once(':').map(|(_,native)|json!(native))).unwrap_or(Value::Null);
         row["workspaceId"]=json!(chat.workspace.id);
@@ -1084,7 +1084,13 @@ impl LocalHost for LocalComputerHost {
                 let Ok((adapter,history))=result else { errors.push("One harness's session list could not be read".into());continue };
                 for row in history {
                     let id = format!("{}:{}",adapter.id(),row.native_id);
-                    if live.contains(&id) || self.state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || adapter.hidden_session_ids().contains(&row.native_id) { continue; }
+                    if live.contains(&id) {
+                        // Only opened here: the row keeps the saved session's date.
+                        if let Some(at) = row.updated_at.filter(|_|self.state.chats().live_for(adapter.id(),&row.native_id).is_some_and(|chat|chat.talked_at().is_none()))
+                            && let Some(known)=rows.iter_mut().find(|known|known.id==id) { known.updated_at=Some(awui_harness::chats::iso_of(at)); }
+                        continue;
+                    }
+                    if self.state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || adapter.hidden_session_ids().contains(&row.native_id) { continue; }
                     if let Some((summary,workspace))=self.record_row(row,adapter.as_ref()) {
                         rows.push(summary);
                         if !workspaces.iter().any(|known|known.id==workspace.id) { workspaces.push(workspace); }

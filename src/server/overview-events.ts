@@ -74,13 +74,16 @@ export function noteChatDisposed(chat: Chat): void {
   if (!nativeId) return;
   const harnessId = chat.harnessId;
   const workspaceId = chat.workspace.id;
-  overviewEventsNote({ type: "session", nativeId, harnessId, workspaceId, title: chat.title, updatedAt: new Date(chat.talkedAt ?? chat.lastActivity).toISOString(), status: "disposed", disposed: true as const });
+  overviewEventsNote({ type: "session", nativeId, harnessId, workspaceId, title: chat.title, updatedAt: talkedAt(chat), status: "disposed", disposed: true as const });
 }
+
+/** Null for a chat nobody has talked in here: opening one leaves its row's saved date alone. */
+const talkedAt = (chat: Chat): string | null => (chat.talkedAt === null ? null : new Date(chat.talkedAt).toISOString());
 
 function emitChat(chat: Chat, disposed: boolean): void {
   const nativeId = chat.sessionId;
   if (!nativeId) return;
-  overviewEventsNote({ type: "session", nativeId, harnessId: chat.harnessId, workspaceId: chat.workspace.id, title: chat.title, updatedAt: new Date(chat.talkedAt ?? chat.lastActivity).toISOString(), liveChatId: chat.chatId, status: chat.status, ...(chat.pendingCount > 0 ? { asking: true as const } : {}), ...(chat.ranHere && chat.lineage === undefined ? { inbox: true as const } : {}), ...(disposed ? { disposed: true as const } : {}) });
+  overviewEventsNote({ type: "session", nativeId, harnessId: chat.harnessId, workspaceId: chat.workspace.id, title: chat.title, updatedAt: talkedAt(chat), liveChatId: chat.chatId, status: chat.status, ...(chat.pendingCount > 0 ? { asking: true as const } : {}), ...(chat.ranHere && chat.lineage === undefined ? { inbox: true as const } : {}), ...(disposed ? { disposed: true as const } : {}) });
 }
 
 function overviewEventsNote(event: OverviewEvent): void {

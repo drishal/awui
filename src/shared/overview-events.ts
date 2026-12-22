@@ -24,7 +24,8 @@ export function mergeSessionOverview(overview: SessionsOverview, event: Overview
     ...current,
     // A resumed chat has no live title until the harness names it: keep the saved one.
     title: event.title || current.title,
-    updatedAt: event.updatedAt,
+    // No date means nobody has talked in the chat here: opening it leaves the row where it was.
+    updatedAt: event.updatedAt ?? current.updatedAt,
     ...(event.messageCount !== undefined ? { messageCount: event.messageCount } : {}),
     ...(event.disposed ? { status: "disposed" as const } : { liveChatId: event.liveChatId, status: event.status }),
     ...(event.bot ? { bot: event.bot } : {}),
