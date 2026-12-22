@@ -66,6 +66,7 @@ The **Settings** dialog (gear left of the collapse button) edits the same file: 
 | `CMD_API_KEY`, `TYPESAFE_API_KEY` | The tool-card normalizer's Command Code and TypeSafe keys, over `normalizer.command_code_api_key` and `normalizer.jev_api_key`. |
 | `AWUI_DSH_FLOW` | `0` keeps DeepSeek Harness chats on its stock ACP bridge, so text arrives a model step at a time instead of live (see [DeepSeek Harness](architecture.md#deepseek-harness)). |
 | `HERDR_SOCKET_PATH` | Set by herdr in its panes: a server started in one asks that herdr session (over `herdr_socket`). The server keeps herdr's pane variables from its harness children, so their own herdr hooks do not claim its pane. |
+| `AWUI_BROWSER` | The Chromium-family browser that draws agent pages as pictures (the desktop app, **Check appearance**, `browser_action`), when the one on `PATH` is not the one you want. Without it the server looks for Chrome, Chromium, Brave, Edge, Vivaldi and Helium. |
 | `AWUI_WEB_DIR` | Serve the built UI from here instead of `dist/web`. |
 | `AWUI_HEARTBEAT_MS` | Keep-alive interval for open event streams; default `20000`. |
 | `THEME_FILE` | Another theme file. |

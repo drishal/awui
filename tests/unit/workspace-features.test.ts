@@ -104,6 +104,15 @@ describe("workspace feature flows", () => {
     const image = await agent.get(`/api/images/${preview.body.id}`);
     expect(image.status).toBe(200);
     expect(image.body.byteLength).toBeGreaterThan(100);
+
+    // At a client's own frame width it is the whole page, as tall as the page is, in the screen's pixels.
+    const fitted = await agent.post(`/api/chats/${snapshot.chatId}/html-render/${id}/preview`).send({ appearance: "dark", theme: {}, width: 640, scale: 2 });
+    expect(fitted.status).toBe(200);
+    expect(fitted.body.width).toBe(640);
+    expect(fitted.body.height).toBeLessThan(900);
+    const png = (await agent.get(`/api/images/${fitted.body.id}`)).body as Buffer;
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1280, fitted.body.height * 2]);
+    expect((await agent.post(`/api/chats/${snapshot.chatId}/html-render/${id}/preview`).send({ appearance: "dark", theme: {}, width: 50 })).status).toBe(400);
   }, 20_000);
 
   it("refuses a comparison that names one harness twice before creating anything", async () => {

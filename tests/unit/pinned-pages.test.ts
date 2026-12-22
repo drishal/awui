@@ -56,6 +56,10 @@ describe("pinned pages", () => {
     if (secondRef?.kind !== "tool" || !secondRef.htmlRender) throw new Error("no second report");
     await agent.post("/api/pages").send({ owner, chatId: chat.chatId, renderId: secondRef.htmlRender.id }).expect(201);
     expect((await agent.get(`/api/team-pages/bot/${owner.id}`)).body.pages).toHaveLength(2);
+    // The picture of a version answers to the pin as the document does: an owned one gets as far as its body.
+    const picture = (id: string) => agent.post(`/api/pages/bot/${first.owner.id}/document/${id}/preview`).send({});
+    expect((await picture(first.renderId)).status).toBe(400);
+    expect((await picture("0".repeat(32))).status).toBe(404);
     expect((await agent.delete(`/api/pages/bot/${first.owner.id}/${first.renderId}`)).status).toBe(200);
     expect((await agent.get(`/api/pages/bot/${first.owner.id}/document/${first.renderId}`)).status).toBe(404);
     expect(((await agent.get(`/api/team-pages/bot/${first.owner.id}`)).body.pages)).toHaveLength(1);

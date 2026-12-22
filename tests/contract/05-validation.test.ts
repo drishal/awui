@@ -48,6 +48,7 @@ const beforeValidation: Record<string, { status: number; code: string }> = {
   "POST /api/races/:id/cleanup": { status: 404, code: "no_race" },
   "POST /api/login": { status: 404, code: "not_found" },
   "POST /api/pages/:kind/:ownerId/:renderId/guests": { status: 404, code: "page_not_pinned" },
+  "POST /api/pages/:kind/:ownerId/document/:renderId/preview": { status: 404, code: "page_not_pinned" },
   "POST /api/chats/:id/html-render/:renderId/preview": { status: 404, code: "render_missing" },
   "POST /api/guests/redeem": { status: 410, code: "guest_expired" },
   "POST /api/page-guest/redeem": { status: 410, code: "guest_expired" },

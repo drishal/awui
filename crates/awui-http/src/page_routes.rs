@@ -52,6 +52,13 @@ pub async fn document(State(state):State<AppState>,Path((kind,owner_id,render_id
     match state.pages().list(&owner,&render_id){Ok(page)=>document_response(html_render::read(&state.config().state_dir,&page.render_id),true),Err(error)=>refusal(error)}
 }
 
+/// Whether that render is a version of a page pinned to this bot or room; the refusal to send when it is not.
+#[allow(clippy::result_large_err)]
+pub fn pinned(state:&AppState,kind:&str,owner_id:&str,render_id:&str)->Result<(),Response>{
+    let owner=owner(state,kind,owner_id)?;
+    state.pages().list(&owner,render_id).map(|_|()).map_err(refusal)
+}
+
 pub async fn create_guest(State(state):State<AppState>,Path((kind,owner_id,render_id)):Path<(String,String,String)>,req:Request)->Response{
     if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"boards.manage"){return refusal;}
     let owner=match owner(&state,&kind,&owner_id){Ok(owner)=>owner,Err(response)=>return response};

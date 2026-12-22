@@ -811,6 +811,7 @@ pub fn build_app(
         .route("/api/pages", post(crate::page_routes::pin))
         .route("/api/pages/{kind}/{ownerId}/{renderId}", axum::routing::delete(crate::page_routes::unpin))
         .route("/api/pages/{kind}/{ownerId}/document/{renderId}", get(crate::page_routes::document))
+        .route("/api/pages/{kind}/{ownerId}/document/{renderId}/preview", post(crate::render_routes::pinned_preview))
         .route("/api/pages/{kind}/{ownerId}/{renderId}/guests", post(crate::page_routes::create_guest))
         .route("/api/pages/{kind}/{ownerId}/{renderId}/guests/{guestId}", axum::routing::delete(crate::page_routes::revoke_guest))
         .route("/api/page-guest/redeem", post(crate::page_routes::redeem))
