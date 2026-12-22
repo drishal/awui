@@ -87,6 +87,39 @@ describe("omp adapter (scripted omp)", () => {
     expect(args[args.indexOf("--resume") + 1]).toBe(file);
   });
 
+  describe("a session whose model is gone", () => {
+    const retired = async (extra: Record<string, unknown> = {}): Promise<string> => {
+      const { live, chat } = await openChat();
+      await chat.send("hello", "normal");
+      await until(() => chat.status === "idle" && chat.snapshot().items.length >= 2);
+      const id = live.nativeId as string;
+      await live.dispose();
+      const saved = JSON.parse(readFileSync(state, "utf8"));
+      saved.sessions[id].goneModel = "fakeomp/retired";
+      writeFileSync(state, JSON.stringify({ ...saved, ...extra }));
+      return id;
+    };
+
+    it("opens on the model a new session would start on, and says so", async () => {
+      const id = await retired();
+      const { live, chat } = await openChat(id);
+      await until(() => chat.snapshot().items.some((i) => i.kind === "notice" && i.text.includes("fakeomp/retired")));
+      expect(live.nativeId).toBe(id);
+      expect(chat.status).not.toBe("error");
+      const args = readState().spawns.at(-1)?.args ?? [];
+      expect(args[args.indexOf("--model") + 1]).toBe("fakeomp/m1");
+      // It still takes a message, on the new model.
+      await chat.send("again", "normal");
+      await until(() => chat.status === "idle" && chat.snapshot().items.some((i) => i.kind === "user" && i.text === "again"));
+    });
+
+    it("says why when omp has no model left at all, and leaves no process behind", async () => {
+      const id = await retired({ noModels: true });
+      rmSync(path.join(home, ".omp"), { recursive: true, force: true });
+      await expect(openChat(id)).rejects.toThrow(/fakeomp\/retired.*no other model/);
+    });
+  });
+
   it("softens the version warning to older builds and new major lines", () => {
     expect(ompVersionWarning("19.0.1")).toBeNull();
     expect(ompVersionWarning("19.0.2")).toBeNull();
@@ -380,6 +413,8 @@ describe("omp adapter (scripted omp)", () => {
     expect(liveOmpChildren()).toBe(0);
     adapter = new OmpAdapter({ command: script, agentDir: null, sessionDir: null, home, env: { ...process.env, HOME: home, FAKE_OMP_STATE: state, FAKE_OMP_V1: "1" } });
     const ws: WorkspaceInfo = { id: "w", path: project, name: "proj" };
+    // Without the file awui has no transcript to show first, so the failure is the open's own.
+    rmSync(path.join(home, ".omp"), { recursive: true, force: true });
     // The session lister (omp acp) stays up by design; only the chat's own process must go.
     await adapter.listSessions(project);
     const lister = liveOmpChildren();

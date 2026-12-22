@@ -27,6 +27,8 @@ pub struct PiFold {
     pub closed: bool,
     /// An initial empty config is not a useful state: wait for get_state/model answers.
     pub models_pending: bool,
+    /// The saved session's model omp could not find, said just before it exits instead of opening.
+    pub refused_model: Option<String>,
     /// One agent run is over; a duplicate terminal frame does not end any next run.
     pub settled: bool,
     /// The custom todo entry is projection-only in Pi: it must not create a transcript message.

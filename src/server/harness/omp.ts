@@ -934,7 +934,9 @@ export class OmpAdapter implements HarnessAdapter {
   async openChat(req: OpenChatRequest): Promise<LiveChat> {
     const problem = this.workspaceProblem(req.cwd);
     if (problem) throw new Error(problem);
-    const chat = new OmpLiveChat(this.cliCommand, () => this.env(), req.cwd, req.toolEnv, this.options.args, req.readOnly === true);
+    const chat = new OmpLiveChat(this.cliCommand, () => this.env(), req.cwd, req.toolEnv, this.options.args, req.readOnly === true,
+      // Asked afresh: a kept answer may name the very model that is gone.
+      async () => (await this.fetchProbe(req.cwd)).defaultModel?.model ?? null);
     const resumeId = req.resumeNativeId ?? null;
     await chat.start(resumeId, resumeId ? await this.sessionFile(resumeId) : null);
     return chat;
@@ -976,6 +978,8 @@ class OmpLiveChat implements LiveChat {
   private sessionId: string | null = null;
   private sessionName: string | null = null;
   private disposed = false;
+  /** The saved session's model omp could not find, said just before it exits instead of opening. */
+  private refusedModel: string | null = null;
 
   constructor(
     private readonly command: string,
@@ -985,6 +989,8 @@ class OmpLiveChat implements LiveChat {
     private readonly extraArgs: string[] = [],
     /** Opened with only the reading tools (OMP_READ_ONLY_ARGS), after the config's own arguments so they win. */
     private readonly readOnly = false,
+    /** The model a new session would start on now, which omp picks from what is available. */
+    private readonly freshModel: () => Promise<string | null> = async () => null,
   ) {}
 
   get nativeId(): string | null {
@@ -1001,7 +1007,7 @@ class OmpLiveChat implements LiveChat {
   }
 
   /** Spawn the omp child with its normal tool set (no --tools); stale-child events are ignored. */
-  async start(resumeId: string | null, file: string | null = null): Promise<void> {
+  async start(resumeId: string | null, file: string | null = null, model: string | null = null): Promise<void> {
     const generation = ++this.generation;
     // omp ignores an extension tool's prompt guideline, so awui's words go in as its own system-prompt addition.
     const guidance = orchestrationInstructionsFor(this.toolEnv);
@@ -1011,6 +1017,8 @@ class OmpLiveChat implements LiveChat {
     // By its file where awui can see it: omp looks an id up only in the folder it names after the project now,
     // so a session an older omp filed under another name was "not found".
     if (resumeId) args.push("--resume", file ?? resumeId);
+    if (model) args.push("--model", model);
+    this.refusedModel = null;
     const rpc = new OmpRpc(
       this.command,
       args,
@@ -1020,7 +1028,7 @@ class OmpLiveChat implements LiveChat {
         if (generation === this.generation) this.onFrame(frame);
       },
       (message) => {
-        if (generation !== this.generation || this.disposed) return;
+        if (generation !== this.generation || this.disposed || this.refusedModel) return;
         this.cancelDialogs();
         this.hub.emit({ type: "fatal", message: `omp stopped unexpectedly (${message})` });
       },
@@ -1036,12 +1044,23 @@ class OmpLiveChat implements LiveChat {
       if (sessionId) this.hub.emit({ type: "session", nativeId: sessionId });
     } catch (error) {
       await rpc.kill();
-      throw error;
+      const gone = this.refusedModel as string | null;
+      if (!gone || model || this.disposed) throw error;
+      // The session itself is fine: open it on the model a new one would start on.
+      const next = await this.freshModel().catch(() => null);
+      if (!next) throw new Error(`this session's model (${gone}) is not available any more, and omp has no other model to use`);
+      await this.start(resumeId, file, next);
+      this.hub.emit({ type: "notice", level: "info", text: `This session's model (${gone}) is not available any more, so it continues on ${next}.` });
     }
   }
 
   private onFrame(frame: Obj): void {
     switch (frame.type) {
+      case "notice":
+        if (!this.sessionId && frame.source === "session-model-restore" && typeof frame.message === "string") {
+          this.refusedModel = /^Could not restore model (.+)$/.exec(frame.message)?.[1]?.trim() ?? null;
+        }
+        return;
       case "extension_ui_request":
         this.onUiRequest(frame);
         return;
