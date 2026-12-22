@@ -10,7 +10,7 @@
 //   "form"  raise omp 19.1's whole-HTML-form request, then report its data
 // State lives in $FAKE_OMP_STATE (JSON) so separate processes share sessions.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import readline from "node:readline";
 
 const args = process.argv.slice(2);
@@ -117,6 +117,12 @@ if (args[0] === "acp") {
   if (!state.sessions[sessionId]) state.sessions[sessionId] = { cwd, title: "", messages: [] };
   save(state);
   if (process.env.FAKE_OMP_CRASH_ON_START) process.exit(3);
+  // omp 19.8.9 will not open a saved session whose model is gone, unless it is given one: this notice, then status 1.
+  const gone = resume && !flag("--model") ? state.sessions[resume].goneModel : undefined;
+  if (gone) {
+    writeSync(1, `${JSON.stringify({ type: "notice", level: "error", message: `Could not restore model ${gone}`, source: "session-model-restore" })}\n`);
+    process.exit(1);
+  }
 
   const session = () => load().sessions[sessionId];
   const persist = (message) => {
@@ -243,7 +249,7 @@ if (args[0] === "acp") {
           sessionId,
           sessionName: s.title || undefined,
           messageCount: s.messages.length,
-          model: { provider: "fakeomp", id: "m1", name: "M1", reasoning: true },
+          ...(state.noModels ? {} : { model: { provider: "fakeomp", id: "m1", name: "M1", reasoning: true } }),
           thinkingLevel: "low",
           isStreaming: running,
           isSettled: !running,

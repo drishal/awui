@@ -488,8 +488,15 @@ impl PiAdapter {
         // so only a child nobody closed is a failure (the reference's `disposed` guard).
         let supervisor = Arc::downgrade(rpc);
         std::thread::spawn(move || {
+            let refused = std::sync::atomic::AtomicBool::new(false);
             crate::pi_rpc::read_records(stdout,answers,omp,|record| {
             if omp && record.get("type").and_then(Value::as_str) == Some("ready") { return Vec::new() }
+            if omp && let Some(model) = refused_model(record) && let Ok(mut fold) = shared.lock() && fold.state.is_none() {
+                // The open coordinator starts it again on another model: this exit is not the chat's end.
+                fold.refused_model = Some(model);
+                refused.store(true,std::sync::atomic::Ordering::SeqCst);
+                return Vec::new();
+            }
             if record.get("type").and_then(Value::as_str) == Some("command_output") {
                 if let Ok(mut fold) = shared.lock() {
                     let text = record.get("text").and_then(Value::as_str).unwrap_or("").to_string();
@@ -507,6 +514,7 @@ impl PiAdapter {
             },sender);
             if let Some(rpc) = supervisor.upgrade()
                 && !rpc.is_closed()
+                && !refused.load(std::sync::atomic::Ordering::SeqCst)
             {
                 let _ = events.send(HarnessEvent::Fatal { message:format!("{} stopped unexpectedly ({})",if omp { "omp" } else { "pi" },rpc.exit_description()) });
             }
@@ -521,7 +529,49 @@ impl PiAdapter {
     }
 }
 
+/// omp's own word that it will not open a session because its saved model is gone: the last thing it says
+/// before it exits with status 1.
+fn refused_model(record: &Value) -> Option<String> {
+    if record.get("type").and_then(Value::as_str) != Some("notice") || record.get("source").and_then(Value::as_str) != Some("session-model-restore") { return None }
+    record.get("message").and_then(Value::as_str)?.strip_prefix("Could not restore model ").map(|model| model.trim().to_string())
+}
+
+/// Starts a child again behind the same chat, on another model.
+struct Reopen { adapter: PiAdapter, args: Vec<String>, env: Vec<(String,String)>, cwd: PathBuf }
+impl Reopen {
+    /// Open the session on the model a new one would start on, which omp itself picks from what is available when
+    /// the configured default is gone too. Err says why it could not; a failed open that was not about a model is None.
+    fn on_another_model(&self, chat: &PiChat) -> Option<Result<(),String>> {
+        // A write can fail before the reader has taken the child's last words.
+        if !chat.rpc.has_ended(std::time::Duration::from_secs(2)) { return None }
+        let gone = chat.fold.lock().ok()?.refused_model.take()?;
+        Some(self.start(chat,&gone))
+    }
+    fn start(&self, chat: &PiChat, gone: &str) -> Result<(),String> {
+        let model = self.adapter.default_model(&self.cwd).and_then(|default| default.get("model").and_then(Value::as_str).map(str::to_string))
+            .ok_or_else(|| format!("this session's model ({gone}) is not available any more, and omp has no other model to use"))?;
+        let mut args = self.args.clone();
+        args.extend(["--model".to_string(),model.clone()]);
+        let stdout = chat.rpc.respawn(&self.adapter.program,&args,&self.cwd,&self.env)?;
+        self.adapter.spawn_reader(&chat.rpc,stdout,&chat.fold,chat.events.clone());
+        negotiate(&chat.rpc);
+        chat.ensure_config()?;
+        let _ = chat.events.send(HarnessEvent::Notice { level: NoticeLevel::Info, text: format!("This session's model ({gone}) is not available any more, so it continues on {model}.") });
+        Ok(())
+    }
+}
+
+/// Ask for omp's large-record protocol without holding the open back.
+fn negotiate(rpc: &Arc<PiRpc>) {
+    let rpc = Arc::clone(rpc);
+    std::thread::spawn(move || { let _ = rpc.call_timeout("negotiate_protocol",json!({"protocolVersion":2}),std::time::Duration::from_secs(30)); });
+}
+
 impl PiAdapter {
+    /// The launch alone, for a child started off the caller's thread: no caches, no hidden sessions.
+    fn launcher(&self) -> PiAdapter {
+        PiAdapter { id: self.id.clone(), display_name: self.display_name.clone(), program: self.program.clone(), args: self.args.clone(), env: self.env.clone(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("omp-meta",crate::pi_sessions::META_FOLD_SHAPE)), resume_paths: Default::default(), isolated_agent: self.isolated_agent.clone(), hidden: Default::default() }
+    }
     /// A no-session child supplies the start screen only; it never creates a writer to a live session.
     fn probe_catalog(&self, cwd: &Path) -> Option<Value> {
         let mut args = self.args.clone();
@@ -640,7 +690,7 @@ impl Adapter for PiAdapter {
             Ok(spawn) => spawn,
             Err(error) => return self.detached_chat(&options,format!("{} could not start: {error}",self.display_name)),
         };
-        if self.is_omp() { std::thread::spawn({ let rpc = Arc::clone(&rpc); move || { let _ = rpc.call_timeout("negotiate_protocol",json!({"protocolVersion":2}),std::time::Duration::from_secs(30)); } }); }
+        if self.is_omp() { negotiate(&rpc); }
         let ready = Arc::new((Mutex::new(false),std::sync::Condvar::new()));
         let mut fold_state = crate::pi_events::PiFold::default();
         fold_state.session = resume.unwrap_or("").to_string();
@@ -654,8 +704,10 @@ impl Adapter for PiAdapter {
         std::thread::spawn({
             let chat = Arc::new(PiChat{rpc:Arc::clone(&rpc),fold:Arc::clone(&fold),omp:self.is_omp(),events:events.clone(),ready:ready.clone()});
             let events = events.clone();
+            let reopen = (self.is_omp() && resume.is_some()).then(|| Reopen { adapter:self.launcher(),args,env,cwd:cwd.to_path_buf() });
             move || {
-                let result = chat.ensure_config();
+                let mut result = chat.ensure_config();
+                if result.is_err() && let Some(again) = reopen.and_then(|reopen| reopen.on_another_model(&chat)) { result = again; }
                 chat.publish_ready();
                 ready_tx.send(result.is_ok()).ok();
                 match result {
@@ -1168,6 +1220,53 @@ mod tests {
         let resumed = |id: &str| { let args = adapter.spawn_args(&scratch.path,Some(id),&OpenChat::default()); args[args.iter().position(|arg| arg == "--resume").unwrap() + 1].clone() };
         assert_eq!(resumed("01a1b671-149f-7398-a649-fdbacb9eb515"),file.to_string_lossy());
         assert_eq!(resumed("not-on-disk"),"not-on-disk");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_whose_model_is_gone_opens_on_the_default_one() {
+        for deferred in [false,true] {
+            let scratch = crate::testing::Scratch::new("omp-gone-model");
+            let adapter = omp_adapter(&scratch);
+            let state = scratch.path.join("state.json");
+            std::fs::write(&state,json!({"spawns":[],"sessions":{"s1":{"cwd":scratch.path,"title":"Old","messages":[],"goneModel":"opencode-go/retired-1"}}}).to_string()).unwrap();
+            let (chat,mut frames) = adapter.open(Some("s1"),&scratch.path,OpenChat { deferred,..OpenChat::default() });
+            let mut notices = Vec::new();
+            tokio::time::timeout(std::time::Duration::from_secs(30),async {
+                while let Some(frame) = frames.recv().await {
+                    match frame {
+                        HarnessEvent::Fatal { message } => panic!("{message}"),
+                        HarnessEvent::Notice { text,.. } => { notices.push(text); break }
+                        _ => {}
+                    }
+                }
+                assert_eq!(notices,["This session's model (opencode-go/retired-1) is not available any more, so it continues on fakeomp/m1."]);
+                assert_eq!(chat.native_id(),"s1");
+                chat.prompt("hello again".to_string(),None);
+                let mut said = String::new();
+                while let Some(frame) = frames.recv().await {
+                    if let HarnessEvent::Fatal { message } = &frame { panic!("{message}") }
+                    if let HarnessEvent::AssistantEnd { text,.. } = &frame { said = text.clone(); }
+                    if matches!(frame,HarnessEvent::Settled) && !said.is_empty() { break }
+                }
+                assert_eq!(said,"omp says hello again");
+            }).await.expect("the session opened and answered");
+            let spawns = serde_json::from_str::<Value>(&std::fs::read_to_string(&state).unwrap()).unwrap()["spawns"].as_array().unwrap().clone();
+            let last = spawns.last().unwrap()["args"].as_array().unwrap().clone();
+            assert_eq!(last[last.iter().position(|arg| arg == "--model").unwrap() + 1],"fakeomp/m1");
+            chat.dispose();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_with_no_model_left_says_so() {
+        let scratch = crate::testing::Scratch::new("omp-no-model");
+        let adapter = omp_adapter(&scratch);
+        std::fs::write(scratch.path.join("state.json"),json!({"spawns":[],"noModels":true,"sessions":{"s1":{"cwd":scratch.path,"title":"Old","messages":[],"goneModel":"opencode-go/retired-1"}}}).to_string()).unwrap();
+        let (_chat,mut frames) = adapter.open(Some("s1"),&scratch.path,OpenChat::default());
+        let fatal = tokio::time::timeout(std::time::Duration::from_secs(30),async {
+            loop { if let Some(HarnessEvent::Fatal { message }) = frames.recv().await { return message } }
+        }).await.unwrap();
+        assert!(fatal.contains("(opencode-go/retired-1) is not available any more, and omp has no other model to use"),"{fatal}");
     }
 
     #[test]

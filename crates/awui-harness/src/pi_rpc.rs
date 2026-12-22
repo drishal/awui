@@ -55,6 +55,31 @@ impl PiRpc {
         }), stdout))
     }
 
+    /// Put a new child behind the same handle, for a harness that refused its first start: the chat
+    /// already holds this handle. A chat closed meanwhile keeps no child.
+    pub(crate) fn respawn(&self, program: &str, args: &[String], cwd: &std::path::Path, env: &[(String, String)]) -> Result<ChildStdout, String> {
+        let mut command = Command::new(program);
+        command.args(args).current_dir(cwd).env_clear().envs(env.iter().cloned());
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = awui_core::process::spawn_kept(command).map_err(|error| error.to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| "the child has no stdout".to_string())?;
+        let stdin = child.stdin.take();
+        let mut current = self.child.lock().map_err(|_| "the child is poisoned".to_string())?;
+        // `kill` marks the chat closed before it takes this lock, so one of the two always ends the new child.
+        if self.is_closed() { let _ = child.kill(); let _ = child.wait(); return Err("pi is not running".to_string()) }
+        if let Some(mut old) = current.replace(child) { let _ = old.kill(); let _ = old.wait(); }
+        if let Ok(mut held) = self.stdin.lock() { *held = stdin; }
+        if let Ok(mut answers) = self.answers.0.lock() { answers.done.clear(); answers.ended = false; }
+        Ok(stdout)
+    }
+
+    /// Whether the child's output has ended, waiting a moment for a child that is on its way out.
+    pub(crate) fn has_ended(&self, patience: Duration) -> bool {
+        let (lock, wake) = &*self.answers;
+        let Ok(answers) = lock.lock() else { return true };
+        wake.wait_timeout_while(answers, patience, |answers| !answers.ended).map(|(answers, _)| answers.ended).unwrap_or(true)
+    }
+
     pub fn detached() -> Arc<Self> {
         Arc::new(Self {
             stdin: Mutex::new(None), child: Mutex::new(None),
