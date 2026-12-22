@@ -1240,7 +1240,7 @@
   }
 
   /* The same box as tokens.css's .visually-hidden, which a selector cannot borrow. */
-  .settings-bar-row:has(> .save-btn:not([data-face="idle"])) .settings-foot-state {
+  .settings-bar-row.has-save-face .settings-foot-state {
     position: fixed;
     inset: 0 auto auto 0;
     width: 1px;

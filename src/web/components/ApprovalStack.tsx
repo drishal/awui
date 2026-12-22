@@ -242,7 +242,7 @@ export function ApprovalStack({
           onAnswer(request, { kind: "select", value: option });
         }}
       >
-        <header className="approval-strip">
+        <header className={`approval-strip${request.expiresAt || pending.length > 1 ? " has-tail" : ""}`}>
           <span className="approval-dot" aria-hidden="true" />
           <span>{approval ? "Waiting for approval" : "Waiting for your answer"}</span>
           {labelled ? <span className="approval-chip">{titleLine}</span> : null}

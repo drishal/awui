@@ -48,7 +48,7 @@ export function CopyButton({
     <>
       <button
         type="button"
-        className={`${className} copy-btn`}
+        className={`${className} copy-btn${text ? " has-text" : ""}`}
         data-state={state}
         aria-label={state === "done" ? doneLabel : state === "failed" ? "Copy failed" : label}
         title={title}

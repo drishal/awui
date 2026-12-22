@@ -1703,7 +1703,7 @@ export function SettingsDialog({
             )}
           </div>
         ) : null}
-        <div className="settings-bar-row">
+        <div className={`settings-bar-row${(current === "awui" && awui ? awuiFace : editable ? formFace : "idle") !== "idle" ? " has-save-face" : ""}`}>
           <span className="settings-version">awui v{version}</span>
           {current === "invites" || current === "computers" || current === "connectors" ? null : current === "awui" && awui ? (
             <>

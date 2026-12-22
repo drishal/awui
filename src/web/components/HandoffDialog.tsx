@@ -242,14 +242,14 @@ export function HandoffForm({ target, source, harnesses, workspaceId, running, d
       ) : null}
       <fieldset className="handoff-how" disabled={busy}>
         <legend className="handoff-label">How</legend>
-        <label className={`handoff-option${!copyable ? " is-disabled" : ""}`}>
+        <label className={`handoff-option${!copyable ? " is-disabled" : ""}${how === "copy" ? " is-checked" : ""}`}>
           <input type="radio" name={`${baseId}-how`} value="copy" checked={how === "copy"} disabled={!copyable} aria-describedby={`${baseId}-copy`} onChange={() => setHow("copy")} />
           <span className="handoff-option-main">
             <span className="handoff-option-name">{HANDOFF_LABELS.copy}</span>
             <span className="handoff-option-hint" id={`${baseId}-copy`}>{reason}</span>
           </span>
         </label>
-        <label className="handoff-option">
+        <label className={`handoff-option${how === "summary" ? " is-checked" : ""}`}>
           <input type="radio" name={`${baseId}-how`} value="summary" checked={how === "summary"} aria-describedby={`${baseId}-summary`} onChange={() => setHow("summary")} />
           <span className="handoff-option-main">
             <span className="handoff-option-name">{HANDOFF_LABELS.summary}</span>

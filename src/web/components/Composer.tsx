@@ -969,7 +969,7 @@ export function Composer({
   }, [hero]);
 
   return (
-    <div ref={root} className={`composer${hero ? " is-hero" : ""}`}>
+    <div ref={root} className={`composer${hero ? " is-hero" : ""}${pending.length > 0 ? " has-approval" : ""}`}>
       {!closed ? (
         <div
           className="composer-resize"
@@ -1369,7 +1369,7 @@ export function Composer({
               })}
             </ul>
           ) : null}
-          <div className="composer-bar">
+          <div className={`composer-bar${busy ? " has-pill-actions" : ""}`}>
             <button
               type="button"
               className="icon-btn composer-attach"
@@ -1405,7 +1405,7 @@ export function Composer({
                 <IconScreen size={16} />
               </button>
             ) : null}
-            <div className="stash" ref={stashRef}>
+            <div className={`stash${stash.length > 0 ? " has-count" : ""}`} ref={stashRef}>
               <button
                 type="button"
                 className="icon-btn composer-stash"

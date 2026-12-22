@@ -102,7 +102,7 @@
 }
 
 /* The clock and the queue count already take the free space: the way out follows them. */
-.approval-strip:has(.approval-countdown, .approval-more) .approval-stop {
+.approval-strip.has-tail .approval-stop {
   margin-left: 8px;
 }
 
