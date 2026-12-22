@@ -805,14 +805,17 @@ export function Composer({
   const glideResize = useMorph(cardRef, pillRow || `${text.length}:${images.length}:${pastes.length}`, MORPH_PARTS);
   useLayoutEffect(() => {
     const el = cardRef.current;
-    if (!el) return;
-    let width = el.parentElement!.getBoundingClientRect().width;
+    // Held once: the observer can still fire after the card has left the page and has no parent.
+    const parent = el?.parentElement;
+    if (!parent) return;
+    let width = parent.getBoundingClientRect().width;
     // A parent's height follows this same card: only width changes are a new morph target.
     const observer = new ResizeObserver(() => {
-      const next = el.parentElement!.getBoundingClientRect().width;
+      if (!parent.isConnected) return;
+      const next = parent.getBoundingClientRect().width;
       if (next !== width) { width = next; glideResize(); }
     });
-    observer.observe(el.parentElement!);
+    observer.observe(parent);
     return () => observer.disconnect();
   }, [glideResize]);
   // A chat that a start screen just made: the box glides down from where the start screen's was (morph.ts) on an
