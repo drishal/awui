@@ -370,6 +370,23 @@ export function foldsFromJsonl(text: string): GrokFold[] {
   return folds;
 }
 
+/** When the newest message or turn end in this stretch of `updates.jsonl` was written, in milliseconds. The log
+ * also takes hooks, tasks, and memory runs, which Grok adds whenever a session is merely loaded. */
+export function lastSaid(jsonl: string): number | null {
+  for (const line of jsonl.split("\n").reverse()) {
+    if (!line.includes("_message_chunk") && !line.includes("turn_completed")) continue;
+    try {
+      const record = JSON.parse(line) as { timestamp?: unknown; params?: { update?: { sessionUpdate?: unknown } } };
+      const kind = record.params?.update?.sessionUpdate;
+      if (kind !== "user_message_chunk" && kind !== "agent_message_chunk" && kind !== "turn_completed") continue;
+      if (typeof record.timestamp === "number" && record.timestamp > 0) return record.timestamp * 1000;
+    } catch {
+      // The cut first line of the tail, or a line still being written.
+    }
+  }
+  return null;
+}
+
 /** The first user prompt in a jsonl head: one line, cut to 80, for a session with no generated title. */
 export function firstPrompt(jsonlHead: string): string | null {
   for (const fold of foldsFromJsonl(jsonlHead)) {
