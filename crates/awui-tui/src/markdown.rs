@@ -23,6 +23,7 @@ struct Renderer {
     role: Role,
     rows: Vec<Vec<Cell>>,
     line: Vec<Cell>,
+    hang: Vec<Cell>,
     break_before_block: bool,
     paragraph_pending: bool,
     item_pending: bool,
@@ -41,7 +42,7 @@ struct Renderer {
 
 impl Renderer {
     fn new(width: usize, role: Role, link_enabled: bool) -> Self {
-        Self { width, role, rows: Vec::new(), line: Vec::new(), break_before_block: false, paragraph_pending: false, item_pending: false, list_indents: Vec::new(), lists: Vec::new(), bullet: None, quotes: 0, strong: 0, emphasis: 0, heading: false, links: Vec::new(), link_enabled, code: None, tables: Vec::new() }
+        Self { width, role, rows: Vec::new(), line: Vec::new(), hang: Vec::new(), break_before_block: false, paragraph_pending: false, item_pending: false, list_indents: Vec::new(), lists: Vec::new(), bullet: None, quotes: 0, strong: 0, emphasis: 0, heading: false, links: Vec::new(), link_enabled, code: None, tables: Vec::new() }
     }
 
     fn render(mut self, text: &str) -> Vec<Vec<Cell>> {
@@ -184,6 +185,7 @@ impl Renderer {
             }
             TagEnd::TableCell => {
                 let cell = std::mem::take(&mut self.line);
+                self.hang.clear();
                 self.bullet = None;
                 if let Some(table) = self.tables.last_mut() { table.current.push(cell); }
             }
@@ -215,16 +217,20 @@ impl Renderer {
         self.break_before_block = false;
     }
 
-    fn prefix(&mut self) -> usize {
+    fn prefix(&mut self) {
         let mut prefix = Vec::new();
         for _ in 0..self.quotes { prefix.push(span("│ ", Role::Muted)); }
-        for indent in &self.list_indents { prefix.push(span(&" ".repeat(*indent), Role::Muted)); }
-        if self.list_indents.last().is_some_and(|indent| *indent == 0)
-            && std::mem::take(&mut self.item_pending)
-            && let Some(bullet) = self.bullet.take() { prefix.push(bullet); }
-        let width = prefix.iter().map(|cell| cell_width(&cell.text)).sum();
+        for indent in self.list_indents.iter().filter(|indent| **indent > 0) { prefix.push(span(&" ".repeat(*indent), Role::Muted)); }
+        // Rows after the first repeat the quote bar and stand under the item's text, not under its marker.
+        self.hang = prefix.clone();
+        if self.tables.is_empty() && self.list_indents.last().is_some_and(|indent| *indent == 0) {
+            let marker = std::mem::take(&mut self.item_pending).then(|| self.bullet.take()).flatten();
+            let under = marker.as_ref().map(|marker| cell_width(&marker.text)).or(self.lists.last().map(|list| list.marker_width)).unwrap_or(0);
+            let space = span(&" ".repeat(under), Role::Muted);
+            prefix.push(marker.unwrap_or_else(|| space.clone()));
+            self.hang.push(space);
+        }
         self.line.extend(prefix);
-        width
     }
 
     fn text(&mut self, text: &str) {
@@ -240,6 +246,7 @@ impl Renderer {
     }
 
     fn code_span(&mut self, text: &str) {
+        if self.line.is_empty() { self.prefix(); }
         self.line.push(span(&format!(" {text} "), Role::InlineCode));
     }
 
@@ -251,20 +258,13 @@ impl Renderer {
     fn finish_line(&mut self) {
         if self.line.is_empty() { return; }
         let line = std::mem::take(&mut self.line);
-        // The marker belongs to the item's indent on continuation rows. Keep it
-        // separate from the whitespace and text, rather than wrapping only the text.
-        let prefix: Vec<Cell> = line.iter().take_while(|cell| cell.text.trim().is_empty()).cloned().collect();
-        let indent = prefix.iter().map(|cell| cell_width(&cell.text)).sum();
-        let marker = self.list_indents.last().filter(|indent| **indent > 0).copied().unwrap_or(0);
-        let hang = indent + marker;
-        let body = &line[prefix.len()..];
-        let mut first = true;
-        for mut wrapped in wrap_indented(body, self.width.saturating_sub(indent), marker) {
-            let mut padded = if first { prefix.clone() } else { vec![span(&" ".repeat(hang), Role::Muted)] };
-            if !first && !wrapped.is_empty() && wrapped[0].text.starts_with(&" ".repeat(marker)) { wrapped.remove(0); }
-            padded.extend(wrapped);
-            self.rows.push(padded);
-            first = false;
+        let hang = std::mem::take(&mut self.hang);
+        let indent: usize = hang.iter().map(|cell| cell_width(&cell.text)).sum();
+        // `hang` has one cell for each cell `prefix` put on the line, and the same width.
+        let mut prefix = line[..hang.len()].to_vec();
+        for wrapped in wrap(&line[hang.len()..], self.width.saturating_sub(indent)) {
+            prefix.extend(wrapped);
+            self.rows.push(std::mem::replace(&mut prefix, hang.clone()));
         }
     }
 
@@ -424,6 +424,12 @@ mod tests {
         let theme = crate::shot::theme(false);
         let line = crate::view::line(&theme, &rendered.iter().flatten().cloned().collect::<Vec<_>>());
         assert!(line.spans.iter().any(|span| span.style.bg == theme.code_bg));
+    }
+
+    #[test]
+    fn wrapped_rows_keep_every_word_and_stand_under_their_text() {
+        let wrapped = text(&rows("A plain answer that runs past the edge.\n\n- `code` first and then more words\n\n> a quote that also wraps here", 20, Role::Text));
+        assert_eq!(wrapped, "A plain answer that\nruns past the edge.\n•  code  first and\n  then more words\n│ a quote that also\n│ wraps here");
     }
 
     #[test]
