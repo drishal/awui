@@ -16,7 +16,7 @@
 // answer is recorded in $FAKE_CLAUDE_STATE.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 
@@ -49,7 +49,9 @@ const record = (key, value) => {
     state = JSON.parse(readFileSync(statePath, "utf8"));
   } catch {}
   state[key] = [...(state[key] ?? []), value];
-  writeFileSync(statePath, JSON.stringify(state));
+  // Whole or not at all: a test reads this file while the stand-in runs.
+  writeFileSync(`${statePath}.${process.pid}.tmp`, JSON.stringify(state));
+  renameSync(`${statePath}.${process.pid}.tmp`, statePath);
 };
 
 // What awui spawned this child with: the MCP config and allow list, and the variables awui sets

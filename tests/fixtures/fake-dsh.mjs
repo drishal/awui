@@ -19,7 +19,7 @@
 // names another package there, =fail exits 1), and FAKE_DSH_FLOW_BROKEN=1 has
 // the plugin row fail to activate, as DSH reports it, leaving no ACP server.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { constants, zstdCompressSync } from "node:zlib";
 import path from "node:path";
 import readline from "node:readline";
@@ -76,7 +76,9 @@ const record = (key, value) => {
     state = JSON.parse(readFileSync(statePath, "utf8"));
   } catch {}
   state[key] = [...(state[key] ?? []), value];
-  writeFileSync(statePath, JSON.stringify(state));
+  // Whole or not at all: a test reads this file while the stand-in runs.
+  writeFileSync(`${statePath}.${process.pid}.tmp`, JSON.stringify(state));
+  renameSync(`${statePath}.${process.pid}.tmp`, statePath);
 };
 
 /** DSH's project directory key (the same algorithm as the adapter reads). */
