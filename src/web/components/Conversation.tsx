@@ -1342,6 +1342,14 @@ function sameArray<T>(a: readonly T[], b: readonly T[]): boolean {
   return a.length === b.length && a.every((value, i) => value === b[i]);
 }
 
+/** A function that keeps its identity across renders and calls the newest one given; undefined while none is. */
+function useLatest<A extends unknown[], R>(fn: ((...args: A) => R) | undefined): ((...args: A) => R) | undefined {
+  const latest = useRef(fn);
+  latest.current = fn ?? latest.current;
+  const stable = useCallback((...args: A) => (latest.current as (...args: A) => R)(...args), []);
+  return fn ? stable : undefined;
+}
+
 /** Structural equality, so a streamed rebuild reuses the previous Turn object when nothing it renders changed. */
 function turnUnchanged(a: Turn, b: Turn): boolean {
   const countKeys = Object.keys(a.counts) as ToolCategory[];
@@ -1811,6 +1819,24 @@ export function Conversation({
     () => ({ inPlace, retry: (t, i) => actionsRef.current.retry(t, i), edit: (t, i, text, undo) => actionsRef.current.edit(t, i, text, undo) }),
     [inPlace],
   );
+  // The App hands these over as new functions on every render. Passed on as they are, they made every turn on the
+  // page draw again for each streamed word; the turns get one that never changes and calls the latest.
+  const askOpinion = useLatest(onOpinion);
+  const askAside = useLatest(onSideThread);
+  const openOpinion = useLatest(onOpenOpinion);
+  const harnessName = useLatest(nameOfHarness);
+  const review = useLatest(onReview);
+  const openChat = useLatest(onOpenChat);
+  const raiseBudget = useLatest(onRaiseBudget);
+  const opinionLists = useRef(new Map<number, SecondOpinion[]>());
+  const opinionsOf = (through: number): SecondOpinion[] | undefined => {
+    const next = opinionsFor?.(through);
+    if (!next || next.length === 0) return undefined;
+    const before = opinionLists.current.get(through);
+    if (before && sameArray(before, next)) return before;
+    opinionLists.current.set(through, next);
+    return next;
+  };
   const sendRef = useRef(onSend);
   sendRef.current = onSend;
   const implement = useCallback(() => sendRef.current?.(IMPLEMENT_TEXT), []);
@@ -2177,8 +2203,8 @@ export function Conversation({
       ) : null}
       <div className="conversation" ref={readScroller} onScroll={onScroll} role="log" aria-live="polite" aria-relevant="additions">
         <ChatIdContext.Provider value={chatId}>
-          <OpenChatContext.Provider value={onOpenChat ?? null}>
-            <RaiseBudgetContext.Provider value={onRaiseBudget ?? null}>
+          <OpenChatContext.Provider value={openChat ?? null}>
+            <RaiseBudgetContext.Provider value={raiseBudget ?? null}>
             <ArrivalsContext.Provider value={arrivals}>
               <RowOpenContext.Provider value={rows}>
               <FoldContext.Provider value={overrides}>
@@ -2204,12 +2230,12 @@ export function Conversation({
                       promptActions={actions}
                       onImplement={canImplement && turn === lastTurn && turn.plans.length > 0 ? implement : null}
                       {...(turn === lastTurn && retryTurn && onRetryTurn ? { canRetryTurn: true, onRetryTurn } : {})}
-                      {...(opinionsFor ? { opinions: opinionsFor(turn.through) } : {})}
-                      {...(nameOfHarness ? { nameOfHarness } : {})}
-                      {...(onOpinion ? { onOpinion } : {})}
-                      {...(onSideThread ? { onSideThread } : {})}
-                      {...(onOpenOpinion ? { onOpenOpinion } : {})}
-                      {...(onReview ? { onReview } : {})}
+                      opinions={opinionsOf(turn.through)}
+                      nameOfHarness={harnessName}
+                      onOpinion={askOpinion}
+                      onSideThread={askAside}
+                      onOpenOpinion={openOpinion}
+                      onReview={review}
                     />
                   </Fragment>
                 ))}
