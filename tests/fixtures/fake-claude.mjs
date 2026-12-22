@@ -115,7 +115,7 @@ function usage(output) {
 }
 
 /** One model call: stream its text, then write its blocks; returns the message id. */
-async function modelCall(text, { thinking = "hmm", tool = null, chunks = null, delay = 2 } = {}) {
+async function modelCall(text, { thinking = "hmm", tool = null, early = null, chunks = null, delay = 2 } = {}) {
   const id = `msg_${randomUUID().slice(0, 8)}`;
   out({ type: "stream_event", event: { type: "message_start", message: { id, model: "fake-opus", usage: usage(1) } }, parent_tool_use_id: null, session_id: sessionId });
   if (thinking) {
@@ -138,6 +138,8 @@ async function modelCall(text, { thinking = "hmm", tool = null, chunks = null, d
     const block = { type: "tool_use", id: tool.id, name: tool.name, input: tool.input };
     out({ type: "assistant", message: { id, model: "fake-opus", role: "assistant", content: [block] }, parent_tool_use_id: null, session_id: sessionId });
     chained({ type: "assistant", message: { id, model: "fake-opus", role: "assistant", content: [block], usage: usage(12) } });
+    // A call that needs no approval runs while the message is still open: its result can beat message_stop.
+    if (early !== null) toolResult(tool.id, early);
   }
   out({ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: tool ? "tool_use" : "end_turn" }, usage: { output_tokens: 12 } }, parent_tool_use_id: null, session_id: sessionId });
   out({ type: "stream_event", event: { type: "message_stop" }, parent_tool_use_id: null, session_id: sessionId });
@@ -237,6 +239,10 @@ async function runTurn(m) {
     chained({ type: "user", message: { role: "user", content: "<local-command-stdout>Compacted </local-command-stdout>" } });
     out({ type: "system", subtype: "compact_boundary", session_id: sessionId });
   } else {
+    if (/\bquickread\b/.test(text)) {
+      const id = `toolu_${randomUUID().slice(0, 8)}`;
+      await modelCall("", { tool: { id, name: "Read", input: { file_path: "README.md" } }, early: "file.txt" });
+    }
     if (/\btool\b/.test(text)) {
       const id = `toolu_${randomUUID().slice(0, 8)}`;
       await modelCall("", { tool: { id, name: "Read", input: { file_path: "README.md" } } });

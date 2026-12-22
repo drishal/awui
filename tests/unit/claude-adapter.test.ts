@@ -191,6 +191,13 @@ describe("claude adapter (scripted CLI)", () => {
     expect(chat.snapshot().items[2]).toMatchObject({ name: "Read", status: "done", output: "file.txt", category: "read", summary: "README.md" });
   });
 
+  it("finishes a call whose result came before the end of the message that made it", async () => {
+    const { chat } = await openChat();
+    await chat.send("quickread please", "normal");
+    await until(() => chat.status === "idle" && answered(chat, "claude says"));
+    expect(chat.snapshot().items.find((i) => i.kind === "tool")).toMatchObject({ name: "Read", status: "done", output: "file.txt" });
+  });
+
   it("turns can_use_tool into an approval card and answers it, session rules scoped to the session", async () => {
     const { chat } = await openChat();
     await chat.send("ask to make a file", "normal");
