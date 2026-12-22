@@ -80,17 +80,35 @@
 
 .ghost-bubble,
 .ghost-line {
+  position: relative;
   display: block;
+  overflow: hidden;
   border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.ghost-bubble::after,
+.ghost-line::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 200%;
+  height: 100%;
   background: linear-gradient(
-      90deg,
-      transparent 0%,
-      color-mix(in srgb, var(--harness, var(--accent)) 12%, transparent) 50%,
-      transparent 100%
-    )
-    0 0 / 200% 100%,
-    color-mix(in srgb, var(--text) 6%, transparent);
-  animation: shimmer 1.4s linear infinite;
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--harness, var(--accent)) 12%, transparent) 50%,
+    transparent 100%
+  );
+  transform: translateX(0);
+  animation: ghost-sheen 1.4s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes ghost-sheen {
+  from { transform: translateX(-50%); }
+  to { transform: translateX(50%); }
 }
 
 .ghost-bubble {

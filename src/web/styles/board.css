@@ -682,12 +682,36 @@
   padding: var(--composer-pad-top) 10px var(--composer-pad-bottom) 14px;
   border-radius: var(--r-panel);
   background: var(--card);
-  box-shadow: var(--shadow-soft), 0 0 0 1px var(--hairline);
-  transition: box-shadow 0.12s ease;
+  box-shadow: var(--shadow-soft);
 }
 
-.room-composer-box:focus-within {
-  box-shadow: var(--shadow-soft), 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+/* The resting hairline and the focused accent ring are two layered pseudo-elements: focus crossfades their
+   opacity, so the ring never repaints through a box-shadow transition. */
+.room-composer-box::before,
+.room-composer-box::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.room-composer-box::before {
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+
+.room-composer-box::after {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+  opacity: 0;
+}
+
+.room-composer-box:focus-within::before {
+  opacity: 0;
+}
+
+.room-composer-box:focus-within::after {
+  opacity: 1;
 }
 
 .room-composer-box .composer-input {
@@ -950,30 +974,49 @@
   gap: 8px;
 }
 .board-swatch {
+  position: relative;
   width: 22px;
   height: 22px;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: var(--swatch);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent);
   cursor: pointer;
-  transition: box-shadow var(--dur-hover) ease-out;
 }
-.board-swatch.is-default {
-  background: conic-gradient(var(--accent) 0 50%, transparent 50% 100%);
-  box-shadow: inset 0 0 0 1.5px var(--accent);
+.board-swatch::before,
+.board-swatch::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: opacity var(--dur-hover) ease-out;
 }
-.board-swatch[aria-checked="true"] {
+.board-swatch::before {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent);
+}
+.board-swatch::after {
   box-shadow:
     0 0 0 2px var(--card),
     0 0 0 4px color-mix(in srgb, var(--swatch, var(--accent)) 80%, var(--text));
+  opacity: 0;
 }
-.board-swatch.is-default[aria-checked="true"] {
+.board-swatch.is-default {
+  background: conic-gradient(var(--accent) 0 50%, transparent 50% 100%);
+}
+.board-swatch.is-default::before {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.board-swatch.is-default::after {
   box-shadow:
-    inset 0 0 0 1.5px var(--accent),
     0 0 0 2px var(--card),
     0 0 0 4px var(--accent);
+}
+.board-swatch[aria-checked="true"]::after {
+  opacity: 1;
+}
+.board-swatch[aria-checked="true"]:not(.is-default)::before {
+  opacity: 0;
 }
 .board-swatch:focus-visible {
   outline: 2px solid var(--accent);

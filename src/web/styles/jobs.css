@@ -63,16 +63,48 @@
   --job-edge: var(--muted);
 }
 
-/* While it runs, a faint light travels down its edge. */
+/* While it runs, a faint light travels down its edge on the compositor. The bar's own ::before is the static
+   edge; the light is a child window whose repeating gradient slides inside it. */
 .job-card.is-running::before {
-  background: linear-gradient(180deg, var(--info), color-mix(in srgb, var(--info) 35%, transparent), var(--info)) 0 0 / 100% 200%;
+  background: none;
+}
+
+.job-edge-light {
+  display: none;
+}
+
+.job-card.is-running .job-edge-light {
+  display: block;
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 0;
+  width: 3px;
+  overflow: hidden;
+  border-radius: 0 3px 3px 0;
+  pointer-events: none;
+}
+
+.job-edge-light::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 300%;
+  background: repeating-linear-gradient(
+    180deg,
+    var(--info) 0,
+    color-mix(in srgb, var(--info) 35%, transparent) 33.333%,
+    var(--info) 66.667%
+  );
+  transform: translateY(0);
   animation: job-edge 2.2s linear infinite;
 }
 
 @keyframes job-edge {
-  to {
-    background-position: 0 -200%;
-  }
+  from { transform: translateY(-66.667%); }
+  to { transform: translateY(0); }
 }
 
 .job-head {
@@ -282,12 +314,19 @@
 }
 
 .job-track-fill {
+  --fill-share: calc(var(--share, 0) - var(--failed, 0));
   position: absolute;
-  inset: 0 auto 0 0;
-  width: calc((var(--share) - var(--failed, 0)) * 100%);
+  inset: 0;
+  width: 100%;
   border-radius: inherit;
   background: var(--tone, var(--accent));
-  transition: width 0.5s var(--ease-out);
+  /* A full-width fill shifted left inside the clipped track: its right edge is the filled share, and its
+     rounded end keeps the track's radius at every width. */
+  transform-origin: left center;
+  /* The fill is the track's whole width, so its wash is too: kept inside, it cannot smear past a short share. */
+  overflow: hidden;
+  transform: translateX(calc((var(--fill-share) - 1) * 100%));
+  transition: transform 0.5s var(--ease-out);
 }
 
 /* The failures sit at the end of what finished, never in place of the pass: red then reads as a cap on green,
@@ -304,11 +343,32 @@
   transition: left 0.5s var(--ease-out), width 0.5s var(--ease-out);
 }
 
-.job-card.is-running .job-meter .job-track-fill {
-  background:
-    linear-gradient(100deg, transparent 30%, color-mix(in srgb, white 35%, transparent) 50%, transparent 70%) 0 0 / 200% 100%,
-    var(--tone, var(--accent));
-  animation: shimmer var(--dur-pulse) linear infinite;
+/* The running sheen is a child window clipped to the visible fill; its gradient slides by transform. */
+.fill-sheen {
+  display: none;
+}
+
+.job-card.is-running .job-meter .job-track-fill > .fill-sheen {
+  display: block;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: calc(var(--fill-share) * 100%);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.job-card.is-running .job-meter .job-track-fill > .fill-sheen::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 200%;
+  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, white 35%, transparent) 50%, transparent 70%);
+  transform: translateX(0);
+  animation: fill-sheen var(--dur-pulse) linear infinite;
 }
 
 /* A meter whose run failed is not amber: what passed is green, and the red cap says what did not. */
