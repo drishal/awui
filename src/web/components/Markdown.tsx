@@ -4,12 +4,13 @@
 // load (their alt text and URL show instead). Code blocks get a header (language,
 // Wrap, Copy), and Run on a one-line shell block in a finished answer; a mermaid
 // fence is drawn as a diagram instead (MermaidDiagram.tsx).
-import { memo, useEffect, useMemo, useRef, useState, type ClassAttributes, type HTMLAttributes } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ClassAttributes, type HTMLAttributes, type ReactElement } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import type { Element as HastElement } from "hast";
 import type { PluggableList } from "unified";
 import remarkGfm from "remark-gfm";
 import { isMermaidFence } from "../mermaid.js";
+import { markdownBlocks } from "../markdown-blocks.js";
 import { streamTail } from "../stream-tail.js";
 import { fadeStreamingWords } from "../stream-fade.js";
 import { revealCut, revealStep } from "../stream-pace.js";
@@ -117,6 +118,16 @@ function usePacedText(text: string, streaming: boolean): string {
   return revealCut(text, shown);
 }
 
+/** One piece of an answer already rendered, and what it was rendered from. */
+interface Piece {
+  text: string;
+  parts: Components;
+  fade: PluggableList;
+  element: ReactElement;
+}
+
+const NO_FADE: PluggableList = [];
+
 function MarkdownImpl({ text, allowRun = false, streaming = false }: { text: string; allowRun?: boolean; streaming?: boolean }) {
   // This mount opens at the stream's start. After a reload, a turn that was already streaming draws in full.
   const [live] = useState(streaming);
@@ -130,15 +141,30 @@ function MarkdownImpl({ text, allowRun = false, streaming = false }: { text: str
   // span must not draw its "**", and a bold word should arrive bold rather than plain until the closer comes.
   const paced = usePacedText(text, streaming);
   const shown = streaming ? streamTail(paced) : paced;
-  const fade = useMemo<PluggableList>(() => streaming && live && !motionOff() ? [[() => fadeStreamingWords]] : [], [streaming, live]);
+  const fade = useMemo<PluggableList>(() => streaming && live && !motionOff() ? [[() => fadeStreamingWords]] : NO_FADE, [streaming, live]);
+  // An answer that streamed here is drawn in pieces (markdown-blocks.ts), and a finished piece keeps its element, so
+  // a new word parses and reconciles only the last one. Any other answer is one piece. ReactMarkdown is a plain
+  // function of its options, called here so its element can be kept.
+  const kept = useRef<Piece[]>([]);
+  const blocks = live ? markdownBlocks(shown) : [shown];
+  const pieces = blocks.map((block, i): Piece => {
+    const faded = i === blocks.length - 1 ? fade : NO_FADE;
+    const before = kept.current[i];
+    if (before && before.text === block && before.parts === parts && before.fade === faded) return before;
+    return { text: block, parts, fade: faded, element: ReactMarkdown({ remarkPlugins: REMARK, rehypePlugins: faded, skipHtml: false, urlTransform: safeUrl, components: parts, children: block }) };
+  });
+  kept.current = pieces;
   return (
     <div className="md">
       {/* No rehype-raw: without it react-markdown has no path from markdown to
           elements, so an agent's `<details>` or `<script>` comes out escaped
           rather than being dropped (an answer quoting a tag used to lose it). */}
-      <ReactMarkdown remarkPlugins={REMARK} rehypePlugins={fade} skipHtml={false} urlTransform={safeUrl} components={parts}>
-        {shown}
-      </ReactMarkdown>
+      {pieces.map((piece, i) => (
+        <Fragment key={i}>
+          {i > 0 ? "\n" : null}
+          {piece.element}
+        </Fragment>
+      ))}
     </div>
   );
 }
