@@ -34,6 +34,30 @@ fn state(base: &str) -> State {
     s
 }
 
+/// The context panel's lane is about 250 px: its words shorten there and never run over each other.
+#[test]
+fn the_git_lane_in_the_context_panel_never_overlaps_its_words() {
+    let mut s = state("http://127.0.0.1:4783/");
+    s.status_place = awui_api::StatusPlace::Panel;
+    s.ctx_open = true;
+    if let Some(git) = s.git_ui.reading.as_mut().and_then(|reading| reading.status.as_mut()) {
+        git.upstream = None;
+        git.branch = Some("a-branch-with-quite-a-long-name".into());
+    }
+    let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), rune::Env::new(true, 1.0));
+    for _ in 0..4 { rt.frame(0.0); }
+    let elements = rt.elements();
+    let lane = elements.iter().find(|e| e.key.as_deref() == Some("git-row")).expect("the lane sits in the panel").rect;
+    assert!(lane[2] < 320.0, "the panel's narrow lane: {lane:?}");
+    assert!(!any_key(&elements, "git-sync"), "\"not pushed\" is left to the Git panel");
+    let mut words: Vec<_> = elements.iter()
+        .filter(|e| e.text.as_deref().is_some_and(|text| !text.is_empty()) && e.rect[1] >= lane[1] && e.rect[1] < lane[1] + lane[3] && e.rect[0] >= lane[0] && e.rect[0] < lane[0] + lane[2])
+        .map(|e| (e.rect[0], e.rect[0] + e.rect[2], e.text.clone())).collect();
+    words.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(words.len() >= 2, "{words:?}");
+    assert!(words.windows(2).all(|pair| pair[0].1 <= pair[1].0 + 0.5) && words.iter().all(|word| word.1 <= lane[0] + lane[2]), "{words:?} in {lane:?}");
+}
+
 #[test]
 fn the_stack_shows_the_notice_direnv_and_the_full_git_lane() {
     let mut rt = Runtime::new(state("http://127.0.0.1:4783/"), crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
