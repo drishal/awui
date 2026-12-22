@@ -5,11 +5,12 @@
 //! The pill is one button for its whole life: opening grows the surface around it, so the thing just pressed stays under
 //! the pointer and pressing it again closes. The row it stands in never changes height. The surface hangs from that row's
 //! foot and grows up over the transcript, so nothing it does moves the dock. Its box follows its layout on one spring,
-//! which keeps its velocity when a peek is interrupted.
+//! which keeps its velocity when a peek is interrupted, and is damped for the trip it makes (the web's `island-motion.ts`):
+//! it runs the same few points past its mark whether that is a word away or half the window.
 
 use awui_view::delegated_tasks::{DelegatedTaskView, task_line, tasks_meta};
 use awui_view::island::{self, COALESCE_MS, Event, Git, Input, Job, Mark, Note, PeekClock, Recap, Section, Task};
-use rune::{El, LineCap, Path, ScrollSpec, Shadow, Shape, Spring, TextStyle, Transition, col, el, row, text};
+use rune::{Color, Drag, El, LineCap, Path, Phase, ScrollSpec, Shadow, Shape, Spring, TextStyle, Transition, col, el, row, text};
 use std::time::Duration;
 
 use crate::theme::{self, Theme};
@@ -20,8 +21,38 @@ use crate::{State, git_panel_ui};
 const PILL_MAX: f32 = 480.0;
 const OPEN_MAX: f32 = 560.0;
 const OPEN_RADIUS: f32 = 16.0;
-/// The web's width spring (stiffness 300, damping 26) as Rune states one: 2π/ω, and one less the damping ratio.
-const SHAPE: Spring = Spring::new(0.363, 0.25);
+/// How much bigger a shut pill gets under the pointer (`SWELL_W`, `SWELL_H`): real points, so its words stay sharp.
+const SWELL_W: f32 = 14.0;
+const SWELL_H: f32 = 4.0;
+/// How far a press squeezes the pill, the open surface and the bubble (`SQUEEZE`), and the spring they come back on.
+const SQUEEZE_PILL: f32 = 0.94;
+const SQUEEZE_OPEN: f32 = 0.988;
+const SQUEEZE_BUBBLE: f32 = 0.88;
+const PRESS: Spring = Spring::from_omega_zeta(21.9, 0.42);
+/// How far the next section comes in from the side its tab is on, and the rows' rise with the step between them.
+const PAGE: f32 = 72.0;
+const RISE: f32 = 18.0;
+const STEP: f32 = 0.04;
+/// Leaving words and a leaving section: quick, but long enough to be seen going.
+const AWAY: rune::Curve = rune::Curve::tween(0.18, theme::EASE_OUT);
+
+/// What the surface is doing, which decides its spring: pouring open, drawn back in, another section, or a smaller change
+/// (a peek, a hover, words that got longer).
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(crate) enum Trip { Open, Shut, Turn, #[default] Settle }
+
+/// The spring for a trip of `travel` points: its stiffness, damped to run `past` points beyond the mark (a spring's step
+/// response solved back), and never more than 9 % of the way, or a two-point change would shake.
+pub(crate) fn spring(trip: Trip, travel: f32) -> Spring {
+    let (stiffness, past) = match trip {
+        Trip::Open => (400.0f32, 11.0f32),
+        Trip::Shut => (540.0, 7.0),
+        Trip::Turn => (340.0, 6.0),
+        Trip::Settle => (380.0, 5.0),
+    };
+    let l = (past / travel.abs().max(1.0)).min(0.09).ln();
+    Spring::from_omega_zeta(stiffness.sqrt(), -l / (std::f32::consts::PI.powi(2) + l * l).sqrt())
+}
 
 /// What the island remembers between frames; what it says is read from the chat every time.
 #[derive(Default)]
@@ -31,6 +62,11 @@ pub struct IslandUi {
     pub picked: Option<Section>,
     /// Something in the chat changed since the last poll (`poll` looks for news only then).
     pub dirty: bool,
+    /// What it is doing, and which way the last section change went (-1 to the left, 1 to the right, 0 for none since it opened).
+    pub(crate) trip: Trip,
+    page: f32,
+    /// The pill is held down.
+    pub pressed: bool,
     hover: bool,
     focus: bool,
     /// The shut pill's laid-out width, and what it was when the pointer came: the pill never shrinks under it.
@@ -50,9 +86,14 @@ impl IslandUi {
     fn held(&self) -> bool { self.hover || self.focus }
 
     /// Out of the way of what was just opened from it.
-    pub fn close(&mut self) { self.open = false; }
+    pub fn close(&mut self) {
+        if self.open { self.trip = Trip::Shut; }
+        self.open = false;
+    }
 
     pub(crate) fn open_at(&mut self, section: Section) {
+        self.trip = Trip::Open;
+        self.page = 0.0;
         self.picked = Some(section);
         self.peek = None;
         self.open = true;
@@ -109,6 +150,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
     if s.island.peek.is_some() {
         if now >= s.island.clock.until {
             s.island.peek = None;
+            s.island.trip = Trip::Settle;
             tx.animated();
             changed = true;
         } else {
@@ -135,6 +177,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
         // Words that arrive with the stream still cross over; the same words again are no change at all.
         if said != s.island.said {
             s.island.said = said;
+            if !s.island.open { s.island.trip = Trip::Settle; }
             tx.animated();
             changed = true;
         }
@@ -147,6 +190,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
                 if let Some(event) = news.filter(|_| !s.island.open && !s.island.held() && !crate::composer_ui::status_in_panel(s))
                     && let Some(clock) = island::peek_at(s.island.clock, now, event.urgent) {
                     s.island.clock = clock;
+                    s.island.trip = Trip::Settle;
                     s.island.peek = Some(event);
                     tx.wake_after(Duration::from_secs_f64(((clock.until - now) / 1000.0).max(0.001)));
                     tx.animated();
@@ -225,40 +269,76 @@ fn soft_shadow(e: El, t: &Theme) -> El {
     e.box_shadow(layer(1.0, 2.0, 0.8)).box_shadow(layer(8.0, 24.0, 0.55))
 }
 
-/// The one face: the dock's, nearly opaque, under a hairline. It is not a blur, which would repaint on every frame of a
-/// spring over a transcript that streams.
-fn face(t: &Theme, e: El, open: bool) -> El {
-    let e = e.fill(t.card()).border(1.0, t.hairline());
-    if open { ui::float_shadow(e, t) } else { soft_shadow(e, t) }
+/// What a note's kind of news tints: one wash per kind, and none for what only stands there (the web's `is-tone-*`).
+fn tone(t: &Theme, mark: Mark) -> Option<Color> {
+    match mark {
+        Mark::Ask | Mark::Warn => Some(t.warn),
+        Mark::Failed => Some(t.danger),
+        Mark::Done | Mark::Env => Some(t.ok),
+        Mark::Busy | Mark::Progress => Some(t.accent),
+        Mark::Git | Mark::Queue | Mark::Recap => None,
+    }
+}
+
+/// The one face: the dock's, nearly opaque, under a hairline, both leaning towards the news' colour. It is not a blur, which
+/// would repaint on every frame of a spring over a transcript that streams.
+fn face(t: &Theme, e: El, mark: Mark, lit: bool, peek: bool) -> El {
+    let tone = tone(t, mark);
+    let tint = match (tone.is_some(), peek || matches!(mark, Mark::Ask | Mark::Warn)) { (true, true) => 0.11, (true, false) => 0.04, (false, _) => if peek { 0.04 } else { 0.0 } };
+    let ink = tone.unwrap_or(t.text);
+    let mut fill = theme::srgb_mix(t.card(), ink, tint);
+    let mut edge = theme::srgb_mix(t.hairline(), ink, tint * 2.0);
+    if lit {
+        fill = theme::srgb_mix(fill, t.text, 0.07);
+        edge = theme::srgb_mix(t.hairline_strong(), ink, 0.2);
+    }
+    e.fill(fill).border(1.0, edge)
 }
 
 fn surface(s: &State, note: &Note, open: Option<&[Section]>, room: f32, tall: f32) -> El {
     let t = &s.theme;
     let is_open = open.is_some();
     let editing = s.queue_edit.is_some();
-    let radius = if is_open { OPEN_RADIUS } else { tall / 2.0 };
+    let swell = !is_open && s.island.hover && !ui::narrow();
+    let peek = !is_open && s.island.peek.is_some();
+    let radius = if is_open { OPEN_RADIUS } else { (tall + if swell { SWELL_H } else { 0.0 }) / 2.0 };
+    let widest = room.min(PILL_MAX);
+    let shape = spring(s.island.trip, match s.island.trip {
+        Trip::Open | Trip::Shut => room.min(OPEN_MAX) - s.island.width,
+        Trip::Turn | Trip::Settle => 80.0,
+    });
     let mut surface = col()
         .key("island")
         .radius(radius)
         .clip_rounded(radius)
-        .frame_motion(rune::Anim::from(SHAPE))
-        .motion(SHAPE)
+        .frame_motion(rune::Anim::from(shape))
+        .motion(shape)
+        // Its foot stays on the row whatever a press does to its size.
+        .origin(0.5, 1.0)
+        .scale(match (s.island.pressed, is_open) { (false, _) => 1.0, (true, true) => SQUEEZE_OPEN, (true, false) => SQUEEZE_PILL })
+        .scale_motion(PRESS)
         .on_hover_change(|s: &mut State, inside: bool, _tx: &mut rune::Tx| {
             s.island.hover = inside;
+            if !s.island.open { s.island.trip = Trip::Settle; }
             s.island.held_width = if inside { s.island.width } else { 0.0 };
         })
         .on_focus_within_change(|s: &mut State, inside: bool, tx: &mut rune::Tx| s.island.focus = inside && tx.focus_visible())
         .on_layout_tx(move |s: &mut State, rect: [f32; 4], tx: &mut rune::Tx| {
             tx.live_only();
-            if !s.island.open { s.island.width = rect[2]; }
+            if !s.island.open && !s.island.hover { s.island.width = rect[2]; }
         });
     surface = if is_open {
         surface.w(room.min(OPEN_MAX)).shrink_by(0.0)
     } else {
         // Never narrower under the pointer than when it came.
-        surface.min_w(if s.island.hover { s.island.held_width.min(room.min(PILL_MAX)) } else { tall }).max_w(room.min(PILL_MAX)).shrink()
+        let least = if s.island.hover { s.island.held_width + if swell { SWELL_W } else { 0.0 } } else { tall };
+        surface.min_w(least.min(widest)).max_w(widest).shrink()
     };
-    surface = face(t, surface, is_open);
+    surface = if is_open { surface.fill(t.card()).border(1.0, t.hairline()) } else { face(t, surface, note.mark, swell, peek) };
+    surface = if is_open || swell { ui::float_shadow(surface, t) } else { soft_shadow(surface, t) };
+    // One breath of light around it while it has news. The layer is always there, or it would cut in rather than ease.
+    let glow = tone(t, note.mark).unwrap_or(t.text);
+    surface = surface.box_shadow(Shadow { x: 0.0, y: 0.0, blur: 28.0, spread: 2.0, color: glow.alpha(if peek { 0.3 } else { 0.0 }), inset: false });
     if is_open && !editing {
         // Escape ends an edit first, and only a press on the pill closes the island around one.
         surface = surface
@@ -277,7 +357,7 @@ fn surface(s: &State, note: &Note, open: Option<&[Section]>, room: f32, tall: f3
     if let Some(have) = open {
         surface = surface.child(body(s, have, note, room.min(OPEN_MAX)));
     }
-    surface.child(pill(s, note, is_open, tall))
+    surface.child(pill(s, note, is_open, tall + if swell { SWELL_H } else { 0.0 }))
 }
 
 fn pill(s: &State, note: &Note, open: bool, tall: f32) -> El {
@@ -296,19 +376,51 @@ fn pill(s: &State, note: &Note, open: bool, tall: f32) -> El {
         .center_y()
         .radius(if open { OPEN_RADIUS } else { tall / 2.0 })
         .focus_ring(2.0, -3.0, t.accent)
-        .hover(t.hover())
+        .hover_group()
+        .hover_motion(theme::HOVER, theme::HOVER)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| if s.island.open { s.island.close() } else { act(s, &id, section, tx) })
+        // The whole surface gives under a press, so the press is kept here and drawn there.
+        .on_drag(|s: &mut State, drag: &mut Drag, _tx: &mut rune::Tx| match drag.phase {
+            Phase::Down => {
+                s.island.pressed = true;
+                if !s.island.open && !s.reduced_motion() { crate::ripple::start("island-pill", drag, s.now); }
+            }
+            Phase::Up => {
+                s.island.pressed = false;
+                crate::ripple::release_key("island-pill", s.now);
+            }
+            Phase::Move => {}
+        });
+    // The ink is the pill's: what opens out of it takes the light over at once. It lies under the words.
+    if !open { pill = crate::ripple::keyboard_clip(pill, "island-pill", t.text, 0.14); }
+    pill = pill.child_exit(Transition::offset(0.0, -12.0).combined(Transition::opacity()).combined(Transition::blur(4.0)).combined(Transition::scale(0.94)))
+        .child_exit_motion(AWAY)
         .child(words(s, note, open, tall));
     if open || !(alone || note.id == "ask") { pill = pill.expanded(open); }
     if alone && !open { pill = pill.help("Git status: open for files and diffs"); }
     pill
 }
 
-/// The pill's words. Another thing to say crosses over the one it replaces: a new key per note, an old one's words changing
-/// in place.
+/// A count whose changed characters roll up into place while the rest stand still (the web's `Rolling`).
+fn rolling(key: &str, words: &str, font: TextStyle, color: Color) -> El {
+    row().key(key.to_string()).shrink_by(0.0).child_exit(Transition::offset(0.0, -10.0).combined(Transition::opacity())).child_exit_motion(AWAY).children(
+        words.chars().enumerate().map(|(at, letter)| {
+            text(letter.to_string())
+                .key(format!("{key}-{at}-{letter}"))
+                .font(font.clone())
+                .font_features([(*b"tnum", 1)])
+                .color(color)
+                .transition(Transition::offset(0.0, 10.0).combined(Transition::opacity()))
+                .transition_motion(theme::SPRING_ANIM, AWAY)
+        }),
+    )
+}
+
+/// The pill's words. What is said next rises into the pill as what was said goes up out of it: a new key per note, an old
+/// one's words changing in place.
 fn words(s: &State, note: &Note, open: bool, tall: f32) -> El {
     let t = &s.theme;
-    let swap = Transition::opacity().combined(Transition::blur(2.5)).combined(Transition::scale(0.95));
+    let swap = Transition::offset(0.0, 14.0).combined(Transition::opacity()).combined(Transition::blur(4.0)).combined(Transition::scale(0.92));
     let mut words = row()
         .key(format!("island-words-{}", note.id))
         .h(tall)
@@ -318,14 +430,15 @@ fn words(s: &State, note: &Note, open: bool, tall: f32) -> El {
         .min_w(0.0)
         .shrink()
         .transition(swap)
-        .transition_motion(theme::ENTER, theme::LEAVE);
+        .transition_motion(theme::SPRING_ANIM, AWAY)
+        .transition_opacity_motion(theme::ENTER, AWAY);
     let git = (note.id == "git").then(|| git_panel_ui::git_words(s)).flatten();
     words = match git {
         Some(parts) => words.children(parts),
         None => words
             .child(mark(s, note))
             .child(text(note.label.clone()).key("island-label").font(TextStyle::new(13.0, 600.0).lh(18.0)).color(t.text).truncate().min_w(0.0).shrink())
-            .children(note.detail.clone().map(|detail| text(detail).key("island-detail").font(theme::small()).color(t.muted).truncate().min_w(0.0).shrink_by(4.0))),
+            .children(note.detail.clone().map(|detail| if note.progress.is_some() { rolling("island-detail", &detail, theme::small(), t.muted) } else { text(detail).key("island-detail").font(theme::small()).color(t.muted).truncate().min_w(0.0).shrink_by(4.0) })),
     };
     // The chevron says which way a press goes; what goes somewhere else (the branch's panel, a waiting request) has none.
     if open || !matches!(note.id.as_str(), "git" | "ask") {
@@ -333,6 +446,9 @@ fn words(s: &State, note: &Note, open: bool, tall: f32) -> El {
             el().key("island-chevron").size(12.0, 12.0).shrink_by(0.0)
                 .rotate(if open { 0.0 } else { std::f32::consts::PI })
                 .rotate_motion(theme::FOLD_TURN)
+                // It leans the way the press goes.
+                .offset(0.0, if !s.island.hover { 0.0 } else if open { 2.0 } else { -2.0 })
+                .offset_motion(theme::SPRING_ANIM)
                 .child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted)),
         );
     }
@@ -357,7 +473,14 @@ fn mark(s: &State, note: &Note) -> El {
         (Mark::Git, _) => icon("m", icons::BRANCH, 14.0, t.accent),
         (Mark::Env, _) => icon("m", icons::TERMINAL, 14.0, t.ok),
     };
-    el().key("island-mark").size(16.0, 16.0).center().shrink_by(0.0).child(child)
+    // A new mark lands a beat after its words, and comes forward under the pointer.
+    el().key("island-mark").size(16.0, 16.0).center().shrink_by(0.0)
+        .group_scale(1.14)
+        .group_motion(theme::SPRING_ANIM, theme::SPRING_ANIM)
+        .transition(Transition::scale(0.2).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .enter_delay(0.06)
+        .child(child)
 }
 
 /// How much of the plan is done, as a 16 px ring from the top.
@@ -395,18 +518,24 @@ fn bubble(s: &State, note: &Note, tall: f32) -> El {
         .justify_center()
         .shrink_by(0.0)
         .radius(tall / 2.0)
-        .hover(t.raised())
+        .hover_group()
+        .hover_fill(theme::srgb_mix(t.card(), t.text, 0.07))
+        .hover_border(t.hairline_strong())
+        .hover_motion(theme::HOVER, theme::HOVER)
         .paint_order(-1)
-        .frame_motion(rune::Anim::from(SHAPE))
+        .frame_motion(rune::Anim::from(spring(Trip::Settle, 80.0)))
         .transition(Transition::opacity().combined(Transition::offset(-24.0, 0.0)).combined(Transition::scale(0.6)))
-        .transition_motion(SHAPE, theme::LEAVE)
-        .transition_opacity_motion(theme::ENTER, theme::LEAVE)
+        // It swims out after the pill has moved over, and bobs once.
+        .transition_motion(Spring::from_omega_zeta(15.0, 0.55), AWAY)
+        .transition_opacity_motion(theme::ENTER, AWAY)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| act(s, &id, section, tx))
         .child(mark(s, note));
     if !note.short.is_empty() {
-        bubble = bubble.child(text(note.short.clone()).key(format!("island-short-{}", note.id)).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(t.text_2).pr(1.0));
+        let (key, font) = (format!("island-short-{}", note.id), TextStyle::new(12.0, 600.0).lh(16.0));
+        bubble = bubble.child(if note.progress.is_some() { rolling(&key, &note.short, font, t.text_2) } else { text(note.short.clone()).key(key).font(font).color(t.text_2) }.pr(1.0));
     }
-    face(t, bubble, false)
+    let bubble = crate::ripple::surface(bubble, "island-bubble", tall / 2.0, t.text, 0.14, SQUEEZE_BUBBLE).press_motion(theme::PRESS_DOWN, PRESS);
+    soft_shadow(face(t, bubble, note.mark, false, false), t)
 }
 
 /// The open sections: which one, then that one, on the island's own face.
@@ -422,51 +551,83 @@ fn body(s: &State, have: &[Section], note: &Note, width: f32) -> El {
         .pt(12.0)
         .pb(4.0)
         .gap(8.0)
-        .transition(Transition::opacity().combined(Transition::blur(2.5)))
-        .transition_motion(theme::ENTER, theme::LEAVE);
+        // Out of focus until there is a surface to read it on; gone before that is drawn back in.
+        .transition(Transition::opacity().combined(Transition::blur(8.0)))
+        .transition_motion(rune::Curve::tween(0.26, theme::EASE_OUT), theme::LEAVE)
+        .enter_delay(0.05);
     if have.len() > 1 {
         let labels: Vec<&str> = have.iter().map(|section| section.label()).collect();
         let chosen = have.iter().position(|one| *one == section).unwrap_or(0);
         let options = have.to_vec();
-        body = body.child(row().w_full().px(12.0).child(crate::settings_ui::segmented_filling(t, "island-sections", &labels, chosen, width - 24.0, move |s: &mut State, at: usize| s.island.picked = options.get(at).copied())));
+        body = body.child(rise(row().key("island-tabs").w_full().px(12.0), 1).child(crate::settings_ui::segmented_filling(t, "island-sections", &labels, chosen, width - 24.0, move |s: &mut State, at: usize| {
+            if at == chosen { return; }
+            s.island.page = if at > chosen { 1.0 } else { -1.0 };
+            s.island.trip = Trip::Turn;
+            s.island.picked = options.get(at).copied();
+        })));
     }
     let window = rune::memo::layout_with("root", |r| r[3]).unwrap_or(844.0);
-    body.child(
+    // Another section comes in from the side its tab is on, as the one before it leaves by the other.
+    let page = s.island.page;
+    body.child(col().key("island-pages").w_full()
+        .child_exit(Transition::offset(-page * PAGE, 0.0).combined(Transition::opacity()))
+        .child_exit_motion(AWAY)
+        .child(
         col()
             .key(format!("island-section-{}", section.label()))
             .w_full()
             .px(4.0)
             .max_h((window * 0.4).min(340.0))
             .scroll(ScrollSpec { stick_bottom: false })
-            .transition(Transition::opacity())
-            .transition_motion(theme::ENTER, rune::Anim::INSTANT)
+            .transition(Transition::offset(page * PAGE, 0.0).combined(Transition::opacity()))
+            .transition_motion(theme::SPRING_ANIM, AWAY)
+            .transition_opacity_motion(theme::ENTER, AWAY)
             .child(content(s, section)),
-    )
+    ))
+}
+
+/// Opening, the tabs and then each card rise into place one after the other; past the sixth they arrive together.
+fn rise(e: El, nth: usize) -> El {
+    e.transition(Transition::offset(0.0, RISE).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition_opacity_motion(theme::ENTER, theme::LEAVE)
+        .enter_delay(STEP * nth.min(6) as f32)
 }
 
 fn content(s: &State, section: Section) -> El {
     use crate::composer_ui as dock;
-    let list = col().w_full().gap(2.0);
-    match section {
+    let cards: Vec<(&str, Option<El>)> = match section {
         Section::Activity => {
             let background = dock::shown_background(s);
-            list.children(s.lost_queue_notice.then(|| dock::lost_queue_card(s)))
-                .children(git_panel_ui::harness_notice(s).map(|notice| dock::notice_card(s, &notice)))
-                .children(s.jobs.as_ref().map(|jobs| dock::jobs_row(s, jobs)))
-                .children(delegated(s))
-                .children((!background.is_empty()).then(|| dock::background_card(s, &background)))
+            vec![
+                ("lost", s.lost_queue_notice.then(|| dock::lost_queue_card(s))),
+                ("notice", git_panel_ui::harness_notice(s).map(|notice| dock::notice_card(s, &notice))),
+                ("jobs", s.jobs.as_ref().map(|jobs| dock::jobs_row(s, jobs))),
+                ("delegated", delegated(s)),
+                ("background", (!background.is_empty()).then(|| dock::background_card(s, &background))),
+            ]
         }
         Section::Queue => {
             let chain = crate::chain_ui::steps(s);
-            list.children((!s.queued.is_empty()).then(|| dock::queue_card(s)))
-                .children((!chain.is_empty()).then(|| dock::chain_card(s, &chain)))
+            vec![
+                ("queue", (!s.queued.is_empty()).then(|| dock::queue_card(s))),
+                ("chain", (!chain.is_empty()).then(|| dock::chain_card(s, &chain))),
+            ]
         }
-        Section::Plan => list.child(dock::todos_body(s)),
-        Section::Recap => list.children(s.recap().map(|recap| dock::recap_body(s, &recap))),
-        Section::Git => list
-            .children(git_panel_ui::env_loaded(s).then(|| git_panel_ui::direnv_row(s)).flatten())
-            .children(git_panel_ui::git_row(s)),
+        Section::Plan => vec![("plan", Some(dock::todos_body(s)))],
+        Section::Recap => vec![("recap", s.recap().map(|recap| dock::recap_body(s, &recap)))],
+        Section::Git => vec![
+            ("env", git_panel_ui::env_loaded(s).then(|| git_panel_ui::direnv_row(s)).flatten()),
+            ("git", git_panel_ui::git_row(s)),
+        ],
+    };
+    let mut list = col().w_full().gap(2.0);
+    for (at, (name, card)) in cards.into_iter().filter_map(|(name, card)| card.map(|card| (name, card))).enumerate() {
+        let place = col().key(format!("island-card-{name}")).w_full();
+        // A section that is paged to moves as one; only an island that just opened deals its cards out.
+        list = list.child(if s.island.page == 0.0 { rise(place, at + 2) } else { place }.child(card));
     }
+    list
 }
 
 /// The tasks this chat gave to other agents (`StatusStack.tsx`'s Delegated group): each row leads to its chat.

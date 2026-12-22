@@ -27,6 +27,12 @@ fn settle(rt: &mut Runtime<State>) {
     for _ in 0..90 { rt.frame(FRAME); }
 }
 
+/// Takes the pointer off the pill, which stands a little taller while it is under it.
+fn away(rt: &mut Runtime<State>) {
+    rt.pointer_move(20.0, 300.0);
+    settle(rt);
+}
+
 fn drawn(rt: &Runtime<State>, key: &str) -> bool {
     rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
 }
@@ -59,6 +65,7 @@ fn the_pill_opens_upward_and_the_dock_stands_still() {
     assert!(drawn(&rt, "island-body") && !drawn(&rt, "island-bubble"));
     rt.click("island-pill");
     settle(&mut rt);
+    away(&mut rt);
     assert_eq!(rect(&rt, "island")[3], 32.0, "the same button shuts it");
     assert!(drawn(&rt, "island-bubble"));
 }
@@ -141,6 +148,56 @@ fn reduced_motion_opens_and_shuts_it_at_once() {
     for _ in 0..3 { rt.frame(FRAME); }
     assert!((rect(&rt, "island")[2] - 560.0).abs() < 0.5, "{:?}", rect(&rt, "island"));
     rt.click("island-pill");
+    rt.pointer_move(20.0, 300.0);
     for _ in 0..3 { rt.frame(FRAME); }
     assert_eq!(rect(&rt, "island")[3], 32.0);
+}
+
+#[test]
+fn the_pointer_swells_the_pill_and_neither_its_foot_nor_the_dock_moves() {
+    let mut rt = runtime(None, (1280.0, 800.0));
+    let (rest, dock) = (rect(&rt, "island"), rect(&rt, "dock"));
+    rt.pointer_move(rest[0] + rest[2] / 2.0, rest[1] + rest[3] / 2.0);
+    let mut between = false;
+    for _ in 0..90 {
+        rt.frame(FRAME);
+        let now = rect(&rt, "island");
+        between |= now[2] > rest[2] + 1.0 && now[2] < rest[2] + 12.0;
+        assert!((now[1] + now[3] - rest[1] - rest[3]).abs() < 0.6, "it swells from its foot: {now:?}");
+        assert_eq!(rect(&rt, "dock"), dock);
+    }
+    let held = rect(&rt, "island");
+    assert!(between, "it swells rather than cutting");
+    assert!(held[2] > rest[2] + 10.0 && held[3] > rest[3] + 3.0, "{rest:?} {held:?}");
+    away(&mut rt);
+    let back = rect(&rt, "island");
+    assert!((back[2] - rest[2]).abs() < 0.6 && (back[3] - rest[3]).abs() < 0.6, "it lets go again: {back:?}");
+}
+
+#[test]
+fn a_press_that_slides_off_does_not_open_it_and_does_not_leave_it_squeezed() {
+    let mut rt = runtime(None, (1280.0, 800.0));
+    let rest = rect(&rt, "island");
+    rt.pointer_move(rest[0] + 40.0, rest[1] + 16.0);
+    rt.pointer_down(rest[0] + 40.0, rest[1] + 16.0);
+    for _ in 0..6 { rt.frame(FRAME); }
+    assert!(rt.state.island.pressed, "the press is felt before it is let go");
+    rt.pointer_move(20.0, 300.0);
+    rt.pointer_up(20.0, 300.0);
+    settle(&mut rt);
+    assert!(!rt.state.island.open && !rt.state.island.pressed);
+}
+
+#[test]
+fn a_section_change_keeps_the_island_where_it_stands() {
+    let mut rt = runtime(Some(Section::Plan), (1280.0, 800.0));
+    let foot = |r: [f32; 4]| r[1] + r[3];
+    let before = rect(&rt, "island");
+    rt.click("island-sections-0");
+    for _ in 0..90 {
+        rt.frame(FRAME);
+        let now = rect(&rt, "island");
+        assert!((foot(now) - foot(before)).abs() < 1.0 && (now[2] - before[2]).abs() < 0.6, "{before:?} {now:?}");
+    }
+    assert_eq!(rt.state.island.picked, Some(Section::Activity));
 }
