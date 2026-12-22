@@ -318,7 +318,7 @@ impl GrokAdapter {
     }
     fn recent(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
         let roots = roots.iter().map(|root| realpath(root)).collect::<Vec<_>>();
-        self.store.recent(limit.saturating_mul(4).max(limit)).into_iter().filter(|row| roots.is_empty() || row.cwd.as_deref().is_some_and(|cwd| roots.iter().any(|root| *root == realpath(Path::new(cwd))))).take(limit).collect()
+        self.store.recent(limit.saturating_mul(4).max(limit)).into_iter().filter(|row| roots.is_empty() || row.cwd.as_deref().is_some_and(|cwd| { let cwd = realpath(Path::new(cwd)); roots.iter().any(|root| cwd.starts_with(root)) })).take(limit).collect()
     }
 }
 fn grok_home(home: &Path, env: &[(String, String)]) -> PathBuf {
@@ -1203,6 +1203,8 @@ mod live {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn turn_completed_settles_even_when_the_prompt_answer_is_late() {
+        // A workspace root holds its projects' sessions too, not only those started in the root itself.
+        assert_eq!(scene.adapter.recent_sessions(&[scene.path().parent().unwrap().to_path_buf()], 10).len(), 1);
         let scene = Scene::new();
         let chat = scene.open();
         chat.send("unanswered");
