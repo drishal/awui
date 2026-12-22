@@ -18,6 +18,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const folder = join(here, "..", "fixtures", "view");
 const writing = process.env.AWUI_GOLDEN === "write";
 
+/** `Math.pow` may differ in its last digit from one Node release to the next, so long decimals are compared to 14 places. */
+const steady = (text: string) => text.replace(/\b\d+\.\d{15,}\b/g, (digits) => Number(digits).toFixed(14));
+
 describe("the view modules' golden answers", () => {
   it("finds the modules", () => expect(modules.length).toBeGreaterThan(0));
   for (const module of modules) {
@@ -36,7 +39,7 @@ describe("the view modules' golden answers", () => {
         return;
       }
       if (!existsSync(file)) throw new Error(`${file} is missing: run AWUI_GOLDEN=write npx vitest run tests/unit/view-golden.test.ts`);
-      expect(text).toBe(readFileSync(file, "utf8"));
+      expect(steady(text)).toBe(steady(readFileSync(file, "utf8")));
     });
   }
 });
