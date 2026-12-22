@@ -234,6 +234,10 @@ export function useMorph(root: RefObject<HTMLElement | null>, state: unknown, pa
     if ((!changed && (!before || !heightBefore || (heightBefore.width === now.box.width && heightBefore.height === now.box.height))) || !before || !heightBefore || typeof el.animate !== "function") return;
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || !fluidEffectsOn()) return;
     if (el.classList.contains("is-landing")) return;
+    // A keystroke that wraps no line moves nothing: gliding a box to where it already is would lay the composer out
+    // on every frame of the spring, right through the typing.
+    const still = (a: DOMRect | null | undefined, b: DOMRect | null | undefined) => a === b || (!!a && !!b && Math.abs(a.left - b.left) < 0.5 && Math.abs(a.top - b.top) < 0.5 && Math.abs(a.width - b.width) < 0.5 && Math.abs(a.height - b.height) < 0.5);
+    if (still(heightBefore, now.box) && now.parts.every((part, i) => still(before.parts[i], part))) return;
     const shrinking = now.box.height < heightBefore.height;
     const timing = { duration: shrinking ? 120 : durationMs, easing: getComputedStyle(el).getPropertyValue(shrinking ? "--ease-out" : "--spring").trim() || "ease-out", id: "use-morph:resize" };
     const dx = heightBefore.left - now.box.left;
