@@ -174,6 +174,15 @@ function LazyPanel({ children, overlay = false, contextPanel = false }: { childr
   return <GuardedSuspense what="This panel" place={overlay ? "floating" : "inline"} fallback={contextPanel ? <aside className={`context-panel is-expanded${typeof contextPanel === "string" ? contextPanel : ""}`} aria-label="Chat context"><Loader label="Opening…" /></aside> : <Loader label="Opening…" overlay={overlay} />}>{children}</GuardedSuspense>;
 }
 
+/** The start screen's card and a chat's dock: one surface at two places (morph.ts's "start-card"). */
+const START_CARD = ".composer.is-hero > .composer-card";
+const DOCK_CARD = ".chat-body > .composer > .composer-card";
+/** Leave the card on screen behind for the one that replaces it, exactly where it is painted: a swap mid-flight goes on from there. */
+function leaveCard(): void {
+  const card = document.querySelector<HTMLElement>(`${START_CARD}, ${DOCK_CARD}`);
+  handoff("start-card", card ? boxOf(card) : null);
+}
+
 /** The tab Back shows when a room has no remembered chat tab: the nearest non-room tab, else none. */
 function nonRoomTabToShow(state: TabState, remembered: string | null): number {
   const named = remembered ? state.tabs.findIndex((t) => t.key === remembered && !t.roomId) : -1;
@@ -890,17 +899,16 @@ export function App() {
     (dashboardOpen && anyWorking);
 
   /** Swap a whole surface only while nothing on it streams. The marker class leaves when the transition ends. */
-  const surfaceSwap = (action: () => void) => {
-    // Leaving the start screen for a chat, the dock card glides in from the hero card's box (the start
-    // screen leaves it behind): a view transition photographs the swap and would hide that glide, so
-    // this swap commits plain and the card's own spring carries it.
-    const leavingStart = document.querySelector(".composer.is-hero > .composer-card") !== null;
+  const surfaceSwap = (action: () => void, cardMoves = false) => {
+    // Between a chat and a start screen, the one's card glides in from the other's box: a view transition
+    // photographs the swap and would hide that glide, so this swap commits plain and the card's own spring carries it.
+    const leavingStart = document.querySelector(START_CARD) !== null;
     const transition = viewTransition(() => {
       flushSync(() => {
         setViewSwap(true);
         action();
       });
-    }, { busy: surfaceStreams() || leavingStart });
+    }, { busy: surfaceStreams() || leavingStart || cardMoves });
     if (!transition) {
       setViewSwap(false);
       return;
@@ -1153,8 +1161,7 @@ export function App() {
   /** Show the start screen: no chat on screen; the open tabs stay, none active. Nothing starts until a send. */
   const showStart = () => {
     // The dock's box travels with the swap, as newTab's does: the start form lands from where the dock was.
-    const oldCard = document.querySelector<HTMLElement>(".chat-body > .composer > .composer-card");
-    handoff("start-card", oldCard ? boxOf(oldCard) : null);
+    leaveCard();
     leaveRoom();
     rememberShown();
     setStartSeed(null);
@@ -1175,8 +1182,7 @@ export function App() {
    */
   const newTab = (folder = workspace?.path ?? "") => {
     // New tabs share the dock's box with the new start form: outgoing and incoming halves stay the same spring.
-    const oldCard = document.querySelector<HTMLElement>(".chat-body > .composer > .composer-card");
-    handoff("start-card", oldCard ? boxOf(oldCard) : null);
+    leaveCard();
     leaveRoom();
     rememberShown();
     setStartSeed(null);
@@ -1634,7 +1640,13 @@ export function App() {
     void loadTab(tab);
   };
 
-  const activateTab = (index: number) => surfaceSwap(() => activateTabNow(index));
+  const activateTab = (index: number) => {
+    const tab = tabsRef.current.tabs[index];
+    // A draft tab shows the start screen, whose card is the dock's at another place, as a chat's is the start screen's.
+    const toStart = tab !== undefined && !tab.chatId && !tab.sessionId && !tab.roomId;
+    if (toStart || document.querySelector(START_CARD)) leaveCard();
+    surfaceSwap(() => activateTabNow(index), toStart);
+  };
 
   /** Closed tabs, newest last, for Alt+Shift+T (the browser keeps Ctrl+Shift+T). */
   const closedTabs = useRef<Tab[]>([]);
@@ -1721,6 +1733,7 @@ export function App() {
     const next = after.tabs[after.active];
     if (next) activateTab(after.active);
     else {
+      leaveCard();
       beginOpen(null);
       setChat(null);
       setHash(null);
