@@ -666,8 +666,9 @@ test("coarse composer actions keep finger-sized targets and a centered chevron",
     await expect(page.locator(".composer-attach")).toBeVisible();
     const idleRing = await page.locator(".context-ring").boundingBox();
     expect(idleRing).not.toBeNull();
-    expect(idleRing!.width).toBeGreaterThanOrEqual(44);
-    expect(idleRing!.height).toBeGreaterThanOrEqual(44);
+    // A box is the projection of a scaled layout, so 44 px can read 43.99998.
+    expect(idleRing!.width).toBeGreaterThan(43.99);
+    expect(idleRing!.height).toBeGreaterThan(43.99);
   } finally {
     await context.close();
   }
