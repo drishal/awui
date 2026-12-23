@@ -12,7 +12,9 @@
 import { type CSSProperties, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChatItem, ChatStatus, ContextPoint, ContextUsage, DelegatedTaskView, SessionUsage } from "../../shared/protocol.js";
 import { cacheExpiry, capacityMix, visibleShare } from "../usage.js";
+import { tokenCount } from "../context-panel.js";
 import { delegatedUsage } from "../context-insight.js";
+import { Collapse } from "./Collapse.js";
 import { ContextCapacity } from "./ContextCapacity.js";
 import { CONTEXT_DANGER_PERCENT, CONTEXT_WARN_PERCENT, contextTone, hasContextFigure, ringPercent } from "../context-tone.js";
 import { contextSwatch } from "../context-swatch.js";
@@ -22,6 +24,7 @@ import { usePopupMorph } from "../model-morph.js";
 import { sparkline, SPARK_H, SPARK_W } from "../sparkline.js";
 import { type DraftSize, draftRow, draftSize, draftWarning } from "../token-estimate.js";
 import { buildTurns, type Turn } from "../turns.js";
+import { ContextList, ContextRow } from "./ContextRows.js";
 import { Dialog } from "./Dialog.js";
 import { IconChevronRight, Spinner } from "../icons.js";
 import { TimingView } from "./TimingView.js";
@@ -579,8 +582,37 @@ export function ContextPie({ percent, size = 16, segments = [] }: { percent: num
   );
 }
 
-/** The full view without its dialog, as the status island's Context section (`status_place: composer`). */
-export function ContextUsageSection({ context, usage, delegated, canCompact, history, compacting, timing }: { context: ContextUsage; usage: SessionUsage | null; delegated: DelegatedTaskView[]; canCompact: boolean; history: ContextPoint[]; compacting: boolean; timing: { items: ChatItem[]; status: ChatStatus; workspace: string } }) {
+/**
+ * The full view as the status island's Context section (`status_place: composer`): the Active work panel's own row until
+ * it is pressed, then the report unfolds under it and the island grows with it. It is a row again each time the
+ * section opens, and the report is only worked out while it shows.
+ */
+export function ContextUsageSection(props: UsageSectionProps) {
+  const [open, setOpen] = useState(false);
+  const { context } = props;
+  const percent = context.percent ?? 0;
+  return (
+    <div className="context-details is-in-island island-usage">
+      <ContextList>
+        <ContextRow
+          className="context-usage-row"
+          icon={<span className={`context-pie tone-${contextTone(percent)}`}><ContextPie percent={percent} size={24} /></span>}
+          title="Context used"
+          meta={`${tokenCount(context.tokens)} of ${tokenCount(context.window)} tokens`}
+          expanded={open}
+          onClick={() => setOpen(!open)}
+          aside={<span className="context-row-chevron" aria-hidden="true"><IconChevronRight size={13} className="fold-chevron" /></span>}
+        />
+      </ContextList>
+      <Collapse open={open} unfurl within=".stack-body"><UsageReport {...props} /></Collapse>
+    </div>
+  );
+}
+
+interface UsageSectionProps { context: ContextUsage; usage: SessionUsage | null; delegated: DelegatedTaskView[]; canCompact: boolean; history: ContextPoint[]; compacting: boolean; timing: { items: ChatItem[]; status: ChatStatus; workspace: string } }
+
+/** The full view without its dialog. */
+function UsageReport({ context, usage, delegated, canCompact, history, compacting, timing }: UsageSectionProps) {
   const { items, status, workspace } = timing;
   const turn = useMemo(() => buildTurns(items, status).at(-1) ?? null, [items, status]);
   return (

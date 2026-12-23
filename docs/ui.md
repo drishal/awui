@@ -685,6 +685,9 @@ a literal colour.
   other words. The branch's pill or bubble opens the git panel as the island's own section (`.stack-body.is-git`, up to
   560px and never past `--island-up`, the room under the chat's header): the surface grows into it and no window comes up. With Live Island chosen the Context section is a panel of the same
   height, and the Active work cards sit bare on the island's face, on the edge its own rows keep.
+  Its usage is the panel's one row until it is pressed; the report then unfolds under it (`Collapse`) and the surface
+  grows with it. A fold that shuts inside the island carries the surface down on its own edge, from the part in view
+  (`Collapse`'s `within`), so nothing chases it.
   A press that does lead to a sheet (a recap's file) pours it out of the very part that was pressed
   and back into it on closing, or into the pill when that row has gone (`sheet-pour.ts`, on `model-pour.ts`; `.sheet-shell`
   is the bare surface, `is-poured` the sheet that has one). Such a sheet dims the page without blurring it, since a blur
@@ -753,7 +756,8 @@ remaining differences, all known:
   at 560px. The web's island wells up from a dot, Rune's from half its size (the engine's
   floor); and Rune opens a recap's file in the docked reader, which
   is a pane beside the chat and not a sheet, so it does not pour. Under Live Island both hold the Active work panel's cards
-  in Activity and Context with heads like the island's own groups; Rune adds the chat's computer to Context, and its
+  in Activity and Context with heads like the island's own groups; both keep the usage a row that unfolds
+  in place, a row again each time the section opens; Rune adds the chat's computer to Context, and its
   panel shortcut opens and shuts the island there. A row that leads somewhere else shuts the island. Reduced motion lands it all at once on both.
 - **Ripple strength.** The ripple's clocks match `ripple.ts` (450 ms grow, 220/340 ms hold, 280 ms ease-out fade). Rune's
   shared `ripple::on` handles small controls and `ripple::row` handles unscaled rows; a pointer starts ink where it landed,

@@ -64,6 +64,7 @@ export function Collapse({
   fill = false,
   from,
   anchor,
+  within,
   children,
 }: {
   open: boolean;
@@ -74,6 +75,8 @@ export function Collapse({
   from?: { current: DOMRect | null } | undefined;
   /** The folded preview, drawn again as the row shuts: the body's first line furls back up into its words. */
   anchor?: { current: Element | null } | undefined;
+  /** The scroller this stands in: a body taller than what it shows shuts from the edge in view, not from one out of sight. */
+  within?: string;
   children: ReactNode;
 }) {
   const [mounted, setMounted] = useState(open);
@@ -212,7 +215,9 @@ export function Collapse({
         });
       }
     } else if (is_unfurl) {
-      const height = el.getBoundingClientRect().height;
+      const box = el.getBoundingClientRect();
+      const view = within ? el.closest(within)?.getBoundingClientRect().bottom : undefined;
+      const height = view === undefined ? box.height : Math.max(0, Math.min(box.height, view - box.top));
       if (height >= 1) {
         setShutting(true);
         const give = Math.min(8, Math.round(height * 0.05));

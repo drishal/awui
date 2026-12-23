@@ -597,6 +597,25 @@
   place-items: center start;
 }
 
+/* The usage row's fold brings its own space, so nothing is left behind as it shuts. */
+.context-details.is-in-island.island-usage {
+  gap: 0;
+}
+
+/* Its pie is 24px, the panel's own size, and the chevron turns down as the report unfolds under it. */
+.context-details.is-in-island .context-usage-row {
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.context-details.is-in-island .context-usage-row .context-row-icon {
+  width: 24px;
+}
+
+.context-usage-row[aria-expanded="true"] .fold-chevron {
+  transform: rotate(90deg);
+}
+
 /* The usage dialog's cards two abreast need its width; the island has 560px at most, so each takes a row and the
    session's four figures share one. A phone keeps them two by two (usage-details.css). */
 .usage-section-inline .usage-dash {

@@ -716,8 +716,24 @@ test.describe("shared look in config.yml", () => {
     const run = island.getByRole("button", { name: /^Open .+ run$/ }).first();
     await expect(run).toBeVisible();
     await openIsland(page, "Context");
-    await expect(island.locator(".usage-section-inline")).toBeVisible();
+    // The usage is one row until it is pressed; then the island grows over its report, and shuts back to the row.
+    const usage = island.getByRole("button", { name: /^Context used/ });
+    await expect(usage).toHaveAttribute("aria-expanded", "false");
+    await expect(island.getByText("Free space")).toHaveCount(0);
+    const surface = page.locator(".island");
+    let folded = 0;
+    await expect.poll(async () => {
+      const [before, now] = [folded, (await surface.boundingBox())!.height];
+      folded = now;
+      return now === before;
+    }).toBe(true);
+    await usage.click();
+    await expect(usage).toHaveAttribute("aria-expanded", "true");
     await expect(island.getByText("Free space")).toBeVisible();
+    await expect.poll(async () => (await surface.boundingBox())!.height).toBeGreaterThan(folded + 150);
+    await usage.click();
+    await expect(island.getByText("Free space")).toHaveCount(0);
+    await expect.poll(async () => Math.abs((await surface.boundingBox())!.height - folded)).toBeLessThan(1);
 
     // A row that leads elsewhere shuts it.
     await openIsland(page, "Activity");
