@@ -722,7 +722,7 @@ impl Adapter for PiAdapter {
                             let config = chat.fold.lock().map(|fold| fold.config()).unwrap_or(json!({}));
                             let _ = events.send(HarnessEvent::Config { config });
                         }
-                        if deferred && !chat.state_is_running() { let _ = events.send(HarnessEvent::Settled); }
+                        if deferred { let _ = events.send(HarnessEvent::Ready); }
                     }
                     Err(error) => {
                         let text = format!("{} failed to open its session: {error}",if chat.omp { "omp" } else { "pi" });

@@ -506,9 +506,9 @@ impl Adapter for FakeAdapter {
         chat.record_into = Some(std::sync::Arc::clone(&self.sessions));
         if options.deferred {
             // The file transcript is already shown. As in DeferredLiveChat, the new in-memory
-            // child's initial settle is what changes Starting into Idle; there is no other
+            // child being ready is what changes Starting into Idle; there is no other
             // configuration or run-start event on opening a fake session.
-            let _ = chat.tx.send(HarnessEvent::Settled);
+            let _ = chat.tx.send(HarnessEvent::Ready);
         }
         (Box::new(chat), rx)
     }

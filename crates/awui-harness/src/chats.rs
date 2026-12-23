@@ -2316,6 +2316,11 @@ impl Chat {
                     self.publish(json!({"type":"status","status":"running","runStartedAt":at}));
                 }
             }
+            HarnessEvent::Ready => {
+                if self.status() == Status::Starting { return self.apply_event(HarnessEvent::Settled); }
+                self.refresh_context();
+                self.refresh_usage();
+            }
             HarnessEvent::Settled => {
                 if let Ok(mut state) = self.state.lock()
                     && !matches!(state.status, Status::Disposed | Status::Error)

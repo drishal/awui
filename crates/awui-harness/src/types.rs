@@ -317,6 +317,9 @@ pub enum HarnessEvent {
     Config { config: serde_json::Value },
     Busy,
     Settled,
+    /// A reopened chat's harness finished starting. It leaves Starting only: a prompt already sent while it
+    /// started, or a run the harness took up itself, ends with its own `Settled`.
+    Ready,
     /// The harness is asking the person something (an approval, a question) and will not
     /// continue until it is answered.
     Request(InteractionRequest),
