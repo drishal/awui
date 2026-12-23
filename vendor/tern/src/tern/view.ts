@@ -7,7 +7,7 @@
 // here, so nothing re-renders to make time pass. Pure apart from the
 // handlers it attaches, which call back into the app: the clock (`now`) and
 // the live phase's wording come in through ConversationCx, never read here.
-import { span, ui, html, type IconName, type Json, type Node, type Span } from "@stencil-hq/tern";
+import { span, ui, html, type IconName, type CommonProps, type Json, type MdProps, type Node, type Span } from "@stencil-hq/tern";
 import { formatFullWhen, formatWhen } from "../web/turn-time.js";
 import { iconStack, scriptLeadChip, toolKind, toolKinds, type ToolKindChip } from "../web/tool-kinds.js";
 import type { AssistantItem, ChatItem, HarnessStatus, JobBlock, JobTone, NoticeItem, RequestItem, SubagentRun, ToolItem, UserItem } from "../shared/protocol.js";
@@ -160,7 +160,13 @@ export function progressNode(p: TestProgress): Node {
 }
 
 /** A subagent's run as an `agent` row, its answer folded under it. */
-function agentNode(run: SubagentRun): Node {
+/**
+ * An agent's Markdown. Its relative links, images, and a shell block's Run belong to the chat's own project, not to the folder
+ * the pane was opened in: the sidebar opens chats from anywhere, and a command would otherwise run in the wrong one.
+ */
+const prose = (props: MdProps & CommonProps, text: string, workspace: string | undefined): Node => ui.md({ ...props, icons: true, ...(workspace ? { cwd: workspace } : {}) }, text);
+
+function agentNode(run: SubagentRun, workspace: string): Node {
   const status = run.status === "stopped" ? "aborted" : run.status;
   const last = run.activity?.[run.activity.length - 1];
   return ui.agent(
@@ -184,7 +190,7 @@ function agentNode(run: SubagentRun): Node {
       collapsed: true,
     },
     run.error ? ui.text({ key: "err", tone: "error" }, run.error) : null,
-    run.output ? ui.md({ key: "out" }, run.output) : null,
+    run.output ? prose({ key: "out" }, run.output, workspace) : null,
   );
 }
 
@@ -359,14 +365,14 @@ export function toolNode(item: ToolItem, workspace: string, age: ConversationCx[
   let collapsed = !running;
   let preview: { lines: number } | { tail: number } | undefined;
   if (item.subagents) {
-    body = item.subagents.runs.map((r) => agentNode(r));
+    body = item.subagents.runs.map((r) => agentNode(r, workspace));
     collapsed = false;
   } else if (watchedJobs) {
     // As in the web UI, a wait or list call shows the jobs themselves rather than its raw status output.
     body = watchedJobs.map((job) => jobNode(job, age, supports, now));
     collapsed = false;
   } else if (item.plan) {
-    body = ui.md({ key: "plan" }, item.plan);
+    body = prose({ key: "plan" }, item.plan, workspace);
   } else if (item.diff && item.diff.lines.length > 0) {
     // Folded like every other row, as in the web UI: the +/− count says how big it is, a click shows it.
     body = ui.diff({ key: "diff", text: unifiedDiff(path ?? "file", item.diff), ...(path ? { path } : {}) });
@@ -432,7 +438,7 @@ function thoughtNode(item: AssistantItem, cx: ConversationCx, key: string): Node
       collapsed: !open,
       onToggle: (e) => cx.on.fold(key, !e.collapsed),
     },
-    open ? ui.md({ key: "t", stream: item.streaming }, item.thinking) : null,
+    open ? prose({ key: "t", stream: item.streaming }, item.thinking, cx.chat.workspace.path) : null,
   );
 }
 
@@ -460,7 +466,7 @@ function workItem(item: ChatItem, cx: ConversationCx): Node | Node[] | null {
       const out: Node[] = [];
       if (item.thinking.trim()) out.push(thoughtNode(item, cx, `${item.id}~t`));
       // Narration before more work ("Let me check the config"): quiet text in the fold.
-      if (item.text.trim()) out.push(ui.md({ key: item.id, role: "awui.note", stream: item.streaming }, item.text));
+      if (item.text.trim()) out.push(prose({ key: item.id, role: "awui.note", stream: item.streaming }, item.text, cx.chat.workspace.path));
       return out;
     }
     case "notice":
@@ -679,7 +685,7 @@ function preambleNode(turn: Turn, cx: ConversationCx): Node {
   return ui.col(
     { key: turn.id, role: "awui.turn", gap: "md" },
     rows(turn.process),
-    answer?.text.trim() ? ui.md({ key: "answer", role: "awui.reply", stream: answer.streaming }, answer.text) : null,
+    answer?.text.trim() ? prose({ key: "answer", role: "awui.reply", stream: answer.streaming }, answer.text, cx.chat.workspace.path) : null,
     rows([...turn.workAfter, ...turn.errors, ...turn.after]),
     turn.live && cx.chat.pending.length === 0 ? workingNode(turn, cx, true) : null,
   );
@@ -727,7 +733,7 @@ function turnNode(turn: Turn, cx: ConversationCx, latest = true): Node {
             ),
       );
     }
-    if (segment.reply) parts.push(ui.md({ key: `r${i}`, role: "awui.reply", stream: segment.reply.streaming }, segment.reply.text));
+    if (segment.reply) parts.push(prose({ key: `r${i}`, role: "awui.reply", stream: segment.reply.streaming }, segment.reply.text, cx.chat.workspace.path));
   });
 
   for (const plan of turn.plans) {
@@ -735,7 +741,7 @@ function turnNode(turn: Turn, cx: ConversationCx, latest = true): Node {
     // A plan past eight lines opens as a preview behind a fade, the chevron opening the rest (the web's plan card shows all of it).
     const body = planBody(plan.plan);
     const long = body.split("\n").filter((l) => l.trim() !== "").length > PLAN_PREVIEW_LINES;
-    parts.push(ui.card({ key: `plan-${plan.id}`, role: "awui.plan", icon: "plan", head: [span("Plan")], collapsible: true, collapsed: long, ...(long ? { preview: { lines: PLAN_PREVIEW_HEIGHT } } : {}) }, ui.md({ key: "m" }, body)));
+    parts.push(ui.card({ key: `plan-${plan.id}`, role: "awui.plan", icon: "plan", head: [span("Plan")], collapsible: true, collapsed: long, ...(long ? { preview: { lines: PLAN_PREVIEW_HEIGHT } } : {}) }, prose({ key: "m" }, body, cx.chat.workspace.path)));
   }
   for (const page of turn.renders) {
     // Tern runs no scripts, so an agent's HTML page opens in the browser, from the web UI's copy of this chat.
@@ -749,7 +755,7 @@ function turnNode(turn: Turn, cx: ConversationCx, latest = true): Node {
   }
 
   const answer = turn.answer;
-  if (answer?.text.trim()) parts.push(ui.md({ key: "answer", role: "awui.reply", stream: answer.streaming, actions: { menu: ["copy"], ...holdMenu(["copy"]).actions } }, answer.text));
+  if (answer?.text.trim()) parts.push(prose({ key: "answer", role: "awui.reply", stream: answer.streaming, actions: { menu: ["copy"], ...holdMenu(["copy"]).actions } }, answer.text, cx.chat.workspace.path));
   // Work the agent did after writing its reply: its own fold below it.
   const after = workAfterSegment(turn);
   if (after) {
