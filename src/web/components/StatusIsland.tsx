@@ -27,6 +27,8 @@ import { Segmented } from "./Segmented.js";
 /** The widest a pill gets, and the widest the open surface does (px); both give way to a narrower composer. */
 const PILL_MAX = 480;
 const OPEN_MAX = 560;
+/** The header it stays under, and the gap it keeps from it. */
+const HEADER_H = 56;
 /** Between the pill and the bubble beside it. */
 const BUBBLE_GAP = 6;
 /** How long the words that were replaced stay to fade (island.css). */
@@ -71,7 +73,7 @@ function Mark({ note }: { note: IslandNote }) {
   return <span className={`island-mark is-${note.mark}`} aria-hidden="true">{icons[note.mark]}</span>;
 }
 
-/** The chevron says which way a press goes; what goes somewhere else (the branch's sheet, a waiting request) has none. */
+/** The chevron says which way a press goes; a waiting request, which goes to its card, has none. */
 function Words({ note, git, open, leaving = false }: { note: IslandNote; git: React.ReactNode; open: boolean; leaving?: boolean }) {
   return (
     <span className={`island-words${leaving ? " is-leaving" : ""}`} aria-hidden={leaving || undefined}>
@@ -82,7 +84,7 @@ function Words({ note, git, open, leaving = false }: { note: IslandNote; git: Re
           {note.detail ? <span className="island-detail">{note.progress ? <Rolling text={note.detail} /> : note.detail}</span> : null}
         </>
       )}
-      {open || (note.id !== "git" && note.id !== "ask") ? <span className="island-nudge"><IconChevronDown size={12} className="fold-chevron island-chevron" /></span> : null}
+      {open || note.id !== "ask" ? <span className="island-nudge"><IconChevronDown size={12} className="fold-chevron island-chevron" /></span> : null}
     </span>
   );
 }
@@ -91,7 +93,6 @@ export function StatusIsland({
   input,
   sections,
   git,
-  onGit,
   onAsk,
   editing = false,
   left = 0,
@@ -102,7 +103,6 @@ export function StatusIsland({
   sections: Partial<Record<IslandSection, React.ReactNode>>;
   /** The branch's own words (GitWords), for when git is all there is to say. */
   git: React.ReactNode;
-  onGit: () => void;
   /** Take the person to the request that waits: its card is where it is answered. */
   onAsk: () => void;
   /** A queued message is being edited in it: Escape ends the edit, and only a press on the pill closes the island. */
@@ -228,8 +228,7 @@ export function StatusIsland({
     setOpen(true);
   };
   const act = (on: IslandNote) => {
-    if (on.id === "git") onGit();
-    else if (on.id === "ask") onAsk();
+    if (on.id === "ask") onAsk();
     else openAt(on.section);
   };
 
@@ -381,6 +380,9 @@ export function StatusIsland({
     const taken = out ? bubbleWidth.current + BUBBLE_GAP : 0;
     row.style.setProperty("--island-room", `${Math.min(PILL_MAX, room - taken)}px`);
     row.style.setProperty("--island-open", `${Math.min(OPEN_MAX, room)}px`);
+    // How far up it may grow: to a little under the chat's header.
+    const pane = row.closest("main, [data-pane]")?.getBoundingClientRect().top ?? 0;
+    row.style.setProperty("--island-up", `${Math.max(0, Math.round(row.getBoundingClientRect().bottom - pane - HEADER_H))}px`);
     const words = button.querySelector<HTMLElement>(".island-words:not(.is-leaving)");
     // The row's own height as the sheet gives it: arriving and leaving, the row grows into it and out of it.
     const tall = (Number.parseFloat(getComputedStyle(row).getPropertyValue("--island-h")) || row.clientHeight) - 2;
@@ -499,9 +501,9 @@ export function StatusIsland({
           className="island-pill"
           data-no-ripple={open || undefined}
           aria-label={alone ? undefined : `Chat status: ${note.label}${note.detail ? `, ${note.detail}` : ""}`}
-          aria-expanded={(alone || note.id === "ask") && !open ? undefined : open}
+          aria-expanded={note.id === "ask" && !open ? undefined : open}
           aria-controls={open ? id : undefined}
-          title={alone && !open ? "Git status: open for files and diffs" : undefined}
+          title={alone && !open ? "Git status: files, diffs and commit" : undefined}
           data-testid={alone && !open ? "git-row" : "island-pill"}
           {...feel("pill")}
           onClick={(e) => {
@@ -520,8 +522,8 @@ export function StatusIsland({
               <Segmented className={tabs.leaving ? "is-leaving" : undefined} label="Status sections" value={drawn} options={lastHave.current.map((value) => ({ value, label: SECTION_LABEL[value] }))} onChange={setPicked} />
             ) : null}
             <div className="island-pages" style={{ "--page": page?.dir ?? 0 } as React.CSSProperties}>
-              {page && page.from !== drawn ? <div className="stack-body is-leaving" key={page.from} inert aria-hidden="true">{sections[page.from] ?? lastOf.current[page.from]}</div> : null}
-              <div className={`stack-body${page ? " is-turned" : ""}`} key={drawn}>{sections[drawn] ?? lastOf.current[drawn]}</div>
+              {page && page.from !== drawn ? <div className={`stack-body is-${page.from} is-leaving`} key={page.from} inert aria-hidden="true">{sections[page.from] ?? lastOf.current[page.from]}</div> : null}
+              <div className={`stack-body is-${drawn}${page ? " is-turned" : ""}`} key={drawn}>{sections[drawn] ?? lastOf.current[drawn]}</div>
             </div>
           </div>
         ) : null}
@@ -542,7 +544,7 @@ export function StatusIsland({
           type="button"
           className={`island-bubble is-tone-${TONE[other.mark]}${beside.leaving ? " is-leaving" : ""}`}
           aria-label={`${other.id === "git" ? "Git status" : "Chat status"}: ${other.label}${other.detail ? `, ${other.detail}` : ""}`}
-          title={other.id === "git" ? "Git status: open for files and diffs" : other.label}
+          title={other.id === "git" ? "Git status: files, diffs and commit" : other.label}
           data-testid={other.id === "git" && !beside.leaving ? "git-row" : "island-bubble"}
           inert={beside.leaving}
           {...feel("bubble")}

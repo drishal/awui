@@ -50,7 +50,7 @@ test("an allowed .envrc shows no prompt", async ({ page }) => {
   await expect(row).toContainText(".envrc");
 });
 
-test("the direnv row and the git row are one family", async ({ page }) => {
+test("the direnv row and the git panel share their edges", async ({ page }) => {
   // A repository, so the section has both rows.
   const project = path.join(process.env.AWUI_E2E_ROOT as string, "direnvgit");
   mkdirSync(project, { recursive: true });
@@ -71,7 +71,7 @@ test("the direnv row and the git row are one family", async ({ page }) => {
   await expect(page.getByTestId("git-row")).toBeVisible();
   await openIsland(page, "Git");
   await expect(page.getByTestId("direnv-row")).toBeVisible();
-  await expect(page.getByTestId("git-row")).toBeVisible();
+  await expect(page.getByTestId("git-where")).toBeVisible();
   // The surface springs open: it is measured once it has landed.
   await expect(page.locator(".island")).not.toHaveClass(/is-moving/);
   const box = async (sel: string) => {
@@ -80,11 +80,10 @@ test("the direnv row and the git row are one family", async ({ page }) => {
     return at as NonNullable<typeof at>;
   };
   const env = await box('[data-testid="direnv-row"]');
-  const gitPill = await box('[data-testid="git-row"]');
-  // One family: the same left and right edge and the same height.
-  expect(Math.abs(env.x - gitPill.x)).toBeLessThanOrEqual(0.5);
-  expect(Math.abs(env.width - gitPill.width)).toBeLessThanOrEqual(0.5);
-  expect(env.height).toBe(gitPill.height);
+  const where = await box('[data-testid="git-where"]');
+  // One family: the same left and right edge.
+  expect(Math.abs(env.x - where.x)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(env.width - where.width)).toBeLessThanOrEqual(0.5);
 });
 
 test("a project without an .envrc shows no direnv row", async ({ page }) => {

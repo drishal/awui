@@ -114,7 +114,7 @@ export function StatusStack({
   inPanel = false,
   onContents,
   git = null,
-  onGit,
+  gitSection,
   env = false,
   asking = false,
   onAsk,
@@ -162,7 +162,8 @@ export function StatusStack({
   onContents?: (contents: DockContents) => void;
   /** The branch, for the island's words; `base` is its row. */
   git?: GitStatus | null;
-  onGit: () => void;
+  /** The branch's files and commit row, as the island's own section; the panel has `base` for it. */
+  gitSection?: React.ReactNode;
   /** direnv loads an environment here; `top` is its row. */
   env?: boolean;
   /** A request waits for the person, and what takes them to its card. */
@@ -456,10 +457,9 @@ export function StatusStack({
         queue: queueList || chainList ? <>{queueList}{chainList}</> : null,
         plan: todos.length > 0 ? <TodoTree todos={todos} working={working} jobs={jobsById} /> : null,
         recap: recapRows,
-        git: git || env ? <>{top}{base}</> : null,
+        git: git || env ? <>{top}{gitSection}</> : null,
       }}
       git={git ? <GitWords git={git} /> : null}
-      onGit={onGit}
       onAsk={onAsk}
       editing={editing !== null}
       left={left}

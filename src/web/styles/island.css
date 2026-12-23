@@ -403,9 +403,14 @@
 }
 
 .island-body .stack-body {
-  max-height: min(40vh, 340px);
+  max-height: min(40vh, 340px, var(--island-up, 100vh) - 110px);
   padding-bottom: 0;
   mask-image: none;
+}
+
+/* The branch's section is a whole panel, so it may stand taller: up to just under the chat's header. */
+.island-body .stack-body.is-git {
+  max-height: min(65vh, 560px, var(--island-up, 100vh) - 110px);
 }
 
 /* Opening, the tabs and then each row rise into place one after the other. */
@@ -483,6 +488,60 @@
 
 .island-body .git-row:hover {
   background: var(--hover);
+}
+
+/* The git panel laid out on the island: its cards are gone, so everything starts on the rows' own edge. */
+.git-where {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px 0 8px;
+  color: var(--muted-text);
+  font-size: 12px;
+}
+
+.git-where code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.island-body .git-write {
+  margin: 0;
+  padding: 4px 8px 8px;
+}
+
+.island-body .git-write-error {
+  margin: 0;
+  padding: 0 8px 8px;
+}
+
+.island-body .stack-body > .review-files {
+  flex: none;
+  padding: 0 8px 8px;
+  overflow: visible;
+}
+
+.island-body :is(.git-facts, .git-files) {
+  border: 0;
+  background: none;
+}
+
+.island-body .git-facts {
+  gap: 4px 16px;
+  margin: 0 0 12px;
+  padding: 0;
+}
+
+/* A file's row reaches past the text on both sides, so its wash has room and its chevron keeps the edge. */
+.island-body .git-files {
+  margin: 0 -8px;
+}
+
+.island-body .git-file-head {
+  padding-left: 8px;
 }
 
 /* The branch's own words in the pill: as wide as they are, without the row's columns. */

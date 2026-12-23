@@ -49,9 +49,9 @@ test("the pill opens upward on a spring without moving the page, and the same bu
   }
   await expect(pill).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("region", { name: "Chat status" }).getByRole("list", { name: "Todo phases" })).toBeVisible();
-  // Sections are one strip; the branch is in it too, and leads to its files.
+  // Sections are one strip; the branch is in it too, with its files.
   await page.getByRole("group", { name: "Status sections" }).getByRole("button", { name: "Git" }).click();
-  await expect(page.getByTestId("git-row")).toContainText("main");
+  await expect(page.getByRole("region", { name: "Chat status" })).toContainText("Last commit");
   await pill.click();
   await expect(page.getByRole("region", { name: "Chat status" })).toHaveCount(0);
   await expect(pill).toHaveAttribute("aria-expanded", "false");
@@ -188,57 +188,51 @@ const pressSheet = (page: Page, part: string, ms = 900) =>
     return { from: { left: from.left, right: from.right }, frames };
   }, { part, ms });
 
-test("a sheet pours out of the part of the island that was pressed and goes back into it", async ({ page }) => {
+test("the island grows into the git panel from the pill and from the bubble, and shrinks back", async ({ page }) => {
   await chatIn(page, "gamma");
+  const island = page.locator(".island");
+  const row = page.getByTestId("git-row");
+  await expect(row).toContainText("main");
+  await page.waitForTimeout(700);
+  /** Press a part and read the island's box on every frame of the way. */
+  const press = (part: string) =>
+    page.evaluate(async (part) => {
+      const el = document.querySelector(".island")!;
+      const frames = [el.getBoundingClientRect()].map((b) => ({ height: b.height, bottom: b.bottom }));
+      document.querySelector<HTMLElement>(part)!.click();
+      const start = performance.now();
+      while (performance.now() - start < 900) {
+        await new Promise((r) => requestAnimationFrame(r));
+        const b = el.getBoundingClientRect();
+        frames.push({ height: b.height, bottom: b.bottom });
+      }
+      return frames;
+    }, part);
+  const grew = (frames: Array<{ height: number; bottom: number }>) => {
+    const [first, last] = [frames[0]!, frames.at(-1)!];
+    expect(last.height).toBeGreaterThan(200);
+    expect(frames.filter((f) => f.height > first.height + 8 && f.height < last.height - 8).length, "it is seen growing").toBeGreaterThan(2);
+    for (const f of frames) expect(Math.abs(f.bottom - first.bottom), "from a foot that stays put").toBeLessThan(3);
+  };
+  grew(await press(".island-pill"));
+  await expect(island.getByRole("button", { name: "Stage all" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => Math.round((await island.boundingBox())!.height)).toBeLessThan(40);
+
+  // From the bubble beside a plan, straight to its section.
   await send(page, "make a todo list");
   await expect(page.getByTestId("island-pill")).toContainText("1/3");
   await expect(page.getByTestId("chat-status")).toHaveText("Idle");
   await page.mouse.move(4, 4);
   await page.waitForTimeout(700);
+  grew(await press(".island-bubble"));
+  await expect(page.getByRole("group", { name: "Status sections" }).getByRole("button", { name: "Git" })).toHaveAttribute("aria-pressed", "true");
+  await expect(island.getByRole("button", { name: "Stage all" })).toBeVisible();
 
-  // From the bubble beside the pill.
-  const sheet = page.getByRole("dialog", { name: "Git status" });
-  const bubble = await pressSheet(page, ".island-bubble");
-  const boxes = bubble.frames.filter((f) => f !== null);
-  const [first, last] = [boxes[0]!, boxes.at(-1)!];
-  expect(first.width, "it starts near the size of what was pressed").toBeLessThan(last.width / 2);
-  expect(first.left).toBeLessThan(bubble.from.right);
-  expect(first.right).toBeGreaterThan(bubble.from.left);
-  expect(boxes.filter((f) => f.width > first.width + 8 && f.width < last.width - 8).length, "and is seen on the way").toBeGreaterThan(2);
-  await expect(sheet).toBeVisible();
-
-  // Back into it: the last thing seen is small and over the bubble again.
-  await page.evaluate(() => {
-    const seen: number[] = [];
-    (window as unknown as { __seen: number[] }).__seen = seen;
-    const read = () => {
-      const shell = document.querySelector<HTMLElement>("dialog[data-pouring] .sheet-shell");
-      if (shell) seen.push(shell.getBoundingClientRect().width);
-      if (document.querySelector("dialog.is-poured")) requestAnimationFrame(read);
-    };
-    requestAnimationFrame(read);
-  });
-  await page.keyboard.press("Escape");
-  await expect(sheet).toHaveCount(0);
-  const back = await page.evaluate(() => (window as unknown as { __seen: number[] }).__seen);
-  expect(back.length).toBeGreaterThan(3);
-  expect(back.at(-1)!).toBeLessThan(last.width / 3);
-
-  // From its row in the open island: Escape shuts the sheet, and the island it stood over stays as it was.
-  const island = await openIsland(page, "Git");
-  await island.getByTestId("git-row").click();
-  await expect(sheet).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(sheet).toHaveCount(0);
-  await expect(page.getByTestId("island-pill")).toHaveAttribute("aria-expanded", "true");
-
-  // Reduced motion: there at once, at its full size.
-  await page.keyboard.press("Escape");
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.locator(".island-bubble").click();
-  await expect(sheet).toBeVisible();
-  expect((await sheet.boundingBox())!.width).toBeCloseTo(last.width, 0);
-  await expect(sheet).not.toHaveAttribute("data-pouring");
+  // A short window: the panel scrolls under the chat's header, and never over it.
+  await page.setViewportSize({ width: 1280, height: 460 });
+  await expect.poll(async () => (await island.boundingBox())!.y).toBeGreaterThanOrEqual(40);
 });
 
 test("a changed file opens out of the recap with nothing loading in between", async ({ page }) => {
