@@ -111,11 +111,12 @@ export function reviewNode(cx: ReviewCx): Node {
       ui.row(
         {
           key: `r${i}`,
+          role: "awui.review-line",
           gap: "sm",
           align: "center",
           ...(commentable(line) ? { onClick: () => cx.on.comment(), title: "Comment on this line" } : {}),
         },
-        ui.text({ key: "g" }, span(commentable(line) ? (here ? "▌" : " ") : " ", here ? "accent" : "muted")),
+        ui.text({ key: "g" }, span(here && commentable(line) ? "▌" : "\u00a0", here ? "accent" : "muted")),
         ui.text(
           { key: "l", grow: 1, truncate: "end" },
           [

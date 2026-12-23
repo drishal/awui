@@ -58,8 +58,6 @@ export interface GitCx {
 /** A state tone as Tern's own colour. */
 const TONE: Record<string, string> = { warn: "warning", ok: "success", danger: "error", info: "info", muted: "muted" };
 
-const FACT_W = 12;
-
 /** The facts as one quiet line each, as the web panel's dl words them. */
 function factsNode(s: GitStatus): Node[] {
   const counts = countsWords(s);
@@ -81,7 +79,7 @@ function factsNode(s: GitStatus): Node[] {
   if (s.lastCommit)
     rows.push(["Last commit", [span(s.lastCommit.hash, "mono"), span(` ${s.lastCommit.subject}`), span(`  · by ${s.lastCommit.author}`, "muted")]]);
   if (s.stashes > 0) rows.push(["Stashes", [span(String(s.stashes))]]);
-  return rows.map(([label, value], i) => ui.text({ key: `f${i}` }, span(`${label.padEnd(FACT_W)}`, "muted"), value));
+  return rows.map(([label, value], i) => ui.row({ key: `f${i}`, role: "awui.fact", gap: "sm" }, ui.text({ key: "k" }, span(label, "muted")), ui.text({ key: "v", grow: 1, truncate: "end" }, value)));
 }
 
 /** One changed file: its letter and path (a click opens its diff), its +/-, and its Stage word. */
