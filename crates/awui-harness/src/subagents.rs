@@ -6,121 +6,109 @@
 // `src/server/harness/subagents.ts`, the pure half: the argument reader, the details fold, and the
 // settle rule that closes rows a harness never reported on.
 //
-// Not ported yet, and each visible as a missing capability rather than a wrong answer: omp's eval
-// cells (`details.cells`), pi-subagents' late `async-result` notices, and the transcript-file
-// registry (`transcriptFile`) — the browser asks for a run's transcript by tool call and run id, so
-// without the registry the transcript button has nothing to point at.
+// A run's transcript path stays on the server (`transcript_file`): the browser asks by tool call
+// and run id and never names a file.
 
 use serde_json::{json, Map, Value};
 
 const MAX_ACTIVITY: usize = 4;
 const MAX_FILES: usize = 2_000;
+const MAX_OUTPUT_CHARS: usize = 12_000;
 
-/// A run's transcript, folded into the chat items the viewer draws: the reference's
-/// `historyToItems` for message records. A transcript is the child's own conversation, so it is
-/// folded the way a resumed session's is — a user prompt, assistant messages with their thinking,
-/// tool calls paired with their results, and the tool a `t:<call id>` id.
+/// The most of one transcript file read: past it, its head and tail (the brief and how it ended).
+const MAX_TRANSCRIPT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// A run's transcript as the chat items the viewer draws, folded the way a resumed session's is:
+/// pi-subagents' `recordType` lines as plain messages, anything else as a Pi-family session file.
 pub fn transcript_items(text: &str) -> Vec<Value> {
-    let mut items: Vec<Value> = Vec::new();
-    let mut at: u64 = 0;
-    for line in text.lines() {
-        let Ok(record) = serde_json::from_str::<Value>(line.trim()) else { continue };
-        // The record may wrap the message (a pi-subagents transcript's `recordType: "message"`).
-        let message = record.get("message").filter(|m| m.is_object()).unwrap_or(&record);
-        let Some(message) = message.as_object() else { continue };
-        at = record.get("ts").and_then(Value::as_u64).unwrap_or(at);
-        let role = message.get("role").and_then(Value::as_str).unwrap_or("");
-        let blocks: Vec<&Map<String, Value>> = message
-            .get("content")
-            .and_then(Value::as_array)
-            .map(|list| list.iter().filter_map(Value::as_object).collect())
-            .unwrap_or_default();
-        let joined = |kind: &str| -> String {
-            blocks
-                .iter()
-                .filter(|b| b.get("type").and_then(Value::as_str) == Some(kind))
-                .filter_map(|b| b.get("text").or_else(|| b.get("thinking")).and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        if role == "user" {
-            let text = joined("text");
-            if text.trim().is_empty() {
-                continue;
-            }
-            items.push(json!({ "kind": "user", "id": format!("hu{}", items.len()), "text": text, "at": at }));
-            continue;
-        }
-        if role != "assistant" {
-            continue;
-        }
-        let text = joined("text");
-        let thinking = joined("thinking");
-        if !text.is_empty() || !thinking.is_empty() {
-            items.push(json!({
-                "kind": "assistant",
-                "id": format!("ha{}", items.len()),
-                "text": text,
-                "thinking": thinking,
-                "streaming": false,
-                "at": at,
-            }));
-        }
-        for call in blocks.iter().filter(|b| b.get("type").and_then(Value::as_str) == Some("toolCall")) {
-            let call_id = text_of(call.get("id")).unwrap_or_else(|| items.len().to_string());
-            let name = text_of(call.get("name")).unwrap_or_else(|| "tool".to_string());
-            let args = call.get("arguments").cloned().unwrap_or(Value::Null);
-            items.push(json!({
-                "kind": "tool",
-                "id": format!("t:{call_id}"),
-                "name": name,
-                "args": serde_json::to_string_pretty(&args).unwrap_or_default(),
-                "status": "running",
-                "output": "",
-                "truncated": false,
-                "category": crate::tool_kind::tool_category(&name).as_str(),
-                "summary": crate::chats::tool_summary(&args),
-                "paths": crate::chats::tool_paths(&args),
-                "at": at,
-            }));
-        }
-    }
-    // A tool result closes the call it answers: the transcript lists calls and results separately.
-    for line in text.lines() {
-        let Ok(record) = serde_json::from_str::<Value>(line.trim()) else { continue };
-        let message = record.get("message").filter(|m| m.is_object()).unwrap_or(&record);
-        let Some(message) = message.as_object() else { continue };
-        if message.get("role").and_then(Value::as_str) != Some("toolResult") {
-            continue;
-        }
-        let Some(call_id) = text_of(message.get("toolCallId")) else { continue };
-        let output = message
-            .get("content")
-            .and_then(Value::as_array)
-            .map(|blocks| {
-                blocks
-                    .iter()
-                    .filter_map(|b| b.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
-        let is_error = message.get("isError").and_then(Value::as_bool) == Some(true);
-        if let Some(item) = items
-            .iter_mut()
-            .find(|item| item.get("id").and_then(Value::as_str) == Some(format!("t:{call_id}").as_str()))
-        {
-            item["output"] = json!(bound(&output, 12_000));
-            item["status"] = json!(if is_error { "error" } else { "done" });
-            item["endedAt"] = json!(at);
-        }
-    }
-    items
+    match transcript_records(text) { Some(messages) => crate::history::messages_items(&messages, &[]), None => crate::history::pi_items(text) }
 }
 
-/// A string that is not blank, as the reference's `str()`.
-fn text_of(value: Option<&Value>) -> Option<String> {
-    text(value)
+fn transcript_records(text: &str) -> Option<Vec<Value>> {
+    let mut out = Vec::new();
+    let mut records = false;
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line.trim()) else { continue };
+        let Some(kind) = entry.get("recordType").and_then(Value::as_str) else { return records.then_some(out) };
+        records = true;
+        let Some(message) = entry.get("message").filter(|message| kind == "message" && message.is_object()) else { continue };
+        let role = message.get("role").and_then(Value::as_str);
+        if role == Some("system") { continue; }
+        // The launcher's audit copy of the prompt; the real brief follows it.
+        let content = message.get("content");
+        let said = content.and_then(Value::as_str).or_else(|| content?.get(0)?.get("text")?.as_str()).unwrap_or("");
+        if role == Some("user") && said.starts_with("[prompt redacted]") { continue; }
+        let mut message = message.clone();
+        if let Some(at) = entry.get("ts").filter(|at| at.is_number()) { message["timestamp"] = at.clone(); }
+        out.push(message);
+    }
+    records.then_some(out)
+}
+
+/// A transcript file's text, bounded.
+pub fn read_transcript(file: &std::path::Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut handle = std::fs::File::open(file).ok()?;
+    let size = handle.metadata().ok()?.len();
+    let mut read = |from: u64, bytes: u64| -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        handle.seek(SeekFrom::Start(from)).ok()?;
+        handle.by_ref().take(bytes).read_to_end(&mut out).ok()?;
+        Some(out)
+    };
+    if size <= MAX_TRANSCRIPT_BYTES { return Some(String::from_utf8_lossy(&read(0, size)?).into_owned()); }
+    let half = MAX_TRANSCRIPT_BYTES / 2;
+    // Cut lines are dropped by the JSONL readers.
+    Some(format!("{}\n{}", String::from_utf8_lossy(&read(0, half)?), String::from_utf8_lossy(&read(size - half, half)?)))
+}
+
+/// A run id or name safe to look for as part of a file name.
+fn plain_name(text: &str, max: usize) -> bool {
+    !text.is_empty() && text.len() <= max && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+/// omp keeps each subagent's transcript beside its parent session: `<session>/<id>.jsonl`, and a
+/// nested agent's as `<session>/<parent>/<parent>.<id>.jsonl`. A session omp copied (its
+/// `parentSession`) keeps the calls but not their transcripts, so the copies are followed back.
+pub fn omp_run_file(session: &std::path::Path, root: &std::path::Path, run: &Value) -> Option<std::path::PathBuf> {
+    fn search(dir: &std::path::Path, exact: &str, nested: &str, depth: u32) -> Option<std::path::PathBuf> {
+        let names: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).collect();
+        if let Some(hit) = names.iter().find(|name| *name == exact || name.ends_with(nested)) { return Some(dir.join(hit)); }
+        if depth == 0 { return None; }
+        names.iter().filter(|name| !name.contains('.')).find_map(|name| search(&dir.join(name), exact, nested, depth - 1))
+    }
+    let id = run.get("id").and_then(Value::as_str).filter(|id| plain_name(id, 128))?;
+    let (exact, nested) = (format!("{id}.jsonl"), format!(".{id}.jsonl"));
+    let mut file = session.to_path_buf();
+    for _ in 0..4 {
+        if let Some(found) = search(&file.with_extension(""), &exact, &nested, 3) { return Some(found); }
+        let parent = parent_session(&file)?;
+        let path = std::path::PathBuf::from(&parent);
+        file = if path.is_absolute() { path } else { crate::pi_sessions::session_file(root, &parent)? };
+    }
+    None
+}
+
+fn parent_session(file: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(file).ok()?.take(16 * 1024).read_to_end(&mut head).ok()?;
+    String::from_utf8_lossy(&head).lines().take(8).find_map(|line| {
+        let entry = serde_json::from_str::<Value>(line).ok()?;
+        text(entry.get("parentSession"))
+    })
+}
+
+/// pi-subagents' background runs report no transcript path; their transcripts sit in the session
+/// folder's subagent-artifacts as `<launch>_<agent>[_<index>]_transcript.jsonl`.
+pub fn pi_run_file(session: &std::path::Path, run: &Value) -> Option<std::path::PathBuf> {
+    let launch = run.get("ref").and_then(Value::as_str).filter(|name| plain_name(name, 128) && !name.contains('.'))?;
+    let agent = run.get("agent").and_then(Value::as_str).filter(|name| plain_name(name, 64))?;
+    let id = run.get("id").and_then(Value::as_str).unwrap_or("");
+    let dir = session.parent()?.join("subagent-artifacts");
+    let names: Vec<_> = std::fs::read_dir(&dir).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).collect();
+    [format!("{launch}_{agent}_{id}_transcript.jsonl"), format!("{launch}_{agent}_transcript.jsonl")].into_iter()
+        .find(|name| names.contains(name)).map(|name| dir.join(name))
 }
 
 /// Where each run's transcript lives, keyed `"<tool call>/<run>"`. Process-wide because the runs
@@ -173,7 +161,7 @@ fn number(value: Option<&Value>) -> Option<f64> {
 
 /// A figure as the harness wrote it: an integer stays an integer, so `1800` does not become
 /// `1800.0` on the wire and a client comparing counts reads the same value as the reference's.
-fn number_value(value: Option<&Value>) -> Option<Value> {
+pub(crate) fn number_value(value: Option<&Value>) -> Option<Value> {
     let n = number(value)?;
     Some(if n.fract() == 0.0 && n.abs() < 9e15 { json!(n as i64) } else { json!(n) })
 }
@@ -340,7 +328,8 @@ fn merge(prior: Option<&Value>, row: &Map<String, Value>, fallback_id: &str) -> 
     let output = text(row.get("finalOutput"))
         .or_else(|| text(row.get("output")))
         .or_else(|| text(row.get("result")))
-        .or_else(|| last_answer(row.get("messages")));
+        .or_else(|| last_answer(row.get("messages")))
+        .or_else(|| yielded_answer(row));
     let mut run = json!({
         "id": fallback_id,
         "agent": text(row.get("agent"))
@@ -353,7 +342,7 @@ fn merge(prior: Option<&Value>, row: &Map<String, Value>, fallback_id: &str) -> 
     if row.get("stopped").and_then(Value::as_bool) == Some(true) || row.get("interrupted").and_then(Value::as_bool) == Some(true) {
         run["status"] = json!("stopped");
     }
-    if let Some(model) = text(row.get("model")).or_else(|| text(pick("model"))).or_else(|| text(row.get("resolvedModel"))) {
+    if let Some(model) = text(row.get("model")).or_else(|| text(pick("model"))).or_else(|| text(row.get("resolvedModel"))).or_else(|| text(prior.and_then(|p| p.get("model")))) {
         run["model"] = json!(model);
     }
     let tool_count = integer(pick("toolCount"))
@@ -398,24 +387,53 @@ fn merge(prior: Option<&Value>, row: &Map<String, Value>, fallback_id: &str) -> 
         }
     }
     if let Some(output) = output {
-        run["output"] = json!(bound(&output, 12_000));
+        run["output"] = json!(bound(&output));
     } else if let Some(previous) = prior.and_then(|p| p.get("output")) {
         run["output"] = previous.clone();
     }
     if let Some(error) = text(row.get("error")).or_else(|| text(pick("error"))).or_else(|| text(row.get("errorMessage"))) {
         run["error"] = json!(error);
     }
+    if prior.and_then(|p| p.get("transcript")).and_then(Value::as_bool) == Some(true) {
+        run["transcript"] = json!(true);
+    }
     run
 }
 
-/// Cut a long answer head-and-tail, as every payload here is bounded.
-fn bound(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
+/// A long answer keeps its head, and says it goes on.
+fn bound(text: &str) -> String {
+    let head = crate::history::cut_utf16(text, MAX_OUTPUT_CHARS);
+    if head.len() == text.len() { head } else { format!("{head}\n…") }
+}
+
+/// omp's eval cells: an `agent()` in the cell's code spawns an agent, so the call that runs it is
+/// a code run, not a delegation tool. Each cell's `statusEvents[]` carries one row per agent, live
+/// while the cell runs and settled at its end. The rows, and how many cells launched one.
+fn eval_cells(details: &Map<String, Value>) -> Option<(Vec<Value>, usize)> {
+    let mut rows = Vec::new();
+    let mut cells = 0;
+    for cell in details.get("cells").and_then(Value::as_array)? {
+        let before = rows.len();
+        // A cell's shell steps sit in the same list; only an agent row names an agent and its own id.
+        rows.extend(cell.get("statusEvents").and_then(Value::as_array).into_iter().flatten().filter(|event| {
+            text(event.get("id")).is_some() && text(event.get("agent")).is_some() && text(event.get("op")).is_none_or(|op| op == "agent")
+        }).cloned());
+        cells += usize::from(rows.len() > before);
     }
-    let head: String = text.chars().take(max * 2 / 3).collect();
-    let tail: String = text.chars().rev().take(max / 3).collect::<String>().chars().rev().collect();
-    format!("{head}\n…\n{tail}")
+    (cells > 0).then_some((rows, cells))
+}
+
+/// Whether a call's details hold agents a non-delegation tool launched (omp's eval).
+pub fn has_agent_cells(details: &Value) -> bool {
+    obj(details).and_then(eval_cells).is_some()
+}
+
+/// The answer omp's eval agent reports through `yield`: its rows keep no output field.
+fn yielded_answer(row: &Map<String, Value>) -> Option<String> {
+    row.get("extractedToolData")?.get("yield")?.as_array()?.iter().rev().filter_map(|entry| entry.as_object()?.get("data")).find_map(|data| match data {
+        Value::String(text) => Some(text.trim().to_string()).filter(|text| !text.is_empty()),
+        other => serde_json::to_string_pretty(other).ok(),
+    })
 }
 
 /// The final assistant text in Pi-family messages.
@@ -446,10 +464,27 @@ fn last_answer(messages: Option<&Value>) -> Option<String> {
 /// progress fills in the runs that have no result yet.
 pub fn runs_from_details(tool_call_id: &str, details: &Value, prior: Option<&Value>) -> Option<Value> {
     let Some(details) = obj(details) else { return prior.cloned() };
+    // pi-subagents' background launch: no rows yet, only the run's id; its notice comes later.
+    if let (Some(launch), Some(prior)) = (text(details.get("asyncId")), prior) {
+        let mut info = prior.clone();
+        info["background"] = json!(true);
+        for run in info.get_mut("runs").and_then(Value::as_array_mut).into_iter().flatten() {
+            run["ref"] = json!(launch);
+            run["transcript"] = json!(true);
+            if run["status"] == "pending" { run["status"] = json!("running"); }
+        }
+        return Some(info);
+    }
     let empty: Vec<Value> = Vec::new();
     let list = |key: &str| details.get(key).and_then(Value::as_array).unwrap_or(&empty).clone();
     let results: Vec<Value> = list("results").into_iter().filter(|v| v.is_object()).collect();
-    let progress: Vec<Value> = list("progress").into_iter().filter(|v| v.is_object()).collect();
+    let mut progress: Vec<Value> = list("progress").into_iter().filter(|v| v.is_object()).collect();
+    // Agents launched inside omp's eval cells report as the cell's own rows.
+    let mut cells = 0;
+    if results.is_empty() && progress.is_empty() && let Some((rows, count)) = eval_cells(details) {
+        progress = rows;
+        cells = count;
+    }
     if results.is_empty() && progress.is_empty() {
         return prior.cloned();
     }
@@ -484,9 +519,7 @@ pub fn runs_from_details(tool_call_id: &str, details: &Value, prior: Option<&Val
             .find(|r| r.get("id").and_then(Value::as_str) == Some(key.as_str()))
             .or_else(|| {
                 let index = integer(row.get("index")).unwrap_or(i as i64);
-                before.iter().find(|r| {
-                    r.get("id").and_then(Value::as_str) == Some(index.to_string().as_str()) && index == i as i64
-                })
+                usize::try_from(index).ok().and_then(|index| before.get(index)).filter(|r| r.get("id").and_then(Value::as_str) == Some(index.to_string().as_str()))
             });
         if let Some(id) = matched.and_then(|m| m.get("id")).and_then(Value::as_str) {
             used.push(id.to_string());
@@ -509,7 +542,9 @@ pub fn runs_from_details(tool_call_id: &str, details: &Value, prior: Option<&Val
         }
     }
     let mut info = json!({ "runs": runs });
-    if let Some(mode) = text(details.get("mode")).or_else(|| prior.and_then(|p| p.get("mode")).and_then(Value::as_str).map(str::to_string)) {
+    // Eval's cells run one after another; agents inside one cell were launched together.
+    let cell_mode = (cells > 0).then(|| if cells > 1 { "chain" } else { "parallel" }.to_string());
+    if let Some(mode) = text(details.get("mode")).or(cell_mode).or_else(|| prior.and_then(|p| p.get("mode")).and_then(Value::as_str).map(str::to_string)) {
         info["mode"] = json!(mode);
     }
     if details.get("async").is_some_and(Value::is_object) || details.get("background").and_then(Value::as_bool) == Some(true) || prior.and_then(|p| p.get("background")).and_then(Value::as_bool) == Some(true) {
@@ -541,7 +576,7 @@ pub fn settle_runs(info: &Value, output: &str, is_error: bool) -> Value {
                 run["status"] = json!(if is_error { "failed" } else { "done" });
                 let has_output = run.get("output").is_some_and(|o| !o.is_null());
                 if open.len() == 1 && !output.trim().is_empty() && !has_output {
-                    run["output"] = json!(bound(output, 12_000));
+                    run["output"] = json!(bound(output));
                 }
             }
             run
@@ -551,9 +586,154 @@ pub fn settle_runs(info: &Value, output: &str, is_error: bool) -> Value {
     info
 }
 
+/// The answer inside omp's `<task-result …>` text: its `<output>`, else its `<preview>`.
+fn result_body(raw: &str) -> Option<String> {
+    let inside = |tag: &str, end: &str| -> Option<String> {
+        let rest = &raw[raw.find(tag)? + tag.len()..];
+        // `<preview` may carry attributes; `<output>` is matched whole.
+        let rest = if tag.ends_with('>') { rest } else { rest.split_once('>')?.1 };
+        Some(rest.split(end).next().unwrap_or(rest).trim().to_string())
+    };
+    inside("<output>", "</output>").or_else(|| inside("<preview", "</preview>")).filter(|body| !body.is_empty())
+}
+
+fn report(id: &str, status: &str, output: Option<String>) -> Value {
+    let mut out = json!({ "id": id, "status": status });
+    if let Some(output) = output { out["output"] = json!(bound(&output)); }
+    out
+}
+
+/// omp's job snapshots (`jobs[]` in a wait, a proc read or kill, a delivery) as reports on its task runs.
+fn task_job_reports(jobs: Option<&Value>) -> Vec<Value> {
+    jobs.and_then(Value::as_array).into_iter().flatten().filter_map(|job| {
+        let id = text(job.get("id")).or_else(|| text(job.get("jobId")))?;
+        if job.get("type").and_then(Value::as_str) != Some("task") { return None }
+        let output = match job.get("schema").and_then(|schema| schema.get("data")) {
+            Some(Value::String(said)) => Some(said.clone()).filter(|said| !said.is_empty()),
+            Some(data) => serde_json::to_string_pretty(data).ok(),
+            None => job.get("resultText").and_then(Value::as_str).and_then(result_body),
+        };
+        let mut out = report(&id, job.get("status").map_or("done", |status| status_of(Some(status), None)), output);
+        if let Some(duration) = number_value(job.get("durationMs")) { out["durationMs"] = duration; }
+        if let Some(model) = text(job.get("resolvedModel")) { out["model"] = json!(model); }
+        Some(out)
+    }).collect()
+}
+
+/// Reports on task runs in any tool result's details (omp's wait, read proc://, write proc://…/kill).
+pub fn detail_reports(details: &Value) -> Vec<Value> {
+    let mut out = task_job_reports(details.get("jobs"));
+    out.extend(task_job_reports(details.get("proc").and_then(|proc| proc.get("jobs"))));
+    out
+}
+
+/// A tag's quoted attribute. The space before the name keeps `id` from matching `grid`.
+fn attr<'a>(attributes: &'a str, name: &str) -> Option<&'a str> {
+    let tail = &attributes[attributes.find(&format!(" {name}=\""))? + name.len() + 3..];
+    Some(&tail[..tail.find('"')?]).filter(|value| !value.is_empty())
+}
+
+/// omp's background delivery (an `async-result` message): which task runs finished, how, and what they said.
+fn async_reports(content: &str, details: Option<&Value>) -> Vec<Value> {
+    let mut out = task_job_reports(details.and_then(|details| details.get("jobs")));
+    for part in content.split("<task-result").skip(1) {
+        let Some((attributes, body)) = part.split_once('>') else { continue };
+        let (Some(id), Some(status)) = (attr(attributes, "id"), attr(attributes, "status")) else { continue };
+        let said = result_body(body.split("</task-result>").next().unwrap_or(body));
+        let status = status_of(Some(&json!(status)), None);
+        match out.iter_mut().find(|known| known["id"] == id) {
+            Some(known) => {
+                known["status"] = json!(status);
+                if known.get("output").is_none() && let Some(said) = said { known["output"] = json!(bound(&said)); }
+            }
+            None => out.push(report(id, status, said)),
+        }
+    }
+    out
+}
+
+/// The word after a lead, up to the character that ends it.
+fn word_after<'a>(raw: &'a str, lead: &str, end: char) -> Option<&'a str> {
+    raw.strip_prefix(lead)?.split_once(end).map(|(word, _)| word).filter(|word| !word.is_empty() && word.chars().all(|ch| ch.is_alphanumeric() || ch == '_'))
+}
+
+/// pi-subagents' background completion (a `subagent-notify` message): "Background task completed:
+/// **scout** …", a preview of the answer, and the run's async directory, which ends in its run id;
+/// several come as a numbered list.
+fn notify_reports(content: &str) -> Vec<Value> {
+    let single = word_after(content, "Detached foreground task ", ':').or_else(|| word_after(content, "Background task ", ':'));
+    let grouped = word_after(content, "Background tasks ", ' ');
+    let Some(state) = single.or(grouped) else { return Vec::new() };
+    let mut blocks: Vec<String> = Vec::new();
+    if single.is_some() { blocks.push(content.to_string()) } else {
+        for line in content.lines() {
+            let numbered = line.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()));
+            if numbered { blocks.push(line.to_string()) } else if let Some(open) = blocks.last_mut() { open.push('\n'); open.push_str(line); }
+        }
+    }
+    const FACTS: [&str; 6] = ["Retention-managed async directory:", "Workflow run:", "Child runs:", "Reconciled detached child:", "Session:", "Parallel handoff:"];
+    blocks.iter().filter_map(|block| {
+        let directory = block.split_once("async directory: ")?.1.split_whitespace().next()?;
+        let id = directory.trim_end_matches('/').rsplit('/').next().filter(|id| !id.is_empty())?;
+        let agent = block.split("**").nth(1).or_else(|| block.split_once(". ").and_then(|(_, rest)| rest.split_whitespace().next())).unwrap_or("");
+        let said = block.lines().skip(1).filter(|line| !FACTS.iter().any(|fact| line.starts_with(fact))).collect::<Vec<_>>().join("\n");
+        // The preview opens with the agent's name ("scout:"), which the row already shows.
+        let said = said.trim();
+        let said = said.split_once('\n').filter(|(head, _)| head.trim_end().strip_suffix(':') == Some(agent)).map_or(said, |(_, rest)| rest);
+        Some(report(id, status_of(Some(&json!(state)), None), (!said.is_empty() && said != "(no output)").then(|| said.to_string())))
+    }).collect()
+}
+
+/// The task runs a message the harness injects reports on.
+pub fn message_reports(custom_type: Option<&str>, content: &str, details: Option<&Value>) -> Vec<Value> {
+    match custom_type {
+        Some("async-result") => async_reports(content, details),
+        Some("subagent-notify") => notify_reports(content),
+        _ => Vec::new(),
+    }
+}
+
+/// Apply background reports to a call's runs; `None` when none of them is this call's.
+pub fn apply_reports(info: &Value, reports: &[Value]) -> Option<Value> {
+    let mut next = info.clone();
+    let mut touched = false;
+    for run in next.get_mut("runs").and_then(Value::as_array_mut).into_iter().flatten() {
+        let Some(report) = reports.iter().find(|report| report["id"] == run["id"] || run.get("ref").is_some_and(|launch| *launch == report["id"])) else { continue };
+        touched = true;
+        // Still running: keep what it was doing.
+        if report["status"] != "running" && let Some(run) = run.as_object_mut() { run.shift_remove("activity"); }
+        for key in ["status", "durationMs", "output", "model"] {
+            if let Some(value) = report.get(key) { run[key] = value.clone(); }
+        }
+    }
+    touched.then_some(next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_without_a_reported_file_is_found_beside_its_session() {
+        let root = std::env::temp_dir().join(format!("awui-run-files-{}", rand::random::<u64>()));
+        let bucket = root.join("-p-");
+        let old = bucket.join("2026_first.jsonl");
+        let copy = bucket.join("2026_copy.jsonl");
+        std::fs::create_dir_all(bucket.join("2026_first").join("Lead")).unwrap();
+        std::fs::create_dir_all(bucket.join("subagent-artifacts")).unwrap();
+        std::fs::write(&old, "{\"type\":\"session\",\"id\":\"first\"}\n").unwrap();
+        std::fs::write(&copy, "{\"type\":\"session\",\"id\":\"copy\",\"parentSession\":\"first\"}\n").unwrap();
+        std::fs::write(bucket.join("2026_first").join("Lead.jsonl"), "").unwrap();
+        std::fs::write(bucket.join("2026_first").join("Lead").join("Lead.Scout.jsonl"), "").unwrap();
+        std::fs::write(bucket.join("subagent-artifacts").join("r7_scout_transcript.jsonl"), "").unwrap();
+        let run = |id: &str| json!({ "id": id, "agent": "scout", "ref": "r7" });
+        assert!(omp_run_file(&old, &root, &run("Lead")).unwrap().ends_with("2026_first/Lead.jsonl"));
+        assert!(omp_run_file(&copy, &root, &run("Scout")).unwrap().ends_with("Lead/Lead.Scout.jsonl"), "a copied session's runs stay with the original");
+        assert!(omp_run_file(&old, &root, &run("../2026_copy")).is_none());
+        assert!(pi_run_file(&old, &run("0")).unwrap().ends_with("r7_scout_transcript.jsonl"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
 
     #[test]
     fn agent_tools_are_the_delegation_names_and_nothing_else() {
@@ -706,5 +886,39 @@ mod tests {
         assert_eq!(status_of(None, Some(0)), "done");
         assert_eq!(status_of(None, Some(2)), "failed");
         assert_eq!(status_of(None, None), "running");
+    }
+
+    #[test]
+    fn an_eval_cells_agents_are_runs_with_the_answer_they_yielded() {
+        let details = json!({ "cells": [{ "statusEvents": [
+            { "op": "bash", "id": "x" },
+            { "op": "agent", "id": "scout-1", "agent": "scout", "status": "completed", "resolvedModel": "m", "extractedToolData": { "yield": [{ "data": "Found it" }, { "data": " " }] } },
+        ] }, { "statusEvents": [] }] });
+        assert!(has_agent_cells(&details));
+        assert!(!has_agent_cells(&json!({ "cells": [{ "statusEvents": [{ "op": "bash", "id": "x" }] }] })));
+        let info = runs_from_details("eval-1", &details, None).unwrap();
+        assert_eq!(info["mode"], "parallel");
+        assert_eq!(info["runs"], json!([{ "id": "scout-1", "agent": "scout", "task": "", "status": "done", "model": "m", "output": "Found it", "transcript": true }]));
+    }
+
+    #[test]
+    fn a_background_launch_waits_for_its_notice() {
+        let args = runs_from_args(&json!({ "agent": "scout", "task": "look" })).unwrap();
+        let launched = runs_from_details("c", &json!({ "asyncId": "run-7" }), Some(&args)).unwrap();
+        assert_eq!((&launched["background"], &launched["runs"][0]["status"], &launched["runs"][0]["ref"]), (&json!(true), &json!("running"), &json!("run-7")));
+        let notice = "Background task completed: **scout** (1m)\nscout:\nIt is in main.rs\nSession: abc\nRetention-managed async directory: /tmp/runs/run-7/";
+        let reports = message_reports(Some("subagent-notify"), notice, None);
+        let ended = apply_reports(&launched, &reports).unwrap();
+        assert_eq!((&ended["runs"][0]["status"], &ended["runs"][0]["output"]), (&json!("done"), &json!("It is in main.rs")));
+        let grouped = "Background tasks completed (2):\n1. **a** ok\nasync directory: /t/r1\n2. **b** ok\nasync directory: /t/r2";
+        assert_eq!(message_reports(Some("subagent-notify"), grouped, None).len(), 2);
+    }
+
+    #[test]
+    fn an_async_result_reports_the_owning_task_with_its_model() {
+        let details = json!({ "jobs": [{ "id": "bg-one", "type": "task", "status": "running", "resolvedModel": "fake", "durationMs": 5 }, { "id": "sh", "type": "bash" }] });
+        let content = "<task-result id=\"bg-one\" agent=\"x\" status=\"completed\"><preview lines=\"1\">Task answered</preview></task-result>";
+        assert_eq!(message_reports(Some("async-result"), content, Some(&details)), vec![json!({ "id": "bg-one", "status": "done", "durationMs": 5, "model": "fake", "output": "Task answered" })]);
+        assert_eq!(detail_reports(&json!({ "proc": details })).len(), 1);
     }
 }

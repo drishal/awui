@@ -254,11 +254,20 @@ pub enum HarnessEvent {
         name: String,
         args: serde_json::Value,
     },
+    /// The next piece of a call's output, or what it reports while it runs. Only a harness that streams true
+    /// deltas (Codex's `outputDelta`) says output this way: it is added to what the call already printed.
     ToolUpdate {
         tool_call_id: String,
         output: String,
         /// What the call reports while it runs (a delegation's `progress`, a job's state); a
         /// harness that streams only output leaves it absent.
+        details: Option<serde_json::Value>,
+    },
+    /// Everything a call has printed so far (Pi's `partialResult`, an ACP update's content): it replaces
+    /// what stood there. Said as a delta, each update would repeat all the ones before it.
+    ToolOutput {
+        tool_call_id: String,
+        output: String,
         details: Option<serde_json::Value>,
     },
     ToolEnd {
@@ -269,11 +278,18 @@ pub enum HarnessEvent {
         /// row is built from (a background job's id and state, a diff, a plan).
         details: Option<serde_json::Value>,
     },
-    /// Pictures a call's result carried (a read of a screenshot): the chat keeps them and
-    /// puts only their ids on the row, so a snapshot never carries the bytes.
+    /// Background jobs reporting in between calls: every call holding one shows how it stands now.
     JobReports {
         jobs: Vec<serde_json::Value>,
     },
+    /// Background agent runs reporting in: the call that started them shows it.
+    SubagentReports {
+        reports: Vec<serde_json::Value>,
+    },
+    /// The harness's todo list changed on its own; the chat reads it back through `todos()`.
+    TodosChanged,
+    /// Pictures a call's result carried (a read of a screenshot): the chat keeps them and
+    /// puts only their ids on the row, so a snapshot never carries the bytes.
     ToolImages {
         tool_call_id: String,
         images: Vec<InlineImage>,
@@ -284,6 +300,8 @@ pub enum HarnessEvent {
     /// A harness-cancelled extension dialog is already resolved on its side.
     RequestCancelled {
         request_id: String,
+        /// What the card then reads, in the harness's words when it has some ("answered elsewhere").
+        outcome: String,
     },
     Notice {
         level: NoticeLevel,
@@ -621,6 +639,8 @@ pub trait LiveChat: Send + Sync {
     /// Read a native subagent session, if its parent is this chat's own native
     /// session. Harnesses without native subagent sessions return `None`.
     fn subagent_transcript(&self, _parent: &str, _child: &str) -> Option<Vec<serde_json::Value>> { None }
+    /// The transcript file of a run whose harness reported none: where it keeps them beside the session.
+    fn subagent_file(&self, _run: &serde_json::Value) -> Option<std::path::PathBuf> { None }
     /// Whether raw harness tool names reach the generic agent-card fold.
     fn raw_tool_names(&self) -> bool { false }
     /// An ACP declared coarse category. Kept inside the adapter because not every harness states one.

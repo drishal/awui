@@ -57,7 +57,6 @@ const LOG_CAPACITY: usize = 4096;
 const CONTINUE_TEXT: &str = "Continue from where you stopped.";
 /// A call's output and arguments, as `agent-events.ts` bounds them.
 const MAX_TOOL_OUTPUT_CHARS: usize = 16_000;
-const MAX_TOOL_ARGS_CHARS: usize = 4_000;
 /// Subscribers are dropped when they fall this far behind; they then take a snapshot.
 const BROADCAST_CAPACITY: usize = 1024;
 
@@ -154,6 +153,8 @@ struct State {
     /// (Grok's own does), and the echo must not become a second row: the person said it once.
     expected_echo: Option<(String, String)>,
     steer_images: Vec<PendingSteerImages>,
+    /// The arguments of the calls still open, whole: the row keeps only a bounded text of them.
+    tool_args: std::collections::HashMap<String, Arc<Value>>,
     usage: Option<Value>,
     /// The user's scheduled carry-on after a usage limit resets. The timer lives on
     /// the chat, so it fires with no viewer attached; null means none.
@@ -890,6 +891,7 @@ impl Chat {
             state.links = Default::default();
             state.queue = Default::default();
         }
+        self.cancel_requests();
         blocking(|| self.live.stop());
         self.clear_continue(true);
         let mut stopped = None;
@@ -913,6 +915,9 @@ impl Chat {
         if let Some(item) = stopped {
             self.publish(json!({ "type": "item", "item": item }));
         }
+        // A harness can take the stop and never say the run is over: no row spins on an idle chat. A result
+        // that still comes is the call's own answer and replaces this.
+        self.close_open_rows();
         // A stop pauses what is left of the chain; Resume is the person's own press.
         let paused = if let Ok(mut state) = self.state.lock() {
             if state.chain.is_empty() {
@@ -1917,13 +1922,13 @@ impl Chat {
                 // `ensureAssistant` retains this model across the new segment until a switch says otherwise.
                 if let Ok(mut state) = self.state.lock() { state.stream_item = None; }
                 let category = tool_category(&name);
-                let summary = tool_summary(&args);
+                let summary = tool_summary(&args, &name);
                 let declared_kind = self.live.tool_kind(&tool_call_id);
                 let mut item = json!({
                     "kind": "tool",
                     "id": tool_call_id,
                     "name": name,
-                    "args": args.get("code").and_then(Value::as_str).filter(|_|matches!(name.as_str(),"codemode"|"eval")).map_or_else(||stringify_args(&args),|code| bound_text(code,4000).0),
+                    "args": crate::history::stringify_args(&args, category == "edit", matches!(name.as_str(), "codemode" | "eval")),
                     "status": "running",
                     "output": "",
                     "truncated": false,
@@ -1935,27 +1940,49 @@ impl Chat {
                 // ACP states its coarse kind alongside the call: honor it rather than sniffing its name.
                 if let Some(kind) = declared_kind { item["category"] = json!(kind); item["toolKind"] = json!(kind); }
                 let mut item = item;
-                if self.live.raw_tool_names() && crate::subagents::is_agent_tool(&name) {
-                    Self::fold_runs(&mut item,&args);
-                }
-                if matches!(self.live.raw_tool_names(),true) {
-                    // Pi's args can already name the work a delegated call starts; ACP adapters
-                    // keep their original shallow start behavior through the false default.
-                    if crate::subagents::is_agent_tool(&name) && let Some(runs) = crate::subagents::runs_from_args(&args) { item["subagents"] = runs; }
-                    if let Some(plan) = crate::tool_kind::plan_from_args(&name,Some(&args)) { item["plan"] = json!(plan); }
-                    if crate::tool_kind::is_render_call(&name,Some(&args)) { item["toolKind"] = json!("render"); }
+                // What the call says it will change is shown while it runs, as the reference does; the result's own diff
+                // replaces it. A write to a tool device (`write xd://render_html`) changes no file.
+                if is_edit(&item) && let Some(diff) = crate::tool_diff::args_diff(&args) { set_diff(&mut item, &diff); }
+                // The arguments already name the agents a delegation starts and the plan handed over.
+                if (category == "agent" || crate::subagents::is_agent_tool(&name)) && let Some(runs) = crate::subagents::runs_from_args(&args) { item["subagents"] = runs; }
+                if let Some(plan) = crate::tool_kind::plan_from_args(&name,Some(&args)) { item["plan"] = json!(plan); }
+                if self.live.raw_tool_names() {
                     if name.eq_ignore_ascii_case("codemode") && let Some(code) = args.get("code").and_then(Value::as_str) { item["args"] = json!(code); item["script"] = json!({"calls":[]}); }
                     if name == "exec" && let Some(source) = args.as_str().map(str::to_string).or_else(|| crate::codex_exec::source(&args)) {
                         let parsed = crate::codex_exec::shape(&source, &Value::Null);
-                        item["args"] = json!(crate::chats::bound_text(&source, 4000).0);
+                        item["args"] = json!(crate::chats::bound_text(source.as_str(), 4000).0);
                         item["script"] = parsed.script;
                         item["summary"] = json!(item["script"]["calls"][0]["summary"].as_str().unwrap_or("Run a script"));
-                        item["paths"] = item["script"]["calls"][0]["paths"].clone();
+                        item["paths"] = item["script"]["calls"][0].get("paths").cloned().unwrap_or_else(|| json!([]));
                         item["toolKind"] = json!("script");
                     }
                 }
+                // The row family from what the call already says; its result settles it again.
+                if declared_kind.is_none() && item.get("toolKind").is_none() { item["toolKind"] = json!(crate::tool_kind::tool_kind_of(&item, None)); }
+                if let Ok(mut state) = self.state.lock() { state.tool_args.insert(tool_call_id, Arc::new(args)); }
                 self.push_item(item.clone());
                 self.publish(json!({ "type": "item", "item": item }));
+            }
+            HarnessEvent::ToolOutput { tool_call_id, output, details } => {
+                let args = self.open_args(&tool_call_id);
+                let (text, truncated) = bound_text(output.as_str(), MAX_TOOL_OUTPUT_CHARS);
+                let mut added = None;
+                let updated = self.update_tool(&tool_call_id, |item| {
+                    let before = item.get("output").and_then(Value::as_str).unwrap_or("");
+                    // A script's update is its record of calls so far: the output it has stays.
+                    if !(text.is_empty() && details.is_some()) {
+                        if !truncated && details.is_none() { added = text.strip_prefix(before).map(str::to_string); }
+                        item["output"] = json!(text);
+                        item["truncated"] = json!(truncated);
+                    }
+                    if let Some(details) = details.as_ref() { Self::fold_details(item, args.as_deref(), details, &output); }
+                });
+                match (updated, added) {
+                    (Some(_), Some(added)) if added.is_empty() => {}
+                    (Some(_), Some(added)) => self.publish(json!({ "type": "delta", "itemId": tool_call_id, "field": "output", "append": added })),
+                    (Some(item), None) => self.publish(json!({ "type": "item", "item": item })),
+                    (None, _) => {}
+                }
             }
             HarnessEvent::ToolUpdate {
                 tool_call_id,
@@ -1963,13 +1990,12 @@ impl Chat {
                 details,
             } => {
                 let folded = details.is_some();
+                let args = self.open_args(&tool_call_id);
                 let updated = if folded {
                     self.update_tool(&tool_call_id, |item| {
                         Self::append_text(item, "output", &output);
                         if let Some(details) = details.as_ref() {
-                            Self::fold_runs(item, details);
-                            Self::fold_jobs(item, details, &output);
-                            Self::fold_script(item,Some(details),false);
+                            Self::fold_details(item, args.as_deref(), details, &output);
                         }
                     })
                 } else {
@@ -1994,9 +2020,14 @@ impl Chat {
                 // A call may have rewritten the harness's todo list, and the page listens for it:
                 // `chat-state.ts` applies a `todos` frame and nothing else. Published before the
                 // call's own row so a settled chat's last frame already carries the list.
-                let todos = self.live.todos();
-                self.publish(json!({ "type": "todos", "todos": todos }));
-                let (text, truncated) = bound_text(&output, MAX_TOOL_OUTPUT_CHARS);
+                // Pi and omp answer with a round trip to the child, so they are asked only about a call that
+                // could have changed the list (a run's end asks again).
+                let name = self.state.lock().ok().and_then(|state| state.items.iter().rev().find(|item| item["id"] == tool_call_id.as_str()).and_then(|item| item["name"].as_str().map(str::to_lowercase))).unwrap_or_default();
+                if !matches!(self.harness_id.as_str(), "pi" | "omp" | "awui") || name.contains("todo") || matches!(name.as_str(), "codemode" | "eval") || details.as_ref().is_some_and(|details| details.get("todos").is_some() || details.get("tasks").is_some()) {
+                    self.publish(json!({ "type": "todos", "todos": self.live.todos() }));
+                }
+                let open_args = self.state.lock().ok().and_then(|mut state| state.tool_args.remove(&tool_call_id));
+                let (text, truncated) = bound_text(output.as_str(), MAX_TOOL_OUTPUT_CHARS);
                 let item = self.update_tool(&tool_call_id, |item| {
                     item["output"] = json!(text);
                     item["truncated"] = json!(truncated);
@@ -2005,27 +2036,17 @@ impl Chat {
                     // The call's own structured result says what jobs it started or looked
                     // at; they ride on the item, which is where the panel reads them.
                     let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let args = item
-                        .get("args")
-                        .and_then(|v| v.as_str())
-                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                        .unwrap_or(Value::Null);
+                    let parsed_args = if open_args.is_none() { row_args(item) } else { Value::Null };
+                    let args = open_args.as_deref().unwrap_or(&parsed_args);
+                    if let Some(row) = item.as_object_mut() { row.shift_remove("unfinished"); }
                     // omp's eval spawns agents from inside code: its name is not a delegation
                     // tool, but a call already carrying runs takes its own results too.
-                    if crate::subagents::is_agent_tool(&name)
-                        || item.get("subagents").is_some_and(|v| !v.is_null())
-                    {
-                        if let Some(details) = details.as_ref() {
-                            Self::fold_runs(item, details);
-                        }
+                    let facts = details.as_ref().unwrap_or(&Value::Null);
+                    if carries_runs(item) || crate::subagents::has_agent_cells(facts) {
+                        Self::fold_runs(item, Some(args), facts);
                         Self::settle_item_runs(item, &output, is_error);
                     }
-                    if let Some(details) = details.as_ref() {
-                        Self::fold_jobs(item, details, &output);
-                    }
-                    // An edit or a write shows what it changed. The call's own arguments say
-                    // it when the harness reports no diff of its own; a harness that does is
-                    // read on the result path, which is not ported yet.
+                    if details.is_some() { Self::fold_jobs(item, args, facts, &output); }
                     let category = item
                         .get("category")
                         .and_then(|v| v.as_str())
@@ -2041,42 +2062,46 @@ impl Chat {
                     {
                         item["exitCode"] = json!(code);
                     }
-                    if matches!(category.as_str(), "edit" | "write") && item.get("diff").is_none() {
-                        // The harness's own numbered diff wins over the arguments' old/new text.
-                        if let Some(diff) = details
-                            .as_ref()
-                            .and_then(crate::tool_diff::details_diff)
-                            .or_else(|| crate::tool_diff::result_diff_opt(details.as_ref(), &text))
-                            .or_else(|| crate::tool_diff::args_diff(&args))
-                        {
-                            // `diffStat` beside the diff: the row draws its `+1 −1` badge from that
-                            // field alone (Conversation.tsx), and falls back to plain text without it.
-                            item["diffStat"] = serde_json::json!({
-                                "added": diff.added,
-                                "removed": diff.removed,
-                            });
-                            item["diff"] = diff.to_json();
-                        }
+                    // The harness's own diff beats the arguments' one; with neither, its output's own count. A call
+                    // that is not an edit by name can still report one, in its structured side only.
+                    let edits = is_edit(item);
+                    let reported = (name == "insert").then(|| crate::tool_diff::insert_diff(facts)).flatten()
+                        .or_else(|| crate::tool_diff::details_diff(facts))
+                        .or_else(|| crate::tool_diff::result_diff(facts, if edits { &output } else { "" }))
+                        .or_else(|| if edits && item.get("diff").is_none() { crate::tool_diff::args_diff(args) } else { None });
+                    if let Some(diff) = reported {
+                        set_diff(item, &diff);
+                    } else if edits && item.get("diff").is_none() && let Some((added, removed)) = crate::history::output_diff_stat(&text) {
+                        item["diffStat"] = json!({ "added": added, "removed": removed });
+                    }
+                    // A failed edit keeps the diff it tried, but changed nothing to count.
+                    if is_error && let Some(row) = item.as_object_mut() { row.shift_remove("diffStat"); }
+                    // The result can name the files it changed when the call's arguments did not (a script's calls).
+                    let changed = crate::history::changed_paths(facts);
+                    if !changed.is_empty() {
+                        let mut paths: Vec<String> = item.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                        for path in changed { if !paths.contains(&path) { paths.push(path); } }
+                        item["paths"] = json!(paths);
                     }
                     // A plan handed over for review is shown as a card, not as a tool row
                     // with JSON arguments: its Markdown lives apart from the 4 KB cut.
                     // Never trust tool output alone to name a page: render_token checks the tool and shape.
-                    if let Some(render)=crate::render_token::html_render_from_details(&name,&args,&json!({"htmlRender":details.as_ref().and_then(|details|details.get("htmlRender").cloned()).unwrap_or(Value::Null)})) {
+                    if let Some(render)=crate::render_token::html_render_from_details(&name,args,&json!({"htmlRender":details.as_ref().and_then(|details|details.get("htmlRender").cloned()).unwrap_or(Value::Null)})) {
                         item["htmlRender"]=render;
                     }
-                    if let Some(plan) = crate::tool_kind::plan_from_args(&name, Some(&args))
+                    if let Some(plan) = crate::tool_kind::plan_from_args(&name, Some(args))
                         .or_else(|| crate::tool_kind::plan_from_details(details.as_ref()))
                     {
                         item["plan"] = json!(plan);
                     }
                     // A render call's result carries its page; the row shows it, and only a render
                     // call's details are read, so a tool's imitating text cannot publish a card.
-                    if let Some(page) = crate::render_token::html_render_from_details(&name, &args, details.as_ref().unwrap_or(&Value::Null)) {
+                    if let Some(page) = crate::render_token::html_render_from_details(&name, args, details.as_ref().unwrap_or(&Value::Null)) {
                         item["htmlRender"] = page;
                     }
                     // A codemode call is the script it ran: the harness's record of the calls made
                     // from inside it, worded here so every client draws one row and not ten.
-                    if name == "exec" && let Some(source) = args.as_str().map(str::to_string).or_else(|| item.get("args").and_then(Value::as_str).map(str::to_string).or_else(|| crate::codex_exec::source(&args))) {
+                    if name == "exec" && let Some(source) = args.as_str().map(str::to_string).or_else(|| item.get("args").and_then(Value::as_str).map(str::to_string).or_else(|| crate::codex_exec::source(args))) {
                         let parsed = crate::codex_exec::shape(&source, details.as_ref().unwrap_or(&Value::Null));
                         item["output"] = json!(parsed.output);
                         item["status"] = json!(if is_error || parsed.exit_code.is_some_and(|code| code != 0) { "error" } else { "done" });
@@ -2101,8 +2126,12 @@ impl Chat {
                     item["toolKind"] = json!(crate::tool_kind::tool_kind_of(item, parsed));
                 });
                 if let Some(item) = item {
-                    self.propagate_jobs(&item);
                     self.publish(json!({ "type": "item", "item": item }));
+                    // A wait that saw a job end tells the call that started it too, and a wait or a read of a
+                    // background process reports on runs another call launched.
+                    let ended: Vec<_> = item.get("jobs").and_then(Value::as_array).into_iter().flatten()
+                        .filter(|job| job.get("status").and_then(Value::as_str) != Some("running")).map(crate::jobs::job_from_json).collect();
+                    self.apply_reports(&ended, &details.as_ref().map(crate::subagents::detail_reports).unwrap_or_default());
                     self.tool_settled(item);
                 }
             }
@@ -2158,38 +2187,9 @@ impl Chat {
                 self.push_item(item.clone());
                 self.publish(json!({ "type": "item", "item": item }));
             }
-            HarnessEvent::JobReports { jobs } => {
-                for report in jobs {
-                    let Some(id) = report.get("id").and_then(Value::as_str) else { continue };
-                    if let Ok(mut state) = self.state.lock() {
-                        let mut changed = Vec::new();
-                        for item in &mut state.items {
-                            if item.get("kind").and_then(Value::as_str) != Some("tool") { continue }
-                            let mut updated = false;
-                            if let Some(tool_jobs) = item.get_mut("jobs").and_then(Value::as_array_mut) {
-                                if tool_jobs.iter().any(|job| job.get("id").and_then(Value::as_str) == Some(id)) {
-                                    let existing = tool_jobs.iter().map(crate::jobs::job_from_json).collect::<Vec<_>>();
-                                    let next = crate::jobs::merge_call_jobs(Some(&existing), &[crate::jobs::job_from_json(&report)]);
-                                    tool_jobs.clone_from(&next.iter().map(crate::jobs::BackgroundJob::to_json).collect::<Vec<_>>());
-                                    updated = true;
-                                }
-                            }
-                            if let Some(runs) = item.get_mut("subagents").and_then(|info| info.get_mut("runs")).and_then(Value::as_array_mut) {
-                                for run in runs {
-                                    if run.get("id").and_then(Value::as_str) == Some(id) || run.get("ref").and_then(Value::as_str) == Some(id) {
-                                        run["status"] = report.get("status").cloned().unwrap_or(json!("done"));
-                                        for field in ["model","output","durationMs"] { if let Some(value) = report.get(field) { run[field] = value.clone(); } }
-                                        updated = true;
-                                    }
-                                }
-                            }
-                            if updated { changed.push(item.clone()); }
-                        }
-                        drop(state);
-                        for item in changed { self.publish(json!({"type":"item","item":item})); }
-                    }
-                }
-            }
+            HarnessEvent::JobReports { jobs } => self.apply_reports(&jobs.iter().map(crate::jobs::job_from_json).collect::<Vec<_>>(), &[]),
+            HarnessEvent::SubagentReports { reports } => self.apply_reports(&[], &reports),
+            HarnessEvent::TodosChanged => self.publish(json!({ "type": "todos", "todos": self.live.todos() })),
             HarnessEvent::ToolImages { tool_call_id, images } => {
                 // The bytes stay here: the row keeps ids, and the browser fetches them.
                 let refs: Vec<Value> = images
@@ -2212,10 +2212,13 @@ impl Chat {
                     state.status = Status::Error;
                     state.run_started_at = None;
                 }
+                self.close_open_rows();
+                // Nothing is left to take an answer: a card still asking would be a dead end.
+                self.cancel_requests();
                 self.apply(HarnessEvent::Notice { level:NoticeLevel::Error,text:message });
                 self.publish(json!({"type":"status","status":"error","runStartedAt":null}));
             }
-            HarnessEvent::RequestCancelled { request_id } => {
+            HarnessEvent::RequestCancelled { request_id, outcome } => {
                 if let Ok(mut state) = self.state.lock() {
                     let waiting = state.pending.len();
                     state.pending.retain(|request| request.get("id").and_then(Value::as_str) != Some(request_id.as_str()));
@@ -2223,7 +2226,7 @@ impl Chat {
                     if state.pending.len() == waiting { return; }
                     for item in &mut state.items {
                         if item.get("kind").and_then(Value::as_str) == Some("request") && item.get("request").and_then(|request| request.get("id")).and_then(Value::as_str) == Some(request_id.as_str()) {
-                            item["outcome"] = json!("Dismissed");
+                            item["outcome"] = json!(outcome);
                         }
                     }
                 }
@@ -2235,7 +2238,7 @@ impl Chat {
                     HarnessEvent::AmbientNotice { level, text } => (level, text, true),
                     _ => unreachable!(),
                 };
-                let id = {
+                let (id, between) = {
                     let Ok(mut state) = self.state.lock() else {
                         return;
                     };
@@ -2253,10 +2256,12 @@ impl Chat {
                         return;
                     }
                     state.next_item += 1;
-                    item_id(&chat_id, state.next_item)
+                    // A notice that arrives while nothing runs belongs to no turn.
+                    let between = ambient || !matches!(state.status, Status::Running | Status::Compacting);
+                    (item_id(&chat_id, state.next_item), between)
                 };
                 let mut item = json!({ "kind": "notice", "id": id, "level": level.as_str(), "text": text, "at": now_ms() });
-                if ambient { item["ambient"] = json!(true); }
+                if between { item["ambient"] = json!(true); }
                 self.push_item(item.clone());
                 self.publish(json!({ "type": "item", "item": item }));
             }
@@ -2357,6 +2362,7 @@ impl Chat {
                     if !unanswered { state.expected_echo = None; }
                     state.steer_images.clear();
                 }
+                self.close_open_rows();
                 self.refresh_context();
                 self.refresh_usage();
                 // A run that ended takes the next queued prompt: a person who steered or queued a
@@ -2378,7 +2384,13 @@ impl Chat {
         let name = item.get("name").and_then(Value::as_str).unwrap_or("");
         if matches!(name.to_ascii_lowercase().as_str(),"codemode"|"eval") || name == "exec" {
             let previous = item.get("script").cloned().unwrap_or_else(||json!({"calls":[]}));
-            item["script"] = crate::codemode::merge(&previous,details);
+            // omp's eval records its calls as `changes`, beside whatever else its result says.
+            let changes = details.filter(|details| details.get("changes").is_some()).map(|details| {
+                let mut record = crate::codemode::omp_changes(Some(details));
+                if let Some(nested) = details.get("nestedCalls") { record["nestedCalls"] = nested.clone(); }
+                record
+            });
+            item["script"] = crate::codemode::merge(&previous,changes.as_ref().or(details));
             if settle && let Some(script) = item.get_mut("script") { crate::codemode::settle(script); }
             let reports = crate::codemode::jobs(item.get("script").unwrap_or(&Value::Null));
             let prior = item.get("jobs").and_then(Value::as_array).map(|jobs| jobs.iter().map(crate::jobs::BackgroundJob::from_json).collect::<Vec<_>>()).unwrap_or_default();
@@ -2394,101 +2406,100 @@ impl Chat {
         }
     }
 
-    /// A job report reaches the rows every call carries, not only the one that reported it:
-    /// the command that started a job keeps its own card, and it must read the same state as
-    /// the wait that watched it (the reference's `job_reports` updates the same items).
-    fn propagate_jobs(&self, item: &Value) {
-        let Some(jobs) = item.get("jobs").and_then(Value::as_array).cloned() else { return };
-        if jobs.is_empty() {
-            return;
-        }
-        let source_id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-        let mut changed: Vec<Value> = Vec::new();
+    /// A run that is over leaves nothing spinning: the reply ends where it stands, a call whose result never came
+    /// reads as cut off, and an agent task it held can never report again. A shell job is not touched: a
+    /// backgrounded command can still be alive past the settle.
+    fn close_open_rows(&self) {
+        let mut closed = Vec::new();
         if let Ok(mut state) = self.state.lock() {
-            for other in state.items.iter_mut() {
-                if other.get("kind").and_then(|kind| kind.as_str()) != Some("tool") {
-                    continue;
-                }
-                if other.get("id").and_then(Value::as_str) == Some(source_id.as_str()) {
-                    continue;
-                }
-                let Some(rows) = other.get("jobs").and_then(Value::as_array).cloned() else { continue };
-                let mut touched = false;
-                let mut merged_rows = Vec::with_capacity(rows.len());
-                for row in rows {
-                    let id = row.get("id").and_then(Value::as_str).unwrap_or("");
-                    let Some(report) = jobs.iter().find(|job| job.get("id").and_then(Value::as_str) == Some(id)) else {
-                        merged_rows.push(row);
-                        continue;
-                    };
-                    // The report wins on what it carries, but a "still running" poll never
-                    // reopens a row that already ended.
-                    let finished = row.get("status").and_then(Value::as_str) != Some("running");
-                    let incoming_running = report.get("status").and_then(Value::as_str) == Some("running");
-                    let mut next = row;
-                    if let (Some(next), Some(report)) = (next.as_object_mut(), report.as_object()) {
-                        for (key, value) in report {
-                            if finished && incoming_running && matches!(key.as_str(), "status" | "endedAt") {
-                                continue;
-                            }
-                            next.insert(key.clone(), value.clone());
+            state.stream_item = None;
+            state.tool_args.clear();
+            let now = now_ms();
+            for item in state.items.iter_mut() {
+                let running = item.get("status").and_then(Value::as_str) == Some("running");
+                match item.get("kind").and_then(Value::as_str) {
+                    Some("assistant") if item.get("streaming").and_then(Value::as_bool) == Some(true) => {
+                        item["streaming"] = json!(false);
+                        item["endedAt"] = json!(now);
+                    }
+                    Some("tool") => {
+                        let mut orphaned = false;
+                        for job in item.get_mut("jobs").and_then(Value::as_array_mut).into_iter().flatten().filter(|job| job["kind"] == "task" && job["status"] == "running") {
+                            job["status"] = json!("stopped");
+                            job["endedAt"] = json!(now);
+                            orphaned = true;
+                        }
+                        if !running && !orphaned { continue; }
+                        if running {
+                            item["status"] = json!("done");
+                            item["unfinished"] = json!(true);
+                            item["endedAt"] = json!(now);
+                            if item.get("output").and_then(Value::as_str).unwrap_or("").is_empty() { item["output"] = json!(crate::history::NO_RESULT); }
+                            if let Some(script) = item.get_mut("script").filter(|script| !script.is_null()) { crate::codemode::settle(script); }
                         }
                     }
-                    touched = true;
-                    merged_rows.push(next);
+                    _ => continue,
                 }
-                if touched {
-                    other["jobs"] = Value::Array(merged_rows);
-                    changed.push(other.clone());
-                }
+                closed.push(item.clone());
             }
         }
-        for row in changed {
-            self.publish(json!({ "type": "item", "item": row }));
+        for item in closed { self.publish(json!({ "type": "item", "item": item })); }
+    }
+
+    fn cancel_requests(&self) {
+        for request in self.pending_requests() {
+            if let Some(request_id) = request.get("id").and_then(Value::as_str) { self.apply(HarnessEvent::RequestCancelled { request_id: request_id.to_string(), outcome: "Cancelled".into() }); }
         }
     }
 
-    /// The jobs a call started or looked at, from its own structured result: merged onto the
-    /// rows the item already carries, and published with the item (the status stack and the
-    /// conversation both read them there).
-    fn fold_jobs(item: &mut Value, details: &Value, output: &str) {
-        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let args = item
-            .get("args")
-            .and_then(|v| v.as_str())
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .unwrap_or(Value::Null);
-        let Some(jobs) = crate::jobs::jobs_from_call(&name, &args, Some(details), output) else { return };
-        let prior: Vec<crate::jobs::BackgroundJob> = item
-            .get("jobs")
-            .and_then(|v| v.as_array())
-            .map(|rows| {
-                rows.iter()
-                    .filter_map(|row| {
-                        Some(crate::jobs::BackgroundJob {
-                            id: row.get("id")?.as_str()?.to_string(),
-                            kind: if row.get("kind").and_then(|v| v.as_str()) == Some("task") { "task" } else { "shell" },
-                            status: match row.get("status").and_then(|v| v.as_str()) {
-                                Some("done") => "done",
-                                Some("failed") => "failed",
-                                Some("stopped") => "stopped",
-                                _ => "running",
-                            },
-                            label: row.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                            title: row.get("title").and_then(|v| v.as_str()).map(str::to_string),
-                            output: row.get("output").and_then(|v| v.as_str()).map(str::to_string),
-                            started_at: row.get("startedAt").and_then(Value::as_i64),
-                            ended_at: row.get("endedAt").and_then(Value::as_i64),
-                            exit_code: row.get("exitCode").and_then(Value::as_i64),
-                            widget: row.get("widget").filter(|value| value.is_object()).cloned(),
-                            duration_ms: row.get("durationMs").and_then(Value::as_i64),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let merged = crate::jobs::merge_call_jobs(Some(&prior), &jobs);
-        item["jobs"] = Value::Array(merged.iter().map(crate::jobs::BackgroundJob::to_json).collect());
+    /// What a running call reports beside its output: its runs, its jobs, a script's calls.
+    fn fold_details(item: &mut Value, args: Option<&Value>, details: &Value, output: &str) {
+        if carries_runs(item) || crate::subagents::has_agent_cells(details) { Self::fold_runs(item, args, details); }
+        let parsed = if args.is_none() { row_args(item) } else { Value::Null };
+        Self::fold_jobs(item, args.unwrap_or(&parsed), details, output);
+        Self::fold_script(item, Some(details), false);
+    }
+
+    fn open_args(&self, tool_call_id: &str) -> Option<Arc<Value>> { self.state.lock().ok()?.tool_args.get(tool_call_id).cloned() }
+
+    /// Background work reporting in reaches every call that carries it, not only the one that reported: the
+    /// command that started a job keeps its own card, and it must read the same state as the wait that watched it.
+    fn apply_reports(&self, jobs: &[crate::jobs::BackgroundJob], runs: &[Value]) {
+        if jobs.is_empty() && runs.is_empty() { return; }
+        let mut changed: Vec<Value> = Vec::new();
+        if let Ok(mut state) = self.state.lock() {
+            for item in state.items.iter_mut() {
+                if item.get("kind").and_then(Value::as_str) != Some("tool") { continue; }
+                let mut touched = false;
+                if !jobs.is_empty() && let Some(rows) = item.get("jobs").and_then(Value::as_array) {
+                    let known: Vec<_> = rows.iter().map(crate::jobs::job_from_json).collect();
+                    if let Some(next) = crate::jobs::apply_job_reports(&known, jobs, Some(now_ms())).filter(|next| *next != known) {
+                        item["jobs"] = json!(next.iter().map(crate::jobs::BackgroundJob::to_json).collect::<Vec<_>>());
+                        touched = true;
+                    }
+                }
+                if !runs.is_empty() && let Some(next) = item.get("subagents").and_then(|info| crate::subagents::apply_reports(info, runs)) {
+                    touched |= item["subagents"] != next;
+                    item["subagents"] = next;
+                }
+                if touched { changed.push(item.clone()); }
+            }
+        }
+        for row in changed { self.publish(json!({ "type": "item", "item": row })); }
+    }
+
+    /// The jobs a call names, from its own structured result, each over what the row already knew. The call that
+    /// started one is when it began, for a harness that says no time of its own.
+    fn fold_jobs(item: &mut Value, args: &Value, details: &Value, output: &str) {
+        let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+        let Some(jobs) = crate::jobs::jobs_from_call(name, args, Some(details), output) else { return };
+        let prior: Vec<_> = item.get("jobs").and_then(Value::as_array).into_iter().flatten().map(crate::jobs::job_from_json).collect();
+        let began = item.get("at").and_then(Value::as_i64);
+        let merged = crate::jobs::merge_call_jobs(Some(&prior), &jobs).into_iter().map(|mut job| {
+            if job.status == "running" && job.started_at.is_none() { job.started_at = began; }
+            job.to_json()
+        }).collect();
+        item["jobs"] = Value::Array(merged);
     }
 
     /// A call's plain row is already out when this fires. The response is a later item update;
@@ -2580,6 +2591,7 @@ impl Chat {
     /// One run's own transcript, for the viewer: the file its harness wrote, folded into items.
     /// A run the chat does not know is a 404 the route maps; a run with no file is an empty list.
     pub fn subagent_transcript(&self, tool_id: &str, run_id: &str) -> Option<(Value, Vec<Value>)> {
+        // A live row is named by its call and a reopened one as `t:<call>`: either spelling finds it.
         let tool_id = tool_id.trim_start_matches("t:");
         let item = self
             .state
@@ -2587,7 +2599,7 @@ impl Chat {
             .ok()?
             .items
             .iter()
-            .find(|item| item.get("id").and_then(|v| v.as_str()) == Some(tool_id))?
+            .find(|item| item.get("id").and_then(|v| v.as_str()).is_some_and(|id| id.trim_start_matches("t:") == tool_id))?
             .clone();
         if item.get("kind").and_then(|v| v.as_str()) != Some("tool") {
             return None;
@@ -2599,31 +2611,20 @@ impl Chat {
             .iter()
             .find(|run| run.get("id").and_then(|v| v.as_str()) == Some(run_id))?
             .clone();
-        if run_id.starts_with("ses_") {
-            if let Some(items) = self.live.subagent_transcript(&self.live.native_id(), run_id) {
-                return Some((run, items));
-            }
-        }
-        let Some(file) = crate::subagents::transcript_file(tool_id, run_id) else {
-            return Some((run, Vec::new()));
-        };
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            return Some((run, Vec::new()));
-        };
-        Some((run, crate::subagents::transcript_items(&text)))
+        if let Some(items) = self.live.subagent_transcript(&self.live.native_id(), run_id) { return Some((run, items)); }
+        let file = crate::subagents::transcript_file(tool_id, run_id).map(std::path::PathBuf::from).or_else(|| self.live.subagent_file(&run));
+        let items = file.and_then(|file| crate::subagents::read_transcript(&file)).map(|text| crate::subagents::transcript_items(&text)).unwrap_or_default();
+        Some((run, items))
     }
 
 
     /// Fold a delegation call's details onto the item's runs. The arguments promised the runs; the
 /// details say how they are doing, and results are authoritative once they arrive.
-fn fold_runs(item: &mut Value, details: &Value) {
+fn fold_runs(item: &mut Value, args: Option<&Value>, details: &Value) {
     let tool_call_id = item.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let prior = item.get("subagents").filter(|v| !v.is_null()).cloned();
-    // A first update has nothing to fold onto: the item's own arguments say what the runs are.
-    let prior = prior.or_else(|| {
-        let args = item.get("args").and_then(|v| v.as_str()).and_then(|t| serde_json::from_str::<Value>(t).ok())?;
-        crate::subagents::runs_from_args(&args)
-    });
+    // A first update has nothing to fold onto: the call's own arguments say what the runs are.
+    let prior = item.get("subagents").filter(|v| !v.is_null()).cloned()
+        .or_else(|| args.map_or_else(|| crate::subagents::runs_from_args(&row_args(item)), crate::subagents::runs_from_args));
     if let Some(info) = crate::subagents::runs_from_details(&tool_call_id, details, prior.as_ref()) {
         item["subagents"] = info;
     }
@@ -2885,34 +2886,33 @@ fn accumulate_usage(prior: Option<&Value>, usage: StepUsage, llm: Option<i64>, t
     })
 }
 
-/// Read the fact a harness states and leave the rest alone: a harness output is
-/// bounded at head and tail (16 KB).
-/// Keep the head and the tail of oversized text, and say that it was cut
-/// (agent-events.ts's `boundText`): payloads stay bounded on the wire, and a client
-/// can tell a short answer from a long one that was trimmed.
-pub(crate) fn bound_text(text: &str, max: usize) -> (String, bool) {
-    let length = text.chars().count();
-    if length <= max {
-        return (text.to_string(), false);
-    }
-    let half = (max.saturating_sub(40)) / 2;
-    let head: String = text.chars().take(half).collect();
-    let tail: String = {
-        let all: Vec<char> = text.chars().collect();
-        all[length - half..].iter().collect()
-    };
-    let omitted = length - half * 2;
-    (format!("{head}\n…[{omitted} chars omitted]…\n{tail}"), true)
+pub(crate) use crate::history::{bound_text, tool_paths, tool_summary};
+
+/// A row's own arguments, for a call this chat did not see start: bounded text, so whole only when short.
+fn row_args(item: &Value) -> Value {
+    item.get("args").and_then(Value::as_str).and_then(|text| serde_json::from_str(text).ok()).unwrap_or(Value::Null)
+}
+
+/// Whether a call changes files: an edit or a write that names one.
+fn is_edit(item: &Value) -> bool {
+    matches!(item.get("category").and_then(Value::as_str), Some("edit" | "write")) && item.get("paths").and_then(Value::as_array).is_some_and(|paths| !paths.is_empty())
+}
+
+/// Whether a call is a delegation, or already shows runs of its own.
+fn carries_runs(item: &Value) -> bool {
+    item.get("category").and_then(Value::as_str) == Some("agent") || item.get("subagents").is_some_and(|info| !info.is_null())
+}
+
+/// `diffStat` beside the diff: the row draws its `+1 −1` badge from that field alone.
+fn set_diff(item: &mut Value, diff: &crate::tool_diff::ToolDiff) {
+    item["diffStat"] = json!({ "added": diff.added, "removed": diff.removed });
+    item["diff"] = diff.to_json();
 }
 
 /// The text a call's arguments are shown as: pretty JSON, bounded like any other
 /// payload (agent-events.ts's `stringifyArgs`).
 pub fn stringify_args(args: &Value) -> String {
-    let text = match args {
-        Value::String(text) => text.clone(),
-        other => serde_json::to_string_pretty(other).unwrap_or_default(),
-    };
-    bound_text(&text, MAX_TOOL_ARGS_CHARS).0
+    crate::history::stringify_args(args, false, false)
 }
 
 /// The family a call row draws, from the reference's one ordered rule chain. This used to be
@@ -2920,31 +2920,6 @@ pub fn stringify_args(args: &Value) -> String {
 /// it as a web call: one source now.
 fn tool_category(name: &str) -> &'static str {
     crate::tool_kind::tool_category(name).as_str()
-}
-
-pub fn tool_summary(args: &Value) -> String {
-    for key in ["path", "file_path", "command", "query", "pattern", "url"] {
-        if let Some(value) = args.get(key).and_then(|v| v.as_str()) {
-            return value
-                .lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(120)
-                .collect();
-        }
-    }
-    String::new()
-}
-
-pub fn tool_paths(args: &Value) -> Vec<String> {
-    let mut out = Vec::new();
-    for key in ["path", "file_path"] {
-        if let Some(value) = args.get(key).and_then(|v| v.as_str()) {
-            out.push(value.to_string());
-        }
-    }
-    out
 }
 
 /// The chats this process keeps, one live chat per native session, and the
@@ -3228,6 +3203,7 @@ impl Chats {
                 pending: Vec::new(),
                 expected_echo: None,
                 steer_images: Vec::new(),
+                tool_args: Default::default(),
                 usage: None,
                 continue_at: None,
                 ran_before_compact: false,
@@ -3856,6 +3832,44 @@ mod tests {
         chat.dispose("test");
     }
 
+    fn row(chat: &Chat, id: &str) -> Value { chat.items().into_iter().find(|item| item["id"] == id).unwrap_or(Value::Null) }
+    fn open_call(id: &str, name: &str, args: Value) -> HarnessEvent { HarnessEvent::ToolStart { tool_call_id: id.into(), name: name.into(), args } }
+
+    #[tokio::test]
+    async fn whole_output_reports_replace_what_a_call_has_shown() {
+        let chat = Replaying::new().reopen(Vec::new());
+        chat.apply(open_call("c1", "bash", json!({ "command": "make" })));
+        assert_eq!(row(&chat, "c1")["toolKind"], "command", "the family is known from the start");
+        for output in ["one\n", "one\ntwo\n", "one\ntwo\n"] {
+            chat.apply(HarnessEvent::ToolOutput { tool_call_id: "c1".into(), output: output.into(), details: None });
+            assert_eq!(row(&chat, "c1")["output"], output);
+        }
+        // A redrawn terminal line is not an addition to the one before it.
+        chat.apply(HarnessEvent::ToolOutput { tool_call_id: "c1".into(), output: "50%".into(), details: None });
+        assert_eq!(row(&chat, "c1")["output"], "50%");
+    }
+
+    #[tokio::test]
+    async fn a_run_that_ends_leaves_no_row_open() {
+        for end in [HarnessEvent::Settled, HarnessEvent::Fatal { message: "gone".into() }] {
+            let chat = Replaying::new().reopen(Vec::new());
+            chat.apply(open_call("c1", "bash", json!({ "command": "make" })));
+            chat.apply(HarnessEvent::AssistantStart { model: None });
+            chat.apply(HarnessEvent::AssistantDelta { field: crate::types::DeltaField::Text, delta: "half".into() });
+            chat.apply(end);
+            assert_ne!(row(&chat, "c1")["status"], "running");
+            assert!(chat.items().iter().all(|item| item["streaming"] != true), "{:?}", chat.items());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_is_found_from_a_live_row_and_from_a_reopened_one() {
+        let stored = json!({ "kind": "tool", "id": "t:call-9", "name": "task", "status": "done", "subagents": { "runs": [{ "id": "Scout", "agent": "scout", "status": "done" }] } });
+        let chat = Replaying::new().reopen(vec![stored]);
+        for id in ["t:call-9", "call-9"] { assert_eq!(chat.subagent_transcript(id, "Scout").expect("the run").0["agent"], "scout"); }
+        assert!(chat.subagent_transcript("t:call-9", "Other").is_none());
+    }
+
     #[tokio::test]
     async fn a_steer_echo_is_one_inline_interjection_not_another_prompt() {
         let chats = Chats::new();
@@ -3961,7 +3975,7 @@ mod tests {
         let short = bound_text("hello", 16_000);
         assert_eq!(short, ("hello".to_string(), false));
         let long = "x".repeat(20_000);
-        let (text, truncated) = bound_text(&long, 16_000);
+        let (text, truncated) = bound_text(long.as_str(), 16_000);
         assert!(truncated, "past the cap the text is marked as cut");
         let omitted = 20_000 - ((16_000 - 40) / 2) * 2;
         assert!(
@@ -4513,7 +4527,7 @@ mod tests {
         for event in fold.record(&json!({"type":"tool_execution_end","toolCallId":"outer","toolName":"codemode","result":{"nestedCalls":{"calls":item["script"]["calls"].clone()},"content":[{"type":"text","text":"Script completed\nWall time 0.1 seconds\nOutput:\nouter log"}],"details":{"calls":item["script"]["calls"].clone()}},"isError":false}),false) { chat.apply(event); }
         let settled = &chat.items()[0];
         assert_eq!(settled["status"],"done");
-        assert_eq!(settled["script"]["incomplete"],false);
+        assert!(settled["script"].get("incomplete").is_none());
         assert_eq!(settled["script"]["calls"].as_array().unwrap().len(),3);
         assert_eq!(settled["script"]["calls"][1]["output"],"Started");
         assert_eq!(settled["script"]["calls"][2]["error"],"ENOENT: missing.ts");

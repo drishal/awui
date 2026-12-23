@@ -109,12 +109,15 @@ impl PiFold {
                         vec![HarnessEvent::UserMessage { text, image_count: Some(count), images, source: None, interjected }]
                     }
                     "custom" => {
-                        let mut reports = (message.get("customType").and_then(Value::as_str) == Some("async-result")).then(|| crate::pi_jobs::task_reports(message)).unwrap_or_default();
-                        reports.extend(crate::pi_jobs::notify_reports(message));
-                        reports.extend(crate::jobs::kendex_reports(message.get("customType").and_then(Value::as_str), message.get("details")).iter().map(crate::jobs::BackgroundJob::to_json));
+                        let kind = message.get("customType").and_then(Value::as_str);
+                        let (content, details) = (text_of(message.get("content")), message.get("details"));
                         let mut out = Vec::new();
-                        if !reports.is_empty() { out.push(HarnessEvent::JobReports { jobs: reports }); }
-                        let notice = crate::history::extension_message(message.get("customType").and_then(Value::as_str),message.get("content"));
+                        let reports = crate::subagents::message_reports(kind, &content, details);
+                        if !reports.is_empty() { out.push(HarnessEvent::SubagentReports { reports }); }
+                        let jobs = crate::jobs::job_reports(kind, &content, details);
+                        if !jobs.is_empty() { out.push(HarnessEvent::JobReports { jobs: jobs.iter().map(crate::jobs::BackgroundJob::to_json).collect() }); }
+                        // An extension also uses messages to speak to the model alone; those are not the person's to read.
+                        let notice = (message.get("display").and_then(Value::as_bool) == Some(true)).then(|| crate::history::extension_message(kind,message.get("content"))).flatten();
                         if let Some((title,text,detail,markdown)) = notice { out.push(HarnessEvent::ExtensionMessage { level:NoticeLevel::Info,title,text,detail,markdown }); }
                         out
                     }
@@ -174,7 +177,7 @@ impl PiFold {
                     return vec![HarnessEvent::ToolUpdate { tool_call_id: parent.to_string(), output: String::new(), details: Some(nested) }];
                 }
                 if matches!(event.get("toolName").and_then(Value::as_str),Some("codemode"|"eval")) { output = script_output(output); }
-                vec![HarnessEvent::ToolUpdate { tool_call_id: id.to_string(), output, details }]
+                vec![HarnessEvent::ToolOutput { tool_call_id: id.to_string(), output, details }]
             }
             "tool_execution_end" => {
                 let id = event.get("toolCallId").and_then(Value::as_str).unwrap_or("tool").to_string();
@@ -184,10 +187,6 @@ impl PiFold {
                 if name == "codemode" || name == "eval" { output = script_output(output); }
                 let is_error = event.get("isError").and_then(Value::as_bool) == Some(true);
                 let mut details = result.get("details").cloned();
-                if name == "eval" {
-                    let record = crate::codemode::omp_changes(details.as_ref());
-                    if record["calls"].as_array().is_some_and(|calls| !calls.is_empty()) { details = Some(crate::codemode::merge(&Value::Null,Some(&record))); }
-                }
                 if let Some(parent) = nested_parent(event) {
                     let args = self.nested_starts.remove(&id).filter(|(started,_)| *started == name).map(|(_,args)| args).or_else(|| event.get("args").cloned()).unwrap_or(json!({}));
                     let mut row = json!({"name":name,"arguments":args,"id":id,"status":if is_error { "error" } else { "done" },"output":output});
@@ -229,7 +228,7 @@ impl PiFold {
                     else if event.get("aborted").and_then(Value::as_bool) == Some(true) { "Compaction cancelled".to_string() }
                     else if event.get("reason").and_then(Value::as_str) == Some("manual") { "Compacted conversation".to_string() }
                     else { "Compacted conversation automatically".to_string() };
-                out.push(HarnessEvent::Notice { level: if text.starts_with("Compaction failed") { NoticeLevel::Error } else { NoticeLevel::Info }, text });
+                out.push(HarnessEvent::Notice { level: if text.starts_with("Compaction failed") { NoticeLevel::Error } else if text == "Compaction cancelled" { NoticeLevel::Warning } else { NoticeLevel::Info }, text });
                 out
             }
             "auto_retry_start" => {
@@ -273,7 +272,7 @@ impl PiFold {
                 let target = event.get("targetId").and_then(Value::as_str).unwrap_or("");
                 self.pending.remove(target);
                 self.forms.remove(target);
-                if target.is_empty() { Vec::new() } else { vec![HarnessEvent::RequestCancelled { request_id:target.to_string() }] }
+                if target.is_empty() { Vec::new() } else { vec![HarnessEvent::RequestCancelled { request_id: target.to_string(), outcome: "Cancelled".into() }] }
             }
             "notify" => vec![HarnessEvent::Notice { level: match event.get("notifyType").and_then(Value::as_str) { Some("error") => NoticeLevel::Error, Some("warning") => NoticeLevel::Warning, _ => NoticeLevel::Info }, text: event.get("message").and_then(Value::as_str).unwrap_or("").to_string() }],
             "setStatus" => vec![HarnessEvent::ExtensionStatus { key: event.get("statusKey").and_then(Value::as_str).unwrap_or("status").to_string(), text: event.get("statusText").and_then(Value::as_str).map(str::to_string) }],

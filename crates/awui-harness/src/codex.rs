@@ -478,6 +478,8 @@ impl LiveChat for CodexChat {
     }
 }
 
+/// A request's id as one text, whether Codex writes it as a number or a string.
+fn js_id(id: &Value) -> String { id.as_str().map_or_else(|| id.to_string(), str::to_string) }
 fn qid_from_request(id: &str) -> String {
     id.split_once(':').map(|(_, qid)| qid).unwrap_or(id).to_string()
 }
@@ -705,7 +707,6 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                     }
                 }
             }
-            "serverRequest/resolved" => folded.push(HarnessEvent::RequestCancelled { request_id: params.get("requestId").map(|id| if id.is_string() { string_field(Some(id)) } else { id.to_string() }).unwrap_or_default() }),
             _ => {}
         }
     }

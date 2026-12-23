@@ -1209,7 +1209,7 @@ impl Adapter for ClaudeAdapter {
                 listeners.push(Arc::new(move |message: String| {
                     let outstanding: Vec<String> = fold.with(|state| state.withdrawn.iter().chain(state.questions.keys()).cloned().collect());
                     for id in outstanding {
-                        fold.emit(HarnessEvent::RequestCancelled { request_id: id });
+                        fold.emit(HarnessEvent::RequestCancelled { request_id: id, outcome: "Cancelled".into() });
                     }
                     if !told.swap(true, Ordering::SeqCst) {
                         fold.emit(HarnessEvent::Fatal { message: format!("claude stopped unexpectedly ({message})") });
@@ -1428,7 +1428,7 @@ fn cancel_request(fold: &Fold, id: &str) {
         cancelled.push(format!("{id}:{index}"));
     }
     for request_id in cancelled {
-        fold.emit(HarnessEvent::RequestCancelled { request_id });
+        fold.emit(HarnessEvent::RequestCancelled { request_id, outcome: "Cancelled".into() });
     }
 }
 

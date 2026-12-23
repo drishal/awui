@@ -204,6 +204,8 @@ fn record_paths(sessions_root: &Path) -> Vec<PathBuf> {
 pub fn session_items(text: &str) -> Vec<Value> { crate::history::pi_items(text) }
 
 pub fn session_items_file(file: &Path) -> std::io::Result<Vec<Value>> { crate::history::pi_items_file(file) }
+/// The same for omp, whose failed requests are not part of the conversation it reopens.
+pub fn omp_session_items_file(file: &Path) -> std::io::Result<Vec<Value>> { crate::history::omp_items_file(file) }
 
 /// Every model call in a Pi-family file, on every branch, as `agent-events.ts`'s
 /// `usageEntries` states them. Only the assistant usage fields are parsed; prompts,
@@ -333,6 +335,33 @@ fn rfc3339_ms(text: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn omps_pictures_come_from_its_blob_store_and_its_failed_requests_are_left_out() {
+        let root = std::env::temp_dir().join(format!("awui-omp-blobs-{}", rand::random::<u64>()));
+        let bucket = root.join("sessions").join("-p-");
+        std::fs::create_dir_all(&bucket).unwrap();
+        std::fs::create_dir_all(root.join("blobs")).unwrap();
+        let hash = "ab".repeat(32);
+        std::fs::write(root.join("blobs").join(&hash), b"picture bytes").unwrap();
+        let image = |data: String| serde_json::json!({"type":"image","mimeType":"image/png","data":data});
+        let lines = [
+            serde_json::json!({"type":"session","id":"s"}),
+            serde_json::json!({"type":"message","id":"a","message":{"role":"user","content":[{"type":"text","text":"look"},image(format!("blob:sha256:{hash}")),image("blob:sha256:../../secret".into())]}}),
+            serde_json::json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"half"},{"type":"toolCall","id":"c0","name":"bash","arguments":{}}]}}),
+            serde_json::json!({"type":"message","id":"c","parentId":"b","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"read","arguments":{"path":"a.png"}}]}}),
+            serde_json::json!({"type":"message","id":"d","parentId":"c","message":{"role":"toolResult","toolCallId":"c1","content":[image(format!("blob:sha256:{hash}"))]}}),
+        ];
+        let file = bucket.join("2026_s.jsonl");
+        std::fs::write(&file, lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+        let items = omp_session_items_file(&file).unwrap();
+        assert_eq!(items.iter().map(|item| item["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["user", "tool"]);
+        for item in &items { assert_eq!(item["images"].as_array().map(Vec::len), Some(1), "{item}"); }
+        assert_eq!(awui_core::image_store::stored_image(items[0]["images"][0]["id"].as_str().unwrap()).unwrap().bytes, b"picture bytes");
+        assert_eq!(session_items_file(&file).unwrap().len(), 4, "Pi keeps the stopped answer");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
 
     #[test]
     fn a_session_header_a_name_and_a_prompt_make_a_row() {

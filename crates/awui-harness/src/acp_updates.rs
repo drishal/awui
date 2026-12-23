@@ -246,7 +246,7 @@ fn tool_item(start:&AcpFold)->Value {
     let edits=matches!(category.as_str(),"edit"|"write");
     let found=if paths.is_empty(){crate::chats::tool_paths(args)}else{paths.clone()};
     let mut item=json!({"kind":"tool","id":format!("t:{tool_call_id}"),"name":name,"args":crate::chats::stringify_args(args),
-        "status":"running","output":"","truncated":false,"category":category,"summary":crate::chats::tool_summary(args),"paths":found,"at":at});
+        "status":"running","output":"","truncated":false,"category":category,"summary":crate::chats::tool_summary(args, name),"paths":found,"at":at});
     if let Some(kind)=tool_kind{item["toolKind"]=json!(kind)}
     if edits{item["diffStat"]=json!(null);item["diff"]=json!(null)}
     item

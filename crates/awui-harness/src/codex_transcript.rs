@@ -237,6 +237,9 @@ fn mcp_output(item: &Value) -> String {
     item.get("error").and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+/// A call's arguments as the page reads them: compact JSON text, never an object, cut like every other row's.
+fn args_text(args: &Value) -> String { crate::history::bound_text(crate::history::js_numbers(args).to_string(), 4000).0 }
+
 /// Normalized items as native chat rows. Tool payload bounds are applied at this boundary.
 pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
@@ -265,7 +268,7 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
             "commandExecution" => {
                 let command = shell_command(&text(item.get("command")));
                 let mut row = json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("c{n}") } else { id } }),
-                    "name": "shell", "args": { "command": command, "cwd": text(item.get("cwd")) }, "status": status_of(item.get("status")),
+                    "name": "shell", "args": args_text(&json!({ "command": command, "cwd": text(item.get("cwd")) })), "status": status_of(item.get("status")),
                     "output": bound_output(&text(item.get("aggregatedOutput"))), "truncated": text(item.get("aggregatedOutput")).encode_utf16().count() > 16_000,
                     "category": "command", "summary": command, "paths": action_paths(item) });
                 if let Some(code) = item.get("exitCode").and_then(Value::as_i64) { row["exitCode"] = json!(code); }
@@ -277,7 +280,7 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
                 let status = text(item.get("status"));
                 let output = if status == "completed" { format!("Applied to {} file{}", paths.len(), if paths.len() == 1 { "" } else { "s" }) } else { status.clone() };
                 let mut row = json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("f{n}") } else { id } }),
-                    "name": "apply_patch", "args": { "files": paths }, "status": status_of(item.get("status")), "output": output, "truncated": false,
+                    "name": "apply_patch", "args": args_text(&json!({ "files": paths })), "status": status_of(item.get("status")), "output": output, "truncated": false,
                     "category": "edit", "summary": paths.join(", "), "paths": paths });
                 if let Some(diff) = crate::tool_diff::result_diff(&json!({ "changes": changes }), &output) {
                     row["diffStat"] = json!({ "added": diff.added, "removed": diff.removed });
@@ -293,7 +296,7 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
                 let output = mcp_output(item);
                 let args = item.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let mut row = json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("m{n}") } else { id } }),
-                    "name": name, "args": args, "status": if is_error { "error" } else { status_of(item.get("status")) },
+                    "name": name, "args": args_text(&args), "status": if is_error { "error" } else { status_of(item.get("status")) },
                     "output": bound_output(&output), "truncated": output.encode_utf16().count() > 16_000,
                     "category": crate::tool_kind::tool_category(if tool.is_empty() { &name } else { &tool }).as_str(),
                     "summary": crate::history::tool_summary(&args, if tool.is_empty() { &name } else { &tool }), "paths": crate::chats::tool_paths(&args) });
@@ -308,16 +311,16 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
                 if let Some(source) = crate::codex_exec::source(item) {
                     let parsed = crate::codex_exec::shape(&source, item);
                     let mut row = json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("d{n}") } else { id } }),
-                        "name": "exec", "args": crate::chats::bound_text(&source, 4000).0,
+                        "name": "exec", "args": crate::chats::bound_text(source.as_str(), 4000).0,
                         "status": if item.get("success").and_then(Value::as_bool) == Some(false) || parsed.exit_code.is_some_and(|code| code != 0) { "error" } else { status_of(item.get("status")) },
                         "output": parsed.output, "truncated": parsed.truncated || source.encode_utf16().count() > 4000,
                         "category": "command", "summary": parsed.script["calls"][0]["summary"].as_str().unwrap_or("Run a script"),
-                        "paths": parsed.script["calls"][0]["paths"].clone(), "toolKind": "script", "script": parsed.script });
+                        "paths": parsed.script["calls"][0].get("paths").cloned().unwrap_or_else(|| json!([])), "toolKind": "script", "script": parsed.script });
                     if let Some(code) = parsed.exit_code { row["exitCode"] = json!(code); }
                     row
                 } else {
                 json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("d{n}") } else { id } }),
-                    "name": name, "args": args, "status": if item.get("success").and_then(Value::as_bool) == Some(false) { "error" } else { status_of(item.get("status")) },
+                    "name": name, "args": args_text(&args), "status": if item.get("success").and_then(Value::as_bool) == Some(false) { "error" } else { status_of(item.get("status")) },
                     "output": bound_output(&output), "truncated": output.encode_utf16().count() > 16_000,
                     "category": crate::tool_kind::tool_category(&name).as_str(), "summary": crate::history::tool_summary(&args, &name), "paths": crate::chats::tool_paths(&args) })
                 }
@@ -326,19 +329,19 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
                 let action = item.get("action").filter(|value| value.is_object()).unwrap_or(&Value::Null);
                 let query = text(action.get("query").or_else(|| action.get("url")));
                 json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("w{n}") } else { id } }),
-                    "name": "web_search", "args": { "query": query }, "status": status_of(item.get("status")), "output": text(item.get("status")),
+                    "name": "web_search", "args": args_text(&json!({ "query": query })), "status": status_of(item.get("status")), "output": text(item.get("status")),
                     "truncated": false, "category": "web", "summary": query, "paths": [] })
             }
             "imageView" => {
                 let path = text(item.get("path"));
                 json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("i{n}") } else { id } }),
-                    "name": "view_image", "args": { "path": path }, "status": "done", "output": "", "truncated": false,
+                    "name": "view_image", "args": args_text(&json!({ "path": path })), "status": "done", "output": "", "truncated": false,
                     "category": "read", "summary": path, "paths": if path.is_empty() { json!([]) } else { json!([path]) } })
             }
             "plan" => {
                 let plan = text(item.get("text"));
                 let mut row = json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("p{n}") } else { id } }),
-                    "name": "update_plan", "args": {}, "status": "done", "output": bound_output(&plan), "truncated": plan.encode_utf16().count() > 16_000,
+                    "name": "update_plan", "args": "{}", "status": "done", "output": bound_output(&plan), "truncated": plan.encode_utf16().count() > 16_000,
                     "category": "other", "toolKind": "plan", "summary": "Plan", "paths": [] });
                 if !plan.trim().is_empty() { row["plan"] = json!(plan); }
                 row
@@ -352,11 +355,11 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
                 if let Some(source) = crate::codex_exec::source(item) {
                     let parsed = crate::codex_exec::shape(&source, item.get("output").unwrap_or(&Value::Null));
                     let mut row = json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("x{n}") } else { id } }),
-                        "name": "exec", "args": crate::chats::bound_text(&source, 4000).0,
+                        "name": "exec", "args": crate::chats::bound_text(source.as_str(), 4000).0,
                         "status": if item.get("output").is_none_or(Value::is_null) { "running" } else if parsed.exit_code.is_some_and(|code| code != 0) { "error" } else { "done" },
                         "output": parsed.output, "truncated": parsed.truncated || source.encode_utf16().count() > 4000,
                         "category": "command", "summary": parsed.script["calls"][0]["summary"].as_str().unwrap_or("Run a script"),
-                        "paths": parsed.script["calls"][0]["paths"].clone(), "toolKind": "script", "script": parsed.script });
+                        "paths": parsed.script["calls"][0].get("paths").cloned().unwrap_or_else(|| json!([])), "toolKind": "script", "script": parsed.script });
                     if let Some(code) = parsed.exit_code { row["exitCode"] = json!(code); }
                     stamp(&mut row, item);
                     out.push(row);
@@ -365,7 +368,7 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
                 let output = text(item.get("output"));
                 let status = if item.get("output").is_none_or(Value::is_null) { "running" } else if item.get("isError").and_then(Value::as_bool) == Some(true) { "error" } else { "done" };
                 let mut row = json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("x{n}") } else { id } }),
-                    "name": name, "args": args, "status": status, "output": bound_output(&output), "truncated": output.encode_utf16().count() > 16_000,
+                    "name": name, "args": args_text(&args), "status": status, "output": bound_output(&output), "truncated": output.encode_utf16().count() > 16_000,
                     "category": category.as_str(), "summary": crate::history::tool_summary(&args, &name), "paths": crate::chats::tool_paths(&args) });
                 if matches!(category.as_str(), "edit" | "write") {
                     let diff = crate::tool_diff::args_diff(&args).or_else(|| crate::tool_diff::result_diff(&Value::Null, &output));
@@ -519,6 +522,17 @@ pub fn read_rollout(file: &Path, cwd: &Path) -> Option<(RolloutMeta, Vec<Value>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arguments_are_text_with_numbers_as_the_reference_writes_them() {
+        let rows = items_to_chat_items(&[
+            json!({ "type": "commandExecution", "id": "a", "command": "ls", "cwd": "/p", "status": "completed" }),
+            json!({ "type": "toolCall", "id": "b", "name": "wait", "arguments": { "yield_time_ms": 10000.0, "ratio": 0.5 }, "output": "ok" }),
+            json!({ "type": "plan", "id": "c", "text": "1. go" }),
+        ]);
+        assert_eq!(rows.iter().map(|row| row["args"].as_str().unwrap()).collect::<Vec<_>>(), [r#"{"command":"ls","cwd":"/p"}"#, r#"{"yield_time_ms":10000,"ratio":0.5}"#, "{}"]);
+    }
+
 
     const FIXTURE_ROLLOUT: &str = r#"{"timestamp":"2026-12-07T10:00:00.000Z","type":"session_meta","payload":{"id":"a3fdf5fb-dcb2-4cb5-ae1a-36ecc47abefa","timestamp":"2026-12-07T10:00:00.000Z","cwd":"/w/proj","cli_version":"0.167.0"}}
 {"timestamp":"2026-12-07T10:00:01.000Z","type":"turn_context","payload":{"turn_id":"turn-1","model":"fake-1"}}

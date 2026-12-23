@@ -46,6 +46,12 @@ const REASONING_LEVELS: [&str; 8] = ["none", "minimal", "low", "medium", "high",
 /// reason: the two pipes close together, but their reader threads do not finish in that order.
 const STDERR_GRACE: Duration = Duration::from_secs(2);
 
+/// Why the gateway took a request back, in its own words when it says.
+fn withdrawn(payload: &Value) -> String {
+    let reason = str_of(payload.get("reason"));
+    if reason.is_empty() || reason == "cancelled" { "Cancelled".to_string() } else { reason }
+}
+
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_millis() as i64).unwrap_or(0)
 }
@@ -895,11 +901,8 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
             "todo.updated" => {
                 let todos = crate::todos::normalize(payload.get("todos").unwrap_or(&Value::Null));
                 let non_empty = !todos.is_empty();
-                if let Ok(mut core) = self.core.lock() { core.todos = todos.clone() }
-                if non_empty {
-                    let jobs = todos.iter().map(|todo| json!({ "kind": "todo", "text": todo.text, "status": todo.status })).collect::<Vec<_>>();
-                    self.emit(HarnessEvent::JobReports { jobs });
-                }
+                if let Ok(mut core) = self.core.lock() { core.todos = todos }
+                if non_empty { self.emit(HarnessEvent::TodosChanged); }
             }
             "session.info" => self.apply_info(&payload),
             "session.usage" => {
@@ -943,7 +946,7 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
             "approval.cancelled" => {
                 for id in payload.get("request_ids").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
                     let taken = self.core.lock().ok().and_then(|mut core| core.pending.remove(id).map(|_| ()));
-                    if taken.is_some() { self.emit(HarnessEvent::RequestCancelled { request_id: id.to_string() }) }
+                    if taken.is_some() { self.emit(HarnessEvent::RequestCancelled { request_id: id.to_string(), outcome: withdrawn(&payload) }) }
                 }
             }
             "request.cancel" => {
@@ -951,9 +954,9 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                 let taken = self.core.lock().ok().and_then(|mut core| core.pending.remove(&id));
                 match taken {
                     Some(Pending::Clarify(group)) => {
-                        for qid in group.open { self.emit(HarnessEvent::RequestCancelled { request_id: format!("{id}:{qid}") }) }
+                        for qid in group.open { self.emit(HarnessEvent::RequestCancelled { request_id: format!("{id}:{qid}"), outcome: withdrawn(&payload) }) }
                     }
-                    Some(_) => self.emit(HarnessEvent::RequestCancelled { request_id: id }),
+                    Some(_) => self.emit(HarnessEvent::RequestCancelled { request_id: id, outcome: withdrawn(&payload) }),
                     None => {}
                 }
             }

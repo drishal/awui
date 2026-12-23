@@ -444,7 +444,7 @@ impl GrokState {
                 self.subagents.lock().unwrap().ingest(&start);
                 if let GrokFold::ToolStart { id, name, args, .. } = start { self.send(HarnessEvent::ToolStart { tool_call_id:id, name, args }); }
             }
-            GrokFold::ToolUpdate { id, output } => { self.send(HarnessEvent::ToolUpdate { tool_call_id:id, output, details: None }); }
+            GrokFold::ToolUpdate { id, output } => { self.send(HarnessEvent::ToolOutput { tool_call_id:id, output, details: None }); }
             end @ GrokFold::ToolEnd { .. } => {
                 self.subagents.lock().unwrap().ingest(&end);
                 if let GrokFold::ToolEnd { id, output, is_error, details, .. } = end { self.finish_tool(&id, output, is_error, details); }
@@ -469,8 +469,7 @@ impl GrokState {
             GrokFold::Notice { text, .. } => { self.send(HarnessEvent::Notice { level: NoticeLevel::Info, text }); }
             GrokFold::Todos { todos, .. } => {
                 *self.todos.lock().unwrap() = todos;
-                // The plan is drawn from `todos()`; this clears the status line the same way ACP does.
-                self.send(HarnessEvent::ExtensionStatus { key:"plan".into(), text:None });
+                self.send(HarnessEvent::TodosChanged);
             }
             GrokFold::Ignore => {}
         }
@@ -498,7 +497,7 @@ impl GrokState {
     fn answer_all(&self) {
         for (id, request) in std::mem::take(&mut *self.permissions.lock().unwrap()) {
             self.client.respond(&request.wire, json!({"outcome":{"outcome":"cancelled"}}));
-            self.send(HarnessEvent::RequestCancelled { request_id:id });
+            self.send(HarnessEvent::RequestCancelled { request_id: id, outcome: "Cancelled".into() });
         }
     }
     fn usage(&self) -> Value { self.usage.lock().map(|usage| usage.to_json()).unwrap_or_else(|_| json!({})) }

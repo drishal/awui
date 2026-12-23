@@ -131,21 +131,22 @@ pub fn usage_from_events(events:&[Value])->DshUsage{
 fn args(raw:Option<&Value>)->Value{raw.and_then(Value::as_str).map(|text|serde_json::from_str(text).unwrap_or(Value::String(text.into()))).unwrap_or_else(||raw.cloned().unwrap_or_else(||json!({})))}
 fn make_tool(id:&str,name:&str,args:&Value,at:Option<i64>)->Value{
     let category=crate::tool_kind::tool_category(name).as_str();
-    let mut row=json!({"kind":"tool","id":format!("t:{id}"),"name":name,"args":crate::chats::stringify_args(args),"status":"running","output":"","truncated":false,"category":category,"summary":crate::history::tool_summary(args, name),"paths":crate::chats::tool_paths(args)});
+    let mut row=json!({"kind":"tool","id":format!("t:{id}"),"name":name,"args":crate::history::stringify_args(args,matches!(category,"edit"|"write"),false),"status":"running","output":"","truncated":false,"category":category,"summary":crate::history::tool_summary(args, name),"paths":crate::chats::tool_paths(args)});
     if name=="working_directory"{row["toolKind"]=json!("cwd")}
     if let Some(at)=at{row["at"]=json!(at)}row
 }
 fn result_details(item:&mut Value,event:&Value){
     let data=event.get("data").unwrap_or(&Value::Null);let message=data.get("message").unwrap_or(&Value::Null);
     let output=block_text(message.get("content"));let (output,page)=crate::render_token::split_render_marker(&output);
-    item["output"]=json!(output);item["status"]=json!(if message["isError"]==true{"error"}else{"done"});if let Some(time)=time(event){item["endedAt"]=json!(time)}if let Some(page)=page{item["htmlRender"]=page.clone()}
+    let (output,truncated)=crate::history::bound_text(output,16_000);
+    item["output"]=json!(output);item["truncated"]=json!(truncated);item["status"]=json!(if message["isError"]==true{"error"}else{"done"});if let Some(time)=time(event){item["endedAt"]=json!(time)}if let Some(page)=page{item["htmlRender"]=page.clone()}
     if item["status"]=="done" {
         if let Some(diffs)=data.get("meta").and_then(|meta|meta.get("diffs")).and_then(Value::as_array) {
             for entry in diffs {
                 let old=entry.get("oldText").and_then(Value::as_str);
                 let new=entry.get("newText").and_then(Value::as_str);
                 if let (Some(old),Some(new))=(old,new) {
-                    if let Some(diff)=crate::tool_diff::diff_of(old,new,None) {
+                    if let Some(diff)=crate::tool_diff::diff_of(old,new,Some(1)) {
                         item["diff"]=diff.to_json();item["diffStat"]=json!({"added":diff.added,"removed":diff.removed});break;
                     }
                 }

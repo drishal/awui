@@ -129,7 +129,7 @@ impl Shared{
                 }
                 self.subagents.lock().unwrap().ingest(&start);self.emit(self.group_by_turn(&start));
             }
-            AcpFold::ToolUpdate{tool_call_id,output}=>self.send(HarnessEvent::ToolUpdate{tool_call_id,output,details:None}),
+            AcpFold::ToolUpdate{tool_call_id,output}=>self.send(HarnessEvent::ToolOutput{tool_call_id,output,details:None}),
             fold@AcpFold::ToolEnd{..}=>{self.subagents.lock().unwrap().ingest(&fold);self.open_tools.lock().unwrap().remove(match &fold{AcpFold::ToolEnd{tool_call_id,..}=>tool_call_id,_=>unreachable!()});self.emit(self.group_by_turn(&fold));}
             fold@AcpFold::Subagent{..}=>{if let Some(linked)=self.subagents.lock().unwrap().ingest(&fold){self.send(HarnessEvent::ToolUpdate{tool_call_id:text(linked.get("toolCallId")).to_string(),output:String::new(),details:linked.get("details").cloned()})}}
             AcpFold::Context{used,size,..}=>{*self.context.lock().unwrap()=Some((used,size));}
@@ -138,7 +138,7 @@ impl Shared{
             AcpFold::Commands{commands}=>{*self.commands.lock().unwrap()=commands;}
             AcpFold::Title{title}=>self.send(HarnessEvent::Title{title}),
             AcpFold::Notice{text,..}=>self.send(HarnessEvent::Notice{level:NoticeLevel::Info,text}),
-            AcpFold::Todos{todos,..}=>{*self.todos.lock().unwrap()=todos.clone();self.send(HarnessEvent::ExtensionStatus{key:"plan".into(),text:None});}
+            AcpFold::Todos{todos,..}=>{*self.todos.lock().unwrap()=todos.clone();self.send(HarnessEvent::TodosChanged);}
             AcpFold::Unknown{kind}=>{if self.unknown.lock().unwrap().len()<5&&self.unknown.lock().unwrap().insert(kind.clone()){self.send(HarnessEvent::Notice{level:NoticeLevel::Info,text:format!("{} sent an update awui does not draw yet: {}",self.display,one(&kind,60))});}}
             AcpFold::Ignore=>{}
         }
