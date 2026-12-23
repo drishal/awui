@@ -177,6 +177,8 @@ struct State {
     secret_answers: Vec<String>,
     /// A routine that answers QUIET settles without producing a phone note.
     quiet: bool,
+    /// Reopened with no stored transcript to show: the harness is replaying it, once.
+    awaiting_replay: bool,
     /// A person stopped the run. A later Settled must not count as a fresh completion.
     stopped: bool,
     /// The harness rejected a contend-while-running prompt before accepting a turn.
@@ -1410,6 +1412,25 @@ impl Chat {
         if let Ok(mut state) = self.state.lock() { state.title = title; }
     }
 
+    /// The transcript a harness replayed while it opened, put above whatever was said since.
+    fn load_replay(&self, mut items: Vec<Value>) {
+        if items.is_empty() { return; }
+        if !self.capabilities.jobs_survive_restart { stop_loaded_jobs(&mut items); }
+        if let Ok(mut state) = self.state.lock() {
+            // Only a chat opened without a stored transcript takes a replay; a second one is the same record.
+            if !std::mem::take(&mut state.awaiting_replay) { return; }
+            let fallback = first_user_text(&state.items);
+            state.next_item += items.len() as u64;
+            if state.title.is_empty() || state.title == fallback { state.title = first_user_text(&items); }
+            let shift = items.len();
+            items.append(&mut state.items);
+            state.items = items;
+            if let Some(at) = state.stream_item.as_mut() { *at += shift; }
+        }
+        self.sync_checkpoint_turns();
+        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+    }
+
     fn publish(&self, event: Value) {
         let frame = {
             let Ok(mut log) = self.log.lock() else { return };
@@ -2239,6 +2260,7 @@ impl Chat {
                 self.push_item(item.clone());
                 self.publish(json!({ "type": "item", "item": item }));
             }
+            HarnessEvent::History { items } => self.load_replay(items),
             HarnessEvent::Title { title } => {
                 if let Ok(mut state) = self.state.lock() {
                     state.title = title.clone();
@@ -3148,7 +3170,9 @@ impl Chats {
             for (name,value) in hook {if let Some(existing)=env.iter_mut().find(|(own,_)|own==&name){existing.1=value}else{env.push((name,value));}}
         }
         let orchestration_token = options.tool_env.as_ref().and_then(|env| env.iter().find(|(name, _)| name == "AWUI_ORCH_TOKEN").map(|(_, token)| token.clone()));
-        options.deferred = resume.is_some() && !history.is_empty();
+        // A harness that replays the session shows nothing until it is up, so that chat is starting too.
+        let awaiting_replay = resume.is_some() && history.is_empty() && adapter.replays_on_open();
+        options.deferred = resume.is_some() && (!history.is_empty() || awaiting_replay);
         let (live, mut rx) = blocking(|| adapter.open(resume,std::path::Path::new(&workspace.path),options.clone()));
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let checkpoint_native = std::sync::Arc::new(Mutex::new(resume.map(str::to_string)));
@@ -3216,6 +3240,7 @@ impl Chats {
                 disposed_reason: None,
                 secret_answers: Vec::new(),
                 quiet: false,
+                awaiting_replay,
                 stopped: false,
                 rejected: false,
                 rejection_notice: None,
@@ -3681,6 +3706,100 @@ mod tests {
         chat.publish_orchestration_event(crate::types::HarnessEvent::Settled);
         assert!(reported.lock().unwrap().iter().any(|event|matches!(event,ChatLifecycle::Failed(_))),"{:?}",reported.lock().unwrap());
         assert_eq!(reported.lock().unwrap().iter().filter(|event|matches!(event,ChatLifecycle::Done(_))).count(),1);
+    }
+
+    /// A harness that replays its sessions, driven by hand: it says only what the test sends.
+    struct Replaying {
+        name: Option<String>,
+        jobs_survive: bool,
+        events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<HarnessEvent>>>,
+    }
+    impl Replaying {
+        fn new() -> Self { Self { name: None, jobs_survive: false, events: Mutex::new(None) } }
+        fn say(&self, event: HarnessEvent) { self.events.lock().unwrap().as_ref().unwrap().send(event).unwrap(); }
+        fn reopen(&self, history: Vec<Value>) -> Arc<Chat> {
+            Chats::new().create_with_options(self, workspace(), Some("native"), history, Some(crate::types::OpenChat::default()))
+        }
+    }
+    impl Adapter for Replaying {
+        fn id(&self) -> &str { "fake" }
+        fn display_name(&self) -> &str { "Fake" }
+        fn capabilities(&self) -> Capabilities { Capabilities { jobs_survive_restart: self.jobs_survive, ..Capabilities::default() } }
+        fn replays_on_open(&self) -> bool { true }
+        fn stored_title(&self, _cwd: &std::path::Path, _native: &str) -> Option<String> { self.name.clone() }
+        fn open(&self, _resume: Option<&str>, _cwd: &std::path::Path, _options: crate::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+            struct Inert;
+            impl LiveChat for Inert {
+                fn native_id(&self) -> String { "native".into() }
+                fn prompt(&self, _text: String, _source: Option<&'static str>) {}
+                fn stop(&self) {}
+            }
+            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+            *self.events.lock().unwrap() = Some(sender);
+            (Box::new(Inert), receiver)
+        }
+    }
+    async fn soon(check: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !check() {
+            assert!(std::time::Instant::now() < end, "condition was not reached");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+    fn past() -> Vec<Value> {
+        vec![json!({"kind":"user","id":"r1","text":"the first question","at":1}), json!({"kind":"assistant","id":"r2","text":"the first answer","at":2})]
+    }
+
+    #[tokio::test]
+    async fn a_replayed_transcript_goes_above_a_prompt_sent_while_the_chat_started() {
+        let adapter = Replaying::new();
+        let chat = adapter.reopen(Vec::new());
+        assert_eq!(chat.status(), Status::Starting, "nothing to show yet, so the chat says it is starting");
+        chat.send("asked early");
+        adapter.say(HarnessEvent::History { items: past() });
+        adapter.say(HarnessEvent::History { items: past() });
+        adapter.say(HarnessEvent::Ready);
+        adapter.say(HarnessEvent::AssistantStart { model: None });
+        adapter.say(HarnessEvent::AssistantDelta { field: crate::types::DeltaField::Text, delta: "the late answer".into() });
+        soon(|| chat.items().iter().any(|item| item["text"] == "the late answer")).await;
+        let said: Vec<String> = chat.items().iter().filter_map(|item| item["text"].as_str().map(str::to_string)).collect();
+        assert_eq!(said, ["the first question", "the first answer", "asked early", "the late answer"]);
+        assert_eq!(chat.status(), Status::Running, "the harness coming up does not end the prompt it was sent");
+        assert_eq!(chat.title(), "the first question");
+        adapter.say(HarnessEvent::Settled);
+        soon(|| chat.status() == Status::Idle).await;
+    }
+
+    #[tokio::test]
+    async fn a_reopened_chat_is_idle_once_its_harness_is_up() {
+        let adapter = Replaying::new();
+        let chat = adapter.reopen(Vec::new());
+        adapter.say(HarnessEvent::History { items: past() });
+        adapter.say(HarnessEvent::Ready);
+        soon(|| chat.status() == Status::Idle).await;
+        assert_eq!(chat.items().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_reopened_chat_takes_the_stores_title_else_its_first_prompt() {
+        let mut later = past();
+        later.push(json!({"kind":"user","id":"r3","text":"a later question","at":3}));
+        assert_eq!(Replaying::new().reopen(later.clone()).title(), "the first question");
+        let named = Replaying { name: Some("What it is called".into()), ..Replaying::new() };
+        assert_eq!(named.reopen(later.clone()).title(), "What it is called");
+        let blank = Replaying { name: Some("  ".into()), ..Replaying::new() };
+        assert_eq!(blank.reopen(later).title(), "the first question");
+    }
+
+    #[tokio::test]
+    async fn a_stored_running_job_is_stopped_unless_its_harness_keeps_it() {
+        let call = vec![json!({"kind":"tool","id":"t1","name":"bash","jobs":[{"id":"j1","status":"running"},{"id":"j2","status":"completed"}]})];
+        let jobs = |chat: &Chat| chat.items()[0]["jobs"].clone();
+        let stopped = jobs(&Replaying::new().reopen(call.clone()));
+        assert_eq!((stopped[0]["status"].as_str(), stopped[1]["status"].as_str()), (Some("stopped"), Some("completed")));
+        assert!(stopped[0]["endedAt"].is_i64());
+        let kept = Replaying { jobs_survive: true, ..Replaying::new() };
+        assert_eq!(jobs(&kept.reopen(call))[0]["status"], "running");
     }
 
     #[tokio::test]

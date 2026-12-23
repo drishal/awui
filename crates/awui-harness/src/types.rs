@@ -313,6 +313,9 @@ pub enum HarnessEvent {
     Session {
         native_id: String,
     },
+    /// A resumed session's transcript, replayed by the harness while it opened. It belongs above anything
+    /// said since, and only a harness that `replays_on_open` sends it.
+    History { items: Vec<serde_json::Value> },
     /// A live model/role/config update from the server-side adapter.
     Config { config: serde_json::Value },
     Busy,
