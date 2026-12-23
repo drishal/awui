@@ -25,6 +25,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::hermes_canonical::CanonicalLink;
 use crate::hermes_gateway::{GatewayEndpoint, GatewayGrant, GatewayVerdict, Link, RpcError, gateway_ticket, gateway_verdict, grant_from_attach};
+use crate::stderr_tail::StderrTail;
 use crate::types::{
     Adapter, Capabilities, DeltaField, HarnessEvent, HarnessStatus, InteractionRequest, LiveChat, NoticeLevel, OpenChat, SessionRow, StepUsage, TodoItem, UsageEntry,
 };
@@ -1659,10 +1660,7 @@ struct StdioLink {
     next_id: AtomicU64,
     exits: Mutex<Vec<Arc<dyn Fn(String) + Send + Sync>>>,
     /// Stderr's tail: the entry point exits 1 with its reason there and nothing on stdout.
-    stderr: Mutex<String>,
-    /// Whether that tail has been read to EOF. The stdout reader can reach EOF first; composing
-    /// the reason there would drop a refusal the child had already written.
-    stderr_done: Arc<(Mutex<bool>, Condvar)>,
+    stderr: StderrTail,
 }
 
 #[derive(Default)]
@@ -1680,8 +1678,7 @@ impl StdioLink {
         command.args(args).current_dir(cwd).envs(env.iter().cloned()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = awui_core::process::spawn_kept(command).map_err(|error| format!("could not start hermes ({error})"))?;
         let stdout = child.stdout.take().ok_or_else(|| "hermes child has no stdout".to_string())?;
-        let stderr = child.stderr.take();
-        let stderr_done = Arc::new((Mutex::new(stderr.is_none()), Condvar::new()));
+        let stderr = child.stderr.take().map(StderrTail::follow).unwrap_or_default();
         let link = Arc::new(StdioLink {
             ready: Arc::new((Mutex::new(false), Condvar::new())),
             stdin: Mutex::new(child.stdin.take()),
@@ -1690,25 +1687,8 @@ impl StdioLink {
             exited: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             exits: Mutex::new(Vec::new()),
-            stderr: Mutex::new(String::new()),
-            stderr_done: Arc::clone(&stderr_done),
+            stderr,
         });
-        if let Some(stderr) = stderr {
-            let held = Arc::clone(&link);
-            let done = Arc::clone(&stderr_done);
-            std::thread::spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    if let Ok(mut tail) = held.stderr.lock() {
-                        tail.push_str(line.trim());
-                        tail.push(' ');
-                        if tail.len() > 8_000 { tail.drain(..4_000); }
-                    }
-                }
-                let (finished, wake) = &*done;
-                if let Ok(mut finished) = finished.lock() { *finished = true; }
-                wake.notify_all();
-            });
-        }
         let reading = Arc::clone(&link);
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -1755,14 +1735,7 @@ impl StdioLink {
         // The child's reason is in the stderr pipe already when its stdout closes, but a separate
         // reader drains it. Let that reader finish so a refusal is not reported as a bare exit;
         // a descendant holding the pipe open must not hold the chat's failure notice forever.
-        let (done, wake) = &*self.stderr_done;
-        if let Ok(finished) = done.lock()
-            && !*finished
-        {
-            let _ = wake.wait_timeout(finished, STDERR_GRACE);
-        }
-        let reason = self.stderr.lock().map(|tail| tail.trim().to_string()).unwrap_or_default();
-        let message = if reason.is_empty() { detail.to_string() } else { format!("{detail}: {reason}") };
+        let message = match self.stderr.reason(STDERR_GRACE) { Some(reason) => format!("{detail}: {reason}"), None => detail.to_string() };
         if let Ok(mut answered) = self.calls.answered.lock() {
             for slot in answered.values_mut() {
                 if matches!(slot, PendingAnswer::Pending) { *slot = PendingAnswer::Gone(RpcError::new(&message)); }

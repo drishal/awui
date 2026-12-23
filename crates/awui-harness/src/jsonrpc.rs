@@ -17,6 +17,8 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::Notify;
 
+use crate::stderr_tail::StderrTail;
+
 /// One frame's longest allowed line: nothing either protocol sends comes near it, and an agent
 /// that writes more is failing rather than reporting.
 pub const MAX_FRAME_CHARS: usize = 4 * 1024 * 1024;
@@ -55,7 +57,8 @@ struct Pending {
 /// One child: requests out, notifications and requests in.
 pub struct Client {
     stdin: Mutex<Option<ChildStdin>>,
-    stderr: Mutex<Option<std::process::ChildStderr>>,
+    /// What the child says beside its protocol, for why it died.
+    stderr: StderrTail,
     child: Mutex<Option<Child>>,
     pending: Arc<Pending>,
     next_id: AtomicU64,
@@ -71,7 +74,7 @@ impl Client {
         args: &[String],
         cwd: &std::path::Path,
     ) -> std::io::Result<(Arc<Client>, tokio::sync::mpsc::UnboundedReceiver<In>)> {
-        Client::spawn_with_stderr(program, args, cwd, &[], false)
+        Client::spawn_watched(program, args, cwd, &[], |_| {})
     }
 
     /// The same, with variables this chat's child needs.
@@ -81,15 +84,15 @@ impl Client {
         cwd: &std::path::Path,
         env: &[(String, String)],
     ) -> std::io::Result<(Arc<Client>, tokio::sync::mpsc::UnboundedReceiver<In>)> {
-        Self::spawn_with_stderr(program, args, cwd, env, false)
+        Self::spawn_watched(program, args, cwd, env, |_| {})
     }
-    /// A specialized adapter may read its own child's stderr to catch a failed boot before RPC timeout.
-    pub fn spawn_with_stderr(
+    /// A specialized adapter may watch its own child's stderr to catch a failed boot before RPC timeout.
+    pub fn spawn_watched(
         program: &str,
         args: &[String],
         cwd: &std::path::Path,
         env: &[(String, String)],
-        stderr: bool,
+        on_stderr: impl FnMut(&str) + Send + 'static,
     ) -> std::io::Result<(Arc<Client>, tokio::sync::mpsc::UnboundedReceiver<In>)> {
         let mut command = Command::new(program);
         for (key, value) in env {
@@ -100,17 +103,17 @@ impl Client {
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(if stderr { Stdio::piped() } else { Stdio::null() });
+            .stderr(Stdio::piped());
         let mut child = awui_core::process::spawn_kept(command)?;
         let stdout = child.stdout.take();
         let stdin = child.stdin.take();
         let id_seed = rand::random::<u32>();
-        let stderr = child.stderr.take();
+        let stderr = child.stderr.take().map(|stderr| StderrTail::watch(stderr, on_stderr)).unwrap_or_default();
         let (frames, incoming) = tokio::sync::mpsc::unbounded_channel();
         let pending = Arc::new(Pending::default());
         let client = Arc::new(Client {
             stdin: Mutex::new(stdin),
-            stderr: Mutex::new(stderr),
+            stderr,
             child: Mutex::new(Some(child)),
             pending: Arc::clone(&pending),
             // Client strings remain separate from server-issued numeric approval ids. Numeric
@@ -150,7 +153,7 @@ impl Client {
             if let Some(answer) = answer {
                 return answer;
             }
-            if self.pending.closed.load(Ordering::SeqCst) { return Err(format!("{method} closed before the child answered")) }
+            if self.pending.closed.load(Ordering::SeqCst) { return Err(format!("the agent stopped before it answered {method}")) }
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             if left.is_zero() {
                 return Err(format!("{method} was not answered in {}s", timeout.as_secs()));
@@ -164,7 +167,7 @@ impl Client {
         Arc::new(Client {
             stdin: Mutex::new(None),
             child: Mutex::new(None),
-            stderr: Mutex::new(None),
+            stderr: StderrTail::default(),
             pending: Arc::new(Pending::default()),
             next_id: AtomicU64::new(1),
         })
@@ -181,9 +184,16 @@ impl Client {
         });
     }
 
-    /// The caller drains a requested stderr pipe; the ordinary transport discards it.
-    pub fn take_stderr(&self) -> Option<std::process::ChildStderr> {
-        self.stderr.lock().ok().and_then(|mut stderr| stderr.take())
+    /// Whether the child's output has ended, so no answer can come any more.
+    pub fn is_closed(&self) -> bool { self.pending.closed.load(Ordering::SeqCst) }
+
+    /// `message`, with the child's last words when it is gone: "stopped before it answered" alone says
+    /// nothing about why.
+    pub fn explained(&self, message: &str) -> String {
+        match self.is_closed().then(|| self.stderr.reason(crate::stderr_tail::GRACE)).flatten() {
+            Some(reason) => format!("{message} ({reason})"),
+            None => message.to_string(),
+        }
     }
 
     /// A response to one of the agent's own requests.

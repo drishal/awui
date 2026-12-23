@@ -844,7 +844,7 @@ async fn buffered_call(state: &GrokState, updates: &mut UnboundedReceiver<In>, m
 async fn drive(adapter: GrokAdapter, state: Arc<GrokState>, mut updates: UnboundedReceiver<In>, cwd: PathBuf, tool_env: Vec<(String, String)>, resume: Option<String>) {
     let init = match buffered_call(&state, &mut updates, "initialize", init_params(), READY).await {
         Ok(init) => init,
-        Err(error) => { state.ready_now(Some(format!("Grok did not answer initialize: {error}"))); return }
+        Err(error) => { state.ready_now(Some(state.client.explained(&format!("Grok did not answer initialize: {error}")))); return }
     };
     // Grok states `promptCapabilities` at the top level of initialize, not under agentCapabilities.
     let images = init.get("promptCapabilities").and_then(|caps| caps.get("image")).and_then(Value::as_bool) == Some(true)
@@ -860,7 +860,7 @@ async fn drive(adapter: GrokAdapter, state: Arc<GrokState>, mut updates: Unbound
     let method = if resume.is_some() { params["sessionId"] = json!(resume.clone().unwrap_or_default()); "session/load" } else { "session/new" };
     let result = match buffered_call(&state, &mut updates, method, params, READY).await {
         Ok(result) => result,
-        Err(error) => { state.ready_now(Some(format!("Grok started no session: {error}"))); return }
+        Err(error) => { state.ready_now(Some(state.client.explained(&format!("Grok started no session: {error}")))); return }
     };
     let native = resume.clone().or_else(|| result.get("sessionId").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
     if !grok_transcript::is_session_id(&native) { state.ready_now(Some("Grok did not name a session".into())); return }
@@ -910,9 +910,9 @@ async fn drive(adapter: GrokAdapter, state: Arc<GrokState>, mut updates: Unbound
     }
     if !state.disposed.load(Ordering::SeqCst) {
         state.answer_all();
-        let error = "Grok stopped unexpectedly";
-        if state.turn_open.load(Ordering::SeqCst) { state.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:error.into() }); state.complete_turn(); }
-        state.send(HarnessEvent::Fatal { message:error.into() });
+        let error = state.client.explained("Grok stopped unexpectedly");
+        if state.turn_open.load(Ordering::SeqCst) { state.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:error.clone() }); state.complete_turn(); }
+        state.send(HarnessEvent::Fatal { message:error });
     }
 }
 

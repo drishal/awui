@@ -1020,7 +1020,7 @@ mod tests {
     fn a_pi_child_that_ends_on_its_own_names_its_exit_status() {
         let scratch = crate::testing::Scratch::new("pi-exit");
         let env = vec![("PATH".to_string(), std::env::var("PATH").unwrap_or_default())];
-        let (rpc, stdout) = PiRpc::spawn("sh", &["-c".to_string(), "exit 7".to_string()], &scratch.path, &env).unwrap();
+        let (rpc, stdout) = PiRpc::spawn("sh", &["-c".to_string(), "echo 'no such model' >&2; exit 7".to_string()], &scratch.path, &env).unwrap();
         let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let adapter = PiAdapter::with_parts("pi", "Pi", "sh".into(), vec![], Default::default(), None);
         adapter.spawn_reader(&rpc, stdout, &Arc::new(Mutex::new(crate::pi_events::PiFold::default())), events);
@@ -1033,7 +1033,7 @@ mod tests {
             }
         };
         match event {
-            HarnessEvent::Fatal { message } => assert!(message.contains("exit status 7"), "{message}"),
+            HarnessEvent::Fatal { message } => assert_eq!(message, "pi stopped unexpectedly (exit status 7: no such model)"),
             other => panic!("expected a fatal stop, got {other:?}"),
         }
     }
