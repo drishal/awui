@@ -450,7 +450,7 @@ async fn entries_of(row: &SessionRowView) -> (Option<Vec<awui_core::chat_search:
     };
     let cwd = PathBuf::from(&row.cwd);
     let native_id = row.native_id.clone();
-    match tokio::task::spawn_blocking(move || adapter.history(&cwd, &native_id)).await {
+    match tokio::task::spawn_blocking(move || adapter.search_history(&cwd, &native_id)).await {
         Ok(items) => {
             let model = assistant_model(&items);
             (Some(search_entries(&items)), model, false)

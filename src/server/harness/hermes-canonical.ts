@@ -91,6 +91,10 @@ function projectSnapshot(snapshot: Obj): Obj[] {
   });
 }
 
+/** The most rows one transcript read asks for, and holds. A longer chat keeps its newest. */
+const TRANSCRIPT_PAGE = 500;
+const TRANSCRIPT_ROWS = 4000;
+
 /** A `prompt.submit`'s stdio-dialect edit keys, which the canonical wire does its own way. */
 function truncateTarget(params: Obj): number | null {
   return num(params.truncate_before_row_id);
@@ -257,16 +261,49 @@ export class CanonicalChatLink implements GatewayLink {
   }
 
   /**
-   * `session.history` is the stdio dialect's read; this wire projects the same rows on
-   * create/resume ("resuming a live session attaches another event subscriber"), so the
-   * snapshot is the history.
+   * `session.history` is the stdio dialect's read. On this wire it is `session.transcript`: Hermes's
+   * own display rows, what a compaction folded away included, read without attaching to the session.
+   * A gateway from before that method projects the rows it still holds on a resume.
    */
   private async history(sessionId: string): Promise<Obj> {
     // The held session's durable id when this link has one, else the caller's: a read of a
     // session this connection has not opened yet (the adapter's readTranscript).
-    await this.resume(this.session?.storedId || sessionId);
+    const held = this.session;
+    const target = held?.storedId || sessionId;
+    try {
+      const { rows, partial } = await this.transcript(target);
+      return { messages: rows, partial, info: this.info };
+    } catch (error) {
+      if (!(error instanceof HermesRpcError)) throw error;
+      const reason = (isObj(error.data) && str(error.data.reason)) || error.message;
+      if (reason !== "unknown_method" && error.code !== -32601 && !(held && reason === "not_found")) throw error;
+    }
+    await this.resume(target);
     return { messages: this.rows ?? [], info: this.info };
   }
+
+  /** `session.transcript`, newest page first and put back in reading order; `partial` when older rows were left out. */
+  private async transcript(sessionId: string): Promise<{ rows: Obj[]; partial: boolean }> {
+    let pages: Obj[][] = [];
+    let held = 0;
+    let cursor = "";
+    let resets = 0;
+    do {
+      const page = await this.socket.request<Obj>("session.transcript", { session_id: sessionId, order: "latest", limit: TRANSCRIPT_PAGE, ...(cursor ? { cursor } : {}) });
+      // The conversation was rewritten under the cursor: this page starts the read over.
+      if (page?.reset === true) {
+        if (++resets > 3) throw new Error("the conversation kept changing while it was read");
+        pages = [];
+        held = 0;
+      }
+      const rows = (Array.isArray(page?.rows) ? page.rows : []).filter(isObj);
+      held += rows.length;
+      pages.push(rows);
+      cursor = str(page?.next_cursor);
+    } while (cursor && held < TRANSCRIPT_ROWS && pages.length <= TRANSCRIPT_ROWS);
+    return { rows: pages.reverse().flat(), partial: cursor !== "" };
+  }
+
   /** Take a canonical snapshot as the stdio create/resume answer, keeping its fences. */
   private adopt(snapshot: Obj): Obj {
     const sessionId = str(snapshot.session_id);
@@ -310,15 +347,22 @@ export class CanonicalChatLink implements GatewayLink {
    * admitted submission with a client-minted input id.
    */
   private async submit(params: Obj): Promise<Obj> {
-    const session = this.require();
+    let session = this.require();
     let target = truncateTarget(params);
     if (target === null && params.truncate_before_user_ordinal !== undefined) {
       // The stdio dialect cuts by turn number; the canonical wire rewinds to a row.
       const rows = ((await this.history(session.sessionId)) as { messages?: unknown }).messages;
       const users = (Array.isArray(rows) ? rows : []).filter(isObj).filter((row) => row.role === "user");
       target = num(users[num(params.truncate_before_user_ordinal) ?? 0]?.row_id);
+      // Submitting without the cut would add a second prompt where one was to be replaced.
+      if (target === null) throw new Error("That message is no longer in the session");
     }
-    if (target !== null) await this.mutate("rewind", { target_message_id: target }, true);
+    if (target !== null) {
+      // Reading the transcript attaches to nothing, so the fences the cut is checked against are asked for here.
+      await this.resume(session.storedId);
+      session = this.require();
+      await this.mutate("rewind", { target_message_id: target }, true);
+    }
     // The receipt fences the queued prompt, which the owner may only later start.
     const receipt = await this.socket.request<Obj>("prompt.submit", {
       session_id: session.sessionId,

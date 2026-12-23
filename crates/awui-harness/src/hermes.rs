@@ -35,6 +35,8 @@ const ENDPOINT_TTL: Duration = Duration::from_secs(15);
 /// How long discovery waits out an owner that says it is `starting`, as that owner's clients do.
 const STARTING_WAIT: Duration = Duration::from_secs(4);
 const STORED_TRANSCRIPT_ROWS: usize = 4000;
+/// How long opening a page waits for the gateway's transcript before it shows the store's rows.
+const GATEWAY_READ_WAIT: Duration = Duration::from_secs(5);
 /// Where a stored session is not a person's chat in a folder: a child's, scheduled runs, and the messaging platforms
 /// (Hermes's own `_PROJECT_TREE_EXCLUDED_SOURCES`).
 const NOT_CHATS: &str = "'subagent','cron','kanban','oneshot','telegram','discord','slack','teams','mattermost','matrix','signal','whatsapp',\
@@ -285,6 +287,25 @@ fn tool_output(result: &Value) -> String {
     }
 }
 
+/// The user rows Hermes writes itself: a finished background process, a delegation's results, a turn it picked up
+/// again. They read as notices, and are never counted as something the person typed.
+const MACHINE_KINDS: [&str; 5] = ["process_complete", "async_delegation_complete", "internal_notification", "auto_continue", "model_switch"];
+
+/// Whether a transcript row is a prompt the page shows as the person's own.
+fn is_prompt(row: &Value) -> bool {
+    row.get("role").and_then(Value::as_str) == Some("user") && !str_of(row.get("text")).is_empty()
+        && !row.get("display_kind").and_then(Value::as_str).is_some_and(|kind| MACHINE_KINDS.contains(&kind))
+}
+
+/// A prompt as the page was given it: its row id and its time. A compaction writes the rows it keeps
+/// again under new ids, and the time is what stays.
+type ShownPrompt = (i64, f64);
+
+fn shown_prompts(messages: &[Value]) -> Vec<ShownPrompt> {
+    messages.iter().filter(|row| is_prompt(row))
+        .map(|row| (row.get("row_id").and_then(Value::as_i64).unwrap_or(-1), num_of(row.get("timestamp")).unwrap_or(0.0))).collect()
+}
+
 /// One stored row as Pi-shaped messages, the shape `history::messages_items` folds.
 fn row_messages(row: &Value) -> Vec<Value> {
     let at = num_of(row.get("timestamp")).map(|seconds| (seconds * 1000.0).round() as i64);
@@ -300,8 +321,11 @@ fn row_messages(row: &Value) -> Vec<Value> {
     match str_of(row.get("role")).as_str() {
         "user" => {
             let text = str_of(row.get("text"));
-            if text.is_empty() { Vec::new() } else { vec![with(json!({ "role": "user", "content": text }))] }
+            if text.is_empty() { return Vec::new() }
+            if !is_prompt(row) { return vec![with(json!({ "role": "custom", "customType": row.get("display_kind"), "content": text, "display": true }))] }
+            vec![with(json!({ "role": "user", "content": text }))]
         }
+        "system" if row.get("row_kind").and_then(Value::as_str) == Some("compaction") => vec![with(json!({ "role": "compactionSummary" }))],
         "assistant" => {
             let text = str_of(row.get("text"));
             let thinking = str_of(row.get("reasoning"));
@@ -355,17 +379,21 @@ fn prompt_text(text: &str, kind: &str) -> Option<String> {
     Some(text.to_string())
 }
 
-/// The gateway's row for the prompt this chat shows as `turn`. `stored` holds the row ids of the
-/// prompts the page was opened with: the gateway's own list can be longer (what a compaction folded
-/// away is still in it), so counting from its start would cut the wrong conversation.
-fn prompt_row<'a>(users: &'a [Value], stored: &[i64], turn: usize) -> Option<&'a Value> {
+/// The gateway's row for the prompt this chat shows as `turn`. `shown` holds the prompts the page was
+/// opened with: the gateway's own list can start elsewhere (what a compaction folded away, or a long
+/// chat's oldest rows), so counting from its start would cut the wrong conversation.
+fn prompt_row<'a>(users: &'a [Value], shown: &[ShownPrompt], turn: usize) -> Option<&'a Value> {
     let turn = turn.max(1);
-    let Some(last) = stored.last() else { return users.get(turn - 1) };
+    let Some(last) = shown.last() else { return users.get(turn - 1) };
     let row_of = |row: &Value| row.get("row_id").and_then(Value::as_i64);
     // A gateway that names no rows can only be counted.
     if users.iter().all(|row| row_of(row).is_none()) { return users.get(turn - 1) }
-    let (row, past) = stored.get(turn - 1).map_or((last, turn - stored.len().min(turn)), |row| (row, 0));
-    users.get(users.iter().position(|user| row_of(user) == Some(*row))? + past)
+    let ((id, at), past) = shown.get(turn - 1).map_or((last, turn - shown.len().min(turn)), |row| (row, 0));
+    let found = users.iter().position(|user| row_of(user) == Some(*id)).or_else(|| {
+        let mut same = users.iter().enumerate().filter(|(_, user)| *at > 0.0 && num_of(user.get("timestamp")) == Some(*at));
+        same.next().filter(|_| same.next().is_none()).map(|(index, _)| index)
+    })?;
+    users.get(found + past)
 }
 
 /// Stored transcript rows (`role`/`text`/`reasoning`/`tool`) as display items.
@@ -475,7 +503,8 @@ struct Core {
     context: Option<Value>,
     todos: Vec<TodoItem>,
     /// The row ids of the prompts the stored transcript showed when this chat was opened.
-    stored_prompts: Vec<i64>,
+    /// The prompts the page was opened with, which its turn numbers count from.
+    shown_prompts: Vec<ShownPrompt>,
     models: Option<Vec<Value>>,
     user_defined: std::collections::BTreeSet<String>,
     picked: Option<String>,
@@ -502,7 +531,7 @@ impl Default for Core {
             usage: None,
             metered: None,
             context: None,
-            stored_prompts: Vec::new(),
+            shown_prompts: Vec::new(),
             todos: Vec::new(),
             models: None,
             user_defined: Default::default(),
@@ -687,9 +716,9 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                 None => link.request("session.create", json!({ "cwd": cwd, "source": "webui" })).map_err(|error| error.message)?,
             };
             if let Some(id) = &resume {
-                let prompts = self.adapter.stored_messages(Path::new(&cwd), id).unwrap_or_default().iter()
-                    .filter(|row| row["role"] == "user").filter_map(|row| row.get("row_id").and_then(Value::as_i64)).collect();
-                if let Ok(mut core) = self.core.lock() { core.stored = Some(id.clone()); core.stored_prompts = prompts; }
+                let shown = self.adapter.shown.lock().ok().and_then(|shown| shown.get(id).cloned());
+                let prompts = shown.unwrap_or_else(|| shown_prompts(&self.adapter.stored_messages(Path::new(&cwd), id).unwrap_or_default()));
+                if let Ok(mut core) = self.core.lock() { core.stored = Some(id.clone()); core.shown_prompts = prompts; }
             }
             self.apply_snapshot(&snapshot);
             if link.attached()
@@ -1364,12 +1393,16 @@ impl LiveChat for HermesChat {
         let Some(id) = self.runtime() else { return false };
         let history = match self.request("session.history", json!({ "session_id": id })) {
             Ok(history) => history,
-            Err(_) => return false,
+            Err(error) => { self.notice(NoticeLevel::Error, error.message); return false }
         };
-        let users: Vec<Value> = history.get("messages").and_then(Value::as_array).into_iter().flatten()
-            .filter(|row| row.get("role").and_then(Value::as_str) == Some("user")).cloned().collect();
-        let stored = self.core.lock().map(|core| core.stored_prompts.clone()).unwrap_or_default();
-        let Some(target) = prompt_row(&users, &stored, turn as usize) else { return false };
+        let users: Vec<Value> = history.get("messages").and_then(Value::as_array).into_iter().flatten().filter(|row| is_prompt(row)).cloned().collect();
+        let shown = self.core.lock().map(|core| core.shown_prompts.clone()).unwrap_or_default();
+        // With older rows left out and nothing to line the page up by, a count would name another prompt.
+        let uncounted = shown.is_empty() && history.get("partial").and_then(Value::as_bool) == Some(true);
+        let Some(target) = prompt_row(&users, &shown, turn as usize).filter(|_| !uncounted) else {
+            self.notice(NoticeLevel::Error, "That message is no longer in the session");
+            return false;
+        };
         let uploads = match images.iter().map(Self::attachment_upload).collect::<Result<Vec<_>, _>>() {
             Ok(uploads) => uploads,
             Err(error) => { self.notice(NoticeLevel::Error, error); return false }
@@ -1388,7 +1421,7 @@ impl LiveChat for HermesChat {
         if turn == 1 { params["confirm_empty_truncate"] = json!(true) }
         match self.request("prompt.submit", params) {
             Ok(_) => {
-                if let Ok(mut core) = self.core.lock() { core.stored_prompts.truncate(turn.saturating_sub(1) as usize) }
+                if let Ok(mut core) = self.core.lock() { core.shown_prompts.truncate(turn.saturating_sub(1) as usize) }
                 self.emit(HarnessEvent::UserMessage { text, image_count: (!images.is_empty()).then_some(images.len() as u32), images, source: None, interjected: false });
                 true
             }
@@ -1453,9 +1486,11 @@ impl LiveChat for HermesChat {
 
     fn history(&self) -> Vec<Value> {
         let Some(id) = self.runtime() else { return Vec::new() };
-        self.request("session.history", json!({ "session_id": id })).ok()
-            .map(|result| transcript_items(result.get("messages").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])))
-            .unwrap_or_default()
+        let Ok(mut result) = self.request("session.history", json!({ "session_id": id })) else { return Vec::new() };
+        let mut messages = result.get_mut("messages").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
+        let stored = self.core.lock().ok().and_then(|core| core.stored.clone()).unwrap_or(id);
+        self.adapter.fill_outputs(&stored, &mut messages);
+        transcript_items(&messages)
     }
 
     fn usage(&self) -> Option<Value> {
@@ -1840,6 +1875,8 @@ pub struct HermesAdapter {
     direct: bool,
     verdict: Arc<Mutex<Option<(Instant, String, GatewayVerdict)>>>,
     attach_support: Mutex<Option<bool>>,
+    /// The prompts each session's page was last given, which its chat's edits are counted from.
+    shown: Arc<Mutex<HashMap<String, Vec<ShownPrompt>>>>,
 }
 
 impl HermesAdapter {
@@ -1861,6 +1898,7 @@ impl HermesAdapter {
             direct: false,
             verdict: Arc::new(Mutex::new(None)),
             attach_support: Mutex::new(None),
+            shown: Arc::default(),
         }
     }
 
@@ -2040,9 +2078,9 @@ impl HermesAdapter {
         Ok((self.program.clone(), self.args.clone()))
     }
 
-    /// A chat with no gateway behind it yet: what `open` connects, and what a model listing asks through.
-    fn unopened(&self, events: tokio::sync::mpsc::UnboundedSender<HarnessEvent>, deferred: bool) -> Arc<HermesChat> {
-        let adapter = Arc::new(HermesAdapter {
+    /// This adapter for work that outlives the call: the same home, discovery and shown prompts.
+    fn shared(&self) -> Arc<HermesAdapter> {
+        Arc::new(HermesAdapter {
             id: self.id.clone(),
             display_name: self.display_name.clone(),
             launcher: self.launcher.clone(),
@@ -2055,7 +2093,13 @@ impl HermesAdapter {
             direct: self.direct,
             verdict: self.verdict.clone(),
             attach_support: Mutex::new(None),
-        });
+            shown: self.shown.clone(),
+        })
+    }
+
+    /// A chat with no gateway behind it yet: what `open` connects, and what a model listing asks through.
+    fn unopened(&self, events: tokio::sync::mpsc::UnboundedSender<HarnessEvent>, deferred: bool) -> Arc<HermesChat> {
+        let adapter = self.shared();
         Arc::new(HermesChat {
             link: Mutex::new(None),
             core: Mutex::new(Core::default()),
@@ -2255,8 +2299,21 @@ impl Adapter for HermesAdapter {
         rows
     }
 
+    /// Hermes's own transcript when its gateway is up; else what the store's rows say on their own.
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
-        self.stored_transcript(cwd, native_id).unwrap_or_default()
+        // The gateway finds a session by id alone, so the folder is checked here.
+        if !self.stored_here(cwd, native_id) { return Vec::new() }
+        let messages = match self.gateway_messages(native_id) {
+            Some(mut messages) => { self.fill_outputs(native_id, &mut messages); messages }
+            None => self.stored_messages(cwd, native_id).unwrap_or_default(),
+        };
+        if let Ok(mut shown) = self.shown.lock() { shown.insert(native_id.to_string(), shown_prompts(&messages)); }
+        transcript_items(&messages)
+    }
+
+    /// Every saved chat is read for a search, so it takes the store's rows and never dials for each.
+    fn search_history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
+        self.stored_messages(cwd, native_id).map(|messages| transcript_items(&messages)).unwrap_or_default()
     }
 
     fn stored_title(&self, _cwd: &Path, native_id: &str) -> Option<String> {
@@ -2360,17 +2417,70 @@ impl HermesAdapter {
         }).collect()
     }
 
-    /// A session's rows from the home's `state.db`, as the gateway's own projection would show
-    /// them; `None` when the store has no such session for this folder.
-    fn stored_transcript(&self, cwd: &Path, native_id: &str) -> Option<Vec<Value>> {
-        self.stored_messages(cwd, native_id).map(|messages| transcript_items(&messages))
+    /// Whether the store has this session, and in this folder.
+    fn stored_here(&self, cwd: &Path, native_id: &str) -> bool {
+        sqlite_json(&self.home().join("state.db"), &format!("SELECT cwd FROM sessions WHERE id = '{}'", escape(native_id)))
+            .and_then(|rows| rows.into_iter().next())
+            .is_some_and(|session| { let folder = str_of(session.get("cwd")); folder.is_empty() || Path::new(&folder) == cwd })
     }
 
-    fn stored_messages(&self, cwd: &Path, native_id: &str) -> Option<Vec<Value>> {
+    /// The running gateway's transcript of a session, read without attaching to it. `None` when none serves this home,
+    /// it does not know the session, or it takes longer than a page should wait. A read never starts a gateway.
+    fn gateway_messages(&self, native_id: &str) -> Option<Vec<Value>> {
+        if self.direct { return None }
+        let (reader, id) = (self.shared(), native_id.to_string());
+        let (answer, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let home = reader.home();
+            // Twice, because an owner can be replaced between its answer and the dial.
+            for attempt in 0..2 {
+                let Some(endpoint) = reader.endpoint(&home, attempt > 0) else { return };
+                let Ok(link) = gateway_ticket(&home, &endpoint).and_then(|ticket| CanonicalLink::open(&endpoint, &ticket)) else {
+                    reader.forget_verdict();
+                    continue;
+                };
+                let read = link.ready().ok().and_then(|_| link.request("session.history", json!({ "session_id": id })).ok());
+                let _ = answer.send(read.and_then(|mut result| result.get_mut("messages").and_then(Value::as_array_mut).map(std::mem::take)));
+                link.kill();
+                return;
+            }
+        });
+        answered.recv_timeout(GATEWAY_READ_WAIT).ok().flatten()
+    }
+
+    /// The gateway's transcript leaves a tool's output out (only edits and questions keep theirs). It is looked up in the
+    /// store by the call's id and time, across the sessions a compaction split this conversation into.
+    fn fill_outputs(&self, native_id: &str, messages: &mut [Value]) {
+        let missing = |row: &Value| row.get("role").and_then(Value::as_str) == Some("tool") && row.get("content").is_none() && row.get("result").is_none() && !str_of(row.get("tool_call_id")).is_empty();
+        if !messages.iter().any(missing) { return }
         let file = self.home().join("state.db");
-        let session = sqlite_json(&file, &format!("SELECT cwd, title FROM sessions WHERE id = '{}'", escape(native_id)))?.into_iter().next()?;
-        let folder = str_of(session.get("cwd"));
-        if !folder.is_empty() && Path::new(&folder) != cwd { return None }
+        let id = escape(native_id);
+        let lineage = format!("WITH RECURSIVE up(id, parent) AS (SELECT id, parent_session_id FROM sessions WHERE id = '{id}' \
+            UNION SELECT s.id, s.parent_session_id FROM sessions s JOIN up ON s.id = up.parent), \
+            line(id) AS (SELECT id FROM up UNION SELECT s.id FROM sessions s JOIN line ON s.parent_session_id = line.id WHERE COALESCE(s.source, '') != 'subagent') \
+            SELECT tool_call_id, timestamp, content FROM messages WHERE session_id IN (SELECT id FROM line) AND role = 'tool' ORDER BY id");
+        // A store from before these columns has only the session itself.
+        let Some(rows) = sqlite_json(&file, &lineage)
+            .or_else(|| sqlite_json(&file, &format!("SELECT tool_call_id, timestamp, content FROM messages WHERE session_id = '{id}' AND role = 'tool' ORDER BY id"))) else { return };
+        let mut by_call: HashMap<String, Vec<(Option<f64>, Value)>> = HashMap::new();
+        for mut row in rows {
+            let content = row.get_mut("content").map(Value::take).unwrap_or(Value::Null);
+            by_call.entry(str_of(row.get("tool_call_id"))).or_default().push((num_of(row.get("timestamp")), content));
+        }
+        for row in messages.iter_mut().filter(|row| missing(row)) {
+            let Some(found) = by_call.get(&str_of(row.get("tool_call_id"))) else { continue };
+            let at = num_of(row.get("timestamp"));
+            // A provider can use one call id twice; without the same time, only an id used once is this call's.
+            let same = found.iter().find(|(time, _)| time.is_some() && *time == at).or_else(|| found.first().filter(|first| found.iter().all(|other| other.1 == first.1)));
+            if let Some((_, content)) = same { row["content"] = content.clone() }
+        }
+    }
+
+    /// A session's rows from the home's `state.db`, read as near to the gateway's own projection as its rows alone allow;
+    /// `None` when the store has no such session for this folder.
+    fn stored_messages(&self, cwd: &Path, native_id: &str) -> Option<Vec<Value>> {
+        if !self.stored_here(cwd, native_id) { return None }
+        let file = self.home().join("state.db");
         let select = |extra: &str| sqlite_json(&file, &format!("SELECT id, role, content, tool_name, tool_call_id, tool_calls, reasoning, timestamp{extra} FROM messages WHERE session_id = '{}' AND active = 1 ORDER BY id LIMIT {STORED_TRANSCRIPT_ROWS}", escape(native_id)));
         // An older store has no display column.
         let rows = select(", display_kind").or_else(|| select(""))?;
@@ -2403,6 +2513,7 @@ impl HermesAdapter {
             }
             let call = calls.get(&str_of(row.get("tool_call_id")));
             let mut message = json!({ "role": role });
+            if !kind.is_empty() { message["display_kind"] = json!(kind) }
             if let Some(text) = content.as_ref().and_then(Value::as_str).filter(|text| !text.is_empty()) { message["text"] = json!(text) }
             if let Some(content) = content { message["content"] = content }
             let name = call.map(|(name, _)| name.clone()).or_else(|| row.get("tool_name").and_then(Value::as_str).map(str::to_string));
@@ -3024,12 +3135,15 @@ mod tests {
     #[test]
     fn a_rewind_finds_the_prompt_the_page_shows() {
         let users: Vec<Value> = [3, 9, 20, 31, 40].iter().map(|id| json!({ "row_id": id })).collect();
-        let row = |stored: &[i64], turn| prompt_row(&users, stored, turn).and_then(|row| row["row_id"].as_i64());
+        let row = |shown: &[i64], turn| prompt_row(&users, &shown.iter().map(|id| (*id, 0.0)).collect::<Vec<_>>(), turn).and_then(|row| row["row_id"].as_i64());
         assert_eq!((row(&[], 1), row(&[], 6)), (Some(3), None), "a chat begun here shows every row");
         assert_eq!((row(&[20, 31], 1), row(&[20, 31], 2)), (Some(20), Some(31)), "what a compaction folded away is not counted");
         assert_eq!((row(&[20, 31], 3), row(&[20, 31], 4)), (Some(40), None), "a prompt sent since follows the stored ones");
         assert_eq!(row(&[77], 1), None, "a row the gateway does not know is refused, not guessed");
-        assert!(prompt_row(&[json!({"text": "a"})], &[20], 1).is_some(), "a gateway that names no rows is counted");
+        assert!(prompt_row(&[json!({"text": "a"})], &[(20, 0.0)], 1).is_some(), "a gateway that names no rows is counted");
+        let kept = [json!({"row_id": 88, "timestamp": 5.5}), json!({"row_id": 89, "timestamp": 6.5}), json!({"row_id": 90, "timestamp": 6.5})];
+        assert_eq!(prompt_row(&kept, &[(3, 5.5)], 1).unwrap()["row_id"], 88, "a compaction gave the prompt a new row; its time is the same");
+        assert!(prompt_row(&kept, &[(3, 6.5)], 1).is_none(), "a time two prompts share names neither");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3382,6 +3496,101 @@ mod attach_tests {
         let calls = canonical_calls(&owner);
         let create = calls.iter().find(|call| str_of(call.get("name")) == "session.create").expect("a canonical create over the grant");
         assert_eq!(str_of(create.get("params").and_then(|params| params.get("source"))), "gui");
+        chat.dispose("Closed by user");
+    }
+
+    const STORED: &str = "20261002_120000_fake1";
+
+    /// The home's store: the chat, the session a compaction split off it, and one tool result in each.
+    fn store(owner: &Owner) {
+        let store = rusqlite::Connection::open(owner.home.join("state.db")).unwrap();
+        store.execute_batch(&format!(r#"
+            CREATE TABLE sessions (id TEXT, title TEXT, cwd TEXT, source TEXT, parent_session_id TEXT);
+            CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, tool_name TEXT, tool_call_id TEXT, tool_calls TEXT, reasoning TEXT, timestamp REAL, active INTEGER, display_kind TEXT);
+            INSERT INTO sessions VALUES ('{STORED}','Saved','{home}','gui',NULL), ('later','','{home}','gui','{STORED}');
+            INSERT INTO messages VALUES (1,'{STORED}','tool','old output','read_file','c1',NULL,NULL,1782159000.1239579,0,NULL), (2,'{STORED}','tool','same id, another call','read_file','c1',NULL,NULL,9.0,0,NULL),
+                (30,'{STORED}','user','kept by the store',NULL,NULL,NULL,NULL,5.0,1,NULL), (31,'later','tool','{{"output":"new output","exit_code":0}}','terminal','c2',NULL,NULL,6.5,1,NULL);
+        "#, home = owner.home.display())).unwrap();
+    }
+
+    fn rows(second: i64) -> Value {
+        json!([
+            { "row_kind": "message", "role": "user", "text": "before the compaction", "row_id": 3, "timestamp": 1.0 },
+            { "row_kind": "message", "role": "tool", "name": "read_file", "tool_call_id": "c1", "args": { "path": "a.txt" }, "timestamp": 1782159000.1239579 },
+            { "row_kind": "message", "role": "assistant", "text": "read it", "row_id": 5, "timestamp": 3.0 },
+            { "row_kind": "compaction", "role": "system", "text": "what was said", "compacted_messages": 3, "row_id": 9, "timestamp": 4.0 },
+            { "row_kind": "message", "role": "user", "text": "[IMPORTANT: Background process ended]", "display_kind": "process_complete", "row_id": 10, "timestamp": 4.5 },
+            { "row_kind": "message", "role": "user", "text": "after it", "row_id": second, "timestamp": 5.0 },
+            { "row_kind": "message", "role": "tool", "name": "terminal", "tool_call_id": "c2", "args": { "command": "ls" }, "timestamp": 6.5 },
+        ])
+    }
+
+    /// The page is Hermes's own transcript, every page of it, with the outputs it leaves out filled in; and reading it attaches to nothing.
+    #[test]
+    fn a_saved_chat_opens_on_the_gateways_whole_transcript() {
+        let scratch = crate::testing::Scratch::new("hermes-transcript-rows");
+        let file = scratch.path.join("rows.json");
+        std::fs::write(&file, json!({ "rows": rows(12), "page": 2, "resetAt": 3 }).to_string()).unwrap();
+        let Some(owner) = owner("hermes-transcript", &[("FAKE_HERMES_TRANSCRIPT", file.to_str().unwrap())]) else { return };
+        store(&owner);
+        let adapter = adapter_for(&owner);
+        let items = adapter.history(&owner.home, STORED);
+        let shown: Vec<_> = items.iter().map(|item| (str_of(item.get("kind")), str_of(item.get("text").or_else(|| item.get("output"))))).collect();
+        let shown: Vec<_> = shown.iter().map(|(kind, text)| (kind.as_str(), text.as_str())).collect();
+        assert_eq!(shown, [("user", "before the compaction"), ("tool", "old output"), ("assistant", "read it"), ("notice", "Earlier conversation was compacted"),
+            ("notice", "[IMPORTANT: Background process ended]"), ("user", "after it"), ("tool", "new output")]);
+        assert_eq!(items[4]["title"], "Process complete");
+        let sent = names(&canonical_calls(&owner));
+        assert!(sent.iter().filter(|name| *name == "session.transcript").count() > 3 && !sent.iter().any(|name| name == "session.resume"), "{sent:?}");
+        assert!(adapter.history(Path::new("/srv/other"), STORED).is_empty(), "another folder's chat is not this one's to open");
+        assert_eq!(adapter.search_history(&owner.home, STORED).len(), 1, "a search reads the store and dials nothing");
+        assert_eq!(names(&canonical_calls(&owner)), sent);
+    }
+
+    #[test]
+    fn a_saved_chat_still_opens_when_no_gateway_has_the_transcript() {
+        let Some(mut owner) = owner("hermes-old-gateway", &[("FAKE_HERMES_NO_TRANSCRIPT", "1")]) else { return };
+        store(&owner);
+        let adapter = adapter_for(&owner);
+        // An older gateway: the rows it projects on a resume (this one has none).
+        assert!(adapter.history(&owner.home, STORED).is_empty());
+        assert!(names(&canonical_calls(&owner)).iter().any(|name| name == "session.resume"));
+        assert!(until(|| names(&canonical_calls(&owner)).iter().any(|name| name == "session.detach"), 5_000), "a read leaves no viewer behind");
+        let _ = owner.child.kill();
+        let _ = owner.child.wait();
+        adapter.forget_verdict();
+        let items = adapter.history(&owner.home, STORED);
+        assert_eq!(items[0]["text"], "kept by the store", "no gateway at all: the store's rows");
+    }
+
+    /// The prompt edited is the one the page shows, though a compaction has since written its row again and Hermes's own notes sit between.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_edit_after_a_compaction_cuts_at_the_prompt_the_page_shows() {
+        let scratch = crate::testing::Scratch::new("hermes-edit-rows");
+        let file = scratch.path.join("rows.json");
+        std::fs::write(&file, json!({ "rows": rows(12) }).to_string()).unwrap();
+        let Some(owner) = owner("hermes-edit", &[("FAKE_HERMES_TRANSCRIPT", file.to_str().unwrap())]) else { return };
+        store(&owner);
+        let adapter = adapter_for(&owner);
+        let history = adapter.history(&owner.home, STORED);
+        let workspace = awui_core::workspaces::WorkspaceInfo { id: "w".to_string(), path: owner.home.to_string_lossy().to_string(), name: "w".to_string(), direnv: None };
+        let (chat, _) = crate::chats::Chats::new().attach_or_create(&adapter, workspace, STORED, history, None);
+        assert!(until(|| names(&canonical_calls(&owner)).iter().any(|name| name == "config.set"), 15_000));
+        assert!(until(|| chat.status() == crate::chats::Status::Idle, 15_000), "the chat is up");
+        std::fs::write(&file, json!({ "rows": rows(40) }).to_string()).unwrap();
+        chat.rewind(2, "after it, reworded", Vec::new()).await.unwrap();
+        let calls = canonical_calls(&owner);
+        let cut = calls.iter().position(|call| str_of(call.get("name")) == "session.mutate").expect("a rewind");
+        assert_eq!(calls[cut]["params"]["payload"], json!({ "target_message_id": 40 }));
+        let read = names(&calls).iter().rposition(|name| name == "session.transcript").unwrap();
+        assert!(names(&calls[read..cut]).iter().any(|name| name == "session.resume"), "the fences are asked for right before the cut");
+        // A prompt the gateway no longer has cuts nothing and sends nothing.
+        assert!(until(|| chat.status() == crate::chats::Status::Idle, 15_000));
+        std::fs::write(&file, json!({ "rows": [] }).to_string()).unwrap();
+        let before = names(&canonical_calls(&owner)).iter().filter(|name| *name == "prompt.submit").count();
+        assert!(chat.rewind(1, "gone", Vec::new()).await.is_err());
+        let after = names(&canonical_calls(&owner));
+        assert_eq!((after.iter().filter(|name| *name == "prompt.submit").count(), after.iter().filter(|name| *name == "session.mutate").count()), (before, 1));
         chat.dispose("Closed by user");
     }
 

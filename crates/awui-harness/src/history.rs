@@ -159,6 +159,11 @@ fn project_line(entry: &serde_json::Map<String, Value>, kind: &str) -> Projectio
                 // A harness whose own list keeps what stood before its compaction (OpenCode): the notice, nothing dropped.
                 "compactionSummary" => Projection::Items(vec![Item::Notice { id: String::new(), title: None, text: "Earlier conversation was compacted".to_string(), detail: None, format: None, at }]),
                 "branchSummary" => Projection::Items(vec![Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at }]),
+                "custom" => Projection::Custom {
+                    kind: message.get("customType").and_then(Value::as_str).map(str::to_string),
+                    text: text_of(message.get("content"), false), details: message.get("details").cloned(),
+                    display: message.get("display").and_then(Value::as_bool) == Some(true), at,
+                },
                 "toolResult" => {
                     let output = text_of(message.get("content"), true);
                     let details = message.get("details").cloned();

@@ -373,7 +373,11 @@ describe("a Hermes home whose gateway is running", () => {
     expect(canonical().filter((call) => call.name === "session.detach").every((call) => call.params.end_reason === undefined)).toBe(true);
   });
 
-  it("shows a resumed transcript when the gateway returns stored rows, not display text", async () => {
+  it("shows a resumed transcript with the tool output the gateway leaves out", async () => {
+    const db = new DatabaseSync(path.join(home, "state.db"));
+    db.exec("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, tool_call_id TEXT, timestamp REAL)");
+    db.prepare("INSERT INTO messages (session_id, role, content, tool_call_id, timestamp) VALUES (?, 'tool', 'file.txt', 't1', 1)").run("20261002_120000_fake1");
+    db.close();
     const { chat, live } = await openChat();
     await chat.send("tool please", "normal");
     await until(() => chat.status === "idle");
@@ -396,6 +400,91 @@ describe("a Hermes home whose gateway is running", () => {
     // Another folder is not this workspace's to open.
     expect(await adapter.readTranscript({ cwd: "/", nativeId: "refused-webui" })).toBeNull();
     await expect(adapter.openChat({ cwd: project, resumeNativeId: "refused-webui" })).rejects.toThrow(/source webui/);
+  });
+});
+
+describe("a chat's transcript from the gateway", () => {
+  const nativeId = "20261002_120000_fake1";
+  const rows = (second: number) => [
+    { row_kind: "message", role: "user", text: "before the compaction", row_id: 3, timestamp: 1 },
+    { row_kind: "message", role: "tool", name: "read_file", tool_call_id: "c1", args: { path: "a.txt" }, timestamp: 2.5 },
+    { row_kind: "message", role: "assistant", text: "read it", row_id: 5, timestamp: 3 },
+    { row_kind: "compaction", role: "system", text: "what was said", compacted_messages: 3, row_id: 9, timestamp: 4 },
+    { row_kind: "message", role: "user", text: "[IMPORTANT: Background process ended]", display_kind: "process_complete", row_id: 10, timestamp: 4.5 },
+    { row_kind: "message", role: "user", text: "after it", row_id: second, timestamp: 5 },
+    { row_kind: "message", role: "tool", name: "terminal", tool_call_id: "c2", args: { command: "ls" }, timestamp: 6.5 },
+  ];
+  let file: string;
+
+  async function serve(env: Record<string, string>) {
+    await new Promise<void>((resolve) => {
+      gateway?.once("exit", () => resolve());
+      gateway?.kill("SIGKILL");
+    });
+    gateway = spawn(process.execPath, [gatewayScript, home], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise<void>((resolve) => void gateway?.stdout?.once("data", () => resolve()));
+  }
+
+  beforeEach(() => {
+    file = path.join(home, "rows.json");
+    const db = new DatabaseSync(path.join(home, "state.db"));
+    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, title TEXT, source TEXT, parent_session_id TEXT);
+      CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, tool_call_id TEXT, timestamp REAL)`);
+    const session = db.prepare("INSERT INTO sessions VALUES (?, ?, ?, 'gui', ?)");
+    session.run(nativeId, project, "Saved", null);
+    session.run("later", project, "", nativeId);
+    const tool = db.prepare("INSERT INTO messages (session_id, role, content, tool_call_id, timestamp) VALUES (?, 'tool', ?, ?, ?)");
+    tool.run(nativeId, "old output", "c1", 2.5);
+    tool.run(nativeId, "same id, another call", "c1", 9);
+    tool.run("later", JSON.stringify({ output: "new output", exit_code: 0 }), "c2", 6.5);
+    db.close();
+  });
+
+  it("opens on every page of it, outputs filled in, attaching to nothing", async () => {
+    writeFileSync(file, JSON.stringify({ rows: rows(12), page: 2, resetAt: 3 }));
+    await serve({ FAKE_HERMES_TRANSCRIPT: file });
+    const read = await adapter.readTranscript({ cwd: project, nativeId });
+    expect(read?.title).toBe("Saved");
+    expect(read?.items.map((item) => [item.kind, item.kind === "tool" ? item.output : "text" in item ? item.text : ""])).toEqual([
+      ["user", "before the compaction"],
+      ["tool", "old output"],
+      ["assistant", "read it"],
+      ["notice", "Earlier conversation was compacted"],
+      ["notice", "[IMPORTANT: Background process ended]"],
+      ["user", "after it"],
+      ["tool", "new output"],
+    ]);
+    const names = canonical().map((call) => call.name);
+    expect(names.filter((name) => name === "session.transcript").length).toBeGreaterThan(3);
+    expect(names).not.toContain("session.resume");
+    expect(await adapter.readTranscript({ cwd: "/", nativeId })).toBeNull();
+    expect(liveHermesLinks()).toBe(0);
+  });
+
+  it("reads the rows an older gateway projects on a resume", async () => {
+    await serve({ FAKE_HERMES_NO_TRANSCRIPT: "1" });
+    expect(await adapter.readTranscript({ cwd: project, nativeId })).toEqual({ items: [], title: "Saved" });
+    expect(canonical().map((call) => call.name)).toEqual(expect.arrayContaining(["session.resume", "session.detach"]));
+  });
+
+  it("cuts at the prompt the page shows after a compaction wrote its row again", async () => {
+    writeFileSync(file, JSON.stringify({ rows: rows(12) }));
+    await serve({ FAKE_HERMES_TRANSCRIPT: file });
+    await adapter.readTranscript({ cwd: project, nativeId });
+    const live = await adapter.openChat({ cwd: project, resumeNativeId: nativeId });
+    writeFileSync(file, JSON.stringify({ rows: rows(40) }));
+    await live.rewind?.(2, "after it, reworded");
+    const calls = canonical();
+    const cut = calls.findIndex((call) => call.name === "session.mutate");
+    expect(calls[cut]?.params.payload).toEqual({ target_message_id: 40 });
+    expect(calls.slice(calls.map((call) => call.name).lastIndexOf("session.transcript"), cut).map((call) => call.name)).toContain("session.resume");
+    // A prompt the gateway no longer has cuts nothing and sends nothing.
+    writeFileSync(file, JSON.stringify({ rows: [] }));
+    await expect(live.rewind?.(1, "gone")).rejects.toThrow(/no longer in the session/);
+    const names = canonical().map((call) => call.name);
+    expect(names.filter((name) => name === "session.mutate")).toHaveLength(1);
+    expect(names.filter((name) => name === "prompt.submit")).toHaveLength(1);
+    await live.dispose();
   });
 });
 
