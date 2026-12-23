@@ -324,7 +324,7 @@ fn state_dir(env: &Env) -> Option<PathBuf> {
 }
 
 /// An explicit URL is the only endpoint to drive; falling back would run a different server's chats.
-fn candidates(env: &Env) -> Vec<String> {
+pub(crate) fn candidates(env: &Env) -> Vec<String> {
     if let Some(url) = env.get("AWUI_URL").map(str::trim).filter(|url| !url.is_empty()) {
         return vec![url.trim_end_matches('/').to_string()];
     }

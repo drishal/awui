@@ -74,7 +74,7 @@ fn awui_tui_spawns_the_mock_native_sidecar_with_its_exact_arguments() {
 }
 
 #[test]
-fn a_missing_sidecar_reports_the_build_hint_and_tern_refuses_before_spawning() {
+fn a_missing_sidecar_reports_the_build_hint_and_tern_without_a_runtime_spawns_nothing() {
     let dir = temporary("missing");
     let env = env(&dir);
     let options = CliOptions::default();
@@ -87,11 +87,11 @@ fn a_missing_sidecar_reports_the_build_hint_and_tern_refuses_before_spawning() {
     // The embedded copy is empty in a dev build, so no state/bin copy is written either.
     assert!(!dir.join("state/bin").join("awui-tui").exists(), "an empty embed materializes nothing");
 
-    // `tern` is refused before anything spawns.
+    // `tern` without a runtime on PATH (or in a build that carries no client) says so before anything spawns.
     err.clear();
     let code = run_with_io(&["tern".into()], &env, CliContext { options: &options, current_exe: &dir.join("empty/awui-serve"), working_dir: &dir }, &mut out, &mut err);
     assert_eq!(code, 1);
-    assert!(String::from_utf8_lossy(&err).contains("not ported"), "{}", String::from_utf8_lossy(&err));
+    assert!(String::from_utf8_lossy(&err).starts_with("awui tern: "), "{}", String::from_utf8_lossy(&err));
     assert!(!dir.join("bin/calls.log").exists(), "tern and a missing tui must not spawn a client");
     let _ = std::fs::remove_dir_all(dir);
 }

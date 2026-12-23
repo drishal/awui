@@ -23,6 +23,18 @@ fn main() {
                 .unwrap_or_else(|error| panic!("cannot write {}: {error}", target.display()));
         }
     }
+    embed_tern(&out_dir);
     // Keep the generated module's contract: include_bytes! over an absolute path.
     let _ = Path::new(&target).metadata();
+}
+
+/// The Tern client's one file, `dist/tern/awui-tern.mjs` (`npm run build` writes it), as the web bundle is baked in: the
+/// file when the checkout has built it, else nothing, and `awui tern` says so.
+fn embed_tern(out_dir: &Path) {
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string()));
+    let bundle = manifest.join("../../dist/tern/awui-tern.mjs");
+    println!("cargo:rerun-if-changed={}", bundle.display());
+    let code = if bundle.is_file() { format!("pub static CLIENT: &[u8] = include_bytes!({bundle:?});") } else { "pub static CLIENT: &[u8] = &[];".to_string() };
+    let target = out_dir.join("awui_tern_embed.rs");
+    std::fs::write(&target, code).unwrap_or_else(|error| panic!("cannot write {}: {error}", target.display()));
 }
