@@ -330,6 +330,44 @@ fn row_messages(row: &Value) -> Vec<Value> {
     }
 }
 
+/// The words of a user row Hermes wrote around the person's own, as its display projection reads
+/// them: `None` for a row it hides (a model switch, a cut-off turn's nudge, a compaction's summary).
+fn prompt_text(text: &str, kind: &str) -> Option<String> {
+    let text = text.trim_start();
+    if kind == "hidden" || text.starts_with("[System:") || text.starts_with("[CONTEXT COMPACTION") { return None }
+    let between = |from: Option<usize>, stop: &str| {
+        let rest = &text[from?..];
+        Some(rest.split(stop).next().unwrap_or(rest).trim().to_string()).filter(|text| !text.is_empty())
+    };
+    // A mid-turn steer reaches the model inside a marker that vouches for it.
+    if text.starts_with("[OUT-OF-BAND USER MESSAGE") {
+        return between(text.find('\n'), "[/OUT-OF-BAND USER MESSAGE]").or_else(|| Some(text.to_string()));
+    }
+    // A slash skill is stored as the whole skill; it reads as the command that was typed.
+    if let Some(name) = text.strip_prefix("[IMPORTANT: The user has invoked the \"").and_then(|rest| rest.split_once('"')).map(|(name, _)| name).filter(|name| !name.is_empty()) {
+        let after = |marker: &str, at: Option<usize>| at.map(|at| at + marker.len());
+        let (bundle, single) = ("\nUser instruction: ", "The user has provided the following instruction alongside the skill invocation: ");
+        let said = if text.contains(" skill bundle,") { between(after(bundle, text.find(bundle)), "\n\n[Loaded as part of the ") }
+            else { between(after(single, text.rfind(single)), "\n\n[Runtime note:") };
+        let label = if name.starts_with('/') { name.to_string() } else { format!("/{name}") };
+        return Some(said.map_or_else(|| label.clone(), |said| format!("{label} {}", said.split_whitespace().collect::<Vec<_>>().join(" "))));
+    }
+    Some(text.to_string())
+}
+
+/// The gateway's row for the prompt this chat shows as `turn`. `stored` holds the row ids of the
+/// prompts the page was opened with: the gateway's own list can be longer (what a compaction folded
+/// away is still in it), so counting from its start would cut the wrong conversation.
+fn prompt_row<'a>(users: &'a [Value], stored: &[i64], turn: usize) -> Option<&'a Value> {
+    let turn = turn.max(1);
+    let Some(last) = stored.last() else { return users.get(turn - 1) };
+    let row_of = |row: &Value| row.get("row_id").and_then(Value::as_i64);
+    // A gateway that names no rows can only be counted.
+    if users.iter().all(|row| row_of(row).is_none()) { return users.get(turn - 1) }
+    let (row, past) = stored.get(turn - 1).map_or((last, turn - stored.len().min(turn)), |row| (row, 0));
+    users.get(users.iter().position(|user| row_of(user) == Some(*row))? + past)
+}
+
 /// Stored transcript rows (`role`/`text`/`reasoning`/`tool`) as display items.
 fn transcript_items(messages: &[Value]) -> Vec<Value> {
     let mut rows = Vec::new();
@@ -436,6 +474,8 @@ struct Core {
     metered: Option<StepUsage>,
     context: Option<Value>,
     todos: Vec<TodoItem>,
+    /// The row ids of the prompts the stored transcript showed when this chat was opened.
+    stored_prompts: Vec<i64>,
     models: Option<Vec<Value>>,
     user_defined: std::collections::BTreeSet<String>,
     picked: Option<String>,
@@ -462,6 +502,7 @@ impl Default for Core {
             usage: None,
             metered: None,
             context: None,
+            stored_prompts: Vec::new(),
             todos: Vec::new(),
             models: None,
             user_defined: Default::default(),
@@ -646,7 +687,9 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                 None => link.request("session.create", json!({ "cwd": cwd, "source": "webui" })).map_err(|error| error.message)?,
             };
             if let Some(id) = &resume {
-                if let Ok(mut core) = self.core.lock() { core.stored = Some(id.clone()) }
+                let prompts = self.adapter.stored_messages(Path::new(&cwd), id).unwrap_or_default().iter()
+                    .filter(|row| row["role"] == "user").filter_map(|row| row.get("row_id").and_then(Value::as_i64)).collect();
+                if let Ok(mut core) = self.core.lock() { core.stored = Some(id.clone()); core.stored_prompts = prompts; }
             }
             self.apply_snapshot(&snapshot);
             if link.attached()
@@ -1325,7 +1368,18 @@ impl LiveChat for HermesChat {
         };
         let users: Vec<Value> = history.get("messages").and_then(Value::as_array).into_iter().flatten()
             .filter(|row| row.get("role").and_then(Value::as_str) == Some("user")).cloned().collect();
-        let Some(target) = users.get(turn.saturating_sub(1) as usize) else { return false };
+        let stored = self.core.lock().map(|core| core.stored_prompts.clone()).unwrap_or_default();
+        let Some(target) = prompt_row(&users, &stored, turn as usize) else { return false };
+        let uploads = match images.iter().map(Self::attachment_upload).collect::<Result<Vec<_>, _>>() {
+            Ok(uploads) => uploads,
+            Err(error) => { self.notice(NoticeLevel::Error, error); return false }
+        };
+        for (data, filename) in uploads {
+            if let Err(error) = self.request("image.attach_bytes", json!({ "session_id": id, "content_base64": data, "filename": filename })) {
+                self.notice(NoticeLevel::Error, error.message);
+                return false;
+            }
+        }
         let mut params = json!({ "session_id": id, "text": text, "confirm_truncate": true });
         match target.get("row_id").and_then(Value::as_i64) {
             Some(row) => params["truncate_before_row_id"] = json!(row),
@@ -1334,6 +1388,7 @@ impl LiveChat for HermesChat {
         if turn == 1 { params["confirm_empty_truncate"] = json!(true) }
         match self.request("prompt.submit", params) {
             Ok(_) => {
+                if let Ok(mut core) = self.core.lock() { core.stored_prompts.truncate(turn.saturating_sub(1) as usize) }
                 self.emit(HarnessEvent::UserMessage { text, image_count: (!images.is_empty()).then_some(images.len() as u32), images, source: None, interjected: false });
                 true
             }
@@ -2308,11 +2363,17 @@ impl HermesAdapter {
     /// A session's rows from the home's `state.db`, as the gateway's own projection would show
     /// them; `None` when the store has no such session for this folder.
     fn stored_transcript(&self, cwd: &Path, native_id: &str) -> Option<Vec<Value>> {
+        self.stored_messages(cwd, native_id).map(|messages| transcript_items(&messages))
+    }
+
+    fn stored_messages(&self, cwd: &Path, native_id: &str) -> Option<Vec<Value>> {
         let file = self.home().join("state.db");
         let session = sqlite_json(&file, &format!("SELECT cwd, title FROM sessions WHERE id = '{}'", escape(native_id)))?.into_iter().next()?;
         let folder = str_of(session.get("cwd"));
         if !folder.is_empty() && Path::new(&folder) != cwd { return None }
-        let rows = sqlite_json(&file, &format!("SELECT id, role, content, tool_name, tool_call_id, tool_calls, reasoning, timestamp FROM messages WHERE session_id = '{}' AND active = 1 ORDER BY id LIMIT {STORED_TRANSCRIPT_ROWS}", escape(native_id)))?;
+        let select = |extra: &str| sqlite_json(&file, &format!("SELECT id, role, content, tool_name, tool_call_id, tool_calls, reasoning, timestamp{extra} FROM messages WHERE session_id = '{}' AND active = 1 ORDER BY id LIMIT {STORED_TRANSCRIPT_ROWS}", escape(native_id)));
+        // An older store has no display column.
+        let rows = select(", display_kind").or_else(|| select(""))?;
         // A tool row keeps no arguments: the call's name and arguments sit on the assistant row
         // that made it, and both projections pair the two in row order.
         let mut calls: HashMap<String, (String, Value)> = HashMap::new();
@@ -2332,10 +2393,18 @@ impl HermesAdapter {
                     calls.insert(id, (name, args.unwrap_or(Value::Null)));
                 }
             }
+            let kind = str_of(row.get("display_kind"));
+            if kind == "hidden" { continue }
+            let mut content = row.get("content").cloned();
+            if role == "user" && let Some(text) = row.get("content").and_then(Value::as_str) {
+                let Some(text) = prompt_text(text, &kind) else { continue };
+                if text.trim().is_empty() { continue }
+                content = Some(json!(text));
+            }
             let call = calls.get(&str_of(row.get("tool_call_id")));
             let mut message = json!({ "role": role });
-            if let Some(content) = row.get("content") { message["content"] = content.clone() }
-            if let Some(content) = row.get("content").and_then(Value::as_str).filter(|text| !text.is_empty()) { message["text"] = json!(content) }
+            if let Some(text) = content.as_ref().and_then(Value::as_str).filter(|text| !text.is_empty()) { message["text"] = json!(text) }
+            if let Some(content) = content { message["content"] = content }
             let name = call.map(|(name, _)| name.clone()).or_else(|| row.get("tool_name").and_then(Value::as_str).map(str::to_string));
             if let Some(name) = name.filter(|name| !name.is_empty()) { message["name"] = json!(name) }
             if let Some((_, args)) = call.filter(|(_, args)| !args.is_null()) { message["args"] = args.clone() }
@@ -2345,7 +2414,7 @@ impl HermesAdapter {
             if let Some(id) = row.get("id").and_then(Value::as_i64) { message["row_id"] = json!(id) }
             messages.push(message);
         }
-        Some(transcript_items(&messages))
+        Some(messages)
     }
 
     /// A session's calls from the home's `state.db`: one aggregate row per session and model, split
@@ -2938,6 +3007,29 @@ mod tests {
         assert_eq!(items[1]["summary"], json!("ls -la"));
         assert_eq!(items[1]["output"], json!("README.md"));
         assert!(adapter.history(Path::new("/srv/other"), "mine").is_empty(), "another folder's chat is not this one's to open");
+    }
+
+    #[test]
+    fn a_stored_prompt_reads_as_the_person_typed_it() {
+        assert_eq!(prompt_text("[OUT-OF-BAND USER MESSAGE — a direct message]\nuse x_search\n[/OUT-OF-BAND USER MESSAGE]", "steer").as_deref(), Some("use x_search"));
+        assert_eq!(prompt_text("[System: The active model for this chat has changed to x]", "model_switch"), None);
+        assert_eq!(prompt_text("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns", ""), None);
+        let skill = "[IMPORTANT: The user has invoked the \"work\" skill. The full skill content is loaded below.]\nbody\nThe user has provided the following instruction alongside the skill invocation: fix\nthe leak\n\n[Runtime note: x]";
+        assert_eq!(prompt_text(skill, "").as_deref(), Some("/work fix the leak"));
+        assert_eq!(prompt_text("[IMPORTANT: The user has invoked the \"work\" skill. The full skill content is loaded below.]\nbody", "").as_deref(), Some("/work"));
+        assert_eq!(prompt_text("[[ a paste ]] and words", "").as_deref(), Some("[[ a paste ]] and words"));
+    }
+
+    /// An edit names the prompt by the row it was shown from, never by its place in a longer list.
+    #[test]
+    fn a_rewind_finds_the_prompt_the_page_shows() {
+        let users: Vec<Value> = [3, 9, 20, 31, 40].iter().map(|id| json!({ "row_id": id })).collect();
+        let row = |stored: &[i64], turn| prompt_row(&users, stored, turn).and_then(|row| row["row_id"].as_i64());
+        assert_eq!((row(&[], 1), row(&[], 6)), (Some(3), None), "a chat begun here shows every row");
+        assert_eq!((row(&[20, 31], 1), row(&[20, 31], 2)), (Some(20), Some(31)), "what a compaction folded away is not counted");
+        assert_eq!((row(&[20, 31], 3), row(&[20, 31], 4)), (Some(40), None), "a prompt sent since follows the stored ones");
+        assert_eq!(row(&[77], 1), None, "a row the gateway does not know is refused, not guessed");
+        assert!(prompt_row(&[json!({"text": "a"})], &[20], 1).is_some(), "a gateway that names no rows is counted");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
