@@ -1,5 +1,5 @@
 import request from "supertest";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PresenceTable } from "../../src/server/presence.js";
 import { makeTestApp, openSse, signedIn, type TestApp } from "../helpers/app.js";
 import type { ChatSnapshot } from "../../src/shared/protocol.js";
@@ -93,8 +93,8 @@ describe("presence route", () => {
     // The tab moved to the background: the next finish is announced again.
     await agent.post("/api/presence").send({ clientId: "tab1", chatId: chat.chatId, visible: false, focused: false }).expect(200);
     await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "second" });
-    await sse.waitFor(() => app.manager.get(chat.chatId).status === "idle");
-    expect(await notes()).toEqual([expect.objectContaining({ kind: "done", chatId: chat.chatId, body: "Echo: second" })]);
+    // The chat may not have left idle yet when the send returns, so the note itself is what ends the wait.
+    await vi.waitFor(async () => expect(await notes()).toEqual([expect.objectContaining({ kind: "done", chatId: chat.chatId, body: "Echo: second" })]), { timeout: 5_000 });
     sse.close();
   });
 });
