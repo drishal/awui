@@ -1425,6 +1425,22 @@ mod tests {
         assert_eq!(scene.permissions(&child),scene.permissions(&parent));
     }
 
+    /// OpenCode acknowledges awui's own reply with the event another client's reply sends: the card keeps the answer.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn an_answered_permission_keeps_its_answer_after_the_acknowledgement() {
+        let scene=Scene::new("opencode-permission-ack");
+        let chat=scene.chat(None);
+        chat.send("ask");
+        until(|| !chat.pending_requests().is_empty()).await;
+        let request=chat.pending_requests().first().cloned().expect("a permission");
+        let id=request["id"].as_str().expect("request id");
+        let choice=request["options"][0].as_str().expect("an option").to_string();
+        let outcome=chat.answer(id,json!({"kind":"select","value":choice}),None).expect("answer accepted");
+        until(|| scene.state()["replies"].as_array().is_some_and(|all|!all.is_empty()) && chat.status()==crate::chats::Status::Idle).await;
+        let row=chat.items().into_iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==id).expect("the card row");
+        assert_eq!(row["outcome"],json!(outcome));
+    }
+
     /// A chat opened without awui's tools shares the server and can see the neighbour's bridges; it
     /// still gets the bare deny, so its own turns cannot reach them.
     #[tokio::test(flavor="multi_thread",worker_threads=4)]

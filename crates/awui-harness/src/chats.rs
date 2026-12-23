@@ -2077,28 +2077,30 @@ impl Chat {
                 }
             }
             HarnessEvent::Request(request) => {
-                let id = {
+                let request_json = serde_json::to_value(&request).unwrap_or(serde_json::Value::Null);
+                let at = {
                     let Ok(mut state) = self.state.lock() else {
                         return;
                     };
                     state.next_item += 1;
-                    // The snapshot's `pending` is what a client answers against; the item is
-                    // what the transcript keeps, question and outcome together.
-                    state.pending.push(serde_json::to_value(&request).unwrap_or(serde_json::Value::Null));
-                    item_id(&chat_id, state.next_item)
+                    // The snapshot's `pending` is what a client answers against; the item is what the
+                    // transcript keeps, question and outcome together. Both arrive under one lock: an
+                    // answer that found the request waiting but no row yet would leave the card unanswered.
+                    let id = item_id(&chat_id, state.next_item);
+                    state.pending.push(request_json.clone());
+                    state.items.push(json!({
+                        "kind": "request",
+                        "id": id,
+                        "request": request_json,
+                        "at": now_ms(),
+                    }));
+                    state.items.len() - 1
                 };
-                let request_json = serde_json::to_value(&request).unwrap_or(serde_json::Value::Null);
                 // The page keeps its pending stack from this frame, and the transcript keeps the
                 // item: `chat-state.ts` answers `request` and nothing else.
                 self.publish(json!({ "type": "request", "request": request_json }));
-                let item = json!({
-                    "kind": "request",
-                    "id": id,
-                    "request": request_json,
-                    "at": now_ms(),
-                });
-                self.push_item(item.clone());
-                self.publish(json!({ "type": "item", "item": item }));
+                // Read back as it is now: an answer may already be on it.
+                if let Some(item) = self.edit_item(at, |_| {}) { self.publish(json!({ "type": "item", "item": item })); }
                 self.publish(json!({ "type": "status", "status": self.status().as_str(), "pending": self.pending_requests() }));
             }
             HarnessEvent::ExtensionMessage { level, title, text, detail, markdown } => {
@@ -2185,7 +2187,10 @@ impl Chat {
             }
             HarnessEvent::RequestCancelled { request_id } => {
                 if let Ok(mut state) = self.state.lock() {
+                    let waiting = state.pending.len();
                     state.pending.retain(|request| request.get("id").and_then(Value::as_str) != Some(request_id.as_str()));
+                    // Already answered here: this is the harness acknowledging that answer, which stays (the reference's `resolveRequest`).
+                    if state.pending.len() == waiting { return; }
                     for item in &mut state.items {
                         if item.get("kind").and_then(Value::as_str) == Some("request") && item.get("request").and_then(|request| request.get("id")).and_then(Value::as_str) == Some(request_id.as_str()) {
                             item["outcome"] = json!("Dismissed");
@@ -3626,6 +3631,22 @@ mod tests {
         chat.publish_orchestration_event(crate::types::HarnessEvent::Notice {level:NoticeLevel::Error,text:"compiler failed".into()});
         chat.publish_orchestration_event(crate::types::HarnessEvent::Settled);
         assert!(!reported.lock().unwrap().iter().any(|event|matches!(event,ChatLifecycle::Failed(_))),"a closed chat sends no error note");
+    }
+
+    /// A request is waiting and in the transcript at once: an answer that comes the moment it shows still lands on its row.
+    #[tokio::test]
+    async fn an_answer_as_fast_as_the_question_lands_on_its_row() {
+        let chat = Chats::new().create(&FakeAdapter::default(),workspace());
+        for turn in 0..400 {
+            let id = format!("ask-{turn}");
+            let asker = Arc::clone(&chat);
+            let asked = id.clone();
+            let asking = std::thread::spawn(move || asker.publish_orchestration_event(crate::types::HarnessEvent::Request(crate::types::InteractionRequest { id:asked,kind:"confirm".into(),title:"Allow".into(),message:None,options:None,option_details:None,secret:None,created_at:0 })));
+            while chat.answer(&id,json!({"kind":"confirm","confirmed":true}),None).is_err() { std::hint::spin_loop(); }
+            asking.join().unwrap();
+            let row = chat.items().into_iter().find(|item|item["request"]["id"]==id.as_str()).expect("the card row");
+            assert_eq!(row["outcome"],json!("Approved"),"answer {turn}");
+        }
     }
 
     #[tokio::test]
