@@ -195,8 +195,8 @@ fn an_explicit_awui_tui_bin_reaches_the_real_binary() {
     assert_eq!(code, Some(0), "{err}");
     let calls = std::fs::read_to_string(temporary.0.join("state/bin/calls.log")).unwrap();
     assert!(calls.contains("http://127.0.0.1:3"), "{calls}");
-    // `tern` still refuses before anything spawns.
-    let (code, _out, err) = run_tui(Path::new(binary), &temporary, &[("AWUI_TUI_BIN", &sidecar)], &["tern"]);
+    // `tern` without a JavaScript runtime on PATH says so and spawns nothing.
+    let (code, _out, err) = run_tui(Path::new(binary), &temporary, &[("AWUI_TUI_BIN", &sidecar), ("PATH", &PathBuf::from("/nonexistent"))], &["tern"]);
     assert_eq!(code, Some(1));
-    assert!(err.contains("not ported"), "{err}");
+    assert!(err.contains("awui tern: "), "{err}");
 }

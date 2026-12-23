@@ -20,7 +20,7 @@ tar xzf dist/packages/awui-serve-*.tar.gz -C /tmp/awui
 ./target/release/awui-serve setup mcp
 ```
 
-The vendored Tern client is not carried by the native server yet: run it from a checkout with `npm run tern` (Bun with `--conditions=browser`; see [terminal.md](terminal.md)). The Node server remains the reference implementation: `npm run dev` runs it with Vite, `npm run build && npm start` runs the built copy, and `npm run service -- install` installs it from a checkout. It never starts the native clients.
+`awui tern` draws awui in a [Tern](https://stencil.so/tern) pane. The binary carries that client, and it needs Bun, or Node 22.19 or later, on the PATH (see [terminal.md](terminal.md)). The Node server remains the reference implementation: `npm run dev` runs it with Vite, `npm run build && npm start` runs the built copy, and `npm run service -- install` installs it from a checkout. It never starts the native clients.
 
 ## From source
 

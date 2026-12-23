@@ -186,6 +186,7 @@ One binary, one port: the awui server and the web UI it serves.
 
     ./awui-serve --port 4783
     ./awui-serve tui            # the native terminal client
+    ./awui-serve tern           # awui in a Tern pane (needs Bun, or Node 22.19 or later)
 
 The web bundle is inside the binary; there is no folder to keep beside it. State lives in
 \`\$XDG_STATE_HOME/awui\`, settings in \`~/.config/awui/config.yml\`. Run \`awui doctor\` to

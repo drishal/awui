@@ -45,7 +45,7 @@ Match the task to a guide before opening code:
 |---|---|
 | `npm ci` | Install. Never `npm -g`, never `npx playwright install` (see Environment). |
 | `npm run dev` | Backend under `tsx watch` plus Vite on http://127.0.0.1:5173 (proxies `/api` to the backend's port). |
-| `npm run build` | `vite build` → `dist/web`, then `tsc -p tsconfig.server.json` → `dist/server`. The server entry is `dist/server/server/index.js`. |
+| `npm run build` | `vite build` → `dist/web`, `scripts/build-tern.mjs` → `dist/tern` (the one-file Tern client), then `tsc -p tsconfig.server.json` → `dist/server`. The server entry is `dist/server/server/index.js`. |
 | `npm run build:binary` | Packages the native `awui-serve` (`scripts/package-serve.mjs`): a tarball, AppImage, and `.deb` under `dist/packages`, with the native `awui-tui` staged beside it and embedded when cargo can build it. Run inside `devenv shell`. |
 | `npm start` / `bin/awui` | Run the legacy Node web UI + API from a checkout (the reference runtime; the native `awui-serve` is the packaged product). |
 | `npm run typecheck` | Three projects: server, web, tests. **Run it before every commit.** |
@@ -57,7 +57,7 @@ Match the task to a guide before opening code:
 | `awui doctor [--json]` | Checks config.yml, Node/Bun, each harness, workspace roots, the state folder's mode, the port, remote sign-in, herdr; prints ✓/!/✗ lines, exit 1 on a ✗ (`src/server/doctor.ts`). |
 | `awui setup mcp [--json] [--apply [harness]] [--yes]` | How awui's own tools reach each harness's chats (`src/server/mcp-setup.ts`); read-only unless `--apply`, which runs the harness's own command (Hermes's `mcp add`) after asking. |
 | `awui desktop` | The native Rune client is launched by the packaged `awui-serve`; this Node reference server refuses the command instead of starting Electron. |
-| `npm run tern` | The Tern client from a checkout (`scripts/use-tern.mjs` runs `vendor/tern/main.ts` under Bun with `--conditions=browser`; the packaged native binary carries its own launcher). Needs a running server. |
+| `npm run tern` | The Tern client from a checkout (`scripts/use-tern.mjs` runs `vendor/tern/main.ts` under Bun with `--conditions=browser`; the native binary carries the one file `scripts/build-tern.mjs` writes to `dist/tern`, and `awui tern` runs it with Bun or Node). Needs a running server. |
 | `npm run smoke` | Opt-in tests against the real installed harnesses. No model is called unless `SMOKE_MODEL` (and `SMOKE_CLAUDE_MODEL`, `SMOKE_GROK_MODEL`, `SMOKE_DSH_MODEL`) name one. |
 | `node scripts/ui-shot.mjs <url> <selector> <out.png>` | Screenshot one element of a running UI and print every control's size, radius, padding, and font (`--phone`, `--narrow`, `--light`). See docs/ui.md. |
 | `npm run set-password` | Store an scrypt login for other devices. |
@@ -331,7 +331,7 @@ DESIGN.md                      The design language for every surface: the shared
 docs/ui.md                    Finding and fixing a part of the web UI: regions → components → styles → e2e specs, tokens, a sandbox, measuring.
 docs/install.md, configuration.md, usage.md, terminal.md, architecture.md, security.md, theme.md, testing.md, credits.md
                              The user guide the README points at: install (release, source, desktop, service), settings, the interface, the terminal clients, the harnesses, security, theming, tests, credits.
-scripts/                      dev.mjs (npm run dev), package-serve.mjs (the native package), use-tern.mjs, service.mjs, set-password.mjs, ui-shot.mjs (see Commands), rune-align-check.py (Rune's edge-alignment guard: every scene's --tree, text or child cards within 6 px of a container's edge; run before merging any Rune UI change).
+scripts/                      dev.mjs (npm run dev), package-serve.mjs (the native package), use-tern.mjs, build-tern.mjs (the one-file Tern client the binary embeds), service.mjs, set-password.mjs, ui-shot.mjs (see Commands), rune-align-check.py (Rune's edge-alignment guard: every scene's --tree, text or child cards within 6 px of a container's edge; run before merging any Rune UI change).
 design/                       App icon drafts. .todo/ is gitignored: private notes, never committed.
 ```
 

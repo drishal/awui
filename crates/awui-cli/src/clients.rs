@@ -4,9 +4,10 @@
 //! `AWUI_TUI_BIN`, an `awui-tui` beside this one, then the first on PATH. A
 //! packaged binary carries the compiled client inside itself (build.rs embeds it
 //! when AWUI_TUI_BINARY names one), materializing it into the state folder once so
-//! an install without an external client still runs. The Tern client has no native
-//! transport yet, so `tern`/`--tern` answer with an explicit refusal instead of
-//! launching Bun. The spawner is injected so tests never need awui-tui built.
+//! an install without an external client still runs. `awui tern` is the one client
+//! that is still JavaScript (Tern's SDK is): the binary carries it as one file
+//! (scripts/build-tern.mjs), writes that into the state folder, and runs it with Bun,
+//! else Node, from PATH. The spawner is injected so tests never need awui-tui built.
 //! The child inherits this terminal, and this process reports its exit status.
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -75,16 +76,17 @@ pub fn tui_program(current_exe: &Path, env: &Env) -> Option<PathBuf> {
 
 /// How a resolved client program is started; a test records calls instead of spawning.
 pub trait Spawner {
-    fn spawn(&mut self, program: &Path, args: &[String]) -> Result<i32, String>;
+    fn spawn(&mut self, program: &Path, args: &[String], vars: &[(&str, String)]) -> Result<i32, String>;
 }
 
 /// A real child sharing this terminal's streams.
 pub struct ProcessSpawner;
 
 impl Spawner for ProcessSpawner {
-    fn spawn(&mut self, program: &Path, args: &[String]) -> Result<i32, String> {
+    fn spawn(&mut self, program: &Path, args: &[String], vars: &[(&str, String)]) -> Result<i32, String> {
         let status = Command::new(program)
             .args(args)
+            .envs(vars.iter().map(|(name, value)| (name, value)))
             .stdin(std::process::Stdio::inherit())
             .stdout(std::process::Stdio::inherit())
             .stderr(std::process::Stdio::inherit())
@@ -107,12 +109,66 @@ fn linked_native_program() -> Option<PathBuf> {
     None
 }
 
-/// Run `awui tui`/`atui` natively, or refuse `tern` before starting anything.
+/// The first of `names` on PATH.
+fn on_path(env: &Env, names: &[&str]) -> Option<PathBuf> {
+    let path = env.get("PATH").unwrap_or("");
+    names.iter().find_map(|name| std::env::split_paths(path).filter(|dir| !dir.as_os_str().is_empty()).map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).find(|file| file.is_file()))
+}
+
+/// The client's file in the state folder, brought up to this binary's copy: an update must not run last month's client.
+fn materialize_tern(env: &Env, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let dir = state_dir(env).join("bin");
+    let file = dir.join("awui-tern.mjs");
+    if std::fs::read(&file).is_ok_and(|there| there == bytes) {
+        return Ok(file);
+    }
+    std::fs::create_dir_all(&dir)?;
+    // Renamed into place, so a client starting at the same moment reads one whole file or the other.
+    let partial = dir.join(format!("awui-tern.{}.tmp", std::process::id()));
+    std::fs::write(&partial, bytes)?;
+    std::fs::rename(&partial, &file)?;
+    Ok(file)
+}
+
+/// Run the Tern client this binary carries.
+fn run_tern(args: &[String], bytes: &[u8], env: &Env, spawner: &mut dyn Spawner, err: &mut dyn Write) -> u8 {
+    if bytes.is_empty() {
+        let _ = writeln!(err, "awui tern: this build carries no Tern client; run `npm run tern` in a checkout, or build with `npm run build` first");
+        return 1;
+    }
+    let Some(runtime) = on_path(env, &["bun", "node"]) else {
+        let _ = writeln!(err, "awui tern: the Tern client needs Bun, or Node 22.19 or later, on the PATH; `awui tui` needs neither");
+        return 1;
+    };
+    let file = match materialize_tern(env, bytes) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = writeln!(err, "awui tern: cannot write the client into the state folder: {error}");
+            return 1;
+        }
+    };
+    let mut vars = Vec::new();
+    if env.non_empty("AWUI_VERSION").is_none() {
+        vars.push(("AWUI_VERSION", env!("CARGO_PKG_VERSION").to_string()));
+    }
+    // The running server's own port, as every other client finds it. The client only knows $AWUI_URL and the default one.
+    if env.non_empty("AWUI_URL").is_none() && !args.iter().any(|arg| arg == "--url" || arg.starts_with("--url=")) && let Some(url) = crate::headless::candidates(env).into_iter().next() {
+        vars.push(("AWUI_URL", url));
+    }
+    let args: Vec<String> = std::iter::once(file.to_string_lossy().into_owned()).chain(args.iter().cloned()).collect();
+    match spawner.spawn(&runtime, &args, &vars) {
+        Ok(code) => u8::try_from(code).unwrap_or(1),
+        Err(error) => {
+            let _ = writeln!(err, "awui tern: {error}");
+            1
+        }
+    }
+}
+
+/// Run `awui tui`/`atui` natively, or `awui tern` from the copy this binary carries.
 pub fn run(request: &ClientRequest, current_exe: &Path, env: &Env, spawner: &mut dyn Spawner, err: &mut dyn Write) -> u8 {
     if request.client == Client::Tern {
-        // The TS build loads the bundled Bun client; native has no Tern transport yet.
-        let _ = writeln!(err, "awui tern: the native Tern client is not ported yet, so no JS client is started");
-        return 1;
+        return run_tern(&request.args, embedded_tern::CLIENT, env, spawner, err);
     }
     let program = if request.client == Client::Atui { linked_native_program() } else { None };
     let program = program.or_else(|| tui_program(current_exe, env)).or_else(|| standalone_program(env));
@@ -120,13 +176,19 @@ pub fn run(request: &ClientRequest, current_exe: &Path, env: &Env, spawner: &mut
         let _ = writeln!(err, "atui: cannot find awui-tui; build it with `cargo build -p awui-tui` or install it with `awui install tui`");
         return 1;
     };
-    match spawner.spawn(&program, &request.args) {
+    match spawner.spawn(&program, &request.args, &[]) {
         Ok(code) => u8::try_from(code).unwrap_or(1),
         Err(error) => {
             let _ = writeln!(err, "atui: {error}");
             1
         }
     }
+}
+
+/// awui's state folder, `AWUI_STATE_DIR` before the platform's own.
+fn state_dir(env: &Env) -> PathBuf {
+    let home = env.get("HOME").filter(|home| !home.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    env.non_empty("AWUI_STATE_DIR").map(PathBuf::from).unwrap_or_else(|| awui_core::platform::default_state_dir(&|k| env.get(k).map(str::to_string), &home))
 }
 
 /// A packaged binary carries the compiled client bytes (the embedding build.rs
@@ -138,9 +200,7 @@ pub fn standalone_program(env: &Env) -> Option<PathBuf> {
     if !embedded_tui::EMBEDDED {
         return None;
     }
-    let home = env.get("HOME").filter(|home| !home.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    let base = env.non_empty("AWUI_STATE_DIR").map(PathBuf::from).unwrap_or_else(|| awui_core::platform::default_state_dir(&|k| env.get(k).map(str::to_string), &home));
-    let dir = base.join("bin");
+    let dir = state_dir(env).join("bin");
     let program = dir.join(format!("awui-tui{}", std::env::consts::EXE_SUFFIX));
     if program.is_file() {
         return Some(program);
@@ -175,6 +235,11 @@ mod embedded_tui {
     /// Whether an embedding build actually named a client, so a plain build's
     /// empty array is never mistaken for a real (zero-byte) binary.
     pub const EMBEDDED: bool = !TUI.is_empty();
+}
+
+/// The Tern client's one file (dist/tern/awui-tern.mjs), as build.rs found it: empty when the checkout never built it.
+mod embedded_tern {
+    include!(concat!(env!("OUT_DIR"), "/awui_tern_embed.rs"));
 }
 
 #[cfg(test)]
@@ -239,18 +304,20 @@ mod tests {
 
     struct Recorder {
         calls: std::cell::RefCell<Vec<(PathBuf, Vec<String>)>>,
+        vars: Vec<(String, String)>,
         status: i32,
     }
 
     impl Spawner for Recorder {
-        fn spawn(&mut self, program: &Path, args: &[String]) -> Result<i32, String> {
+        fn spawn(&mut self, program: &Path, args: &[String], vars: &[(&str, String)]) -> Result<i32, String> {
+            self.vars = vars.iter().map(|(name, value)| (name.to_string(), value.clone())).collect();
             self.calls.borrow_mut().push((program.to_path_buf(), args.to_vec()));
             Ok(self.status)
         }
     }
 
     #[test]
-    fn tui_spawns_the_native_binary_and_tern_refuses_without_spawning() {
+    fn tui_spawns_the_native_binary() {
         let dir = std::env::temp_dir().join(format!("awui-clients-run-{}", rand::random::<u64>()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("awui-tui"), "").unwrap();
@@ -259,7 +326,7 @@ mod tests {
         // and keeps the test away from the person's real state folder.
         let env = Env::from_pairs(&[("AWUI_STATE_DIR", dir.join("state").to_str().unwrap())]);
         std::fs::create_dir_all(dir.join("state")).unwrap();
-        let mut recorder = Recorder { calls: Vec::new().into(), status: 7 };
+        let mut recorder = Recorder { calls: Vec::new().into(), vars: Vec::new(), status: 7 };
         let mut err = Vec::new();
         let request = ClientRequest { client: Client::Atui, args: strings(&["--chat", "a"]) };
         assert_eq!(run(&request, &exe, &env, &mut recorder, &mut err), 7);
@@ -268,15 +335,42 @@ mod tests {
             assert_eq!(calls.as_slice(), [(dir.join("awui-tui"), strings(&["--chat", "a"]))]);
         }
 
-        let mut missing = Recorder { calls: Vec::new().into(), status: 0 };
-        let tern = ClientRequest { client: Client::Tern, args: strings(&["--url", "u"]) };
-        assert_eq!(run(&tern, &exe, &env, &mut missing, &mut err), 1);
-        assert!(missing.calls.borrow().is_empty());
-        assert!(String::from_utf8_lossy(&err).contains("not ported"));
-
         std::fs::remove_file(dir.join("awui-tui")).unwrap();
         assert_eq!(run(&request, &exe, &env, &mut recorder, &mut err), 1);
         assert!(String::from_utf8_lossy(&err).contains("awui install tui"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tern_runs_the_carried_client_with_the_runtime_on_path() {
+        let dir = std::env::temp_dir().join(format!("awui-clients-tern-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let path = dir.join("bin").to_str().unwrap().to_string();
+        let state = dir.join("state").to_str().unwrap().to_string();
+        let env = Env::from_pairs(&[("PATH", path.as_str()), ("AWUI_STATE_DIR", state.as_str())]);
+        let args = strings(&["--resume", "r"]);
+        let mut recorder = Recorder { calls: Vec::new().into(), vars: Vec::new(), status: 3 };
+        let mut err = Vec::new();
+
+        // Nothing to run it with, or nothing to run: it says which, and starts nothing.
+        assert_eq!(run_tern(&args, b"one", &env, &mut recorder, &mut err), 1);
+        assert!(String::from_utf8_lossy(&err).contains("needs Bun, or Node"));
+        assert_eq!(run_tern(&args, b"", &env, &mut recorder, &mut err), 1);
+        assert!(String::from_utf8_lossy(&err).contains("carries no Tern client"));
+        assert!(recorder.calls.borrow().is_empty());
+
+        let node = dir.join("bin").join(format!("node{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&node, "").unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(dir.join("state/server.json"), r#"{"port":4911,"pid":1}"#).unwrap();
+        let file = dir.join("state/bin/awui-tern.mjs");
+        assert_eq!(run_tern(&args, b"one", &env, &mut recorder, &mut err), 3);
+        assert_eq!(recorder.calls.borrow().as_slice(), [(node, strings(&[file.to_str().unwrap(), "--resume", "r"]))]);
+        assert!(recorder.vars.contains(&("AWUI_URL".into(), "http://127.0.0.1:4911".into())));
+        // An updated binary replaces the copy an older one left.
+        assert_eq!(run_tern(&strings(&["--url", "http://x"]), b"two", &env, &mut recorder, &mut err), 3);
+        assert_eq!(std::fs::read(&file).unwrap(), b"two");
+        assert!(!recorder.vars.iter().any(|(name, _)| name == "AWUI_URL"), "--url is the person's own choice");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
