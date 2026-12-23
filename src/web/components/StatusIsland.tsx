@@ -414,6 +414,9 @@ export function StatusIsland({
     const h = opened ? tall + bodyEl.current!.offsetHeight + 2 : tall + 2 + (swell ? SWELL_H : 0);
     // Open and landed, whatever changes its height next is a turn of its contents, not the opening.
     if (opened && motion.current === "open" && springs.current && goal.current.o === 1 && h !== goal.current.h && Math.abs(springs.current.h.x - goal.current.h) < 1) motion.current = "turn";
+    // A fold shutting inside it is a spring already: the surface comes down on its edge rather than chasing it a beat later.
+    const height = springs.current?.h;
+    if (opened && height && height.x > h && bodyEl.current!.querySelector(".collapse.is-shutting")) Object.assign(height, { x: h, v: 0 });
     run({
       w: opened ? Math.min(OPEN_MAX, room) : Math.min(plain.current + (swell ? SWELL_W : 0), room - taken),
       h,
