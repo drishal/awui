@@ -208,6 +208,15 @@ describe("the Tern dock", () => {
   });
 
 
+  it("moves only the request in the dock's layout transition, and shows a command's key in the editor alone", () => {
+    const request = { id: "r", kind: "select", title: "Run it?", options: ["Allow", "Deny"] } as unknown as InteractionRequest;
+    const node = dock(dockCx({ pending: [request], todos: [{ text: "a", status: "pending" }] } as Partial<ChatState>, { taken: { text: "1", cursor: 1, anchor: null } }));
+    expect(node.props.transition).toBe("layout");
+    expect(all(node).filter((n) => n.props.motionKey !== undefined).map((n) => n.props.motionKey)).toEqual(["req"]);
+    expect(all(node).find((n) => n.kind === "editor")?.props).toMatchObject({ text: "1", cursor: 1 });
+    expect(JSON.stringify(node.toJSON())).not.toContain("send ready");
+  });
+
   it("edits and removes a queued message where the harness can take its queue back", () => {
     const queue = { steering: ["first"], followUp: ["second"] };
     const rows = all(dock(dockCx({ queue, capabilities: { supportsQueueEdit: true } } as Partial<ChatState>)));

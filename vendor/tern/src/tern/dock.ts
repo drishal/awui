@@ -162,6 +162,7 @@ function approvalNode(r: InteractionRequest, shape: AskShape, cx: DockCx): Node 
   return ui.tool(
     {
       key: "req",
+      motionKey: "req",
       role: "awui.approval",
       name,
       title: r.title.replace(/\?$/, ""),
@@ -212,7 +213,7 @@ function requestNode(r: InteractionRequest, cx: DockCx): Node {
   if (!approval) buttons.push(html.button({ key: "skip", class: "answer", text: "Skip · Esc", onClick: () => cx.on.cancel(r) }));
   const details = options.some((o) => o.detail) && options.length > 2;
   return ui.col(
-    { key: "req", role: "awui.request" },
+    { key: "req", motionKey: "req", role: "awui.request" },
     ui.row({ key: "h", gap: "sm", align: "center" }, ui.icon({ key: "i", name: options.length === 2 ? "shield" : "question", tone: "warning" }), ui.text({ key: "t", role: "awui.request-title", text: r.title, grow: 1 })),
     r.message ? ui.md({ key: "m" }, r.message) : null,
     r.kind === "form" ? ui.text({ key: "f", role: "awui.request-form-note", text: "This form can only be filled in the web UI. Press Esc to dismiss." }) : null,
@@ -436,7 +437,9 @@ export function dock(cx: DockCx): Node {
   const chat = cx.chat;
   const request = chat?.pending[0];
   return ui.col(
-    { key: "d", role: "awui.dock" },
+    // A layout transition with one moving part, the request: answered, it fades out over the composer it came from instead of
+    // vanishing. It is always the dock's top card; one below it would glide the wrong way, since the dock grows upward.
+    { key: "d", role: "awui.dock", transition: "layout", transitionMs: 160 },
     request ? requestNode(request, cx) : null,
     chat ? queueNode(chat, cx) : null,
     chat && chat.todos.length > 0 ? todosNode(chat, cx) : null,

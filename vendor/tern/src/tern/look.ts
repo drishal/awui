@@ -111,6 +111,8 @@ const KEYFRAMES = `@keyframes awui-rise { from { opacity: 0; transform: translat
 @keyframes awui-slide { from { opacity: 0; transform: translateY(-3px); } }
 @keyframes awui-row { from { opacity: 0; transform: translateY(-4px); max-height: 0; } to { max-height: 120px; } }
 @keyframes awui-unfurl { from { opacity: 0; transform: translateY(-8px); clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 -24px 0); } }
+@keyframes awui-lift { from { transform: translateY(10px) scale(0.985); } }
+@keyframes awui-breathe { from { opacity: 0.15; } 50% { opacity: 0.9; } to { opacity: 0.15; } }
 @keyframes awui-pop { from { opacity: 0; transform: scale(0.4) rotate(-30deg); } }
 `;
 
@@ -428,7 +430,8 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
  * spring. A turn that arrives while the chat is on screen (awui.turn-new; one drawn with the chat stays
  * awui.turn) rises in: its prompt on the spring, its reply eased, each call sliding into the open card, a new
  * kind of tool popping into the head's stack. A fold or a call's body exists only while open, so it unfurls
- * from under its head as it opens (a program gets no exit hook, so closing is Tern's own). Chevrons turn on
+ * from under its head as it opens (closing is Tern's own). What moves or leaves is Tern's too: the sidebar's rows and
+ * the dock's request carry a motionKey (sidebar.ts, dock.ts), so they glide and fade out instead of jumping. Chevrons turn on
  * the spring, and a fold that settles, a composer that starts or stops, a status dot, and the chips change
  * colour smoothly. Tern zeroes it all under the system's Reduce Motion; its own setting (.sf-still) is ours.
  */
@@ -441,12 +444,25 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.turn-new'] [data-role^='awui.answer-acts'], [data-role='awui.turn-new'] [data-role='awui.changed'] { animation: awui-slide 0.22s ${EASE_OUT}; }
 [data-role^='awui.fold'] > .sf-section-body { animation: awui-unfurl 0.28s ${SPRING}; }
 [data-role='awui.calls'] .sf-tool-body { animation: awui-unfurl 0.24s ${SPRING}; }
-[data-role='awui.request'] { animation: awui-rise 0.38s ${SPRING}; }
+/* Tern fades a request in and out itself (its motionKey, dock.ts), so the sheet only lifts it into place. */
+[data-role='awui.request'], [data-role='awui.approval'] { animation: awui-lift 0.38s ${SPRING}; }
+[data-role='awui.todos'], [data-role='awui.queue'] { animation: awui-rise 0.32s ${SPRING}; }
+[data-role='awui.queue'] > * { animation: awui-row 0.28s ${EASE_OUT}; }
+/* A run breathes the harness's colour along the composer's edge. It is an overlay's opacity, which costs no layout and no text redraw. */
+[data-role^='awui.composer'] { position: relative; }
+[data-role='awui.composer-busy']::after { content: ''; position: absolute; inset: -1px; border-radius: 16px; border: 1px solid ${HARNESS}; pointer-events: none; opacity: 0.5; animation: awui-breathe 2.6s ease-in-out infinite; }
 [data-role='awui.page'] .sf-chev, [data-role='awui.dock'] .sf-chev { transition: transform 0.38s ${SPRING}; }
 [data-role^='awui.fold'] { transition: border-color 0.4s ${EASE_OUT}, background-color 0.4s ${EASE_OUT}; }
 [data-role^='awui.composer'] { transition: border-color 0.3s ${EASE_OUT}; }
 .state::before { transition: color 0.3s ${EASE_OUT}; }
-.chip, .pick, .answer, .send, [data-role='awui.prompt'], [data-role='awui.git'] { transition: background-color 0.12s ${EASE_OUT}, color 0.12s ${EASE_OUT}; }
+.chip, .pick, .answer, .send, [data-role='awui.prompt'], [data-role='awui.git'] { transition: background-color 0.12s ${EASE_OUT}, color 0.12s ${EASE_OUT}, transform 0.32s ${SPRING}; }
+/* A press gives under the pointer and springs back, as the web UI's buttons do. */
+.chip:active, .pick:active, .answer:active { transform: scale(0.96); transition-duration: 0.08s; }
+.send:active { transform: scale(0.88); transition-duration: 0.08s; }
+/* Send wakes up as the draft becomes something to send. */
+.send.ready { animation: awui-lift 0.32s ${SPRING}; }
+[data-role='awui.prompt-acts'] .sf-icon, [data-role^='awui.answer-acts'] .sf-icon { transition: background-color 0.12s ${EASE_OUT}, color 0.12s ${EASE_OUT}, transform 0.32s ${SPRING}; }
+[data-role='awui.prompt-acts'] .sf-icon:active, [data-role^='awui.answer-acts'] .sf-icon:active { transform: scale(0.85); transition-duration: 0.08s; }
 .sf-still [data-role^='awui.'], .sf-still [data-role^='awui.'] * { animation: none !important; transition: none !important; }
 
 /* Tabs along the top: the strip, then close and new-tab buttons at its end. */

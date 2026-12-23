@@ -7,6 +7,10 @@
 // to the layer's left edge that takes no keys (non-modal): the composer keeps the caret, and the stylesheet moves
 // the page and the dock right by its width while it shows (look.ts). The keyboard way through the same list is the
 // sessions sheet (C-x s), which searches.
+//
+// The blocks are one of Tern's layout-transition containers, and every block and row carries a `motionKey`: a session
+// that starts to work or asks something glides to its new section, what it pushes glides with it, and a row that
+// leaves fades out, instead of the whole list jumping. Tern draws it on transform alone and snaps under Reduce Motion.
 import { span, ui, type IconName, type Node, type Span } from "@stencil-hq/tern";
 import type { ProjectSession, SessionsOverview, WorkspaceInfo } from "../shared/protocol.js";
 import { groupByProject, isWorking, sidebarSections } from "../web/session-groups.js";
@@ -24,6 +28,8 @@ export const SIDEBAR_RAIL = 44;
  * display's scale (a 700 px pane at 2x read as 1360 px), while the column count is the same at any scale.
  */
 export const SIDEBAR_AUTO_FOLD = 150;
+/** How long a row or a block takes to glide to its new place. */
+const GLIDE_MS = 260;
 /** The rows a project shows before "Show N more", as the web sidebar's first stretch. */
 export const PROJECT_ROWS = 6;
 
@@ -128,6 +134,7 @@ function rowsNode(block: SidebarBlock, cx: SidebarCx): Node {
     block.rows.map((s, i) =>
       ui.item({
         key: `s${i}`,
+        motionKey: `s:${s.id}`,
         role: s.id === cx.current ? "awui.side-current" : "awui.side-row",
         label: [span(s.title ? plainTitle(s.title) : "Untitled"), ...(s.unread ? [span(" •", "accent")] : [])],
         // A fixed section's rows are not one project's, so they name theirs, as the web's.
@@ -170,12 +177,13 @@ export function sidebarNode(cx: SidebarCx): Node {
     const total = block.rows.length + block.more;
     if (!block.workspace) {
       const look = LABEL[block.key] ?? { tone: "muted", icon: "session" as IconName };
-      return ui.col({ key: block.key, role: `awui.side-block` }, labelNode("h", [span(block.title, look.tone)], total, look.icon), rowsNode(block, cx));
+      return ui.col({ key: block.key, motionKey: `b:${block.key}`, role: `awui.side-block` }, labelNode("h", [span(block.title, look.tone)], total, look.icon), rowsNode(block, cx));
     }
     const ws = block.workspace;
     return ui.section(
       {
         key: block.key,
+        motionKey: `b:${block.key}`,
         role: "awui.side-project",
         // The "+" beside a project starts a chat in it, in a tab of its own, as the web sidebar's project button does.
         head: labelNode("head", [span(block.title, "strong"), ...(block.branch ? [span(`  ${block.branch}`, "dim")] : [])], total, badge(block.title),
@@ -208,7 +216,9 @@ export function sidebarNode(cx: SidebarCx): Node {
       { key: "body", role: "awui.side", gap: "md" },
       ui.button({ key: "new", role: "awui.side-new", icon: "plus", text: "New chat", title: "New chat (C-x n)", onClick: () => cx.on.newChat(null) }),
       ui.button({ key: "harness", role: "awui.side-harness", text: cx.harnessName, variant: "quiet", title: "Switch harness", onClick: cx.on.pickHarness }),
-      ...(blocks.length > 0 ? blocks : [ui.text({ key: "empty", role: "awui.side-note" }, span("No chats yet. Start one in the composer.", "dim"))]),
+      blocks.length > 0
+        ? ui.col({ key: "blocks", gap: "md", transition: "layout", transitionMs: GLIDE_MS }, blocks)
+        : ui.text({ key: "empty", role: "awui.side-note" }, span("No chats yet. Start one in the composer.", "dim")),
     ),
   );
 }
