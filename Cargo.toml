@@ -26,7 +26,8 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "sig
 tokio-stream = "0.1"
 portable-pty = "0.9"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
+# float_roundtrip: a time read from JSON must equal the same time read from a harness's SQLite store.
+serde_json = { version = "1", features = ["raw_value", "preserve_order", "float_roundtrip"] }
 thiserror = "2"
 brotli = "8"
 flate2 = "1"
