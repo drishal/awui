@@ -187,6 +187,8 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 /* Tern's dim tone blends a quarter below the theme's muted (about 3.7:1). Our dim spans carry content — ages, project
    names, the key legend — so they keep the muted grey's 6.5:1; the current row's age steps up to the second grey below. */
 [data-role^='awui.'] .sf-t-dim, .pk-sheet .sf-t-dim { color: var(--t3) !important; }
+/* Our removed spans are line counts ("−3"), never deleted words, so Tern's strike through them would only cross out a number. */
+.sf-t-del { text-decoration: none !important; }
 
 /* The header: the title on its own line, then the harness badge, status, and project, as the web UI's. */
 [data-role='awui.head'] { gap: 4px; padding: 2px 0 10px; border-bottom: 1px solid ${tint(8)}; }
@@ -306,6 +308,7 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.thought'] .sf-tool-target { font-family: var(--sans); }
 [data-role='awui.calls'] [data-role='awui.thought'].sf-tool.inline .sf-tool-target { color: var(--t2); }
 [data-role='awui.thought'] .md { color: var(--t3); }
+[data-role='awui.thought'] .sf-tool-body { padding-bottom: 8px; }
 [data-role='awui.note'] { color: var(--t3); font-size: 0.92em; }
 /* A note among a card's calls (an answered approval) keeps the rows' inset rather than touching the card's edge. */
 [data-role='awui.calls'] > [data-role='awui.note'] { padding: 4px 12px; }
