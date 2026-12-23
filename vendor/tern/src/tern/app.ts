@@ -28,6 +28,7 @@ import { optionsOf } from "../atui/requests.js";
 import { isDenial } from "../shared/approval.js";
 import { applyEdit, draftState, editKey, insert, lineStep, moveTo, setText, undo as undoDraft, type Draft, type DraftState } from "./draft.js";
 import { conversation, firstFailedCall, headNode, PAGE_ID, PAGE_KEY, plural, TURN_WINDOW } from "./view.js";
+import { CLEAR_STATUS, programStatus } from "./status.js";
 import { ANSWER_ID, dock, EDITOR_ID, inputReady } from "./dock.js";
 import { AT_CARET, filterItems, groupPalette, menuNode, moveSelection, sessionRows, SHEETS, type Menu, type MenuItem, type MenuKind } from "./overlays.js";
 import { stepRange, USAGE_SCROLL_ID, usageNode, type UsageScreen } from "./usage.js";
@@ -320,13 +321,30 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       surface.stylesheet("awui-theme", themeSheet(app.theme(), accentOf(app.theme(), h?.accent), opts.polarity, dark()));
     });
 
-    // The pane's title follows the chat, as the web UI's tab does.
+    // The pane's title follows the chat, as the web UI's tab does; what the chat is doing is Tern's own mark beside it (below).
     createEffect(() => {
       const c = app.chat();
-      const asks = (c?.pending.length ?? 0) > 0;
-      const title = `${asks ? "◆ " : isBusy(c?.status) ? "● " : ""}${c?.title ? plainTitle(c.title) : "awui"}`.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
+      const title = (c?.title ? plainTitle(c.title) : "awui").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
       opts.write(`\x1b]2;${title}\x1b\\`);
     });
+
+    // The pane's state, for Tern's tab marks and inbox (status.ts). `ran` is the chat whose run ended while it was shown.
+    let running: string | null = null;
+    let ran: string | null = null;
+    let reported = "";
+    createEffect(() => {
+      const c = app.chat();
+      if (c && isBusy(c.status)) running = c.chatId;
+      else {
+        ran = c && (running === c.chatId || ran === c.chatId) ? c.chatId : null;
+        running = null;
+      }
+      const report = programStatus(c, phase(), ran !== null);
+      if (report === reported) return;
+      reported = report;
+      opts.write(report);
+    });
+    onCleanup(() => opts.write(CLEAR_STATUS));
 
     // ---- the composer's menus: / and $ and # at the start, @ at the end -------------------
     const caretKind = createMemo((): MenuKind | null => {

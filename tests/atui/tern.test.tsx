@@ -280,6 +280,21 @@ describe("awui tern", () => {
     }
   });
 
+  it("reports the chat's state to Tern, and takes the report back when it quits", async () => {
+    client = await start();
+    const { tern, app, until, written } = client;
+    const states = () => written.flatMap((w) => [...w.matchAll(/\x1b\]7501;state=(\w+)/g)].map((m) => m[1])).filter((s, i, all) => s !== all[i - 1]);
+    expect(states()).toEqual(["idle"]);
+    tern.type("ask please\r");
+    await until(() => tern.nodes.has("dock.d.req"), "the approval card");
+    tern.type("1");
+    await until(() => states().at(-1) === "done" && app.chat()?.status === "idle", "the run to be done");
+    // The working stretches around the question may each be shorter than one render.
+    expect(states().filter((s) => s !== "working")).toEqual(["idle", "blocked", "done"]);
+    await client.quit();
+    expect(states().at(-1)).toBe("clear");
+  });
+
   it("closes the pane without asking, since the run lives on the server", async () => {
     client = await start();
     // `closable` tells Tern closing the pane loses nothing: the chat keeps running on the server.
