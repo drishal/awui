@@ -153,7 +153,8 @@
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 6px 16px;
-  margin: 16px 0 0;
+  /* On the edge of the rows above, which hang 8px out of the card's padding for their hover wash. */
+  margin: 16px 8px 0;
   padding-top: 12px;
   border-top: 1px solid var(--hairline);
   color: var(--muted-text);

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Locator } from "@playwright/test";
 import { parse as parseYaml } from "yaml";
-import { openContext, openSettings, sendAndWait, showSidebar } from "./helpers.js";
+import { openContext, openIsland, openSettings, sendAndWait, showSidebar } from "./helpers.js";
 
 // A localhost server with its own settings folder, so the shared look
 // (theme, text size) can be saved to config.yml without signing in.
@@ -681,6 +681,59 @@ test.describe("shared look in config.yml", () => {
     await page.getByRole("button", { name: "Hide chat context", exact: true }).click();
     await expect(composer.getByTestId("island-pill")).toContainText("1/3");
     await expect(panel.getByRole("button", { name: /^Todos/ })).toHaveCount(0);
+  });
+
+  test("Live Island takes in the whole Active work panel, and hands it back", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    writeFileSync(configFile, "theme: dark\n");
+    const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
+    const opened = await page.request.post(`${base}/api/workspaces/open`, { data: { path: project } });
+    const workspaceId = ((await opened.json()) as { id: string }).id;
+    const created = await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId } });
+    const chatId = (JSON.parse(await created.text()) as { chatId: string }).chatId;
+    await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text: "subagents please", mode: "normal" } });
+    await page.goto(`${base}/#chat=${chatId}`);
+    await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+    await expect(page.getByRole("button", { name: /^(Show|Hide|Expand) chat context/ })).toHaveCount(1);
+
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const pick = async (name: string) => {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await openSection(settings, "Appearance");
+      await settings.getByRole("group", { name: "Status indicators" }).getByRole("button", { name }).click();
+      await settings.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+      await settings.getByRole("button", { name: "Close" }).click();
+      await expect(settings).toHaveCount(0);
+    };
+    await pick("Live Island");
+    expect(readFileSync(configFile, "utf8")).toContain("status_place: composer");
+
+    // The panel and its button are gone; the island has its rows, under the tabs it always had.
+    await expect(page.locator(".context-panel")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^(Show|Hide|Expand) chat context/ })).toHaveCount(0);
+    const island = await openIsland(page, "Activity");
+    const run = island.getByRole("button", { name: /^Open .+ run$/ }).first();
+    await expect(run).toBeVisible();
+    await openIsland(page, "Context");
+    await expect(island.locator(".usage-section-inline")).toBeVisible();
+    await expect(island.getByText("Free space")).toBeVisible();
+
+    // A row that leads elsewhere shuts it.
+    await openIsland(page, "Activity");
+    await run.click();
+    await expect(island).not.toHaveClass(/is-open/);
+
+    // On a phone too, and the panel comes back with the other choice.
+    await page.setViewportSize({ width: 390, height: 800 });
+    await openIsland(page, "Context");
+    await expect(page.getByRole("button", { name: /chat context/ })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await pick("Automatic");
+    await expect(page.getByRole("button", { name: /^(Show|Hide|Expand) chat context/ })).toHaveCount(1);
+    // Nothing is left for the island to say here: no branch, no plan, and the panel has the rest again.
+    await expect(page.getByTestId("island-pill")).toHaveCount(0);
   });
 
   test("queued prompts wrap beneath the type in a narrow Context panel", async ({ page }) => {

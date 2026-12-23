@@ -286,7 +286,10 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   sheet-pour.ts               The file viewer (and the context panel's Git sheet) poured out of the row that was pressed, and back
                               into it (model-pour.ts moves them); components/lazy-file-viewer.ts has the viewer's chunk ready by then.
   status-place.ts             Where the composer's status pills sit (config.yml's `status_place`): the context panel's slot the composer
-                              portals its stack into (a phone's sheet under `auto`, everywhere under `panel`), and the counts its button shows.
+                              portals its stack into (a phone's sheet under `auto`, everywhere under `panel`), and the counts its button shows. `composer` is Settings' "Live Island": the island
+                              takes in the whole Active work panel (island.ts's `panel`), and the panel and its button go.
+  project-work.ts             The races, second opinions and review threads those cards list, read once for the panel or the island;
+                              components/warm-lazy.ts is a lazy component that can be fetched ahead (the file viewer, the panel's cards).
   project-icons.ts            The badges' icons (SessionsOverview.icons, saves laid over them) as one store; ProjectBadge, ProjectGlyph
                               and ProjectIconDialog draw them and the picker.
   themes.ts                   The theme choices as one list for the theme menu, the palette, and Settings (System, Light, Dark, then

@@ -46,13 +46,13 @@ const KNOCK = { arrive: 1.1, arriveBubble: 3, key: -2.4 };
 
 const AXES: readonly Axis[] = ["w", "h", "r", "x", "b", "o", "s", "t"];
 /** The four washes the face can take from what it says. */
-const TONE: Record<IslandMark, string> = { ask: "warn", warn: "warn", failed: "bad", done: "good", env: "good", busy: "live", progress: "live", git: "still", queue: "still", recap: "still" };
+const TONE: Record<IslandMark, string> = { ask: "warn", warn: "warn", failed: "bad", done: "good", env: "good", busy: "live", progress: "live", git: "still", queue: "still", recap: "still", context: "still", full: "warn" };
 
 function Mark({ note }: { note: IslandNote }) {
-  if (note.progress && note.mark === "progress") {
+  if (note.progress && (note.mark === "progress" || note.mark === "context" || note.mark === "full")) {
     const part = note.progress.total > 0 ? note.progress.done / note.progress.total : 0;
     return (
-      <svg className="island-ring" viewBox="0 0 16 16" width={16} height={16} aria-hidden="true">
+      <svg className={`island-ring${note.mark === "full" ? " is-full" : ""}`} viewBox="0 0 16 16" width={16} height={16} aria-hidden="true">
         <circle cx="8" cy="8" r="6" pathLength={1} />
         <circle className="is-done" cx="8" cy="8" r="6" pathLength={1} strokeDasharray="1 1" strokeDashoffset={1 - part} />
       </svg>
@@ -69,6 +69,8 @@ function Mark({ note }: { note: IslandNote }) {
     recap: <IconFile size={14} />,
     git: <IconBranch size={14} />,
     env: <IconTerminal size={14} />,
+    context: null,
+    full: null,
   };
   return <span className={`island-mark is-${note.mark}`} aria-hidden="true">{icons[note.mark]}</span>;
 }
@@ -96,6 +98,7 @@ export function StatusIsland({
   onAsk,
   editing = false,
   left = 0,
+  onOpen,
   pillRef: pill,
 }: {
   input: IslandInput;
@@ -109,6 +112,8 @@ export function StatusIsland({
   editing?: boolean;
   /** Counts the presses inside it that went somewhere else (a file, a child chat): each one closes it, so it is not in the way. */
   left?: number;
+  /** It is about to open: what it draws from elsewhere can be read again. */
+  onOpen?: (() => void) | undefined;
   /** The pill, for whoever needs its box (a queued prompt that runs while its row is out of sight leaves from here). */
   pillRef: React.RefObject<HTMLButtonElement | null>;
 }) {
@@ -226,6 +231,7 @@ export function StatusIsland({
     setPicked(at);
     setPeek(null);
     setOpen(true);
+    onOpen?.();
   };
   const act = (on: IslandNote) => {
     if (on.id === "ask") onAsk();

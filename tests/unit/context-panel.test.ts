@@ -1,6 +1,6 @@
 // Derived rail facts: each worker/job is meaningful only at its native-call scope.
 import { describe, expect, it } from "vitest";
-import { contextCards, contextSummary, gitSummary, gitSummaryLine, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, summaryBadge, taskAttention, taskReadout, tokenCount, usageAction, validatedFolds, type JobSummary, type RunSummary } from "../../src/web/context-panel.js";
+import { contextCards, contextSummary, endedJobs, gitSummary, gitSummaryLine, islandPanel, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, summaryBadge, taskAttention, taskReadout, tokenCount, usageAction, validatedFolds, type JobSummary, type RunSummary } from "../../src/web/context-panel.js";
 import type { ChatItem, DelegatedTaskView, GitStatus, RaceSummary, ReviewThread, SecondOpinion, ChatSnapshot } from "../../src/shared/protocol.js";
 
 describe("context facts from real per-chat tool state", () => {
@@ -248,5 +248,16 @@ describe("a failure that is evidence, not attention", () => {
     expect(card([user("u1", "go"), job("call-1", "failed")], "jobs")?.attention).toBe("accent");
     // An old failed job must not keep the dot for the life of the chat.
     expect(card([user("u1", "go"), job("call-1", "failed"), user("u2", "next"), job("call-2", "running")], "jobs")?.attention).toBe(false);
+  });
+});
+
+describe("what Live Island takes over from the panel", () => {
+  it("counts the rows the island has nowhere else, and only this project's comparisons", () => {
+    const chat = { items: [], lineage: { parentChatId: "p", parentTitle: "Parent", depth: 1 }, sideChats: [{ id: "s", title: "Aside", status: "done" }], workspace: { id: "ours" }, context: { percent: 41 } } as unknown as ChatSnapshot;
+    const races = [{ workspaceId: "ours" }, { workspaceId: "other" }] as RaceSummary[];
+    expect(islandPanel(chat, { races, opinions: [{}] as SecondOpinion[], threads: null }, new Set())).toMatchObject({ more: 4, percent: 41 });
+    const bare = { ...chat, lineage: undefined, sideChats: undefined, context: null } as unknown as ChatSnapshot;
+    expect(islandPanel(bare, { races: null, opinions: null, threads: null }, new Set())).toEqual({ more: 0, sides: [], percent: null });
+    expect(endedJobs([], new Set())).toEqual([]);
   });
 });

@@ -319,6 +319,10 @@
   transition: stroke-dashoffset var(--dur-spring) var(--spring);
 }
 
+.island-ring.is-full .is-done {
+  stroke: var(--warn);
+}
+
 /* The bubble comes out from behind the pill's end; where it is, is the springs' (StatusIsland.tsx). */
 .island-bubble {
   z-index: 1;
@@ -408,8 +412,8 @@
   mask-image: none;
 }
 
-/* The branch's section is a whole panel, so it may stand taller: up to just under the chat's header. */
-.island-body .stack-body.is-git {
+/* The branch's section and the context one are whole panels, so they may stand taller: up to just under the chat's header. */
+.island-body .stack-body:is(.is-git, .is-context) {
   max-height: min(65vh, 560px, var(--island-up, 100vh) - 110px);
 }
 
@@ -542,6 +546,67 @@
 
 .island-body .git-file-head {
   padding-left: 8px;
+}
+
+/* The Active work panel's cards, with Live Island chosen: headed rows on the island's face, on the edge its own rows keep. */
+.context-details.is-in-island {
+  gap: 2px;
+}
+
+.context-details.is-in-island .context-section {
+  border: 0;
+  background: none;
+}
+
+.context-details.is-in-island .context-section::before {
+  content: none;
+}
+
+.context-details.is-in-island .context-section .context-section-head {
+  border-radius: var(--r-sm);
+}
+
+.context-details.is-in-island .context-section:not(.is-open):hover {
+  background: none;
+}
+
+.context-details.is-in-island .context-section-head:hover {
+  background: var(--hover);
+}
+
+.context-details.is-in-island .context-section-body {
+  padding: 0;
+  border-top: 0;
+}
+
+.context-details.is-in-island .context-row {
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  padding: 5px 8px;
+}
+
+/* A row's icon starts where its head's does, rather than in the middle of the panel's wider column. */
+.context-details.is-in-island .context-row-icon {
+  width: 18px;
+  place-items: center start;
+}
+
+/* The usage dialog's cards two abreast need its width; the island has 560px at most, so each takes a row and the
+   session's four figures share one. A phone keeps them two by two (usage-details.css). */
+.usage-section-inline .usage-dash {
+  grid-template-areas: "ctx" "tok" "ses" "turn";
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+@media (min-width: 521px) {
+  .usage-section-inline .usage-tiles {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.context-none {
+  color: var(--muted-text);
+  font-size: 13px;
 }
 
 /* The branch's own words in the pill: as wide as they are, without the row's columns. */

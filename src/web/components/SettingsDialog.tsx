@@ -1143,7 +1143,7 @@ export function SettingsDialog({
                     draft.statusPlace === "panel"
                       ? "Git, direnv, the queue, todos and jobs sit in the context panel on every screen; its button counts them while it is shut."
                       : draft.statusPlace === "composer"
-                        ? "Git, direnv, the queue, todos and jobs sit above the composer on every screen, phones too."
+                        ? "One island above the composer on every screen, phones too. It takes in the Active work panel: agents, side chats, reviews, context and usage."
                         : "Above the composer on a desk; in the context panel's sheet on a phone, where they would cost the conversation its height."
                   }
                 >
@@ -1154,7 +1154,7 @@ export function SettingsDialog({
                     options={[
                       { value: "auto", label: "Automatic", title: "The context panel on a phone, above the composer elsewhere" },
                       { value: "panel", label: "Context panel", title: "In the context panel on every screen" },
-                      { value: "composer", label: "Composer", title: "Above the composer on every screen" },
+                      { value: "composer", label: "Live Island", title: "Everything in the island above the composer, on every screen" },
                     ]}
                     onChange={(statusPlace) => update({ statusPlace })}
                   />

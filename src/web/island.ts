@@ -4,15 +4,15 @@
 // One surface replaced a column of cards, so the island has to choose. The order is how much a thing needs the person:
 // a question, then something stuck, then other agents at work, the plan, what waits to be sent, and last what is merely
 // true (the last turn's changes, the branch). Everything it does not name is still one press away, in its sections.
-import type { ChainStep, DelegatedTaskView, GitStatus, QueueState, TodoItem } from "../shared/protocol.js";
+import type { ChainStep, DelegatedTaskView, GitStatus, QueueState, SideChatSummary, TodoItem } from "../shared/protocol.js";
 import type { ChatJob } from "./jobs.js";
 import type { JobProgress } from "./job-progress.js";
 import { recapCounts, type ComposeRecap } from "./work-recap.js";
 
-export type IslandSection = "activity" | "queue" | "plan" | "recap" | "git";
-export const SECTION_LABEL: Record<IslandSection, string> = { activity: "Activity", queue: "Queue", plan: "Plan", recap: "Recap", git: "Git" };
+export type IslandSection = "activity" | "queue" | "plan" | "recap" | "git" | "context";
+export const SECTION_LABEL: Record<IslandSection, string> = { activity: "Activity", queue: "Queue", plan: "Plan", recap: "Recap", git: "Git", context: "Context" };
 
-export type IslandMark = "ask" | "warn" | "busy" | "progress" | "done" | "failed" | "queue" | "recap" | "git" | "env";
+export type IslandMark = "ask" | "warn" | "busy" | "progress" | "done" | "failed" | "queue" | "recap" | "git" | "env" | "context" | "full";
 
 /** One thing the island can say, as its pill or as the bubble beside it. */
 export interface IslandNote {
@@ -46,7 +46,21 @@ export interface IslandInput {
   git: Pick<GitStatus, "branch" | "head" | "files" | "more" | "counts" | "operation"> | null;
   /** direnv loads an environment here. */
   env: boolean;
+  /** What the Active work panel would hold, where the island stands in for it (`status_place: composer`, "Live Island"); null elsewhere. */
+  panel: IslandPanel | null;
 }
+
+export interface IslandPanel {
+  /** Rows only the panel lists: agent runs, the parent chat, ended jobs, side chats, comparisons, second opinions, review comments. */
+  more: number;
+  sides: readonly Pick<SideChatSummary, "id" | "title" | "status">[];
+  /** The share of the context window in use, 0 to 100; null where the harness reports none. */
+  percent: number | null;
+}
+
+/** From here on the context ring turns amber, and reaching it is news. */
+export const CONTEXT_FULL = 80;
+const contextShare = (input: IslandInput): number | null => (input.panel?.percent == null ? null : Math.round(input.panel.percent));
 
 export const todoDone = (todo: TodoItem): boolean => /done|complete/.test(todo.status);
 const todoActive = (todo: TodoItem): boolean => /progress|active|running/.test(todo.status);
@@ -54,11 +68,13 @@ const taskLive = (task: DelegatedTaskView): boolean => task.state !== "result_av
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 const oneLine = (text: string): string => text.trim().split("\n")[0]!.slice(0, 160);
 
-/** How many other agents and jobs are at work: subagents, delegated tasks, background commands. */
+const sideLive = (input: IslandInput) => (input.panel?.sides ?? []).filter((side) => side.status === "running");
+
+/** How many other agents and jobs are at work: subagents, delegated tasks, side chats, background commands. */
 export function liveWorkers(input: IslandInput): { agents: number; jobs: number } {
   const inline = input.jobs?.mode === "inline" ? input.jobs.active : 0;
   const strip = input.jobs?.mode === "background" ? input.jobs.active : 0;
-  return { agents: inline + input.tasks.filter(taskLive).length, jobs: Math.max(strip, input.background.filter((job) => job.status === "running").length) };
+  return { agents: inline + input.tasks.filter(taskLive).length + sideLive(input).length, jobs: Math.max(strip, input.background.filter((job) => job.status === "running").length) };
 }
 
 /** Everything the island could say, the most pressing first. */
@@ -67,6 +83,8 @@ export function islandNotes(input: IslandInput): IslandNote[] {
   if (input.asking) notes.push({ id: "ask", section: "activity", mark: "ask", label: "Waiting for your answer", short: "Asking" });
   const childAsks = input.tasks.find((task) => taskLive(task) && task.asking);
   if (childAsks) notes.push({ id: `task-ask:${childAsks.id}`, section: "activity", mark: "ask", label: `${childAsks.title} needs an answer`, detail: oneLine(childAsks.asking ?? ""), short: "Asking" });
+  const sideAsks = input.panel?.sides.find((side) => side.status === "needs_attention");
+  if (sideAsks) notes.push({ id: `side-ask:${sideAsks.id}`, section: "activity", mark: "ask", label: `${sideAsks.title || "Side chat"} needs you`, short: "Asking" });
   if (input.chainPaused && input.chain.length > 0) notes.push({ id: "paused", section: "queue", mark: "warn", label: "Next steps paused", detail: oneLine(input.chainPaused), short: "Paused" });
   if (input.lost) notes.push({ id: "lost", section: "activity", mark: "warn", label: "Your edit is in the composer", detail: "The message ran first", short: "Edit" });
   if (input.notice) notes.push({ id: "notice", section: "activity", mark: "warn", label: oneLine(input.notice), short: "Waiting" });
@@ -74,7 +92,7 @@ export function islandNotes(input: IslandInput): IslandNote[] {
   if (agents + jobs > 0) {
     const words = [agents > 0 ? plural(agents, "agent") : "", jobs > 0 ? plural(jobs, "job") : ""].filter(Boolean).join(", ");
     // A lone worker is named; a crowd is counted.
-    const only = agents + jobs === 1 ? (input.tasks.find(taskLive)?.title ?? input.background.find((job) => job.status === "running")?.label) : undefined;
+    const only = agents + jobs === 1 ? (input.tasks.find(taskLive)?.title ?? (sideLive(input)[0] ? sideLive(input)[0]!.title || "Side chat" : undefined) ?? input.background.find((job) => job.status === "running")?.label) : undefined;
     notes.push({ id: "workers", section: "activity", mark: "busy", label: only ? oneLine(only) : `${words} running`, ...(only ? { detail: agents > 0 ? "Agent running" : "Job running" } : {}), short: words });
   }
   const done = input.todos.filter(todoDone).length;
@@ -114,6 +132,18 @@ export function islandNotes(input: IslandInput): IslandNote[] {
     if (ended) notes.push(ended);
   }
   if (input.git) notes.push(gitNote(input.git));
+  if (input.panel) {
+    const share = contextShare(input);
+    notes.push({
+      id: "context",
+      section: "context",
+      mark: share !== null && share >= CONTEXT_FULL ? "full" : "context",
+      label: "Context",
+      detail: share === null ? "Usage not reported" : `${share}% used`,
+      short: share === null ? "Context" : `${share}%`,
+      progress: { done: share ?? 0, total: 100 },
+    });
+  }
   if (input.env) notes.push({ id: "env", section: "git", mark: "env", label: "direnv", detail: "Environment loaded", short: "direnv" });
   return notes;
 }
@@ -154,18 +184,20 @@ function gitNote(git: NonNullable<IslandInput["git"]>): IslandNote {
 export function islandBubble(notes: readonly IslandNote[]): IslandNote | null {
   const main = notes[0];
   if (!main) return null;
-  // A question's press goes to its card, so its own section is only reached from here.
-  return notes.slice(1).find((note) => note.section !== main.section || main.id === "ask" || note.id === "env") ?? null;
+  // A question's press goes to its card, so its own section is only reached from here. The composer's own ring already
+  // says how full the context is, so its note waits here only once that is worth saying twice.
+  return notes.slice(1).find((note) => note.mark !== "context" && (note.section !== main.section || main.id === "ask" || note.id === "env")) ?? null;
 }
 
 /** The sections that hold something, in their one order. */
 export function islandSections(input: IslandInput): IslandSection[] {
   const has: Record<IslandSection, boolean> = {
-    activity: input.jobs !== null || input.background.length > 0 || input.tasks.length > 0 || input.notice !== null || input.lost,
+    activity: input.jobs !== null || input.background.length > 0 || input.tasks.length > 0 || input.notice !== null || input.lost || (input.panel?.more ?? 0) > 0,
     queue: input.queue.steering.length + input.queue.followUp.length + input.chain.length > 0,
     plan: input.todos.length > 0,
     recap: input.recap !== null,
     git: input.git !== null || input.env,
+    context: input.panel !== null,
   };
   return (Object.keys(SECTION_LABEL) as IslandSection[]).filter((section) => has[section]);
 }
@@ -200,6 +232,10 @@ export function islandEvent(before: IslandInput, now: IslandInput): IslandEvent 
       const done = now.todos.filter(todoDone).length;
       return { id: `step:${done}:${step.text}`, section: "plan", mark: "done", label: oneLine(step.text), detail: `${done}/${now.todos.length}`, short: `${done}/${now.todos.length}` };
     }
+  }
+  const [was, share] = [contextShare(before), contextShare(now)];
+  if (was !== null && share !== null && was < CONTEXT_FULL && share >= CONTEXT_FULL) {
+    return { id: "context-full", section: "context", mark: "full", label: "Context is filling up", detail: `${share}% used`, short: `${share}%`, progress: { done: share, total: 100 } };
   }
   return null;
 }

@@ -69,7 +69,7 @@ import { appCommand, sideCommand } from "./commands.js";
 import { mergeHarnesses, useHarnessRecheck } from "./harness-status.js";
 import { CommandPalette } from "./components/CommandPalette.js";
 import { Dialog } from "./components/Dialog.js";
-import { Composer, releasePastes } from "./components/Composer.js";
+import { Composer, releasePastes, type PanelActions } from "./components/Composer.js";
 import { Conversation } from "./components/Conversation.js";
 import { UpdateBanner } from "./components/UpdateBanner.js";
 import { CrashGuard, GuardedSuspense } from "./components/CrashGuard.js";
@@ -135,7 +135,8 @@ import { plainTitle } from "./plain-title.js";
 import { agentStatusText } from "./agent-status.js";
 import { ago } from "./turns.js";
 import { noticeText } from "./notice-name.js";
-import { setStatusPlace, useDockContents, useDockSlot, useStatusInPanel } from "./status-place.js";
+import { ContextPanel } from "./components/lazy-context-panel.js";
+import { setStatusPlace, useDockContents, useDockSlot, useLiveIsland, useStatusInPanel } from "./status-place.js";
 import { contextSummary, summaryBadge, tokenCount } from "./context-panel.js";
 import { ContextRing } from "./components/ContextRing.js";
 import { FileViewer } from "./components/lazy-file-viewer.js";
@@ -152,7 +153,6 @@ const RacePanel = lazy(() => import("./components/RacePanel.js").then((m) => ({ 
 const TerminalPanel = lazy(() => import("./components/TerminalPanel.js").then((m) => ({ default: m.TerminalPanel })));
 const GitHubPanel = lazy(() => import("./components/GitHubPanel.js").then((m) => ({ default: m.GitHubPanel })));
 const Dashboard = lazy(() => import("./components/Dashboard.js").then((m) => ({ default: m.Dashboard })));
-const ContextPanel = lazy(() => import("./components/ContextPanel.js").then((module) => ({ default: module.ContextPanel })));
 const WorkerPlanEditor = lazy(() => import("./components/WorkerPlanEditor.js").then((m) => ({ default: m.WorkerPlanEditor })));
 const RoomEditor = lazy(() => import("./components/RoomEditor.js").then((m) => ({ default: m.RoomEditor })));
 const BotEditor = lazy(() => import("./components/BotEditor.js").then((m) => ({ default: m.BotEditor })));
@@ -345,7 +345,10 @@ export function App() {
   /** The races panel: one comparison by id (just started, or reopened), or the list. */
   const [racesOpen, setRacesOpen] = useState<{ raceId: string | null } | null>(null);
   /** One desktop intent shared by ordinary chats. Work can conceal it, but never rewrites it. */
-  const [contextOpen, setContextOpen] = useState(() => load<boolean>("context.open", false) === true);
+  const [contextWanted, setContextOpen] = useState(() => load<boolean>("context.open", false) === true);
+  // With Live Island chosen the island holds what the panel does, and there is no panel; the wish is kept for the way back.
+  const liveIsland = useLiveIsland();
+  const contextOpen = contextWanted && !liveIsland;
   const [contextSheet, setContextSheet] = useState(false);
   /** Which mounted right-slot owner is visible. Work restores Context when its request is saved. */
   const [contextSlot, setContextSlot] = useState<"context" | "work">("context");
@@ -2916,6 +2919,42 @@ export function App() {
   // chip goes as soon as memory is off or empty, so the row never wears a placeholder.
   const headerMemory = memoryChipWords(headerBot && !headerBot.deleted ? botsList?.find((b) => b.id === headerBot.id) : null);
 
+  // What the Active work cards do, wherever they are drawn: the panel beside the chat, its sheet, or the status island.
+  const contextActions: PanelActions = {
+    activeChapterId: activeChapter,
+    onChapter: (id) => {
+      // The sheet is a modal over the transcript: a pick closes it and lets Conversation make the jump.
+      setContextSheet(false);
+      setChapterJump({ id, nonce: ++chapterNonce.current });
+    },
+    onClose: closeContext,
+    onOpenChat: (id) => void openChatById(id),
+    onSide: (side) => void openSide(side),
+    onCancelTask: (task) => void cancelDelegated(task),
+    onReview: () => setReviewOpen(true),
+    onRace: (raceId) => setRacesOpen({ raceId }),
+    onOpinion: (opinion) => void openChatById(opinion.chatId),
+    onUsage: () => {
+      // Ask the current usage owner in its mounted wrapper, whether it is in the composer or the header fallback.
+      const button = document.querySelector<HTMLButtonElement>('[data-pane="main"] [data-testid="context-ring"], .head-context-group [data-testid="header-context-usage"]');
+      button?.dispatchEvent(new CustomEvent("awui:context-details", { bubbles: true }));
+    },
+    onQuestions: () => {
+      setContextSheet(false);
+      const cards = [...document.querySelectorAll<HTMLElement>('[data-pane="main"] [data-testid="approval-card"]')];
+      const current = cards[0];
+      if (!current) return;
+      current.scrollIntoView({ block: "center", behavior: "smooth" });
+      (current.querySelector<HTMLElement>("button, input, select, textarea") ?? current).focus({ preventScroll: true });
+    },
+    onSubagents: (toolId) => {
+      const row = document.querySelector<HTMLElement>(`[data-tool-id="${CSS.escape(toolId)}"]`);
+      const button = row?.querySelector<HTMLButtonElement>(".tool-head[aria-expanded=\"false\"]");
+      if (button) button.click();
+      (row ?? button)?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    },
+  };
+
   return (
     <ToolStyleContext.Provider value={toolStyle}>
     <div
@@ -3183,7 +3222,7 @@ export function App() {
                 document: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${readingDocument && workVisible ? " is-on" : ""}`} aria-label="Read a project document" aria-pressed={readingDocument !== null && workVisible} title="Read Markdown, text, JSON or CSV beside chat" onClick={() => { activateWork("document"); setReadingDocument(readingDocument ? null : { workspaceId: workspace.id, path: null }); }}><IconFile size={16} /></button> : undefined,
                 terminal: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "terminal" && workVisible ? " is-on" : ""}`} aria-label="Terminal" aria-pressed={toolPanel === "terminal" && workVisible} title="Open a project terminal" onClick={() => { if (toolPanel === "terminal" && workVisible) openTool(null); else openTool("terminal"); }}><IconTerminal size={16} /></button> : undefined,
                 github: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "github" && workVisible ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github" && workVisible} title="Push or create a pull request" onClick={() => { if (toolPanel === "github" && workVisible) openTool(null); else openTool("github"); }}><IconBranch size={16} /></button> : undefined,
-                context: !room.roomId && chat ? <ContextButton chat={chat} wide={contextSurface.presentation !== "sheet"} closed={!contextVisible} fallbackUsage={(chat.pending.length > 0 || toolPanel !== null || readingDocument !== null || viewer !== null || mainHiddenByWork) && chat.context !== null ? <ContextRing context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} draft={{ text: "", images: 0 }} canCompact={chat.capabilities.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} header /> : null} onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
+                context: !room.roomId && chat ? <ContextButton chat={chat} live={liveIsland} wide={contextSurface.presentation !== "sheet"} closed={!contextVisible} fallbackUsage={(chat.pending.length > 0 || toolPanel !== null || readingDocument !== null || viewer !== null || mainHiddenByWork) && chat.context !== null ? <ContextRing context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} draft={{ text: "", images: 0 }} canCompact={chat.capabilities.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} header /> : null} onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
                 contextOpener.current = event.currentTarget;
                 if (contextVisible) closeContext();
                 else {
@@ -3551,6 +3590,7 @@ export function App() {
                   onOpenTask={(task) => void openDelegated(task)}
                   onCancelTask={(task) => void cancelDelegated(task)}
                   onReview={() => setReviewOpen(true)}
+                  panelActions={contextActions}
                   limits={limits}
                   followupMode={boot.ui.followupMode}
                 />
@@ -3653,27 +3693,7 @@ export function App() {
             </div>
           ) : null}
         </div>
-          {chat && ((contextSheet && !contextFits) || contextPane.render) && !room.roomId ? <div className={`context-panel-host${contextPane.motion}${contextFits ? " is-desktop-host" : ""}${contextPane.motion === " is-pane-out" ? " is-leaving" : ""}`} ref={contextRef} inert={!contextVisible && !contextSheet || undefined}><LazyPanel contextPanel={contextPane.motion}><ContextPanel chat={chat} motion={contextPane.motion} resizer={contextFits ? <PaneResizer kind="context" label="Resize the context panel" width={panes.widths.context ?? null} onCommit={panes.commit} /> : null} activeChapterId={activeChapter} onChapter={(id) => {
-            // The sheet is a modal over the transcript: a pick closes it and lets Conversation make the jump.
-            setContextSheet(false);
-            setChapterJump({ id, nonce: ++chapterNonce.current });
-          }} onClose={closeContext} mode={contextFits ? "inline" : "sheet"} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
-            // Ask the current usage owner in its mounted wrapper, whether it is in the composer or the header fallback.
-            const button = document.querySelector<HTMLButtonElement>('[data-pane="main"] [data-testid="context-ring"], .head-context-group [data-testid="header-context-usage"]');
-            button?.dispatchEvent(new CustomEvent("awui:context-details", { bubbles: true }));
-          }} onQuestions={() => {
-            setContextSheet(false);
-            const cards = [...document.querySelectorAll<HTMLElement>('[data-pane="main"] [data-testid="approval-card"]')];
-            const current = cards[0];
-            if (!current) return;
-            current.scrollIntoView({ block: "center", behavior: "smooth" });
-            (current.querySelector<HTMLElement>("button, input, select, textarea") ?? current).focus({ preventScroll: true });
-          }} onSubagents={(toolId) => {
-            const row = document.querySelector<HTMLElement>(`[data-tool-id="${CSS.escape(toolId)}"]`);
-            const button = row?.querySelector<HTMLButtonElement>(".tool-head[aria-expanded=\"false\"]");
-            if (button) button.click();
-            (row ?? button)?.scrollIntoView?.({ block: "center", behavior: "smooth" });
-          }} /></LazyPanel></div> : null}
+          {chat && ((contextSheet && !contextFits && !liveIsland) || contextPane.render) && !room.roomId ? <div className={`context-panel-host${contextPane.motion}${contextFits ? " is-desktop-host" : ""}${contextPane.motion === " is-pane-out" ? " is-leaving" : ""}`} ref={contextRef} inert={!contextVisible && !contextSheet || undefined}><LazyPanel contextPanel={contextPane.motion}><ContextPanel chat={chat} motion={contextPane.motion} resizer={contextFits ? <PaneResizer kind="context" label="Resize the context panel" width={panes.widths.context ?? null} onCommit={panes.commit} /> : null} mode={contextFits ? "inline" : "sheet"} {...contextActions} /></LazyPanel></div> : null}
         </div>
       </main>
       <ToastStack
@@ -3977,13 +3997,14 @@ const SPLIT_QUERY = "(min-width: 1180px)";
  * running job moved out of the dock, and the badge says it is there. Its own component, so a pill's count re-renders
  * this button rather than the whole app.
  */
-function ContextButton({ chat, wide, closed, fallbackUsage, onClick }: { chat: ChatSnapshot; wide: boolean; closed: boolean; fallbackUsage: React.ReactNode; onClick: (event: React.MouseEvent<HTMLButtonElement>) => void }) {
+function ContextButton({ chat, live, wide, closed, fallbackUsage, onClick }: { chat: ChatSnapshot; /** The island holds the panel: only the usage fallback is left here. */ live: boolean; wide: boolean; closed: boolean; fallbackUsage: React.ReactNode; onClick: (event: React.MouseEvent<HTMLButtonElement>) => void }) {
   const chatId = chat.chatId;
   const inPanel = useStatusInPanel();
   const showing = useDockSlot(chatId) !== null;
   const { news } = useDockContents(chatId);
   const summary = contextSummary(chat, inPanel && !showing ? news : 0);
   const label = !wide ? "Expand chat context" : closed ? "Show chat context" : "Hide chat context";
+  if (live) return fallbackUsage ? <span className="head-context-group">{fallbackUsage}</span> : null;
   return (<span className={`head-context-group${fallbackUsage ? " has-usage" : ""}`}>
     {fallbackUsage}
     <button type="button" className={`icon-btn head-context${wide && !closed ? " is-on" : ""}${summary.priority === "requests" ? " is-asking" : ""}`} aria-label={summary.name ? `${label}, ${summary.name}` : label} aria-description={summary.description || undefined} aria-expanded={wide ? !closed : undefined} aria-controls={wide && !closed ? "chat-context-panel" : undefined} title={summary.description || "Active work, agent runs and review context"} onClick={onClick}>

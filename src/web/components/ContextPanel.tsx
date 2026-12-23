@@ -6,8 +6,7 @@
  * contexts fetched are bounded readings of its own project; ownership/actions
  * go through the host chat's native APIs, not via a second session model. */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ChatSnapshot, DelegatedTaskView, RaceSummary, ReviewThread, SecondOpinion, SideChatSummary } from "../../shared/protocol.js";
-import { api, errorText } from "../api.js";
+import type { ChatSnapshot, DelegatedTaskView, ReviewThread, SecondOpinion, SideChatSummary } from "../../shared/protocol.js";
 import { save, load } from "../storage.js";
 import { motionOff } from "../morph.js";
 import { IconAgents, IconChat, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning, IconX } from "../icons.js";
@@ -20,8 +19,9 @@ import { ContextGroup, ContextList, ContextRow, ContextRowButton, ContextStatus 
 import { ContextPie } from "./ContextRing.js";
 import { contextTone } from "../context-tone.js";
 import { delegatedUsage } from "../context-insight.js";
+import { useProjectWork, type ProjectWork } from "../project-work.js";
 import { setDockSlot, useDockContents, useStatusInPanel } from "../status-place.js";
-import { contextSummary, jobEntries, jobInLatestTurn, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, sideChatWantsAttention, summaryBadge, taskAttention, taskReadout, tokenCount, validatedFolds, type ContextSectionId } from "../context-panel.js";
+import { contextSummary, endedJobs, jobEntries, jobInLatestTurn, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, sideChatWantsAttention, summaryBadge, taskAttention, taskReadout, tokenCount, validatedFolds, type ContextSectionId } from "../context-panel.js";
 
 export interface ContextActions {
   onOpenChat: (chatId: string) => void;
@@ -50,6 +50,14 @@ export interface ContextRailProps extends ContextActions {
   motion?: string;
   /** The handle on the expanded detail's inner edge (App's PaneResizer). */
   resizer?: React.ReactNode;
+  /**
+   * One half of the cards on their own, without the panel around them, for the status island where it stands in for the
+   * panel: `work` (what the island has no rows for yet) or `chapters`. Its owner has read the rest already (`given`).
+   */
+  part?: "work" | "chapters";
+  given?: ProjectWork;
+  /** The jobs the island already has a row for. */
+  shownJobs?: ReadonlySet<string>;
 }
 
 type Props = ContextRailProps;
@@ -59,6 +67,8 @@ type OpenState = Record<ContextSectionId, boolean>;
 // The other groups start folded; pending, running, or failed work opens its own group, unless
 // seeing the group at all is what notes work.
 const DEFAULT_OPEN: OpenState = { chapters: true, agents: false, tasks: false, jobs: false, sideChats: true, questions: true, races: false, opinions: false, review: false, memory: true };
+// In the island the outline stands over the usage the section is named for, so it waits folded; the work was asked for.
+const ISLAND_OPEN: Partial<OpenState> = { chapters: false, agents: true, jobs: true, races: true, opinions: true, review: true };
 const labels: Record<ContextSectionId, string> = { chapters: "Chapters", agents: "Agents and lineage", tasks: "Delegated work", jobs: "Background jobs", sideChats: "Side chats", questions: "Questions and permissions", races: "Comparisons and races", opinions: "Second opinions", review: "Review comments", memory: "Context and usage" };
 /**
  * A chapter's one mark. The box is fixed, so a row never moves when a run ends, and each kind has its own
@@ -74,16 +84,15 @@ function ChapterMarkView({ mark }: { mark: ChapterMark }) {
   );
 }
 
-export function ContextPanel({ chat, motion = "", resizer = null, expanded = true, activeChapterId = null, onChapter, mode, onClose, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
+export function ContextPanel({ chat, motion = "", resizer = null, expanded = true, activeChapterId = null, onChapter, mode, onClose, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents, part, given, shownJobs }: Props) {
   // Activity changes groups and badges, not whether the surface covers the work beside it.
   const panelRef = useRef<HTMLElement | null>(null);
   // but a person's later fold of it stays put. An explicit saved fold has the same precedence.
   const seenGroups = useRef<Partial<OpenState>>({});
   const savedFolds = useRef<Partial<OpenState>>(validatedFolds(load<Partial<OpenState>>("context.folds", {})));
-  const [open, setOpen] = useState<OpenState>(() => ({ ...DEFAULT_OPEN, ...savedFolds.current }));
-  const [races, setRaces] = useState<RaceSummary[] | null>(null);
-  const [opinions, setOpinions] = useState<SecondOpinion[] | null>(null);
-  const [threads, setThreads] = useState<ReviewThread[] | null>(null);
+  const [open, setOpen] = useState<OpenState>(() => ({ ...DEFAULT_OPEN, ...(part ? ISLAND_OPEN : {}), ...savedFolds.current }));
+  const read = useProjectWork(given ? null : chat);
+  const { races, opinions, threads, error } = given ?? read;
   const chatId = chat.chatId;
   const runs = useMemo(() => runEntries(chat.items), [chat.items]);
   // The same outline the transcript's own prompt turns make, computed here because the card draws it:
@@ -91,11 +100,12 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
   const turns = useMemo(() => buildTurns(chat.items, chat.status, chat.runStartedAt ?? null), [chat.items, chat.status, chat.runStartedAt]);
   const chapterItems = useMemo(() => chapters(turns), [turns]);
   const hasChapters = chapterItems.length >= MIN_PROMPTS;
-  const jobs = useMemo(() => jobEntries(chat.items), [chat.items]);
-  const tasks = chat.delegated ?? [];
+  const jobs = useMemo(() => (part && shownJobs ? endedJobs(chat.items, shownJobs) : jobEntries(chat.items)), [chat.items, part, shownJobs]);
+  // In the island tasks and questions have places of their own already.
+  const tasks = part ? [] : chat.delegated ?? [];
   // A parent's side chats arrive with its snapshot and the server's own side_chats events: no fetch here.
   const sides = chat.sideChats ?? [];
-  const hasQuestions = chat.pending.length > 0;
+  const hasQuestions = !part && chat.pending.length > 0;
   const workCount = contextSummary(chat, 0).count;
   const numberOfRaces = raceCount(races, chat.workspace.id);
   const inWorkspace = (races ?? []).filter((race) => race.workspaceId === chat.workspace.id);
@@ -111,33 +121,6 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
   const detail = expanded;
   // Only a side chat that runs or waits on the person is attention; a finished one is only a row.
 
-  const [noteError, setNoteError] = useState<string | null>(null);
-  const [reviewError, setReviewError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    setNoteError(null);
-    setOpinions(null);
-    void api<{ opinions: SecondOpinion[] }>(`/api/chats/${chatId}/second-opinion`).then((answer) => { if (active) setOpinions(answer.opinions); }).catch((e: unknown) => { if (active) setNoteError(errorText(e)); });
-    return () => { active = false; };
-  }, [chatId]);
-  // Read even while collapsed: the jump button counts unresolved comparisons, so the count has to
-  // be known before the detail is opened.
-  useEffect(() => {
-    let active = true;
-    setRaces(null);
-    void api<{ races: RaceSummary[] }>("/api/races").then((answer) => { if (active) setRaces(answer.races); }).catch((e: unknown) => { if (active) setNoteError(errorText(e)); });
-    return () => { active = false; };
-  }, [chat.workspace.id]);
-  // Read whether or not the detail is open: a chat whose only active work is a review comment has to know
-  // about it before Context can open into its existing details; no separate badge is required for this fetch.
-  useEffect(() => {
-    let active = true;
-    setThreads(null);
-    setReviewError(null);
-    void api<{ threads: ReviewThread[] }>(`/api/chats/${chatId}/review-threads`).then((answer) => { if (active) setThreads(answer.threads); }).catch((e: unknown) => { if (active) setReviewError(errorText(e)); });
-    return () => { active = false; };
-  }, [chatId]);
   // A row landing is what the width is for, so it overrules a fold made while the rail was empty. A busy
   // rail folded away stays folded until it empties and fills again: the ask outranks the rows, not the reverse.
 
@@ -239,8 +222,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
     if (!activeChapterId || !detail || !open.chapters) return;
     scrollerRef.current?.querySelector<HTMLElement>(`[data-chapter="${CSS.escape(activeChapterId)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeChapterId, detail, open.chapters]);
-  const error = noteError ?? reviewError;
-
+  const outline = hasChapters && part !== "work";
   const cards = (
     <>
       {/* The slot first: where the composer's status pills live in the panel (status-place.ts: git, the queue, todos,
@@ -250,13 +232,14 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
 
       {/* Navigation first: one row per genuine prompt, oldest to newest, the chapter in view marked current.
           The list is the readable outline (the most recent 80); the transcript's tick rail reaches the rest. */}
-      {hasChapters ? <ContextGroup id="chapters" label={labels.chapters} count={chapterItems.length} open={open.chapters} onToggle={toggle}>
+      {outline ? <ContextGroup id="chapters" label={labels.chapters} count={chapterItems.length} open={open.chapters} onToggle={toggle}>
         <ContextList>
           {chapterItems.map((chapter) => <ContextRow key={chapter.id} className="is-chapter" anchorId={chapter.id} icon={<span className="chapter-ordinal">{String(chapter.ordinal).padStart(2, "0")}</span>} title={chapter.label} current={chapter.id === activeChapterId} {...(onChapter ? { onClick: () => onChapter(chapter.id) } : {})} aside={chapter.mark ? <ChapterMarkView mark={chapter.mark} /> : undefined} />)}
         </ContextList>
       </ContextGroup> : null}
 
-      {idle ? <p className="context-idle">No agents, jobs or comments.</p> : null}
+      {part === "chapters" ? null : <>
+      {idle && !part ? <p className="context-idle">No agents, jobs or comments.</p> : null}
 
       {runs.length > 0 || chat.lineage ? <ContextGroup id="agents" label={labels.agents} count={runs.length || undefined} open={open.agents} attention={false} onToggle={toggle}>
         <ContextList>
@@ -335,7 +318,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
 
       {/* Only a harness that reports a window has anything to say here. The figure lives in the card's own
           ring and second line: the rail keeps its own pie and puts the percentage in that button's accessible name. */}
-      {chat.context ? <ContextGroup id="memory" label={labels.memory} open={open.memory} attention={chat.context.percent !== null && chat.context.percent >= 80 ? "warn" : false} onToggle={toggle}>
+      {chat.context && !part ? <ContextGroup id="memory" label={labels.memory} open={open.memory} attention={chat.context.percent !== null && chat.context.percent >= 80 ? "warn" : false} onToggle={toggle}>
         <ContextList>
           {(() => {
             const report = delegatedUsage(tasks);
@@ -345,11 +328,13 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
         </ContextList>
       </ContextGroup> : null}
       {error ? <p className="context-error" role="alert">{error}</p> : null}
+      </>}
     </>
   );
   // One stack of cards for the inline panel and the phone sheet alike: each group is a complete
   // card, and the 6px gap between them is what separates one group from the next.
   const details = <div className="context-details">{cards}</div>;
+  if (part) return part === "chapters" && !outline ? null : <div className="context-details is-in-island" ref={scrollerRef}>{cards}</div>;
 
   if (mode === "sheet") {
     // The sheet's own face is the panel's near tone, so the stack sits on the same well here: a light card has to

@@ -579,6 +579,17 @@ export function ContextPie({ percent, size = 16, segments = [] }: { percent: num
   );
 }
 
+/** The full view without its dialog, as the status island's Context section (`status_place: composer`). */
+export function ContextUsageSection({ context, usage, delegated, canCompact, history, compacting, timing }: { context: ContextUsage; usage: SessionUsage | null; delegated: DelegatedTaskView[]; canCompact: boolean; history: ContextPoint[]; compacting: boolean; timing: { items: ChatItem[]; status: ChatStatus; workspace: string } }) {
+  const { items, status, workspace } = timing;
+  const turn = useMemo(() => buildTurns(items, status).at(-1) ?? null, [items, status]);
+  return (
+    <div className="usage-details usage-section-inline">
+      <DetailsBody context={context} usage={usage} delegated={delegated} draft={null} canCompact={canCompact} history={history} compacting={compacting} compacted={false} turn={turn} workspace={workspace} />
+    </div>
+  );
+}
+
 /** The chip's full view: mounted only while it is open, so a closed chip never folds the chat into turns. */
 function ContextDetails({
   context,
