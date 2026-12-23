@@ -22,6 +22,8 @@ tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 libc = { workspace = true }
+# Ends an open event stream when the server stops.
+futures = "0.3"
 
 [dev-dependencies]
 awui-api = { workspace = true }

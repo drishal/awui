@@ -649,6 +649,7 @@ dependencies = [
  "awui-http",
  "awui-proto",
  "axum",
+ "futures",
  "libc",
  "serde",
  "serde_json",

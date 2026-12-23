@@ -24,7 +24,7 @@ Environment="PATH=@PATH@"
 # SIGTERM is a clean exit (0), so on-failure would leave it dead after a stray kill.
 Restart=always
 RestartSec=5
-# The server bounds its own shutdown drain at 5 s (as the TS server does); this is the
+# The server bounds its own shutdown (2 s for requests, 5 s for the rest); this is the
 # backstop so a wedged stop can never sit deactivated until systemd's 90 s default.
 TimeoutStopSec=20
 # 78 = bad settings (HOST=0.0.0.0 without a login, say): stop and say why in the journal.

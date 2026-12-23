@@ -336,6 +336,7 @@ dependencies = [
  "awui-proto",
  "axum",
  "base64 0.22.1",
+ "futures",
  "libc",
  "rand 0.9.5",
  "serde",
