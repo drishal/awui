@@ -561,11 +561,13 @@ test("the working label names what the agent is doing, then settles on Worked fo
 test("a card's body unfurls on the shared open spring, and a resumed thread opens still", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
+  // A turn of one call has no header and is always open, so the reopened thread has a body that could unfurl.
+  await sendAndWait(page, "ticking");
   await sendAndWait(page, "showcase");
   // Opened from the server's record, the thread is drawn where it was: no body unfolds under the reader.
   await page.reload();
   await expect(page.getByTestId("process-toggle").last()).toHaveAttribute("aria-expanded", "false");
-  expect(await page.locator(".collapse").count(), "the reopened thread has folds to open").toBeGreaterThan(0);
+  await expect(page.locator(".process-card.is-single > .collapse"), "the one-call turn is drawn open").toHaveCount(1);
   await expect.poll(() => page.evaluate(() => [...document.querySelectorAll(".collapse")].flatMap((el) => el.getAnimations()).length), "a resumed thread plays no unfurl").toBe(0);
 
   await page.getByTestId("process-toggle").last().click();

@@ -1763,7 +1763,8 @@ class FakeLiveChat implements LiveChat {
     this.emit({ type: "tool_start", toolCallId, name: "eval", args });
     await this.pause(signal, 2);
     this.emit({ type: "tool_update", toolCallId, output: "", details: details(["running", "running"], "") });
-    await this.pause(signal, 12);
+    // Long enough for a person (or a test) to open the island while both are still running.
+    await this.pause(signal, 60);
     this.emit({ type: "tool_update", toolCallId, output: "", details: details(["completed", "running"], "") });
     await this.pause(signal, 12);
     const answers = ["ONE", "TWO"];

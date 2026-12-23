@@ -1924,7 +1924,8 @@ impl FakeChat {
                     output: "(running...)".to_string(),
                     details: Some(progress("running", "running")),
                 });
-                tokio::time::sleep(chunk_delay() * 12).await;
+                // Long enough for a person (or a test) to open the island while both are still running.
+                tokio::time::sleep(chunk_delay() * 60).await;
                 send(HarnessEvent::ToolOutput {
                     tool_call_id: "fake-eval".to_string(),
                     output: "(running...)".to_string(),
