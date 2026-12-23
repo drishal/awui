@@ -1317,7 +1317,7 @@ impl LiveChat for HermesChat {
         true
     }
 
-    fn rewind(&self, turn: u64, text: String) -> bool {
+    fn rewind(&self, turn: u64, text: String, images: Vec<Value>) -> bool {
         let Some(id) = self.runtime() else { return false };
         let history = match self.request("session.history", json!({ "session_id": id })) {
             Ok(history) => history,
@@ -1334,7 +1334,7 @@ impl LiveChat for HermesChat {
         if turn == 1 { params["confirm_empty_truncate"] = json!(true) }
         match self.request("prompt.submit", params) {
             Ok(_) => {
-                self.emit(HarnessEvent::UserMessage { text, image_count: None, images: Vec::new(), source: None, interjected: false });
+                self.emit(HarnessEvent::UserMessage { text, image_count: (!images.is_empty()).then_some(images.len() as u32), images, source: None, interjected: false });
                 true
             }
             Err(error) => {
@@ -2272,7 +2272,7 @@ impl LiveChat for ChatHolder {
     fn steer(&self, text: String) -> bool { self.0.steer(text) }
     fn follow_up_with_images(&self, text: String, images: Vec<Value>) -> bool { self.0.follow_up_with_images(text, images) }
     fn follow_up(&self, text: String) -> bool { self.0.follow_up(text) }
-    fn rewind(&self, turn: u64, text: String) -> bool { self.0.rewind(turn, text) }
+    fn rewind(&self, turn: u64, text: String, images: Vec<Value>) -> bool { self.0.rewind(turn, text, images) }
     fn compact(&self, instructions: Option<&str>) -> bool { self.0.compact(instructions) }
     fn rename(&self, name: &str) -> bool { self.0.rename(name) }
     fn respond(&self, request_id: &str, answer: Value) { self.0.respond(request_id, answer) }

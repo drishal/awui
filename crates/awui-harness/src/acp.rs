@@ -201,17 +201,7 @@ impl AcpAdapter{
 
 /// ACP's prompt content has inline image data (`model.Content.Image`), so the stored id alone is not enough for the wire.
 pub(crate) fn prompt_blocks(text: &str, images: &[Value]) -> Result<Vec<Value>,String> {
-    let mut blocks = Vec::new();
-    for image in images {
-        let (data,mime) = if let Some(data) = image.get("data").and_then(Value::as_str) {
-            (data.to_string(), image.get("mimeType").and_then(Value::as_str).unwrap_or("image/png").to_string())
-        } else {
-            let Some(stored) = image.get("id").and_then(Value::as_str).and_then(awui_core::image_store::stored_image) else { return Err("an attached image is missing".into()) };
-            (base64::Engine::encode(&base64::engine::general_purpose::STANDARD,stored.bytes), stored.mime_type)
-        };
-        if !(matches!(mime.as_str(),"image/png"|"image/jpeg"|"image/gif"|"image/webp") && !data.is_empty()) { return Err("an attached image is not a supported raster image".into()) }
-        blocks.push(json!({"type":"image","mimeType":mime,"data":data}));
-    }
+    let mut blocks = crate::types::inline_images(images)?.into_iter().map(|image| json!({"type":"image","mimeType":image.mime_type,"data":image.data})).collect::<Vec<_>>();
     blocks.push(json!({"type":"text","text":text}));
     Ok(blocks)
 }

@@ -64,7 +64,7 @@ impl LiveChat for DeferredChat {
     fn form_html(&self, request_id: &str) -> Option<String> { self.chat.form_html(request_id) }
     fn rename(&self, name: &str) -> bool { self.wait(); self.chat.rename(name) }
     fn pin_account(&self, index: u32) -> Result<(), String> { self.wait(); self.chat.pin_account(index) }
-    fn rewind(&self, turn: u64, text: String) -> bool { self.wait(); self.chat.rewind(turn,text) }
+    fn rewind(&self, turn: u64, text: String, images: Vec<serde_json::Value>) -> bool { self.wait(); self.chat.rewind(turn,text,images) }
     fn history(&self) -> Vec<Value> { self.wait(); self.chat.history() }
     fn follow_up(&self, text: String) -> bool { self.wait(); self.chat.follow_up(text) }
     fn set_permission_mode(&self, mode: &str) -> bool { self.wait(); self.chat.set_permission_mode(mode) }

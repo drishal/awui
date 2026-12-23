@@ -182,10 +182,11 @@ function drainSteering() {
 }
 
 /** The CLI takes a prompt: echo it, and record it (injected ones as queued_command attachments). */
-function consume(m, injected, record = true) {
+function consume(m, injected, keep = true) {
   out({ type: "user", message: m.message, parent_tool_use_id: null, session_id: sessionId, uuid: m.uuid, isReplay: true, timestamp: new Date().toISOString() });
   const text = typeof m.message.content === "string" ? m.message.content : m.message.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
-  if (!record) return text;
+  if (Array.isArray(m.message.content)) record("prompts", m.message.content);
+  if (!keep) return text;
   if (injected) chained({ type: "attachment", attachment: { type: "queued_command", prompt: text, source_uuid: m.uuid } });
   else chained({ type: "user", message: m.message });
   return text;

@@ -564,7 +564,7 @@ pub trait LiveChat: Send + Sync {
     fn history(&self) -> Vec<serde_json::Value> { Vec::new() }
     /// Rewind through the loaded /rewind-to extension, then send `text`. False means no such
     /// extension exists; it is never silently sent as a plain model prompt.
-    fn rewind(&self, _turn: u64, _text: String) -> bool { false }
+    fn rewind(&self, _turn: u64, _text: String, _images: Vec<serde_json::Value>) -> bool { false }
     /// Ask the harness to stop the run it is doing. A no-op where it cannot.
     fn stop(&self);
     /// How full the context window is, when the harness can say: what the ring draws and what the
@@ -653,6 +653,26 @@ pub struct InlineImage {
     pub mime_type: String,
     pub data: String,
 }
+
+/// An attachment ready for a harness's wire. The routes hand over stored references (`{id, mimeType}`), so an adapter
+/// that reads only `data` would send an empty picture, and one that ignores the list would drop it unseen.
+pub fn inline_image(image: &serde_json::Value) -> Result<InlineImage, String> {
+    use serde_json::Value;
+    let picture = match image.get("data").and_then(Value::as_str) {
+        Some(data) => InlineImage { mime_type: image.get("mimeType").and_then(Value::as_str).unwrap_or("image/png").to_string(), data: data.to_string() },
+        None => {
+            let stored = image.get("id").and_then(Value::as_str).and_then(awui_core::image_store::stored_image).ok_or("an attached image is missing")?;
+            InlineImage { mime_type: stored.mime_type, data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, stored.bytes) }
+        }
+    };
+    if picture.data.is_empty() || !matches!(picture.mime_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
+        return Err("an attached image is not a supported raster image".into());
+    }
+    Ok(picture)
+}
+
+/// Every attachment of a prompt, or why it cannot go: half of them is not the prompt the person sent.
+pub fn inline_images(images: &[serde_json::Value]) -> Result<Vec<InlineImage>, String> { images.iter().map(inline_image).collect() }
 
 /// One item of a harness's own todo list, as the status stack and the snapshot show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
