@@ -34,13 +34,16 @@ pub(crate) struct Surface {
 /// The longest a pour is watched; the springs are within a pixel well before it.
 const LONGEST: f64 = 0.62;
 
-/// One part's place `t` seconds in: `stiffness`, damped to run `past` points beyond its mark (`dampingRatio`).
+/// How hard a part is held so that it runs `past` points beyond a mark `travel` away (`dampingRatio`).
+pub(crate) fn damping(past: f32, travel: f32) -> f32 {
+    if past <= 0.0 { return 1.0; }
+    let l = (past / travel.abs().max(1.0)).min(0.09).ln();
+    -l / (std::f32::consts::PI.powi(2) + l * l).sqrt()
+}
+
+/// One part's place `t` seconds in: `stiffness`, damped to run `past` points beyond its mark.
 fn part(from: f32, to: f32, stiffness: f32, past: f32, t: f32) -> f32 {
-    let zeta = if past <= 0.0 { 1.0 } else {
-        let l = (past / (to - from).abs().max(1.0)).min(0.09).ln();
-        -l / (std::f32::consts::PI.powi(2) + l * l).sqrt()
-    };
-    Spring::from_omega_zeta(stiffness.sqrt(), zeta).sample(from, 0.0, to, t).0
+    Spring::from_omega_zeta(stiffness.sqrt(), damping(past, to - from)).sample(from, 0.0, to, t).0
 }
 
 /// The surface `t` seconds after it left `chip` (left, top, width, height in the panel's coordinates) for a panel `w` by `h`.

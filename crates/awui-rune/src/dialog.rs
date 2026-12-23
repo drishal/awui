@@ -13,6 +13,10 @@ use rune::{El, TextStyle, Transition, col, el, row, text};
 use crate::theme;
 use crate::ui::{icon_button, icons};
 use crate::State;
+use crate::sheet_pour::{self, SheetPour};
+
+/// A dialog card's corner.
+pub const RADIUS: f32 = 14.0;
 
 /// The dialog width at a window width, as the web's `min(cap, calc(100vw - 32px))`.
 /// The 280 px floor is the native client's minimum legible card, not a web cap.
@@ -22,16 +26,21 @@ pub fn width(cap: f32, window: (f32, f32)) -> f32 {
 
 /// The shared dialog shell used by existing Rune dialogs whose bodies carry their own 20 px inset.
 pub fn shell(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), close: impl Fn(&mut State) + Clone + 'static, body: El) -> El {
-    shell_at(s, key, title, width, window, close, body, 20.0)
+    shell_at(s, key, title, width, window, close, body, 20.0, None)
+}
+
+/// The same shell for a dialog that can come out of what was pressed (sheet_pour.rs).
+pub fn shell_poured(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), close: impl Fn(&mut State) + Clone + 'static, body: El, pour: &SheetPour) -> El {
+    shell_at(s, key, title, width, window, close, body, 20.0, Some(pour).filter(|pour| pour.poured()))
 }
 
 /// The shared dialog shell with the web `Dialog`'s 18 px horizontal inset. A dialog whose body
 /// supplies the web's 16/18/18 padding itself uses this so header, body and Close share one edge.
 pub fn web_shell(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), close: impl Fn(&mut State) + Clone + 'static, body: El) -> El {
-    shell_at(s, key, title, width, window, close, body, 18.0)
+    shell_at(s, key, title, width, window, close, body, 18.0, None)
 }
 
-fn shell_at(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), close: impl Fn(&mut State) + Clone + 'static, body: El, inset: f32) -> El {
+fn shell_at(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), close: impl Fn(&mut State) + Clone + 'static, body: El, inset: f32, pour: Option<&SheetPour>) -> El {
     let t = &s.theme;
     // responsive.css: `.icon-btn` is 34 px on a desk and 38 px at <= 640 px.
     let close_size = if window.0 <= 640.0 { 38.0 } else { 34.0 };
@@ -45,16 +54,25 @@ fn shell_at(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), c
     let scroll = col().key(format!("{key}-scroll")).w_full().max_h(max_h).scroll(rune::ScrollSpec { stick_bottom: false })
         .child(head).child(body);
     let room = col().key(format!("{key}-room")).w(width.clamp(280.0, (window.0 - 32.0).max(280.0))).max_h(max_h)
-        .radius(14.0).clip_rounded(14.0).fill(t.card()).border(1.0, t.hairline())
         .on_press(|_s: &mut State| {}).on_escape({ let close = close.clone(); move |s: &mut State, _tx| close(s) })
-        .transition(if window.0 <= 640.0 { theme::phone_dialog() } else { theme::dialog() }).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-        .child(scroll);
-    let room = crate::ui::float_shadow(room, t);
+        .transition(if pour.is_some() { Transition::none() } else if window.0 <= 640.0 { theme::phone_dialog() } else { theme::dialog() }).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+    let at = pour.and_then(|pour| { pour.seen(key); pour.frame(key, RADIUS, s.now) });
+    let room = match &at {
+        Some(at) => sheet_pour::poured(s, room, scroll, at),
+        None => {
+            let (room, scroll) = if pour.is_some() { (sheet_pour::still(room), sheet_pour::rested(scroll)) } else { (room, scroll) };
+            crate::ui::float_shadow(room.radius(RADIUS).clip_rounded(RADIUS).fill(t.card()).border(1.0, t.hairline()), t).child(scroll)
+        }
+    };
     let scrim = col().key(format!("{key}-scrim")).absolute(0.0, 0.0).w(window.0).h(window.1).center()
         .role("dialog").label(title.to_string())
         .modal(false, { let close = close.clone(); move |s: &mut State| close(s) })
         .on_press(close).child(room);
-    modal(scrim, key, window, rune::Color::BLACK.alpha(0.40))
+    if pour.is_none() { return modal(scrim, key, window, rune::Color::BLACK.alpha(0.40)); }
+    // What was pressed stays in sight while the card leaves it and comes back: dimmed with the card, but not blurred, which
+    // would cut in and out. The card has melted away by the time it goes, so nothing is left to leave.
+    let dim = rune::Color::BLACK.alpha(0.40 * at.map_or(1.0, |at| at.open));
+    modal_as(scrim, key, window, dim, 0.0, (Transition::identity(), theme::LEAVE), (rune::Curve::tween(0.0, theme::EASE_OUT), rune::Curve::tween(0.0, theme::EASE_OUT)))
 }
 
 /// The window's layer modals mount into (`ui::view`'s root declares it), so a dialog and its dim are two

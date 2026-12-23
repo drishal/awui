@@ -159,6 +159,8 @@ fn stage_all_posts_the_paths_then_refetches_the_reading() {
     });
     let mut s = state(&base);
     s.island.open_at(Section::Git);
+    // The card is pressed at once: no pour to wait for.
+    s.reduced = true;
     let mut rt = Runtime::new(s, crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
@@ -185,6 +187,8 @@ fn opening_a_file_fetches_its_diff_and_draws_the_lines() {
     });
     let mut s = state(&base);
     s.island.open_at(Section::Git);
+    // The card is pressed at once: no pour to wait for.
+    s.reduced = true;
     let mut rt = Runtime::new(s, crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);

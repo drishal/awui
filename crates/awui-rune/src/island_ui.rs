@@ -36,6 +36,10 @@ const STEP: f32 = 0.04;
 /// Leaving words and a leaving section: quick, but long enough to be seen going.
 const AWAY: rune::Curve = rune::Curve::tween(0.18, theme::EASE_OUT);
 
+/// How long its row takes to open for it, or to close after it: what stands above follows instead of jumping.
+const ROW_FOR: f64 = 0.28;
+const ROW_GAP: f32 = 6.0;
+
 /// What the surface is doing, which decides its spring: pouring open, drawn back in, another section, or a smaller change
 /// (a peek, a hover, words that got longer).
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -65,6 +69,8 @@ pub struct IslandUi {
     /// What it is doing, and which way the last section change went (-1 to the left, 1 to the right, 0 for none since it opened).
     pub(crate) trip: Trip,
     page: f32,
+    /// The section last on show, so one that empties while it is open gives way with the same slide a tab makes.
+    shown: Option<Section>,
     /// The pill is held down.
     pub pressed: bool,
     hover: bool,
@@ -77,6 +83,8 @@ pub struct IslandUi {
     /// The chat last looked at and how it stood: what differs from it is news.
     baseline: Option<(String, Input)>,
     settle_at: Option<f64>,
+    /// Its row in the dock opening or closing: how much of it there was, since when, and whether it is to stay.
+    row: Option<(f32, f64, bool)>,
     /// The words last drawn, so a change that arrives by itself still crosses over.
     said: String,
 }
@@ -84,6 +92,14 @@ pub struct IslandUi {
 impl IslandUi {
     /// The pointer on it, or a keyboard in it: nothing peeks, so what is about to be pressed does not move away.
     fn held(&self) -> bool { self.hover || self.focus }
+
+    /// How much of its row there is, for one that is (`there`) or is not to stay.
+    fn row_share(&self, there: bool, now: f64) -> f32 {
+        let Some((from, since, _)) = self.row else { return if there { 1.0 } else { 0.0 } };
+        let left = 1.0 - ((now - since) / ROW_FOR).clamp(0.0, 1.0) as f32;
+        let to = if there { 1.0 } else { 0.0 };
+        to + (from - to) * left.powi(3)
+    }
 
     /// Out of the way of what was just opened from it.
     pub fn close(&mut self) {
@@ -95,6 +111,7 @@ impl IslandUi {
         self.trip = Trip::Open;
         self.page = 0.0;
         self.picked = Some(section);
+        self.shown = Some(section);
         self.peek = None;
         self.open = true;
     }
@@ -157,6 +174,10 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
             tx.wake_after(Duration::from_secs_f64(((s.island.clock.until - now) / 1000.0).max(0.001)));
         }
     }
+    if let Some((_, since, _)) = s.island.row {
+        if t - since > ROW_FOR { s.island.row = None; } else { tx.wake_after(Duration::ZERO); }
+        changed = true;
+    }
     let due = s.island.settle_at.is_some_and(|at| now >= at);
     if std::mem::take(&mut s.island.dirty) || due {
         let current = input(s);
@@ -174,8 +195,26 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
             s.island = IslandUi { baseline: Some((chat, current)), said, hover: s.island.hover, ..Default::default() };
             return true;
         }
+        // A section that empties under the person slides out for the next, as its tab would have; with none left it shuts.
+        if s.island.open {
+            let have = island::sections(&current);
+            let next = shown(s.island.picked, &have, island::notes(&current).first().map(|note| note.section));
+            match (s.island.shown, next) {
+                (_, None) => { s.island.close(); s.island.shown = None; tx.animated(); changed = true; }
+                (Some(before), Some(now)) if before != now => {
+                    turn(&mut s.island, before, now);
+                    s.island.picked = next;
+                    s.island.shown = next;
+                    tx.animated();
+                    changed = true;
+                }
+                _ => s.island.shown = next,
+            }
+        }
         // Words that arrive with the stream still cross over; the same words again are no change at all.
         if said != s.island.said {
+            let (was, is) = (s.island.said != NOTHING, said != NOTHING);
+            if was != is && !s.reduced_motion() { s.island.row = Some((s.island.row_share(was, t), t, is)); }
             s.island.said = said;
             if !s.island.open { s.island.trip = Trip::Settle; }
             tx.animated();
@@ -207,6 +246,21 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
     changed
 }
 
+/// What `said` makes of an island with nothing to say.
+const NOTHING: &str = "/";
+
+/// The section that is on show: the one picked, else what the pill names, else the first there is.
+fn shown(picked: Option<Section>, have: &[Section], own: Option<Section>) -> Option<Section> {
+    [picked, own].into_iter().flatten().find(|section| have.contains(section)).or(have.first().copied())
+}
+
+/// Another section, from the side its tab is on.
+fn turn(island: &mut IslandUi, before: Section, now: Section) {
+    let place = |section| Section::ALL.iter().position(|one| *one == section);
+    island.page = if place(now) > place(before) { 1.0 } else { -1.0 };
+    island.trip = Trip::Turn;
+}
+
 fn said(input: &Input) -> String {
     let notes = island::notes(input);
     let one = |note: Option<&Note>| note.map(|note| format!("{}|{}|{}", note.id, note.words(), note.short)).unwrap_or_default();
@@ -217,9 +271,23 @@ fn said(input: &Input) -> String {
 pub fn view(s: &State) -> Option<El> {
     if crate::composer_ui::status_in_panel(s) { return None; }
     let input = input(s);
-    let notes = island::notes(&input);
+    let island = island(s, &input);
+    let share = s.island.row_share(island.is_some(), s.now);
+    if island.is_none() && share <= 0.0 { return None; }
+    // The island stands on the row's foot, and may be taller than a row that is still opening.
+    Some(col().key("island-row").w_full().h((height() + ROW_GAP) * share).shrink_by(0.0).items_center().justify_end().paint_order(1)
+        // The island has an entrance of its own; a second fade around it would only dim that.
+        .transition(Transition::none())
+        .children(island).child(el().h(ROW_GAP).shrink_by(0.0)))
+}
+
+/// The row's height this frame while it opens or closes (the dock follows it at once, or it would glide after the glide).
+pub(crate) fn row_moving(s: &State) -> Option<u32> { s.island.row.map(|(_, _, there)| (s.island.row_share(there, s.now) * 1000.0) as u32) }
+
+fn island(s: &State, input: &Input) -> Option<El> {
+    let notes = island::notes(input);
     let first = notes.first()?;
-    let have = island::sections(&input);
+    let have = island::sections(input);
     let open = s.island.open && !have.is_empty();
     // A peek stands in for the pill's own words, but never for a question.
     let peek = s.island.peek.as_ref().map(|event| &event.note).filter(|_| !open && first.mark != Mark::Ask);
@@ -233,13 +301,18 @@ pub fn view(s: &State) -> Option<El> {
         .w_full()
         .max_w(room)
         .h(tall)
+        .shrink_by(0.0)
         .items_end()
         .justify_center()
         .gap(6.0)
         // The surface lies over the transcript and the rows above it in the dock.
         .paint_order(1)
-        .transition(Transition::opacity())
-        .transition_motion(theme::ENTER, theme::LEAVE)
+        // It wells up from the dock's edge when there is something to say, and is drawn back down after. Half its size is as
+        // small as Rune starts anything, and only when asked: without that a transition stops at 0.9.
+        .origin(0.5, 1.0)
+        .transition(Transition::opacity().combined(Transition::scale(0.5)).allow_small_scale())
+        .transition_motion(theme::SPRING_ANIM, AWAY)
+        .transition_opacity_motion(theme::ENTER, AWAY)
         .child(surface(s, main, open.then_some(have.as_slice()), room, tall));
     if let Some(note) = beside {
         slot = slot.child(bubble(s, note, tall));
@@ -250,9 +323,10 @@ pub fn view(s: &State) -> Option<El> {
 /// A finger's target is the whole pill.
 fn height() -> f32 { if ui::narrow() { 44.0 } else { 32.0 } }
 
-fn act(s: &mut State, id: &str, section: Section, tx: &mut rune::Tx) {
+/// `from` is the part that was pressed: what a press opens elsewhere comes out of it.
+fn act(s: &mut State, id: &str, section: Section, from: &'static str, tx: &mut rune::Tx) {
     match id {
-        "git" => s.git_ui.open = true,
+        "git" => git_panel_ui::open_from(s, from, from),
         // Its card stands right below: that is where it is answered.
         "ask" => {
             s.request_drafts.focused = None;
@@ -378,7 +452,7 @@ fn pill(s: &State, note: &Note, open: bool, tall: f32) -> El {
         .focus_ring(2.0, -3.0, t.accent)
         .hover_group()
         .hover_motion(theme::HOVER, theme::HOVER)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| if s.island.open { s.island.close() } else { act(s, &id, section, tx) })
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| if s.island.open { s.island.close() } else { act(s, &id, section, "island", tx) })
         // The whole surface gives under a press, so the press is kept here and drawn there.
         .on_drag(|s: &mut State, drag: &mut Drag, _tx: &mut rune::Tx| match drag.phase {
             Phase::Down => {
@@ -477,7 +551,7 @@ fn mark(s: &State, note: &Note) -> El {
     el().key("island-mark").size(16.0, 16.0).center().shrink_by(0.0)
         .group_scale(1.14)
         .group_motion(theme::SPRING_ANIM, theme::SPRING_ANIM)
-        .transition(Transition::scale(0.2).combined(Transition::opacity()))
+        .transition(Transition::scale(0.5).combined(Transition::opacity()).allow_small_scale())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .enter_delay(0.06)
         .child(child)
@@ -524,11 +598,11 @@ fn bubble(s: &State, note: &Note, tall: f32) -> El {
         .hover_motion(theme::HOVER, theme::HOVER)
         .paint_order(-1)
         .frame_motion(rune::Anim::from(spring(Trip::Settle, 80.0)))
-        .transition(Transition::opacity().combined(Transition::offset(-24.0, 0.0)).combined(Transition::scale(0.6)))
+        .transition(Transition::opacity().combined(Transition::offset(-24.0, 0.0)).combined(Transition::scale(0.6)).allow_small_scale())
         // It swims out after the pill has moved over, and bobs once.
         .transition_motion(Spring::from_omega_zeta(15.0, 0.55), AWAY)
         .transition_opacity_motion(theme::ENTER, AWAY)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| act(s, &id, section, tx))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| act(s, &id, section, "island-bubble", tx))
         .child(mark(s, note));
     if !note.short.is_empty() {
         let (key, font) = (format!("island-short-{}", note.id), TextStyle::new(12.0, 600.0).lh(16.0));
@@ -541,7 +615,7 @@ fn bubble(s: &State, note: &Note, tall: f32) -> El {
 /// The open sections: which one, then that one, on the island's own face.
 fn body(s: &State, have: &[Section], note: &Note, width: f32) -> El {
     let t = &s.theme;
-    let section = s.island.picked.filter(|picked| have.contains(picked)).or(Some(note.section).filter(|own| have.contains(own))).unwrap_or(have[0]);
+    let section = shown(s.island.picked, have, Some(note.section)).unwrap_or(have[0]);
     let mut body = col()
         .key("island-body")
         .role("region")
@@ -561,9 +635,10 @@ fn body(s: &State, have: &[Section], note: &Note, width: f32) -> El {
         let options = have.to_vec();
         body = body.child(rise(row().key("island-tabs").w_full().px(12.0), 1).child(crate::settings_ui::segmented_filling(t, "island-sections", &labels, chosen, width - 24.0, move |s: &mut State, at: usize| {
             if at == chosen { return; }
-            s.island.page = if at > chosen { 1.0 } else { -1.0 };
-            s.island.trip = Trip::Turn;
-            s.island.picked = options.get(at).copied();
+            let Some(next) = options.get(at).copied() else { return; };
+            turn(&mut s.island, section, next);
+            s.island.picked = Some(next);
+            s.island.shown = Some(next);
         })));
     }
     let window = rune::memo::layout_with("root", |r| r[3]).unwrap_or(844.0);
@@ -680,5 +755,6 @@ pub fn scene(s: &mut State, open: Option<Section>) {
     }
     s.apply_session();
     s.island.picked = open;
+    s.island.shown = open;
     s.island.open = open.is_some();
 }
