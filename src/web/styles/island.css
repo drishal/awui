@@ -562,15 +562,22 @@
   content: none;
 }
 
+/* The same head as the island's own groups (status-stack.css's .stack-group-head): the chevron leads. */
 .context-details.is-in-island .context-section .context-section-head {
+  gap: 8px;
   border-radius: var(--r-sm);
+}
+
+.context-details.is-in-island .context-section-head .context-fold {
+  order: -1;
 }
 
 .context-details.is-in-island .context-section:not(.is-open):hover {
   background: none;
 }
 
-.context-details.is-in-island .context-section-head:hover {
+.context-details.is-in-island .context-section .context-section-head:hover {
+  border-radius: var(--r-sm);
   background: var(--hover);
 }
 
