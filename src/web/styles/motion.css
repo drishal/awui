@@ -959,7 +959,12 @@
 .composer-card.is-morphing {
   overflow: hidden;
 }
-
+/* A menu opened from the card while it still travels stands outside it: cut there, it would be measured for the card's
+ * own height and stay that short. */
+.composer-card.is-landing:has([aria-expanded="true"]),
+.composer-card.is-morphing:has([aria-expanded="true"]) {
+  overflow: visible;
+}
 
 /* The dock's own chrome (its chips, its row of controls) comes in once the card has set off, so it does not sit under
    the words that are lifting out of the box. The field is never one of them: it is the reader's from the first frame
