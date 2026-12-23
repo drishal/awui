@@ -432,7 +432,7 @@ impl GrokState {
         match fold {
             // The prompt row is recorded by the send; a live echo would paint it twice.
             GrokFold::User { .. } => {}
-            GrokFold::Delta { thinking, delta } => { self.delta(if thinking { DeltaField::Thinking } else { DeltaField::Text }, delta); }
+            GrokFold::Delta { thinking, delta, .. } => { self.delta(if thinking { DeltaField::Thinking } else { DeltaField::Text }, delta); }
             start @ GrokFold::ToolStart { .. } => {
                 // A tool call closes the text bubble; later words start a new one.
                 self.assistant_open.store(false, Ordering::SeqCst);
