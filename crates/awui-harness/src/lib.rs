@@ -23,6 +23,7 @@ pub mod hermes_gateway;
 pub mod http;
 pub mod jobs;
 pub mod opencode;
+pub mod opencode_children;
 pub mod opencode_messages;
 pub mod opencode_updates;
 pub mod output_facts;
