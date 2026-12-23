@@ -197,7 +197,7 @@ export function rolloutItems(lines: Obj[]): Obj[] {
       if (payload.type === "message" && str(payload.role) === "user") {
         if (!sawPrompt) {
           const text = messageText(payload.content);
-          if (text && !/^<(environment_context|user_instructions|permissions instructions)/.test(text.trim())) items.push({ type: "userMessage", id: `${items.length}`, content: [{ type: "text", text }] });
+          if (text && !/^(<(environment_context|user_instructions|permissions instructions)|# AGENTS\.md instructions for )/.test(text.trim())) items.push({ type: "userMessage", id: `${items.length}`, content: [{ type: "text", text }] });
         }
         continue;
       }
