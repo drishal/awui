@@ -43,7 +43,7 @@
   },
   "dependencies": {
     "@lydell/node-pty": "^1.2.0-beta.18",
-    "@stencil-hq/tern": "0.2.0",
+    "@stencil-hq/tern": "1.0.2",
     "express": "5.2.1",
     "helmet": "8.3.0",
     "pele": "1.13.0",
