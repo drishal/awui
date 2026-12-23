@@ -201,8 +201,8 @@ function parseOmpPatch(input: string): ToolDiff | null {
     if (/^\*\*\* (Begin|End) Patch/.test(line) || line === "") continue;
     if (line.startsWith("+")) out.push({ kind: "add", text: line.slice(1) });
     else if (line.startsWith("-")) out.push({ kind: "del", text: line.slice(1) });
-    else if (line.startsWith("~")) out.push({ kind: "ctx", text: line.slice(1) });
-    else out.push({ kind: "hunk", text: line.replace(/^\[(.+?)#\w+\]$/, "$1").replace(/^@@\s*/, "") });
+    else if (line.startsWith("~") || line.startsWith(" ")) out.push({ kind: "ctx", text: line.slice(1) });
+    else out.push({ kind: "hunk", text: line.replace(/^\[(.+?)#\w+\]$/, "$1").replace(/^\*\*\* (?:Update|Add|Delete) File: /, "").replace(/^@@\s*/, "") });
   }
   return finish(out);
 }

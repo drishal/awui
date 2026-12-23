@@ -85,6 +85,12 @@ on any difference, or on a case whose function has no Rust port wired in. After 
 module, rewrite its file with `AWUI_GOLDEN=write npx vitest run tests/unit/view-golden.test.ts`, then make the port agree
 (`cargo test -p awui-view`). Cases pass the clock in (`now`) and avoid locale-dependent output.
 
+`tests/unit/history-golden.test.ts` does the same for reopened chats. It holds one stored session per harness (Pi, Claude Code, Codex,
+Grok, DSH, OpenCode) in the shape the harness writes, keeps the rows the reference server draws from it in
+`tests/fixtures/history/<harness>.json`, and `crates/awui-harness/src/history_golden.rs` must draw the same ones. A bug in a reopened
+chat gets its shape added to that harness's session first. Hermes (a database) and omp's own additions to Pi's format are not covered
+by it; their stored chats have tests beside their adapters.
+
 ## Measuring the web UI's speed
 
 `npm run perf:ui -- --web dist/web` runs a sandbox server (fake harness, its own state folder) and a headless page
