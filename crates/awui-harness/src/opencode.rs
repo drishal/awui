@@ -74,8 +74,7 @@ struct ChatState {
     starting_stream: Mutex<bool>,
     /// The event stream has answered and is receiving events; a prompt waits for it so a
     /// fast turn cannot finish before the stream that reports its end is attached.
-    stream_ready: Notify,
-    stream_open: std::sync::atomic::AtomicBool,
+    stream: Attached,
     /// A prompt was accepted and its execution's end has not been folded yet.
     turn_open: std::sync::atomic::AtomicBool,
     /// The assistant message whose final text streamed in: a reconnect settling a turn it
@@ -142,6 +141,27 @@ struct Server {
     /// Whether the one created-session observer has been started. With no tools on the server there
     /// is nothing to refuse, so it starts with the first tooled chat.
     watching: std::sync::atomic::AtomicBool,
+    /// Whether that observer's stream is attached now. A prompt waits for it: OpenCode replays nothing,
+    /// so a child created before it listens would keep no rule and could call any chat's tools.
+    observing: Attached,
+}
+/// Whether an event stream is attached, and the wait for it.
+#[derive(Default)]
+struct Attached { open: std::sync::atomic::AtomicBool, ready: Notify }
+impl Attached {
+    fn set(&self, open: bool) {
+        self.open.store(open, std::sync::atomic::Ordering::SeqCst);
+        if open { self.ready.notify_waiters(); }
+    }
+    async fn wait(&self) {
+        loop {
+            let waiting = self.ready.notified();
+            tokio::pin!(waiting);
+            waiting.as_mut().enable();
+            if self.open.load(std::sync::atomic::Ordering::SeqCst) { return; }
+            waiting.await;
+        }
+    }
 }
 impl Server {
     fn attach(&self, connection: Connection) { if let Ok(mut slot)=self.connection.lock() { *slot=Some(connection); } }
@@ -198,12 +218,15 @@ impl Server {
             let request=http::Request::default().basic("opencode",&conn.password);
             let Ok(lines)=http::stream(&conn.base,"/api/event",&request) else { std::thread::sleep(std::time::Duration::from_millis(80)); continue };
             for line in lines {
+                // The first line is the server saying it is attached.
+                server.observing.set(true);
                 let Ok(event)=serde_json::from_str::<Value>(&line) else { continue };
                 if event.get("type").and_then(Value::as_str)!=Some("session.created") { continue }
                 let Some(id)=event.get("data").and_then(|data|data.get("sessionID")).and_then(Value::as_str) else { continue };
                 let parent=event.get("data").and_then(|data|data.get("parentID")).and_then(Value::as_str).map(str::to_string);
                 server.scope_created(&conn,id,parent.as_deref());
             }
+            server.observing.set(false);
         });
     }
     /// The live connection: an attached one, our own while its child runs, or a fresh start.
@@ -420,7 +443,7 @@ impl Adapter for OpenCodeAdapter {
             creating:Mutex::new(false),ready:Notify::new(),events,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),
             todos:Mutex::new(messages::latest_todos(&prior)),inbox:Mutex::new(Vec::new()),
             tokens:Mutex::new(messages::context_tokens(&prior)),
-            streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream_ready:Notify::new(),stream_open:std::sync::atomic::AtomicBool::new(false),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(answered),disposed:std::sync::atomic::AtomicBool::new(false),
+            streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream:Attached::default(),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(answered),disposed:std::sync::atomic::AtomicBool::new(false),
             tool_env: options.tool_env.unwrap_or_default(),
             tool_servers: Mutex::new(None),
         });
@@ -532,8 +555,10 @@ impl OpenCodeChat {
             wire_tools(&shared,&id);
             let Some(conn) = shared.conn() else { let _ = shared.events.send(HarnessEvent::Settled); return; };
             // A prompt must not start before the event stream is attached: a quick turn could
-            // finish with nobody listening and never send its end, leaving the chat running.
-            if tokio::time::timeout(std::time::Duration::from_secs(5), wait_stream_open(&shared)).await.is_err() {
+            // finish with nobody listening and never send its end, leaving the chat running. Nor before
+            // the server's observer is: a subagent the turn starts would go unscoped.
+            let attached = async { shared.stream.wait().await; shared.server.observing.wait().await; };
+            if tokio::time::timeout(std::time::Duration::from_secs(5), attached).await.is_err() {
                 let _ = shared.events.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:"OpenCode's event stream did not open; the prompt was not sent".to_string() });
                 let _ = shared.events.send(HarnessEvent::Settled);
                 return;
@@ -876,17 +901,6 @@ async fn ensure_session(shared:Arc<ChatState>)->Option<String> {
     (!identifier.is_empty()).then_some(identifier)
 }
 
-/// Wait until the chat's event stream has answered and is receiving events.
-async fn wait_stream_open(shared: &Arc<ChatState>) {
-    loop {
-        let waiting = shared.stream_ready.notified();
-        tokio::pin!(waiting);
-        waiting.as_mut().enable();
-        if shared.stream_open.load(std::sync::atomic::Ordering::SeqCst) { return; }
-        waiting.await;
-    }
-}
-
 /// The stream just (re)opened. A turn that ended while nothing was listening sends no end event:
 /// ask the server whether this session is still running, and close the turn from its stored reply.
 fn reconcile_turn(shared: &Arc<ChatState>, conn: &Connection) {
@@ -944,8 +958,7 @@ fn start_events(shared:Arc<ChatState>) {
             for line in lines {
                 if !opened {
                     opened = true;
-                    shared.stream_open.store(true, std::sync::atomic::Ordering::SeqCst);
-                    shared.stream_ready.notify_waiters();
+                    shared.stream.set(true);
                     reconcile_turn(&shared, &conn);
                 }
                 let Ok(mut event)=serde_json::from_str::<Value>(&line) else {continue};
@@ -1093,7 +1106,7 @@ fn start_events(shared:Arc<ChatState>) {
                     if let Ok(mut answered) = shared.answered.lock() { *answered = id.to_string(); }
                 }
             }
-            shared.stream_open.store(false, std::sync::atomic::Ordering::SeqCst);
+            shared.stream.set(false);
         }
     });
 }
@@ -1281,7 +1294,7 @@ mod tests {
     #[test] fn parent_and_child_sessions_have_distinct_events() {
         let source=Arc::new(ChatState {
             server:Arc::new(Server::default()),
-            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(Vec::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream_ready:Notify::new(),stream_open:std::sync::atomic::AtomicBool::new(false),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(String::new()),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
+            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(Vec::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream:Attached::default(),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(String::new()),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
         });
         assert!(!belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_other"}})));
         assert!(belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_a"}})));
@@ -1396,6 +1409,20 @@ mod tests {
         let stray=scene.state()["sessions"].as_object().unwrap().iter().find(|(_,session)|session["title"]==json!("Made elsewhere")).map(|(id,_)|id.clone()).unwrap();
         until(|| !scene.permissions(&stray).is_empty()).await;
         assert_eq!(scene.permissions(&stray),vec![json!({"action":"awui-*","resource":"*","effect":"deny"})]);
+    }
+
+    /// The observer that scopes a child attaches on its own stream: a prompt waits for it, or a child made
+    /// before it listens keeps no rule at all and may call any chat's tools.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_child_made_while_the_observer_attaches_is_still_scoped() {
+        let scene=Scene::new_with_env("opencode-late-observer",&[("FAKE_OPENCODE_LATER_EVENT_DELAY_MS","1000")]);
+        let chat=scene.chat(Some(tokens(1)));
+        chat.send("delegate");
+        until(|| scene.state()["sessions"].as_object().is_some_and(|all|all.len()==2)).await;
+        let parent=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();
+        let child=scene.state()["sessions"].as_object().unwrap().keys().find(|id|**id!=parent).cloned().expect("a child session");
+        until(|| scene.permissions(&child).len()==3).await;
+        assert_eq!(scene.permissions(&child),scene.permissions(&parent));
     }
 
     /// A chat opened without awui's tools shares the server and can see the neighbour's bridges; it

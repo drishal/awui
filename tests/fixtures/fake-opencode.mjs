@@ -97,6 +97,7 @@ const RENDER_PAGE_ID = "0123456789abcdef0123456789abcdef";
 
 // ---- events ----------------------------------------------------------------------------
 const streams = new Set();
+let eventStreams = 0;
 function emit(type, data, location) {
   const event = { id: id("evt"), created: Date.now(), type, ...(location ? { location: { directory: location } } : {}), data };
   if (process.env.FAKE_OPENCODE_DROP_STREAM_AT === type) {
@@ -471,6 +472,9 @@ const server = http.createServer(async (req, res) => {
       // A slow attach: a test can hold this stream open after the server is already serving.
       const attachDelay = Number(process.env.FAKE_OPENCODE_EVENT_DELAY_MS ?? 0);
       if (attachDelay > 0) await sleep(attachDelay);
+      // Every stream after the first attaches late: an observer beside a chat's own stream is still opening when it prompts.
+      const laterDelay = Number(process.env.FAKE_OPENCODE_LATER_EVENT_DELAY_MS ?? 0);
+      if (eventStreams++ > 0 && laterDelay > 0) await sleep(laterDelay);
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write(`data: ${JSON.stringify({ id: id("evt"), type: "server.connected", data: {} })}\n\n`);
       streams.add(res);
