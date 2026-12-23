@@ -13,9 +13,32 @@
   pointer-events: none;
 }
 
+/* It came while the chat was open: its row opens under the transcript as it wells up, so the last lines ride up. */
+.status-stack.is-island.is-late {
+  animation: island-row-in var(--dur-spring) var(--ease-out);
+}
+
+@keyframes island-row-in {
+  from {
+    height: 0;
+    margin-bottom: 0;
+  }
+}
+
+/* With nothing left to say it draws back into the dot it welled up from (StatusIsland.tsx), and is gone as it gets there. */
 .status-stack.is-island.is-leaving {
+  height: 0;
+  margin-bottom: 0;
   opacity: 0;
-  transition: opacity var(--dur-hover) ease;
+  animation: none;
+  transition:
+    height var(--dur-enter) var(--ease-out) calc(var(--dur-hover) / 2),
+    margin-bottom var(--dur-enter) var(--ease-out) calc(var(--dur-hover) / 2),
+    opacity var(--dur-enter) var(--ease-out) calc(var(--dur-hover) / 2);
+}
+
+.status-stack.is-island.is-leaving .island-words {
+  animation: island-out var(--dur-enter) var(--ease-out) forwards;
 }
 
 /* A finger's target is the whole pill. */
@@ -306,6 +329,8 @@
   min-width: var(--island-h);
   height: var(--island-h);
   padding: 0 9px;
+  /* Its width glides to other words (StatusIsland.tsx): what has no room yet is under the edge, never past it. */
+  overflow: clip;
   border-radius: calc(var(--island-h) / 2);
   font-size: 12px;
   font-weight: 600;
@@ -358,6 +383,23 @@
 
 .island-body .segmented button {
   flex: 1;
+}
+
+/* The last section but one emptied: the strip fades where it stood while what was under it moves up. */
+.island-body > .segmented.is-leaving {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  left: 12px;
+  width: auto;
+  animation: island-tabs-out var(--dur-enter) var(--ease-out) forwards;
+  pointer-events: none;
+}
+
+@keyframes island-tabs-out {
+  to {
+    opacity: 0;
+  }
 }
 
 .island-body .stack-body {

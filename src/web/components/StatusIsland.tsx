@@ -19,7 +19,8 @@ import { appear, bloom, damped, neckPath, OUT, SHAPES, type Axis, type Shape, ty
 import { useDismiss, useLeave } from "../hooks.js";
 import { IconAlertCircle, IconBranch, IconCheck, IconChevronDown, IconFile, IconQueue, IconTerminal, Spinner } from "../icons.js";
 import { COALESCE_MS, islandBubble, islandEvent, islandNotes, NO_PEEK, peekAt, SECTION_LABEL, type IslandEvent, type IslandInput, type IslandMark, type IslandNote, type IslandSection } from "../island.js";
-import { motionOff } from "../morph.js";
+import { motionOff, tokenMs } from "../morph.js";
+import { pourFrom, pressedIn } from "../sheet-pour.js";
 import { Rolling } from "./Rolling.js";
 import { Segmented } from "./Segmented.js";
 
@@ -32,6 +33,8 @@ const BUBBLE_GAP = 6;
 const WORDS_OUT_MS = 180;
 /** How long a section that was left stays to slide out (island.css). */
 const PAGE_OUT_MS = 180;
+/** How long the whole island takes to go back into the dot it came from. */
+const GONE_MS = 260;
 /** How far the pill swells under the pointer. It is grown, not scaled, so its words are as sharp as before; its foot stays. */
 const SWELL_W = 14;
 const SWELL_H = 4;
@@ -116,15 +119,15 @@ export function StatusIsland({
   // The pointer on it, or a keyboard in it: nothing peeks and the pill never shrinks, so what is about to be pressed
   // does not move away.
   const [held, setHeld] = useState(false);
-  const live = useRef({ held, open, input });
-  live.current = { held, open, input };
+  const live = useRef({ held, open, input, present: true });
 
   // --- what to say -------------------------------------------------------------------------------------------
   const shownPeek = open ? null : peek;
   const main = shownPeek && notes[0]?.mark !== "ask" ? shownPeek : notes[0];
   const bubble = main && !open ? islandBubble(main === shownPeek ? [main, ...notes] : notes) : null;
   const present = notes.length > 0;
-  const { render, leaving } = useLeave(present);
+  live.current = { held, open, input, present };
+  const { render, leaving } = useLeave(present, GONE_MS);
   // The bubble goes back in behind the pill before it is gone.
   const beside = useLeave(bubble !== null);
   const lastBubble = useRef(bubble);
@@ -167,19 +170,27 @@ export function StatusIsland({
   // Words that change under one id change in place; another thing to say crosses over the one it replaces.
   const [gone, setGone] = useState<IslandNote | null>(null);
   const was = useRef(note);
+  const replaced = useRef(note);
+  if (was.current?.id !== note?.id) replaced.current = was.current;
+  was.current = note;
+  const first = useRef(note?.id);
   useLayoutEffect(() => {
-    const before = was.current;
-    was.current = note;
-    if (!before || !note || before.id === note.id) return;
-    setGone(before);
+    if (first.current === note?.id) return;
+    first.current = note?.id;
+    if (!replaced.current) return;
+    setGone(replaced.current);
     const timer = window.setTimeout(() => setGone(null), WORDS_OUT_MS);
     return () => window.clearTimeout(timer);
-  }, [note]);
+  }, [note?.id]);
 
   // --- the sections ------------------------------------------------------------------------------------------
   const have = (Object.keys(SECTION_LABEL) as IslandSection[]).filter((section) => sections[section]);
   const section = picked && have.includes(picked) ? picked : note && have.includes(note.section) ? note.section : have[0];
   const body = useLeave(open && section !== undefined);
+  // The last section went while it was open: it is drawn as it was until the surface has closed over it.
+  const lastSection = useRef(section);
+  if (section) lastSection.current = section;
+  const drawn = section ?? lastSection.current;
   const close = useCallback(() => setOpen(false), []);
   useEffect(() => {
     if (left > 0) setOpen(false);
@@ -188,18 +199,28 @@ export function StatusIsland({
   useEffect(() => {
     if (open && section === undefined) setOpen(false);
   }, [open, section]);
-  // The section that was left slides out as the next one slides in from the side its tab is on.
+  // The section that was left slides out as the next one slides in from the side its tab is on, whether its tab was
+  // pressed or what was open has emptied: what is gone by then is drawn as it last was.
   const [page, setPage] = useState<{ from: IslandSection; dir: 1 | -1 } | null>(null);
-  const paging = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(paging.current), []);
-  const turnTo = (to: IslandSection) => {
-    if (section && section !== to) {
-      setPage({ from: section, dir: have.indexOf(to) > have.indexOf(section) ? 1 : -1 });
-      window.clearTimeout(paging.current);
-      paging.current = window.setTimeout(() => setPage((now) => now && { ...now, from: to }), PAGE_OUT_MS);
-    }
-    setPicked(to);
-  };
+  const shown = useRef<IslandSection | undefined>(undefined);
+  const lastOf = useRef<Partial<Record<IslandSection, React.ReactNode>>>({});
+  const order = Object.keys(SECTION_LABEL) as IslandSection[];
+  const before = shown.current;
+  const dir = section && before && order.indexOf(section) < order.indexOf(before) ? -1 : 1;
+  if (open && before && section && before !== section && (page?.from !== before || page.dir !== dir)) setPage({ from: before, dir });
+  useLayoutEffect(() => {
+    shown.current = open ? section : undefined;
+    if (section) lastOf.current[section] = sections[section];
+  });
+  useEffect(() => {
+    if (!page || !section || page.from === section) return;
+    const timer = window.setTimeout(() => setPage((now) => now && { ...now, from: section }), PAGE_OUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [page, section]);
+  // One section needs no tabs: they go as the last but one empties, and what is under them moves up or down with it.
+  const tabs = useLeave(have.length > 1);
+  const lastHave = useRef(have);
+  if (have.length > 1) lastHave.current = have;
   const openAt = (at: IslandSection | null) => {
     setPage(null);
     setPicked(at);
@@ -229,6 +250,7 @@ export function StatusIsland({
   const over = useRef<"pill" | "bubble" | null>(null);
   const down = useRef<"pill" | "bubble" | null>(null);
   const bubbleWidth = useRef(0);
+  const bubbleGlide = useRef<Animation | null>(null);
   const rowHeight = useRef(0);
   const ride = useRef(0);
   const frame = useRef<number | undefined>(undefined);
@@ -286,6 +308,8 @@ export function StatusIsland({
       draw();
       return;
     }
+    // The contents hang from where the surface is going: they take their new place in the frame that changed them.
+    draw();
     if (frame.current !== undefined) return;
     let before = performance.now();
     surface.current?.classList.add("is-moving");
@@ -323,9 +347,11 @@ export function StatusIsland({
 
   // One read of the page per change, never per frame: the words' own width, the bubble's, and the open body's height.
   const wasOpen = useRef(open);
-  const lateRef = useRef(false);
+  const [late, setLate] = useState(!present);
+  const lateRef = useRef(late);
+  lateRef.current = late;
   useEffect(() => {
-    if (!render) lateRef.current = true;
+    if (!render) setLate(true);
   }, [render]);
   const measure = useCallback((force: boolean) => {
     const row = slot.current;
@@ -335,12 +361,29 @@ export function StatusIsland({
     if (room === 0) return;
     const second = bubbleEl.current;
     const out = second !== null && !second.classList.contains("is-leaving");
-    bubbleWidth.current = second ? second.offsetWidth : bubbleWidth.current;
+    if (second) {
+      // Other words in the bubble: it widens or narrows to them. Its own width is read without the glide it may be on.
+      const state = bubbleGlide.current?.playState;
+      const glide = state === "running" || state === "paused" ? bubbleGlide.current : null;
+      const [from, time] = [glide ? second.offsetWidth : bubbleWidth.current, glide?.currentTime ?? 0];
+      glide?.cancel();
+      const own = second.offsetWidth;
+      const known = springs.current !== null && goal.current.b === 1 && out;
+      if (known && own !== bubbleWidth.current && !motionOff()) {
+        const timing = { duration: tokenMs(document.documentElement, "--dur-spring", 380), easing: getComputedStyle(second).getPropertyValue("--spring").trim() || "ease-out" };
+        bubbleGlide.current = second.animate([{ width: `${from}px` }, { width: `${own}px` }], timing);
+      } else if (glide) {
+        glide.play();
+        glide.currentTime = time;
+      }
+      bubbleWidth.current = own;
+    }
     const taken = out ? bubbleWidth.current + BUBBLE_GAP : 0;
     row.style.setProperty("--island-room", `${Math.min(PILL_MAX, room - taken)}px`);
     row.style.setProperty("--island-open", `${Math.min(OPEN_MAX, room)}px`);
     const words = button.querySelector<HTMLElement>(".island-words:not(.is-leaving)");
-    const tall = row.clientHeight - 2;
+    // The row's own height as the sheet gives it: arriving and leaving, the row grows into it and out of it.
+    const tall = (Number.parseFloat(getComputedStyle(row).getPropertyValue("--island-h")) || row.clientHeight) - 2;
     const opened = live.current.open && bodyEl.current;
     const own = (words?.offsetWidth ?? 0) + 2;
     rowHeight.current = tall + 2;
@@ -352,6 +395,12 @@ export function StatusIsland({
     if (!springs.current && lateRef.current && !still) {
       springs.current = Object.fromEntries(AXES.map((axis) => [axis, { x: 0, v: 0 }])) as Record<Axis, SpringState>;
       Object.assign(springs.current, { w: { x: tall, v: 0 }, h: { x: tall + 2, v: 0 }, r: { x: (tall + 2) / 2, v: 0 }, s: { x: 0.5, v: 0 }, t: { x: 1, v: 0 } });
+    }
+    // Nothing left to say: back into the dot it welled up from.
+    if (!live.current.present) {
+      motion.current = "shut";
+      run({ w: tall, h: tall + 2, r: (tall + 2) / 2, x: 0, b: 0, o: 0, s: 0.5, t: 1 });
+      return;
     }
     const swell = !opened && at === "pill" && !still;
     const h = opened ? tall + bodyEl.current!.offsetHeight + 2 : tall + 2 + (swell ? SWELL_H : 0);
@@ -393,7 +442,30 @@ export function StatusIsland({
     else if (!open && motion.current !== "shut") motion.current = "settle";
     if (!render) springs.current = null;
     measure(changed || open);
-  }, [measure, words, input.git, bubble?.id, bubble?.short, beside.render, open, section, held, body.render, render]);
+  }, [measure, words, input.git, bubble?.id, bubble?.short, beside.render, open, section, held, body.render, render, present]);
+  // A tab that comes or goes moves the others over, and the section under the strip to where it now begins.
+  const strip = useRef<{ have: string; top: number; at: Map<string, number> } | null>(null);
+  useLayoutEffect(() => {
+    const pages = bodyEl.current?.querySelector<HTMLElement>(".island-pages");
+    if (!open || !pages) {
+      strip.current = null;
+      return;
+    }
+    const names = have.join();
+    const was = strip.current;
+    if (was?.have === names) return;
+    const buttons = Array.from(bodyEl.current!.querySelectorAll<HTMLElement>(".segmented:not(.is-leaving) button"));
+    strip.current = { have: names, top: pages.offsetTop, at: new Map(buttons.map((one) => [one.textContent ?? "", one.offsetLeft + one.offsetWidth / 2])) };
+    if (!was || motionOff()) return;
+    const timing = { duration: tokenMs(document.documentElement, "--dur-spring", 380), easing: getComputedStyle(pages).getPropertyValue("--spring").trim() || "ease-out" };
+    if (was.top !== pages.offsetTop) pages.animate([{ transform: `translateY(${was.top - pages.offsetTop}px)` }, { transform: "none" }], timing);
+    if (was.at.size === 0) return;
+    for (const one of buttons) {
+      const from = was.at.get(one.textContent ?? "");
+      const by = from === undefined ? 0 : from - (one.offsetLeft + one.offsetWidth / 2);
+      one.animate(from === undefined ? [{ opacity: 0, transform: "scale(0.8)" }, { opacity: 1, transform: "none" }] : [{ transform: `translateX(${by}px)` }, { transform: "none" }], timing);
+    }
+  });
   useEffect(() => {
     const row = slot.current;
     if (!row || typeof ResizeObserver === "undefined") return;
@@ -411,9 +483,10 @@ export function StatusIsland({
   const alone = note.id === "git";
   return (
     <div
-      className={`status-stack is-island${leaving ? " is-leaving" : ""}${open ? " is-open" : ""}`}
+      className={`status-stack is-island${late ? " is-late" : ""}${leaving ? " is-leaving" : ""}${open ? " is-open" : ""}`}
       data-testid="status-stack"
       ref={slot}
+      onClickCapture={(e) => pourFrom(pressedIn(e.target))}
       onPointerEnter={(e) => e.pointerType === "mouse" && setHeld(true)}
       onPointerLeave={() => setHeld(false)}
       onFocus={(e) => e.target.matches(":focus-visible") && setHeld(true)}
@@ -441,14 +514,14 @@ export function StatusIsland({
           {gone && gone.id !== note.id ? <Words key={gone.id} note={gone} git={git} open={open} leaving /> : null}
           <Words key={note.id} note={note} git={git} open={open} />
         </button>
-        {body.render && section ? (
+        {body.render && drawn ? (
           <div className={`island-body${body.leaving ? " is-leaving" : ""}`} id={id} ref={bodyEl} role="region" aria-label="Chat status" inert={body.leaving}>
-            {have.length > 1 ? (
-              <Segmented label="Status sections" value={section} options={have.map((value) => ({ value, label: SECTION_LABEL[value] }))} onChange={turnTo} />
+            {tabs.render ? (
+              <Segmented className={tabs.leaving ? "is-leaving" : undefined} label="Status sections" value={drawn} options={lastHave.current.map((value) => ({ value, label: SECTION_LABEL[value] }))} onChange={setPicked} />
             ) : null}
             <div className="island-pages" style={{ "--page": page?.dir ?? 0 } as React.CSSProperties}>
-              {page && page.from !== section && sections[page.from] ? <div className="stack-body is-leaving" key={page.from} inert aria-hidden="true">{sections[page.from]}</div> : null}
-              <div className={`stack-body${page ? " is-turned" : ""}`} key={section}>{sections[section]}</div>
+              {page && page.from !== drawn ? <div className="stack-body is-leaving" key={page.from} inert aria-hidden="true">{sections[page.from] ?? lastOf.current[page.from]}</div> : null}
+              <div className={`stack-body${page ? " is-turned" : ""}`} key={drawn}>{sections[drawn] ?? lastOf.current[drawn]}</div>
             </div>
           </div>
         ) : null}

@@ -46,6 +46,20 @@
   backdrop-filter: blur(var(--glass-blur-overlay));
 }
 
+/* The way out the review sheet has (banners-dialogs.css). */
+.viewer[open]::backdrop {
+  animation: scrim-in var(--dur-enter) ease;
+}
+
+.viewer[open].is-leaving {
+  pointer-events: none;
+  animation: review-out var(--dur-hover) var(--ease-out) forwards;
+}
+
+.viewer[open].is-leaving::backdrop {
+  animation: scrim-out var(--dur-hover) ease-out forwards;
+}
+
 .viewer-body {
   display: flex;
   flex-direction: column;

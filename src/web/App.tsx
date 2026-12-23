@@ -138,6 +138,7 @@ import { noticeText } from "./notice-name.js";
 import { setStatusPlace, useDockContents, useDockSlot, useStatusInPanel } from "./status-place.js";
 import { contextSummary, summaryBadge, tokenCount } from "./context-panel.js";
 import { ContextRing } from "./components/ContextRing.js";
+import { FileViewer } from "./components/lazy-file-viewer.js";
 
 // Heavy auxiliary panels load on first use, keeping the chat/streaming hot path small.
 const SettingsDialog = lazy(() => import("./components/SettingsDialog.js").then((m) => ({ default: m.SettingsDialog })));
@@ -157,7 +158,6 @@ const RoomEditor = lazy(() => import("./components/RoomEditor.js").then((m) => (
 const BotEditor = lazy(() => import("./components/BotEditor.js").then((m) => ({ default: m.BotEditor })));
 const StarterTeamDialog = lazy(() => import("./components/StarterTeamDialog.js").then((m) => ({ default: m.StarterTeamDialog })));
 const ReviewPanel = lazy(() => import("./components/ReviewPanel.js").then((m) => ({ default: m.ReviewPanel })));
-const FileViewer = lazy(() => import("./components/FileViewer.js").then((m) => ({ default: m.FileViewer })));
 const DocumentReader = lazy(() => import("./components/DocumentReader.js").then((m) => ({ default: m.DocumentReader })));
 const ChatSearch = lazy(() => import("./components/ChatSearch.js").then((m) => ({ default: m.ChatSearch })));
 const SavedPromptsDialog = lazy(() => import("./components/SavedPromptsDialog.js").then((m) => ({ default: m.SavedPromptsDialog })));

@@ -31,9 +31,9 @@ export const LEAVE_MS = 160;
 /**
  * A sheet that closes by leaving: `close()` marks it `leaving` (the stylesheet's `.is-leaving` runs the way out,
  * and the sheet goes inert so nothing is clicked on its way), and `onClose` runs once the furl has played. Closing
- * twice is one close, and with reduced motion it is at once. Unmounting first cancels the timer.
+ * twice is one close (`ms` for a way out that takes longer than a furl), and with reduced motion it is at once. Unmounting first cancels the timer.
  */
-export function useSheetClose(onClose: () => void): { leaving: boolean; close: () => void } {
+export function useSheetClose(onClose: () => void, ms = LEAVE_MS): { leaving: boolean; close: () => void } {
   const [leaving, setLeaving] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const latest = useRef(onClose);
@@ -46,7 +46,7 @@ export function useSheetClose(onClose: () => void): { leaving: boolean; close: (
       return;
     }
     setLeaving(true);
-    timer.current = window.setTimeout(() => latest.current(), LEAVE_MS);
+    timer.current = window.setTimeout(() => latest.current(), ms);
   };
   return { leaving, close };
 }
@@ -56,7 +56,7 @@ export function useSheetClose(onClose: () => void): { leaving: boolean; close: (
  * (an `.is-leaving` animation) can play: `render` stays true for LEAVE_MS with
  * `leaving` set, then both go false. Reopening inside the window cancels it.
  */
-export function useLeave(open: boolean): { render: boolean; leaving: boolean } {
+export function useLeave(open: boolean, ms = LEAVE_MS): { render: boolean; leaving: boolean } {
   const [render, setRender] = useState(open);
   const timer = useRef<number | undefined>(undefined);
   // Opening mounts in the same commit (focus and layout effects see the panel at once);
@@ -66,9 +66,9 @@ export function useLeave(open: boolean): { render: boolean; leaving: boolean } {
   useEffect(() => {
     window.clearTimeout(timer.current);
     if (!open && render) {
-      timer.current = window.setTimeout(() => setRender(false), LEAVE_MS);
+      timer.current = window.setTimeout(() => setRender(false), ms);
     }
-  }, [open, render]);
+  }, [open, render, ms]);
   // Derive the leave in this commit rather than from a later effect. `open && !render`
   // is one render while a prior unmount completes, and must not animate as a leave.
   return { render, leaving: !open && render };
@@ -130,14 +130,19 @@ export function useDismiss<T extends HTMLElement>(
   escapeFocusRef.current = escapeFocus;
   useEffect(() => {
     if (!open) return;
+    // A sheet opened from the popover stands over it, and has its own Escape and presses until it is shut. The sheets already
+    // up when the popover opened are the ones it lives in (`ref` may be a stand-in that only knows `contains`, so it is not asked).
+    const under = new Set(document.querySelectorAll("dialog:modal"));
+    const covered = () => [...document.querySelectorAll("dialog:modal")].some((sheet) => !under.has(sheet));
     const onDown = outside
       ? (e: PointerEvent) => {
+          if (covered()) return;
           if (ref.current && !ref.current.contains(e.target as Node)) onCloseRef.current();
         }
       : null;
     const onKey = escape
       ? (e: KeyboardEvent) => {
-          if (e.key !== "Escape") return;
+          if (e.key !== "Escape" || covered()) return;
           // The topmost popover owns Escape: without this, a native <dialog>'s cancel
           // would close the dialog underneath the picker that just closed.
           e.preventDefault();

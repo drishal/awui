@@ -484,7 +484,8 @@ test("the island above a tablet's composer is a finger's target, shut and open",
   await page.goto(`/#chat=${chat.chatId}`);
   const pill = page.getByTestId("island-pill");
   await expect(pill).toContainText("1/3");
-  for (const target of [page.locator(".island"), page.getByTestId("git-row")]) expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // Once it has grown out of its dot.
+  for (const target of [page.locator(".island"), page.getByTestId("git-row")]) await expect.poll(async () => (await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await pill.tap();
   await expect(page.getByRole("list", { name: "Todo phases" })).toBeVisible();
   await pill.tap();

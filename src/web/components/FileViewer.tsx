@@ -5,7 +5,7 @@
 // into your message. "Go to file" at the top finds another by name. The server
 // shows only the project's own files (what git tracks or does not ignore),
 // bounded (file-view.ts).
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FileView, WorkspaceInfo } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { addToDraft } from "../draft-bus.js";
@@ -13,6 +13,8 @@ import type { FileRequest } from "../file-bus.js";
 import { highlightLines, languageOf } from "../highlight.js";
 import { IconCopy, IconFile, IconSearch, IconWrap, IconX, Spinner } from "../icons.js";
 import { isModKey } from "../shortcuts.js";
+import { useSheetClose } from "../hooks.js";
+import { POUR_BACK_MS, usePourStart, useSheetPour } from "../sheet-pour.js";
 import { extensionOf, languageMarkOf } from "../language-mark.js";
 import { onWrap, setWrap, wrapNow } from "./CodeBlock.js";
 import { Segmented } from "./Segmented.js";
@@ -163,8 +165,12 @@ function GoToFile({ workspace, onPick, onClose: close, autoFocus }: { workspace:
   );
 }
 
-export function FileViewer({ workspace, request, changes, onClose }: { workspace: WorkspaceInfo; request: FileRequest | null; changes: FileChanges[]; onClose: () => void }) {
+export function FileViewer({ workspace, request, changes, onClose: closed }: { workspace: WorkspaceInfo; request: FileRequest | null; changes: FileChanges[]; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const shell = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const start = usePourStart();
+  const { leaving, close: onClose } = useSheetClose(closed, start ? POUR_BACK_MS : undefined);
   const code = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState<FileRequest | null>(request);
   const [marked, setMarked] = useState<number | null>(request?.line ?? null);
@@ -180,11 +186,12 @@ export function FileViewer({ workspace, request, changes, onClose }: { workspace
   // Wrap is the device's one choice, shared with every code block on the page.
   const wrap = useSyncExternalStore(onWrap, wrapNow, () => false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (el && !el.open) el.showModal();
     return () => el?.close();
   }, []);
+  useSheetPour(start, ref, shell, body, leaving);
   // Another link clicked while it is open: that file, that line.
   useEffect(() => {
     if (!request) return;
@@ -267,7 +274,8 @@ export function FileViewer({ workspace, request, changes, onClose }: { workspace
   return (
     <dialog
       ref={ref}
-      className="viewer"
+      className={`viewer${start ? " is-poured" : ""}${leaving ? " is-leaving" : ""}`}
+      inert={leaving || undefined}
       aria-label={path ? `File ${path}` : "Open a file"}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
@@ -282,7 +290,8 @@ export function FileViewer({ workspace, request, changes, onClose }: { workspace
         if (e.target === ref.current) onClose();
       }}
     >
-      <div className="viewer-body">
+      {start ? <div className="sheet-shell" ref={shell} aria-hidden="true" /> : null}
+      <div className="viewer-body" ref={body}>
         <header className="viewer-head">
           {/* Row 1: the language mark, the path (dimmed dir, strong name), then the icon-only
               Search / Copy path / Close. Identity left, controls right, one row. */}
