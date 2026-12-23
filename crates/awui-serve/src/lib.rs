@@ -57,6 +57,25 @@ impl std::fmt::Display for ServeError {
 
 impl std::error::Error for ServeError {}
 
+/// How long a stop waits for the requests under way. The reference drops every socket at once; this lets a short
+/// answer finish, and a long one (a tool call waiting on another chat) not hold a restart.
+const DRAIN: Duration = Duration::from_secs(2);
+
+/// Resolves once the server is told to stop, or its handle is gone.
+async fn stopped(mut stop: tokio::sync::watch::Receiver<bool>) {
+    while !*stop.borrow() {
+        if stop.changed().await.is_err() { return }
+    }
+}
+
+/// Event streams never end on their own, so one open tab held every stop for its whole deadline: they end with the
+/// server instead, and their clients reconnect as they do after any dropped stream.
+async fn end_streams_on_stop(axum::extract::State(stop): axum::extract::State<tokio::sync::watch::Receiver<bool>>, response: axum::response::Response) -> axum::response::Response {
+    let streams = response.headers().get(axum::http::header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).is_some_and(|value| value.starts_with("text/event-stream"));
+    if !streams { return response }
+    response.map(|body| axum::body::Body::from_stream(futures::StreamExt::take_until(body.into_data_stream(), Box::pin(stopped(stop)))))
+}
+
 /// A running listener. Its future ends after graceful shutdown or a serving error.
 /// Dropping it requests shutdown; await it to wait for cleanup and server.json removal.
 pub struct Server {
@@ -241,39 +260,27 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
             pressure.push(awui_core::pressure::read(), now_ms());
         }
     });
-    let (stop, mut stopping) = tokio::sync::watch::channel(false);
-    let mut drain_watch = stopping.clone();
+    let (stop, stopping) = tokio::sync::watch::channel(false);
+    let drain_watch = stopping.clone();
+    let router = router.layer(axum::middleware::map_response_with_state(stopping.clone(), end_streams_on_stop));
     let task_app_state=app_state.clone();
     let task = tokio::spawn(async move {
         let _owner_lock = owner_lock;
-        // Bound the drain as the TS server bounds its whole teardown (5 s): SSE
-        // streams never close on their own, so an unbounded graceful shutdown
-        // waits for systemd's SIGKILL and `Restart=always` sits deactivated
-        // until the stop timeout. On deadline the serve future is dropped,
-        // taking its connections with it.
+        // The drain is bounded: a request that never answers would otherwise hold
+        // the stop until systemd's SIGKILL, with `Restart=always` deactivated
+        // until then. On deadline the serve future is dropped, taking its
+        // connections with it.
         let mut serve_task = tokio::spawn(async move {
             axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
-                .with_graceful_shutdown(async move {
-                    while !*stopping.borrow() {
-                        if stopping.changed().await.is_err() {
-                            break;
-                        }
-                    }
-                })
+                .with_graceful_shutdown(stopped(stopping))
                 .await
         });
         let joined = tokio::select! {
             r = &mut serve_task => r,
-            _ = async move {
-                while !*drain_watch.borrow() {
-                    if drain_watch.changed().await.is_err() {
-                        break;
-                    }
-                }
-            } => {
+            _ = stopped(drain_watch) => {
                 tokio::select! {
                     r = &mut serve_task => r,
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                    _ = tokio::time::sleep(DRAIN) => {
                         println!("awui: shutdown hit its deadline; forcing drain");
                         serve_task.abort();
                         Ok(Ok(()))
