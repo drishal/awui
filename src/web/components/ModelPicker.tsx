@@ -271,7 +271,8 @@ export function ModelPicker({
     // so the stylesheet's plain cap stays until that measurement lands.
     const measured = trigger.current.closest(".dialog-body") !== null;
     setPlace({ below: useBelow, maxHeight: measured ? 520 : Math.max(120, Math.min(520, room)) });
-    const start = rows.findIndex((m) => m.key === current);
+    // On the harness's own default, that model is the one in use.
+    const start = rows.findIndex((m) => m.key === effectiveKey);
     // Typed ahead, the first match is the one Enter takes; opened plain, the current model is.
     setActive(start >= 0 && !query ? start : 0);
     // Focusing the search must not scroll the pane under the menu: a Settings section would jump to reveal a field
