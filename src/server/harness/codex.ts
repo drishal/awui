@@ -584,7 +584,8 @@ class CodexLiveChat implements LiveChat {
       case "deprecationNotice":
       case "warning": {
         const text = str(method === "warning" ? params.message : params.summary);
-        if (!text) return;
+        // Codex 0.179 tells whoever drives its app-server how to page a resume. It is no news to the person reading the chat.
+        if (!text || text.startsWith("Full-history hydration is deprecated")) return;
         // Codex 0.174 sends this both as a config warning and as a thread warning.
         const deprecated = method === "deprecationNotice" || text.startsWith("`[features].multi_agent` is deprecated.");
         if (deprecated) {

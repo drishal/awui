@@ -546,6 +546,8 @@ const HANDLERS = {
     (state.heldThreads ??= new Set()).add(thread.id);
     state.thread = thread;
     state.queue = thread.queue ?? [];
+    // As 0.179 does for a resume that asks for every turn.
+    notify("deprecationNotice", { summary: "Full-history hydration is deprecated for paginated threads; use `excludeTurns: true`, then page with `thread/turns/list` and `thread/items/list`.", details: null });
     notify("thread/status/changed", { threadId: thread.id, status: { type: "idle" } });
     usage(thread);
     return { thread: threadView(thread), model: thread.model, modelProvider: "openai", cwd: thread.cwd, approvalPolicy: thread.approvalPolicy, sandbox: thread.sandbox, reasoningEffort: thread.reasoningEffort, runtimeWorkspaceRoots: [thread.cwd], serviceTier: null, disabledPluginIds: [], instructionSources: [], activePermissionProfile: null, multiAgentMode: "explicitRequestOnly" };
