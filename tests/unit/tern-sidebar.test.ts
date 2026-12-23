@@ -63,6 +63,17 @@ describe("the Tern sidebar's model", () => {
     expect(button(true)).toBe("Show fewer");
   });
 
+  it("keeps a session's motion key when it moves to another section, inside one layout-transition container", () => {
+    const keys = (sessions: ProjectSession[]) => {
+      const node = sidebarNode({ model: sidebarModel({ workspaces: [ws("webui")], sessions, errors: [] }, at()), harnessName: "Pi", current: null, now, on: { open() {}, newChat() {}, fold() {}, more() {}, sessions() {}, hide() {}, pickHarness() {} } });
+      const json = JSON.stringify(node.toJSON());
+      expect(json.match(/"transition":"layout"/g)).toHaveLength(1);
+      return [...json.matchAll(/"motionKey":"([^"]+)"/g)].map((m) => m[1]);
+    };
+    expect(keys([s("a", "webui"), s("b", "webui")])).toEqual(["b:p:webui", "s:a", "s:b"]);
+    expect(keys([s("a", "webui"), s("b", "webui", { asking: true })])).toEqual(["b:needs", "s:b", "b:p:webui", "s:a"]);
+  });
+
   it("draws a row's right edge as a toned dot when it is busy (green when only open here), then its narrow age, after its project in a fixed section", () => {
     const words = (spans: { t: string; s?: string }[]) => spans.map((x) => [x.t, x.s]);
     expect(words(rowEdge(s("a", "w", { asking: true, status: "running" }), now))).toEqual([["● ", "warning"], ["2h", "dim"]]);
