@@ -1,0 +1,119 @@
+// The model picker's panel: rows in columns, one highlight that follows the pointer and the keys, a strip of filters that
+// narrows the list without moving the panel, and an arrival that pours out of the chip.
+import { expect, test, type Page } from "@playwright/test";
+import { openChat, signInAndOpen } from "./helpers.js";
+
+const open = async (page: Page) => {
+  await page.getByTestId("model-picker").click();
+  const panel = page.getByRole("dialog", { name: "Choose a model" });
+  await expect(panel).toBeVisible();
+  await expect(panel).not.toHaveAttribute("data-pouring");
+  await panel.evaluate(async (el) => { await Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => undefined))); });
+  return panel;
+};
+
+test("every row keeps the same columns, and one highlight follows the keys and the pointer", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  const panel = await open(page);
+  const lefts = await panel.getByRole("option").evaluateAll((rows) => rows.map((row) => ["model-mark", "model-name"].map((part) => Math.round(row.querySelector(`.${part}`)!.getBoundingClientRect().left))));
+  expect(lefts.length).toBeGreaterThan(3);
+  expect(new Set(lefts.map((l) => l.join())).size).toBe(1);
+  const rights = await panel.locator(".model-tag").evaluateAll((tags) => tags.map((tag) => Math.round(tag.getBoundingClientRect().right)));
+  expect(new Set(rights).size).toBe(1);
+
+  const search = panel.getByRole("combobox", { name: "Search models" });
+  /** How far the highlight's box is from the active row's. */
+  const off = () => panel.evaluate((el) => {
+    const row = document.getElementById(el.querySelector("[role=combobox]")!.getAttribute("aria-activedescendant")!)!.getBoundingClientRect();
+    const face = el.querySelector(".model-face")!.getBoundingClientRect();
+    return Math.abs(row.top - face.top) + Math.abs(row.height - face.height);
+  });
+  await expect.poll(off).toBeLessThan(1);
+  await search.press("PageUp");
+  await search.press("ArrowDown");
+  await expect.poll(off).toBeLessThan(1);
+  await panel.getByRole("option").nth(3).hover();
+  await expect.poll(off).toBeLessThan(1);
+  await expect(panel.getByRole("option").nth(3)).toHaveClass(/is-active/);
+  // The strip under the list says that row's whole key.
+  await expect(panel.locator(".model-foot")).toContainText((await panel.getByRole("option").nth(3).getAttribute("data-model"))!);
+});
+
+test("a provider filter narrows the list in place, and a search outside it offers the rest", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  const panel = await open(page);
+  const strip = panel.getByRole("group", { name: "Show models from" });
+  const all = strip.getByRole("button", { name: /^All / });
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  const total = await panel.getByRole("option").count();
+  const size = await panel.boundingBox();
+
+  const provider = strip.getByRole("button").last();
+  const name = (await provider.textContent())!.replace(/ \d+$/, "");
+  await provider.click();
+  await expect(provider).toHaveAttribute("aria-pressed", "true");
+  await expect(panel.getByRole("group", { name, exact: true })).toBeVisible();
+  expect(await panel.getByRole("option").count()).toBeLessThan(total);
+  // The panel stays as it was: only the rows changed.
+  expect(await panel.boundingBox()).toEqual(size);
+
+  const search = panel.getByRole("combobox", { name: "Search models" });
+  await search.fill("Fake Echo");
+  await panel.getByRole("button", { name: "Search all models" }).click();
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await expect(panel.getByRole("option", { name: /Fake Echo/ })).toBeVisible();
+  await expect(panel.locator(".model-hit").first()).toHaveText("Fake Echo");
+  await expect(search).toBeFocused();
+
+  // The keys reach the strip, and move along it.
+  await search.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(all).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(all).toHaveAttribute("aria-pressed", "false");
+  await expect(strip.locator('[aria-pressed="true"]')).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  // Another visit starts on everything.
+  await open(page);
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+});
+
+test("the panel pours out of its chip, and is simply there with reduced motion", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  const chip = page.getByTestId("model-picker");
+  // Every frame's surface, from the first: it must begin at the chip and end at the panel.
+  await page.evaluate(() => {
+    const seen: Array<{ width: number; height: number }> = [];
+    (window as unknown as { seen: typeof seen }).seen = seen;
+    const look = () => {
+      const shell = document.querySelector<HTMLElement>(".model-panel[data-pouring] > .model-shell");
+      if (shell) seen.push({ width: shell.offsetWidth, height: shell.offsetHeight });
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  const from = (await chip.boundingBox())!;
+  const panel = await open(page);
+  const to = (await panel.boundingBox())!;
+  const seen = await page.evaluate(() => (window as unknown as { seen: Array<{ width: number; height: number }> }).seen);
+  expect(seen.length).toBeGreaterThan(3);
+  expect(seen[0]!.height).toBeLessThan(to.height / 2);
+  expect(seen[0]!.height).toBeGreaterThanOrEqual(Math.floor(from.height));
+  expect(Math.abs(seen.at(-1)!.height - to.height)).toBeLessThanOrEqual(3);
+  // Never far past the panel it is becoming.
+  expect(Math.max(...seen.map((s) => s.width))).toBeLessThanOrEqual(to.width + 14);
+  // At rest the words are whole and the panel wears its own face.
+  expect(await panel.locator(".model-body").evaluate((el) => [getComputedStyle(el).clipPath, getComputedStyle(el).opacity])).toEqual(["none", "1"]);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await chip.click();
+  expect(await panel.getAttribute("data-pouring")).toBeNull();
+  expect(await panel.locator(".model-body").evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
+});

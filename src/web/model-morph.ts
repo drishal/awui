@@ -226,6 +226,9 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
     const previousCompositing = face.style.willChange;
     face.style.willChange = "transform, opacity";
     face.dataset.morph = leaving ? "leaving" : "";
+    // Said for a panel with an arrival of its own (model-pour.ts): this one is already arriving from its neighbour.
+    if (from0) face.dataset.glide = "";
+    else delete face.dataset.glide;
     const run = face.animate([away, rest], {
       id: "morph:popup",
       duration: leaving ? POPUP_LEAVE_MS : from0 ? POPUP_GLIDE_MS : POPUP_ENTER_MS,

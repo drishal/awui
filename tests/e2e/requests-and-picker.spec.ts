@@ -229,8 +229,9 @@ test("the selected model's own words travel from its option to the composer chip
   // The actual first-line text is geometrically continuous; a panel-only glide never satisfies this.
   expect(Math.abs(source!.y - destination!.y) + Math.abs(source!.x - destination!.x)).toBeGreaterThan(10);
   expect(frames.length).toBeGreaterThan(6);
-  // This fixture's option sits almost exactly above the chip: vertical geometry is the visible continuity.
-  expect(Math.max(...frames.map((f) => Math.abs(f.left - destination.x)))).toBeLessThanOrEqual(1);
+  // The option stands past its brand mark, so the words come down and across, and never leave the line between the two.
+  const [near, far] = [Math.min(source!.x, destination.x), Math.max(source!.x, destination.x)];
+  expect(frames.every((f) => f.left >= near - 1 && f.left <= far + 1)).toBe(true);
   expect(frames.filter((f) => f.top > Math.min(source!.y, destination.y) + 2 && f.top < Math.max(source!.y, destination.y) - 2).length).toBeGreaterThan(2);
   expect(frames.at(-1)!.left - destination.x).toBeLessThan(1);
   expect(frames.at(-1)!.top - destination.y).toBeLessThan(1);

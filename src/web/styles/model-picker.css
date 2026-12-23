@@ -105,44 +105,6 @@
   font-size: 14px;
 }
 
-.model-count {
-  flex: none;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.model-search .model-refresh {
-  width: 26px;
-  height: 26px;
-  margin-right: -4px;
-}
-
-.model-search .model-refresh:disabled {
-  opacity: 0.55;
-}
-
-.model-current {
-  flex: none;
-  padding: 7px 14px;
-  border-bottom: 1px solid var(--hairline);
-  font-size: 12px;
-  color: var(--muted-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.model-current strong {
-  display: inline-block;
-  max-width: 100%;
-  overflow: hidden;
-  color: var(--text-2);
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .model-list-action {
   display: flex;
   align-items: center;
@@ -237,56 +199,6 @@
   background: var(--active);
 }
 
-.model-option.is-current .model-name {
-  font-weight: 600;
-}
-
-.model-name {
-  flex: none;
-  max-width: 60%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.model-id {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted-text);
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-
-/* The model's reasoning ceiling ("up to high"): quiet grey text, not a pill in the effort hue. In the
-   thinking colour it read as the level in force, which is the composer's own "· Low" beside it. */
-.model-tag {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-left: auto;
-  padding: 0;
-  color: var(--muted-text);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.model-check {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 13px;
-  margin-left: auto;
-  color: var(--accent);
-}
-
-.model-tag + .model-check {
-  margin-left: 8px;
-}
 /* A narrow split pane uses the same honest full-width settings owner as a phone:
    send/actions first, one configuration summary below. No tiny unreadable chip fragments. */
 .composer { container-type: inline-size; }
@@ -946,7 +858,6 @@ button.harness-chip:disabled {
 .config-panes { position: relative; }
 .config-preview-cover { position: absolute; inset: -12px -18px -18px; padding: 12px 18px 18px; pointer-events: none; background: var(--card); }
 @media (pointer: coarse) {
-  .model-search .model-refresh { width: 44px; height: 44px; margin-right: -10px; }
   .model-option { min-height: 44px; }
 }
 

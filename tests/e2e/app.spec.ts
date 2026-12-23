@@ -1156,6 +1156,7 @@ test("the model picker searches across providers, remembers recents, and works b
   const picker = page.getByTestId("model-picker");
   await picker.click();
   const dialog = page.getByRole("dialog", { name: "Choose a model" });
+  const groups = dialog.getByRole("listbox", { name: "Models" }).getByRole("group");
   await expect(dialog).toContainText("Current Fake Echo");
   const search = page.getByRole("combobox", { name: "Search models" });
   await expect(search).toBeFocused();
@@ -1163,8 +1164,8 @@ test("the model picker searches across providers, remembers recents, and works b
   await expect(dialog.getByRole("option", { name: /Fake Fresh/ })).toBeVisible();
   await expect(dialog.getByRole("option", { name: /Fake Echo/ }).locator(".model-tag")).toHaveText("Reasoning up to High");
   // Grouped by provider, the current provider first.
-  await expect(dialog.getByRole("group")).toHaveCount(3);
-  await expect(dialog.getByRole("group").first()).toHaveAccessibleName("fake");
+  await expect(groups).toHaveCount(3);
+  await expect(groups.first()).toHaveAccessibleName("fake");
   // Punctuation-insensitive: "gpt55" finds GPT-5.5 and GPT-5.5 Mini.
   await search.fill("gpt55");
   await expect(dialog.getByRole("option")).toHaveText([/GPT-5\.5/, /GPT-5\.5 Mini/]);
@@ -1182,8 +1183,8 @@ test("the model picker searches across providers, remembers recents, and works b
   await page.keyboard.press("Enter");
   await expect(picker).toHaveAccessibleName("Model: GLM-5.3-Flash");
   await picker.click();
-  await expect(dialog.getByRole("group").first()).toHaveAccessibleName("Recent");
-  await expect(dialog.getByRole("group").first().getByRole("option")).toHaveText([/GPT-5\.5 Mini/]);
+  await expect(groups.first()).toHaveAccessibleName("Recent");
+  await expect(groups.first().getByRole("option")).toHaveText([/GPT-5\.5 Mini/]);
   await search.fill("zzz");
   await expect(dialog).toContainText("No models match “zzz”");
   await page.keyboard.press("Escape");
@@ -2653,7 +2654,7 @@ test("the model picker keeps its search and Current line intact when the list ov
   const dialog = page.getByRole("dialog", { name: "Choose a model" });
   await expect(dialog).toBeVisible();
   const clipped = await dialog.evaluate((el) => {
-    const parts = [".model-search", ".model-current"].map((sel) => el.querySelector(sel) as HTMLElement);
+    const parts = [".model-search", ".model-now"].map((sel) => el.querySelector(sel) as HTMLElement);
     const list = el.querySelector(".model-list") as HTMLElement;
     return {
       parts: parts.map((p) => ({ clipped: p.scrollHeight > p.clientHeight + 1, height: p.getBoundingClientRect().height })),
