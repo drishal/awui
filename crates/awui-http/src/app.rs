@@ -3169,28 +3169,9 @@ pub(crate) async fn send_message(
             None,
         );
     }
-    // Validate the bounded envelope before doing work: no path or reference is trusted.
-    let raw_images = match body.get("images") {
-        None => Vec::new(),
-        Some(Value::Array(files)) => {
-            if files.len() > 8 {
-                return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: at most 8 are accepted", None);
-            }
-            if files.iter().any(|file| {
-                let data = file.get("data").and_then(Value::as_str).unwrap_or_default();
-                file.get("mimeType").and_then(Value::as_str).is_none()
-                    || file.get("data").and_then(Value::as_str).is_none()
-                    || data.len() < 8
-                    || data.len() > 20 * 1024 * 1024 / 3 * 4 + 4
-                    || !data.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
-            }) {
-                return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: every attachment needs valid base64 and mimeType, at most 20 MiB decoded", None);
-            }
-            files.clone()
-        }
-        Some(_) => {
-            return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: must be an array", None);
-        }
+    let raw_images = match attached_images(&body) {
+        Ok(images) => images,
+        Err(response) => return response,
     };
     let (text, mut images) = match crate::paste_store::prepare_images(&chat.chat_id, text, &raw_images, &chat.config_json()) {
         Ok(prepared) => prepared,
@@ -7940,6 +7921,27 @@ async fn devices(State(state): State<AppState>, req: Request) -> Response {
 
 /// `PUT /api/chats/{id}/queue`: the whole next steering/follow-up queue.
 /// The harness publishes the accepted queue to every viewer, not just this caller.
+/// A message's attachments, within bounds before any work is done: no path or reference is trusted.
+fn attached_images(body: &Value) -> Result<Vec<Value>, Response> {
+    let refuse = |message: &str| error_response(StatusCode::BAD_REQUEST, "invalid_request", message, None);
+    let files = match body.get("images") {
+        None => return Ok(Vec::new()),
+        Some(Value::Array(files)) => files,
+        Some(_) => return Err(refuse("images: must be an array")),
+    };
+    if files.len() > 8 { return Err(refuse("images: at most 8 are accepted")); }
+    if files.iter().any(|file| {
+        let data = file.get("data").and_then(Value::as_str).unwrap_or_default();
+        file.get("mimeType").and_then(Value::as_str).is_none()
+            || data.len() < 8
+            || data.len() > 20 * 1024 * 1024 / 3 * 4 + 4
+            || !data.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+    }) {
+        return Err(refuse("images: every attachment needs valid base64 and mimeType, at most 20 MiB decoded"));
+    }
+    Ok(files.clone())
+}
+
 /// `POST /api/chats/{id}/rewind { turn, text, images? }`: replace a prompt and what follows it,
 /// then send the edited one. A harness without rewind branches instead; the page asks this only
 /// when the capability is declared.
@@ -7955,27 +7957,32 @@ async fn rewind_chat(
         Ok(chat) => chat,
         Err(response) => return response,
     };
-    let body = match read_json_body(req, MAX_MESSAGE_CHARS * 4 + 4096).await {
+    // Attachments travel in the body, so the limit is a message's.
+    let body = match read_json_body(req, MAX_MESSAGE_BODY).await {
         Ok(body) => body,
         Err(response) => return response,
     };
-    let Some(text) = body.get("text").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) else {
+    let Some(text) = body.get("text").and_then(Value::as_str).filter(|text| !text.trim().is_empty() && text.chars().count() <= MAX_MESSAGE_CHARS) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "text: must be 1-100000 characters", None);
     };
     let Some(turn) = body.get("turn").and_then(Value::as_u64) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "turn: is required", None);
     };
-    let raw_images = body.get("images").and_then(Value::as_array).cloned().unwrap_or_default();
+    let raw_images = match attached_images(&body) {
+        Ok(images) => images,
+        Err(response) => return response,
+    };
     let (text, images) = match crate::paste_store::prepare_images(&chat.chat_id, text, &raw_images, &chat.config_json()) {
         Ok(prepared) => prepared,
         Err(error) => return paste_refusal(error),
     };
-    match chat.rewind(turn, &text, images) {
+    match chat.rewind(turn, &text, images).await {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({ "accepted": true }))).into_response(),
         Err((status, code)) => {
             let message = match code {
                 "busy" => "Edit only while idle",
                 "no_turn" => "No such turn in this chat",
+                "rewind_failed" => "The harness could not replace the message",
                 _ => "This harness cannot rewind",
             };
             error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), code, message, None)

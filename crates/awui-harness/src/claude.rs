@@ -1763,9 +1763,12 @@ impl ClaudeChat {
     }
 
     /// Queue before the write: the CLI may acknowledge a short fake turn before this method returns.
-    /// Queue before the write: the CLI may acknowledge a short fake turn before this method returns.
-    fn queue_prompt(&self, text: String, steer: bool) -> bool {
+    fn queue_prompt(&self, text: String, images: &[Value], steer: bool) -> bool {
         crate::deferred::wait_ready(&self.ready);
+        let content = match user_content(&text, images) {
+            Ok(content) => content,
+            Err(text) => { self.fold.emit(HarnessEvent::Notice { level: NoticeLevel::Error, text }); return false }
+        };
         let uuid = crate::chats::uuid_v4();
         if let Ok(mut state) = self.fold.state.lock() {
             state.queued.push((uuid.clone(), text.clone(), steer));
@@ -1773,7 +1776,7 @@ impl ClaudeChat {
             drop(state);
             self.fold.emit(event);
         }
-        if let Err(error) = self.send_with_id(&text, steer.then_some("next"), &uuid) {
+        if let Err(error) = self.send_with_id(content, steer.then_some("next"), &uuid) {
             if let Ok(mut state) = self.fold.state.lock() {
                 state.queued.retain(|(id, _, _)| id != &uuid);
                 let event = state.queue_event();
@@ -1788,13 +1791,13 @@ impl ClaudeChat {
 
     /// Write one user frame; `priority` marks a steer to land inside the run.
     fn send(&self, text: &str, priority: Option<&str>) -> Result<(), String> {
-        self.send_with_id(text, priority, &crate::chats::uuid_v4())
+        self.send_with_id(json!(text), priority, &crate::chats::uuid_v4())
     }
 
-    fn send_with_id(&self, text: &str, priority: Option<&str>, uuid: &str) -> Result<(), String> {
+    fn send_with_id(&self, content: Value, priority: Option<&str>, uuid: &str) -> Result<(), String> {
         let mut frame = json!({
             "type": "user",
-            "message": { "role": "user", "content": text },
+            "message": { "role": "user", "content": content },
             "parent_tool_use_id": Value::Null,
             "session_id": self.session(),
             "uuid": uuid,
@@ -1823,6 +1826,15 @@ impl ClaudeChat {
     }
 }
 
+/// User message content for the API: image blocks first, then the text.
+fn user_content(text: &str, images: &[Value]) -> Result<Value, String> {
+    if images.is_empty() { return Ok(json!(text)) }
+    let mut blocks = crate::types::inline_images(images)?.into_iter()
+        .map(|image| json!({ "type": "image", "source": { "type": "base64", "media_type": image.mime_type, "data": image.data } })).collect::<Vec<_>>();
+    blocks.push(json!({ "type": "text", "text": text }));
+    Ok(Value::Array(blocks))
+}
+
 impl LiveChat for ClaudeChat {
     fn todos(&self) -> Vec<crate::types::TodoItem> {
         self.fold.with(|state| state.todos.clone())
@@ -1830,7 +1842,8 @@ impl LiveChat for ClaudeChat {
     fn native_id(&self) -> String {
         self.session()
     }
-    fn prompt(&self, text: String, _source: Option<&'static str>) {
+    fn prompt(&self, text: String, source: Option<&'static str>) { self.prompt_with_images(text, source, Vec::new()) }
+    fn prompt_with_images(&self, text: String, _source: Option<&'static str>, images: Vec<Value>) {
         crate::deferred::wait_ready(&self.ready);
         // /compact is the CLI's own command, not a prompt to enqueue behind the running turn.
         if text.starts_with("/compact") {
@@ -1839,13 +1852,22 @@ impl LiveChat for ClaudeChat {
         }
         if self.fold.with(|state| state.running) {
             // A prompt while one runs is the chat's own follow-up; the reference's prompt never rejects.
-            self.follow_up(text);
+            self.follow_up_with_images(text, images);
             return;
         }
-        if let Err(error) = self.send(&text, None) { self.fail_write(error); }
+        let content = match user_content(&text, &images) {
+            Ok(content) => content,
+            Err(message) => {
+                self.fold.emit(HarnessEvent::Rejected { message: message.clone() });
+                return self.fail_write(message);
+            }
+        };
+        if let Err(error) = self.send_with_id(content, None, &crate::chats::uuid_v4()) { self.fail_write(error); }
     }
-    fn steer(&self, text: String) -> bool { self.queue_prompt(text, true) }
-    fn follow_up(&self, text: String) -> bool { self.queue_prompt(text, false) }
+    fn steer(&self, text: String) -> bool { self.queue_prompt(text, &[], true) }
+    fn follow_up(&self, text: String) -> bool { self.queue_prompt(text, &[], false) }
+    fn steer_with_images(&self, text: String, images: Vec<Value>) -> bool { self.queue_prompt(text, &images, true) }
+    fn follow_up_with_images(&self, text: String, images: Vec<Value>) -> bool { self.queue_prompt(text, &images, false) }
     fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool {
         crate::deferred::wait_ready(&self.ready);
         let old: Vec<String> = self.fold.state.lock().map(|mut state| std::mem::take(&mut state.queued).into_iter().map(|(uuid, _, _)| uuid).collect()).unwrap_or_default();
@@ -1863,7 +1885,7 @@ impl LiveChat for ClaudeChat {
             self.fold.emit(event);
         }
         for (uuid, text, steer) in pending {
-            if let Err(error) = self.send_with_id(&text, steer.then_some("next"), &uuid) {
+            if let Err(error) = self.send_with_id(json!(text), steer.then_some("next"), &uuid) {
                 self.fail_write(error);
                 return false;
             }
@@ -2576,6 +2598,36 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         assert_eq!(json!(delivered), ids);
         assert_eq!(prompts, vec!["ask first".to_string(), "also this".to_string(), "and then that".to_string()]);
         assert_eq!(chat.snapshot().get("queue"), Some(&json!({"steering": [], "followUp": []})));
+    }
+
+    /// The routes hand over stored references, never bytes: each path must still send the picture itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stored_image_reaches_claude_on_every_path() {
+        let fixture = Fixture::new("claude-images");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        let stored = awui_core::image_store::remember_image("image/png", "Y2xhdWRl").unwrap();
+        chat.send_with_images("ask first", vec![stored.clone()]);
+        until(|| chat.pending_requests().len() == 1).await;
+        chat.send_mode_with_images("also this", "steer", vec![stored.clone()]).await.expect("a steer is taken");
+        chat.send_mode_with_images("and then that", "followUp", vec![stored.clone()]).await.expect("a follow-up is queued");
+        let id = chat.pending_requests()[0]["id"].as_str().unwrap().to_string();
+        chat.answer(&id, json!({"kind": "select", "value": "Allow once"}), None).expect("an answer");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says and then that")).await;
+        let users: Vec<Value> = chat.items().into_iter().filter(|item| item["kind"] == "user").collect();
+        assert_eq!(users.len(), 3);
+        for user in &users { assert_eq!((&user["imageCount"], &user["images"]), (&json!(1), &json!([stored])), "{user}"); }
+        let sent = fixture.record("prompts");
+        assert_eq!(sent.len(), 3);
+        for content in &sent {
+            assert_eq!(content[0], json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"Y2xhdWRl"}}));
+            assert_eq!(content[1]["type"], "text");
+        }
+        chat.send_with_images("gone", vec![json!({"type":"image","id":"0123456789abcdef0123456789abcdef","mimeType":"image/png"})]);
+        until(|| chat.status() == Status::Idle).await;
+        assert_eq!(fixture.record("prompts").len(), 3, "a missing picture never becomes a text-only prompt");
+        assert!(chat.items().iter().any(|item| item["kind"] == "notice" && item["text"].as_str().is_some_and(|text| text.contains("missing"))));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

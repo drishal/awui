@@ -84,17 +84,12 @@ fn now_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|time| tim
 fn now_seconds() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_secs() as i64).unwrap_or(0) }
 fn string_field(value: Option<&Value>) -> String { value.and_then(Value::as_str).unwrap_or("").to_string() }
 fn bounded(text: &str, limit: usize) -> Option<String> { (!text.is_empty()).then(|| text.chars().take(limit).collect()) }
-fn user_input(text: String, images: &[Value]) -> Vec<Value> {
-    let mut input = Vec::new();
-    for image in images {
-        let mime = image.get("mimeType").and_then(Value::as_str).unwrap_or("");
-        let data = image.get("data").and_then(Value::as_str).unwrap_or("");
-        if matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") && data.len() <= 5 * 1024 * 1024 {
-            input.push(json!({ "type": "image", "url": format!("data:{mime};base64,{data}") }));
-        }
-    }
+/// The prompt's text and pictures as Codex's user input; an image travels as a data URL.
+fn user_input(text: String, images: &[Value]) -> Result<Vec<Value>, String> {
+    let mut input = crate::types::inline_images(images)?.into_iter()
+        .map(|image| json!({ "type": "image", "url": format!("data:{};base64,{}", image.mime_type, image.data) })).collect::<Vec<_>>();
     input.push(json!({ "type": "text", "text": text, "text_elements": [] }));
-    input
+    Ok(input)
 }
 fn policy(mode: &str) -> Option<(Value, Value, Value)> {
     Some(match mode {
@@ -388,13 +383,25 @@ impl LiveChat for CodexChat {
     fn prompt_with_images(&self, text: String, _source: Option<&'static str>, images: Vec<Value>) {
         if self.detached { return self.refuse_detached(); }
         let (_id, model, effort) = self.state.lock().map(|state| (state.thread.clone(), state.model.clone(), state.effort.clone())).unwrap_or_default();
-        let input = user_input(text, &images);
+        let input = match user_input(text, &images) {
+            Ok(input) => input,
+            Err(message) => {
+                let _ = self.events.send(HarnessEvent::Rejected { message: message.clone() });
+                let _ = self.events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: message });
+                let _ = self.events.send(HarnessEvent::Settled);
+                return;
+            }
+        };
         let mut fields = json!({ "input": input });
         if let Some(model) = model { fields["model"] = json!(model) }
         if let Some(effort) = effort { fields["effort"] = json!(effort) }
         self.call("turn/start", fields, true);
     }
     fn steer_with_images(&self, text: String, images: Vec<Value>) -> bool {
+        let input = match user_input(text.clone(), &images) {
+            Ok(input) => input,
+            Err(text) => { let _ = self.events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text }); return false }
+        };
         let id = crate::chats::uuid_v4();
         let (thread, turn) = {
             let Ok(mut state) = self.state.lock() else { return false };
@@ -403,7 +410,6 @@ impl LiveChat for CodexChat {
             let _ = self.events.send(state.queue_event());
             (state.thread.clone(), turn)
         };
-        let input = user_input(text, &images);
         match crate::jsonrpc::block_on(self.client.call(
             "turn/steer", json!({ "threadId": thread, "expectedTurnId": turn, "input": input }),
         )) {
@@ -419,8 +425,10 @@ impl LiveChat for CodexChat {
         }
     }
     fn follow_up_with_images(&self, text: String, images: Vec<Value>) -> bool {
-
-        let input = user_input(text, &images);
+        let input = match user_input(text, &images) {
+            Ok(input) => input,
+            Err(text) => { let _ = self.events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text }); return false }
+        };
         self.call("thread/queue/add", json!({ "input": input, "clientUserMessageId": crate::chats::uuid_v4() }), true);
         true
     }
@@ -1647,7 +1655,8 @@ mod tests {
         chat.set_config(&json!({"permissionMode":"full-access"})).expect("native modes are accepted through this seam");
         assert_eq!(chat.config_json()["permissionMode"], "full-access");
         chat.rename("a native title").expect("the native session accepts its title");
-        chat.send_with_images("look at this", vec![json!({"mimeType":"image/png","data":"aGk="})]);
+        // As the send route hands it over: a stored reference, never the bytes.
+        chat.send_with_images("look at this", vec![awui_core::image_store::remember_image("image/png", "aGk=").unwrap()]);
         fixture.until(|| fixture.record("prompts").contains(&json!("look at this"))).await;
         let input = fixture.record("calls").into_iter().find(|call| call["method"] == "turn/start" && call["params"]["input"][1]["text"] == "look at this").unwrap();
         assert_eq!(input["params"]["input"][0], json!({"type":"image","url":"data:image/png;base64,aGk="}), "input was {input}");

@@ -656,7 +656,7 @@ impl LiveChat for OpenCodeChat {
     }
     /// Revert the session to before prompt `turn` (the conversation only), then run `text` in its
     /// place. Text only: the reference passes images too, but this port's rewind carries text.
-    fn rewind(&self, turn: u64, text: String) -> bool {
+    fn rewind(&self, turn: u64, text: String, _images: Vec<Value>) -> bool {
         let id = self.wait_identity();
         if id.is_empty() { return false; }
         let Some(conn)=self.shared.conn() else { return false };

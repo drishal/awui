@@ -110,8 +110,11 @@ impl Status {
 }
 
 #[derive(Debug)]
+/// Images sent into or behind a run, until the harness echoes their prompt: most echo only a count.
 struct PendingSteerImages {
     request: String,
+    /// A queued follow-up is echoed by a later run, so the end of this one keeps its pictures.
+    queued: bool,
     text: String,
     images: Vec<Value>,
 }
@@ -412,40 +415,14 @@ impl Chat {
             (!data.is_empty()).then_some(crate::types::InlineImage { mime_type, data })
         }).collect::<Vec<_>>();
         if let Err(message) = self.live.prompt_images(&inline) {
-            if let Ok(mut state) = self.state.lock() {
-                state.next_item += 1;
-                let id = format!("{}-i{}-unsupported-image",self.chat_id,state.next_item);
-                let text = format!("Image rejected: {message}");
-                state.items.push(json!({"kind":"notice","id":id,"level":"error","text":text,"at":now_ms()}));
-            }
+            // The route may have said "running" already: say why, and end that run.
+            self.apply_event(HarnessEvent::Notice { level: NoticeLevel::Error, text: format!("Image rejected: {message}") });
+            self.apply_event(HarnessEvent::Settled);
             return;
         }
-        self.send_as_with_images(text, None, images.clone());
-        if images.is_empty() {
-            return;
-        }
-        // Attachment bytes have already been stored by the route. Stamp both the harness's count
-        // and the references the browser fetches through /api/images/:id, as chat.ts does.
-        if let Ok(mut state) = self.state.lock() {
-            if let Some(item) = state.items.iter_mut().find(|item| {
-                item.get("kind").and_then(|kind| kind.as_str()) == Some("user") && item.get("text").and_then(Value::as_str) == Some(text)
-            }) {
-                item["imageCount"] = serde_json::Value::Number(images.len().into());
-                item["images"] = serde_json::Value::Array(images);
-            }
-        }
-        self.announce_latest_item_if_user(text);
-    }
-
-    /// Re-publish a prompt once its images are attached, so a stream opened first sees them too.
-    fn announce_latest_item_if_user(&self, text: &str) {
-        if let Ok(state) = self.state.lock() {
-            if let Some(item) = state.items.iter().find(|item| {
-                item.get("kind").and_then(|kind| kind.as_str()) == Some("user") && item.get("text").and_then(Value::as_str) == Some(text)
-            }) {
-                self.publish(json!({ "type": "item", "item": item }));
-            }
-        }
+        // Attachment bytes have already been stored by the route. The new row carries both the harness's
+        // count and the references the browser fetches through /api/images/:id, as chat.ts does.
+        self.send_as_with_images(text, None, images);
     }
 
     /// Say a run is starting before a slow pre-prompt step (the checkpoint takes a git
@@ -566,19 +543,10 @@ impl Chat {
                 let image_request = if images.is_empty() {
                     None
                 } else {
-                    let request = uuid_v4();
-                    if let Ok(mut state) = self.state.lock() {
-                        if state.steer_images.len() == 8 { state.steer_images.remove(0); }
-                        state.steer_images.push(PendingSteerImages {
-                            request: request.clone(), text: text.to_string(), images: images.clone(),
-                        });
-                    }
-                    Some(request)
+                    Some(self.expect_images(text, &images, false))
                 };
                 if !self.live.steer_with_images(text.to_string(), images) {
-                    if let Some(request) = image_request && let Ok(mut state) = self.state.lock() {
-                        state.steer_images.retain(|entry| entry.request != request);
-                    }
+                    if let Some(request) = image_request { self.drop_images(&request); }
                     return Err((400, "unsupported"));
                 }
                 Ok(())
@@ -591,7 +559,9 @@ impl Chat {
                     return Err((409, "not_running"));
                 }
                 self.checkpoint_before(text).await;
+                let image_request = (!images.is_empty()).then(|| self.expect_images(text, &images, true));
                 if !self.live.follow_up_with_images(text.to_string(), images) {
+                    if let Some(request) = image_request { self.drop_images(&request); }
                     return Err((400, "unsupported"));
                 }
                 Ok(())
@@ -613,6 +583,20 @@ impl Chat {
                 Ok(())
             }
         }
+    }
+
+    /// Hold a prompt's pictures for the harness's echo of it; the token takes them back if it is refused.
+    fn expect_images(&self, text: &str, images: &[Value], queued: bool) -> String {
+        let request = uuid_v4();
+        if let Ok(mut state) = self.state.lock() {
+            // A handful at most: a prompt the harness never echoes must not pin images forever.
+            if state.steer_images.len() == 8 { state.steer_images.remove(0); }
+            state.steer_images.push(PendingSteerImages { request: request.clone(), queued, text: text.to_string(), images: images.to_vec() });
+        }
+        request
+    }
+    fn drop_images(&self, request: &str) {
+        if let Ok(mut state) = self.state.lock() { state.steer_images.retain(|entry| entry.request != request); }
     }
 
     /// The opaque accounts offered only by this session's own adapter.
@@ -796,6 +780,10 @@ impl Chat {
                 "at": now_ms(),
             });
             if let Some(id) = queue_id { item["queueId"] = json!(id); }
+            if !images.is_empty() {
+                item["imageCount"] = json!(images.len());
+                item["images"] = json!(images);
+            }
             if let Some(source) = source {
                 item["source"] = serde_json::Value::String(source.to_string());
             }
@@ -821,44 +809,59 @@ impl Chat {
         blocking(|| self.live.prompt_with_images(text.to_string(), source, images));
     }
 
-    /// Replace the prompt at `turn` (1-based among the user's prompts) and everything after it:
-    /// the reference's `/rewind-to`, as the fake can carry it — the item list is the session.
-    pub fn rewind(&self, turn: u64, text: &str, images: Vec<Value>) -> Result<(), (u16, &'static str)> {
+    /// Replace the prompt at `turn` (1-based among the user's prompts) and everything after it, in the
+    /// harness's own session. The cut shows at once; a harness that refuses it gives the old rows back.
+    pub async fn rewind(&self, turn: u64, text: &str, images: Vec<Value>) -> Result<(), (u16, &'static str)> {
         if !self.capabilities.supports_rewind {
             return Err((400, "unsupported"));
         }
         if !matches!(self.status(), Status::Idle | Status::Error) {
             return Err((409, "busy"));
         }
-        let Some(cut) = self.state.lock().ok().and_then(|state| {
+        let find_cut = || self.state.lock().ok().and_then(|state| {
             let mut seen = 0u64;
+            // A command is a row, never a prompt of the harness's: it does not count, here or in its history.
             state.items.iter().position(|item| {
-                if item.get("kind").and_then(Value::as_str) != Some("user") {
-                    return false;
-                }
+                if item["kind"] != "user" || item["command"] == true { return false; }
                 seen += 1;
                 seen == turn
             })
-        }) else {
-            return Err((404, "no_turn"));
-        };
+        });
+        if find_cut().is_none() { return Err((404, "no_turn")); }
+        self.mark_running();
+        self.checkpoint_before(text).await;
+        // Stopped or closed while the snapshot was taken: nothing was replaced.
+        if self.status() != Status::Running { return Ok(()); }
+        let Some(cut) = find_cut() else { return Err((404, "no_turn")); };
+        let mut kept = Vec::new();
         if let Ok(mut state) = self.state.lock() {
-            state.items.truncate(cut);
-            state.next_item = state.items.len() as u64;
+            kept = state.items.split_off(cut);
             state.stream_item = None;
+            state.expected_echo = None;
             state.disposed_reason = None;
         }
-        if !blocking(|| self.live.rewind(turn,text.to_string())) {
-            // Ordinary stand-ins keep their transcript-copy rewind; a native adapter either
-            // performed /rewind-to already or must not be offered this in-place operation.
-            if self.harness_id != "fake" && self.harness_id != "fake-b" { return Err((422,"rewind_failed")) }
-            self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
-            self.send_with_images(text,images);
-        } else if !images.is_empty() {
-            self.publish(json!({"type":"snapshot","snapshot":self.snapshot()}));
-            self.send_with_images(text,images);
+        if let Some(checkpoints) = &self.checkpoints { checkpoints.forget_from(turn as u32); }
+        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        // Stand-ins have no session to cut: the item list is theirs.
+        if self.harness_id == "fake" || self.harness_id == "fake-b" {
+            self.send_with_images(text, images);
+            return Ok(());
         }
-        Ok(())
+        let request = (!images.is_empty()).then(|| self.expect_images(text, &images, false));
+        if blocking(|| self.live.rewind(turn, text.to_string(), images)) { return Ok(()); }
+        if let Some(request) = request { self.drop_images(&request); }
+        // The harness kept its history: show that again, with whatever it said about the refusal after it.
+        if let Ok(mut state) = self.state.lock() {
+            let at = cut.min(state.items.len());
+            let said = state.items.split_off(at);
+            state.items.append(&mut kept);
+            state.items.extend(said);
+        }
+        self.sync_checkpoint_turns();
+        self.apply_event(HarnessEvent::Notice { level: NoticeLevel::Error, text: "Could not replace the message; the conversation is unchanged".into() });
+        self.apply_event(HarnessEvent::Settled);
+        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        Err((422, "rewind_failed"))
     }
 
     /// Compact the context: the harness does the work; `status` says compacting until its own
@@ -1677,7 +1680,7 @@ impl Chat {
                 mut images,
                 interjected,
             } => {
-                let (item, finished) = {
+                let (item, finished, tied) = {
                     let Ok(mut state) = self.state.lock() else { return };
                     // The opening echo can arrive after a tool or assistant frame. Merge it
                     // into the original row without interrupting the answer now on screen.
@@ -1725,12 +1728,16 @@ impl Chat {
                     if let Some(source) = source { item["source"] = json!(source); }
                     if let Some(at) = existing { state.items[at] = item.clone(); }
                     else { state.items.push(item.clone()); }
-                    (item, finished)
+                    (item, finished, existing.is_some())
                 };
                 if let Some(finished) = finished {
                     self.publish(json!({ "type": "item", "item": finished }));
                 }
+                let arrived = !tied;
+                let text = item["text"].as_str().unwrap_or_default().to_string();
                 self.publish(json!({ "type": "item", "item": item }));
+                // A steered, queued or replacing prompt becomes a turn only now: its snapshot belongs to it.
+                if arrived { self.tie_checkpoint(&text, text.trim_start().starts_with('/')); }
             }
             HarnessEvent::Limits(account) => {
                 self.publish(json!({ "type": "limits", "account": account }));
@@ -2360,7 +2367,7 @@ impl Chat {
                     let unanswered = !matches!(self.harness_id.as_str(), "pi" | "omp" | "awui")
                         && state.expected_echo.as_ref().is_some_and(|(id, _)| state.items.last().is_some_and(|item| item["id"] == *id));
                     if !unanswered { state.expected_echo = None; }
-                    state.steer_images.clear();
+                    state.steer_images.retain(|entry| entry.queued);
                 }
                 self.close_open_rows();
                 self.refresh_context();
@@ -3551,6 +3558,16 @@ mod tests {
             path: "/tmp".to_string(),
             name: "tmp".to_string(), direnv: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_picture_belongs_to_the_prompt_it_came_with() {
+        let chat = Chats::new().create(&FakeAdapter::default(), workspace());
+        let idle = async || while chat.status() != Status::Idle { tokio::time::sleep(std::time::Duration::from_millis(5)).await };
+        chat.send("again"); idle().await;
+        chat.send_with_images("again", vec![json!({"type":"image","id":"ref","mimeType":"image/png"})]); idle().await;
+        let users = chat.items().into_iter().filter(|item| item["kind"] == "user").collect::<Vec<_>>();
+        assert_eq!((users[0].get("images"), &users[1]["imageCount"]), (None, &json!(1)), "the first prompt with the same words took it: {users:?}");
     }
 
     #[tokio::test]

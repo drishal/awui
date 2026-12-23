@@ -226,13 +226,13 @@ impl LiveChat for PiChat {
         if let Ok(mut fold) = self.fold.lock() { fold.pending.remove(request_id); fold.forms.remove(request_id); }
     }
     fn form_html(&self, request_id: &str) -> Option<String> { self.fold.lock().ok()?.forms.get(request_id).cloned() }
-    fn rewind(&self, turn: u64, text: String) -> bool {
+    fn rewind(&self, turn: u64, text: String, images: Vec<Value>) -> bool {
         if !self.commands().iter().any(|command| command.get("name").and_then(Value::as_str) == Some("rewind-to")) { return false }
         if self.method("prompt",json!({"message":format!("/rewind-to {turn}")})).is_err() { return false }
         let history = self.method("get_messages",json!({})).ok().and_then(|data| data.get("messages").and_then(Value::as_array).cloned()).unwrap_or_default();
         let count = history.iter().filter(|message| message.get("role").and_then(Value::as_str) == Some("user")).count() as u64;
         if count != turn.saturating_sub(1) { return false }
-        self.prompt(text,None);
+        self.prompt_with_images(text,None,images);
         true
     }
     fn raw_tool_names(&self) -> bool { true }
@@ -1072,6 +1072,45 @@ mod tests {
                 assert!(commands.iter().all(|command|command["images"]==json!([image])));
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_replaced_message_keeps_its_picture_and_a_refused_one_keeps_the_chat() {
+        let scratch = crate::testing::Scratch::new("omp-rewind-image");
+        let state = scratch.path.join("state.json");
+        let open = |id: &str, file: &str| {
+            let config = awui_core::user_config::LaunchSetting { command: Some("node".into()), args: vec![fixture(file)], env: awui_core::user_config::EnvMap(vec![
+                ("PI_CODING_AGENT_DIR".into(), scratch.path.join("agent").to_string_lossy().into_owned()),
+                ("FAKE_OMP_STATE".into(), state.to_string_lossy().into_owned()),
+            ]) };
+            let folder = awui_core::workspaces::WorkspaceInfo { id: "w".into(), path: scratch.path.to_string_lossy().into_owned(), name: "scratch".into(), direnv: None };
+            crate::chats::Chats::new().create_bare(&PiAdapter::with_launch(id, Some(&config)), folder, false)
+        };
+        let idle = |chat: Arc<crate::chats::Chat>, prompts: usize| async move {
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                while chat.status() != crate::chats::Status::Idle || chat.items().iter().filter(|item| item["kind"] == "assistant").count() < prompts { tokio::time::sleep(std::time::Duration::from_millis(20)).await }
+            }).await.unwrap_or_else(|_| panic!("the turn did not settle: {:?}", chat.items()));
+        };
+        let stored = awui_core::image_store::remember_image("image/png", PNG).unwrap();
+        let chat = open("omp", "fake-omp.mjs");
+        chat.send("one"); idle(chat.clone(), 1).await;
+        chat.send("two"); idle(chat.clone(), 2).await;
+        chat.rewind(2, "two again", vec![stored.clone()]).await.expect("replaced");
+        idle(chat.clone(), 2).await;
+        let users = chat.items().into_iter().filter(|item| item["kind"] == "user").collect::<Vec<_>>();
+        assert_eq!(users.iter().map(|item| item["text"].as_str().unwrap()).collect::<Vec<_>>(), ["one", "two again"], "sent once");
+        assert_eq!((&users[1]["imageCount"], &users[1]["images"]), (&json!(1), &json!([stored])));
+        chat.dispose("done");
+        // This stand-in offers no /rewind-to: nothing may be lost from the page.
+        let chat = open("pi", "fake-pi.mjs");
+        chat.send("one"); idle(chat.clone(), 1).await;
+        let before = chat.items();
+        assert_eq!(chat.rewind(1, "changed", vec![stored]).await, Err((422, "rewind_failed")));
+        assert_eq!(chat.status(), crate::chats::Status::Idle);
+        let after = chat.items();
+        assert_eq!(after[..before.len()], before[..]);
+        assert!(after.last().unwrap()["text"].as_str().unwrap().contains("Could not replace"), "{after:?}");
+        chat.dispose("done");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
