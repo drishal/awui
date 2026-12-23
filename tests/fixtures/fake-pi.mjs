@@ -194,6 +194,8 @@ const commands = {
   set_session_name: (id) => ({ id, type: "response", command: "set_session_name", success: true, data: {} }),
   compact: (id) => ({ id, type: "response", command: "compact", success: true, data: {} }),
   prompt: async (id, command) => {
+    // An extension's own command runs in place: nothing streams, and no agent run ends.
+    if (command.message === "/fixture-action") return { id, type: "response", command: "prompt", success: true, data: { disposition: "handled" } };
     if (command.streamingBehavior === "steer") {
       await finishHeldTurn();
       if (running) {

@@ -141,6 +141,9 @@ impl SocketClient {
         }
     }
 
+    /// Tell the daemon something it does not answer.
+    pub fn notify(&self, method: &str) { let _ = self.send(serde_json::json!({ "jsonrpc": "2.0", "method": method })); }
+
     /// Refuse a request this build does not implement, in the protocol's own words.
     pub fn refuse(&self, id: &Value, method: &str) {
         if let Err(error) = self.send(serde_json::json!({

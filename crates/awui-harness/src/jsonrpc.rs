@@ -193,6 +193,9 @@ impl Client {
         let _ = self.write(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     }
 
+    /// Tell the agent something it does not answer.
+    pub fn notify(&self, method: &str) { let _ = self.write(&serde_json::json!({ "jsonrpc": "2.0", "method": method })); }
+
     /// Refuse a request this build does not implement, in the protocol's own words, so the agent
     /// carries on rather than waiting.
     pub fn refuse(&self, id: &Value, method: &str) {

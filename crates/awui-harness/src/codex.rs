@@ -45,6 +45,12 @@ impl Transport {
             Transport::Managed(client) => client.respond(id, result),
         }
     }
+    fn notify(&self, method: &str) {
+        match self {
+            Transport::Stdio(client) => client.notify(method),
+            Transport::Managed(client) => client.notify(method),
+        }
+    }
     fn refuse(&self, id: &Value, method: &str) {
         match self {
             Transport::Stdio(client) => client.refuse(id, method),
@@ -972,6 +978,13 @@ impl CodexAdapter {
         tokio::spawn(async move {
             while let Some(frame) = incoming.recv().await {
                 match frame {
+                    // Codex answered a request itself (an approved plan, a stopped turn). A question set's open card is
+                    // keyed by its question, so what is held for that request says which card is stale.
+                    In::Notify { method, params } if method == "serverRequest/resolved" => {
+                        let wire = params.get("requestId").unwrap_or(&Value::Null);
+                        let stale: Vec<String> = event_requests.lock().map(|mut held| held.extract_if(|_, (id, _)| js_id(id) == js_id(wire)).map(|(card, _)| card).collect()).unwrap_or_default();
+                        for request_id in stale { let _ = event_sink.send(HarnessEvent::RequestCancelled { request_id, outcome: "Cancelled".into() }); }
+                    }
                     In::Notify { method, params } => {
                         let id_query = if method == "thread/queue/changed" { params.get("threadId").and_then(Value::as_str).map(str::to_string) } else { None };
                         if fold_notification(&method, &params, &event_state, &event_sink) {
@@ -1293,7 +1306,8 @@ fn spawn_probe_responder(transport: Arc<Transport>, mut incoming: tokio::sync::m
 
 fn initialize_transport(transport: &Arc<Transport>) {
     let initialized = transport.call("initialize", json!({ "clientInfo": { "name": "awui", "title": "awui", "version": env!("CARGO_PKG_VERSION") }, "capabilities": { "experimentalApi": true } }));
-    crate::jsonrpc::block_on(initialized).ok();
+    // The protocol's handshake has two halves: the client says it took the answer.
+    if crate::jsonrpc::block_on(initialized).is_ok() { transport.notify("initialized"); }
 }
 
 fn one_line(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect() }
@@ -1563,6 +1577,14 @@ mod tests {
         let id = pending[0]["id"].as_str().unwrap().to_string();
         chat.answer(&id, json!({ "kind": "select", "value": "Blue" }), None).expect("the request is answered");
         fixture.until(|| chat.status() == crate::chats::Status::Idle).await;
+        let asked = |id: &str| chat.items().into_iter().find(|item| item["request"]["id"] == id).expect("the card");
+        assert_eq!(asked(&id)["outcome"], "Chose “Blue”", "Codex saying the request is over keeps the answer given here");
+        chat.send("question answered elsewhere");
+        fixture.until(|| !chat.pending_requests().is_empty()).await;
+        let id = chat.pending_requests()[0]["id"].as_str().unwrap().to_string();
+        fixture.until(|| chat.status() == crate::chats::Status::Idle).await;
+        assert_eq!(asked(&id)["outcome"], "Cancelled");
+        assert!(chat.pending_requests().is_empty(), "and one Codex settled itself does not stay open");
         chat.send("ask to run it");
         let pending = loop {
             let pending = chat.pending_requests();
