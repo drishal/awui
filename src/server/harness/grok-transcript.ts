@@ -159,7 +159,7 @@ export interface UsageFold {
 
 export type GrokFold =
   | { type: "user"; text: string; at: number }
-  | { type: "delta"; field: "text" | "thinking"; delta: string }
+  | { type: "delta"; field: "text" | "thinking"; delta: string; at: number }
   | { type: "tool_start"; toolCallId: string; name: string; args: unknown; at: number }
   | { type: "tool_update"; toolCallId: string; output: string }
   | { type: "tool_end"; toolCallId: string; output: string; isError: boolean; details?: unknown; facts?: ToolResultFacts; at: number }
@@ -226,7 +226,7 @@ export function foldSessionUpdate(update: unknown, at: number): GrokFold {
   if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
     const delta = contentText(update.content);
     if (!delta) return { type: "ignore" };
-    return { type: "delta", field: kind === "agent_thought_chunk" ? "thinking" : "text", delta };
+    return { type: "delta", field: kind === "agent_thought_chunk" ? "thinking" : "text", delta, at };
   }
   if (kind === "tool_call") {
     const toolCallId = typeof update.toolCallId === "string" && update.toolCallId ? update.toolCallId : "tool";
@@ -614,10 +614,12 @@ export function itemsFromFolds(folds: GrokFold[]): ChatItem[] {
   /** Calls the render tool made, whose result carries a page the chat shows. */
   const renderCalls = new Set<string>();
   let n = 0;
+  /** When the open answer last grew: a stored answer keeps the times it was written at, not the time it is read. */
+  let answeredAt = 0;
   const closeAssistant = () => {
     if (assistant?.streaming) {
       assistant.streaming = false;
-      assistant.endedAt = assistant.at;
+      assistant.endedAt = answeredAt;
     }
     assistant = null;
   };
@@ -627,9 +629,10 @@ export function itemsFromFolds(folds: GrokFold[]): ChatItem[] {
       items.push({ kind: "user", id: `u${++n}`, text: fold.text, at: fold.at });
     } else if (fold.type === "delta") {
       if (!assistant) {
-        assistant = { kind: "assistant", id: `a${++n}`, text: "", thinking: "", streaming: true, at: Date.now() };
+        assistant = { kind: "assistant", id: `a${++n}`, text: "", thinking: "", streaming: true, at: fold.at };
         items.push(assistant);
       }
+      answeredAt = fold.at;
       assistant[fold.field] += fold.delta;
     } else if (fold.type === "tool_start") {
       closeAssistant();

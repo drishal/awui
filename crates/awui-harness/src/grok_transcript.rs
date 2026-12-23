@@ -10,13 +10,6 @@ fn text(value: Option<&Value>) -> &str { value.and_then(Value::as_str).unwrap_or
 fn finite(value: Option<&Value>) -> f64 { value.and_then(Value::as_f64).filter(|value| value.is_finite()).unwrap_or(0.0) }
 fn uint(value: Option<&Value>) -> u64 { finite(value).max(0.0).min(u64::MAX as f64) as u64 }
 fn one(text: &str, max: usize) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect() }
-fn bound(text: &str, max: usize) -> (String, bool) {
-    if text.chars().count() <= max { return (text.to_string(), false) }
-    let head: String = text.chars().take(max * 2 / 3).collect();
-    let tail: String = text.chars().rev().take(max / 3).collect::<String>().chars().rev().collect();
-    (format!("{head}\n…\n{tail}"), true)
-}
-
 /// One native Grok UUID, exactly 36 characters. It is never okay to guess another path segment.
 pub fn is_session_id(id: &str) -> bool { id.len() == 36 && id.bytes().all(|byte| byte == b'-' || byte.is_ascii_hexdigit()) && id.bytes().all(|byte| byte != b'/') && !id.contains("..") }
 /// Grok's encoded cwd directory name. Rust's reserved set differs only on a few literal letters.
@@ -106,7 +99,7 @@ pub struct Child {
 #[derive(Debug, Clone, PartialEq)]
 pub enum GrokFold {
     User { text: String, at: i64 },
-    Delta { thinking: bool, delta: String },
+    Delta { thinking: bool, delta: String, at: i64 },
     ToolStart { id: String, name: String, args: Value, at: i64 },
     ToolUpdate { id: String, output: String },
     ToolEnd { id: String, output: String, is_error: bool, details: Option<Value>, facts: Option<Value>, at: i64 },
@@ -183,7 +176,7 @@ pub fn fold_session_update(update: &Value, at: i64) -> GrokFold {
         "user_message_chunk" => { let text = content_text(update.get("content").unwrap_or(&Value::Null)); if text.is_empty() { GrokFold::Ignore } else { GrokFold::User { text, at } } }
         kind @ ("agent_message_chunk" | "agent_thought_chunk") => {
             let delta = content_text(update.get("content").unwrap_or(&Value::Null));
-            if delta.is_empty() { GrokFold::Ignore } else { GrokFold::Delta { thinking:kind == "agent_thought_chunk", delta } }
+            if delta.is_empty() { GrokFold::Ignore } else { GrokFold::Delta { thinking:kind == "agent_thought_chunk", delta, at } }
         }
         "tool_call" => {
             let id = { let id = text(update.get("toolCallId")); if id.is_empty() { "tool" } else { id } }.to_string();
@@ -356,12 +349,14 @@ pub fn items_from_folds(folds:&[GrokFold]) -> Vec<Value> {
     let mut book = GrokSubagentBook::default();
     let mut render = HashSet::<String>::new();
     let mut n = 0;
-    let close = |assistant:&mut Option<usize>,items:&mut [Value]| { if let Some(index)=assistant.take() { items[index]["streaming"]=json!(false);items[index]["endedAt"]=items[index]["at"].clone(); } };
+    let close = |assistant:&mut Option<usize>,items:&mut [Value]| { if let Some(index)=assistant.take() { items[index]["streaming"]=json!(false);} };
     for fold in folds {
         match fold {
             GrokFold::User {text,at} => { close(&mut assistant,&mut items); n+=1;items.push(json!({"kind":"user","id":format!("u{n}"),"text":text,"at":at})); }
-            GrokFold::Delta { thinking,delta } => {
-                let index = *assistant.get_or_insert_with(||{n+=1;let index=items.len();items.push(json!({"kind":"assistant","id":format!("a{n}"),"text":"","thinking":"","streaming":true,"at":crate::chats::now_ms()}));index});
+            GrokFold::Delta { thinking,delta,at } => {
+                // A stored answer keeps the times it was written at, not the time it is read.
+                let index = *assistant.get_or_insert_with(||{n+=1;let index=items.len();items.push(json!({"kind":"assistant","id":format!("a{n}"),"text":"","thinking":"","streaming":true,"at":at}));index});
+                items[index]["endedAt"] = json!(at);
                 let key = if *thinking { "thinking" } else { "text" };
                 let prior = text(items[index].get(key)).to_string();items[index][key]=json!(prior+delta);
             }
@@ -386,7 +381,7 @@ pub fn items_from_folds(folds:&[GrokFold]) -> Vec<Value> {
                     open.insert(id.clone(),index);tool_at.insert(id.clone(),index);
                     index
                 };
-                let (output,truncated)=bound(output,16_000);
+                let (output,truncated)=crate::history::bound_text(output,16_000);
                 let is_error=matches!(fold,GrokFold::ToolEnd{is_error,..} if *is_error);
                 items[index]["output"]=json!(output);items[index]["truncated"]=json!(truncated);
                 if let GrokFold::ToolEnd{details,at,..}=fold {
