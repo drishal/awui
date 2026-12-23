@@ -1908,7 +1908,8 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
               role: "awui.tabs",
               grow: 1,
               active: tabs.tabs[tabs.active]?.key ?? "",
-              items: tabs.tabs.map((t) => ({ id: t.key, label: t.unread ? [span(t.title ? plainTitle(t.title) : "New chat"), span(" ●", "accent")] : t.title ? plainTitle(t.title) : "New chat" })),
+              // A plain string always: Tern 1.0 draws a label made of spans twice.
+              items: tabs.tabs.map((t) => ({ id: t.key, label: `${t.title ? plainTitle(t.title) : "New chat"}${t.unread ? " ●" : ""}` })),
               onSelect: (e) => void app.switchTab(tabs.tabs.findIndex((t) => t.key === e.item)),
             }),
             ui.button({ key: "close", icon: "x", variant: "quiet", size: "sm", title: "Close this tab (C-x w)", onClick: () => void app.closeTab(app.tabs().active) }),
