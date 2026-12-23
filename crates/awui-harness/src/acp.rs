@@ -72,7 +72,7 @@ struct Shared{
     subagents:Mutex<SubagentBook>,open_tools:Mutex<BTreeSet<String>>,turn_open:AtomicBool,assistant_open:AtomicBool,turn_id:Mutex<u64>,cancelled:Mutex<BTreeSet<u64>>,
     /// AcpChat::dispose sets this after it kills the child and answers every open request.
     disposed:AtomicBool,
-    probe:Mutex<AcpProbe>,auth_method:Option<String>,tool_env:Vec<(String,String)>,tool_http:AtomicBool,failed:Mutex<Option<String>>,
+    probe:Mutex<AcpProbe>,auth_method:Option<String>,tool_env:Vec<(String,String)>,tool_http:AtomicBool,failed:Mutex<Option<String>>,catalog:Arc<Mutex<Vec<Value>>>,
 }
 impl Shared{
     fn send(&self,event:HarnessEvent){let _=self.events.send(event);}
@@ -84,9 +84,13 @@ impl Shared{
     }
     fn replayed_title(&self)->Option<String>{self.replay.lock().unwrap().iter().rev().find_map(|fold|match fold{AcpFold::Title{title}=>Some(title.clone()),_=>None})}
     fn config(&self)->Value{self.config.lock().map(|value|value.clone()).unwrap_or(Value::Null)}
-    fn emit_config(&self){self.send(HarnessEvent::Config{config:self.config()})}
+    fn emit_config(&self){
+        let config=self.config();
+        if let Some(models)=config.get("models").and_then(Value::as_array).filter(|models|!models.is_empty())&&let Ok(mut catalog)=self.catalog.lock(){*catalog=models.clone();}
+        self.send(HarnessEvent::Config{config})
+    }
     fn apply_options(&self,raw:&Value){let map=options_from(raw);if model_option(&map).is_some(){self.emit_config_with(&map);}}
-    fn emit_config_with(&self,map:&HashMap<String,ConfigOption>){let modes=self.modes.lock().ok().and_then(|m|m.clone());let config=config_of(map,&modes,"");let mut out=self.config();for key in ["model","thinkingLevel","models","thinkingLevels"]{if let Some(v)=config.get(key){out[key]=v.clone()}}if let Ok(mut guard)=self.config.lock(){*guard=out}if let Ok(mut guard)=self.options.lock(){*guard=map.clone();}self.emit_config()}
+    fn emit_config_with(&self,map:&HashMap<String,ConfigOption>){let modes=self.modes.lock().ok().and_then(|m|m.clone());let config=config_of(map,&modes,&self.display);let mut out=self.config();for key in ["model","thinkingLevel","models","thinkingLevels"]{if let Some(v)=config.get(key){out[key]=v.clone()}}if let Ok(mut guard)=self.config.lock(){*guard=out}if let Ok(mut guard)=self.options.lock(){*guard=map.clone();}self.emit_config()}
     fn request_permission(self:&Arc<Self>,id:Value,params:&Value){
         let key=id.to_string();if !self.seen_wire.lock().map(|mut seen|seen.insert(key)).unwrap_or(false){return}
         let mut options=Vec::new();let mut map=HashMap::new();
@@ -159,7 +163,9 @@ impl Shared { fn emit(&self,group:HarnessEventGroup){match group{HarnessEventGro
 
 /// One configured ACP agent. Fields stay compatible with the existing registry factory.
 #[derive(Clone)]
-pub struct AcpAdapter{pub id:String,pub display_name:String,pub program:String,pub args:Vec<String>,pub env:Vec<(String,String)>,pub auth_method:Option<String>,pub state_dir:Option<PathBuf>,pub home:Option<PathBuf>,live:Arc<Mutex<Vec<std::sync::Weak<Shared>>>>,listing:Arc<Mutex<Option<(std::time::Instant,Vec<SessionRow>)>>>,relisting:Arc<AtomicBool>}
+pub struct AcpAdapter{pub id:String,pub display_name:String,pub program:String,pub args:Vec<String>,pub env:Vec<(String,String)>,pub auth_method:Option<String>,pub state_dir:Option<PathBuf>,pub home:Option<PathBuf>,live:Arc<Mutex<Vec<std::sync::Weak<Shared>>>>,listing:Arc<Mutex<Option<(std::time::Instant,Vec<SessionRow>)>>>,relisting:Arc<AtomicBool>,
+    /// The models a live chat's session last listed: ACP has no session-less model call, so the start screen shows these.
+    catalog:Arc<Mutex<Vec<Value>>>}
 impl Default for AcpAdapter{fn default()->Self{Self::with_config("acp","ACP","")}}
 /// Discovery and listing run on the sidebar's request path; an agent that never answers `initialize` must cost seconds, not the
 /// transport's two-minute model-turn bound (a `dsh` that is not in ACP mode stalled every `/api/sessions` for 120 s).
@@ -168,13 +174,13 @@ const LISTING_BOUND:std::time::Duration=std::time::Duration::from_secs(8);
 /// two-minute default cut off any longer turn as if the agent had finished.
 const TURN_BOUND: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 impl AcpAdapter{
-    pub fn with_config(id:&str,name:&str,program:&str)->Self{Self{id:id.into(),display_name:name.into(),program:program.into(),args:vec![],env:vec![],auth_method:None,state_dir:None,home:None,live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None)),relisting:Arc::new(AtomicBool::new(false))}}
+    pub fn with_config(id:&str,name:&str,program:&str)->Self{Self{id:id.into(),display_name:name.into(),program:program.into(),args:vec![],env:vec![],auth_method:None,state_dir:None,home:None,live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None)),relisting:Arc::new(AtomicBool::new(false)),catalog:Default::default()}}
     pub fn from_agent(agent:&awui_core::user_config::AcpAgentDef,home:&Path,state_dir:&Path)->Self{
         let name=agent.name.as_deref().unwrap_or(&agent.id);
         let command=awui_core::platform::expand_home(&agent.command,home).to_string_lossy().into_owned();
         Self::configured(&agent.id,name,&command,agent.args.clone(),agent.env.clone(),agent.auth_method.clone(),home.to_path_buf(),state_dir.join("acp").join(&agent.id))
     }
-    pub fn configured(id:&str,name:&str,command:&str,args:Vec<String>,env:Vec<(String,String)>,auth_method:Option<String>,home:PathBuf,state_dir:PathBuf)->Self{Self{id:id.into(),display_name:if name.is_empty(){id.into()}else{name.into()},program:command.into(),args,env,auth_method,home:Some(home),state_dir:Some(state_dir),live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None)),relisting:Arc::new(AtomicBool::new(false))}}
+    pub fn configured(id:&str,name:&str,command:&str,args:Vec<String>,env:Vec<(String,String)>,auth_method:Option<String>,home:PathBuf,state_dir:PathBuf)->Self{Self{id:id.into(),display_name:if name.is_empty(){id.into()}else{name.into()},program:command.into(),args,env,auth_method,home:Some(home),state_dir:Some(state_dir),live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None)),relisting:Arc::new(AtomicBool::new(false)),catalog:Default::default()}}
     pub fn same_agent(&self,agent:&awui_core::user_config::AcpAgentDef)->bool{
         let command=awui_core::platform::expand_home(&agent.command,self.home.as_deref().unwrap_or_else(||Path::new(""))).to_string_lossy().into_owned();
         command==self.program&&agent.args==self.args&&agent.env==self.env&&agent.auth_method==self.auth_method&&agent.name.as_deref().unwrap_or(&agent.id)==self.display_name
@@ -206,8 +212,8 @@ pub(crate) fn prompt_blocks(text: &str, images: &[Value]) -> Result<Vec<Value>,S
     Ok(blocks)
 }
 
-fn blank_shared(client:Arc<Client>,tx:UnboundedSender<HarnessEvent>,display:&str,resume:Option<&str>,auth_method:Option<String>,tool_env:Vec<(String,String)>)->Arc<Shared>{
-    Arc::new(Shared{client,native_id:Mutex::new(resume.unwrap_or_default().to_string()),ready:Notify::new(),accepting:AtomicBool::new(false),events:tx,replay:Mutex::new(vec![]),can_replay:AtomicBool::new(false),resumed:resume.is_some(),display:display.into(),config:Mutex::new(json!({"model":Value::Null,"models":[],"thinkingLevels":[]})),options:Mutex::new(HashMap::new()),modes:Mutex::new(None),commands:Mutex::new(vec![]),todos:Mutex::new(vec![]),context:Mutex::new(None),tools:Mutex::new(HashMap::new()),kinds:Mutex::new(HashMap::new()),permissions:Mutex::new(HashMap::new()),seen_wire:Mutex::new(BTreeSet::new()),unknown:Mutex::new(BTreeSet::new()),subagents:Mutex::new(SubagentBook::default()),open_tools:Mutex::new(BTreeSet::new()),turn_open:AtomicBool::new(false),assistant_open:AtomicBool::new(false),turn_id:Mutex::new(0),cancelled:Mutex::new(BTreeSet::new()),disposed:AtomicBool::new(false),probe:Mutex::new(AcpProbe::default()),auth_method,tool_env,tool_http:AtomicBool::new(true),failed:Mutex::new(None)})
+fn blank_shared(client:Arc<Client>,tx:UnboundedSender<HarnessEvent>,display:&str,resume:Option<&str>,auth_method:Option<String>,tool_env:Vec<(String,String)>,catalog:Arc<Mutex<Vec<Value>>>)->Arc<Shared>{
+    Arc::new(Shared{client,native_id:Mutex::new(resume.unwrap_or_default().to_string()),ready:Notify::new(),accepting:AtomicBool::new(false),events:tx,replay:Mutex::new(vec![]),can_replay:AtomicBool::new(false),resumed:resume.is_some(),display:display.into(),config:Mutex::new(json!({"model":Value::Null,"models":[],"thinkingLevels":[]})),options:Mutex::new(HashMap::new()),modes:Mutex::new(None),commands:Mutex::new(vec![]),todos:Mutex::new(vec![]),context:Mutex::new(None),tools:Mutex::new(HashMap::new()),kinds:Mutex::new(HashMap::new()),permissions:Mutex::new(HashMap::new()),seen_wire:Mutex::new(BTreeSet::new()),unknown:Mutex::new(BTreeSet::new()),subagents:Mutex::new(SubagentBook::default()),open_tools:Mutex::new(BTreeSet::new()),turn_open:AtomicBool::new(false),assistant_open:AtomicBool::new(false),turn_id:Mutex::new(0),cancelled:Mutex::new(BTreeSet::new()),disposed:AtomicBool::new(false),probe:Mutex::new(AcpProbe::default()),auth_method,tool_env,tool_http:AtomicBool::new(true),failed:Mutex::new(None),catalog})
 }
 
 impl Adapter for AcpAdapter{
@@ -217,6 +223,8 @@ impl Adapter for AcpAdapter{
     fn acp_idle(&self)->Option<bool>{Some(self.live.lock().map(|live|live.iter().all(|child|child.upgrade().is_none_or(|child|child.disposed.load(Ordering::SeqCst)))).unwrap_or(false))}
     fn capabilities(&self)->Capabilities{Capabilities{supports_steer:false,supports_follow_up:false,supports_thinking_level:true,supports_compact:false,supports_extensions:false,supports_interactive_requests:true,supports_rename:false,supports_model_selection:true,supports_fork:false,supports_branches:false,supports_read_only_open:false,read_only_harness:false,supports_account_selection:false,supports_handoff:false,supports_rewind:false,supports_html_render:true,supports_queue_edit:false,read_only_steering:false,supports_permission_mode:true,supports_thinking_default:false,supports_agent_selection:false,supports_resume_command:false,jobs_survive_restart:false,supports_project_folders:true,web_only:false}}
     fn replays_on_open(&self)->bool{true}
+    /// No default is invented: the agent states one only once a session opens.
+    fn project_catalog(&self,_cwd:&Path)->Option<Value>{Some(json!({"models":self.catalog.lock().map(|models|models.clone()).unwrap_or_default(),"thinkingLevels":[],"defaultModel":null}))}
     fn recent_sessions(&self,roots:&[PathBuf],limit:usize)->Vec<SessionRow>{
         let Some(cwd)=roots.first()else{return vec![]};
         let Some(handle)=tokio::runtime::Handle::try_current().ok()else{return vec![]};
@@ -241,7 +249,7 @@ impl Adapter for AcpAdapter{
         match Client::spawn_with_env(&self.program,&self.args,cwd,&env){
             Ok((client,_))=>{
                 let(tx,rx)=tokio::sync::mpsc::unbounded_channel();
-                let shared=blank_shared(client,tx,&self.display_name,resume,self.auth_method.clone(),options.tool_env.unwrap_or_default());
+                let shared=blank_shared(client,tx,&self.display_name,resume,self.auth_method.clone(),options.tool_env.unwrap_or_default(),Arc::clone(&self.catalog));
                 // A disposed child no longer owns a writer; discard it from the registry
                 // only then, even while a read task briefly retains the shared transport.
                 if let Ok(mut live)=self.live.lock(){live.push(Arc::downgrade(&shared))}
@@ -437,6 +445,19 @@ mod tests {
         shared.client.kill();
         let events = events_until(&mut rx, |event| matches!(event, HarnessEvent::Fatal { .. })).await;
         assert_eq!(ends(&events), ["Fake ACP stopped unexpectedly"]);
+        chat.dispose();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_start_screen_lists_the_models_the_last_chat_did() {
+        let scratch = crate::testing::Scratch::new("acp-catalog");
+        let adapter = scripted(&scratch, &[]);
+        assert_eq!(adapter.project_catalog(&scratch.path).unwrap()["models"], json!([]));
+        let (chat, mut rx) = adapter.open(None, &scratch.path, OpenChat::default());
+        events_until(&mut rx, |event| matches!(event, HarnessEvent::Config { .. })).await;
+        let listed = adapter.project_catalog(&scratch.path).unwrap()["models"].clone();
+        assert!(!listed.as_array().unwrap().is_empty());
+        assert_eq!(Some(listed), chat.models());
         chat.dispose();
     }
 
