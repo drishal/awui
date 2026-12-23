@@ -28,7 +28,8 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      "/api": { target: backend, changeOrigin: false },
+      // With the slash: a bare "/api" also claims the client's own module /api.ts, and the dev page stays blank.
+      "/api/": { target: backend, changeOrigin: false },
     },
   },
 });
