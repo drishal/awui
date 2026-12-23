@@ -12,7 +12,7 @@ import type { ChatWidth } from "../shared/protocol.js";
 import { DARK, LIGHT, type Theme } from "../atui/theme.js";
 
 /**
- * The theme as a stylesheet. Tern 0.9 has no program palette (SDK 0.1's `palette` verb is gone), so the
+ * The theme as a stylesheet. A program has no palette of its own in Tern, so the
  * pane's colours are Tern's own variables set on our two roots, which every node of the chat sits under.
  * A theme file is one scheme, dark or light: its colours are used whole in the pane's matching appearance
  * (`dark` is Tern's, and a new sheet is sent when it changes), and the other keeps Tern's own, since a
@@ -69,7 +69,7 @@ export function themeSheet(theme: Theme, harness: string, polarity: "dark" | "li
         `--sf-c-orange: ${scheme.orange}`,
       ]
     : [];
-  return `[data-role='awui.page'], [data-role='awui.dock'], [data-role='awui.layer'], [data-role='awui.sidebar'], [data-role='awui.side-rail'], .pk-sheet { ${[...own, ...vars].join("; ")}; }\n`;
+  return scoped(`[data-role='awui.page'], [data-role='awui.dock'], [data-role='awui.layer'], [data-role='awui.sidebar'], [data-role='awui.side-rail'], .pk-sheet { ${[...own, ...vars].join("; ")}; }`);
 }
 
 /** A colour that follows the theme sheet's harness colour, mixed into the pane's ink. */
@@ -82,8 +82,9 @@ const tint = (pct: number, color = INK) => `color-mix(in srgb, ${color} ${pct}%,
 /**
  * The pane's own background as a solid colour (the terminal's, which a Tern theme sets), for what floats over
  * the scrolling conversation: the dock. A tint over transparent lets the text scrolling under it show through.
+ * It is also the ink on a solid button, which is filled with the pane's text colour.
  */
-const SOLID = "var(--tv-bg, var(--panel, var(--page)))";
+const SOLID = "var(--tv-bg, var(--bg-3))";
 /** A tint laid on the solid background, so a card in the dock is opaque. */
 const solidTint = (pct: number, color = INK) => `color-mix(in srgb, ${color} ${pct}%, ${SOLID})`;
 /**
@@ -94,6 +95,24 @@ const solidTint = (pct: number, color = INK) => `color-mix(in srgb, ${color} ${p
 const cardTint = (pct: number) => `color-mix(in srgb, ${solidTint(pct)} var(--awui-lift, 100%), ${SOLID})`;
 /** The prompt bubble: the web UI's --bubble, the accent a tenth into a raised surface. */
 const BUBBLE = `color-mix(in srgb, var(--accent) 10%, ${solidTint(9)})`;
+
+/**
+ * A sheet's rules in a scope of their own. Tern's sheets sit in `@scope (.sf-region)`, and of two rules with equal
+ * specificity the cascade takes the one with the nearer scope root before it looks at their order: an unscoped
+ * `[data-role]` rule of ours loses to Tern's `.gap-none` or `.sf-act`, so the page lost its gaps and prompts
+ * sat on the left. Every node is an `.sf`, the nearest root there can be. Keyframes stay outside.
+ */
+function scoped(rules: string): string {
+  return `@scope (.sf) {\n${rules}\n}\n`;
+}
+
+/** The sheet's own motion (its Motion section says where each is used). */
+const KEYFRAMES = `@keyframes awui-rise { from { opacity: 0; transform: translateY(6px); } }
+@keyframes awui-slide { from { opacity: 0; transform: translateY(-3px); } }
+@keyframes awui-row { from { opacity: 0; transform: translateY(-4px); max-height: 0; } to { max-height: 120px; } }
+@keyframes awui-unfurl { from { opacity: 0; transform: translateY(-8px); clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 -24px 0); } }
+@keyframes awui-pop { from { opacity: 0; transform: scale(0.4) rotate(-30deg); } }
+`;
 
 /** The space between the pane's edge and the page or dock: 18px on a small pane, growing with its width to 44px. */
 const GUTTER = "clamp(18px, 4vw, 44px)";
@@ -124,11 +143,11 @@ function besideSidebar(width: number, pageCap: string, dockCap: string): string 
 export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | null = null): string {
   const { page, dock } = ternColumn(width);
   const cap = (length: string) => (length === "100%" ? length : `calc(${length} + 2 * ${GUTTER})`);
-  return `${sidebar ? besideSidebar(sidebar === "open" ? SIDEBAR_WIDTH : SIDEBAR_RAIL, cap(page), cap(dock)) : ""}
+  return KEYFRAMES + scoped(`${sidebar ? besideSidebar(sidebar === "open" ? SIDEBAR_WIDTH : SIDEBAR_RAIL, cap(page), cap(dock)) : ""}
 [data-role='awui.page'] { width: 100%; max-width: ${cap(page)}; margin: 0 auto; padding-left: ${GUTTER}; padding-right: ${GUTTER}; font-family: var(--sans); gap: 18px; }
 [data-role='awui.page'] .md { font-family: var(--sans); }
 /* Code stays in the code font inside the reading font's prose, as the web UI's: the rule above reached it too. */
-[data-role='awui.page'] .md code, [data-role='awui.page'] .md pre, [data-role='awui.page'] .md pre * { font-family: var(--code-font, var(--tv-font, var(--mono, monospace))); }
+[data-role='awui.page'] .md code, [data-role='awui.page'] .md pre, [data-role='awui.page'] .md pre * { font-family: var(--tv-font, var(--mono, monospace)); }
 /*
  * Markdown's headings and code take the pane's ink, as the web UI's do, not the accent and green of the omp
  * theme tokens Tern reads them from (a plan's "## Plan" read as a link).
@@ -367,8 +386,8 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 /* The done tick fills the ring's box, so the status column is one size down its rows. */
 [data-role='awui.todos'] .sf-ck-item.st-done .sf-ck-g svg { width: 14px; height: 14px; }
 .send { border-radius: 999px; min-width: 26px; padding: 2px 8px; text-align: center; color: var(--t1); background: ${tint(16)}; }
-.send.ready { color: var(--page, #000); background: ${INK}; }
-.send.stop { color: var(--page, #000); background: ${HARNESS}; }
+.send.ready { color: ${SOLID}; background: ${INK}; }
+.send.stop { color: ${SOLID}; background: ${HARNESS}; }
 /* While a request waits, Approve is the one filled control: Stop steps down to the plain send button's tint. */
 .send.stop.asking { color: var(--t1); background: ${tint(16)}; }
 
@@ -378,7 +397,7 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.request-buttons'] { gap: 6px; flex-wrap: wrap; }
 .answer { border-radius: 8px; padding: 3px 12px; background: ${tint(9)}; color: var(--t1); }
 .answer:hover { background: ${tint(15)}; }
-.answer.primary { color: var(--page, #000); background: ${INK}; }
+.answer.primary { color: ${SOLID}; background: ${INK}; }
 /* Deny is a bordered neutral choice beside the solid Allow, as the web card's, not a red word. */
 .answer.deny { color: var(--t1); background: transparent; box-shadow: inset 0 0 0 1px ${tint(18)}; }
 .answer.deny:hover { background: ${tint(9)}; }
@@ -401,7 +420,7 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.approval-reason'] { color: var(--t3); font-family: var(--sans); font-size: 0.92em; line-height: 1.35; }
 /* Allow is solid ink and Deny a bordered neutral, as .answer.primary and .answer.deny (the web card's): Tern's
    accent-filled Allow was the loudest thing on the screen, and its bare-text Deny did not read as a button. */
-[data-role='awui.approval'] .sf-tool-ask-foot > .sf-tool-ask-btn:last-child { background: ${INK} !important; color: var(--page, #000) !important; box-shadow: none !important; }
+[data-role='awui.approval'] .sf-tool-ask-foot > .sf-tool-ask-btn:last-child { background: ${INK} !important; color: ${SOLID} !important; box-shadow: none !important; }
 [data-role='awui.approval'] .sf-tool-ask-foot > .sf-tool-ask-btn:first-child { border-radius: 8px; box-shadow: inset 0 0 0 1px ${tint(26)} !important; }
 
 /*
@@ -413,11 +432,6 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
  * the spring, and a fold that settles, a composer that starts or stops, a status dot, and the chips change
  * colour smoothly. Tern zeroes it all under the system's Reduce Motion; its own setting (.sf-still) is ours.
  */
-@keyframes awui-rise { from { opacity: 0; transform: translateY(6px); } }
-@keyframes awui-slide { from { opacity: 0; transform: translateY(-3px); } }
-@keyframes awui-row { from { opacity: 0; transform: translateY(-4px); max-height: 0; } to { max-height: 120px; } }
-@keyframes awui-unfurl { from { opacity: 0; transform: translateY(-8px); clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 -24px 0); } }
-@keyframes awui-pop { from { opacity: 0; transform: scale(0.4) rotate(-30deg); } }
 [data-role='awui.turn-new'] [data-role='awui.prompt'] { animation: awui-rise 0.38s ${SPRING}; }
 [data-role='awui.turn-new'] [data-role='awui.prompt-time'] { animation: awui-rise 0.38s ${EASE_OUT}; }
 [data-role='awui.turn-new'] [data-role^='awui.fold'] { animation: awui-slide 0.22s ${EASE_OUT}; }
@@ -450,7 +464,7 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 /* Close is a button beside Choose, bordered, not a bare word that reads as a caption. */
 .pk-sheet .pk-btn.esc { box-shadow: inset 0 0 0 1px ${tint(12)}; color: var(--t2); }
 /* Choose is the footer's primary, solid ink as Approve is, so the pair reads quiet then solid; Tern's own fill was a near twin of Close. */
-.pk-sheet .pk-btn.primary { background: ${INK} !important; color: var(--page, #000) !important; box-shadow: none !important; }
+.pk-sheet .pk-btn.primary { background: ${INK} !important; color: ${SOLID} !important; box-shadow: none !important; }
 .pk-sheet .pk-fact { color: var(--t3); font-size: 0.85em; font-variant-numeric: tabular-nums; }
 /* A shortcut is a word in the reading face, with even figures, as the status strip's keys: the palette's mono keys were
    the only two-typeface row in the app. */
@@ -518,5 +532,5 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.side-rail-asks'] { position: relative; }
 [data-role='awui.side-rail-asks']::after { content: ''; position: absolute; top: -1px; right: -1px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn, var(--sf-c-warning)); box-shadow: 0 0 0 2px ${SOLID}; }
 [data-role='awui.side-note'], [data-role='awui.side-foot'] { font-size: 0.85em; padding-left: 8px; }
-`;
+`);
 }

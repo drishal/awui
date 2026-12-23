@@ -318,6 +318,17 @@ describe("the Tern sheet's page and dock", () => {
 });
 
 describe("the Tern theme sheet", () => {
+  it("sits in a nearer scope than Tern's own sheets, so our rules win a tie", () => {
+    // Every rule is inside `@scope (.sf)`: an unscoped one loses to Tern's `.gap-none` whatever its order.
+    for (const sheet of [stylesheet(null, "open"), themeSheet(DARK, "#ff0000", null, true)]) {
+      const outside = sheet.replace(/^@keyframes .*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "").trim();
+      expect(outside).toMatch(/^@scope \(\.sf\) \{/);
+      let depth = 0;
+      const closes = [...outside].findIndex((c) => (c === "{" ? (depth++, false) : c === "}" ? --depth === 0 : false));
+      expect(closes).toBe(outside.length - 1);
+    }
+  });
+
   it("uses a theme file's colours only in its own appearance", () => {
     expect(themeSheet(DARK, "#ff0000", "dark", true)).toContain(`--t1: ${DARK.text}`);
     expect(themeSheet(DARK, "#ff0000", "dark", false)).not.toContain("--t1");
