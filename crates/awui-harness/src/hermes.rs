@@ -2201,6 +2201,11 @@ impl Adapter for HermesAdapter {
         self.stored_transcript(cwd, native_id).unwrap_or_default()
     }
 
+    fn stored_title(&self, _cwd: &Path, native_id: &str) -> Option<String> {
+        let row = sqlite_json(&self.home().join("state.db"), &format!("SELECT title FROM sessions WHERE id = '{}'", escape(native_id)))?.into_iter().next()?;
+        Some(str_of(row.get("title"))).filter(|title| !title.is_empty())
+    }
+
     fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<UsageEntry> {
         self.stored_usage(cwd, native_id).unwrap_or_default()
     }

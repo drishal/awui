@@ -636,6 +636,7 @@ impl Adapter for DshAdapter {
     }
     fn default_model(&self, _cwd: &Path) -> Option<Value> { None }
     fn history(&self, cwd: &Path, id: &str) -> Vec<Value> { read_session(&self.agent(), cwd, id).map(|(_, items, _, _)| items).unwrap_or_default() }
+    fn stored_title(&self, cwd: &Path, id: &str) -> Option<String> { read_session(&self.agent(), cwd, id)?.0 }
     fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent_sessions(roots,limit) }
     fn native_usage(&self, cwd: &Path, id: &str) -> Vec<UsageEntry> {
         self.usage_entries(cwd,id).unwrap_or_default().into_iter().map(|entry|UsageEntry {

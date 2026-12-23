@@ -388,6 +388,10 @@ impl Adapter for OpenCodeAdapter {
         if !matches { return Vec::new(); }
         messages::transcript_of(&read_messages(&connection,native_id))
     }
+    fn stored_title(&self, cwd: &std::path::Path, native_id: &str) -> Option<String> {
+        let record = self.connect(cwd)?.call("GET",&format!("/api/session/{native_id}"),None).ok()?;
+        record["data"]["title"].as_str().filter(|title| !title.is_empty()).map(str::to_string)
+    }
     fn native_usage_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> {
         self.recent_sessions(roots, limit)
     }
