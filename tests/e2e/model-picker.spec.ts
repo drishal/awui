@@ -117,3 +117,19 @@ test("the panel pours out of its chip, and is simply there with reduced motion",
   expect(await panel.getAttribute("data-pouring")).toBeNull();
   expect(await panel.locator(".model-body").evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
 });
+
+test("opened while the composer is still growing, the panel has the pane's room and lands on its own size", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  // The composer clips its controls while it travels to a new height; a menu measured inside that clip came out 120 px tall.
+  const card = page.locator(".composer-card");
+  await page.getByRole("textbox", { name: "Message" }).fill("one\ntwo\nthree\nfour\nfive");
+  await expect(card).toHaveClass(/is-morphing/);
+  await page.getByTestId("model-picker").click();
+  await page.getByRole("combobox", { name: "Search models" }).fill("glm");
+  const panel = page.getByRole("dialog", { name: "Choose a model" });
+  await expect(panel).not.toHaveAttribute("data-pouring");
+  expect((await panel.boundingBox())!.height).toBeGreaterThan(300);
+  await panel.getByRole("option", { name: /GLM-5\.3-Flash/ }).click();
+  await expect(page.getByTestId("model-picker")).toHaveAccessibleName(/GLM-5\.3-Flash/);
+});
