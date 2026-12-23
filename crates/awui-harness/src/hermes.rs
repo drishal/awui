@@ -35,6 +35,11 @@ const ENDPOINT_TTL: Duration = Duration::from_secs(15);
 /// How long discovery waits out an owner that says it is `starting`, as that owner's clients do.
 const STARTING_WAIT: Duration = Duration::from_secs(4);
 const STORED_TRANSCRIPT_ROWS: usize = 4000;
+/// Where a stored session is not a person's chat in a folder: a child's, scheduled runs, and the messaging platforms
+/// (Hermes's own `_PROJECT_TREE_EXCLUDED_SOURCES`).
+const NOT_CHATS: &str = "'subagent','cron','kanban','oneshot','telegram','discord','slack','teams','mattermost','matrix','signal','whatsapp',\
+    'whatsapp_cloud','bluebubbles','photon','homeassistant','email','sms','irc','line','simplex','buzz','ntfy','raft','webhook','api_server',\
+    'googlechat','google_chat','weixin','wecom','qqbot','yuanbao','dingtalk','feishu'";
 /// Hermes's effort ladder (`agent/reasoning_effort.py`); the route clamps to what it accepts.
 const REASONING_LEVELS: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 /// How long the stdout reader waits for the stderr reader's own EOF before composing an exit's
@@ -2276,9 +2281,15 @@ impl LiveChat for ChatHolder {
 }
 
 impl HermesAdapter {
-    /// The home's `state.db` rows (`projects.tree`'s stored sessions); empty without a store.
+    /// The home's `state.db` rows a person would call their chats, as the gateway's `projects.tree` chooses them:
+    /// something said, in a folder, not archived, hidden, a subagent's, a compression's child, or a scheduled or messaging run.
     fn stored_rows(&self) -> Vec<SessionRow> {
-        let Some(rows) = sqlite_json(&self.home().join("state.db"), "SELECT id, title, cwd, COALESCE(last_activity_at, started_at) AS at FROM sessions") else { return Vec::new() };
+        let file = self.home().join("state.db");
+        let base = "SELECT id, title, cwd, COALESCE(last_activity_at, started_at) AS at FROM sessions";
+        let chosen = format!("{base} WHERE COALESCE(cwd, '') != '' AND message_count > 0 AND COALESCE(archived, 0) = 0 AND COALESCE(hidden, 0) = 0 \
+            AND COALESCE(parent_session_id, '') = '' AND COALESCE(source, '') NOT IN ({NOT_CHATS})");
+        // A store from before these columns lists everything, as it always did.
+        let Some(rows) = sqlite_json(&file, &chosen).or_else(|| sqlite_json(&file, base)) else { return Vec::new() };
         rows.iter().filter_map(|row| {
             let id = str_of(row.get("id"));
             if id.is_empty() { return None }
@@ -2377,14 +2388,30 @@ fn escape(text: &str) -> String {
     text.replace('\'', "''")
 }
 
-/// `sqlite3 -json` over one read-only query: the shell's own database is not a Rust dependency.
+/// One read-only query as JSON rows. Hermes may be writing: its lock is waited out briefly. A store that is there
+/// but cannot be read is said in the log, never passed off as a home with no sessions.
 fn sqlite_json(file: &Path, query: &str) -> Option<Vec<Value>> {
     if !file.is_file() { return None }
-    let output = Command::new("sqlite3").args(["-json", "-readonly"]).arg(file).arg(query).output().ok()?;
-    if !output.status.success() { return None }
-    let text = String::from_utf8_lossy(&output.stdout);
-    if text.trim().is_empty() { return Some(Vec::new()) }
-    serde_json::from_str::<Vec<Value>>(text.trim()).ok()
+    let read = || -> rusqlite::Result<Vec<Value>> {
+        let store = rusqlite::Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        store.busy_timeout(std::time::Duration::from_secs(2))?;
+        let mut statement = store.prepare(query)?;
+        let names: Vec<String> = statement.column_names().into_iter().map(str::to_string).collect();
+        let rows = statement.query_map([], |row| {
+            let mut fields = serde_json::Map::new();
+            for (at, name) in names.iter().enumerate() {
+                fields.insert(name.clone(), match row.get_ref(at)? {
+                    rusqlite::types::ValueRef::Integer(number) => json!(number),
+                    rusqlite::types::ValueRef::Real(number) => json!(number),
+                    rusqlite::types::ValueRef::Text(text) => json!(String::from_utf8_lossy(text)),
+                    rusqlite::types::ValueRef::Null | rusqlite::types::ValueRef::Blob(_) => Value::Null,
+                });
+            }
+            Ok(Value::Object(fields))
+        })?;
+        rows.collect()
+    };
+    read().inspect_err(|error| eprintln!("Hermes's sessions could not be read ({}): {error}", file.display())).ok()
 }
 
 #[cfg(test)]
@@ -2877,6 +2904,32 @@ mod tests {
         assert_eq!(named.status().overrides.get("HERMES_HOME").and_then(Value::as_str), Some("set"));
         let absolute = HermesAdapter::with_launch_in(None, server_home, Some("/srv/hermes"));
         assert_eq!(absolute.home(), Path::new("/srv/hermes"));
+    }
+
+    /// The sidebar's list and a reopened chat come from Hermes's own store, read in this process: no program has to be installed.
+    #[test]
+    fn stored_chats_are_listed_and_read_from_the_homes_own_store() {
+        let scratch = crate::testing::Scratch::new("hermes-store");
+        let store = rusqlite::Connection::open(scratch.path.join("state.db")).unwrap();
+        store.execute_batch(r#"
+            CREATE TABLE sessions (id TEXT, title TEXT, cwd TEXT, source TEXT, parent_session_id TEXT, message_count INTEGER, archived INTEGER, hidden INTEGER, started_at REAL, last_activity_at REAL);
+            CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, tool_name TEXT, tool_call_id TEXT, tool_calls TEXT, reasoning TEXT, timestamp REAL, active INTEGER);
+            INSERT INTO sessions VALUES ('mine','Fix it','/srv/app','tui',NULL,3,0,0,1.0,20.5), ('older','Before','/srv/app','desktop',NULL,1,0,0,10.0,NULL),
+                ('empty','','/srv/app','tui',NULL,0,0,0,1.0,99.0), ('child','','/srv/app','subagent','mine',4,0,0,1.0,99.0), ('put away','','/srv/app','tui',NULL,4,1,0,1.0,99.0),
+                ('hidden','','/srv/app','tui',NULL,4,0,1,1.0,99.0), ('nightly','','/srv/app','cron',NULL,4,0,0,1.0,99.0), ('homeless','',NULL,'tui',NULL,4,0,0,1.0,99.0);
+            INSERT INTO messages VALUES (1,'mine','user','look',NULL,NULL,NULL,NULL,1.0,1),
+                (2,'mine','assistant','',NULL,NULL,'[{"id":"c1","function":{"name":"terminal","arguments":"{\"command\":\"ls -la\"}"}}]',NULL,2.0,1),
+                (3,'mine','tool','{"output":"README.md","exit_code":0}','terminal','c1',NULL,NULL,3.0,1), (4,'mine','assistant','done',NULL,NULL,NULL,NULL,4.0,1), (5,'mine','user','undone',NULL,NULL,NULL,NULL,5.0,0);
+        "#).unwrap();
+        let mut adapter = HermesAdapter::with_command("true", Vec::new());
+        adapter.home_override = Some(scratch.path.clone());
+        let listed = adapter.recent_sessions(&[], 50);
+        assert_eq!(listed.iter().map(|row| (row.native_id.as_str(), row.updated_at)).collect::<Vec<_>>(), [("mine", Some(20_500)), ("older", Some(10_000))]);
+        let items = adapter.history(Path::new("/srv/app"), "mine");
+        assert_eq!(items.iter().map(|item| item["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["user", "tool", "assistant"]);
+        assert_eq!(items[1]["summary"], json!("ls -la"));
+        assert_eq!(items[1]["output"], json!("README.md"));
+        assert!(adapter.history(Path::new("/srv/other"), "mine").is_empty(), "another folder's chat is not this one's to open");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
