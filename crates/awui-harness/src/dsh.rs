@@ -447,7 +447,7 @@ impl DshState {
                     self.finish_tool(&id, dsh_transcript::fold_acp_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":update.get("status"),"content":content,"rawOutput":update.get("rawOutput")}), 0).output().0, update.get("status").and_then(Value::as_str) == Some("failed"));
                 }
             }
-            dsh_transcript::DshFold::ToolUpdate { id, output } => self.send(HarnessEvent::ToolUpdate { tool_call_id: id, output, details: None }),
+            dsh_transcript::DshFold::ToolUpdate { id, output } => self.send(HarnessEvent::ToolOutput { tool_call_id: id, output, details: None }),
             dsh_transcript::DshFold::ToolEnd { id, output, is_error, .. } => self.finish_tool(&id, output, is_error),
             dsh_transcript::DshFold::Usage { used, size } => *self.context.lock().unwrap() = Some((used, size)),
             dsh_transcript::DshFold::Config { options } => apply_options(self, &options),
@@ -495,7 +495,7 @@ impl DshState {
     fn answer_all(&self) {
         for (id, request) in self.permissions.lock().unwrap().drain().map(|(id, request)| (id, request)).collect::<Vec<_>>() {
             self.client().respond(&request.wire, json!({"outcome":{"outcome":"cancelled"}}));
-            self.send(HarnessEvent::RequestCancelled { request_id: id });
+            self.send(HarnessEvent::RequestCancelled { request_id: id, outcome: "Cancelled".into() });
         }
     }
 }

@@ -1112,7 +1112,7 @@ impl FakeChat {
                         { "id": format!("{id}/4"), "name": "bash", "arguments": { "command": "npx vitest run tests/unit/session-order.test.ts" }, "status": "unfinished", "durationMs": 1204 }
                     ]
                 });
-                send(HarnessEvent::ToolUpdate {
+                send(HarnessEvent::ToolOutput {
                     tool_call_id: id.to_string(),
                     output: "Script running".to_string(),
                     details: Some(serde_json::json!({ "calls": calls.as_array().map(|rows| rows[..2].to_vec()).unwrap_or_default() })),
@@ -1136,7 +1136,7 @@ impl FakeChat {
                     args: serde_json::json!({ "command": "npm run build" }),
                 });
                 tokio::time::sleep(chunk_delay() * 2).await;
-                send(HarnessEvent::ToolUpdate {
+                send(HarnessEvent::ToolOutput {
                     tool_call_id: "fake-half-1".to_string(),
                     output: "compiling 1/3\ncompiling 2/3".to_string(),
                     details: None,
@@ -1237,10 +1237,10 @@ impl FakeChat {
                 };
                 let job = |passed: i64, failed: i64, done: bool| {
                     let mut row = serde_json::json!({
-                        "jobId": "bg_1",
+                        "id": "bg_1",
                         "type": "bash",
-                        "state": if done { "completed" } else { "running" },
-                        "command": command,
+                        "status": if done { "completed" } else { "running" },
+                        "label": command,
                         "intent": "Running the e2e suite",
                         "widget": widget(passed, failed, done)
                     });
@@ -1256,7 +1256,7 @@ impl FakeChat {
                 });
                 for (passed, failed) in [(1, 0), (2, 0), (3, 1), (6, 1), (9, 1)] {
                     tokio::time::sleep(chunk_delay() * 10).await;
-                    send(HarnessEvent::ToolUpdate {
+                    send(HarnessEvent::ToolOutput {
                         tool_call_id: "fake-job-2".to_string(),
                         output: format!("waiting on 1 job ({}/12)", passed + failed),
                         details: Some(serde_json::json!({ "op": "wait", "jobs": [job(passed, failed, false)] })),
@@ -1277,7 +1277,7 @@ impl FakeChat {
                     name: "read".to_string(),
                     args: serde_json::json!({ "path": "README.md" }),
                 });
-                send(HarnessEvent::ToolUpdate {
+                send(HarnessEvent::ToolOutput {
                     tool_call_id: "fake-call-1".to_string(),
                     output: if big {
                         "x".repeat(200_000)
@@ -1352,7 +1352,7 @@ impl FakeChat {
                     // Timing has a step to paint in the warn ink.
                     if id == "show-3" {
                         for line in ["RUN  v1", "RUN  v1 · tool-diff", "RUN  v1 · tool-diff · 2/5", "RUN  v1 · tool-diff · 4/5", "RUN  v1 · tool-diff · 5/5"] {
-                            send(HarnessEvent::ToolUpdate {
+                            send(HarnessEvent::ToolOutput {
                                 tool_call_id: id.to_string(),
                                 output: line.to_string(),
                                 details: None,
@@ -1767,7 +1767,7 @@ impl FakeChat {
                 });
                 for update in &updates {
                     tokio::time::sleep(chunk_delay() * 10).await;
-                    send(HarnessEvent::ToolUpdate {
+                    send(HarnessEvent::ToolOutput {
                         tool_call_id: "fake-e2e-progress".to_string(),
                         output: update.clone(),
                         details: None,
@@ -1816,13 +1816,13 @@ impl FakeChat {
                         ]
                     })
                 };
-                send(HarnessEvent::ToolUpdate {
+                send(HarnessEvent::ToolOutput {
                     tool_call_id: "fake-subagents".to_string(),
                     output: "(running...)".to_string(),
                     details: Some(progress("running", "pending")),
                 });
                 tokio::time::sleep(chunk_delay() * 12).await;
-                send(HarnessEvent::ToolUpdate {
+                send(HarnessEvent::ToolOutput {
                     tool_call_id: "fake-subagents".to_string(),
                     output: "(running...)".to_string(),
                     details: Some(progress("completed", "running")),
@@ -1919,13 +1919,13 @@ impl FakeChat {
                         ]
                     })
                 };
-                send(HarnessEvent::ToolUpdate {
+                send(HarnessEvent::ToolOutput {
                     tool_call_id: "fake-eval".to_string(),
                     output: "(running...)".to_string(),
                     details: Some(progress("running", "running")),
                 });
                 tokio::time::sleep(chunk_delay() * 12).await;
-                send(HarnessEvent::ToolUpdate {
+                send(HarnessEvent::ToolOutput {
                     tool_call_id: "fake-eval".to_string(),
                     output: "(running...)".to_string(),
                     details: Some(progress("completed", "running")),
@@ -2158,7 +2158,7 @@ impl FakeChat {
                     tokio::time::sleep(chunk_delay()).await;
                     so_far.push_str(line);
                     so_far.push('\n');
-                    send(HarnessEvent::ToolUpdate {
+                    send(HarnessEvent::ToolOutput {
                         tool_call_id: "fake-work-3".to_string(),
                         output: so_far.clone(),
                         details: None,

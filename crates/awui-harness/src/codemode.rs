@@ -11,8 +11,9 @@ const MAX_CALLS: usize = 64;
 pub fn omp_changes(details: Option<&Value>) -> Value {
     let calls = details.and_then(|details| details.get("changes")).and_then(Value::as_array).into_iter().flatten().enumerate().flat_map(|(at, raw)| {
         let name = raw.get("tool")?.as_str()?;
-        let arguments = raw.get("args")?.clone();
-        let status = match raw.get("exitCode").and_then(Value::as_i64) { Some(0) => "ok", Some(_) => "error", None => "done" };
+        let arguments = raw.get("args").filter(|args| args.is_object())?.clone();
+        // An entry without an exit is a preview of a change, not a call that ran.
+        let status = if raw.get("exitCode")?.as_f64()? == 0.0 { "ok" } else { "error" };
         let mut row = json!({"id":format!("change-{at}"),"name":name,"arguments":arguments,"status":status});
         if let Some(error) = raw.get("inner").and_then(|inner| inner.get("error")).and_then(Value::as_str) { row["error"] = json!(error); }
         Some(row)
@@ -34,15 +35,20 @@ pub fn call(row: &Value) -> Option<Value> {
     };
     let paths = crate::chats::tool_paths(&parsed);
     let summary = {
-        let summary = crate::chats::tool_summary(&parsed);
-        if summary.is_empty() { args.chars().take(300).collect::<String>() } else { summary }
+        let summary = crate::chats::tool_summary(&parsed, name);
+        // A preview that no longer parses still names its target in its first characters.
+        if summary.is_empty() && parsed.is_null() { cut(&args, 120) } else { summary }
     };
-    let mut result = json!({"id":id,"name":name,"args":args.chars().take(1000).collect::<String>(),"category":crate::tool_kind::tool_category(name).as_str(),"summary":summary,"paths":paths,
-        "status":match row.get("status").and_then(Value::as_str).unwrap_or("running") { "ok"|"done"|"success"|"completed" => "done", "error"|"failed" => "error", "running" => "running", _ => "stopped" }});
+    let mut result = json!({"id":id,"name":name,"args":cut(&args, 1000),"category":crate::tool_kind::tool_category(name).as_str(),"summary":summary,"paths":paths,
+        "status":match row.get("status").and_then(Value::as_str).unwrap_or("running") { "ok"|"done" => "done", "error" => "error", "running" => "running", _ => "stopped" }});
     for key in ["details","output"] { if let Some(value) = row.get(key) { result[key] = value.clone(); } }
     if let Some(duration) = row.get("durationMs").and_then(Value::as_f64) { result["durationMs"] = json!(duration.round() as i64); }
-    if let Some(error) = row.get("error").and_then(Value::as_str).filter(|error| !error.trim().is_empty()) { result["error"] = json!(error.chars().take(500).collect::<String>()); }
+    if let Some(error) = row.get("error").and_then(Value::as_str).filter(|error| !error.trim().is_empty()) { result["error"] = json!(cut(error.trim(), 500)); }
     Some(result)
+}
+
+fn cut(text: &str, max: usize) -> String {
+    if text.encode_utf16().count() > max { format!("{}…", crate::history::cut_utf16(text, max - 1)) } else { text.to_string() }
 }
 
 /// Merge the later meaning at one id without letting an old start erase a result.
@@ -50,8 +56,10 @@ pub fn merge(previous: &Value, details: Option<&Value>) -> Value {
     let incoming = details.map(|details| {
         let mut order = Vec::new();
         let mut rows = std::collections::HashMap::<String,Value>::new();
-        // Nested calls carry whole arguments. Details carry richer timing and errors.
-        for row in details.get("calls").and_then(Value::as_array).into_iter().flatten().chain(details.get("nestedCalls").and_then(|nested| nested.get("calls")).and_then(Value::as_array).into_iter().flatten()) {
+        // Nested calls carry whole arguments and are the record; the details' preview only fills in timing and errors.
+        let nested = details.get("nestedCalls").and_then(|nested| nested.get("calls")).and_then(Value::as_array);
+        let recorded = |row: &&Value| nested.is_none_or(|nested| nested.iter().any(|call| call.get("id") == row.get("id")));
+        for row in details.get("calls").and_then(Value::as_array).into_iter().flatten().filter(recorded).chain(nested.into_iter().flatten()) {
             let Some(id) = row.get("id").and_then(Value::as_str) else { continue };
             if !rows.contains_key(id) { order.push(id.to_string()); }
             let mut next = rows.remove(id).unwrap_or_else(||json!({}));
@@ -111,7 +119,6 @@ pub fn settle(script: &mut Value) {
     for row in script.get_mut("calls").and_then(Value::as_array_mut).into_iter().flatten() {
         if row["status"] == "running" { row["status"] = json!("stopped"); }
     }
-    script["incomplete"] = json!(false);
 }
 
 pub fn todos(script: &Value) -> Vec<TodoItem> {

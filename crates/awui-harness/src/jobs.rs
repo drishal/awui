@@ -7,15 +7,19 @@
 // This module is the one place those shapes become a row, so a client never learns a
 // harness's vocabulary.
 //
-// Everything is bounded: a label, a title, and a tail of output. A job's own widget
-// (omp's meters and sparks) is not ported yet and is not invented.
+// Everything is bounded: a label, a title, a tail of output, and a widget cut to a few
+// blocks of a few items. Bounds count UTF-16 units, as the reference does.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const LABEL_CHARS: usize = 300;
 const TITLE_CHARS: usize = 200;
 const OUTPUT_CHARS: usize = 2000;
 const MAX_JOBS: usize = 20;
+const WORD_CHARS: usize = 120;
+const MAX_BLOCKS: usize = 6;
+const MAX_ITEMS: usize = 40;
+const MAX_VALUES: usize = 60;
 
 /// One row on the status stack.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,9 +84,8 @@ fn text(value: Option<&Value>) -> String {
 }
 
 fn cut(input: &str, max: usize) -> String {
-    if input.chars().count() > max {
-        let kept: String = input.chars().take(max.saturating_sub(1)).collect();
-        format!("{kept}…")
+    if input.encode_utf16().count() > max {
+        format!("{}…", crate::history::cut_utf16(input, max - 1))
     } else {
         input.to_string()
     }
@@ -95,12 +98,18 @@ fn one_line(input: &str, max: usize) -> String {
 
 /// The end of what a job printed: the newest lines say where it is.
 fn tail(input: &str) -> String {
-    let count = input.chars().count();
-    if count <= OUTPUT_CHARS {
+    if input.encode_utf16().count() <= OUTPUT_CHARS {
         return input.to_string();
     }
-    let kept: String = input.chars().skip(count - (OUTPUT_CHARS - 1)).collect();
-    format!("…{kept}")
+    let (mut units, mut at) = (0, input.len());
+    for (start, ch) in input.char_indices().rev() {
+        if units + ch.len_utf16() > OUTPUT_CHARS - 1 {
+            break;
+        }
+        units += ch.len_utf16();
+        at = start;
+    }
+    format!("…{}", &input[at..])
 }
 
 /// Each harness's words for a job's state, as ours. Anything unknown is still running.
@@ -114,28 +123,155 @@ pub fn status_of(raw: &str) -> &'static str {
     }
 }
 
-/// omp's `details.jobs[]` row.
-fn omp_job(raw: &Value) -> Option<BackgroundJob> {
-    let id = text(raw.get("jobId"));
-    if id.is_empty() {
+/// A figure as JavaScript prints and stores it: a whole number has no fraction.
+fn number(value: Option<&Value>) -> Option<Value> {
+    crate::subagents::number_value(value)
+}
+
+fn millis(value: Option<&Value>) -> Option<i64> {
+    value.and_then(Value::as_f64).filter(|n| n.is_finite()).map(|n| n.round() as i64)
+}
+
+/// A widget's word: one short line; a number is written as one.
+fn word(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => one_line(text, WORD_CHARS),
+        Some(Value::Number(_)) => number(value).map(|n| n.to_string()).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Keep only what a widget said: an empty word is an absent field.
+fn put(out: &mut Value, key: &str, text: String) {
+    if !text.is_empty() {
+        out[key] = json!(text);
+    }
+}
+
+fn put_tone(out: &mut Value, raw: Option<&Value>) {
+    if let Some(tone) = raw.and_then(Value::as_str).filter(|tone| matches!(*tone, "success" | "error" | "warning" | "info" | "muted" | "accent")) {
+        out["tone"] = json!(tone);
+    }
+}
+
+/// One widget block in our shape, or `None` for a kind no client draws.
+fn block(raw: &Value) -> Option<Value> {
+    let items: Vec<&Value> = raw.get("items").and_then(Value::as_array).into_iter().flatten().filter(|item| item.is_object()).take(MAX_ITEMS).collect();
+    let kind = raw.get("kind").and_then(Value::as_str)?;
+    let mut out = json!({ "kind": kind });
+    match kind {
+        "meter" => {
+            let value = raw.get("value").and_then(Value::as_f64)?.clamp(0.0, 1.0);
+            put(&mut out, "label", word(raw.get("label")));
+            out["value"] = number(Some(&json!(value)))?;
+            put(&mut out, "text", word(raw.get("text")));
+            put_tone(&mut out, raw.get("tone"));
+        }
+        "text" => {
+            let text = word(raw.get("text"));
+            if text.is_empty() {
+                return None;
+            }
+            out["text"] = json!(text);
+        }
+        "stat" | "grid" => {
+            if items.is_empty() {
+                return None;
+            }
+            if kind == "grid" {
+                put(&mut out, "label", word(raw.get("label")));
+            }
+            out["items"] = items
+                .iter()
+                .map(|item| {
+                    let mut row = json!({ "label": word(item.get("label")) });
+                    if kind == "stat" {
+                        row["text"] = json!(word(item.get("text").filter(|text| !text.is_null()).or_else(|| item.get("value"))));
+                    } else {
+                        put(&mut row, "text", word(item.get("text")));
+                    }
+                    put_tone(&mut row, item.get("tone"));
+                    row
+                })
+                .collect();
+        }
+        "bars" => {
+            let bars: Vec<Value> = items
+                .iter()
+                .filter_map(|item| {
+                    let mut row = json!({ "label": word(item.get("label")), "value": number(item.get("value"))? });
+                    put(&mut row, "text", word(item.get("text")));
+                    put_tone(&mut row, item.get("tone"));
+                    Some(row)
+                })
+                .collect();
+            if bars.is_empty() {
+                return None;
+            }
+            put(&mut out, "label", word(raw.get("label")));
+            out["items"] = json!(bars);
+            if let Some(max) = number(raw.get("max")) {
+                out["max"] = max;
+            }
+        }
+        "spark" => {
+            let values: Vec<Value> = raw.get("values").and_then(Value::as_array).into_iter().flatten().filter_map(|value| number(Some(value))).collect();
+            if values.is_empty() {
+                return None;
+            }
+            put(&mut out, "label", word(raw.get("label")));
+            out["values"] = json!(values[values.len().saturating_sub(MAX_VALUES)..]);
+            put(&mut out, "last", word(raw.get("last")));
+            for key in ["min", "max"] {
+                if let Some(bound) = number(raw.get(key)) {
+                    out[key] = bound;
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// omp's job widget, bounded; `None` when it says nothing drawable.
+pub fn job_widget(raw: Option<&Value>) -> Option<Value> {
+    let raw = raw.filter(|raw| raw.is_object())?;
+    let blocks: Vec<Value> = raw.get("blocks").and_then(Value::as_array).into_iter().flatten().filter_map(block).take(MAX_BLOCKS).collect();
+    let mut out = json!({});
+    put(&mut out, "title", word(raw.get("title")));
+    put(&mut out, "stage", word(raw.get("stage")));
+    if let Some(headline) = raw.get("headline") {
+        let text = word(headline.get("text"));
+        if !text.is_empty() {
+            out["headline"] = json!({ "text": text });
+            put(&mut out["headline"], "label", word(headline.get("label")));
+        }
+    }
+    if blocks.is_empty() && out.as_object().is_some_and(serde_json::Map::is_empty) {
         return None;
     }
+    out["blocks"] = json!(blocks);
+    Some(out)
+}
+
+/// One of omp's job records (a `wait` result's, or an `async-result` message's).
+fn omp_job(raw: &Value) -> Option<BackgroundJob> {
+    let id = [text(raw.get("id")), text(raw.get("jobId"))].into_iter().find(|id| !id.is_empty())?;
+    let label = text(raw.get("label"));
     let intent = text(raw.get("intent"));
+    let output = text(raw.get("resultText"));
     Some(BackgroundJob {
-        id,
         kind: if text(raw.get("type")) == "task" { "task" } else { "shell" },
-        status: status_of(&text(raw.get("state"))),
-        label: one_line(&{
-            let command = text(raw.get("command"));
-            if command.is_empty() { text(raw.get("jobId")) } else { command }
-        }, LABEL_CHARS),
+        status: status_of(&text(raw.get("status"))),
+        label: one_line(if label.is_empty() { &id } else { &label }, LABEL_CHARS),
+        id,
         title: (!intent.is_empty()).then(|| one_line(&intent, TITLE_CHARS)),
-        output: None,
-        started_at: raw.get("startedAt").and_then(Value::as_i64),
-        ended_at: raw.get("endedAt").and_then(Value::as_i64),
+        output: (!output.is_empty()).then(|| tail(&output)),
+        started_at: None,
+        ended_at: None,
         exit_code: raw.get("exitCode").and_then(Value::as_i64),
-        widget: raw.get("widget").filter(|value| value.is_object()).cloned(),
-        duration_ms: raw.get("durationMs").and_then(Value::as_i64),
+        widget: job_widget(raw.get("widget")),
+        duration_ms: millis(raw.get("durationMs")),
     })
 }
 
@@ -161,10 +297,10 @@ fn bg_task(raw: &Value) -> Option<BackgroundJob> {
         title: (!title.is_empty()).then(|| one_line(&title, TITLE_CHARS)),
         output: None,
         started_at: raw.get("startedAt").and_then(Value::as_i64),
-        ended_at: (status != "running").then(|| raw.get("updatedAt").or_else(|| raw.get("endedAt"))).flatten().and_then(Value::as_i64),
+        ended_at: (status != "running").then(|| raw.get("updatedAt")).flatten().and_then(Value::as_i64),
         exit_code: raw.get("exitCode").and_then(Value::as_i64),
-        widget: raw.get("widget").filter(|value| value.is_object()).cloned(),
-        duration_ms: raw.get("durationMs").and_then(Value::as_i64),
+        widget: None,
+        duration_ms: None,
     })
 }
 
@@ -235,7 +371,7 @@ pub fn jobs_from_call(name: &str, args: &Value, details: Option<&Value>, output:
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
             .collect();
-        if !gone.is_empty() && output.trim_start().starts_with("Background job or service not found") {
+        if !gone.is_empty() && starts_with_words(output, "Background job or service not found") {
             return Some(vec![BackgroundJob {
                 id: gone.clone(),
                 kind: "shell",
@@ -308,7 +444,7 @@ pub fn jobs_from_call(name: &str, args: &Value, details: Option<&Value>, output:
             let message = text(details.get("message"));
             if message.is_empty() { output.to_string() } else { message }
         };
-        if !task_id.is_empty() && said.starts_with("Successfully stopped") {
+        if !task_id.is_empty() && starts_with_words(&said, "Successfully stopped") {
             let command = text(details.get("command"));
             return Some(vec![BackgroundJob {
                 id: task_id.clone(),
@@ -328,63 +464,102 @@ pub fn jobs_from_call(name: &str, args: &Value, details: Option<&Value>, output:
     None
 }
 
-/// Kendex's background-task state and event messages carry the same whole task record.
-/// Keeping that conversion here lets live completion and persisted history report one row.
-pub fn kendex_reports(custom_type: Option<&str>, details: Option<&Value>) -> Vec<BackgroundJob> {
-    if custom_type != Some("kendex-background-tasks:event") { return Vec::new() }
-    let Some(task) = details.and_then(|details| details.get("task")) else { return Vec::new() };
-    let Some(mut job) = bg_task(task) else { return Vec::new() };
-    job.output = details.and_then(|details| details.get("outputTail")).and_then(Value::as_str).filter(|output| !output.is_empty()).map(tail);
-    vec![job]
+/// Whether an answer opens with these words, in any case and after any blank lines.
+fn starts_with_words(text: &str, words: &str) -> bool {
+    text.trim_start().get(..words.len()).is_some_and(|head| head.eq_ignore_ascii_case(words))
 }
 
-/// Merge a job reporting in into the row a client already shows: the report wins on
-/// what it carries, and the earlier row keeps what the report does not mention.
+/// The jobs a message the harness injects reports on: omp's `async-result`, the bg_task
+/// extension's exit event, or the `background-task` record Claude Code's file gives. Live
+/// completions and a reopened transcript both read this, so the row says the same thing.
+pub fn job_reports(custom_type: Option<&str>, content: &str, details: Option<&Value>) -> Vec<BackgroundJob> {
+    let Some(details) = details else { return Vec::new() };
+    let rows = || details.get("jobs").and_then(Value::as_array).into_iter().flatten().filter(|row| row.is_object());
+    match custom_type {
+        Some("async-result") => {
+            let mut jobs: Vec<BackgroundJob> = rows().filter_map(omp_job).collect();
+            // One job without output of its own: the message is its output, wrapped in a notice.
+            let said = content.trim_start();
+            let said = said.strip_prefix("<system-notice>").map_or(content, str::trim_start);
+            let said = said.trim_end().strip_suffix("</system-notice>").unwrap_or(said);
+            if let [job] = jobs.as_mut_slice() && job.output.is_none() && !said.is_empty() {
+                job.output = Some(tail(said));
+            }
+            jobs
+        }
+        Some("kendex-background-tasks:event") => details
+            .get("task")
+            .and_then(bg_task)
+            .map(|mut job| {
+                job.output = details.get("outputTail").and_then(Value::as_str).filter(|output| !output.is_empty()).map(tail);
+                job
+            })
+            .into_iter()
+            .collect(),
+        Some("background-task") => rows()
+            .filter(|row| !text(row.get("id")).is_empty())
+            .map(|row| BackgroundJob {
+                kind: "shell",
+                label: one_line(&[text(row.get("label")), text(row.get("id"))].into_iter().find(|label| !label.is_empty()).unwrap_or_default(), LABEL_CHARS),
+                title: row.get("title").and_then(Value::as_str).filter(|title| !title.is_empty()).map(|title| one_line(title, TITLE_CHARS)),
+                ..job_from_json(row)
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Merge a job reporting in into the row a client already shows: the report wins on what it
+/// carries, the earlier row keeps what the report does not mention, and a finished job never
+/// goes back to running (a late, stale snapshot).
 pub fn merge_job(prior: &BackgroundJob, report: &BackgroundJob) -> BackgroundJob {
+    if prior.status != "running" && report.status == "running" {
+        return prior.clone();
+    }
     BackgroundJob {
-        id: if report.id.is_empty() { prior.id.clone() } else { report.id.clone() },
-        kind: if report.kind.is_empty() { prior.kind } else { report.kind },
-        status: if report.status == "running" && prior.status != "running" {
-            // A row that already ended is not reopened by a later "still running": the
-            // harness repeats its state on every poll, and the last word is the end.
-            prior.status
-        } else {
-            report.status
-        },
-        label: if report.label.is_empty() { prior.label.clone() } else { report.label.clone() },
+        id: report.id.clone(),
+        kind: report.kind,
+        status: report.status,
+        // A report that knows only the id does not take the command's name away.
+        label: if report.label.is_empty() || report.label == report.id && prior.label != prior.id { prior.label.clone() } else { report.label.clone() },
         title: report.title.clone().or_else(|| prior.title.clone()),
         output: report.output.clone().or_else(|| prior.output.clone()),
         started_at: report.started_at.or(prior.started_at),
-        // A row that reached an end without a clock still gets one: the status stack keeps a
-        // finished job on show for a moment only, and that window starts at `endedAt`.
-        ended_at: report.ended_at.or(prior.ended_at).or_else(|| {
-            let ended = report.status != "running" && prior.status == "running";
-            ended.then(now_ms)
-        }),
+        ended_at: report.ended_at.or(prior.ended_at),
         exit_code: report.exit_code.or(prior.exit_code),
         widget: report.widget.clone().or_else(|| prior.widget.clone()),
         duration_ms: report.duration_ms.or(prior.duration_ms),
     }
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+/// The jobs a call names now, each over what the call already knew about it.
+pub fn merge_call_jobs(prior: Option<&[BackgroundJob]>, reported: &[BackgroundJob]) -> Vec<BackgroundJob> {
+    reported
+        .iter()
+        .map(|job| match prior.and_then(|prior| prior.iter().find(|known| known.id == job.id)) {
+            Some(known) => merge_job(known, job),
+            None => job.clone(),
+        })
+        .collect()
 }
 
-/// Every report merged over the rows the item already had, in the item's own order.
-pub fn merge_call_jobs(prior: Option<&[BackgroundJob]>, reported: &[BackgroundJob]) -> Vec<BackgroundJob> {
-    let mut out: Vec<BackgroundJob> = prior.map(<[BackgroundJob]>::to_vec).unwrap_or_default();
-    for report in reported {
-        match out.iter().position(|job| job.id == report.id) {
-            Some(at) => out[at] = merge_job(&out[at], report),
-            None => out.push(report.clone()),
-        }
-    }
-    out.truncate(MAX_JOBS);
-    out
+/// Apply reports to a call's jobs; `None` when none of them is this call's. When a report ends
+/// a job and says no time of its own, `at` is when it ended.
+pub fn apply_job_reports(jobs: &[BackgroundJob], reports: &[BackgroundJob], at: Option<i64>) -> Option<Vec<BackgroundJob>> {
+    let mut changed = false;
+    let next = jobs
+        .iter()
+        .map(|job| {
+            let Some(report) = reports.iter().find(|report| report.id == job.id) else { return job.clone() };
+            changed = true;
+            let mut merged = merge_job(job, report);
+            if merged.status != "running" && job.status == "running" && merged.ended_at.is_none() {
+                merged.ended_at = at;
+            }
+            merged
+        })
+        .collect();
+    changed.then_some(next)
 }
 
 /// A job's output as a row shows it: the tail, bounded.
@@ -428,13 +603,34 @@ mod tests {
     #[test]
     fn a_wait_list_reports_every_job_it_names() {
         let details = json!({ "jobs": [
-            { "jobId": "bg_1", "state": "completed", "command": "make" },
-            { "jobId": "bg_2", "state": "failed", "command": "pytest" },
+            { "id": "bg_1", "type": "bash", "status": "completed", "label": "make", "intent": "Building", "durationMs": 111501, "resultText": "ok",
+              "widget": { "title": "make", "blocks": [{ "kind": "meter", "value": 1.0, "tone": "loud" }, { "kind": "nope" }] } },
+            { "id": "bg_2", "type": "bash", "status": "failed", "label": "pytest" },
         ]});
         let jobs = jobs_from_call("wait", &json!({}), Some(&details), "").expect("jobs");
         assert_eq!(jobs.len(), 2);
         assert_eq!(jobs[0].status, "done");
         assert_eq!(jobs[1].status, "failed");
+        assert_eq!((jobs[0].label.as_str(), jobs[0].title.as_deref(), jobs[0].output.as_deref(), jobs[0].duration_ms), ("make", Some("Building"), Some("ok"), Some(111_501)));
+        assert_eq!(jobs[0].widget, Some(json!({ "title": "make", "blocks": [{ "kind": "meter", "value": 1 }] })), "an unknown tone or block is left out");
+    }
+
+    #[test]
+    fn omps_async_result_gives_one_job_the_message_as_its_output() {
+        let details = json!({ "jobs": [{ "jobId": "bg_1", "type": "bash", "status": "completed" }] });
+        let reports = job_reports(Some("async-result"), "<system-notice>\nBuilt it.\n</system-notice>\n", Some(&details));
+        assert_eq!((reports[0].id.as_str(), reports[0].status, reports[0].output.as_deref()), ("bg_1", "done", Some("Built it.\n")));
+        assert!(job_reports(Some("anything"), "", Some(&details)).is_empty());
+    }
+
+    #[test]
+    fn a_report_ends_only_the_row_it_names_and_keeps_its_command() {
+        let job = |id: &str, label: &str, status| BackgroundJob { status, ..job_from_json(&json!({ "id": id, "label": label })) };
+        let held = [job("a", "make", "running"), job("b", "test", "running")];
+        let next = apply_job_reports(&held, &[job("a", "a", "done")], Some(9)).expect("a is this call's");
+        assert_eq!((next[0].label.as_str(), next[0].status, next[0].ended_at), ("make", "done", Some(9)));
+        assert_eq!((next[1].status, next[1].ended_at), ("running", None));
+        assert!(apply_job_reports(&held, &[job("c", "c", "done")], None).is_none());
     }
 
     #[test]
@@ -449,7 +645,7 @@ mod tests {
     #[test]
     fn a_kendex_exit_is_the_same_shell_job_with_its_output_and_clock() {
         let task = json!({"task":{"id":"bg-1","command":"npm test","status":"completed","exitCode":0,"startedAt":1,"updatedAt":99},"outputTail":"all good"});
-        let reports = kendex_reports(Some("kendex-background-tasks:event"), Some(&task));
+        let reports = job_reports(Some("kendex-background-tasks:event"), "", Some(&task));
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].kind, "shell");
         assert_eq!(reports[0].status, "done");
@@ -507,40 +703,13 @@ mod tests {
     }
 
     #[test]
-    fn merging_keeps_the_items_order_and_never_grows_past_the_cap() {
-        let prior: Vec<BackgroundJob> = (0..3)
-            .map(|n| BackgroundJob {
-                id: format!("bg_{n}"),
-                kind: "shell",
-                status: "running",
-                label: "x".into(),
-                title: None,
-                output: None,
-                started_at: None,
-                ended_at: None,
-                exit_code: None,
-                widget: None,
-                duration_ms: None,
-            })
-            .collect();
-        let report = BackgroundJob {
-            status: "done",
-            ..prior[1].clone()
-        };
-        let merged = merge_call_jobs(Some(&prior), &[report]);
-        assert_eq!(merged.len(), 3, "a report updates a row, it does not add one");
-        assert_eq!(merged[1].status, "done");
-        assert_eq!(merged[0].status, "running");
-    }
-
-    #[test]
     fn every_field_a_row_carries_is_bounded() {
         let long = "y".repeat(500);
         let label = one_line(&long, LABEL_CHARS);
         assert!(label.chars().count() <= LABEL_CHARS);
         assert!(label.ends_with('…'));
         let tailed = job_output(&"z".repeat(5_000));
-        assert!(tailed.chars().count() <= OUTPUT_CHARS);
+        assert_eq!(tailed.chars().count(), OUTPUT_CHARS);
         assert!(tailed.starts_with('…'), "the tail is what is kept");
     }
 }

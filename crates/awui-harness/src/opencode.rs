@@ -1143,11 +1143,11 @@ fn withdraw_form(shared:&Arc<ChatState>,id:&str,form:bool) {
             // for this chat's answer must not close a card the answer already resolved.
             let prefix=format!("{id}:");
             let open:Vec<String>=raised.iter().filter(|request|request.as_str()==id||request.starts_with(&prefix)).cloned().collect();
-            for request in open { raised.remove(&request); let _=shared.events.send(HarnessEvent::RequestCancelled { request_id:request }); }
+            for request in open { raised.remove(&request); let _=shared.events.send(HarnessEvent::RequestCancelled { request_id: request, outcome: "answered elsewhere".into() }); }
         }
     } else {
         if let Ok(mut raised)=shared.raised.lock() {
-            if raised.remove(id) { let _=shared.events.send(HarnessEvent::RequestCancelled { request_id:id.to_string() }); }
+            if raised.remove(id) { let _=shared.events.send(HarnessEvent::RequestCancelled { request_id: id.to_string(), outcome: "answered elsewhere".into() }); }
         }
     }
 }
@@ -1751,6 +1751,6 @@ mod tests {
         assert!(answered.is_err(),"a withdrawn card is refused, not answered twice");
         assert_eq!(scene.state()["replies"].as_array().map_or(0,|answers|answers.iter().filter(|answer|answer["kind"]=="form" && answer.get("cancelled").is_none()).count()),0,"no second answer went to the harness");
         let item=chat.items().into_iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==id).expect("the card row");
-        assert_eq!(item["outcome"],json!("Dismissed"));
+        assert_eq!(item["outcome"],json!("answered elsewhere"));
     }
 }

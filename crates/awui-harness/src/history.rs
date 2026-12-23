@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 // Reference history keeps every item on the active branch; tool payloads have their own bounds.
 const MAX_TOOL_OUTPUT_CHARS: usize = 16_000;
 const MAX_TOOL_ARGS_CHARS: usize = 4_000;
-const NO_RESULT: &str = "No result: the run ended before this call answered.";
+pub(crate) const NO_RESULT: &str = "No result: the run ended before this call answered.";
 const HANDOFF_MARK: &str = "[Handed off from another harness] ";
 
 #[derive(Debug)]
@@ -56,11 +56,12 @@ impl Tool {
         let meaningful = tool_summary(&raw_args, &name);
         let summary = if meaningful.is_empty() { summary_from_raw(call) } else { meaningful };
         let category = crate::tool_kind::tool_category(&name).as_str();
-        let edit = (category == "edit" && !crate::chats::tool_paths(&raw_args).is_empty()) || crate::tool_kind::is_render_call(&name, Some(&raw_args));
-        let paths = crate::chats::tool_paths(&raw_args);
-        let diff = if edit && !paths.is_empty() { crate::tool_diff::args_diff(&raw_args) } else { None };
+        let paths = tool_paths(&raw_args);
+        // A write to a tool device (`write xd://render_html`) changes no file: no diff, no change count.
+        let edits = matches!(category, "edit" | "write") && !paths.is_empty();
+        let diff = if edits { crate::tool_diff::args_diff(&raw_args) } else { None };
         Self {
-            id, name: name.clone(), args: stringify_args(&raw_args, edit, matches!(name.as_str(),"codemode"|"eval")), summary, paths,
+            id, name: name.clone(), args: stringify_args(&raw_args, category == "edit", matches!(name.as_str(),"codemode"|"eval")), summary, paths,
             subagents: (category == "agent").then(|| crate::subagents::runs_from_args(&raw_args)).flatten(),
             plan: crate::tool_kind::plan_from_args(&name, Some(&raw_args)), raw_args, status: "running", output: String::new(), truncated: false,
             category, at, ended_at: None, diff, diff_stat: None, jobs: Vec::new(), images: Vec::new(), render: None,
@@ -157,6 +158,7 @@ fn project_line(entry: &serde_json::Map<String, Value>, kind: &str) -> Projectio
                 }
                 // A harness whose own list keeps what stood before its compaction (OpenCode): the notice, nothing dropped.
                 "compactionSummary" => Projection::Items(vec![Item::Notice { id: String::new(), title: None, text: "Earlier conversation was compacted".to_string(), detail: None, format: None, at }]),
+                "branchSummary" => Projection::Items(vec![Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at }]),
                 "toolResult" => {
                     let output = text_of(message.get("content"), true);
                     let details = message.get("details").cloned();
@@ -213,53 +215,47 @@ impl History {
     fn result(&mut self, result: ToolResult) {
         let Some(index) = self.tools.get(&result.call_id).copied() else { return };
         let Some(Item::Tool(tool)) = self.items.get_mut(index).and_then(Option::as_mut) else { return };
-        let (output, truncated) = bound_text(result.output, MAX_TOOL_OUTPUT_CHARS);
-        tool.output = if matches!(tool.name.as_str(),"codemode"|"eval") { bound_text(script_output(&output), MAX_TOOL_OUTPUT_CHARS).0 } else { output };
+        // A script's report header ("Script completed", a wall time) is said by the row itself.
+        let whole = if is_script(&tool.name) { script_output(&result.output) } else { result.output };
+        let details = result.details.as_ref().unwrap_or(&Value::Null);
+        let (output, truncated) = bound_text(whole.as_str(), MAX_TOOL_OUTPUT_CHARS);
+        tool.output = output;
         tool.truncated = truncated;
         tool.status = if result.is_error { "error" } else { "done" };
         tool.ended_at = result.at;
         tool.images = result.images;
         if crate::tool_kind::is_render_call(&tool.name, Some(&tool.raw_args)) {
-            tool.render = result.details.as_ref().and_then(render_reference).or_else(|| render_marker(&tool.output));
+            tool.render = render_reference(details).or_else(|| render_marker(&tool.output));
             if tool.render.is_some() { tool.output = strip_render_marker(&tool.output); }
         }
-        let Some(details) = result.details else { tool.set_diff(); return };
         if tool.category == "command" { tool.exit_code = details.get("exit").and_then(Value::as_i64); }
-        if matches!(tool.category, "edit" | "write") {
-            if let Some(diff) = crate::tool_diff::details_diff(&details).or_else(|| crate::tool_diff::result_diff(&details, &tool.output)) { tool.diff = Some(diff); }
-            if tool.diff.is_none() {
-                if let Some((added, removed)) = output_diff_stat(&tool.output) { tool.diff_stat = Some((added, removed)); }
+        // The harness's own diff beats the arguments' one; with neither, its output's own count. A call that is
+        // not an edit by name can still report one (a script that ran edits).
+        let edits = matches!(tool.category, "edit" | "write") && !tool.paths.is_empty();
+        let reported = (tool.name == "insert").then(|| crate::tool_diff::insert_diff(details)).flatten()
+            .or_else(|| crate::tool_diff::result_diff(details, if edits { &whole } else { "" }));
+        if reported.is_some() { tool.diff = reported; }
+        if tool.diff.is_some() { tool.set_diff(); } else if edits { tool.diff_stat = output_diff_stat(&tool.output).filter(|_| !result.is_error); }
+        for path in changed_paths(details) { if !tool.paths.contains(&path) { tool.paths.push(path); } }
+        if tool.category == "agent" || crate::subagents::has_agent_cells(details) {
+            if let Some(info) = crate::subagents::runs_from_details(&result.call_id, details, tool.subagents.as_ref()) {
+                tool.subagents = Some(crate::subagents::settle_runs(&info, &whole, result.is_error));
             }
         }
-        // The batch its numbered patch reports has the changed file in the snapshot.
-        if let Some(snapshot) = details.get("snapshotId").and_then(Value::as_str) {
-            if snapshot.len() < 1024 && snapshot.split('|').count() > 2 {
-                if let Some(path) = snapshot.split('|').nth(1).filter(|path| !path.is_empty()) {
-                    if !tool.paths.iter().any(|old| old == path) { tool.paths.push(path.to_string()); }
-                }
-            }
-        }
-        tool.set_diff();
-        if tool.category == "agent" || has_agent_cells(&details) {
-            if let Some(info) = crate::subagents::runs_from_details(&result.call_id, &details, tool.subagents.as_ref()) { tool.subagents = Some(info); }
-        }
-        if let Some(info) = tool.subagents.take() { tool.subagents = Some(crate::subagents::settle_runs(&info, &tool.output, result.is_error)); }
-        if let Some(jobs) = crate::jobs::jobs_from_call(&tool.name, &tool.raw_args, Some(&details), &tool.output) {
-            let started = jobs.into_iter().map(|mut job| {
+        if tool.plan.is_none() { tool.plan = crate::tool_kind::plan_from_details(Some(details)); }
+        let mut ended = Vec::new();
+        if let Some(mut jobs) = crate::jobs::jobs_from_call(&tool.name, &tool.raw_args, Some(details), &whole) {
+            for job in &mut jobs {
+                // The call that started it is when it began, for a harness that says no time of its own.
                 if job.status == "running" && job.started_at.is_none() { job.started_at = tool.at; }
-                job
-            }).collect::<Vec<_>>();
-            let prior = std::mem::take(&mut tool.jobs);
-            tool.jobs = crate::jobs::merge_call_jobs(Some(&prior), &started);
-            self.report_jobs(&started.iter().filter(|job| job.status != "running").cloned().collect::<Vec<_>>());
-        } else if let Some(reports) = job_reports(&details) {
-            self.report_jobs(&reports);
+            }
+            ended = jobs.iter().filter(|job| job.status != "running").cloned().collect();
+            tool.jobs = jobs;
         }
-        let Some(Item::Tool(tool)) = self.items.get_mut(index).and_then(Option::as_mut) else { return };
-        if matches!(tool.name.as_str(),"codemode"|"eval") {
+        if is_script(&tool.name) {
             let mut record = details.clone();
-            if tool.name == "eval" { record["calls"] = crate::codemode::omp_changes(Some(&record))["calls"].clone(); }
-            if let Some(nested) = result.nested { record["nestedCalls"] = nested; }
+            if tool.name == "eval" { record = crate::codemode::omp_changes(Some(details)); }
+            if let Some(nested) = result.nested { if !record.is_object() { record = json!({}); } record["nestedCalls"] = nested; }
             let previous = tool.script.clone().unwrap_or_else(||json!({"calls":[]}));
             tool.script = Some(crate::codemode::merge(&previous,Some(&record)));
             // A session from before the page entry existed: a script that returned the render call's own answer
@@ -269,6 +265,10 @@ impl History {
             if rendered && tool.render.is_none() { tool.render = render_marker(&tool.output); }
             if let Some(script) = &mut tool.script { crate::codemode::settle(script); }
         }
+        // A wait that saw a job end tells the call that started it too, and a wait or a proc read reports
+        // on background runs another call launched.
+        let reports = crate::subagents::detail_reports(details);
+        self.report(&ended, &reports, result.at);
     }
 
     fn script_page(&mut self, script: &str, page: Value) {
@@ -277,42 +277,18 @@ impl History {
         if tool.name == "codemode" { tool.render = Some(page); }
     }
 
-    fn report_jobs(&mut self, reports: &[crate::jobs::BackgroundJob]) {
+    /// Fold what one row learned about background work into the calls that started it.
+    fn report(&mut self, jobs: &[crate::jobs::BackgroundJob], runs: &[Value], at: Option<i64>) {
+        if jobs.is_empty() && runs.is_empty() { return; }
         for item in self.items.iter_mut().flatten() {
             let Item::Tool(tool) = item else { continue };
-            if !tool.jobs.is_empty() {
-                let prior = std::mem::take(&mut tool.jobs);
-                tool.jobs = crate::jobs::merge_call_jobs(Some(&prior), reports);
-            }
-            let Some(info) = tool.subagents.as_mut() else { continue };
-            let Some(runs) = info.get_mut("runs").and_then(Value::as_array_mut) else { continue };
-            for run in runs {
-                let id = run.get("id").and_then(Value::as_str).unwrap_or_default();
-                let Some(report) = reports.iter().find(|report| report.kind == "task" && (report.id == id || run.get("ref").and_then(Value::as_str) == Some(report.id.as_str()))) else { continue };
-                if report.status != "running" { run["status"] = json!(report.status); }
-                if let Some(output) = &report.output { run["output"] = json!(output); }
-            }
+            if let Some(next) = crate::jobs::apply_job_reports(&tool.jobs, jobs, at) { tool.jobs = next; }
+            if let Some(next) = tool.subagents.as_ref().and_then(|info| crate::subagents::apply_reports(info, runs)) { tool.subagents = Some(next); }
         }
     }
 
     fn custom(&mut self, kind: Option<&str>, text: &str, details: Option<&Value>, display: bool, at: Option<i64>) {
-        if let Some(reports) = details.and_then(job_reports) { self.report_jobs(&reports); }
-        if kind == Some("async-result") {
-            for report in async_reports(text) {
-                for item in self.items.iter_mut().flatten() {
-                    let Item::Tool(tool) = item else { continue };
-                    let Some(info) = tool.subagents.as_mut() else { continue };
-                    if let Some(runs) = info.get_mut("runs").and_then(Value::as_array_mut) {
-                        for run in runs {
-                            if run.get("id").and_then(Value::as_str) == Some(report.id.as_str()) || run.get("ref").and_then(Value::as_str) == Some(report.id.as_str()) {
-                                run["status"] = json!(report.status);
-                                if let Some(output) = &report.output { run["output"] = json!(output); }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        self.report(&crate::jobs::job_reports(kind, text, details), &crate::subagents::message_reports(kind, text, details), at);
         if !display { return; }
         let text = text.trim();
         if text.is_empty() { return; }
@@ -349,6 +325,13 @@ impl History {
                 }
                 Item::Tool(mut tool) => {
                     let completed = tool.status != "running";
+                    // A task ends with the session that ran it, so its report will never come; a shell can
+                    // outlive the session and is the harness's to report on.
+                    for job in tool.jobs.iter_mut().filter(|job| job.kind == "task" && job.status == "running") {
+                        job.status = "stopped";
+                        job.ended_at = Some(crate::chats::now_ms());
+                    }
+                    if !completed && let Some(script) = &mut tool.script { crate::codemode::settle(script); }
                     let mut row = json!({
                         "kind":"tool","id":format!("t:{}",tool.id),"name":tool.name,"args":tool.args,"status":tool.status,
                         "output":tool.output,"truncated":tool.truncated,"category":tool.category,"summary":tool.summary,"paths":tool.paths,
@@ -362,7 +345,8 @@ impl History {
                     if !tool.jobs.is_empty() { row["jobs"] = json!(tool.jobs.iter().map(crate::jobs::BackgroundJob::to_json).collect::<Vec<_>>()); }
                     if !tool.images.is_empty() { row["images"] = json!(tool.images); }
                     if let Some(render) = tool.render { row["htmlRender"] = render; }
-                    if let Some(script) = tool.script { row["script"] = script; }
+                    if is_script(&tool.name) { row["toolKind"] = json!("script"); }
+                    if let Some(script) = tool.script.filter(|script| script["calls"].as_array().is_some_and(|calls| !calls.is_empty())) { row["script"] = script; }
                     if let Some(code) = tool.exit_code { row["exitCode"] = json!(code); }
                     if !completed {
                         row["status"] = json!("done");
@@ -430,7 +414,13 @@ pub(crate) fn pi_items(text: &str) -> Vec<Value> {
 /// the fallback for a line the shallow shape refuses); the second pass projects just the
 /// branch lines. A long-lived session file is mostly dead branches and tool output, and
 /// projecting all of it cost seconds where the branch is a hundred lines.
-pub(crate) fn pi_items_file(file: &std::path::Path) -> std::io::Result<Vec<Value>> {
+pub(crate) fn pi_items_file(file: &std::path::Path) -> std::io::Result<Vec<Value>> { items_file(file, false) }
+
+/// omp's own session file. A request that failed or was stopped is not part of the conversation omp
+/// reopens, so its row is left out (`readTranscript` in the reference's omp adapter).
+pub(crate) fn omp_items_file(file: &std::path::Path) -> std::io::Result<Vec<Value>> { items_file(file, true) }
+
+fn items_file(file: &std::path::Path, omp: bool) -> std::io::Result<Vec<Value>> {
     #[derive(serde::Deserialize)]
     struct Head<'a> {
         #[serde(rename = "type", borrow)]
@@ -498,13 +488,25 @@ pub(crate) fn pi_items_file(file: &std::path::Path) -> std::io::Result<Vec<Value
     } else { branch };
     let offsets: Vec<u64> = range.iter().map(|index| indexed[*index].offset).collect();
     let lines = crate::jsonl::read_lines_at(file, &offsets)?;
+    let blobs = blob_folder(file);
     for line in lines.iter().flatten() {
-        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else { continue };
+        let Ok(mut value) = serde_json::from_str::<Value>(line.trim()) else { continue };
+        if omp && value.get("message").is_some_and(|message| message.get("role").and_then(Value::as_str) == Some("assistant")
+            && matches!(message.get("stopReason").and_then(Value::as_str), Some("error" | "aborted"))) { continue; }
+        // omp keeps a picture's bytes in a file of their own: the message names it by hash.
+        let pictures = if line.contains(BLOB_MARK) { blobs.as_deref().map(|dir| take_blobs(&mut value, dir)).unwrap_or_default() } else { Vec::new() };
         let Some(entry) = value.as_object() else { continue };
         let kind = entry.get("type").and_then(Value::as_str).unwrap_or("");
         match project_line(entry, kind) {
-            Projection::Items(items) => history.append(items),
-            Projection::Result(result) => history.result(result),
+            Projection::Items(mut items) => {
+                if let Some(Item::User { images, .. }) = items.first_mut() { images.extend(pictures); images.truncate(8); }
+                history.append(items);
+            }
+            Projection::Result(mut result) => {
+                result.images.extend(pictures);
+                result.images.truncate(8);
+                history.result(result);
+            }
             Projection::Compaction { .. } => {},
             Projection::BranchSummary => history.push(Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None }),
             Projection::Custom { kind, text, details, display, at } => history.custom(kind.as_deref(), &text, details.as_ref(), display, at),
@@ -513,6 +515,32 @@ pub(crate) fn pi_items_file(file: &std::path::Path) -> std::io::Result<Vec<Value
         }
     }
     Ok(history.finish())
+}
+
+const BLOB_MARK: &str = "blob:sha256:";
+/// The largest picture file read into a transcript.
+const MAX_BLOB_BYTES: u64 = 20 * 1024 * 1024;
+
+/// omp's picture store for a session file: `blobs` beside the `sessions` folder it is under.
+fn blob_folder(file: &std::path::Path) -> Option<std::path::PathBuf> {
+    let sessions = file.ancestors().find(|dir| dir.file_name().is_some_and(|name| name == "sessions"))?;
+    Some(sessions.parent()?.join("blobs"))
+}
+
+/// The pictures a message names by hash, read from omp's store. The name is a hash and nothing else,
+/// so a session file cannot point this at another file.
+fn take_blobs(entry: &mut Value, dir: &std::path::Path) -> Vec<Value> {
+    use std::io::Read;
+    let Some(blocks) = entry.get_mut("message").and_then(|message| message.get_mut("content")).and_then(Value::as_array_mut) else { return Vec::new() };
+    blocks.iter_mut().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).filter_map(|block| {
+        let mime = block.get("mimeType").and_then(Value::as_str)?.to_string();
+        let hash = block.get("data").and_then(Value::as_str)?.strip_prefix(BLOB_MARK)?.to_string();
+        if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None; }
+        let mut bytes = Vec::new();
+        std::fs::File::open(dir.join(hash)).ok()?.take(MAX_BLOB_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > MAX_BLOB_BYTES { return None; }
+        awui_core::image_store::remember_bytes(&mime, bytes)
+    }).take(8).collect()
 }
 
 fn finish_pi(mut entries: Entries) -> Vec<Value> {
@@ -584,7 +612,15 @@ fn assistant_parts(message: &Value) -> (String, String) {
 fn timestamp(value: &Value) -> Option<i64> { crate::pi_sessions::timestamp(value) }
 fn image_count(content: Option<&Value>) -> usize { content.and_then(Value::as_array).map_or(0, |blocks| blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).count()) }
 fn image_refs(content: Option<&Value>, max: usize) -> Vec<Value> { awui_core::image_store::image_refs(content).into_iter().take(max).collect() }
-fn has_agent_cells(details: &Value) -> bool { details.get("cells").and_then(Value::as_array).is_some_and(|cells| cells.iter().any(|cell| cell.get("statusEvents").and_then(Value::as_array).is_some_and(|events| events.iter().any(|event| event.get("agent").is_some())))) }
+fn is_script(name: &str) -> bool { matches!(name, "codemode" | "eval") }
+
+/// Files only the result names: the ones a script's calls edited, and the one omp's patch snapshot is of.
+pub(crate) fn changed_paths(details: &Value) -> Vec<String> {
+    let calls = crate::tool_diff::call_paths(details);
+    if !calls.is_empty() { return calls; }
+    details.get("snapshotId").and_then(Value::as_str).filter(|id| id.len() < 1024 && id.split('|').count() > 2)
+        .and_then(|id| id.split('|').nth(1)).filter(|path| !path.is_empty()).map(str::to_string).into_iter().collect()
+}
 
 fn handoff_record(text: &str, at: Option<i64>) -> Option<Item> {
     let rest = text.strip_prefix(HANDOFF_MARK)?;
@@ -598,19 +634,24 @@ fn handoff_record(text: &str, at: Option<i64>) -> Option<Item> {
     }))
 }
 
-fn bound_text(text: String, max: usize) -> (String, bool) {
+/// Keep the head and the tail of oversized text, and say that it was cut (`boundText`): payloads stay bounded
+/// on the wire, and a client can tell a short answer from a long one that was trimmed.
+pub(crate) fn bound_text(text: impl Into<String>, max: usize) -> (String, bool) {
+    let text = text.into();
+    // A UTF-8 string is never shorter than its UTF-16 one, so most text is settled without counting.
+    if text.len() <= max { return (text, false); }
     let length = text.encode_utf16().count();
     if length <= max { return (text, false); }
     let half = (max - 40) / 2;
     let head = cut_utf16(&text, half);
-    let mut units = 0;
-    let mut tail = String::new();
-    for ch in text.chars().rev() {
+    let (mut units, mut at) = (0, text.len());
+    for (start, ch) in text.char_indices().rev() {
         if units + ch.len_utf16() > half { break; }
         units += ch.len_utf16();
-        tail.insert(0, ch);
+        at = start;
     }
-    (format!("{head}\n…[{} chars omitted]…\n{tail}",length - head.encode_utf16().count() - tail.encode_utf16().count()), true)
+    let tail = &text[at..];
+    (format!("{head}\n…[{} chars omitted]…\n{tail}",length - head.encode_utf16().count() - units), true)
 }
 
 pub(crate) fn cut_utf16(text: &str, max: usize) -> String {
@@ -621,6 +662,44 @@ pub(crate) fn cut_utf16(text: &str, max: usize) -> String {
         units += ch.len_utf16();
     }
     text[..cut].to_string()
+}
+
+const PATH_KEYS: [&str; 9] = ["path", "file_path", "filePath", "file", "filename", "target", "target_file", "target_directory", "notebook_path"];
+
+/// A slot that is not a workspace file: an agent tool device (`xd://render_html`), an artifact, or a URL.
+fn not_a_file(path: &str) -> bool {
+    path.split_once("://").is_some_and(|(scheme, _)| scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())
+        && scheme.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '.' | '-')))
+}
+
+/// The file omp's patch block names in its `[path#hash]` header.
+pub(crate) fn hashline_path(line: &str) -> Option<&str> {
+    let (path, rest) = line.strip_prefix('[')?.split_once('#')?;
+    let hash = rest.split(']').next()?;
+    (!path.is_empty() && rest.len() > hash.len() && !hash.is_empty() && hash.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')).then_some(path)
+}
+
+/// File paths named in tool arguments, as given (absolute or relative): agent-events.ts's `toolPaths`.
+pub fn tool_paths(args: &Value) -> Vec<String> {
+    if !args.is_object() { return Vec::new(); }
+    let short = |path: &str| path.encode_utf16().count() < 1024;
+    let mut out: Vec<String> = Vec::new();
+    for key in PATH_KEYS {
+        let Some(path) = args.get(key).and_then(Value::as_str).filter(|path| !path.is_empty() && short(path)) else { continue };
+        // `target` is a path for some tools and a mode for others (Hermes search_files: content | files).
+        if key == "target" && !path.contains(['/', '.']) { continue; }
+        out.push(path.to_string());
+    }
+    if let Some(path) = args.get("input").and_then(Value::as_str).and_then(|input| input.lines().find_map(hashline_path)) { out.push(path.to_string()); }
+    for key in ["paths", "files", "edits"] {
+        for entry in args.get(key).and_then(Value::as_array).into_iter().flatten().take(50) {
+            let path = entry.as_str().or_else(|| ["path", "file_path", "file"].iter().find_map(|key| entry.get(key)).and_then(Value::as_str));
+            if let Some(path) = path.filter(|path| short(path)) { out.push(path.to_string()); }
+        }
+    }
+    let mut seen = HashSet::new();
+    out.retain(|path| !not_a_file(path) && seen.insert(path.clone()));
+    out
 }
 
 /// One-line description matching agent-events.ts: meaningful arguments first, never raw JSON alone.
@@ -636,7 +715,7 @@ pub fn tool_summary(args: &Value, name: &str) -> String {
             "clear" => "Cleared the todos".to_string(),
             "create" => {
                 let count = args.get("tasks").and_then(Value::as_array).map_or(0, Vec::len);
-                if count > 0 { format!("Added {count} todos") }
+                if count > 0 { format!("Added {}", plural(count, "todo")) }
                 else { args.get("subject").and_then(Value::as_str).map_or_else(|| "Added a todo".to_string(), |subject| format!("Added a todo: {}", one_line(subject))) }
             }
             "update" => {
@@ -651,7 +730,7 @@ pub fn tool_summary(args: &Value, name: &str) -> String {
         let done = todos.iter().filter(|todo| todo.get("status").and_then(Value::as_str).unwrap_or("").contains("done") || todo.get("status").and_then(Value::as_str).unwrap_or("").contains("complete")).count();
         let current = todos.iter().find(|todo| todo.get("status").and_then(Value::as_str).unwrap_or("").contains("progress") || todo.get("status").and_then(Value::as_str).unwrap_or("").contains("active"));
         let label = current.and_then(|todo| todo.get("activeForm").or_else(|| todo.get("content")).or_else(|| todo.get("text"))).and_then(Value::as_str).unwrap_or("");
-        return one_line(&format!("{done}/{} todos done{}", todos.len(), if label.is_empty() { String::new() } else { format!(" · {label}") }));
+        return one_line(&format!("{done}/{} done{}", plural(todos.len(), "todo"), if label.is_empty() { String::new() } else { format!(" · {label}") }));
     }
     let ops = if let Some(ops) = args.get("ops").and_then(Value::as_array) { Some(ops.clone()) }
         else if args.get("op").and_then(Value::as_str).is_some() || args.get("list").and_then(Value::as_array).is_some() || args.get("items").and_then(Value::as_array).is_some() { Some(vec![args.clone()]) }
@@ -663,10 +742,10 @@ pub fn tool_summary(args: &Value, name: &str) -> String {
             let what = op.get("task").or_else(|| op.get("text")).and_then(Value::as_str).unwrap_or("");
             let count = op.get("list").and_then(Value::as_array).map(|phases| phases.iter().map(|phase| phase.get("items").and_then(Value::as_array).map_or(0, Vec::len)).sum()).unwrap_or_else(|| op.get("items").and_then(Value::as_array).map_or(0, Vec::len));
             let text = match kind.as_str() {
-                "init" | "replace" => format!("Planned {count} tasks"),
+                "init" | "replace" => format!("Planned {}", plural(count, "task")),
                 "done" | "complete" => format!("Done: {what}"),
                 "start" | "progress" => format!("Started: {what}"),
-                "add" | "append" => format!("Added {}", if what.is_empty() { format!("{count} tasks") } else { what.to_string() }),
+                "add" | "append" => format!("Added {}", if what.is_empty() { plural(if op.get("items").is_some_and(Value::is_array) { count } else { 1 }, "task") } else { what.to_string() }),
                 _ => if what.is_empty() { kind } else { format!("{kind}: {what}") },
             };
             if merged.last().is_some_and(|prior| prior.starts_with("Done: ") && text.starts_with("Done: ") || prior.starts_with("Started: ") && text.starts_with("Started: ")) {
@@ -677,20 +756,22 @@ pub fn tool_summary(args: &Value, name: &str) -> String {
         }
         return one_line(&merged.join(" · "));
     }
-    let paths = crate::chats::tool_paths(args);
+    let paths = tool_paths(args);
+    // Module names precede one of the module's files: `skill_view(name, file_path)`.
+    if matches!(name, "skill" | "load_skill" | "skill_view") {
+        if let Some(skill) = args.get("name").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) { return one_line(skill); }
+    }
     for key in ["command", "cmd", "script", "code"] { if let Some(text) = args.get(key).and_then(Value::as_str) { return one_line(text); } }
     for key in ["pattern", "query", "glob", "regex", "q"] {
         let Some(text) = args.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty()) else { continue };
         let place = paths.iter().find(|path| !matches!(path.as_str(), "." | "./"));
         return one_line(&place.map_or_else(|| text.to_string(), |place| format!("{text} in {place}")));
     }
-    if matches!(name, "skill" | "load_skill" | "skill_view") {
-        if let Some(skill) = args.get("name").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) { return one_line(skill); }
-    }
     if !paths.is_empty() { return if paths.len() == 1 { paths[0].clone() } else { format!("{} +{}", paths[0], paths.len() - 1) }; }
     for key in ["url", "prompt", "description", "title"] { if let Some(text) = args.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty()) { return one_line(text); } }
     summary_fields(args)
 }
+fn plural(count: usize, word: &str) -> String { format!("{count} {word}{}", if count == 1 { "" } else { "s" }) }
 fn one_line(text: &str) -> String { cut_utf16(&text.split_whitespace().collect::<Vec<_>>().join(" "), 160) }
 
 fn summary_from_raw(call: &Value) -> String {
@@ -709,14 +790,28 @@ fn summary_fields(args: &Value) -> String {
     }).collect::<Vec<_>>();
     cut_utf16(&fields.join(", "), 160)
 }
-fn stringify_args(args: &Value, edit: bool, code: bool) -> String {
+/// Numbers as JavaScript writes them: a whole float (`10000.0`, as Codex's own files have it) is the
+/// integer it stands for, so a call reads the same from either server.
+pub(crate) fn js_numbers(value: &Value) -> std::borrow::Cow<'_, Value> {
+    fn whole(value: &Value) -> Option<i64> { value.as_number().filter(|n| n.is_f64()).and_then(serde_json::Number::as_f64).filter(|n| n.fract() == 0.0 && n.abs() < 9e15).map(|n| n as i64) }
+    fn has(value: &Value) -> bool { match value { Value::Array(list) => list.iter().any(has), Value::Object(map) => map.values().any(has), _ => whole(value).is_some() } }
+    fn fix(value: &mut Value) { match value {
+        Value::Array(list) => list.iter_mut().for_each(fix), Value::Object(map) => map.values_mut().for_each(fix),
+        _ => if let Some(n) = whole(value) { *value = json!(n) },
+    } }
+    if !has(value) { return std::borrow::Cow::Borrowed(value); }
+    let mut value = value.clone();
+    fix(&mut value);
+    std::borrow::Cow::Owned(value)
+}
+pub(crate) fn stringify_args(args: &Value, edit: bool, code: bool) -> String {
     let text = if edit && args.get("input").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty()) { args["input"].as_str().unwrap_or_default().to_string() }
         else if code && args.get("code").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty()) { args["code"].as_str().unwrap_or_default().to_string() }
-        else { match args { Value::String(text) => text.clone(), _ => serde_json::to_string_pretty(args).unwrap_or_default() } };
+        else { match args { Value::String(text) => text.clone(), _ => serde_json::to_string_pretty(&*js_numbers(args)).unwrap_or_default() } };
     bound_text(text, MAX_TOOL_ARGS_CHARS).0
 }
 
-fn output_diff_stat(output: &str) -> Option<(usize, usize)> {
+pub(crate) fn output_diff_stat(output: &str) -> Option<(usize, usize)> {
     let start = output.find("(+")? + 2;
     let text = &output[start..];
     let end = text.find(|ch: char| !ch.is_ascii_digit())?;
@@ -751,46 +846,6 @@ pub(crate) fn render_from_output(name: &str, args: &Value, output: &str) -> Opti
 
 pub(crate) fn strip_render_marker(output: &str) -> String {
     crate::render_token::split_render_marker(output).0
-}
-
-fn job_reports(details: &Value) -> Option<Vec<crate::jobs::BackgroundJob>> {
-    let mut all = details.get("jobs").and_then(Value::as_array).cloned().unwrap_or_default();
-    all.extend(details.get("proc").and_then(|proc| proc.get("jobs")).and_then(Value::as_array).cloned().unwrap_or_default());
-    let jobs = all.iter().filter_map(|row| {
-        let id = row.get("id").or_else(|| row.get("jobId")).and_then(Value::as_str)?;
-        let ended = row.get("endedAt").and_then(Value::as_i64);
-        Some(crate::jobs::BackgroundJob {
-            id: id.to_string(), kind: if row.get("type").and_then(Value::as_str) == Some("task") { "task" } else { "shell" },
-            status: crate::jobs::status_of(row.get("status").or_else(|| row.get("state")).and_then(Value::as_str).unwrap_or("")),
-            label: row.get("label").and_then(Value::as_str).unwrap_or("").to_string(), title: row.get("title").and_then(Value::as_str).map(str::to_string), output: None,
-            started_at: row.get("startedAt").and_then(Value::as_i64), ended_at: ended,
-            exit_code: row.get("exitCode").and_then(Value::as_i64), widget: None, duration_ms: None,
-        })
-    }).collect::<Vec<_>>();
-    (!jobs.is_empty()).then_some(jobs)
-}
-
-struct AgentReport { id: String, status: &'static str, output: Option<String> }
-fn async_reports(text: &str) -> Vec<AgentReport> {
-    let mut out = Vec::new();
-    for part in text.split("<task-result ").skip(1) {
-        let Some((attrs, body)) = part.split_once('>') else { continue };
-        let Some(id) = attr(attrs, "id") else { continue };
-        let status = attr(attrs, "status").unwrap_or("completed");
-        let body = body.split("</task-result>").next().unwrap_or(body);
-        let output = body.split_once("<output>").map(|(_, tail)| tail.split_once("</output>").map(|(text, _)| text).unwrap_or(tail))
-            .or_else(|| body.split_once("<preview").and_then(|(_, tail)| tail.split_once('>').map(|(_, text)| text.split_once("</preview>").map(|(text, _)| text).unwrap_or(text))));
-        out.push(AgentReport { id: id.to_string(), status: agent_status(status), output: output.map(str::trim).filter(|text| !text.is_empty()).map(|text| cut_utf16(text, 12000)) });
-    }
-    out
-}
-fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> { let start = attrs.find(&format!("{name}=\""))? + name.len() + 2; Some(&attrs[start..start + attrs[start..].find('"')?]) }
-fn agent_status(raw: &str) -> &'static str {
-    let raw = raw.to_ascii_lowercase();
-    if raw.contains("fail") || raw.contains("error") { "failed" }
-    else if raw.contains("stop") || raw.contains("cancel") || raw.contains("abort") { "stopped" }
-    else if raw.contains("run") || raw.contains("active") || raw.contains("start") { "running" }
-    else { "done" }
 }
 
 pub(crate) fn extension_message(custom_type: Option<&str>, content: Option<&Value>) -> Option<(String, String, String, bool)> { extension_message_text(custom_type,&text_of(content,false)).map(|(title,text,detail,format)| (title,text,detail,format.as_deref() == Some("markdown"))) }

@@ -330,7 +330,7 @@ fn classify_tail(text: &str, has_tool_result: bool, has_image: bool) -> Option<S
     if trimmed.starts_with("[Request interrupted by user") && trimmed.ends_with(']') { return None; }
     if let Some(command) = tag(trimmed, "command-name") {
         let name = if command.starts_with('/') { command } else { format!("/{command}") };
-        return Some(match tag(trimmed, "command-args") { Some(args) => format!("{name} {args}"), None => name });
+        return Some(match tag(trimmed, "command-args").filter(|args| !args.trim().is_empty()) { Some(args) => format!("{name} {args}"), None => name });
     }
     if tag(trimmed, "local-command-stdout").is_some() { return None; }
     for marker in ["<local-command-caveat>", "<local-command-stderr>", "<system-reminder>"] {
@@ -740,6 +740,8 @@ struct SessionFold {
     tools: HashMap<String, usize>,
     open_message: Option<String>,
     assistant_index: Option<usize>,
+    /// The answer being read and when its first entry was written.
+    answer: (Option<String>, i64),
     next: u64,
 }
 
@@ -753,6 +755,7 @@ impl SessionFold {
         let at = entry.get("timestamp").and_then(timestamp).unwrap_or(0);
         if let Some(prompt) = queued_prompt(entry) {
             self.open_message = None;
+            self.answer = (None, 0);
             self.assistant_index = None;
             let id = self.new_id();
             self.items.push(json_item(id, "user", at, prompt));
@@ -777,20 +780,27 @@ impl SessionFold {
                 if let Some(blocks) = content.as_array() {
                     let results = blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result")).collect::<Vec<_>>();
                     if !results.is_empty() {
+                        self.open_message = None;
+                        self.answer = (None, 0);
+                        self.assistant_index = None;
                         let single = results.len() == 1;
                         for block in results {
                             let Some(call) = block.get("tool_use_id").and_then(Value::as_str) else { continue };
                             // render_html's MCP result carries its page on its last line: the card shows the rest.
-                            let (output, marked) = crate::render_token::split_render_marker(&text_of(block.get("content").unwrap_or(&Value::Null)));
+                            let content = block.get("content").unwrap_or(&Value::Null);
+                            let (output, marked) = crate::render_token::split_render_marker(&text_of(content));
+                            // A picture with no words still says something came back.
+                            let output = if output.is_empty() && image_count(content) > 0 { format!("[{} image{}]", image_count(content), if image_count(content) == 1 { "" } else { "s" }) } else { output };
                             if let Some(index) = self.tools.get(call).copied()
                                 && let Some(item) = self.items.get_mut(index)
                             {
                                 let category = item.get("category").and_then(Value::as_str).unwrap_or("").to_string();
                                 let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
-                                item["output"] = Value::String(output.clone());
+                                let (shown, truncated) = crate::history::bound_text(output.as_str(), 16_000);
+                                item["output"] = Value::String(shown);
+                                item["truncated"] = Value::Bool(truncated);
                                 item["status"] = Value::String(if is_error { "error".to_string() } else { "done".to_string() });
                                 item["endedAt"] = json!(at);
-                                if is_error { item["isError"] = Value::Bool(true); }
                                 if let Some(page) = &marked { item["htmlRender"] = page.clone(); }
                                 // The entry's structured result (an edit's structuredPatch, a Write's
                                 // content) says what the call changed; a single result owns it.
@@ -817,6 +827,7 @@ impl SessionFold {
                 }
                 if let Some(prompt) = classify_user(entry) {
                     self.open_message = None;
+                    self.answer = (None, 0);
                     self.assistant_index = None;
                     // The person's pictures ride on the row: a count the card shows and the
                     // references the browser fetches through /api/images/:id, as the TS fold
@@ -831,35 +842,41 @@ impl SessionFold {
                     self.items.push(item);
                 } else if let Some(stdout) = user_command_output(entry) {
                     self.open_message = None;
+                    self.answer = (None, 0);
                     self.assistant_index = None;
                     let id = self.new_id();
-                    self.items.push(json_item(id, "assistant", at, format!("```text\n{stdout}\n```")));
+                    self.items.push(json!({ "kind": "assistant", "id": id, "text": format!("```text\n{stdout}\n```"), "thinking": "", "streaming": false, "at": at }));
                 }
             }
             "assistant" => {
                 let message_id = entry.get("message").and_then(|message| message.get("id")).and_then(Value::as_str).map(str::to_string);
+                if message_id.is_none() || message_id != self.answer.0 { self.answer = (message_id.clone(), at); }
+                let answered_at = self.answer.1;
+                let model = entry.get("message").and_then(|message| message.get("model")).and_then(Value::as_str).filter(|model| !model.is_empty() && *model != "<synthetic>");
                 let Some(blocks) = entry.get("message").and_then(|message| message.get("content")).and_then(Value::as_array) else { return };
                 for block in blocks {
                     match block.get("type").and_then(Value::as_str).unwrap_or("") {
                         "text" => {
                             let text = block.get("text").and_then(Value::as_str).unwrap_or("");
                             if text.trim().is_empty() { continue; }
-                            let index = self.assistant_at(message_id.as_deref(), at);
+                            let index = self.assistant_at(message_id.as_deref(), model, at);
                             let mut joined = match std::mem::take(&mut self.items[index]["text"]) {
                                 Value::String(text) => text,
                                 _ => String::new(),
                             };
+                            if !joined.is_empty() { joined.push('\n'); }
                             joined.push_str(text);
                             self.items[index]["text"] = Value::String(joined);
                         }
                         "thinking" => {
                             let thinking = block.get("thinking").and_then(Value::as_str).unwrap_or("");
                             if thinking.trim().is_empty() { continue; }
-                            let index = self.assistant_at(message_id.as_deref(), at);
+                            let index = self.assistant_at(message_id.as_deref(), model, at);
                             let mut joined = match std::mem::take(&mut self.items[index]["thinking"]) {
                                 Value::String(text) => text,
                                 _ => String::new(),
                             };
+                            if !joined.is_empty() { joined.push('\n'); }
                             joined.push_str(thinking);
                             self.items[index]["thinking"] = Value::String(joined);
                         }
@@ -868,13 +885,14 @@ impl SessionFold {
                             let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
                             let args = block.get("input").cloned().unwrap_or_else(|| serde_json::json!({}));
                             let category = crate::tool_kind::tool_category(name).as_str().to_string();
-                            let mut item = json_item(call_id.to_string(), "tool", at, String::new());
+                            // Claude writes one entry per block; the calls of one answer are all stamped with its first.
+                            let mut item = json!({ "kind": "tool", "id": call_id, "at": answered_at });
                             item["name"] = Value::String(name.to_string());
                             item["args"] = Value::String(crate::chats::stringify_args(&args));
                             item["status"] = Value::String("running".to_string());
                             item["truncated"] = Value::Bool(false);
                             item["category"] = Value::String(category.clone());
-                            item["summary"] = Value::String(crate::chats::tool_summary(&args));
+                            item["summary"] = Value::String(crate::chats::tool_summary(&args, name));
                             item["paths"] = json!(crate::chats::tool_paths(&args));
                             // An edit's call-side old/new text is the diff a result may refine.
                             if matches!(category.as_str(), "edit" | "write")
@@ -896,12 +914,14 @@ impl SessionFold {
         }
     }
 
-    fn assistant_at(&mut self, message_id: Option<&str>, at: i64) -> usize {
+    fn assistant_at(&mut self, message_id: Option<&str>, model: Option<&str>, at: i64) -> usize {
         if self.open_message.as_deref() == message_id && message_id.is_some()
             && let Some(index) = self.assistant_index
         { return index; }
         let mut item = json_item(self.new_id(), "assistant", at, String::new());
-        item["text"] = Value::String(String::new());
+        item["thinking"] = json!("");
+        item["streaming"] = json!(false);
+        if let Some(model) = model { item["model"] = json!(model); }
         self.items.push(item);
         self.open_message = message_id.map(str::to_string);
         self.assistant_index = Some(self.items.len() - 1);
@@ -1055,7 +1075,7 @@ fn classify_user(entry: &Value) -> Option<String> {
     // A slash command is stored as tags; it reads as the command the person typed.
     if let Some(command) = tag(trimmed, "command-name") {
         let name = if command.starts_with('/') { command } else { format!("/{command}") };
-        return Some(match tag(trimmed, "command-args") {
+        return Some(match tag(trimmed, "command-args").filter(|args| !args.trim().is_empty()) {
             Some(args) => format!("{name} {args}"),
             None => name,
         });
@@ -1125,7 +1145,7 @@ fn text_of(content: &Value) -> String {
             .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
             .filter_map(|block| block.get("text").and_then(Value::as_str))
             .collect::<Vec<_>>()
-            .join(""),
+            .join("\n"),
         _ => String::new(),
     }
 }
@@ -1442,6 +1462,27 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_row_says_what_a_live_one_does() {
+        let mut c = Chain::new();
+        c.user(json!("<command-name>/model</command-name><command-args></command-args>"), json!({}));
+        c.assistant("m1", json!({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "yes"}}));
+        c.user(json!([{"type": "tool_result", "tool_use_id": "t1", "content": "y".repeat(40_000)}]), json!({}));
+        c.assistant("m2", json!({"type": "tool_use", "id": "t2", "name": "Read", "input": {"file_path": "a.png"}}));
+        c.user(json!([{"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "image", "source": {}}]}]), json!({}));
+        c.assistant("m3", json!({"type": "text", "text": "done"}));
+        let last = c.entries.len() - 1;
+        c.entries[last]["message"]["model"] = json!("claude-haiku-5-5");
+        let items = items_of(&c.entries);
+        assert_eq!(items[0]["text"], "/model");
+        let call = |id: &str| items.iter().find(|item| item["id"] == id).expect("the call");
+        assert_eq!(call("t1")["truncated"], true);
+        assert!(call("t1")["output"].as_str().is_some_and(|text| text.len() < 16_100));
+        assert_eq!(call("t2")["output"], "[1 image]");
+        let answer = items.last().expect("the answer");
+        assert_eq!((&answer["model"], &answer["streaming"], &answer["thinking"]), (&json!("claude-haiku-5-5"), &json!(false), &json!("")));
+    }
+
+    #[test]
     fn an_errored_tool_result_reads_as_an_error() {
         let mut c = Chain::new();
         c.assistant("m1", json!({"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "a.ts", "oldText": "a", "newText": "b"}}));
@@ -1449,7 +1490,6 @@ mod tests {
         let items = items_of(&c.entries);
         let tool = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some("t1")).expect("the call");
         assert_eq!(tool.get("status").and_then(Value::as_str), Some("error"));
-        assert_eq!(tool.get("isError").and_then(Value::as_bool), Some(true));
     }
 
     #[test]
@@ -1651,7 +1691,7 @@ mod tests {
             r#"{"type":"assistant","uuid":"u3","parentUuid":"u2","timestamp":"2026-12-06T10:00:02.000Z","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.test.ts"}}]}}"#,
             r#"{"type":"user","uuid":"u4","parentUuid":"u3","timestamp":"2026-12-06T10:00:03.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"3 tests"}]}}"#,
             r#"{"type":"assistant","uuid":"u5","parentUuid":"u4","timestamp":"2026-12-06T10:00:04.000Z","message":{"id":"m1","content":[{"type":"text","text":"One is"}]}}"#,
-            r#"{"type":"assistant","uuid":"u6","parentUuid":"u5","timestamp":"2026-12-06T10:00:05.000Z","message":{"id":"m1","content":[{"type":"text","text":" failing."}]}}"#,
+            r#"{"type":"assistant","uuid":"u6","parentUuid":"u5","timestamp":"2026-12-06T10:00:05.000Z","message":{"id":"m1","content":[{"type":"text","text":"failing."}]}}"#,
         ]);
         let items = session_items(&file);
         let path = std::env::temp_dir().join(format!("awui-claude-history-{}.jsonl", rand::random::<u64>()));
@@ -1659,9 +1699,10 @@ mod tests {
         assert_eq!(session_items_file(&path).unwrap(), items);
         let _ = std::fs::remove_file(path);
         let kinds: Vec<&str> = items.iter().filter_map(|item| item.get("kind").and_then(|k| k.as_str())).collect();
-        assert_eq!(kinds, vec!["user", "assistant", "tool"], "items were {items:?}");
+        assert_eq!(kinds, vec!["user", "assistant", "tool", "assistant"], "items were {items:?}");
         assert_eq!(items[0].get("text").and_then(|t| t.as_str()), Some("fix the tests"));
-        assert_eq!(items[1].get("text").and_then(|t| t.as_str()), Some("One is failing."));
+        // What it said after the result is a row of its own, under the call.
+        assert_eq!(items[3].get("text").and_then(|t| t.as_str()), Some("One is\nfailing."));
         assert_eq!(items[1].get("thinking").and_then(|t| t.as_str()), Some("look first"));
         assert_eq!(items[2].get("name").and_then(|n| n.as_str()), Some("Read"));
         assert_eq!(items[2].get("output").and_then(|o| o.as_str()), Some("3 tests"));

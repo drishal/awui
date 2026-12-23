@@ -90,8 +90,14 @@ pub fn remember_image(mime_type: &str, base64: &str) -> Option<Value> {
     {
         return Some(json!({ "id": id, "mimeType": mime_type }));
     }
-    let bytes = decode_base64(base64)?;
-    if bytes.is_empty() {
+    let reference = remember_bytes(mime_type, decode_base64(base64)?)?;
+    if let Some(id) = reference.get("id").and_then(Value::as_str) { text_memo_put(text_key, id.to_string()); }
+    Some(reference)
+}
+
+/// Keep a picture already read as bytes (omp stores a session's pictures as files beside it).
+pub fn remember_bytes(mime_type: &str, bytes: Vec<u8>) -> Option<Value> {
+    if bytes.is_empty() || !allowed(mime_type) {
         return None;
     }
     let digest = Sha256::digest(&bytes);
@@ -110,7 +116,6 @@ pub fn remember_image(mime_type: &str, base64: &str) -> Option<Value> {
             );
         }
     }
-    text_memo_put(text_key, id.clone());
     Some(json!({ "id": id, "mimeType": mime_type }))
 }
 

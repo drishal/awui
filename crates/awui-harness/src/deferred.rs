@@ -66,6 +66,30 @@ impl LiveChat for DeferredChat {
     fn pin_account(&self, index: u32) -> Result<(), String> { self.wait(); self.chat.pin_account(index) }
     fn rewind(&self, turn: u64, text: String) -> bool { self.wait(); self.chat.rewind(turn,text) }
     fn history(&self) -> Vec<Value> { self.wait(); self.chat.history() }
+    fn follow_up(&self, text: String) -> bool { self.wait(); self.chat.follow_up(text) }
+    fn set_permission_mode(&self, mode: &str) -> bool { self.wait(); self.chat.set_permission_mode(mode) }
+    fn subagent_transcript(&self, parent: &str, child: &str) -> Option<Vec<Value>> { self.chat.subagent_transcript(parent, child) }
+    fn subagent_file(&self, run: &Value) -> Option<std::path::PathBuf> { self.chat.subagent_file(run) }
+    fn tool_kind(&self, tool_call_id: &str) -> Option<&'static str> { self.chat.tool_kind(tool_call_id) }
     fn raw_tool_names(&self) -> bool { self.chat.raw_tool_names() }
     fn dispose(&self) { self.chat.dispose(); }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A method the trait answers by default and this wrapper forgets is silently off for every
+    /// harness opened through it, so each one the trait gains must be forwarded here.
+    #[test]
+    fn every_chat_method_reaches_the_chat_behind_it() {
+        fn names(source: &str) -> Vec<&str> {
+            source.lines().filter_map(|line| line.strip_prefix("    fn ")).map(|line| &line[..line.find(['(', '<']).unwrap_or(line.len())]).collect()
+        }
+        fn body<'a>(source: &'a str, from: &str) -> &'a str {
+            let source = &source[source.find(from).unwrap()..];
+            &source[..source.find("\n}").unwrap()]
+        }
+        let forwarded = names(body(include_str!("deferred.rs"), "impl LiveChat for DeferredChat"));
+        let missing: Vec<_> = names(body(include_str!("types.rs"), "pub trait LiveChat")).into_iter().filter(|name| !forwarded.contains(name)).collect();
+        assert!(missing.is_empty(), "DeferredChat does not forward {missing:?}");
+    }
 }

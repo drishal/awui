@@ -65,45 +65,47 @@ impl ToolDiff {
     }
 }
 
-/// A harness's own numbered diff (Pi's `details.diff`): ` 9 text`, `-11 old`, `+11 new`,
-/// and `...` for a folded stretch. The numbers are the file's own, so the card keeps them.
-pub fn details_diff(details: &Value) -> Option<ToolDiff> {
-    let text = details.get("diff").and_then(Value::as_str)?;
-    let mut lines = Vec::new();
-    let mut added = 0usize;
-    let mut removed = 0usize;
-    for raw in text.lines() {
-        let trimmed = raw.trim_end();
-        if trimmed.trim() == "..." {
+/// A harness's own numbered diff (Pi's and omp's `details.diff`): ` 9 text`, `-11|old`, `+11 new`,
+/// and `...` for a folded stretch. The numbers are the file's own, so the card keeps them; exactly one
+/// separator after the number belongs to the format, and the rest is the line as the file has it.
+fn parse_numbered(text: &str) -> Option<ToolDiff> {
+    let mut lines: Vec<DiffLine> = Vec::new();
+    for raw in text.split('\n') {
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        if let Some(line) = numbered_line(raw) {
+            lines.push(line);
+        } else if matches!(raw.trim(), "" | "...") && lines.last().is_some_and(|line| line.kind != "gap") {
             lines.push(DiffLine { kind: "gap", text: String::new(), line: None });
-            continue;
         }
-        let (kind, rest) = if let Some(rest) = trimmed.strip_prefix('+') {
-            (("add"), rest)
-        } else if let Some(rest) = trimmed.strip_prefix('-') {
-            (("del"), rest)
-        } else {
-            (("ctx"), trimmed.trim_start())
-        };
-        let rest = rest.trim_start();
-        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if digits.is_empty() {
-            continue;
-        }
-        let line = digits.parse::<u32>().ok();
-        let tail = &rest[digits.len()..];
-        let content = tail.strip_prefix(' ').unwrap_or(tail).to_string();
-        match kind {
-            "add" => added += 1,
-            "del" => removed += 1,
-            _ => {}
-        }
-        lines.push(DiffLine { kind, text: content, line });
     }
-    if lines.is_empty() {
-        return None;
+    while lines.last().is_some_and(|line| line.kind == "gap") {
+        lines.pop();
     }
-    Some(ToolDiff { lines, added, removed })
+    finish(lines)
+}
+
+fn numbered_line(raw: &str) -> Option<DiffLine> {
+    let kind = match raw.chars().next()? { '+' => "add", '-' => "del", ' ' => "ctx", _ => return None };
+    let rest = raw[1..].trim_start();
+    let body = rest.trim_start_matches(|ch: char| ch.is_ascii_digit());
+    let line = rest[..rest.len() - body.len()].parse().ok()?;
+    let mut after = body.chars();
+    match after.next() {
+        None | Some('|') => {}
+        Some(ch) if ch.is_whitespace() => {}
+        Some(_) => return None,
+    }
+    Some(DiffLine { kind, text: after.as_str().to_string(), line: Some(line) })
+}
+
+/// The numbered diff a result's details carry.
+pub fn details_diff(details: &Value) -> Option<ToolDiff> {
+    parse_numbered(details.get("diff").and_then(Value::as_str)?)
+}
+
+/// A hashline insert's own numbered lines: its `patch` is that shape and names no file.
+pub fn insert_diff(details: &Value) -> Option<ToolDiff> {
+    parse_numbered(details.get("patch").and_then(Value::as_str)?)
 }
 
 /// A file's lines: a trailing newline ends the last line, it does not start an empty one.
@@ -365,14 +367,63 @@ pub fn parse_file_changes(changes: &[Value]) -> Option<ToolDiff> {
     finish(lines)
 }
 
-/// Codex's combined `*** Begin Patch` argument follows the same unified hunk grammar. Its
-/// Update/Add/Delete file headers are retained alongside the line counts.
+/// A patch a call's own arguments carry: a unified body, or the `input` block omp and Codex edit with.
 fn args_patch(args: &Value) -> Option<ToolDiff> {
-    if let Some(text) = ["diff", "patch", "unifiedDiff"].into_iter().find_map(|key| args.get(key).and_then(Value::as_str))
-        && text.contains('\n')
-        && let Some(diff) = unified_diff(text)
-    { return Some(diff); }
-    unified_diff(args.get("input")?.as_str()?)
+    ["diff", "patch", "unifiedDiff"].into_iter().filter_map(|key| args.get(key).and_then(Value::as_str))
+        .filter(|text| text.contains('\n')).find_map(unified_diff)
+        .or_else(|| parse_patch_block(args.get("input")?.as_str()?))
+}
+
+/// omp's and Codex's patch block: `[path#hash]` or `*** Update File: path` names a file, `@@` a place in
+/// it, and `+`, `-`, `~` or a space each start a line. The block says no line numbers, so none are drawn.
+fn parse_patch_block(input: &str) -> Option<ToolDiff> {
+    if !input.contains("*** Begin Patch") && !input.lines().any(|line| crate::history::hashline_path(line).is_some()) { return None; }
+    let mut lines = Vec::new();
+    for raw in input.lines() {
+        if raw.is_empty() || raw.starts_with("*** Begin Patch") || raw.starts_with("*** End Patch") { continue; }
+        let (kind, text) = match raw.as_bytes()[0] {
+            b'+' => ("add", &raw[1..]),
+            b'-' => ("del", &raw[1..]),
+            b'~' | b' ' => ("ctx", &raw[1..]),
+            _ => {
+                let file = ["*** Update File: ", "*** Add File: ", "*** Delete File: "].into_iter().find_map(|lead| raw.strip_prefix(lead));
+                ("hunk", file.or_else(|| crate::history::hashline_path(raw)).unwrap_or_else(|| raw.strip_prefix("@@").map_or(raw, str::trim_start)))
+            }
+        };
+        lines.push(DiffLine { kind, text: text.to_string(), line: None });
+    }
+    finish(lines)
+}
+
+/// The edits a script's result says it ran (omp's `eval`, Pi's codemode): each call's own diff under its file.
+fn calls_diff(details: &Value) -> Option<ToolDiff> {
+    let (mut lines, mut added, mut removed) = (Vec::new(), 0, 0);
+    for (args, diff) in changing_calls(details) {
+        if !lines.is_empty() { lines.push(DiffLine { kind: "gap", text: String::new(), line: None }); }
+        if let Some(path) = first_string(&args, &["path", "file_path", "filePath"]).filter(|path| !path.is_empty()) {
+            lines.push(DiffLine { kind: "hunk", text: path, line: None });
+        }
+        added += diff.added;
+        removed += diff.removed;
+        lines.extend(diff.lines);
+    }
+    finish(lines).map(|diff| ToolDiff { added, removed, ..diff })
+}
+
+fn changing_calls(details: &Value) -> impl Iterator<Item = (Value, ToolDiff)> {
+    details.get("calls").and_then(Value::as_array).into_iter().flatten().filter_map(|call| {
+        let args = match call.get("args").or_else(|| call.get("arguments"))? {
+            Value::String(text) => serde_json::from_str(text).ok()?,
+            args => args.clone(),
+        };
+        let diff = args_diff(&args)?;
+        Some((args, diff))
+    })
+}
+
+/// The files those calls changed: the script's own arguments name none.
+pub fn call_paths(details: &Value) -> Vec<String> {
+    changing_calls(details).flat_map(|(args, _)| crate::history::tool_paths(&args)).collect()
 }
 
 /// A result's own structured diff takes precedence over the patch a call requested.
@@ -380,10 +431,6 @@ pub fn result_diff(details: &Value, output: &str) -> Option<ToolDiff> {
     if let Some(object) = details.as_object() {
         if let Some(text) = object.get("diff").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) {
             if let Some(diff) = details_diff(&json!({ "diff": text })).or_else(|| unified_diff(text)) { return Some(diff); }
-        }
-        // A hashline insert calls this field `patch`; it has the same numbered shape.
-        if let Some(text) = object.get("patch").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) {
-            if let Some(diff) = details_diff(&json!({ "diff": text })) { return Some(diff); }
         }
         if let Some(changes) = object.get("changes").and_then(Value::as_array).filter(|changes| !changes.is_empty())
             && let Some(diff) = parse_file_changes(changes)
@@ -398,6 +445,7 @@ pub fn result_diff(details: &Value, output: &str) -> Option<ToolDiff> {
             && let Some(content) = object.get("content").and_then(Value::as_str)
             && let Some(diff) = all_added(content)
         { return Some(diff); }
+        if let Some(diff) = calls_diff(details) { return Some(diff); }
     }
     let trimmed = output.trim_start();
     if trimmed.starts_with('{') && trimmed.contains("\"diff\"")
@@ -456,10 +504,8 @@ fn all_added(content: &str) -> Option<ToolDiff> {
 
 /// The diff a call's own arguments describe, or `None` when they say nothing changed.
 ///
-/// Two shapes are not read here and are left to the caller's text result: a unified patch
-/// body (`diff`/`patch`/`unifiedDiff`) and omp's `*** Begin Patch` block. `parseUnified`
-/// is a separate module in the reference and is not ported yet, so guessing at a patch
-/// here would draw rows a reader cannot trust.
+/// A patch the call wrote comes first, then old and new text, an insert, a list of edits, and
+/// last a whole new file.
 pub fn args_diff(args: &Value) -> Option<ToolDiff> {
     if !args.is_object() {
         return None;
@@ -490,10 +536,6 @@ pub fn args_diff(args: &Value) -> Option<ToolDiff> {
             None,
         )));
     }
-    if let Some(input) = args.get("input").and_then(Value::as_str)
-        && input.contains("*** Begin Patch")
-        && let Some(diff) = unified_diff(input)
-    { return Some(diff); }
     // An edit may carry several changes; each becomes its own stretch, told apart by a gap.
     if let Some(edits) = args.get("edits").and_then(Value::as_array) {
         let mut lines: Vec<DiffLine> = Vec::new();

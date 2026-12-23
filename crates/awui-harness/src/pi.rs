@@ -21,6 +21,8 @@ pub struct PiChat {
     rpc: Arc<PiRpc>,
     fold: Arc<Mutex<crate::pi_events::PiFold>>,
     omp: bool,
+    /// The folder this harness keeps sessions under, to find a subagent's transcript beside its parent's.
+    sessions: Option<PathBuf>,
     pub(crate) events: tokio::sync::mpsc::UnboundedSender<HarnessEvent>,
     pub(crate) ready: Arc<(Mutex<bool>,std::sync::Condvar)>,
 }
@@ -63,6 +65,11 @@ impl PiChat {
 }
 
 impl LiveChat for PiChat {
+    fn subagent_file(&self, run: &Value) -> Option<PathBuf> {
+        let root = self.sessions.as_deref()?;
+        let session = crate::pi_sessions::session_file(root, &self.native_id())?;
+        if self.omp { crate::subagents::omp_run_file(&session, root, run) } else { crate::subagents::pi_run_file(&session, run) }
+    }
     fn native_id(&self) -> String { self.fold.lock().map(|fold| fold.session.clone()).unwrap_or_default() }
     fn prompt(&self, text: String, source: Option<&'static str>) { self.prompt_with_images(text,source,Vec::new()) }
     fn prompt_with_images(&self, text: String, _source: Option<&'static str>, images: Vec<Value>) {
@@ -526,7 +533,7 @@ impl PiAdapter {
         let sender_events = tokio::sync::mpsc::unbounded_channel();
         let _ = sender_events.0.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: reason });
         let _ = sender_events.0.send(HarnessEvent::Settled);
-        let chat = PiChat { rpc: PiRpc::detached(), fold:Arc::new(Mutex::new(crate::pi_events::PiFold::default())),omp:self.is_omp(),events:sender_events.0.clone(),ready:Arc::new((Mutex::new(false),std::sync::Condvar::new())) };
+        let chat = PiChat { rpc: PiRpc::detached(), fold:Arc::new(Mutex::new(crate::pi_events::PiFold::default())),omp:self.is_omp(),sessions:self.session_root(),events:sender_events.0.clone(),ready:Arc::new((Mutex::new(false),std::sync::Condvar::new())) };
         (Box::new(chat),sender_events.1)
     }
 }
@@ -642,7 +649,7 @@ impl Adapter for PiAdapter {
         if let Some(cached) = crate::transcript_cache::get(&file) { return cached.items; }
         let stamp = crate::transcript_cache::stamp(&file);
         // A failed read is not an empty session, so it is never kept as one.
-        let Ok(items) = crate::pi_sessions::session_items_file(&file) else { return Vec::new() };
+        let Ok(items) = (if self.is_omp() { crate::pi_sessions::omp_session_items_file(&file) } else { crate::pi_sessions::session_items_file(&file) }) else { return Vec::new() };
         if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, items.clone(), None); }
         items
     }
@@ -704,11 +711,11 @@ impl Adapter for PiAdapter {
         let fold = Arc::new(Mutex::new(fold_state));
         let (events,rx) = tokio::sync::mpsc::unbounded_channel();
         self.spawn_reader(&rpc,stdout,&fold,events.clone());
-        let chat = Arc::new(PiChat { rpc:Arc::clone(&rpc),fold:Arc::clone(&fold),omp:self.is_omp(),events:events.clone(),ready:Arc::clone(&ready) });
+        let chat = Arc::new(PiChat { rpc:Arc::clone(&rpc),fold:Arc::clone(&fold),omp:self.is_omp(),sessions:self.session_root(),events:events.clone(),ready:Arc::clone(&ready) });
         let deferred = options.deferred;
         let (ready_tx,ready_rx) = std::sync::mpsc::channel();
         std::thread::spawn({
-            let chat = Arc::new(PiChat{rpc:Arc::clone(&rpc),fold:Arc::clone(&fold),omp:self.is_omp(),events:events.clone(),ready:ready.clone()});
+            let chat = Arc::new(PiChat{rpc:Arc::clone(&rpc),fold:Arc::clone(&fold),omp:self.is_omp(),sessions:self.session_root(),events:events.clone(),ready:ready.clone()});
             let events = events.clone();
             let reopen = (self.is_omp() && resume.is_some()).then(|| Reopen { adapter:self.launcher(),args,env,cwd:cwd.to_path_buf() });
             move || {
@@ -1042,7 +1049,7 @@ mod tests {
             let omp = base == "omp";
             let reader_events = events.clone();
             std::thread::spawn(move||crate::pi_rpc::read_records(stdout,answers,omp,|_|Vec::new(),reader_events));
-            let chat = PiChat { rpc,fold:Arc::new(Mutex::new(crate::pi_events::PiFold::default())),omp,events,ready:Arc::new((Mutex::new(false),std::sync::Condvar::new())) };
+            let chat = PiChat { rpc,fold:Arc::new(Mutex::new(crate::pi_events::PiFold::default())),omp,sessions:None,events,ready:Arc::new((Mutex::new(false),std::sync::Condvar::new())) };
             let image = json!({"type":"image","data":PNG,"mimeType":"image/png"});
             chat.prompt_with_images("prompt".into(),None,vec![image.clone()]);
             assert!(chat.steer_with_images("steer".into(),vec![image.clone()]));

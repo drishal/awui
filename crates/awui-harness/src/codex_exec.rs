@@ -160,7 +160,7 @@ pub fn calls(source: &str) -> Value {
             continue;
         }
         if ["text", "store", "load", "image", "audio", "generatedImage", "notify", "exit", "yield_control"].contains(&name) { continue; }
-        let args = parsed.value;
+        let args = crate::history::js_numbers(&parsed.value).into_owned();
         let summary = tool_summary(&args, name);
         rows.push(json!({
             "id": format!("exec:{}", rows.len() + 1), "name": name,

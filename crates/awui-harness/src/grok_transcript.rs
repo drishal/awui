@@ -343,7 +343,7 @@ impl GrokSubagentBook {
 
 fn tool_item(id:&str,name:&str,args:&Value,at:i64) -> Value {
     let category = crate::tool_kind::tool_category(name).as_str();
-    let mut item=json!({"kind":"tool","id":format!("t:{id}"),"name":name,"args":crate::chats::stringify_args(args),"status":"running","output":"","truncated":false,"category":category,"summary":crate::chats::tool_summary(args),"paths":crate::chats::tool_paths(args),"at":at});
+    let mut item=json!({"kind":"tool","id":format!("t:{id}"),"name":name,"args":crate::chats::stringify_args(args),"status":"running","output":"","truncated":false,"category":category,"summary":crate::chats::tool_summary(args, name),"paths":crate::chats::tool_paths(args),"at":at});
     if matches!(category,"edit" | "write") { item["diff"] = Value::Null; item["diffStat"] = Value::Null; }
     item
 }
