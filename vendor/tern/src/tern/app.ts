@@ -29,6 +29,7 @@ import { isDenial } from "../shared/approval.js";
 import { applyEdit, draftState, editKey, insert, lineStep, moveTo, setText, undo as undoDraft, type Draft, type DraftState } from "./draft.js";
 import { conversation, firstFailedCall, headNode, PAGE_ID, PAGE_KEY, plural, TURN_WINDOW } from "./view.js";
 import { clearSession, CLEAR_STATUS, newsStands, programStatus, sessionReport } from "./status.js";
+import { trayCards, type TrayCard } from "./tray.js";
 import { ANSWER_ID, dock, EDITOR_ID, inputReady } from "./dock.js";
 import { AT_CARET, filterItems, groupPalette, menuNode, moveSelection, sessionRows, SHEETS, type Menu, type MenuItem, type MenuKind } from "./overlays.js";
 import { stepRange, USAGE_SCROLL_ID, usageNode, type UsageScreen } from "./usage.js";
@@ -173,6 +174,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
     let compactedTimer: ReturnType<typeof setTimeout> | undefined;
     let recall: Recall | null = null;
     let lastEsc = 0;
+    let lastLeft = 0;
     let lastCtrlC = 0;
     let noticeN = 0;
     let closed = false;
@@ -313,6 +315,10 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
     createEffect(() => surface.stylesheet("awui", stylesheet(app.boot()?.ui.chatWidth ?? null, sidebarShown() ? "open" : "rail")));
     // Tern's appearance (a `theme` event when it switches): a theme file's scheme is used only in its own.
     const [dark, setDark] = createSignal(session.caps.dark);
+    // Counts the times ← ← asked for the tray: each new value moves the keyboard into its cards.
+    const [trayAsks, setTrayAsks] = createSignal(0);
+    // Another terminal attached to this pane may draw less: Tern then takes a feature back.
+    const [hasTray, setHasTray] = createSignal(session.caps.features.includes("tray"));
     createEffect(() => {
       const h = harness();
       surface.stylesheet("awui-theme", themeSheet(app.theme(), accentOf(app.theme(), h?.accent), opts.polarity, dark()));
@@ -1537,6 +1543,21 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       app.server.call<{ threads: ReviewThread[] }>(`/api/chats/${c.chatId}/review-threads`).then((r) => setRailThreads(r.threads), () => setRailThreads([]));
     };
 
+    /** Open a tray card: a worker's sheet, or the call that started the work. */
+    const openCard = (card: TrayCard) => (card.target.kind === "task" ? openDelegated(card.target.taskId) : revealCall(card.target.toolId));
+
+    /** Show the call that started a run or a job, its fold opened. */
+    const revealCall = (toolId: string) => {
+      const c = shownChat();
+      const turns = c ? buildTurns(c.items, c.status, c.runStartedAt) : [];
+      const place = toolPlace(turns, toolId, PAGE_ID);
+      if (!place) return say("That call is no longer in this chat's transcript");
+      // The fold and the turn's place in the window are drawn first: the reveal follows that frame.
+      setShown((n) => Math.max(n, turns.length - place.turn));
+      setFolds((map) => new Map(map).set(place.fold, true));
+      surface.reveal(place.row, "start");
+    };
+
     /** Open what a rail row is about: a worker's review, a call's turn, a comment, a chat, the context panel. */
     const pickRail = (entry: RailEntry) => {
       const row = entry.row;
@@ -1545,16 +1566,8 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       switch (row.target.kind) {
         case "chat":
           return void app.openChat(row.target.chatId);
-        case "tool": {
-          const c = shownChat();
-          const place = c ? toolPlace(buildTurns(c.items, c.status, c.runStartedAt), row.target.toolId, PAGE_ID) : null;
-          if (!place) return say("That call is no longer in this chat's transcript");
-          // The fold and the turn's place in the window are drawn first: the reveal follows that frame.
-          setShown((n) => Math.max(n, buildTurns(c?.items ?? [], c?.status ?? "idle").length - place.turn));
-          setFolds((map) => new Map(map).set(place.fold, true));
-          surface.reveal(place.row, "start");
-          return;
-        }
+        case "tool":
+          return revealCall(row.target.toolId);
         case "review":
           return say("Review comments open in the browser or atui: the threads are the server's, so both see the same ones");
         case "race":
@@ -1993,6 +2006,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
         answer: answer().draft,
         denying: denying(),
         leader: leader(),
+        tray: hasTray() ? { cards: c ? trayCards(c, Date.now(), harnessName) : [], away: delegated() !== null, asks: trayAsks(), age: ageOf, open: openCard, openAll: openRail } : null,
         todosOpen: todosOpen(),
         on: {
           toggleTodos: setTodosOpen,
@@ -2226,7 +2240,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
 
       return {
         main: ui.col(ui.col({ key: PAGE_KEY, role: "awui.page" }, main)),
-        dock: ui.col(dockNode),
+        dock: dockNode,
         layer: ui.col({ key: "layer", role: "awui.layer" }, layer),
       };
     };
@@ -2516,6 +2530,16 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
         if (blank) return setDraft((s) => ({ ...s, draft: { text: d.text, cursor: blank.end, anchor: blank.start } }));
         return;
       }
+      // ← ← in an empty composer goes into the tray. Tern reads the pair itself only while nothing is on the layer, and the
+      // sidebar lives there.
+      if (name === "left" && !ctrl && !alt && !shift && draft().draft.text === "" && hasTray()) {
+        if (now - lastLeft >= DOUBLE_MS) lastLeft = now;
+        else {
+          lastLeft = 0;
+          setTrayAsks((n) => n + 1);
+        }
+        return;
+      }
       const next = editKey(draft(), key);
       if (next) {
         // Typing into a recalled prompt makes it a draft: the walk ends there.
@@ -2562,6 +2586,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
               giveBack(input.key, before);
             }
             else if (input.event.ev === "theme") setDark(input.event.dark);
+            else if (input.event.ev === "features") setHasTray(session.caps.features.includes("tray"));
             else if (input.event.ev === "resize") {
               const before = paneCols() >= SIDEBAR_AUTO_FOLD;
               setPaneCols(input.event.cols);

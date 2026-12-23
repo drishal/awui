@@ -14,12 +14,13 @@ import { accountName, tokens, windowLabel } from "../atui/format.js";
 import { optionsOf } from "../atui/requests.js";
 import type { Connection } from "../atui/client.js";
 import { selection, type Draft } from "./draft.js";
+import { trayNodes, type TrayCx } from "./tray.js";
 import { draftSize } from "../web/token-estimate.js";
 
 /** The editor's node id, for focus and caret-anchored menus. */
 export const EDITOR_ID = "dock.d.comp.ed";
 /** A text question's input. */
-export const ANSWER_ID = "dock.d.req.in";
+export const ANSWER_ID = "dock.u.req.in";
 
 /**
  * Whether the client can take input for a real screen, which is when the editor stops asking Tern to hold what
@@ -61,6 +62,8 @@ export interface DockCx {
   handingOff: string | null;
   /** A model is writing the summary: the strip offers Stop (and Esc does it). */
   handoffWriting: boolean;
+  /** The running work's cards, where the terminal has a tray for them; null elsewhere. */
+  tray: TrayCx | null;
   /** The todo card is open (it starts open, as the web UI's does). */
   todosOpen: boolean;
   on: {
@@ -432,19 +435,25 @@ function statusNode(cx: DockCx): Node {
   );
 }
 
-/** The dock's content. */
+/**
+ * The dock: what waits over the composer (a request, the queue, the todos, git), then the composer with its strip. They are
+ * two blocks because Tern's tray joins a composer only as the dock's own child, between the two; nested in one block with
+ * them it is drawn once and then never folds or opens again.
+ */
 export function dock(cx: DockCx): Node {
   const chat = cx.chat;
   const request = chat?.pending[0];
   return ui.col(
-    // A layout transition with one moving part, the request: answered, it fades out over the composer it came from instead of
-    // vanishing. It is always the dock's top card; one below it would glide the wrong way, since the dock grows upward.
-    { key: "d", role: "awui.dock", transition: "layout", transitionMs: 160 },
-    request ? requestNode(request, cx) : null,
-    chat ? queueNode(chat, cx) : null,
-    chat && chat.todos.length > 0 ? todosNode(chat, cx) : null,
-    cx.git ? gitNode(cx.git) : null,
-    composerNode(cx),
-    statusNode(cx),
+    ui.col(
+      // A layout transition with one moving part, the request: answered, it fades out over the composer it came from instead of
+      // vanishing. It is always the dock's top card; one below it would glide the wrong way, since the dock grows upward.
+      { key: "u", role: "awui.dock", transition: "layout", transitionMs: 160 },
+      request ? requestNode(request, cx) : null,
+      chat ? queueNode(chat, cx) : null,
+      chat && chat.todos.length > 0 ? todosNode(chat, cx) : null,
+      cx.git ? gitNode(cx.git) : null,
+    ),
+    ...(cx.tray ? trayNodes(cx.tray) : []),
+    ui.col({ key: "d", role: "awui.dock-end" }, composerNode(cx), statusNode(cx)),
   );
 }

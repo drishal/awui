@@ -69,7 +69,7 @@ export function themeSheet(theme: Theme, harness: string, polarity: "dark" | "li
         `--sf-c-orange: ${scheme.orange}`,
       ]
     : [];
-  return scoped(`[data-role='awui.page'], [data-role='awui.dock'], [data-role='awui.layer'], [data-role='awui.sidebar'], [data-role='awui.side-rail'], .pk-sheet { ${[...own, ...vars].join("; ")}; }`);
+  return scoped(`[data-role='awui.page'], [data-role='awui.dock'], [data-role='awui.dock-end'], [data-role='awui.layer'], [data-role='awui.sidebar'], [data-role='awui.side-rail'], .pk-sheet { ${[...own, ...vars].join("; ")}; }`);
 }
 
 /** A colour that follows the theme sheet's harness colour, mixed into the pane's ink. */
@@ -118,6 +118,8 @@ const KEYFRAMES = `@keyframes awui-rise { from { opacity: 0; transform: translat
 
 /** The space between the pane's edge and the page or dock: 18px on a small pane, growing with its width to 44px. */
 const GUTTER = "clamp(18px, 4vw, 44px)";
+/** From the dock's edge to its cards: the page's gutter, and a little more. */
+const DOCK_INSET = `(${GUTTER} + 6px)`;
 
 /**
  * Beside the sidebar (or its folded rail), the page and the dock take the rest of the pane: each is as wide as what
@@ -128,7 +130,9 @@ function besideSidebar(width: number, pageCap: string, dockCap: string): string 
   const side = `${width}px`;
   const rule = (role: string, max: string) =>
     `[data-role='${role}'] { width: calc(100% - ${side}) !important; margin-left: calc(${side} + max(0px, (100% - ${side} - ${max}) / 2)) !important; margin-right: auto !important; }\n`;
-  return rule("awui.page", pageCap) + rule("awui.dock", dockCap);
+  // The tray and the row its dots hang in are the dock's own children, so they are placed as the composer's card is.
+  const card = `[data-role='omp.tray'], [data-role='omp.hud.activity'] { width: calc(min(100% - ${side}, ${dockCap}) - 2 * ${DOCK_INSET}) !important; margin-left: calc(${side} + max(0px, (100% - ${side} - ${dockCap}) / 2) + ${DOCK_INSET}) !important; margin-right: auto !important; }\n`;
+  return rule("awui.page", pageCap) + rule("awui.dock", dockCap) + rule("awui.dock-end", dockCap) + card;
 }
 
 /**
@@ -154,12 +158,29 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
  * Markdown's headings and code take the pane's ink, as the web UI's do, not the accent and green of the omp
  * theme tokens Tern reads them from (a plan's "## Plan" read as a link).
  */
-[data-role='awui.page'], [data-role='awui.dock'] { --omp-mdHeading: var(--t1); --omp-mdCode: var(--t1); --omp-mdCodeBlock: var(--t2); }
+[data-role='awui.page'], [data-role='awui.dock'], [data-role='awui.dock-end'] { --omp-mdHeading: var(--t1); --omp-mdCode: var(--t1); --omp-mdCodeBlock: var(--t2); }
 /*
  * The dock floats over the conversation as it scrolls: a solid backdrop (blurred too, for a translucent
  * window whose background is itself see-through) so what scrolls under it never shows through its cards.
  */
-[data-role='awui.dock'] { width: 100%; max-width: ${cap(dock)}; margin: 0 auto; padding-left: calc(${GUTTER} + 6px); padding-right: calc(${GUTTER} + 6px); font-family: var(--sans); gap: 8px; padding-top: 6px; background: ${SOLID}; backdrop-filter: blur(24px); position: relative; }
+[data-role='awui.dock'], [data-role='awui.dock-end'] { width: 100%; max-width: ${cap(dock)}; margin: 0 auto; padding-left: calc${DOCK_INSET}; padding-right: calc${DOCK_INSET}; font-family: var(--sans); gap: 8px; position: relative; }
+/* Tern's dock leaves 4px between its children: taken back here, so the backdrop has no slit a scrolling line shows through. */
+[data-role='awui.dock'] { padding-top: 6px; padding-bottom: 8px; margin-bottom: -4px; background: ${SOLID}; backdrop-filter: blur(24px); }
+[data-role='awui.dock']:not(:has(> *)) { padding-bottom: 0; }
+/* The tray is tucked behind the composer's top, so the composer's block starts clear and the block above backs its corners. */
+[data-role='awui.dock-end'] { background: linear-gradient(to bottom, transparent 20px, ${SOLID} 20px); }
+[data-role='awui.dock']::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 24px; pointer-events: none; background: ${SOLID}; }
+[data-role='omp.tray'], [data-role='omp.hud.activity'] { width: calc(min(100%, ${cap(dock)}) - 2 * ${DOCK_INSET}); margin-left: auto; margin-right: auto; }
+/* Joined to the composer as Tern joins it to omp's (ours is not one Tern knows, so it closes the tray on its own bottom), and
+   without the lane it keeps on the left for the way back from a viewed agent, which has no use here. */
+[data-role='omp.tray']:not(.tier-dots) { margin-bottom: -20px !important; padding-bottom: 16px !important; border-radius: 16px 16px 0 0 !important; }
+[data-role='omp.tray'] .sf-tray-cards { --sf-tray-main-w: 0px !important; }
+[data-role='omp.tray'] .sf-tray-main { display: none !important; }
+[data-role='omp.tray'].tier-dots { margin-bottom: -4px !important; }
+/* The row under the folded tray's dots: there only while they are. */
+[data-role='omp.hud.activity'] { position: relative; padding: 0 14px 4px; font-size: 13px; font-family: var(--sans); }
+[data-role='omp.hud.activity'] > .sf-tray-dots { order: 1; }
+[data-role='omp.hud.activity']:not(.sf-tray-dotted) { display: none !important; }
 /* A row scrolling under the dock used to be sliced by its hard top edge, so a half-drawn line sat just above the card. A short fade
    of the page colour above the edge lets it dissolve instead. */
 [data-role='awui.dock']::before { content: ''; position: absolute; left: 0; right: 0; top: -9px; height: 9px; pointer-events: none; background: linear-gradient(to bottom, transparent, ${SOLID}); }
@@ -451,7 +472,7 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 /* A run breathes the harness's colour along the composer's edge. It is an overlay's opacity, which costs no layout and no text redraw. */
 [data-role^='awui.composer'] { position: relative; }
 [data-role='awui.composer-busy']::after { content: ''; position: absolute; inset: -1px; border-radius: 16px; border: 1px solid ${HARNESS}; pointer-events: none; opacity: 0.5; animation: awui-breathe 2.6s ease-in-out infinite; }
-[data-role='awui.page'] .sf-chev, [data-role='awui.dock'] .sf-chev { transition: transform 0.38s ${SPRING}; }
+[data-role='awui.page'] .sf-chev, [data-role='awui.dock'] .sf-chev, [data-role='awui.dock-end'] .sf-chev { transition: transform 0.38s ${SPRING}; }
 [data-role^='awui.fold'] { transition: border-color 0.4s ${EASE_OUT}, background-color 0.4s ${EASE_OUT}; }
 [data-role^='awui.composer'] { transition: border-color 0.3s ${EASE_OUT}; }
 .state::before { transition: color 0.3s ${EASE_OUT}; }

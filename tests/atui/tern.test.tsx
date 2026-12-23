@@ -286,7 +286,7 @@ describe("awui tern", () => {
     const states = () => written.flatMap((w) => [...w.matchAll(/\x1b\]7501;state=(\w+)/g)].map((m) => m[1])).filter((s, i, all) => s !== all[i - 1]);
     expect(states()).toEqual(["idle"]);
     tern.type("ask please\r");
-    await until(() => tern.nodes.has("dock.d.req"), "the approval card");
+    await until(() => tern.nodes.has("dock.u.req"), "the approval card");
     tern.type("1");
     await until(() => states().at(-1) === "done" && app.chat()?.status === "idle", "the run to be done");
     // The working stretches around the question may each be shorter than one render.
@@ -308,6 +308,32 @@ describe("awui tern", () => {
     await until(() => records().at(-1)?.state === "clear", "the news to be taken back");
     expect(records().at(-1)?.id).toBe(records()[0]?.id);
   }, 30_000);
+
+  it("shows the agents at work in Tern's tray, folds it once they are done, and opens a worker from its card", async () => {
+    client = await start();
+    const { tern, app, until } = client;
+    // The dock's own children: Tern finds the tray (and folds it) only there.
+    expect(tern.nodes.get("dock")?.c).toEqual(["dock.u", "dock.act", "dock.tray", "dock.d"]);
+    expect(tern.nodes.get("dock.tray")?.p.hidden).toBe(true);
+    tern.type("evalagents please\r");
+    await until(() => tern.nodes.get("dock.tray")?.c.length === 2, "a card per agent");
+    expect(tern.nodes.get("dock.tray")?.p).not.toHaveProperty("quiet", true);
+    expect(tern.text("dock.tray")).toContain("Reply with exactly ONE.");
+    await until(() => app.chat()?.status === "idle" && tern.nodes.get("dock.tray")?.p.quiet === true, "the tray to fold", 20_000);
+    expect(tern.text("dock.act")).toBe("2 agents finished");
+    // ← ← in the empty composer asks for the keyboard.
+    const asked = tern.nodes.get("dock.tray")?.p.focus as number;
+    tern.type("\x1b[D");
+    tern.type("\x1b[D");
+    await until(() => tern.nodes.get("dock.tray")?.p.focus === asked + 1, "the keyboard asked into the tray");
+    // The next prompt clears what is finished; a worker's card opens its sheet, and the tray steps aside for it.
+    tern.type("delegate please\r");
+    await until(() => app.chat()?.status === "idle" && app.chat()?.delegated?.[0]?.state === "result_available", "the worker", 30_000);
+    await until(() => tern.text("dock.act") === "1 agent finished", "the worker's card alone");
+    tern.event({ ev: "action", id: "dock.tray", act: "tray.open", value: tern.nodes.get(tern.nodes.get("dock.tray")?.c[0] ?? "")?.p.ref });
+    await until(() => tern.text("layer").includes("Worker") && tern.nodes.get("dock.tray")?.p.hidden === true, "the worker's sheet");
+    expect(tern.errors).toEqual([]);
+  }, 60_000);
 
   it("closes the pane without asking, since the run lives on the server", async () => {
     client = await start();
@@ -413,12 +439,12 @@ describe("awui tern", () => {
     client = await start();
     const { tern, app, until } = client;
     tern.type("ask please\r");
-    await until(() => tern.nodes.has("dock.d.req"), "the approval card");
+    await until(() => tern.nodes.has("dock.u.req"), "the approval card");
     // Tern's own ask panel draws the buttons: the row carries their labels.
     expect(tern.find("tool", "dock")[0]?.p).toMatchObject({ status: "ask", ask: { allow: "Approve", deny: "Deny" } });
     const from = tern.sent.length;
     tern.type("1");
-    await until(() => !tern.nodes.has("dock.d.req") && app.chat()?.status === "idle", "the approval to go");
+    await until(() => !tern.nodes.has("dock.u.req") && app.chat()?.status === "idle", "the approval to go");
     expect(tern.text("main")).toContain("Approved");
     // Tern draws the digit in the composer before we answer: one frame agrees with it, the next takes it back.
     const shown = tern.sent.slice(from).filter((m) => m.verb === "f").flatMap((m) => (m.body as { ops: unknown[][] }).ops).filter((op) => op[1] === "dock.d.comp.ed").map((op) => (op[0] === "text" ? op[3] : (op[2] as { text?: string }).text)).filter((t) => t !== undefined);
@@ -430,11 +456,11 @@ describe("awui tern", () => {
     client = await start();
     const { tern, app, until } = client;
     tern.type("sudo please\r");
-    await until(() => tern.nodes.has("dock.d.req"), "the password card");
+    await until(() => tern.nodes.has("dock.u.req"), "the password card");
     // The field is Tern's secret input (a dot per character, its own eye to reveal it locally).
     expect(tern.find("input", "dock")[0]?.p).toMatchObject({ secret: true });
     tern.type("hunter2\r");
-    await until(() => !tern.nodes.has("dock.d.req") && app.chat()?.status === "idle", "the prompt to go");
+    await until(() => !tern.nodes.has("dock.u.req") && app.chat()?.status === "idle", "the prompt to go");
     expect(tern.text("main")).toContain("Password accepted");
     expect(tern.errors).toEqual([]);
   });
@@ -443,11 +469,11 @@ describe("awui tern", () => {
     client = await start();
     const { tern, app, until } = client;
     tern.type("ask please\r");
-    await until(() => tern.nodes.has("dock.d.req"), "the approval card");
+    await until(() => tern.nodes.has("dock.u.req"), "the approval card");
     tern.type("2");
     await until(() => tern.text("dock").includes("Reason for denial (optional)"), "the reason editor");
     tern.type("Use a read-only answer.\r");
-    await until(() => !tern.nodes.has("dock.d.req") && app.chat()?.status === "idle", "the denial to settle");
+    await until(() => !tern.nodes.has("dock.u.req") && app.chat()?.status === "idle", "the denial to settle");
     expect(app.chat()?.items.find((item) => item.kind === "request" && item.outcome === "Denied")).toMatchObject({ denialReason: "Use a read-only answer." });
   });
 
@@ -931,7 +957,7 @@ describe("awui tern", () => {
     const { tern, app, until } = client;
     // A run waiting on an approval keeps the chat running, so a second prompt is steered and can be edited.
     tern.type("ask please\r");
-    await until(() => tern.nodes.has("dock.d.req") && app.chat()?.status === "running", "the approval");
+    await until(() => tern.nodes.has("dock.u.req") && app.chat()?.status === "running", "the approval");
     tern.type("queued one\r");
     await until(() => app.chat()?.queue.steering[0] === "queued one", "the queued steer");
     const edit = tern.find("icon", "dock").find((n) => n.p.title === "Edit this queued message");
