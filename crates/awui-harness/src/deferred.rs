@@ -15,16 +15,23 @@ pub(crate) struct DeferredChat {
 
 impl DeferredChat {
     pub(crate) fn new(chat: Arc<PiChat>, ready: Ready) -> Self { Self { chat,ready } }
-    fn wait(&self) {
-        let (lock,publish) = &*self.ready;
-        if let Ok(mut ready) = lock.lock() {
-            while !*ready {
-                let Ok((next,_)) = publish.wait_timeout(ready,std::time::Duration::from_secs(30)) else { return };
-                ready = next;
-            }
+    fn wait(&self) { wait_ready(&self.ready); }
+}
+
+/// Hold an operation until the harness behind a deferred chat is up, or has failed to come up.
+pub(crate) fn wait_ready(ready: &Ready) {
+    let (lock,publish) = &**ready;
+    if let Ok(mut ready) = lock.lock() {
+        while !*ready {
+            let Ok((next,_)) = publish.wait_timeout(ready,std::time::Duration::from_secs(30)) else { return };
+            ready = next;
         }
     }
+}
 
+pub(crate) fn mark_ready(ready: &Ready) {
+    if let Ok(mut flag) = ready.0.lock() { *flag = true; }
+    ready.1.notify_all();
 }
 
 impl LiveChat for DeferredChat {

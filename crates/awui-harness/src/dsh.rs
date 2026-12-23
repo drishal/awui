@@ -781,7 +781,7 @@ async fn drive(adapter: DshAdapter, state: Arc<DshState>, mut connection: Arc<Co
         state.send(HarnessEvent::Config { config:state.config.lock().unwrap().clone() });
         // A resumed chat has no prompt result to prompt its first durable usage read.
         state.send(HarnessEvent::AssistantEnd { text:String::new(), thinking:String::new(), error:None, usage:None });
-        if resume.is_some() { state.send(HarnessEvent::Settled); }
+        if resume.is_some() { state.send(HarnessEvent::Ready); }
         if let Some(models) = state.config.lock().unwrap().get("models").and_then(Value::as_array).cloned() { *adapter.model_cache.lock().unwrap() = models; }
         state.ready_now(None);
         break;

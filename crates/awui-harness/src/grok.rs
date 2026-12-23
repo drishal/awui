@@ -881,7 +881,7 @@ async fn drive(adapter: GrokAdapter, state: Arc<GrokState>, mut updates: Unbound
     // open is not idle until this handshake lands. Empty text: the seeded rows stay.
     if resume.is_some() {
         state.send(HarnessEvent::AssistantEnd { text:String::new(), thinking:String::new(), error:None, usage:None });
-        state.send(HarnessEvent::Settled);
+        state.send(HarnessEvent::Ready);
     }
     state.ready_now(None);
     // Frames taken before the answer are the load's replay (`Chats` already seeded the store's

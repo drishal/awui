@@ -1077,9 +1077,7 @@ impl CodexAdapter {
                 // A deferred resume seeds the file's transcript and starts in `starting`; the
                 // thread/resume answered, so this chat is ready. An in-progress turn the resume
                 // replayed already sent its own Busy and settles on its own.
-                if options_owned.deferred && !state.lock().map(|state| state.running).unwrap_or(false) {
-                    let _ = events.send(HarnessEvent::Settled);
-                }
+                if options_owned.deferred { let _ = events.send(HarnessEvent::Ready); }
                 Ok::<(), String>(())
             }.await;
             if let Err(error) = result {

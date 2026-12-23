@@ -660,7 +660,7 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                 // A deferred resume seeds the store's transcript and starts in `starting`; the
                 // resume handshake answered, so this chat is ready. A turn the server already
                 // had running sends its own Busy and settles on its own.
-                if self.deferred { self.emit(HarnessEvent::Settled); }
+                if self.deferred { self.emit(HarnessEvent::Ready); }
             }
             Err(error) => {
                 if error == "not_found" {

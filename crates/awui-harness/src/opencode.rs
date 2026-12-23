@@ -472,9 +472,9 @@ impl Adapter for OpenCodeAdapter {
         }
         // A deferred resume seeds the file's transcript and starts in `starting`. The open
         // itself already read the catalog, session and messages above, so this open is ready:
-        // the settle moves the chat to `idle`, as every other adapter does for a deferred open.
+        // `Ready` moves the chat to `idle`, as every other adapter does for a deferred open.
         if options.deferred {
-            let _ = state.events.send(HarnessEvent::Settled);
+            let _ = state.events.send(HarnessEvent::Ready);
         }
         (Box::new(OpenCodeChat { shared:state }),rx)
     }

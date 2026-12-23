@@ -1217,10 +1217,33 @@ impl Adapter for ClaudeAdapter {
                 }));
             }
         }
-        let chat = ClaudeChat { native_id: Arc::new(Mutex::new(session.clone())), rpc: Arc::clone(&rpc), fold: Arc::clone(&fold), cwd: cwd.to_path_buf(), env: self.env.clone(), cache_file: Mutex::new(None) };
+        let chat = ClaudeChat { native_id: Arc::new(Mutex::new(session.clone())), rpc: Arc::clone(&rpc), fold: Arc::clone(&fold), cwd: cwd.to_path_buf(), env: self.env.clone(), cache_file: Mutex::new(None), ready: Arc::new((Mutex::new(!options.deferred), Condvar::new())) };
         // A resumed session's own file: its title, usage so far, its cache and its last todos.
         let resumed = resume.and_then(|id| self.resumed_state(cwd, id));
-        if let Err(error) = start(&chat, rpc.as_ref(), fold.as_ref(), resumed, &session) {
+        if let Some(resumed) = resumed { resume_state(&fold, resumed); }
+        if options.deferred {
+            // The transcript came from the file, so the chat goes out now. The CLI takes seconds to answer its
+            // handshake, and opening used to wait for all of it.
+            if let Some(probe) = self.models.lock().ok().and_then(|held| held.clone())
+                && let Ok(mut state) = fold.state.lock()
+            {
+                state.models = probe.models;
+            }
+            let ready = Arc::clone(&chat.ready);
+            std::thread::spawn(move || {
+                match start(rpc.as_ref(), fold.as_ref(), &session) {
+                    Ok(()) => fold.emit(HarnessEvent::Config { config: fold.with(State::config) }),
+                    Err(error) => {
+                        if !rpc.death_told.swap(true, Ordering::SeqCst) { fold.emit(HarnessEvent::Fatal { message: error }); }
+                        rpc.kill();
+                    }
+                }
+                fold.emit(HarnessEvent::Ready);
+                crate::deferred::mark_ready(&ready);
+            });
+            return (Box::new(chat), rx);
+        }
+        if let Err(error) = start(rpc.as_ref(), fold.as_ref(), &session) {
             // Startup refused (or the child died): report before disposal, or the fatal notice is lost.
             if !rpc.death_told.swap(true, Ordering::SeqCst) { let _ = events.send(HarnessEvent::Fatal { message: error.clone() }); }
             let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error });
@@ -1234,9 +1257,6 @@ impl Adapter for ClaudeAdapter {
             && !rpc.death_told.swap(true, Ordering::SeqCst)
         {
             let _ = events.send(HarnessEvent::Fatal { message });
-        }
-        if options.deferred {
-            let _ = events.send(HarnessEvent::Settled);
         }
         (Box::new(chat), rx)
     }
@@ -1719,6 +1739,8 @@ pub struct ClaudeChat {
     cwd: PathBuf,
     env: awui_core::user_config::EnvMap,
     cache_file: Mutex<Option<PathBuf>>,
+    /// False while a reopened chat's child is still starting: whatever needs the child waits here.
+    ready: crate::deferred::Ready,
 }
 impl ClaudeChat {
     fn detached(session: String, events: tokio::sync::mpsc::UnboundedSender<HarnessEvent>) -> ClaudeChat {
@@ -1733,7 +1755,7 @@ impl ClaudeChat {
             death_told: Default::default(),
         });
         let fold = Arc::new(Fold { state: Mutex::new(State { session: session.clone(), permission_mode: "default".to_string(), ..State::default() }), events: events.clone(), compact: Mutex::new(None) });
-        ClaudeChat { native_id: Arc::new(Mutex::new(session)), rpc, fold, cwd: PathBuf::new(), env: Default::default(), cache_file: Mutex::new(None) }
+        ClaudeChat { native_id: Arc::new(Mutex::new(session)), rpc, fold, cwd: PathBuf::new(), env: Default::default(), cache_file: Mutex::new(None), ready: Arc::new((Mutex::new(true), Condvar::new())) }
     }
 
     fn session(&self) -> String {
@@ -1743,6 +1765,7 @@ impl ClaudeChat {
     /// Queue before the write: the CLI may acknowledge a short fake turn before this method returns.
     /// Queue before the write: the CLI may acknowledge a short fake turn before this method returns.
     fn queue_prompt(&self, text: String, steer: bool) -> bool {
+        crate::deferred::wait_ready(&self.ready);
         let uuid = crate::chats::uuid_v4();
         if let Ok(mut state) = self.fold.state.lock() {
             state.queued.push((uuid.clone(), text.clone(), steer));
@@ -1808,6 +1831,7 @@ impl LiveChat for ClaudeChat {
         self.session()
     }
     fn prompt(&self, text: String, _source: Option<&'static str>) {
+        crate::deferred::wait_ready(&self.ready);
         // /compact is the CLI's own command, not a prompt to enqueue behind the running turn.
         if text.starts_with("/compact") {
             if let Err(error) = self.send(&text, None) { self.fail_write(error); }
@@ -1823,6 +1847,7 @@ impl LiveChat for ClaudeChat {
     fn steer(&self, text: String) -> bool { self.queue_prompt(text, true) }
     fn follow_up(&self, text: String) -> bool { self.queue_prompt(text, false) }
     fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool {
+        crate::deferred::wait_ready(&self.ready);
         let old: Vec<String> = self.fold.state.lock().map(|mut state| std::mem::take(&mut state.queued).into_iter().map(|(uuid, _, _)| uuid).collect()).unwrap_or_default();
         for uuid in old {
             let _ = self.rpc.request(json!({"subtype": "cancel_async_message", "message_uuid": uuid}), Duration::from_secs(10));
@@ -1861,6 +1886,7 @@ impl LiveChat for ClaudeChat {
         }
     }
     fn compact(&self, instructions: Option<&str>) -> bool {
+        crate::deferred::wait_ready(&self.ready);
         if self.rpc.exited.load(Ordering::SeqCst) {
             return false;
         }
@@ -1893,6 +1919,7 @@ impl LiveChat for ClaudeChat {
         }
     }
     fn rename(&self, name: &str) -> bool {
+        crate::deferred::wait_ready(&self.ready);
         if name.trim().is_empty() {
             return false;
         }
@@ -1910,6 +1937,7 @@ impl LiveChat for ClaudeChat {
         crate::claude_sessions::session_items_file(&file).unwrap_or_default()
     }
     fn commands(&self) -> Vec<Value> {
+        crate::deferred::wait_ready(&self.ready);
         self.fold.with(|state| state.commands.clone())
     }
     fn models(&self) -> Option<Value> {
@@ -1917,6 +1945,7 @@ impl LiveChat for ClaudeChat {
         (!models.is_empty()).then_some(Value::Array(models))
     }
     fn refresh_models(&self) -> bool {
+        crate::deferred::wait_ready(&self.ready);
         let Ok(answer) = self.rpc.request(json!({"subtype": "list_models"}), Duration::from_secs(10)) else { return false };
         let raw = if let Some(models) = answer.get("models") { models.clone() } else { answer };
         let Some(raw) = raw.as_array() else { return false };
@@ -1944,6 +1973,7 @@ impl LiveChat for ClaudeChat {
         })
     }
     fn set_permission_mode(&self, mode: &str) -> bool {
+        crate::deferred::wait_ready(&self.ready);
         let offered = self.fold.with(|state| state.permission_modes().iter().any(|entry| entry.get("id").and_then(Value::as_str) == Some(mode)));
         if !offered {
             return false;
@@ -1961,6 +1991,7 @@ impl LiveChat for ClaudeChat {
         }
     }
     fn set_config(&self, patch: &Value) -> bool {
+        crate::deferred::wait_ready(&self.ready);
         if patch.get("permissionMode").and_then(Value::as_str).is_some_and(|mode| !self.set_permission_mode(mode)) { return false }
         if let Some(model_value) = patch.get("model").and_then(Value::as_str) {
             if self.rpc.request(json!({"subtype": "set_model", "model": model_value}), Duration::from_secs(10)).is_err() {
@@ -2078,22 +2109,23 @@ fn auto_models(raw: &[Value]) -> std::collections::HashSet<String> {
     keys
 }
 
-/// The handshake: a resumed file's record first, then the initialize answer, settings and session.
-fn start(chat: &ClaudeChat, rpc: &Rpc, fold: &Fold, resumed: Option<Resumed>, session: &str) -> Result<(), String> {
-    if let Some(resumed) = resumed {
-        if let Ok(mut state) = fold.state.lock() {
-            state.title = resumed.title;
-            state.usage.turns = resumed.usage.turns;
-            state.usage.steps = resumed.usage.steps;
-            state.usage.input = resumed.usage.input;
-            state.usage.cached_input = resumed.usage.cached_input;
-            state.usage.cache_write = resumed.usage.cache_write;
-            state.usage.output = resumed.usage.output;
-            state.usage.cost = resumed.usage.cost;
-            state.todos = resumed.todos.unwrap_or_default();
-            state.cache = resumed.cache;
-        }
-    }
+/// What a resumed file already says about the session: usage, todos and the cache's clock.
+fn resume_state(fold: &Fold, resumed: Resumed) {
+    let Ok(mut state) = fold.state.lock() else { return };
+    state.title = resumed.title;
+    state.usage.turns = resumed.usage.turns;
+    state.usage.steps = resumed.usage.steps;
+    state.usage.input = resumed.usage.input;
+    state.usage.cached_input = resumed.usage.cached_input;
+    state.usage.cache_write = resumed.usage.cache_write;
+    state.usage.output = resumed.usage.output;
+    state.usage.cost = resumed.usage.cost;
+    state.todos = resumed.todos.unwrap_or_default();
+    state.cache = resumed.cache;
+}
+
+/// The handshake: the initialize answer, then settings and context, then the session's name.
+fn start(rpc: &Rpc, fold: &Fold, session: &str) -> Result<(), String> {
     let init = rpc.request(json!({"subtype": "initialize"}), READY_TIMEOUT)?;
     let init = if init.is_object() { init } else { json!({}) };
     let raw_models = init.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -2127,14 +2159,13 @@ fn start(chat: &ClaudeChat, rpc: &Rpc, fold: &Fold, resumed: Option<Resumed>, se
         state.model = Some("default".to_string());
     }
     read_context(rpc, fold);
-    let _ = session;
     // A child may exit after initialize, settings, or the context request. Never hand out a live
     // session on a closed control wire merely because startup's earlier RPC replies looked valid.
     if rpc.exited.load(Ordering::SeqCst) {
         let error = rpc.exit_message.lock().ok().and_then(|message| message.clone()).unwrap_or_else(|| "claude stopped during startup".to_string());
         return Err(error);
     }
-    fold.emit(HarnessEvent::Session { native_id: chat.session() });
+    fold.emit(HarnessEvent::Session { native_id: session.to_string() });
     Ok(())
 }
 
@@ -2825,6 +2856,31 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
             assert!(std::time::Instant::now() < deadline, "resume never failed; status={:?} items={:?}", chat.status(), chat.items());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reopened_chat_shows_before_its_cli_is_up_and_keeps_an_early_prompt() {
+        let fixture = Fixture::new("claude-early");
+        let first = fixture.adapter();
+        let chat = open(&first, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("hello there");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says hello there")).await;
+        let native = native_of(&chat);
+        chat.dispose("done");
+        // The same CLI, a second slower to start.
+        let mut slow = fixture.adapter();
+        slow.prefix = std::iter::once("-e".to_string()).chain(std::iter::once(format!(
+            "const file={};process.argv.splice(1,0,file);setTimeout(()=>import(file),1000)", json!(slow.prefix[0])))).chain(std::iter::once("--".to_string())).collect();
+        let asked = std::time::Instant::now();
+        let history = slow.history(&fixture.project(), &native);
+        let chat = open_resume(&slow, &fixture.project(), &native, history).await;
+        assert!(asked.elapsed() < Duration::from_millis(800), "the open waited for the CLI: {:?}", asked.elapsed());
+        assert!(answered(&chat, "claude says hello there"));
+        assert_eq!(chat.status(), Status::Starting);
+        chat.send("asked early");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says asked early")).await;
+        chat.dispose("done");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
