@@ -477,6 +477,9 @@ describe("the Tern conversation", () => {
     expect(kinds(turn as Node)).not.toContain("section");
     expect(JSON.stringify(turn)).toContain("Earlier conversation was compacted");
     expect(JSON.stringify(turn)).toContain("The build passes now.");
+    // Its links, and a shell block's Run, belong to the chat's project, not to the folder the pane was opened in.
+    const reply = (n: Node): Node | undefined => (n.kind === "md" ? n : n.children.map(reply).find(Boolean));
+    expect(reply(turn as Node)?.props.cwd).toBe("/w");
   });
 
   it("draws a thought as a row among the calls, its reasoning folded under it", () => {
