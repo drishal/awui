@@ -42,6 +42,8 @@ thread_local! {
     static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The window width of the view being built on this thread, for layout choices and handlers.
     static WINDOW_W: std::cell::Cell<f32> = const { std::cell::Cell::new(1280.0) };
+    /// Its height, for a panel that must fit the room beside its chip.
+    static WINDOW_H: std::cell::Cell<f32> = const { std::cell::Cell::new(800.0) };
 }
 
 /// Whether the window currently being built is narrow (below [`NARROW_W`]).
@@ -64,6 +66,11 @@ pub(crate) fn window_width() -> f32 {
 
 pub(crate) fn set_window_width(width: f32) {
     WINDOW_W.with(|cell| cell.set(width));
+}
+
+/// The window height of the last view built on this thread (800 before the first).
+pub(crate) fn window_height() -> f32 {
+    WINDOW_H.with(std::cell::Cell::get)
 }
 
 /// Whether the sidebar is on screen now: a scene's override, else the web's saved choice and auto-fold range.
@@ -233,7 +240,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     }
     let t = &s.theme;
     let mut layer = Vec::new();
-    let window_w = cx.window_size().0;
+    let (window_w, window_h) = cx.window_size();
+    WINDOW_H.with(|cell| cell.set(window_h));
     let narrow = window_w < NARROW_W;
     set_narrow(narrow);
     set_window_width(window_w);

@@ -33,7 +33,9 @@ fn shown(p: f32) -> f32 {
 pub(crate) fn fixture(native: &str) -> Session {
     Session::recorded("http://127.0.0.1:1", native, json!({
         "chatId": native, "sessionId": native, "harnessId": "fake", "title": native, "status": "idle",
-        "workspace": {"id": "ws", "name": "local", "path": "/tmp/demo"}, "config": {}, "capabilities": {}, "items": [], "pending": []
+        "workspace": {"id": "ws", "name": "local", "path": "/tmp/demo"}, "items": [], "pending": [],
+        // One permission mode: its chip opens the shared picker popup the audit below times.
+        "config": {"permissionModes": [{"id": "ask", "label": "Ask first", "description": "Asks first", "isDefault": true}]}, "capabilities": {"supportsPermissionMode": true}
     }))
 }
 
@@ -153,16 +155,17 @@ pub(crate) fn audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     add("menu shut y", exit_position("menu shut: y - rest", &shut, |t| -6.0 * ease_out(t, 0.12), |s| s.y - rest[1]));
     add("menu shut opacity", table("menu shut: opacity", &shut, |t| 1.0 - ease_out(t, 0.12), |s| s.opacity));
     // A composer picker (`usePopupMorph`): 8 px toward its chip at 0.96 in 190 ms, back and out in 140 ms.
+    // The model picker pours instead (picker_pour.rs).
     let glide = Easing::cubic(0.2, 0.0, 0.0, 1.0);
     let g = move |t: f64, d: f64| glide.eval(((t / d) as f32).clamp(0.0, 1.0));
-    press(rt, "model-chip");
-    let open = shots(rt, "model-menu", 40);
+    press(rt, "permission-chip");
+    let open = shots(rt, "perm-menu", 40);
     settle(rt);
-    let rest = rt.presented("model-menu").expect("model menu open").0;
+    let rest = rt.presented("perm-menu").expect("permission menu open").0;
     add("picker open y", table("picker open: y - rest", &open, |t| 8.0 * (1.0 - g(t, 0.19)), |s| s.y - rest[1]));
     add("picker open opacity", table("picker open: opacity", &open, |t| 0.96 + 0.04 * g(t, 0.19), |s| s.opacity));
-    press(rt, "model-chip");
-    let shut = shots(rt, "model-menu", 30);
+    press(rt, "permission-chip");
+    let shut = shots(rt, "perm-menu", 30);
     add("picker shut y", exit_position("picker shut: y - rest", &shut, |t| 8.0 * g(t, 0.14), |s| s.y - rest[1]));
     add("picker shut opacity", table("picker shut: opacity", &shut, |t| 1.0 - g(t, 0.14), |s| s.opacity));
     // The shared dialog shell (`dialog-in` 18 px on the spring, `dialog-out` 8 px quick), and its scrim.
