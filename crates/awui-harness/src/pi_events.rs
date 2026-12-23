@@ -40,8 +40,7 @@ pub struct PiFold {
 
 impl PiFold {
     pub fn config(&self) -> Value {
-        let model = self.state.as_ref().and_then(|state| state.get("model"));
-        let model_key = model.and_then(|model| Some(format!("{}/{}", model.get("provider")?.as_str()?,model.get("id")?.as_str()?)));
+        let model_key = self.state.as_ref().and_then(crate::session_files::model_key);
         json!({"model":model_key,"thinkingLevel":self.state.as_ref().and_then(|state| state.get("thinkingLevel").and_then(Value::as_str)),"models":self.models.clone().unwrap_or_default(),"thinkingLevels":self.levels.clone().unwrap_or_default()})
     }
 

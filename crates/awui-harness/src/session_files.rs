@@ -18,9 +18,14 @@ pub fn uuidv7(now_ms: i64) -> String {
 
 /// A session's initial model and reasoning level, from its trusted `get_state` answer.
 pub fn default_model_of(state: &Value) -> Option<Value> {
+    Some(json!({"model":model_key(state)?,"thinkingLevel":state.get("thinkingLevel").cloned().unwrap_or(Value::Null)}))
+}
+/// The model a Pi-family state names. With nobody signed in Pi reports the placeholder `unknown/unknown`,
+/// which is no model at all.
+pub fn model_key(state: &Value) -> Option<String> {
     let model = state.get("model")?;
-    let key = model.get("provider")?.as_str().and_then(|provider| Some(format!("{provider}/{}",model.get("id")?.as_str()?)));
-    Some(json!({"model":key,"thinkingLevel":state.get("thinkingLevel").cloned().unwrap_or(Value::Null)}))
+    let (provider, id) = (model.get("provider")?.as_str()?, model.get("id")?.as_str()?);
+    (provider != "unknown" || id != "unknown").then(|| format!("{provider}/{id}"))
 }
 
 pub fn uuid_v4() -> String { crate::chats::uuid_v4() }
@@ -192,6 +197,12 @@ pub fn write_new_session(dir: &Path, prefix: &str, id: &str, body: &str) -> std:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pi_with_nobody_signed_in_has_no_default_model() {
+        assert_eq!(default_model_of(&json!({"model":{"provider":"unknown","id":"unknown"},"thinkingLevel":"medium"})), None);
+        assert_eq!(default_model_of(&json!({"model":{"provider":"p","id":"m"},"thinkingLevel":"high"})), Some(json!({"model":"p/m","thinkingLevel":"high"})));
+    }
     #[test]
     fn forks_follow_the_active_branch_and_never_the_abandoned_answer() {
         let entries = vec![
