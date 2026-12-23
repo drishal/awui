@@ -3231,11 +3231,10 @@ pub(crate) async fn send_message(
         && matches!(chat.status(), awui_harness::chats::Status::Idle)
     {
         let compacting = chat.clone();
-        let compacted = tokio::task::spawn_blocking(move || compacting.compact(None)).await;
-        if compacted.ok().is_some_and(|result| result.is_err()) {
-            return error_response(StatusCode::INTERNAL_SERVER_ERROR,"compact_failed","Compaction could not start",None);
-        }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let _ = tokio::task::spawn_blocking(move || compacting.compact(None)).await;
+        // A long chat takes minutes to compact, and a prompt sent into the middle of it is refused or lost.
+        // The bound only frees a send whose harness never says it finished.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
         while chat.status() == awui_harness::chats::Status::Compacting && std::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
