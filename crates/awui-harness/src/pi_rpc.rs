@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde_json::Value;
 
+use crate::stderr_tail::StderrTail;
+
 /// A method call may not hold the chat forever when its child never answers.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -37,21 +39,25 @@ pub struct PiRpc {
     pub(crate) child: Mutex<Option<Child>>,
     pub(crate) answers: Arc<(Mutex<Answers>, Condvar)>,
     next_id: AtomicU64,
+    /// What the child says beside its protocol: why it died, and never the server's own log.
+    stderr: Mutex<StderrTail>,
 }
 
 impl PiRpc {
     pub fn spawn(program: &str, args: &[String], cwd: &std::path::Path, env: &[(String, String)]) -> std::io::Result<(Arc<Self>, ChildStdout)> {
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd).env_clear().envs(env.iter().cloned());
-        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = awui_core::process::spawn_kept(command)?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("pi child has no stdout"))?;
         let stdin = child.stdin.take();
+        let stderr = child.stderr.take().map(StderrTail::follow).unwrap_or_default();
         Ok((Arc::new(Self {
             stdin: Mutex::new(stdin),
             child: Mutex::new(Some(child)),
             answers: Arc::new((Mutex::new(Answers::default()), Condvar::new())),
             next_id: AtomicU64::new(1),
+            stderr: Mutex::new(stderr),
         }), stdout))
     }
 
@@ -60,15 +66,17 @@ impl PiRpc {
     pub(crate) fn respawn(&self, program: &str, args: &[String], cwd: &std::path::Path, env: &[(String, String)]) -> Result<ChildStdout, String> {
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd).env_clear().envs(env.iter().cloned());
-        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = awui_core::process::spawn_kept(command).map_err(|error| error.to_string())?;
         let stdout = child.stdout.take().ok_or_else(|| "the child has no stdout".to_string())?;
         let stdin = child.stdin.take();
+        let stderr = child.stderr.take().map(StderrTail::follow).unwrap_or_default();
         let mut current = self.child.lock().map_err(|_| "the child is poisoned".to_string())?;
         // `kill` marks the chat closed before it takes this lock, so one of the two always ends the new child.
         if self.is_closed() { let _ = child.kill(); let _ = child.wait(); return Err("pi is not running".to_string()) }
         if let Some(mut old) = current.replace(child) { let _ = old.kill(); let _ = old.wait(); }
         if let Ok(mut held) = self.stdin.lock() { *held = stdin; }
+        if let Ok(mut held) = self.stderr.lock() { *held = stderr; }
         if let Ok(mut answers) = self.answers.0.lock() { answers.done.clear(); answers.ended = false; }
         Ok(stdout)
     }
@@ -83,7 +91,7 @@ impl PiRpc {
     pub fn detached() -> Arc<Self> {
         Arc::new(Self {
             stdin: Mutex::new(None), child: Mutex::new(None),
-            answers: Arc::new((Mutex::new(Answers::default()), Condvar::new())), next_id: AtomicU64::new(1),
+            answers: Arc::new((Mutex::new(Answers::default()), Condvar::new())), next_id: AtomicU64::new(1), stderr: Default::default(),
         })
     }
 
@@ -126,9 +134,16 @@ impl PiRpc {
     }
 
     pub fn is_closed(&self) -> bool { self.answers.0.lock().map(|answers| answers.closed).unwrap_or(true) }
-    /// How the child ended, for a chat's fatal line: the shell-like status once it is
-    /// reaped, or "its output closed" when the pipe ended while the process still runs.
+    /// How the child ended and what it said last, for a chat's fatal line.
     pub fn exit_description(&self) -> String {
+        // The pipe's end comes first: by then the child is usually reaped, so its status is known too.
+        let reason = self.stderr.lock().ok().map(|tail| tail.clone()).and_then(|tail| tail.reason(crate::stderr_tail::GRACE));
+        let ended = self.exit_status();
+        match reason { Some(reason) => format!("{ended}: {reason}"), None => ended }
+    }
+    /// The shell-like status once the child is reaped, or "its output closed" when the pipe ended while the
+    /// process still runs.
+    fn exit_status(&self) -> String {
         if let Ok(mut child) = self.child.lock()
             && let Some(child) = child.as_mut()
             && let Ok(Some(status)) = child.try_wait()

@@ -244,7 +244,7 @@ impl ModelCatalog {
 // ---- one owned ACP child -------------------------------------------------------
 
 #[derive(Default)]
-struct FlowBoot { text: Mutex<String>, failed: AtomicBool, ready: Notify }
+struct FlowBoot { failed: AtomicBool, ready: Notify }
 struct Connection { client: Arc<Client>, flow: Option<Arc<FlowBoot>> }
 #[derive(Clone)]
 pub struct DshAdapter {
@@ -289,27 +289,12 @@ impl DshAdapter {
         let patch = self.flow_patch(cwd);
         let mut args = self.argv();
         if let Some(patch) = patch.as_ref() { args.extend(["--patch".into(), patch.to_string_lossy().into_owned()]); }
-        let (client, updates) = Client::spawn_with_stderr(&self.command, &args, cwd, &self.child_env(), patch.is_some())?;
         // Only the plugin's own boot report may trigger the stock fallback. A DSH syntax error is surfaced.
-        let flow = patch.map(|_| {
-            let boot = Arc::new(FlowBoot::default());
-            if let Some(stderr) = client.take_stderr() {
-                let owned = boot.clone();
-                std::thread::spawn(move || {
-                    let mut reader = std::io::BufReader::new(stderr);
-                    let mut line = String::new();
-                    loop {
-                        line.clear();
-                        match crate::jsonrpc::read_bounded_line(&mut reader, &mut line) { Ok(0) | Err(_) => break, Ok(_) => {} }
-                        if line.len() > 4096 { break }
-                        let failed = line.contains("acp-flow (");
-                        if let Ok(mut text) = owned.text.lock() { text.push_str(&line); let len = text.len(); if len > 4000 { let mut cut = len - 4000; while !text.is_char_boundary(cut) { cut += 1; } text.drain(..cut); } }
-                        if failed { owned.failed.store(true, Ordering::SeqCst); owned.ready.notify_waiters(); break; }
-                    }
-                });
-            }
-            boot
-        });
+        let flow = patch.map(|_| Arc::new(FlowBoot::default()));
+        let boot = flow.clone();
+        let (client, updates) = Client::spawn_watched(&self.command, &args, cwd, &self.child_env(), move |line| {
+            if let Some(boot) = &boot && line.contains("acp-flow (") { boot.failed.store(true, Ordering::SeqCst); boot.ready.notify_waiters(); }
+        })?;
         Ok((Arc::new(Connection { client, flow }), updates))
     }
     /// Native per-call usage from DSH's own log, never accumulated here.
@@ -750,7 +735,7 @@ async fn drive(adapter: DshAdapter, state: Arc<DshState>, mut connection: Arc<Co
                         Err(error) => { state.ready_now(Some(format!("DeepSeek Harness could not restart without acp-flow: {error}"))); return }
                     }
                 }
-                state.ready_now(Some(message));
+                state.ready_now(Some(connection.client.explained(&message)));
                 return;
             }
         };
@@ -768,7 +753,7 @@ async fn drive(adapter: DshAdapter, state: Arc<DshState>, mut connection: Arc<Co
         if let Some(id) = resume.as_deref() { params["sessionId"] = json!(id); }
         let result = match connection.client.call_with_timeout(method, params, READY).await {
             Ok(result) => result,
-            Err(error) => { state.ready_now(Some(error)); return }
+            Err(error) => { state.ready_now(Some(connection.client.explained(&error))); return }
         };
         let native = resume.clone().unwrap_or_else(|| result.get("sessionId").and_then(Value::as_str).unwrap_or("").to_string());
         if !dsh_transcript::is_session_id(&native) { state.ready_now(Some("DeepSeek Harness did not name a session".into())); return }
@@ -825,9 +810,9 @@ async fn drive(adapter: DshAdapter, state: Arc<DshState>, mut connection: Arc<Co
     }
     if !state.disposed.load(Ordering::SeqCst) {
         state.answer_all();
-        let error = "DeepSeek Harness stopped unexpectedly";
-        if state.turn_open.load(Ordering::SeqCst) { state.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:error.into() }); state.complete_turn(); }
-        state.send(HarnessEvent::Fatal { message:error.into() });
+        let error = connection.client.explained("DeepSeek Harness stopped unexpectedly");
+        if state.turn_open.load(Ordering::SeqCst) { state.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:error.clone() }); state.complete_turn(); }
+        state.send(HarnessEvent::Fatal { message:error });
     }
 }
 

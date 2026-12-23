@@ -63,6 +63,13 @@ impl Transport {
             Transport::Managed(client) => client.on_exit(callback),
         }
     }
+    /// `message` with a dead child's last words; the daemon's are its own log's.
+    fn explained(&self, message: &str) -> String {
+        match self {
+            Transport::Stdio(client) => client.explained(message),
+            Transport::Managed(_) => message.to_string(),
+        }
+    }
     /// End this chat's connection. The stdio child dies with the process; the managed path
     /// closes only this client's socket — the daemon is a foreign process and never a kill.
     fn kill(&self) {
@@ -1021,8 +1028,10 @@ impl CodexAdapter {
         let (started, start) = tokio::sync::watch::channel(None);
         let on_close = events.clone();
         let intentional_close = Arc::clone(&disposed);
+        // Weak: the callback lives until the child is gone, and must not be what keeps its client.
+        let ended = Arc::downgrade(&client);
         client.on_exit(Arc::new(move || {
-            if !intentional_close.load(std::sync::atomic::Ordering::SeqCst) { let _ = on_close.send(HarnessEvent::Fatal { message: "codex stopped unexpectedly".to_string() }); }
+            if !intentional_close.load(std::sync::atomic::Ordering::SeqCst) { let _ = on_close.send(HarnessEvent::Fatal { message: ended.upgrade().map(|client| client.explained("codex stopped unexpectedly")).unwrap_or_else(|| "codex stopped unexpectedly".to_string()) }); }
         }));
         let chatter = CodexChat { client: Arc::clone(&client), state: Arc::clone(&state), requests, events: events.clone(), cwd: cwd.to_path_buf(), home: self.agent_home(), file, detached: false, disposed, ready: Arc::clone(&ready), start };
         let resume_owned = resume.map(str::to_string);

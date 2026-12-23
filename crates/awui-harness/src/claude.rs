@@ -12,7 +12,7 @@
 //! A subagent's frames carry `parent_tool_use_id` and are left to its own tool call.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::stderr_tail::StderrTail;
 use crate::types::{
     Adapter, Capabilities, DeltaField, HarnessEvent, InteractionRequest, LiveChat, NoticeLevel, OpenChat, StepUsage,
 };
@@ -362,7 +363,7 @@ struct Rpc {
     pending: Mutex<HashMap<String, Sender<Result<Value, String>>>>,
     next: AtomicU64,
     exited: AtomicBool,
-    stderr: Mutex<String>,
+    stderr: Mutex<StderrTail>,
     exit_listeners: Mutex<Vec<Arc<dyn Fn(String) + Send + Sync>>>,
     /// Retained until all callers read the exit. A receiver disconnect must not hide this failure.
     exit_message: Mutex<Option<String>>,
@@ -407,16 +408,20 @@ impl Rpc {
         let _ = self.write(&frame);
     }
 
-    fn reason(&self) -> String {
-        self.stderr.lock().map(|text| text.trim().to_string()).unwrap_or_default()
+    /// What the child said last. The wait is short, so a fast refusal still names its reason while a
+    /// descendant that keeps the pipe open holds nothing back.
+    fn reason(&self) -> Option<String> {
+        let tail = self.stderr.lock().ok()?.clone();
+        tail.reason(crate::stderr_tail::GRACE)
     }
 
     fn died(&self, detail: String) {
+        // Read before the exit is announced: whoever sees `exited` finds the whole message soon after.
+        let reason = self.reason();
         if self.exited.swap(true, Ordering::SeqCst) {
             return;
         }
-        let reason = self.reason();
-        let message = if reason.is_empty() { detail } else { format!("{detail}: {reason}") };
+        let message = match reason { Some(reason) => format!("{detail}: {reason}"), None => detail };
         if let Ok(mut exit_message) = self.exit_message.lock() { *exit_message = Some(message.clone()); }
         if let Ok(mut pending) = self.pending.lock() {
             for (_, tx) in pending.drain() {
@@ -1188,7 +1193,7 @@ impl Adapter for ClaudeAdapter {
             pending: Mutex::new(HashMap::new()),
             next: AtomicU64::new(0),
             exited: AtomicBool::new(false),
-            stderr: Mutex::new(String::new()),
+            stderr: Default::default(),
             exit_listeners: Mutex::new(Vec::new()),
             exit_message: Mutex::new(None),
             death_told: Default::default(),
@@ -1362,37 +1367,15 @@ fn spawn_reader(rpc: Arc<Rpc>, stdout: std::process::ChildStdout, fold: Arc<Fold
 
 /// The stderr tail, then a watcher that reports the exit once.
 fn spawn_exit_watcher(rpc: Arc<Rpc>) {
-    // Drain stderr on its own thread: a descendant that inherited the pipe must not hide the
+    // Stderr drains on its own thread: a descendant that inherited the pipe must not hide the
     // child's exit (the watcher reaps `try_wait` without waiting for this pipe to close).
-    let drained = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stderr = rpc.io.lock().ok().and_then(|mut io| io.as_mut().and_then(|io| io.child.as_mut().and_then(|child| child.stderr.take())));
-    {
-        let rpc = Arc::clone(&rpc);
-        let drained = Arc::clone(&drained);
-        std::thread::spawn(move || {
-            if let Some(mut stderr) = stderr {
-                let mut buffer = String::new();
-                let _ = stderr.read_to_string(&mut buffer);
-                if let Ok(mut held) = rpc.stderr.lock() {
-                    let tail: String = buffer.chars().skip(buffer.chars().count().saturating_sub(4000)).collect();
-                    *held = tail;
-                }
-            }
-            drained.store(true, std::sync::atomic::Ordering::SeqCst);
-        });
-    }
+    if let (Some(stderr), Ok(mut held)) = (stderr, rpc.stderr.lock()) { *held = StderrTail::follow(stderr); }
     std::thread::spawn(move || {
         loop {
             let status = rpc.io.lock().ok().and_then(|mut io| io.as_mut().and_then(|io| io.child.as_mut().and_then(|child| child.try_wait().ok()))).flatten();
             if let Some(status) = status {
-                let detail = exit_detail(status);
-                // Give the tail a brief chance to land so a fast refusal still names its reason,
-                // but never wait on a pipe a descendant keeps open.
-                let grace = std::time::Instant::now() + Duration::from_millis(500);
-                while !drained.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < grace {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                rpc.died(detail);
+                rpc.died(exit_detail(status));
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -1693,7 +1676,7 @@ impl ClaudeAdapter {
             pending: Mutex::new(HashMap::new()),
             next: AtomicU64::new(0),
             exited: AtomicBool::new(false),
-            stderr: Mutex::new(String::new()),
+            stderr: Default::default(),
             exit_listeners: Mutex::new(Vec::new()),
             exit_message: Mutex::new(None),
             death_told: Default::default(),
@@ -1749,7 +1732,7 @@ impl ClaudeChat {
             pending: Mutex::new(HashMap::new()),
             next: AtomicU64::new(0),
             exited: AtomicBool::new(true),
-            stderr: Mutex::new(String::new()),
+            stderr: Default::default(),
             exit_listeners: Mutex::new(Vec::new()),
             exit_message: Mutex::new(None),
             death_told: Default::default(),
@@ -2162,8 +2145,7 @@ fn start(rpc: &Rpc, fold: &Fold, session: &str) -> Result<(), String> {
         state.permission_mode = if mode.is_empty() { "default".to_string() } else { mode };
     }
     if rpc.exited.load(Ordering::SeqCst) {
-        let reason = rpc.reason();
-        return Err(if reason.is_empty() { "claude stopped during startup".to_string() } else { format!("claude stopped during startup: {reason}") });
+        return Err(match rpc.reason() { Some(reason) => format!("claude stopped during startup: {reason}"), None => "claude stopped during startup".to_string() });
     }
     // Thinking is omitted from the stream unless asked for; summaries are what the TUI shows.
     let _ = rpc.request(json!({"subtype": "set_max_thinking_tokens", "max_thinking_tokens": Value::Null, "thinking_display": "summarized"}), Duration::from_secs(10));

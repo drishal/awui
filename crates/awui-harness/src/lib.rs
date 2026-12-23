@@ -38,6 +38,7 @@ pub mod render_token;
 pub mod render_transport;
 pub mod session_branches;
 pub mod session_files;
+mod stderr_tail;
 pub mod jsonl;
 pub mod jsonrpc;
 pub mod todos;

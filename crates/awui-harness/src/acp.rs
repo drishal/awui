@@ -245,7 +245,7 @@ impl Adapter for AcpAdapter{
                 // A disposed child no longer owns a writer; discard it from the registry
                 // only then, even while a read task briefly retains the shared transport.
                 if let Ok(mut live)=self.live.lock(){live.push(Arc::downgrade(&shared))}
-                let resume=resume.map(str::to_string);let cwd=cwd.to_path_buf();fold_updates(&shared);start_handshake(Arc::clone(&shared),resume,cwd);
+                let resume=resume.map(str::to_string);let cwd=cwd.to_path_buf();fold_updates(&shared);watch_exit(&shared);start_handshake(Arc::clone(&shared),resume,cwd);
                 (Box::new(AcpChat{shared}),rx)
             }
             Err(error)=>{let(tx,rx)=tokio::sync::mpsc::unbounded_channel();let message=format!("{} could not start: {error}",self.display_name);let _=tx.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:message.clone()});(Box::new(crate::types::DeadChat{message,events:tx}),rx)}
@@ -282,7 +282,22 @@ fn start_handshake(shared:Arc<Shared>,resume:Option<String>,cwd:PathBuf){tokio::
         if let Some(title)=shared.replayed_title(){shared.send(HarnessEvent::Title{title});}
         shared.send(HarnessEvent::Session{native_id:id});shared.emit_config();if shared.resumed{shared.send(HarnessEvent::Ready);}shared.ready.notify_one();},Err(error)=>{fatal(&shared,format!("ACP agent started no session: {error}"));shared.ready.notify_one();}}
 });}
-fn fatal(shared:&Arc<Shared>,message:String){*shared.failed.lock().unwrap()=Some(message.clone());shared.send(HarnessEvent::Fatal{message});if shared.turn_open.swap(false,Ordering::SeqCst){shared.send(HarnessEvent::Settled);}}
+/// The chat's end, told once: a child that dies in its handshake or its turn is noticed there and by the exit watcher.
+fn fatal(shared:&Arc<Shared>,message:String){
+    let message=shared.client.explained(&message);
+    {let mut failed=shared.failed.lock().unwrap();if failed.is_some(){return}*failed=Some(message.clone());}
+    shared.send(HarnessEvent::Fatal{message});if shared.turn_open.swap(false,Ordering::SeqCst){shared.send(HarnessEvent::Settled);}
+}
+/// An agent that ends between turns has no call to fail, so its end is watched for: the chat looked alive until the next send.
+fn watch_exit(shared:&Arc<Shared>){
+    let held=Arc::downgrade(shared);
+    shared.client.on_exit(Arc::new(move||{
+        let Some(shared)=held.upgrade()else{return};
+        if shared.disposed.load(Ordering::SeqCst){return}
+        shared.answer_all();
+        fatal(&shared,format!("{} stopped unexpectedly",shared.display));
+    }));
+}
 
 pub struct AcpChat{shared:Arc<Shared>}
 impl AcpChat{async fn call_option(shared:Arc<Shared>,id:&str,value:&str)->Result<(),String>{let session=shared.native_id.lock().unwrap().clone();let result=shared.client.call("session/set_config_option",json!({"sessionId":session,"configId":id,"value":value})).await?;if let Some(options)=result.get("configOptions").filter(|v|v.is_array()){let map=options_from(options);shared.emit_config_with(&map);}else{if let Ok(mut options)=shared.options.lock(){for option in options.values_mut(){if option.id==id{option.current=value.to_string();}}}let modes=shared.modes.lock().unwrap().clone();let map=shared.options.lock().unwrap().clone();*shared.config.lock().unwrap()=config_of(&map,&modes,&shared.display);}shared.emit_config();Ok(())}}
@@ -342,10 +357,13 @@ impl LiveChat for AcpChat{
                         shared.send(HarnessEvent::Notice { level: NoticeLevel::Warning, text: format!("the agent stopped: {}", value["stopReason"]) });
                     }
                 },
-                Err(error) => shared.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error }),
+                Err(error) => {
+                    // The agent is gone: that is the chat's end, and telling it settles the turn.
+                    if shared.client.is_closed() && !shared.disposed.load(Ordering::SeqCst) { fatal(&shared, format!("{} stopped unexpectedly", shared.display)); }
+                    if shared.turn_open.load(Ordering::SeqCst) { shared.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error }); }
+                }
             }
-            shared.turn_open.store(false, Ordering::SeqCst);
-            shared.send(HarnessEvent::Settled);
+            if shared.turn_open.swap(false, Ordering::SeqCst) { shared.send(HarnessEvent::Settled); }
         });
     }
     fn stop(&self){let session=self.shared.native_id.lock().unwrap().clone();let _=self.shared.client.write(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}));self.shared.answer_all();let id=*self.shared.turn_id.lock().unwrap();self.shared.cancelled.lock().unwrap().insert(id);}
@@ -367,6 +385,61 @@ mod tests {
     #[test]fn initialize_reads_auth_and_resume_shapes(){let probe=probe_from(&json!({"agentInfo":{"title":"Fake ACP","version":"0.9.1"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"mcpCapabilities":{"http":true},"sessionCapabilities":{"list":{}}},"authMethods":[{"id":"api-key"}]}));assert!(probe.load_session&&probe.list_sessions&&probe.image&&probe.mcp_http);assert_eq!(probe.auth_methods,["api-key"]);}
     #[test]fn modes_are_bounded_in_the_config(){let modes=modes_from(&json!({"currentModeId":"default","availableModes":[{"id":"default","name":"Default","description":"Ask"},{"id":"yolo","name":"Auto"}]})).unwrap();assert_eq!(modes["current"],"default");assert_eq!(modes["available"].as_array().unwrap().len(),2);}
     #[test]fn grouped_flat_options_become_one_model_list(){let map=options_from(&json!([{"id":"model","category":"model","currentValue":"a","options":[{"group":"x","options":[{"value":"a","name":"A"}]},{"options":[{"value":"b"}]}]},{"id":"verbose","type":"boolean","currentValue":true}]));assert_eq!(models_from(&map,"x").iter().map(|m|m["key"].as_str().unwrap()).collect::<Vec<_>>(),["a","b"]);}
+    fn scripted(scratch: &crate::testing::Scratch, env: &[(&str, &str)]) -> AcpAdapter {
+        let mut vars = vec![("FAKE_ACP_STATE".to_string(), scratch.path.join("state.json").to_string_lossy().into_owned())];
+        vars.extend(env.iter().map(|(key, value)| (key.to_string(), value.to_string())));
+        AcpAdapter::configured("acp", "Fake ACP", "node", vec![extension_file("../tests/fixtures/fake-acp.mjs").to_string_lossy().into()], vars, None, scratch.path.clone(), scratch.path.join("state"))
+    }
+    /// Every event until `done`, and a moment more, so a second telling of one end is caught.
+    async fn events_until(rx: &mut UnboundedReceiver<HarnessEvent>, done: impl Fn(&HarnessEvent) -> bool) -> Vec<HarnessEvent> {
+        let mut out = Vec::new();
+        loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv()).await.expect("the agent says so in time").expect("the chat is open");
+            let last = done(&event);
+            out.push(event);
+            if last { break }
+        }
+        while let Ok(Some(event)) = tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv()).await { out.push(event); }
+        out
+    }
+    fn ends(events: &[HarnessEvent]) -> Vec<&str> { events.iter().filter_map(|event| match event { HarnessEvent::Fatal { message } => Some(message.as_str()), _ => None }).collect() }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_that_dies_at_startup_says_why_once() {
+        let scratch = crate::testing::Scratch::new("acp-dies-init");
+        let (chat, mut rx) = scripted(&scratch, &[("FAKE_ACP_DIE_ON_INIT", "not signed in")]).open(None, &scratch.path, OpenChat::default());
+        let events = events_until(&mut rx, |event| matches!(event, HarnessEvent::Fatal { .. })).await;
+        let told = ends(&events);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("not signed in"), "{told:?}");
+        chat.dispose();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_that_dies_in_its_turn_says_why_and_settles_once() {
+        let scratch = crate::testing::Scratch::new("acp-dies-turn");
+        let (chat, mut rx) = scripted(&scratch, &[]).open(None, &scratch.path, OpenChat::default());
+        events_until(&mut rx, |event| matches!(event, HarnessEvent::Config { .. })).await;
+        chat.prompt("crash now".into(), None);
+        let events = events_until(&mut rx, |event| matches!(event, HarnessEvent::Settled)).await;
+        assert_eq!(ends(&events), ["Fake ACP stopped unexpectedly (fake-acp: the provider connection closed)"]);
+        assert_eq!(events.iter().filter(|event| matches!(event, HarnessEvent::Settled)).count(), 1, "{events:?}");
+        chat.dispose();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_that_ends_between_turns_is_noticed() {
+        let scratch = crate::testing::Scratch::new("acp-dies-idle");
+        let adapter = scripted(&scratch, &[]);
+        let (chat, mut rx) = adapter.open(None, &scratch.path, OpenChat::default());
+        events_until(&mut rx, |event| matches!(event, HarnessEvent::Config { .. })).await;
+        let shared = adapter.live.lock().unwrap()[0].upgrade().unwrap();
+        shared.client.kill();
+        let events = events_until(&mut rx, |event| matches!(event, HarnessEvent::Fatal { .. })).await;
+        assert_eq!(ends(&events), ["Fake ACP stopped unexpectedly"]);
+        chat.dispose();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_old_listing_goes_out_at_once_and_is_reread_behind() {
         let fixture = extension_file("../tests/fixtures/fake-acp.mjs");

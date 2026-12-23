@@ -152,6 +152,8 @@ impl OpenCodeAdapter {
 /// stale session finds it again in the restarted server's own store.
 #[derive(Default)]
 struct Server {
+    /// What the last start that failed said on its way out, for the chat that asked for it.
+    failure: Mutex<Option<String>>,
     connection: Mutex<Option<Connection>>,
     program: Mutex<String>,
     env: Mutex<awui_core::user_config::EnvMap>,
@@ -285,8 +287,12 @@ impl Server {
             command.envs(crate::launch::child_env(&env.0));
         }
         command.env("OPENCODE_SERVER_PASSWORD",&password)
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = awui_core::process::spawn_kept(command).ok()?;
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let failed = |why: Option<String>| if let Ok(mut held) = self.failure.lock() { *held = why; };
+        failed(None);
+        let mut child = awui_core::process::spawn_kept(command).inspect_err(|error| failed(Some(error.to_string()))).ok()?;
+        // Read for as long as the server runs, which outlives every chat.
+        let stderr = child.stderr.take().map(crate::stderr_tail::StderrTail::follow).unwrap_or_default();
         let mut stdout = child.stdout.take()?;
         let (reported, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -302,6 +308,7 @@ impl Server {
             None => {
                 let mut child = child;
                 let _ = child.kill(); let _ = child.wait();
+                failed(stderr.reason(crate::stderr_tail::GRACE));
                 return None;
             }
         };
@@ -453,7 +460,8 @@ impl Adapter for OpenCodeAdapter {
     fn open(&self, resume: Option<&str>, cwd: &std::path::Path, options: crate::types::OpenChat) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (events,rx) = tokio::sync::mpsc::unbounded_channel();
         let Some(conn) = self.connect(cwd) else {
-            let message = "OpenCode could not start. Check the CLI and workspace, then reopen this chat.".to_string();
+            let why = self.server.failure.lock().ok().and_then(|why| why.clone()).map(|why| format!(" ({why})")).unwrap_or_default();
+            let message = format!("OpenCode could not start{why}. Check the CLI and workspace, then reopen this chat.");
             let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: message.clone() });
             let _ = events.send(HarnessEvent::Settled);
             return (Box::new(crate::types::DeadChat { message, events }),rx);
@@ -1314,6 +1322,22 @@ mod tests {
         assert_eq!(session_date(&opened,||None),Some(900),"nothing said in it: OpenCode's own date");
         let untouched=json!({"time":{"created":1,"updated":900}});
         assert_eq!(session_date(&untouched,||panic!("awui never touched it")),Some(900));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_cannot_start_says_why() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = crate::testing::Scratch::new("opencode-refuses");
+        let program = scratch.path.join("opencode");
+        std::fs::write(&program, "#!/bin/sh\necho 'the config file is not valid' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let adapter = OpenCodeAdapter::with_launch(Some(&awui_core::user_config::LaunchSetting { command: Some(program.to_string_lossy().into_owned()), ..Default::default() })).with_launch_dir(&scratch.path);
+        let (_chat, mut rx) = adapter.open(None, &scratch.path, crate::types::OpenChat::default());
+        match rx.try_recv().unwrap() {
+            HarnessEvent::Notice { text, .. } => assert!(text.contains("the config file is not valid"), "{text}"),
+            other => panic!("expected the reason, got {other:?}"),
+        }
     }
 
     #[test]
