@@ -96,6 +96,50 @@
   }
 }
 
+/* A sheet that came out of the status island (sheet-pour.ts): a bare surface in the sheet's own material grows from what
+   was pressed, over whatever lies between, and the words come into focus on it. The sheet keeps its place and its size
+   and takes its face off for as long, so nothing in it is laid out twice. */
+.sheet-shell {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  contain: layout size style;
+  background: var(--surface);
+  box-shadow: var(--shadow-float), 0 0 0 1px var(--hairline-strong);
+  will-change: transform, width, height;
+}
+
+:is(.review, .viewer)[open].is-poured,
+:is(.review, .viewer)[open].is-poured.is-leaving {
+  animation: none;
+}
+
+:is(.review, .viewer).is-poured[data-pouring] {
+  overflow: visible;
+  background: transparent;
+  box-shadow: none;
+}
+
+:is(.review, .viewer)[data-pouring] > .sheet-shell {
+  display: block;
+}
+
+:is(.review, .viewer)[data-pouring] > :is(.review-body, .viewer-body) {
+  position: relative;
+}
+
+/* What was pressed stays in sight while the sheet leaves it and comes back: dimmed, but not blurred, which would cut in and
+   out at once (a blur is never eased, motion.css). The dim lets go of the page over the whole way back. */
+:is(.review, .viewer).is-poured::backdrop {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:is(.review, .viewer)[open].is-poured.is-leaving::backdrop {
+  animation-duration: var(--dur-spring);
+}
+
 .review-body {
   display: flex;
   flex-direction: column;

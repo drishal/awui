@@ -168,3 +168,123 @@ test("a narrow composer keeps the island inside it, words cut before edges", asy
   expect(Math.round(at.bubble.left - at.pill.right)).toBe(6);
   expect(at.pill.height).toBe(32);
 });
+
+/** Press a part of the island and read what a sheet draws (its surface while it pours, its own face at rest) on every frame for `ms`. */
+const pressSheet = (page: Page, part: string, ms = 900) =>
+  page.evaluate(async ({ part, ms }) => {
+    const read = () => {
+      const sheet = document.querySelector<HTMLElement>("dialog.is-poured[open]");
+      const box = (sheet?.dataset.pouring !== undefined ? sheet.querySelector(".sheet-shell") : sheet)?.getBoundingClientRect();
+      return box ? { left: box.left, right: box.right, top: box.top, width: box.width, height: box.height } : null;
+    };
+    const from = document.querySelector(part)!.getBoundingClientRect();
+    document.querySelector<HTMLElement>(part)!.click();
+    const frames = [];
+    const start = performance.now();
+    while (performance.now() - start < ms) {
+      await new Promise((r) => requestAnimationFrame(r));
+      frames.push(read());
+    }
+    return { from: { left: from.left, right: from.right }, frames };
+  }, { part, ms });
+
+test("a sheet pours out of the part of the island that was pressed and goes back into it", async ({ page }) => {
+  await chatIn(page, "gamma");
+  await send(page, "make a todo list");
+  await expect(page.getByTestId("island-pill")).toContainText("1/3");
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle");
+  await page.mouse.move(4, 4);
+  await page.waitForTimeout(700);
+
+  // From the bubble beside the pill.
+  const sheet = page.getByRole("dialog", { name: "Git status" });
+  const bubble = await pressSheet(page, ".island-bubble");
+  const boxes = bubble.frames.filter((f) => f !== null);
+  const [first, last] = [boxes[0]!, boxes.at(-1)!];
+  expect(first.width, "it starts near the size of what was pressed").toBeLessThan(last.width / 2);
+  expect(first.left).toBeLessThan(bubble.from.right);
+  expect(first.right).toBeGreaterThan(bubble.from.left);
+  expect(boxes.filter((f) => f.width > first.width + 8 && f.width < last.width - 8).length, "and is seen on the way").toBeGreaterThan(2);
+  await expect(sheet).toBeVisible();
+
+  // Back into it: the last thing seen is small and over the bubble again.
+  await page.evaluate(() => {
+    const seen: number[] = [];
+    (window as unknown as { __seen: number[] }).__seen = seen;
+    const read = () => {
+      const shell = document.querySelector<HTMLElement>("dialog[data-pouring] .sheet-shell");
+      if (shell) seen.push(shell.getBoundingClientRect().width);
+      if (document.querySelector("dialog.is-poured")) requestAnimationFrame(read);
+    };
+    requestAnimationFrame(read);
+  });
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  const back = await page.evaluate(() => (window as unknown as { __seen: number[] }).__seen);
+  expect(back.length).toBeGreaterThan(3);
+  expect(back.at(-1)!).toBeLessThan(last.width / 3);
+
+  // From its row in the open island: Escape shuts the sheet, and the island it stood over stays as it was.
+  const island = await openIsland(page, "Git");
+  await island.getByTestId("git-row").click();
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByTestId("island-pill")).toHaveAttribute("aria-expanded", "true");
+
+  // Reduced motion: there at once, at its full size.
+  await page.keyboard.press("Escape");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.locator(".island-bubble").click();
+  await expect(sheet).toBeVisible();
+  expect((await sheet.boundingBox())!.width).toBeCloseTo(last.width, 0);
+  await expect(sheet).not.toHaveAttribute("data-pouring");
+});
+
+test("a changed file opens out of the recap with nothing loading in between", async ({ page }) => {
+  await chatIn(page, "gamma");
+  await send(page, "ticking testrun toolfail edit");
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+  const island = await openIsland(page, "Recap");
+  await expect(island.getByRole("button", { name: /^File: / })).toBeVisible();
+  await page.waitForTimeout(600);
+  const { frames } = await pressSheet(page, ".work-evidence.is-edit");
+  // A viewer that has to be waited for comes 300 ms late.
+  expect(frames.findIndex((f) => f !== null)).toBeGreaterThanOrEqual(0);
+  expect(frames.findIndex((f) => f !== null)).toBeLessThan(8);
+  const viewer = page.getByRole("dialog", { name: /^File / });
+  await expect(viewer).toBeVisible();
+  // The island shut behind it, so it goes back into the pill.
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  await expect(page.getByTestId("island-pill")).toBeVisible();
+});
+
+test("an island with nothing left to say shrinks away, and the transcript glides into its place", async ({ page }) => {
+  const chatId = await chatIn(page, "alpha");
+  await send(page, "toolchain slow work to queue behind");
+  await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  await expect(page.locator(".status-stack")).toHaveCount(0);
+  await page.request.post(`/api/chats/${chatId}/messages`, { data: { text: "then summarize", mode: "followUp" } });
+  await expect(page.getByTestId("island-pill")).toContainText("then summarize");
+  await openIsland(page);
+  await page.waitForTimeout(600);
+  const frames = page.evaluate(async () => {
+    const seen: { row: number; width: number }[] = [];
+    const start = performance.now();
+    while (performance.now() - start < 5000) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const row = document.querySelector(".status-stack");
+      if (!row && seen.length > 0) break;
+      if (row?.classList.contains("is-leaving")) seen.push({ row: row.getBoundingClientRect().height, width: row.querySelector(".island")!.getBoundingClientRect().width });
+    }
+    return seen;
+  });
+  await page.getByTestId("queue-row").hover();
+  await page.getByRole("button", { name: /^Remove the queued/ }).click();
+  const seen = await frames;
+  expect(seen.length).toBeGreaterThan(4);
+  expect(seen.at(-1)!.width).toBeLessThan(seen[0]!.width / 3);
+  expect(seen.at(-1)!.row, "its row has closed before it goes").toBeLessThan(4);
+  await expect(page.locator(".status-stack")).toHaveCount(0);
+});

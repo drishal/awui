@@ -10,6 +10,7 @@ export function Segmented<T extends string>({
   options,
   onChange,
   disabled = false,
+  className,
 }: {
   /** The group's accessible name. */
   label: string;
@@ -17,11 +18,13 @@ export function Segmented<T extends string>({
   options: ReadonlyArray<{ value: T; label: string; title?: string }>;
   onChange: (value: T) => void;
   disabled?: boolean;
+  /** For whoever places it: an extra class on the strip. */
+  className?: string | undefined;
 }) {
   const strip = useRef<HTMLDivElement>(null);
   const active = Math.max(0, options.findIndex((o) => o.value === value));
   return (
-    <div className={`segmented${disabled ? " is-disabled" : ""}`} role="group" aria-label={label} ref={strip}>
+    <div className={`segmented${disabled ? " is-disabled" : ""}${className ? ` ${className}` : ""}`} role="group" aria-label={label} ref={strip}>
       {options.map((option) => (
         <button
           key={option.value}

@@ -12,6 +12,9 @@ import { motionOff } from "./morph.js";
 
 const AXES: Axis[] = ["w", "h", "r", "x", "b", "o", "s", "t"];
 
+/** How open a sheet's surface is when it is whole: under this it is melting out of what was pressed. */
+const MELT = 0.08;
+
 /** The surface's shape over a box, both in the panel's own coordinates: `x` its middle, `b` its foot. */
 export function shapeOf(box: { left: number; top: number; width: number; height: number }, radius: number, open: number): Shape {
   return { w: box.width, h: box.height, r: radius, x: box.left + box.width / 2, b: box.top + box.height, o: open, s: 1, t: 1 };
@@ -20,9 +23,10 @@ export function shapeOf(box: { left: number; top: number; width: number; height:
 /**
  * Pour `shell` (and the cut of `body`) from the trigger to the panel while it opens, and back while it leaves. `panel`
  * wears `data-pouring` meanwhile, so its own face stays off. A phone's sheet, reduced motion, and a panel that glides
- * in from the menu beside it (model-morph.ts sets `data-glide`) keep their own arrival.
+ * in from the menu beside it (model-morph.ts sets `data-glide`) keep their own arrival. A `sheet` (sheet-pour.ts) is
+ * fixed and pours all the same; its surface melts out of what was pressed and into it again, whose words stay put.
  */
-export function usePour(trigger: RefObject<HTMLElement | null>, panel: RefObject<HTMLElement | null>, shell: RefObject<HTMLElement | null>, body: RefObject<HTMLElement | null>, visible: boolean, leaving: boolean): void {
+export function usePour(trigger: RefObject<HTMLElement | null>, panel: RefObject<HTMLElement | null>, shell: RefObject<HTMLElement | null>, body: RefObject<HTMLElement | null>, visible: boolean, leaving: boolean, sheet = false): void {
   const springs = useRef<Record<Axis, SpringState> | null>(null);
   useLayoutEffect(() => {
     if (!visible) {
@@ -35,7 +39,7 @@ export function usePour(trigger: RefObject<HTMLElement | null>, panel: RefObject
     const chip = trigger.current;
     if (!face || !surface || !inside || !chip) return;
     const style = getComputedStyle(face);
-    if (motionOff() || document.hidden || style.position === "fixed" || (!leaving && face.dataset.glide !== undefined)) return;
+    if (motionOff() || document.hidden || (style.position === "fixed" && !sheet) || (!leaving && face.dataset.glide !== undefined)) return;
     let at = face.getBoundingClientRect();
     const from = boxOf(chip);
     let width = face.offsetWidth;
@@ -64,6 +68,7 @@ export function usePour(trigger: RefObject<HTMLElement | null>, panel: RefObject
       surface.style.borderRadius = `${r}px`;
       inside.style.clipPath = `inset(${top}px ${width - left - w}px ${height - top - h}px ${left}px round ${r}px)`;
       inside.style.opacity = String(appear(s.o.x));
+      if (sheet) surface.style.opacity = String(Math.min(1, Math.max(0, s.o.x / MELT)));
     };
     const rest = () => {
       resized.disconnect();
@@ -113,5 +118,5 @@ export function usePour(trigger: RefObject<HTMLElement | null>, panel: RefObject
       // Turned round midway (`springs` keeps its place and speed), or gone.
       if (!springs.current) rest();
     };
-  }, [visible, leaving, trigger, panel, shell, body]);
+  }, [visible, leaving, trigger, panel, shell, body, sheet]);
 }

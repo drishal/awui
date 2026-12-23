@@ -283,6 +283,8 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   island-motion.ts            How the status island moves, as numbers: a spring per part damped for the trip it makes, and the neck to its bubble (pure).
   island.ts                   The composer's status island as rules: which live thing the pill names, which waits in the bubble, and which changes
                               peek (pure; components/StatusIsland.tsx draws it, awui-view's island.rs is the same model for Rune's island_ui.rs).
+  sheet-pour.ts               The Git sheet and the file viewer poured out of the part of the status island that was pressed, and back
+                              into it (model-pour.ts moves them); components/lazy-file-viewer.ts has the viewer's chunk ready by then.
   status-place.ts             Where the composer's status pills sit (config.yml's `status_place`): the context panel's slot the composer
                               portals its stack into (a phone's sheet under `auto`, everywhere under `panel`), and the counts its button shows.
   project-icons.ts            The badges' icons (SessionsOverview.icons, saves laid over them) as one store; ProjectBadge, ProjectGlyph

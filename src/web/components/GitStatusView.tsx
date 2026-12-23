@@ -2,12 +2,13 @@
 // the status stack — branch, upstream sync, what changed — that opens a panel
 // with the details: upstream, last commit, stashes, and every changed file by
 // group, each opening to its diff against HEAD.
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { DirenvState, GitFileDiff, GitStatus } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { GROUP_LABEL, branchWords, commitWords, countsLine, groupFiles, OPERATION_LABEL, stateLetter, stateTone, syncWordsOf, type GroupedFile } from "../../shared/git-words.js";
 import { ago } from "../turns.js";
 import { useNow, useSheetClose } from "../hooks.js";
+import { POUR_BACK_MS, usePourStart, useSheetPour } from "../sheet-pour.js";
 import { IconBranch, IconCheck, IconChevronDown, IconChevronRight, IconRefresh, IconTerminal, IconX } from "../icons.js";
 import { Collapse } from "./Collapse.js";
 import { DiffBadge, DiffView } from "./ToolBody.js";
@@ -146,15 +147,19 @@ function FileRow({
 
 export function GitPanel({ chatId, git, at, onRefresh, onClose: closed }: { chatId: string; git: GitStatus; at: number; onRefresh: () => Promise<void>; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
-  // Closing plays the sheet's way out (banners-dialogs.css) before the panel unmounts.
-  const { leaving, close: onClose } = useSheetClose(closed);
+  const shell = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  // Closing plays the sheet's way out (banners-dialogs.css, or back into the pill it came from) before the panel unmounts.
+  const start = usePourStart();
+  const { leaving, close: onClose } = useSheetClose(closed, start ? POUR_BACK_MS : undefined);
   const [refreshing, setRefreshing] = useState(false);
   const now = useNow(true, 10_000);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (el && !el.open) el.showModal();
     return () => el?.close();
   }, []);
+  useSheetPour(start, ref, shell, body, leaving);
   const { counts } = git;
   const groups = groupFiles(git.files);
 
@@ -183,7 +188,7 @@ export function GitPanel({ chatId, git, at, onRefresh, onClose: closed }: { chat
   return (
     <dialog
       ref={ref}
-      className={`review git-sheet${leaving ? " is-leaving" : ""}`}
+      className={`review git-sheet${start ? " is-poured" : ""}${leaving ? " is-leaving" : ""}`}
       aria-label="Git status"
       inert={leaving || undefined}
       onCancel={(e) => {
@@ -194,7 +199,8 @@ export function GitPanel({ chatId, git, at, onRefresh, onClose: closed }: { chat
         if (e.target === ref.current) onClose();
       }}
     >
-      <div className="review-body">
+      {start ? <div className="sheet-shell" ref={shell} aria-hidden="true" /> : null}
+      <div className="review-body" ref={body}>
         <header className="review-head">
           <div className="git-title">
             <h2>

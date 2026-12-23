@@ -26,8 +26,10 @@ import { announceLanding, type Spot } from "../queue-glide.js";
 import { TodoTree } from "./TodoTree.js";
 import { JobCard } from "./JobCard.js";
 import { Collapse } from "./Collapse.js";
+import { warmFileViewer } from "./lazy-file-viewer.js";
 import { GitWords } from "./GitStatusView.js";
 import { StatusIsland } from "./StatusIsland.js";
+import { pourFrom, pressedIn } from "../sheet-pour.js";
 import type { ChatJob } from "../jobs.js";
 import { DelegatedTasks } from "./DelegatedTasks.js";
 import { tasksMeta } from "../delegated-tasks.js";
@@ -240,6 +242,11 @@ export function StatusStack({
   const present = !empty || Boolean(base) || Boolean(top);
   useEffect(() => onContents?.({ news, present }), [news, present, onContents]);
   const done = todos.filter((t) => /done|complete/.test(t.status)).length;
+  // A changed file's row opens the viewer, which is a chunk of its own: fetched now, so it pours out of the row at once.
+  const edited = (recap?.recap.files.length ?? 0) > 0;
+  useEffect(() => {
+    if (edited) warmFileViewer();
+  }, [edited]);
   // An evidence row opens its tool row or file in the transcript: a file path goes to the
   // viewer, anything else expands the turn's folds and scrolls to the row (the old recap's
   // behavior, kept). The turn may not be drawn yet — a long session draws its last 6 — so a
@@ -421,7 +428,7 @@ export function StatusStack({
   if (inPanel) {
     if (!present) return null;
     return (
-      <div className="status-stack is-in-panel" data-testid={empty ? undefined : "status-stack"}>
+      <div className="status-stack is-in-panel" onClickCapture={(e) => pourFrom(pressedIn(e.target))} data-testid={empty ? undefined : "status-stack"}>
         {top ? <div className="stack-top">{top}</div> : null}
         {empty ? null : (
           <div className="stack-body">
