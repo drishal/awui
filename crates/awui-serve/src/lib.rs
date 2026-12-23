@@ -111,6 +111,8 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     if let Some(owner) = owner_exists(&config.state_dir, config.port).await {
         return Err(ServeError::new(format!("awui: an awui server already owns this state folder: {owner}. Stop it, or use another --state-dir or AWUI_STATE_DIR; two servers must not write the same session files.")));
     }
+    // The lock is ours, so no other server is halfway through a write here.
+    awui_core::state::remove_stale_temporaries(&config.state_dir).await;
     let secret = load_or_create_secret(&config.state_dir).await.map_err(|error| ServeError::new(format!("awui: cannot use the state folder's cookie secret: {error}")))?;
     // The environment is data for Settings and configuration, not a process-wide operation.
     // In particular, an embedded shell must not lose AUTH_PASSWORD or its signal policy.

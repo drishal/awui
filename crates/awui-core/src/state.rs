@@ -52,6 +52,19 @@ pub fn write_json_sync<T: Serialize + ?Sized>(file: &Path, data: &T) -> std::io:
     Ok(())
 }
 
+/// A writer killed between its temp file and the rename leaves the temp file for good, a whole copy of the target
+/// (1.5 MB for the model catalog). One an hour old belongs to nobody. Only the folder's own files, never a link.
+pub async fn remove_stale_temporaries(dir: &Path) {
+    const STALE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else { return };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if !entry.file_name().to_string_lossy().ends_with(".tmp") { continue }
+        let Ok(meta) = entry.metadata().await else { continue };
+        let stale = meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STALE);
+        if meta.is_file() && stale { let _ = tokio::fs::remove_file(entry.path()).await; }
+    }
+}
+
 /// Create or replace a file whose content only this account may read.
 pub async fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
@@ -137,6 +150,21 @@ mod tests {
         fn drop(&mut self) {
             unsafe { libc::umask(self.0) };
         }
+    }
+
+    #[test]
+    fn only_old_temporaries_of_the_folder_itself_are_removed() {
+        let dir = TestDir::new();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+        for (name, aged) in [("model-catalog.json.31710.tmp", true), ("pins.9.1.tmp", false), ("pins.json", true)] {
+            let file = std::fs::File::create(dir.path().join(name)).unwrap();
+            if aged { file.set_modified(old).unwrap(); }
+        }
+        std::fs::create_dir(dir.path().join("folder.tmp")).unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(remove_stale_temporaries(dir.path()));
+        let mut left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["folder.tmp", "pins.9.1.tmp", "pins.json"]);
     }
 
     #[test]
