@@ -311,6 +311,8 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.calls'] [data-role='awui.thought'].sf-tool.inline .sf-tool-target { color: var(--t2); }
 [data-role='awui.thought'] .md { color: var(--t3); }
 [data-role='awui.thought'] .sf-tool-body { padding-bottom: 8px; }
+/* A job's widget starts under its title and stops short of the card's edge, as the head above it does. */
+[data-role='awui.job'] > .sf-tool-body { padding: 2px 16px 10px 32px !important; }
 [data-role='awui.note'] { color: var(--t3); font-size: 0.92em; }
 /* A note among a card's calls (an answered approval) keeps the rows' inset rather than touching the card's edge. */
 [data-role='awui.calls'] > [data-role='awui.note'] { padding: 4px 12px; }
@@ -503,6 +505,13 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 /* A sheet (the palette, sessions, models, Git, the board, a caret menu) is a solid card, not Tern's frosted glass: through the blur the
    conversation and sidebar behind it showed as smudges. Its row shortcuts and Close step back a tier. */
 .pk-sheet, .sf-overlay:not([data-role='awui.sidebar'], [data-role='awui.side-rail']) > .sf-ov-card { background: ${cardTint(5)} !important; backdrop-filter: none !important; }
+/* Tern sets an overlay in the reading font and a caret menu in the code font. The review's lines are code, whose signs and
+   numbers stand in columns; a caret menu is a list of words like every other menu here. */
+[data-role='awui.review-line'], [data-role='awui.review-line'] * { font-family: var(--tv-font, var(--mono, monospace)); }
+.sf-overlay.at-caret > .sf-ov-card, .sf-overlay.at-caret > .sf-ov-card * { font-family: var(--sans); }
+.sf-overlay.at-caret .sf-item { border-radius: 8px !important; }
+/* A fact's name keeps one width, so the values stand in a column whatever the font. */
+[data-role='awui.fact'] > :first-child { flex: none; width: 88px; }
 /* Close is a button beside Choose, bordered, not a bare word that reads as a caption. */
 .pk-sheet .pk-btn.esc { box-shadow: inset 0 0 0 1px ${tint(12)}; color: var(--t2); }
 /* Choose is the footer's primary, solid ink as Approve is, so the pair reads quiet then solid; Tern's own fill was a near twin of Close. */

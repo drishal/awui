@@ -219,7 +219,7 @@ function sheet(cx: MenuCx): Node {
     ...(selected ? { selected } : {}),
     current: items.filter((i) => i.current).map((i) => i.id),
     columns: items.some((i) => i.value) ? [{ id: "v", head: "", format: "dim", priority: 50 }] : [],
-    empty: menu.kind === "find" ? "Nothing in this chat matches" : `No ${NOUNS[menu.kind]} match`,
+    empty: menu.kind === "find" ? (menu.query.trim() ? "Nothing in this chat matches" : "Matches show here as you type") : `No ${NOUNS[menu.kind]} match`,
     actions: [
       { id: "close", label: "Close", keys: ["esc"] },
       { id: "pick", label: menu.kind === "sessions" ? "Open" : menu.kind === "find" ? "Go" : "Choose", keys: ["enter"], primary: true },
