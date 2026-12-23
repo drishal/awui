@@ -64,7 +64,6 @@ async fn a_live_token_delegates_settles_and_wakes_the_parent_once() {
     let shown=rows["tasks"].as_array().unwrap();assert!(shown.iter().any(|row|row["id"].as_str()==Some(task.as_str())),"{rows}");
     let invisible=app.credentials.lock().unwrap().len();assert!(invisible>=2);
     let (_,read)=call(&app,&token,"thread_read",json!({"taskId":task,"offset":0,"limit":8})).await;assert_eq!(read["ok"],true,"{read}");assert_eq!(read["data"]["nextOffset"],8);
-    std::fs::remove_dir_all(app.root.clone()).unwrap();
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
@@ -74,7 +73,6 @@ async fn streamable_mcp_uses_bearer_auth_and_returns_its_catalogue() {
     assert_eq!(status,200,"{out}");assert_eq!(out["result"]["tools"].as_array().unwrap().len(),21);
     let (status,_notification)=request(&app,"POST","/api/orchestration/mcp",Some(json!({"jsonrpc":"2.0","method":"notifications/initialized"})),true,Some(&token)).await;assert_eq!(status,202);
     let (status,wrong)=request(&app,"POST","/api/orchestration/mcp",Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})),true,Some("bad")).await;assert_eq!(status,401);assert_eq!(wrong["code"],"bad_orch_token");
-    std::fs::remove_dir_all(app.root.clone()).unwrap();
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
@@ -118,7 +116,6 @@ async fn resident_agent_resumes_one_hidden_ordinary_chat_per_name() {
     // The store persists the binding: a fresh engine reads the same record back.
     let store=std::fs::read_to_string(app.root.join("state/orchestration/residents.json")).unwrap_or_default();
     assert!(store.contains("watcher")&&store.contains(&native),"{store}");
-    std::fs::remove_dir_all(app.root.clone()).unwrap();
 }
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn decision_denial_has_a_reason_and_leaves_a_refused_card_pending(){
