@@ -51,6 +51,12 @@ describe("codex rollout files", () => {
     expect(tool).toMatchObject({ kind: "tool", name: "exec_command", category: "command", status: "done", output: "a.txt\nb.txt", summary: "ls" });
   });
 
+  it("does not take an injected AGENTS.md for the prompt", () => {
+    const user = (text: string) => line("response_item", { type: "message", role: "user", content: [{ type: "input_text", text }] });
+    const items = itemsToChatItems(rolloutItems(parseRollout([user("# AGENTS.md instructions for /w/proj\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>"), user("acp")].join("\n"))));
+    expect(items).toMatchObject([{ kind: "user", text: "acp" }]);
+  });
+
   it("draws a recorded exec custom tool as the script it ran", () => {
     const input = "text(await tools.exec_command({cmd:`git status -sb`}))\n";
     const output = "{\"chunk_id\":\"2cc5c6\",\"wall_time_seconds\":5.48,\"exit_code\":0,\"original_token_count\":211,\"output\":\"* rust...origin/rust\\n\"}";
