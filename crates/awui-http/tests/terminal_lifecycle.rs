@@ -115,7 +115,15 @@ impl Scratch {
                 }
             });
         }
-        let child = command.spawn().expect("a detached fixture");
+        // Another test forking while this fixture was being written holds it open for writing
+        // until its own exec, and the kernel answers "text file busy" for that moment.
+        let deadline = std::time::Instant::now() + WAIT;
+        let child = loop {
+            match command.spawn() {
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+                spawned => break spawned.expect("a detached fixture"),
+            }
+        };
         let pid = child.id();
         self.track(pid);
         if let Ok(mut children) = self.children.lock() {
