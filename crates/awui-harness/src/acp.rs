@@ -66,16 +66,23 @@ fn config_of(options:&HashMap<String,ConfigOption>,modes:&Option<Value>,adapter:
 struct Permission{wire:Value,choices:HashMap<String,String>,answered:bool}
 struct Shared{
     client:Arc<Client>,native_id:Mutex<String>,ready:Notify,accepting:AtomicBool,
-    events:UnboundedSender<HarnessEvent>,replay:Mutex<Vec<AcpFold>>,history:Mutex<Option<Vec<Value>>>,can_replay:AtomicBool,resumed:bool,display:String,
+    events:UnboundedSender<HarnessEvent>,replay:Mutex<Vec<AcpFold>>,can_replay:AtomicBool,resumed:bool,display:String,
     config:Mutex<Value>,options:Mutex<HashMap<String,ConfigOption>>,modes:Mutex<Option<Value>>,commands:Mutex<Vec<Value>>,todos:Mutex<Vec<TodoItem>>,context:Mutex<Option<(f64,f64)>>,
     tools:Mutex<HashMap<String,(String,Value,String)>>,kinds:Mutex<HashMap<String,String>>,permissions:Mutex<HashMap<String,Permission>>,seen_wire:Mutex<BTreeSet<String>>,unknown:Mutex<BTreeSet<String>>,
-    subagents:Mutex<SubagentBook>,open_tools:Mutex<BTreeSet<String>>,turn_open:AtomicBool,turn_id:Mutex<u64>,cancelled:Mutex<BTreeSet<u64>>,
+    subagents:Mutex<SubagentBook>,open_tools:Mutex<BTreeSet<String>>,turn_open:AtomicBool,assistant_open:AtomicBool,turn_id:Mutex<u64>,cancelled:Mutex<BTreeSet<u64>>,
     /// AcpChat::dispose sets this after it kills the child and answers every open request.
     disposed:AtomicBool,
     probe:Mutex<AcpProbe>,auth_method:Option<String>,tool_env:Vec<(String,String)>,tool_http:AtomicBool,failed:Mutex<Option<String>>,
 }
 impl Shared{
     fn send(&self,event:HarnessEvent){let _=self.events.send(event);}
+    /// The reopened session's transcript as the agent replayed it; an agent that cannot replay says so in one line.
+    fn replayed(&self)->Vec<Value>{
+        let items=acp_updates::items_from_folds(&self.replay.lock().unwrap());
+        if items.is_empty()&&self.resumed&&!self.can_replay.load(Ordering::SeqCst){return vec![json!({"kind":"notice","id":"n-seed","level":"info","text":format!("{} continued this session without replaying its transcript.",self.display),"at":now()})]}
+        items
+    }
+    fn replayed_title(&self)->Option<String>{self.replay.lock().unwrap().iter().rev().find_map(|fold|match fold{AcpFold::Title{title}=>Some(title.clone()),_=>None})}
     fn config(&self)->Value{self.config.lock().map(|value|value.clone()).unwrap_or(Value::Null)}
     fn emit_config(&self){self.send(HarnessEvent::Config{config:self.config()})}
     fn apply_options(&self,raw:&Value){let map=options_from(raw);if model_option(&map).is_some(){self.emit_config_with(&map);}}
@@ -103,13 +110,19 @@ impl Shared{
     }
     fn on_update(self:&Arc<Self>,update:&Value){
         let fold=acp_updates::fold_update(update,now());
-        if !self.accepting.load(Ordering::SeqCst){self.replay.lock().unwrap().push(fold);return}
+        if !self.accepting.load(Ordering::SeqCst){let mut replay=self.replay.lock().unwrap();if replay.len()<20_000{replay.push(fold)}return}
         let id=update.get("_awuiTurn").and_then(Value::as_u64);
         if let Some(id)=id{if self.cancelled.lock().map(|held|held.contains(&id)).unwrap_or(false){return}}
         match fold {
-            AcpFold::User{text,..}=>self.send(HarnessEvent::UserMessage{text,image_count:None,images:vec![],source:None,interjected:false}),
-            AcpFold::Delta{field,delta}=>self.send(HarnessEvent::AssistantDelta{field:if field=="thinking"{DeltaField::Thinking}else{DeltaField::Text},delta}),
+            // awui drew the prompt when it sent it: the agent's echo would show it twice.
+            AcpFold::User{..}=>{}
+            AcpFold::Delta{field,delta}=>{
+                if !self.assistant_open.swap(true,Ordering::SeqCst){self.send(HarnessEvent::AssistantStart{model:self.config()["model"].as_str().map(str::to_string)});}
+                self.send(HarnessEvent::AssistantDelta{field:if field=="thinking"{DeltaField::Thinking}else{DeltaField::Text},delta});
+            }
             start@AcpFold::ToolStart{..}=>{
+                // The call closes the reply above it; later words start their own.
+                self.assistant_open.store(false,Ordering::SeqCst);
                 if let AcpFold::ToolStart{tool_call_id,name,args,tool_kind,..}=&start{
                     self.tools.lock().unwrap().insert(tool_call_id.clone(),(name.clone(),args.clone(),tool_kind.clone().unwrap_or_default()));self.open_tools.lock().unwrap().insert(tool_call_id.clone());
                     if let Some(kind)=tool_kind.clone(){if let Ok(mut static_kind)=self.kinds.lock(){static_kind.insert(tool_call_id.clone(),kind);}}
@@ -204,7 +217,7 @@ pub(crate) fn prompt_blocks(text: &str, images: &[Value]) -> Result<Vec<Value>,S
 }
 
 fn blank_shared(client:Arc<Client>,tx:UnboundedSender<HarnessEvent>,display:&str,resume:Option<&str>,auth_method:Option<String>,tool_env:Vec<(String,String)>)->Arc<Shared>{
-    Arc::new(Shared{client,native_id:Mutex::new(resume.unwrap_or_default().to_string()),ready:Notify::new(),accepting:AtomicBool::new(false),events:tx,replay:Mutex::new(vec![]),history:Mutex::new(None),can_replay:AtomicBool::new(false),resumed:resume.is_some(),display:display.into(),config:Mutex::new(json!({"model":Value::Null,"models":[],"thinkingLevels":[]})),options:Mutex::new(HashMap::new()),modes:Mutex::new(None),commands:Mutex::new(vec![]),todos:Mutex::new(vec![]),context:Mutex::new(None),tools:Mutex::new(HashMap::new()),kinds:Mutex::new(HashMap::new()),permissions:Mutex::new(HashMap::new()),seen_wire:Mutex::new(BTreeSet::new()),unknown:Mutex::new(BTreeSet::new()),subagents:Mutex::new(SubagentBook::default()),open_tools:Mutex::new(BTreeSet::new()),turn_open:AtomicBool::new(false),turn_id:Mutex::new(0),cancelled:Mutex::new(BTreeSet::new()),disposed:AtomicBool::new(false),probe:Mutex::new(AcpProbe::default()),auth_method,tool_env,tool_http:AtomicBool::new(true),failed:Mutex::new(None)})
+    Arc::new(Shared{client,native_id:Mutex::new(resume.unwrap_or_default().to_string()),ready:Notify::new(),accepting:AtomicBool::new(false),events:tx,replay:Mutex::new(vec![]),can_replay:AtomicBool::new(false),resumed:resume.is_some(),display:display.into(),config:Mutex::new(json!({"model":Value::Null,"models":[],"thinkingLevels":[]})),options:Mutex::new(HashMap::new()),modes:Mutex::new(None),commands:Mutex::new(vec![]),todos:Mutex::new(vec![]),context:Mutex::new(None),tools:Mutex::new(HashMap::new()),kinds:Mutex::new(HashMap::new()),permissions:Mutex::new(HashMap::new()),seen_wire:Mutex::new(BTreeSet::new()),unknown:Mutex::new(BTreeSet::new()),subagents:Mutex::new(SubagentBook::default()),open_tools:Mutex::new(BTreeSet::new()),turn_open:AtomicBool::new(false),assistant_open:AtomicBool::new(false),turn_id:Mutex::new(0),cancelled:Mutex::new(BTreeSet::new()),disposed:AtomicBool::new(false),probe:Mutex::new(AcpProbe::default()),auth_method,tool_env,tool_http:AtomicBool::new(true),failed:Mutex::new(None)})
 }
 
 impl Adapter for AcpAdapter{
@@ -273,7 +286,11 @@ fn start_handshake(shared:Arc<Shared>,resume:Option<String>,cwd:PathBuf){tokio::
     if let Some(method)=shared.auth_method.as_ref(){if !probe.auth_methods.contains(method){fatal(&shared,format!("{} does not offer the auth method \"{}\" (offered: {})",shared.display,method,if probe.auth_methods.is_empty(){"none".into()}else{probe.auth_methods.join(", ")}));shared.ready.notify_one();return}else if let Err(error)=shared.client.call("authenticate",json!({"methodId":method})).await{fatal(&shared,error);shared.ready.notify_one();return}}
     let servers=crate::tool_launch::generic_acp_servers(&shared.tool_env,probe.mcp_http);let method=if resume.is_some(){if probe.resume_session&&!probe.load_session{"session/resume"}else{"session/load"}}else{"session/new"};
     let mut params=json!({"cwd":cwd.to_string_lossy(),"mcpServers":servers});if let Some(id)=resume.as_deref(){params["sessionId"]=json!(id)}
-    match shared.client.call(method,params).await{Ok(result)=>{let id=resume.filter(|s|!s.is_empty()).or_else(||result.get("sessionId").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();*shared.native_id.lock().unwrap()=id.clone();let options=result.get("configOptions").cloned().unwrap_or_else(||json!([]));*shared.modes.lock().unwrap()=modes_from(result.get("modes").unwrap_or(&Value::Null));let modes=shared.modes.lock().unwrap().clone();{let map=options_from(&options);*shared.config.lock().unwrap()=config_of(&map,&modes,&shared.display);*shared.options.lock().unwrap()=map;}shared.accepting.store(true,Ordering::SeqCst);shared.send(HarnessEvent::Session{native_id:id});shared.emit_config();shared.ready.notify_one();},Err(error)=>{fatal(&shared,format!("ACP agent started no session: {error}"));shared.ready.notify_one();}}
+    match shared.client.call(method,params).await{Ok(result)=>{let id=resume.filter(|s|!s.is_empty()).or_else(||result.get("sessionId").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();*shared.native_id.lock().unwrap()=id.clone();let options=result.get("configOptions").cloned().unwrap_or_else(||json!([]));*shared.modes.lock().unwrap()=modes_from(result.get("modes").unwrap_or(&Value::Null));let modes=shared.modes.lock().unwrap().clone();{let map=options_from(&options);*shared.config.lock().unwrap()=config_of(&map,&modes,&shared.display);*shared.options.lock().unwrap()=map;}shared.accepting.store(true,Ordering::SeqCst);
+        // What the agent replayed is the reopened chat's transcript: nothing else will ever show it.
+        if shared.resumed{shared.send(HarnessEvent::History{items:shared.replayed()});}
+        if let Some(title)=shared.replayed_title(){shared.send(HarnessEvent::Title{title});}
+        shared.send(HarnessEvent::Session{native_id:id});shared.emit_config();if shared.resumed{shared.send(HarnessEvent::Ready);}shared.ready.notify_one();},Err(error)=>{fatal(&shared,format!("ACP agent started no session: {error}"));shared.ready.notify_one();}}
 });}
 fn fatal(shared:&Arc<Shared>,message:String){*shared.failed.lock().unwrap()=Some(message.clone());shared.send(HarnessEvent::Fatal{message});if shared.turn_open.swap(false,Ordering::SeqCst){shared.send(HarnessEvent::Settled);}}
 
@@ -281,7 +298,7 @@ pub struct AcpChat{shared:Arc<Shared>}
 impl AcpChat{async fn call_option(shared:Arc<Shared>,id:&str,value:&str)->Result<(),String>{let session=shared.native_id.lock().unwrap().clone();let result=shared.client.call("session/set_config_option",json!({"sessionId":session,"configId":id,"value":value})).await?;if let Some(options)=result.get("configOptions").filter(|v|v.is_array()){let map=options_from(options);shared.emit_config_with(&map);}else{if let Ok(mut options)=shared.options.lock(){for option in options.values_mut(){if option.id==id{option.current=value.to_string();}}}let modes=shared.modes.lock().unwrap().clone();let map=shared.options.lock().unwrap().clone();*shared.config.lock().unwrap()=config_of(&map,&modes,&shared.display);}shared.emit_config();Ok(())}}
 impl LiveChat for AcpChat{
     fn native_id(&self)->String{self.shared.native_id.lock().unwrap().clone()}
-    fn history(&self)->Vec<Value>{self.shared.history.lock().unwrap().get_or_insert_with(||{let items=acp_updates::items_from_folds(&self.shared.replay.lock().unwrap());if items.is_empty()&&self.shared.resumed&&!self.shared.can_replay.load(Ordering::SeqCst){vec![json!({"kind":"notice","id":"n-seed","level":"info","text":format!("{} continued this session without replaying its transcript.",self.shared.display),"at":now()})]}else{items}}).clone()}
+    fn history(&self)->Vec<Value>{self.shared.replayed()}
     fn config(&self)->Option<Value>{Some(self.shared.config())}
     fn models(&self)->Option<Value>{self.shared.config().get("models").cloned()}
     fn context(&self)->Option<Value>{self.shared.context.lock().unwrap().map(|(tokens,window)|json!({"tokens":tokens,"window":window,"percent":(tokens/window*100.0).round()}))}
@@ -327,6 +344,7 @@ impl LiveChat for AcpChat{
             };
             { let mut held = shared.turn_id.lock().unwrap(); *held += 1; }
             shared.turn_open.store(true, Ordering::SeqCst);
+            shared.assistant_open.store(false, Ordering::SeqCst);
             let result = shared.client.call_with_timeout("session/prompt", json!({"sessionId":session,"prompt":blocks}), TURN_BOUND).await;
             match result {
                 Ok(value) => {
@@ -377,6 +395,24 @@ mod tests {
         assert!(adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10).iter().all(|row| row.native_id != "old"));
     }
     #[tokio::test]async fn the_scripted_agent_completes_a_full_session_and_resume(){let fixture=extension_file("../tests/fixtures/fake-acp.mjs");assert!(fixture.exists());let scratch=crate::testing::Scratch::new("acp-full");let state=scratch.path.join("state.json");let adapter=AcpAdapter::configured("acp","Fake ACP","node",vec![fixture.to_string_lossy().to_string()],vec![("FAKE_ACP_STATE".into(),state.to_string_lossy().to_string())],None,scratch.path.clone(),scratch.path.join("state"));let(chats,workspace)=(crate::chats::Chats::new(),awui_core::workspaces::WorkspaceInfo{id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(),direnv:None});let chat=chats.create(&adapter,workspace.clone());chat.send("tool diff");let end=std::time::Instant::now()+std::time::Duration::from_secs(10);while chat.status()!=crate::chats::Status::Idle&&std::time::Instant::now()<end{tokio::time::sleep(std::time::Duration::from_millis(20)).await;}assert_eq!(chat.status(),crate::chats::Status::Idle);let tools=chat.items().into_iter().filter(|i|i["kind"]=="tool").collect::<Vec<_>>();assert_eq!(tools.len(),2);assert_eq!(tools[0]["category"],"read");assert_eq!(tools[1]["category"],"edit");assert_eq!(tools[1]["diffStat"]["added"],1);let native=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();let(live,mut events)=adapter.open(Some(&native),&scratch.path,crate::types::OpenChat::default());assert_eq!(live.native_id(),native);let end=std::time::Instant::now()+std::time::Duration::from_secs(5);while std::time::Instant::now()<end{match events.try_recv(){Ok(HarnessEvent::Session{native_id})=>{assert_eq!(native_id,native);break},Ok(_)=>{},Err(tokio::sync::mpsc::error::TryRecvError::Empty)=>tokio::time::sleep(std::time::Duration::from_millis(20)).await,Err(_)=>panic!("closed")}}let history=live.history();assert!(history.iter().any(|i|i["text"]=="first answer"));}
+    /// What the server shows, not what the adapter could: nothing used to read the replay it kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reopened_chat_shows_the_conversation_the_agent_replays() {
+        let fixture = extension_file("../tests/fixtures/fake-acp.mjs");
+        let scratch = crate::testing::Scratch::new("acp-reopen");
+        let adapter = AcpAdapter::configured("acp", "Fake ACP", "node", vec![fixture.to_string_lossy().into()], vec![("FAKE_ACP_STATE".into(), scratch.path.join("state.json").to_string_lossy().into())], None, scratch.path.clone(), scratch.path.join("state"));
+        let workspace = awui_core::workspaces::WorkspaceInfo { id: "w".into(), path: scratch.path.to_string_lossy().into(), name: "scratch".into(), direnv: None };
+        let chat = crate::chats::Chats::new().create_with_options(&adapter, workspace, Some("sess-old"), Vec::new(), Some(crate::types::OpenChat::default()));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while chat.status() != crate::chats::Status::Idle {
+            assert!(std::time::Instant::now() < end, "never ready: {:?}", chat.items());
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let said: Vec<Value> = chat.items().iter().map(|item| json!([item["kind"], item["text"]])).collect();
+        assert_eq!(said, [json!(["user", "first question"]), json!(["assistant", "first answer"])]);
+        assert_eq!(chat.title(), "first question");
+        chat.dispose("done");
+    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_reference_only_attachment_obeys_the_initial_image_capability() {
         let fixture = extension_file("../tests/fixtures/fake-acp.mjs");
