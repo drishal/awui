@@ -60,7 +60,7 @@ fn the_git_lane_in_the_context_panel_never_overlaps_its_words() {
 }
 
 #[test]
-fn the_stack_shows_the_notice_direnv_and_the_full_git_lane() {
+fn the_island_shows_the_notice_direnv_and_the_git_panel() {
     let mut rt = Runtime::new(state("http://127.0.0.1:4783/"), crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
@@ -78,33 +78,23 @@ fn the_stack_shows_the_notice_direnv_and_the_full_git_lane() {
     assert!(any_key(&elements, "direnv-row"));
     assert!(texts.iter().any(|text| text == "direnv"));
     assert!(texts.iter().any(|text| text == ".envrc"));
-    // The git lane: branch, sync, counts with dots, the tally.
-    assert!(any_key(&elements, "git-row"));
+    // The panel itself, with no lane to press first: branch, sync, counts, the tally.
+    assert!(any_key(&elements, "git-panel-body") && !any_key(&elements, "git-row") && !any_key(&elements, "git-room"));
     assert!(texts.iter().any(|text| text == "rust"), "the branch: {texts:?}");
-    assert!(texts.iter().any(|text| text == "↑2 ↓1"), "sync: {texts:?}");
-    assert!(texts.iter().any(|text| text == "1 staged"));
-    assert!(texts.iter().any(|text| text == "1 changed"));
-    assert!(texts.iter().any(|text| text == "1 new"));
+    assert!(texts.iter().any(|text| text.contains("2 ahead · 1 behind")), "sync: {texts:?}");
     assert!(texts.iter().any(|text| text == "+17"));
-    assert!(texts.iter().any(|text| text == "\u{2212}3"));
-    assert!(!any_key(&elements, "git-panel-body"), "the panel rests closed");
 }
 
 #[test]
-fn the_git_lane_opens_the_panel_with_facts_groups_and_file_rows() {
+fn the_git_section_holds_facts_groups_and_file_rows() {
     let mut s = state("http://127.0.0.1:4783/");
     s.island.open_at(Section::Git);
     let mut rt = Runtime::new(s, crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
     let elements = rt.elements();
-    let hits: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("git-row")).map(|e| (e.rect, e.role, e.label.as_deref())).collect();
-    rt.click("git-row");
-    assert!(rt.state.git_ui.open, "the lane press opens the panel state; hits={hits:?}");
-    rt.frame(1.0 / 60.0);
-    let elements = rt.elements();
     let texts = texts(&elements);
-    assert!(any_key(&elements, "git-panel-body"), "open={} status={:?}", rt.state.git_ui.open, rt.state.git_ui.status().map(|g| g.branch.clone()));
+    assert!(any_key(&elements, "git-panel-body"), "status={:?}", rt.state.git_ui.status().map(|g| g.branch.clone()));
     for word in ["Branch", "Upstream", "Last commit", "Changes", "Stashes", "2 ahead · 1 behind"] {
         assert!(texts.iter().any(|text| text.contains(word)), "{word} in {texts:?}");
     }
@@ -159,12 +149,11 @@ fn stage_all_posts_the_paths_then_refetches_the_reading() {
     });
     let mut s = state(&base);
     s.island.open_at(Section::Git);
-    // The card is pressed at once: no pour to wait for.
+    // The section stands at once: nothing to wait for.
     s.reduced = true;
     let mut rt = Runtime::new(s, crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
-    rt.click("git-row");
     rt.frame(1.0 / 60.0);
     rt.click("git-stage-all");
     fold_until(&mut rt, |s| s.git_ui.status().is_some_and(|git| git.counts.staged == 3.0));
@@ -187,12 +176,11 @@ fn opening_a_file_fetches_its_diff_and_draws_the_lines() {
     });
     let mut s = state(&base);
     s.island.open_at(Section::Git);
-    // The card is pressed at once: no pour to wait for.
+    // The section stands at once: nothing to wait for.
     s.reduced = true;
     let mut rt = Runtime::new(s, crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
-    rt.click("git-row");
     rt.frame(1.0 / 60.0);
     rt.click("git-file-head-src/web/net.ts-staged");
     fold_until(&mut rt, |s| s.git_ui.diffs.values().any(|diff| diff.result.is_some()));

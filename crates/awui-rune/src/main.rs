@@ -6977,6 +6977,8 @@ fn main() {
             ("island-activity", |s| island_ui::scene(s, Some(awui_view::island::Section::Activity))),
             ("island-queue", |s| island_ui::scene(s, Some(awui_view::island::Section::Queue))),
             ("island-git", |s| island_ui::scene(s, Some(awui_view::island::Section::Git))),
+            ("island-clean", |s| island_ui::scene_clean(s, false)),
+            ("island-clean-git", |s| island_ui::scene_clean(s, true)),
             ("island-light", |s| { island_ui::scene(s, None); s.set_scheme(true); }),
             ("island-git-light", |s| { island_ui::scene(s, Some(awui_view::island::Section::Git)); s.set_scheme(true); }),
             ("island-git-base16", |s| { island_ui::scene(s, Some(awui_view::island::Section::Git)); base16_ocean(s); }),

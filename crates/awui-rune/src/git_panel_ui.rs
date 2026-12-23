@@ -1,7 +1,8 @@
 //! Git in the composer (`GitStatusView.tsx`, `git.ts`): the branch lane at the stack's base —
 //! branch, operation, upstream sync, what changed, the diff tally — a direnv row at the stack's
-//! top, and the panel the lane opens: facts, grouped files with their diffs, and the write row
-//! (stage, unstage, commit). Readings come from the one `GET /api/chats/:id/git` answer (status
+//! top, and the Git panel: facts, grouped files with their diffs, and the write row (stage, unstage,
+//! commit). Above the composer the panel is the status island's own Git section; the context panel's
+//! lane, which has no room to grow, opens it as a dialog. Readings come from the one `GET /api/chats/:id/git` answer (status
 //! and direnv ride together); the panel refetches after every write. Words are `awui_view`'s
 //! (`git_words`); this module draws and drives the shared client.
 
@@ -40,9 +41,9 @@ pub struct GitUi {
     pub chat_id: String,
     /// When the reading landed (wall ms); the working poll keys off it.
     pub at: f64,
-    /// The panel stands open.
+    /// The panel stands open as a dialog (the context panel's lane; the island holds its own).
     pub open: bool,
-    /// How it comes out of what was pressed, and goes back.
+    /// How the dialog comes out of the lane, and goes back.
     pub pour: crate::sheet_pour::SheetPour,
     /// The commit message field.
     pub message: TextEdit,
@@ -368,28 +369,25 @@ pub(crate) fn git_words(s: &State) -> Option<Vec<El>> {
     Some(words_of(s, s.git_ui.status()?, false, crate::ui::narrow()))
 }
 
-/// The branch lane (`GitRow`): the words above and a mark that says it opens the panel. In the context panel it is about
-/// 250 px wide and a card of its own: the counts are one text that ends in an ellipsis, and "not pushed" is left to the
-/// Git panel the lane opens. In the island it lies on the island's face.
+/// The context panel's branch lane (`GitRow`): the words above and a mark that says it opens the panel. It is about 250 px
+/// wide and a card of its own: the counts are one text that ends in an ellipsis, and "not pushed" is left to the Git panel
+/// the lane opens.
 pub fn git_row(s: &State) -> Option<El> {
     let git = s.git_ui.status()?;
     let t = &s.theme;
-    let tight = crate::composer_ui::status_in_panel(s);
-    let row = crate::composer_ui::lane(s, row()).key("git-row").w_full().h(34.0).gap(8.0).center_y();
-    let row = if tight { row.radius(12.0).clip_rounded(12.0).fill(t.card()).border(1.0, t.hairline()) } else { row };
     Some(
-        row.role("button")
+        crate::composer_ui::lane(s, row()).key("git-row").w_full().h(34.0).gap(8.0).center_y()
+            .radius(12.0).clip_rounded(12.0).fill(t.card()).border(1.0, t.hairline())
+            .role("button")
             .label("Git status: open for files and diffs")
             .help("Git status: open for files and diffs")
             .focusable(true)
             .hover(t.hover())
             .on_press(|st: &mut State| {
-                // Its island shuts behind it, so it goes back into the pill; the panel's row stays where it is.
-                let to = if crate::composer_ui::status_in_panel(st) { "git-row" } else { "island" };
-                st.island.close();
-                open_from(st, "git-row", to);
+                st.git_ui.open = true;
+                st.git_ui.pour = crate::sheet_pour::SheetPour::out_of("git-row", still(st));
             })
-            .children(words_of(s, git, true, tight || crate::ui::narrow()))
+            .children(words_of(s, git, true, true))
             .child(icon("git-open", icons::CHEVRON_RIGHT, 13.0, t.muted)),
     )
 }
@@ -480,12 +478,6 @@ fn small_button(s: &State, key: &str, label: String, ghost: bool, enabled: bool,
 
 fn still(s: &State) -> bool { s.reduced_motion() || !crate::appearance_ui::liquid(s) }
 
-/// Open the panel out of the part that was pressed (`from`), to go back into `to`.
-pub(crate) fn open_from(s: &mut State, from: &'static str, to: &'static str) {
-    s.git_ui.open = true;
-    s.git_ui.pour = crate::sheet_pour::SheetPour::out_of(from, to, still(s));
-}
-
 fn close(s: &mut State) {
     if !s.git_ui.open { return; }
     let (now, still) = (s.now, still(s));
@@ -499,15 +491,22 @@ pub fn pour(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     s.git_ui.pour.tick(now, still, tx)
 }
 
-/// The panel (`GitPanel`): facts, the write row, and every changed file by group, each opening
-/// to its diff against HEAD. Drawn as the shared dialog shell over the dock's layer.
+/// The panel as a dialog, for the context panel's lane.
 pub fn dialog(s: &State) -> Option<El> {
     if !s.git_ui.open && !s.git_ui.pour.leaving() {
         return None;
     }
+    let body = col().key("git-panel-body").w_full().px(12.0).pt(10.0).pb(12.0).gap(10.0).children(panel_parts(s)?);
+    let window = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
+    let width = (window.0 - 24.0).min(720.0).max(280.0);
+    Some(crate::dialog::shell_poured(s, "git", "Git", width, window, close, body, &s.git_ui.pour))
+}
+
+/// The panel (`GitPanel`) from top to bottom: the write row, the facts, and every changed file by group, each opening to its
+/// diff against HEAD.
+pub(crate) fn panel_parts(s: &State) -> Option<Vec<El>> {
     let git = s.git_ui.status()?;
     let t = &s.theme;
-    let window = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
     let now = crate::wall_ms();
     let counts = git.counts;
     let unstaged: Vec<String> = git.files.iter().filter(|file| file.unstaged.is_some() || file.staged == Some(awui_view::git_words::GitFileState::Conflict)).map(|file| file.path.clone()).collect();
@@ -516,8 +515,7 @@ pub fn dialog(s: &State) -> Option<El> {
     let can_commit = counts.staged > 0.0 && !s.git_ui.message.text.trim().is_empty() && !busy;
     let commit_label = if counts.staged > 0.0 { format!("Commit {}", awui_view::words::js_number_to_string(counts.staged)) } else { "Commit".to_string() };
     let older = awui_view::turn_time::format_when(git.last_commit.as_ref().map_or(0.0, |commit| commit.at), now, crate::local_offset_ms(), "en-US");
-    let mut body = col().key("git-panel-body").w_full().px(12.0).pt(10.0).pb(12.0).gap(10.0);
-    body = body.child(
+    let mut parts = vec![
         row()
             .key("git-panel-subhead")
             .w_full()
@@ -526,7 +524,7 @@ pub fn dialog(s: &State) -> Option<El> {
             .child(text(git.root.clone()).key("git-root").font(theme::mono_small()).color(t.muted).truncate().grow(1.0).min_w(0.0))
             .child(text(format!("updated {}", awui_view::words::ago(s.git_ui.at, now))).font(theme::label()).color(t.muted).shrink())
             .child(icon_button("git-refresh", icons::REFRESH, "Refresh", t.muted, t).opacity(if busy { 0.45 } else { 1.0 }).on_press(|st: &mut State| fetch(st))),
-    );
+    ];
     let field = TextInput::new(&s.git_ui.message)
         .label("Commit message")
         .placeholder(if counts.staged > 0.0 { "Commit message" } else { "Stage a change, then commit" })
@@ -557,9 +555,9 @@ pub fn dialog(s: &State) -> Option<El> {
     } else {
         write_row
     };
-    body = body.child(write_row);
+    parts.push(write_row);
     if let Some(error) = &s.git_ui.error {
-        body = body.child(text(error.clone()).key("git-write-error").role("alert").font(theme::small()).color(t.danger).wrap());
+        parts.push(text(error.clone()).key("git-write-error").role("alert").font(theme::small()).color(t.danger).wrap());
     }
     // Facts, in the web's order.
     let mut facts = col().key("git-facts").w_full().gap(6.0);
@@ -594,21 +592,20 @@ pub fn dialog(s: &State) -> Option<El> {
     if git.stashes > 0.0 {
         facts = facts.child(fact_row(t, "git-fact-stashes", "Stashes", text(awui_view::words::js_number_to_string(git.stashes)).font(theme::small()).color(t.text)));
     }
-    body = body.child(facts);
+    parts.push(facts);
     if git.files.is_empty() {
-        body = body.child(row().key("git-clean").gap(8.0).center_y().child(icon("git-clean-check", icons::CHECK, 14.0, t.ok)).child(text("Nothing to commit").font(theme::small()).color(t.text_2)));
+        parts.push(row().key("git-clean").gap(8.0).center_y().child(icon("git-clean-check", icons::CHECK, 14.0, t.ok)).child(text("Nothing to commit").font(theme::small()).color(t.text_2)));
     }
     for group in group_files(&git.files) {
-        body = body.child(text(format!("{} {}", group_label(&group.group), group.files.len())).key(format!("git-group-{}", group.group)).role("heading").font(theme::heading()).color(t.text_2).mt(4.0));
+        parts.push(text(format!("{} {}", group_label(&group.group), group.files.len())).key(format!("git-group-{}", group.group)).role("heading").font(theme::heading()).color(t.text_2).mt(4.0));
         for entry in &group.files {
-            body = body.child(file_row(s, &entry.file.path, entry));
+            parts.push(file_row(s, &entry.file.path, entry));
         }
     }
     if git.more > 0.0 {
-        body = body.child(text(format!("and {} more files", awui_view::words::js_number_to_string(git.more))).font(theme::small()).color(t.muted));
+        parts.push(text(format!("and {} more files", awui_view::words::js_number_to_string(git.more))).key("git-more").font(theme::small()).color(t.muted));
     }
-    let width = (window.0 - 24.0).min(720.0).max(280.0);
-    Some(crate::dialog::shell_poured(s, "git", "Git", width, window, close, body, &s.git_ui.pour))
+    Some(parts)
 }
 
 fn file_row(s: &State, path: &str, entry: &awui_view::git_words::GroupedFile) -> El {
