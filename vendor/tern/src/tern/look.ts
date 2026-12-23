@@ -512,6 +512,9 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 .sf-overlay.at-caret .sf-item { border-radius: 8px !important; }
 /* A fact's name keeps one width, so the values stand in a column whatever the font. */
 [data-role='awui.fact'] > :first-child { flex: none; width: 88px; }
+/* A plan limit reads name, bar, figure, each in its column: Tern puts both texts after the bar, so every bar ended somewhere else. */
+[data-role='awui.limit'] .sf-mt-lbl { order: -1; flex: none; min-width: 8.5em; }
+[data-role='awui.limit'] .sf-mt-total { flex: none; min-width: 11.5em; text-align: right; font-variant-numeric: tabular-nums; }
 /* Close is a button beside Choose, bordered, not a bare word that reads as a caption. */
 .pk-sheet .pk-btn.esc { box-shadow: inset 0 0 0 1px ${tint(12)}; color: var(--t2); }
 /* Choose is the footer's primary, solid ink as Approve is, so the pair reads quiet then solid; Tern's own fill was a near twin of Close. */
@@ -520,16 +523,15 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 /* A shortcut is a word in the reading face, with even figures, as the status strip's keys: the palette's mono keys were
    the only two-typeface row in the app. */
 .pk-sheet .sf-kbd, .pk-sheet .kbd { font-family: var(--sans); font-variant-numeric: tabular-nums; }
-/* On the chosen row its keys step up a grey, so the accent tint does not swallow them. */
-.pk-sheet .pk-row.sel .pk-fact { color: var(--t2); }
+/* On the chosen row its keys and its second words (a model's id) step up a grey, so the accent tint does not swallow them. */
+.pk-sheet .pk-row.sel :is(.pk-fact, .pk-detail, .pk-detail .t) { color: var(--t2); }
 /* A group's head is a label, as the web's .model-group-head (semibold, small, uppercase, muted), not one more row of the list. */
 .pk-sheet .pk-row.grp { font-weight: 600; font-size: 0.78em; letter-spacing: 0.05em; text-transform: uppercase; color: var(--t3); }
-/* The list fades out above the footer instead of cutting a row through its letters, and the screen behind a picker
-   steps back so its words do not compete with the sheet's. */
-.pk-sheet .pk-center { position: relative; mask-image: linear-gradient(to bottom, var(--t1) calc(100% - 44px), transparent); }
-/* A second fade in the sheet's own fill hides the half row the footer's border used to slice: the fade starts above it,
-   so the last thing the eye sees is a gap, not a clipped letter. */
-.pk-sheet .pk-center::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 22px; pointer-events: none; background: linear-gradient(to bottom, transparent, ${cardTint(5)}); }
+/* The list fades out above the footer instead of cutting a row hard, and the screen behind a picker steps back so its words
+   do not compete with the sheet's. The fade is no deeper than a row's own padding: the arrow keys park the chosen row at the
+   very bottom, and a deeper one dimmed it, and made the last row of a short list ("max") look disabled. */
+.pk-sheet .pk-center { position: relative; mask-image: linear-gradient(to bottom, var(--t1) calc(100% - 16px), transparent); }
+.pk-sheet .pk-rows { padding-bottom: 8px; }
 /* The chosen row is the sidebar's current session and the web's .palette-option.is-active: the accent's tint and its 2px bar. */
 .pk-sheet .pk-row.sel { background: color-mix(in srgb, var(--sf-accent, var(--accent)) 12%, transparent) !important; box-shadow: inset 2px 0 0 var(--sf-accent, var(--accent)) !important; border-radius: 0 8px 8px 0 !important; }
 .sf-region.sf-layer:has(> .sf-picker) { background: color-mix(in srgb, ${SOLID} 80%, transparent); }

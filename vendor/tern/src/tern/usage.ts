@@ -168,7 +168,7 @@ function limitsNode(cx: UsageCx): Node | null {
         ui.text({ key: "n" }, span(a.name, a.limited ? "error" : "muted")),
         a.windows.map((w) =>
           meters && w.used !== null
-            ? ui.meter({ key: `w${w.id}`, value: w.used, thresholds: { warn: 0.7, bad: 0.9 }, label: w.label, total: w.total })
+            ? ui.meter({ key: `w${w.id}`, role: "awui.limit", value: w.used, thresholds: { warn: 0.7, bad: 0.9 }, label: w.label, total: w.total })
             : ui.text({ key: `w${w.id}` }, span(`${w.label}  `), span(w.total, "muted")),
         ),
       ),
