@@ -42,9 +42,10 @@ impl Fixture {
         chat.send(prompt);settled(&chat).await;chat
     }
 }
+/// Idle, and the run's last frame out: a chat reads idle a moment before it publishes that and its todos.
 async fn settled(chat:&Arc<Chat>) {
     let start=Instant::now();
-    while chat.status()!=Status::Idle {assert!(start.elapsed()<Duration::from_secs(8),"fake chat did not settle");tokio::time::sleep(Duration::from_millis(10)).await;}
+    while chat.status()!=Status::Idle||chat.subscribe(None).0.last().is_none_or(|frame|frame.event["type"]!="todos") {assert!(start.elapsed()<Duration::from_secs(8),"fake chat did not settle");tokio::time::sleep(Duration::from_millis(10)).await;}
 }
 async fn task_settled(app:&Fixture,id:&str) {
     let child=app.state.chats().get(id).unwrap();
@@ -70,7 +71,7 @@ async fn an_attach_reuses_one_live_chat_and_replays_after_its_cursor() {
     let head_ids=first.replay.iter().map(|frame|frame.id).collect::<Vec<_>>();assert!(head_ids.windows(2).all(|window|window[0]<window[1]));
     let resumed=host.attach_stream(attach(&sid,Some(head))).await.unwrap();
     assert!(!resumed.response.reset);assert_eq!(resumed.response.remote_chat_id,first.response.remote_chat_id);assert_eq!(app.state.chats().live_for("fake",sid.strip_prefix("fake:").unwrap()).unwrap().chat_id,first.response.remote_chat_id,"one writer per native session");
-    assert!(resumed.replay.is_empty(), "the genuine ring is authoritative: {head:?}");assert_eq!(resumed.response.seq,head);
+    assert!(resumed.replay.is_empty(), "the genuine ring is authoritative: {head:?}, then {:?}",resumed.replay);assert_eq!(resumed.response.seq,head);
     drop(resumed.live);drop(head_ids);
     chat.send("second");settled(&chat).await;
     let after=host.attach_stream(attach(&sid,Some(head))).await.unwrap();
