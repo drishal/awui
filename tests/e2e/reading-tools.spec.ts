@@ -280,12 +280,13 @@ test("Work recap evidence rows sit on the card, carry severity on their mark, an
   // both names keep the `+N −M` / "passed · failed" totals the visible text shows.
   await expect(failed).toHaveAccessibleName(`Check failed: ${(await failed.locator(".stack-text").innerText()).trim()}`);
   await expect(passed).toHaveAccessibleName(`Check: ${(await passed.locator(".stack-text").innerText()).trim()}`);
-  const inset = await rows.first().evaluate((el) => {
+  const inset = () => rows.first().evaluate((el) => {
     const text = el.querySelector(".stack-text");
     return text ? text.getBoundingClientRect().left - el.getBoundingClientRect().left : -1;
   });
-  expect(inset).toBeGreaterThan(0);
-  expect(inset).toBeLessThanOrEqual(30);
+  // Polled: the island's panel can still be a hair over its size when the row is first there.
+  await expect.poll(inset).toBeLessThanOrEqual(30);
+  expect(await inset()).toBeGreaterThan(0);
 
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
