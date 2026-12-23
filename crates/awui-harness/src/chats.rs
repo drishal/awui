@@ -349,6 +349,15 @@ fn first_user_text(items: &[Value]) -> String {
         .map(|text| crate::history::cut_utf16(text, 80)).unwrap_or_default()
 }
 
+/// A stored call can still say its job is running, but the job died with the harness process that ran it.
+fn stop_loaded_jobs(items: &mut [Value]) {
+    for job in items.iter_mut().filter_map(|item| item.get_mut("jobs").and_then(Value::as_array_mut)).flatten() {
+        if job["status"] != "running" { continue; }
+        job["status"] = json!("stopped");
+        if job.get("endedAt").is_none_or(Value::is_null) { job["endedAt"] = json!(now_ms()); }
+    }
+}
+
 fn item_id(chat_id: &str, counter: u64) -> String {
     format!("{chat_id}-i{counter}")
 }
@@ -1381,7 +1390,8 @@ impl Chat {
 
     /// Fill a new chat with a previous transcript: the fork's session starts where
     /// the old one was at that turn, never with its abandoned branch.
-    pub fn seed(&self, items: Vec<Value>) {
+    pub fn seed(&self, mut items: Vec<Value>) {
+        if !self.capabilities.jobs_survive_restart { stop_loaded_jobs(&mut items); }
         if let Ok(mut state) = self.state.lock() {
             state.next_item = items.len() as u64;
             state.title = first_user_text(&items);
