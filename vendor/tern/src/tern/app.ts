@@ -26,7 +26,7 @@ import { accentOf } from "../atui/theme.js";
 import { applyMention, ghostCompletion, mentionAt, notifySequence } from "../atui/assist.js";
 import { optionsOf } from "../atui/requests.js";
 import { isDenial } from "../shared/approval.js";
-import { applyEdit, draftState, editKey, insert, lineStep, moveTo, setText, undo as undoDraft, type DraftState } from "./draft.js";
+import { applyEdit, draftState, editKey, insert, lineStep, moveTo, setText, undo as undoDraft, type Draft, type DraftState } from "./draft.js";
 import { conversation, firstFailedCall, headNode, PAGE_ID, PAGE_KEY, plural, TURN_WINDOW } from "./view.js";
 import { ANSWER_ID, dock, EDITOR_ID, inputReady } from "./dock.js";
 import { AT_CARET, filterItems, groupPalette, menuNode, moveSelection, sessionRows, SHEETS, type Menu, type MenuItem, type MenuKind } from "./overlays.js";
@@ -104,6 +104,9 @@ const LEADER: Array<{ key: string; label: string }> = [
 /** How long a background chat's toast waits for the terminal notification of the same news to be shown first. */
 const NOTICE_AFTER_OSC_MS = 400;
 
+/** How long a key that was a command stays in the composer before it is taken back: long enough for Tern to draw one frame of it. */
+const GIVE_BACK_MS = 34;
+
 const base64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
 
 /** A copy of `set` with `id` in it or out of it. */
@@ -123,6 +126,9 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
     // ---- local state: what only this pane holds -----------------------------------------
     const [draft, setDraft] = createSignal<DraftState>(draftState());
     const [typeahead, setTypeahead] = createSignal(true);
+    // What the composer shows for a moment in place of its draft: a key that was a command (see giveBack).
+    const [taken, setTaken] = createSignal<Draft | null>(null);
+    let takenTimer: ReturnType<typeof setTimeout> | undefined;
     const [answer, setAnswer] = createSignal<DraftState>(draftState());
     const [denying, setDenying] = createSignal(false);
     const [focus, setFocus] = createSignal<"editor" | "answer">("editor");
@@ -1952,6 +1958,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
         // The folder's name, as the web status bar shows it: the whole path is long and mostly repeated in a strip this small.
         project: app.workspace()?.path.split(/[\\/]/).filter(Boolean).pop() ?? null,
         draft: draft().draft,
+        taken: taken(),
         ghost: ghost(),
         editing: app.editing()?.through ?? null,
         queueEdit: queueEdit(),
@@ -2490,6 +2497,21 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
     };
 
 
+    /**
+     * Tern draws what is typed into the composer before we answer, and keeps it up to five seconds when no frame shows
+     * it: a digit that approved a request, or C-x's second key, sat in the box as if it had been typed. So a key that
+     * was a command is shown as typed for one frame, which settles Tern's guess, and then taken back.
+     */
+    const giveBack = (key: Key, before: Draft) => {
+      const typed = key.text ?? "";
+      if (!typed || /\p{Cc}/u.test(typed) || key.ctrl || key.alt || key.meta || key.name === "paste") return;
+      if (focused !== EDITOR_ID || draft().draft !== before) return;
+      setTaken(insert(before, typed));
+      clearTimeout(takenTimer);
+      takenTimer = setTimeout(() => setTaken(null), GIVE_BACK_MS);
+    };
+    onCleanup(() => clearTimeout(takenTimer));
+
     /** Read keys and events until the client quits; resolves then. */
     const run = async (): Promise<void> => {
       const done = new Promise<void>((resolve) => {
@@ -2504,7 +2526,13 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
           try {
             log?.({ t: Date.now(), ...input });
             // Events reach the handlers the view attached before this loop sees them; the rest need nothing.
-            if (input.type === "key") onKey(input.key);
+            if (input.type === "key") {
+              const before = draft().draft;
+              // The next key ends the last one's give-back, so fast typing never waits behind it.
+              setTaken(null);
+              onKey(input.key);
+              giveBack(input.key, before);
+            }
             else if (input.event.ev === "theme") setDark(input.event.dark);
             else if (input.event.ev === "resize") {
               const before = paneCols() >= SIDEBAR_AUTO_FOLD;

@@ -44,6 +44,8 @@ export interface DockCx {
   version: string;
   project: string | null;
   draft: Draft;
+  /** What the editor alone shows for a frame instead of the draft: a key that was a command, before it is taken back (app.ts's giveBack). */
+  taken?: Draft | null;
   /** What Tab would add (a slash command's rest). */
   ghost: string;
   /** A prompt being edited: Enter replaces it. */
@@ -328,7 +330,8 @@ function composerNode(cx: DockCx): Node {
   const caps = chat?.capabilities ?? cx.harness?.capabilities;
   const percent = chat?.context?.percent ?? null;
   const ready = cx.draft.text.trim() !== "";
-  const sel = selection(cx.draft);
+  const shown = cx.taken ?? cx.draft;
+  const sel = selection(shown);
   const size = draftSize(cx.draft.text, 0, chat?.context ?? null);
   const sizeText = size ? span(size.label, size.near ? "warning" : "muted") : null;
   const sizeContext = size && size.from !== null && size.to !== null ? span(`  ·  context ${Math.round(size.from)}% → ${Math.round(size.to)}%`, size.near ? "warning" : "dim") : null;
@@ -337,12 +340,12 @@ function composerNode(cx: DockCx): Node {
     { key: "comp", role: busy && !chat?.pending.length ? "awui.composer-busy" : "awui.composer" },
     ui.editor({
       key: "ed",
-      text: cx.draft.text,
-      cursor: cx.draft.cursor,
-      ...(sel ? { anchor: cx.draft.anchor as number } : {}),
+      text: shown.text,
+      cursor: shown.cursor,
+      ...(sel ? { anchor: shown.anchor as number } : {}),
       placeholder: placeholder(chat, cx.harness, cx.editing, cx.queueEdit),
       ...(cx.ghost ? { ghost: cx.ghost } : {}),
-      decor: decorations(cx.draft.text),
+      decor: decorations(shown.text),
       maxLines: 10,
       sendable: true,
       ...(cx.typeahead ? { typeahead: true } : {}),

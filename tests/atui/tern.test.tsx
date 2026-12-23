@@ -387,9 +387,14 @@ describe("awui tern", () => {
     await until(() => tern.nodes.has("dock.d.req"), "the approval card");
     // Tern's own ask panel draws the buttons: the row carries their labels.
     expect(tern.find("tool", "dock")[0]?.p).toMatchObject({ status: "ask", ask: { allow: "Approve", deny: "Deny" } });
+    const from = tern.sent.length;
     tern.type("1");
     await until(() => !tern.nodes.has("dock.d.req") && app.chat()?.status === "idle", "the approval to go");
     expect(tern.text("main")).toContain("Approved");
+    // Tern draws the digit in the composer before we answer: one frame agrees with it, the next takes it back.
+    const shown = tern.sent.slice(from).filter((m) => m.verb === "f").flatMap((m) => (m.body as { ops: unknown[][] }).ops).filter((op) => op[1] === "dock.d.comp.ed").map((op) => (op[0] === "text" ? op[3] : (op[2] as { text?: string }).text)).filter((t) => t !== undefined);
+    expect(shown).toEqual(["1", ""]);
+    expect(app.chat()?.items.some((item) => item.kind === "user" && item.text === "1")).toBe(false);
   });
 
   it("draws a password prompt's field as dots and sends the answer once", async () => {
