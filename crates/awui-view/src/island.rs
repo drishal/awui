@@ -10,19 +10,19 @@ use crate::job_progress::JobProgress;
 use crate::todo_tree::{TodoItem, is_active, is_done};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Section { Activity, Queue, Plan, Recap, Git }
+pub enum Section { Activity, Queue, Plan, Recap, Git, Context }
 
 impl Section {
     /// In the order the island lists them.
-    pub const ALL: [Section; 5] = [Section::Activity, Section::Queue, Section::Plan, Section::Recap, Section::Git];
+    pub const ALL: [Section; 6] = [Section::Activity, Section::Queue, Section::Plan, Section::Recap, Section::Git, Section::Context];
 
     pub fn label(self) -> &'static str {
-        match self { Section::Activity => "Activity", Section::Queue => "Queue", Section::Plan => "Plan", Section::Recap => "Recap", Section::Git => "Git" }
+        match self { Section::Activity => "Activity", Section::Queue => "Queue", Section::Plan => "Plan", Section::Recap => "Recap", Section::Git => "Git", Section::Context => "Context" }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mark { Ask, Warn, Busy, Progress, Done, Failed, Queue, Recap, Git, Env }
+pub enum Mark { Ask, Warn, Busy, Progress, Done, Failed, Queue, Recap, Git, Env, Context, Full }
 
 /// One thing the island can say, as its pill or as the bubble beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +79,27 @@ pub struct Git { pub branch: Option<String>, pub head: Option<String>, pub files
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Recap { pub counts: String, pub failed: bool }
 
+/// One side chat.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Side { pub id: String, pub title: String, pub status: String }
+
+impl Side {
+    fn name(&self) -> &str { if self.title.is_empty() { "Side chat" } else { &self.title } }
+}
+
+/// What the Active work panel would hold, where the island stands in for it (`status_place: composer`, "Live Island").
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Panel {
+    /// Rows only the panel lists: agent runs, the parent chat, ended jobs, side chats, comparisons, second opinions, review comments.
+    pub more: usize,
+    pub sides: Vec<Side>,
+    /// The share of the context window in use, 0 to 100; `None` where the harness reports none.
+    pub percent: Option<f64>,
+}
+
+/// From here on the context ring turns amber, and reaching it is news.
+pub const CONTEXT_FULL: usize = 80;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Input {
     /// A request waits for the person; its card, right below, is where it is answered.
@@ -100,16 +121,24 @@ pub struct Input {
     pub git: Option<Git>,
     /// direnv loads an environment here.
     pub env: bool,
+    /// `None` wherever there is an Active work panel to hold it.
+    pub panel: Option<Panel>,
+}
+
+impl Input {
+    fn sides(&self) -> &[Side] { self.panel.as_ref().map_or(&[], |panel| &panel.sides) }
+    fn sides_live(&self) -> impl Iterator<Item = &Side> { self.sides().iter().filter(|side| side.status == "running") }
+    fn context_share(&self) -> Option<usize> { Some(self.panel.as_ref()?.percent?.round().clamp(0.0, 100.0) as usize) }
 }
 
 fn plural(n: usize, one: &str) -> String { if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") } }
 fn one_line(text: &str) -> String { text.trim().lines().next().unwrap_or("").chars().take(160).collect() }
 
-/// How many other agents and jobs are at work: subagents, delegated tasks, background commands.
+/// How many other agents and jobs are at work: subagents, delegated tasks, side chats, background commands.
 pub fn live_workers(input: &Input) -> (usize, usize) {
     let active = |mode: &str| input.jobs.as_ref().filter(|jobs| jobs.mode == mode).map_or(0, |jobs| jobs.active);
     let running = input.background.iter().filter(|job| job.status == "running").count();
-    (active("inline") + input.tasks.iter().filter(|task| task.live).count(), active("background").max(running))
+    (active("inline") + input.tasks.iter().filter(|task| task.live).count() + input.sides_live().count(), active("background").max(running))
 }
 
 /// Everything the island could say, the most pressing first.
@@ -122,6 +151,9 @@ pub fn notes(input: &Input) -> Vec<Note> {
         let mut note = Note::new(format!("task-ask:{}", task.id), Section::Activity, Mark::Ask, format!("{} needs an answer", task.title), "Asking");
         note.detail = task.asking.as_deref().map(one_line).filter(|words| !words.is_empty());
         notes.push(note);
+    }
+    if let Some(side) = input.sides().iter().find(|side| side.status == "needs_attention") {
+        notes.push(Note::new(format!("side-ask:{}", side.id), Section::Activity, Mark::Ask, format!("{} needs you", side.name()), "Asking"));
     }
     if let Some(reason) = input.chain_paused.as_ref().filter(|_| !input.chain.is_empty()) {
         notes.push(Note::new("paused", Section::Queue, Mark::Warn, "Next steps paused", "Paused").detail(one_line(reason)));
@@ -147,7 +179,9 @@ pub fn notes(input: &Input) -> Vec<Note> {
         let words = [(agents, "agent"), (jobs, "job")].iter().filter(|(n, _)| *n > 0).map(|(n, one)| plural(*n, one)).collect::<Vec<_>>().join(", ");
         // A lone worker is named; a crowd is counted.
         let only = (agents + jobs == 1)
-            .then(|| input.tasks.iter().find(|task| task.live).map(|task| &task.title).or_else(|| input.background.iter().find(|job| job.status == "running").map(|job| &job.label)))
+            .then(|| input.tasks.iter().find(|task| task.live).map(|task| task.title.as_str())
+                .or_else(|| input.sides_live().next().map(Side::name))
+                .or_else(|| input.background.iter().find(|job| job.status == "running").map(|job| job.label.as_str())))
             .flatten();
         match only {
             Some(name) => Note::new("workers", Section::Activity, Mark::Busy, one_line(name), words).detail(if agents > 0 { "Agent running" } else { "Job running" }),
@@ -176,6 +210,14 @@ pub fn notes(input: &Input) -> Vec<Note> {
         notes.extend(ended_note(input));
     }
     notes.extend(input.git.as_ref().map(git_note));
+    if input.panel.is_some() {
+        let share = input.context_share();
+        let mark = if share.is_some_and(|share| share >= CONTEXT_FULL) { Mark::Full } else { Mark::Context };
+        let (detail, short) = share.map_or_else(|| ("Usage not reported".into(), "Context".into()), |share| (format!("{share}% used"), format!("{share}%")));
+        let mut note = Note::new("context", Section::Context, mark, "Context", short).detail(detail);
+        note.progress = Some((share.unwrap_or(0), 100));
+        notes.push(note);
+    }
     if input.env {
         notes.push(Note::new("env", Section::Git, Mark::Env, "direnv", "direnv").detail("Environment loaded"));
     }
@@ -217,10 +259,11 @@ fn git_note(git: &Git) -> Note {
 }
 
 /// What the bubble holds: the branch when nothing else waits, so git is always one press away; never the pill's own section
-/// twice, except that a question's press goes to its card, so its own section is only reached from here.
+/// twice, except that a question's press goes to its card, so its own section is only reached from here. The composer's own
+/// ring already says how full the context is, so its note waits here only once that is worth saying twice.
 pub fn bubble(notes: &[Note]) -> Option<&Note> {
     let main = notes.first()?;
-    notes[1..].iter().find(|note| note.section != main.section || main.id == "ask" || note.id == "env")
+    notes[1..].iter().find(|note| note.mark != Mark::Context && (note.section != main.section || main.id == "ask" || note.id == "env"))
 }
 
 /// The sections that hold something, in their one order.
@@ -228,11 +271,12 @@ pub fn sections(input: &Input) -> Vec<Section> {
     Section::ALL
         .into_iter()
         .filter(|section| match section {
-            Section::Activity => input.jobs.is_some() || !input.background.is_empty() || !input.tasks.is_empty() || input.notice.is_some() || input.lost,
+            Section::Activity => input.jobs.is_some() || !input.background.is_empty() || !input.tasks.is_empty() || input.notice.is_some() || input.lost || input.panel.as_ref().is_some_and(|panel| panel.more > 0),
             Section::Queue => !(input.steering.is_empty() && input.follow_up.is_empty() && input.chain.is_empty()),
             Section::Plan => !input.todos.is_empty(),
             Section::Recap => input.recap.is_some(),
             Section::Git => input.git.is_some() || input.env,
+            Section::Context => input.panel.is_some(),
         })
         .collect()
 }
@@ -280,7 +324,11 @@ pub fn event(before: &Input, now: &Input) -> Option<Event> {
             return calm(Note::new(format!("step:{share}:{}", step.text), Section::Plan, Mark::Done, one_line(&step.text), share.clone()).detail(share));
         }
     }
-    None
+    let share = now.context_share().filter(|share| *share >= CONTEXT_FULL)?;
+    if before.context_share()? >= CONTEXT_FULL { return None; }
+    let mut note = Note::new("context-full", Section::Context, Mark::Full, "Context is filling up", format!("{share}%")).detail(format!("{share}% used"));
+    note.progress = Some((share, 100));
+    calm(note)
 }
 
 /// How long one peek stays; changes this close together are one; a run of peeks ends here, and then it is quiet (ms).
@@ -374,6 +422,40 @@ mod tests {
     fn only_the_sections_that_hold_something_are_offered_in_one_order() {
         assert_eq!(sections(&idle()), [Section::Git]);
         assert_eq!(sections(&Input { todos: plan(), follow_up: vec!["next".into()], ..idle() }), [Section::Queue, Section::Plan, Section::Git]);
+    }
+
+    fn holding(panel: Panel) -> Input { Input { panel: Some(panel), ..idle() } }
+
+    #[test]
+    fn standing_in_for_the_panel_it_ends_on_the_context_and_offers_its_section() {
+        let all = holding(Panel { percent: Some(41.6), ..Panel::default() });
+        let said = notes(&all);
+        let context = said.last().unwrap();
+        assert_eq!((context.id.as_str(), context.mark, context.detail.as_deref(), context.short.as_str()), ("context", Mark::Context, Some("42% used"), "42%"));
+        // The composer's ring says it already: no bubble for it until it is nearly full.
+        assert_eq!(bubble(&said), None);
+        assert_eq!(sections(&all), [Section::Git, Section::Context]);
+        assert_eq!(bubble(&notes(&holding(Panel { percent: Some(85.0), ..Panel::default() }))).unwrap().mark, Mark::Full);
+        assert_eq!(notes(&holding(Panel::default())).last().unwrap().detail.as_deref(), Some("Usage not reported"));
+        assert_eq!(sections(&holding(Panel { more: 1, ..Panel::default() })), [Section::Activity, Section::Git, Section::Context]);
+    }
+
+    #[test]
+    fn a_side_chat_counts_as_a_worker_and_one_that_waits_leads() {
+        let side = |id: &str, status: &str| Side { id: id.into(), title: format!("Side {id}"), status: status.into() };
+        let one = &notes(&holding(Panel { sides: vec![side("a", "running")], ..Panel::default() }))[0];
+        assert_eq!((one.label.as_str(), one.detail.as_deref()), ("Side a", Some("Agent running")));
+        let asks = &notes(&holding(Panel { sides: vec![side("a", "running"), side("b", "needs_attention")], ..Panel::default() }))[0];
+        assert_eq!((asks.id.as_str(), asks.label.as_str(), asks.mark), ("side-ask:b", "Side b needs you", Mark::Ask));
+    }
+
+    #[test]
+    fn a_context_that_fills_up_is_news_once() {
+        let at = |percent| holding(Panel { percent, ..Panel::default() });
+        let said = event(&at(Some(74.0)), &at(Some(81.0))).unwrap().note;
+        assert_eq!((said.id.as_str(), said.detail.as_deref(), said.section), ("context-full", Some("81% used"), Section::Context));
+        assert_eq!(event(&at(Some(81.0)), &at(Some(90.0))), None);
+        assert_eq!(event(&at(None), &at(Some(90.0))), None);
     }
 
     #[test]

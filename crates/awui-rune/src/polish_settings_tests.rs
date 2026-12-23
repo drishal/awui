@@ -140,7 +140,7 @@ fn appearance_segments_fit_at_390_and_centre_their_labels() {
         ("density", vec!["Comfortable", "Compact"]),
         ("sidebar", vec!["Separated", "Compact"]),
         ("tools", vec!["Cards", "Lines", "Zen"]),
-        ("status", vec!["Automatic", "Context panel", "Composer"]),
+        ("status", vec!["Automatic", "Context panel", "Live Island"]),
         ("font", vec!["Inter", "System"]),
     ] {
         for (i, label) in labels.iter().enumerate() {

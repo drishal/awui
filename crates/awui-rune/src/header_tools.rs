@@ -74,7 +74,8 @@ fn shown_tools(s: &State) -> Vec<HeaderTool> {
             HeaderTool::Document | HeaderTool::Terminal | HeaderTool::Github => workspace && !narrow,
             // The web keeps Active work in the header on a phone and folds only the project tools and
             // Commands, so the context button still opens the sheet on a narrow screen.
-            HeaderTool::Context => session,
+            // With Live Island there is no panel to show; its usage ring still stands in for the composer's.
+            HeaderTool::Context => session && (!crate::context_ui::in_island(s) || usage_fallback(s)),
             HeaderTool::Split => session && !narrow && split_fits(),
             HeaderTool::Commands => !narrow,
             HeaderTool::Menu => true,
@@ -85,11 +86,12 @@ fn shown_tools(s: &State) -> Vec<HeaderTool> {
 /// The layout boxes of the shown icons, read while the view builds (layout reads outside a build are
 /// not available to handlers). They are layout rects without the drag's offset, which is what the drag's
 /// slot geometry measures.
-fn tool_rects(shown: &[HeaderTool]) -> Vec<ToolRect> {
+fn tool_rects(s: &State, shown: &[HeaderTool]) -> Vec<ToolRect> {
     shown
         .iter()
         .map(|tool| {
-            rune::memo::layout_with(&format!("head-tool-{}", name(*tool)), |rect| ToolRect { left: rect[0] as f64, width: rect[2] as f64 })
+            let key = if *tool == HeaderTool::Context && crate::context_ui::in_island(s) { "head-context-usage".to_string() } else { format!("head-tool-{}", name(*tool)) };
+            rune::memo::layout_with(&key, |rect| ToolRect { left: rect[0] as f64, width: rect[2] as f64 })
                 .unwrap_or(ToolRect { left: 0.0, width: TOOL_SIZE as f64 })
         })
         .collect()
@@ -288,7 +290,7 @@ fn slot(s: &State, tool: HeaderTool, shown: &[HeaderTool], rects: &Arc<[ToolRect
 pub(crate) fn tools(s: &State) -> El {
     let items = shown_tools(s);
     let drag = s.header_drag.as_ref().filter(|drag| drag.active && drag.shown == items);
-    let rects: Arc<[ToolRect]> = Arc::from(if items.len() > 1 { tool_rects(&items) } else { Vec::new() });
+    let rects: Arc<[ToolRect]> = Arc::from(if items.len() > 1 { tool_rects(s, &items) } else { Vec::new() });
     let mut icons_row = row().key("head-tools").gap(TOOL_GAP).items_center();
     for (index, tool) in items.iter().copied().enumerate() {
         // Nothing changes for a tool without a Context fallback: keep the original slot in the original row.
@@ -303,6 +305,10 @@ pub(crate) fn tools(s: &State) -> El {
             .focusable(true).size(TOOL_SIZE, TOOL_SIZE).radius(8.0).center().hover(s.theme.hover())
             .on_press(crate::open_context_details_from_header)
             .children(crate::context_details::for_current(s).or_else(|| Some(crate::context_details::empty())).map(|report| crate::context_details::pie_at(&report, &s.theme, 16.0, s.context_sweep.shown(report.share().unwrap_or(0.0).clamp(0.0, 1.0)))));
+        if crate::context_ui::in_island(s) {
+            icons_row = icons_row.child(usage);
+            continue;
+        }
         let group = row().key("head-context-group").gap(6.0).items_center()
             .child(usage)
             .child(slot(s, tool, &items, &rects, index, drag));

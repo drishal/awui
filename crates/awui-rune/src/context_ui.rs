@@ -255,6 +255,49 @@ fn agent_rows(s: &State) -> Vec<AgentRow> {
     rows
 }
 
+/// What the status island lists of the panel: the runs and lineage, the jobs that are over and that it no longer shows
+/// itself, and the server's own sections. Its delegated tasks, its questions and the usage have places of their own there.
+struct IslandWork<'a> {
+    agents: Vec<AgentRow>,
+    lineage: Option<awui_view::session_groups::ChatLineage>,
+    jobs: Vec<awui_view::model::BackgroundJob>,
+    sections: Vec<&'a awui_view::work::WorkSection>,
+}
+
+fn island_work<'a>(s: &'a State, shown: &[awui_view::jobs::JobView]) -> IslandWork<'a> {
+    let agents = if crate::island_ui::tasks(s).is_empty() { agent_rows(s) } else { Vec::new() };
+    let mut jobs = if s.chat_items.is_empty() { awui_view::model::background_jobs(&s.turns) } else { s.background_jobs.clone() };
+    jobs.retain(|job| job.status != awui_view::model::JobStatus::Running && !shown.iter().any(|one| one.id == job.id));
+    IslandWork { agents, lineage: lineage_of(s), jobs, sections: s.work.sections.iter().filter(|section| section.id != "tasks").collect() }
+}
+
+/// How many rows that is.
+pub(crate) fn island_more(s: &State, shown: &[awui_view::jobs::JobView]) -> usize {
+    let work = island_work(s, shown);
+    work.agents.len() + usize::from(work.lineage.is_some()) + work.jobs.len() + work.sections.iter().map(|section| section.count).sum::<usize>()
+}
+
+/// Those rows as the island's Activity draws them, a card each.
+pub(crate) fn island_cards(s: &State, shown: &[awui_view::jobs::JobView]) -> Vec<(&'static str, Option<El>)> {
+    let work = island_work(s, shown);
+    let mut cards = vec![
+        ("agents", (!work.agents.is_empty() || work.lineage.is_some()).then(|| agents_card(s, &work.agents, work.lineage.as_ref()))),
+        ("ended-jobs", (!work.jobs.is_empty()).then(|| jobs_card(s, &work.jobs))),
+    ];
+    cards.extend(work.sections.into_iter().map(|section| (section.id, Some(work_card(s, section)))));
+    cards
+}
+
+/// The island's Context section: the chat's computer, its chapters, then the whole usage report on a card per part.
+pub(crate) fn island_context(s: &State, width: f32) -> Vec<(&'static str, Option<El>)> {
+    let chapters = chapters(s);
+    vec![
+        ("computer", computer_card(s)),
+        ("chapters", (chapters.len() >= 3).then(|| chapters_card(s, &chapters, false))),
+        ("usage", Some(crate::context_details::inline(s, width))),
+    ]
+}
+
 /// The whole column: its header, then the stack of cards in a scroller.
 pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
     let t = &s.theme;
@@ -458,8 +501,8 @@ fn computer_card(s: &State) -> Option<El> {
             .gap(10.0)
             .center_y()
             .radius(12.0)
-            .fill(face(t))
-            .border(1.0, t.hairline())
+            .fill(if in_island(s) { Color::TRANSPARENT } else { face(t) })
+            .border(if in_island(s) { 0.0 } else { 1.0 }, t.hairline())
             .label(label)
             .child(crate::computers_ui::mark(s, "ctx-computer-mark", tone, false))
             .child(
@@ -476,36 +519,40 @@ fn context_head(s: &State, id: &str, fold_id: &str, label: &str, count: Option<u
     let open = context_card_open(s, fold_id);
     let key = fold_id.to_string();
     let button = key.clone();
+    let island = in_island(s);
+    let turned = |shut: f32| {
+        el()
+            .key(format!("ctx-{id}-chev"))
+            .size(14.0, 14.0)
+            .rotate(crate::fold_give::angle(shut, 0.0, crate::fold_give::turn(s, &key).unwrap_or(if open { 1.0 } else { 0.0 })))
+            .rotate_motion(if crate::fold_give::driving(s, &key) { rune::Anim::INSTANT } else { theme::FOLD_TURN })
+            .child(icon("g", icons::CHEVRON_DOWN, 14.0, t.muted))
+    };
     let mut head = row()
         .key(format!("ctx-{id}-head"))
         .w_full()
-        .min_h(CARD_HEAD_H - 2.0)
+        .min_h(if island { 34.0 } else { CARD_HEAD_H - 2.0 })
         .px(8.0)
         .py(4.0)
-        .gap(6.0)
+        .gap(if island { 8.0 } else { 6.0 })
         .center_y()
         .role("button")
         .label(format!("{label}, {}", if open { "open" } else { "folded" }))
         .expanded(open)
         .focusable(true)
         .hover(t.hover())
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| toggle_context_card(s, &button, tx))
-        .child(text(label.to_string()).font(theme::heading()).color(t.text_2).truncate().grow(1.0).min_w(0.0));
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| toggle_context_card(s, &button, tx));
+    // On the island's face it is one of its groups' heads (`composer_ui::group_head`): the chevron leads and the name is quiet.
+    let name = text(label.to_string()).truncate().color(t.text_2).grow(1.0).min_w(0.0);
+    head = if island { head.radius(8.0).child(turned(-std::f32::consts::FRAC_PI_2)).child(name.font(theme::small())) } else { head.child(name.font(theme::heading())) };
     if let Some(ink) = attention {
         // A dot, not a coloured heading: the card is asking for you, and its rows say why. A 2 px halo of the same ink.
         head = head.child(el().key("attention").size(6.0, 6.0).radius(3.0).fill(ink).border(2.0, ink.alpha(0.2)));
     }
     if let Some(n) = count {
-        head = head.child(text(format!("{n}")).font(TextStyle::new(11.0, 400.0).lh(14.0)).color(t.muted));
+        head = head.child(text(format!("{n}")).font(if island { theme::label() } else { TextStyle::new(11.0, 400.0).lh(14.0) }).color(t.muted));
     }
-    head = head.child(
-        el()
-            .key(format!("ctx-{id}-chev"))
-            .size(14.0, 14.0)
-            .rotate(crate::fold_give::angle(-std::f32::consts::FRAC_PI_2, 0.0, crate::fold_give::turn(s, &key).unwrap_or(if open { 1.0 } else { 0.0 })))
-            .rotate_motion(if crate::fold_give::driving(s, &key) { rune::Anim::INSTANT } else { theme::FOLD_TURN })
-            .child(icon("g", icons::CHEVRON_DOWN, 14.0, t.muted)),
-    );
+    if !island { head = head.child(turned(-std::f32::consts::FRAC_PI_2)); }
     head
 }
 
@@ -526,14 +573,9 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
         return col().key(format!("ctx-{id}")).w_full().radius(12.0).clip_rounded(12.0).fill(face(t)).border(1.0, t.hairline()).growth(GrowthSpec::default())
             .child(context_head(s, id, fold_id, label, count, attention)).child(body);
     }
-    let card = col()
-        .key(format!("ctx-{id}"))
-        .w_full()
-        .radius(12.0)
-        .clip_rounded(12.0)
-        .fill(face(t))
-        .border(1.0, t.hairline())
-        .growth(GrowthSpec::default())
+    let bare = in_island(s);
+    let card = col().key(format!("ctx-{id}")).w_full().growth(GrowthSpec::default());
+    let card = if bare { card } else { card.radius(12.0).clip_rounded(12.0).fill(face(t)).border(1.0, t.hairline()) }
         .child(context_head(s, id, fold_id, label, count, attention));
     // The fold body stays mounted while shut at zero height (chat_ui's `fold_body`, so
     // both folds glide the same way): opening grows it on the spring, closing glides
@@ -552,20 +594,34 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
                 .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
                 .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
                 .transition_opacity_motion(theme::ENTER, theme::LEAVE)
-                .child(hairline(t))
+                .children((!bare).then(|| hairline(t)))
                 .child(rows),
         );
     }
     card.child(body)
 }
 
-/// The rows' column inside a card's body: 3 px in, 2 px apart.
-fn list() -> El {
-    col().w_full().padding(3.0).gap(2.0)
+/// Whether the status island holds what this panel does (`status_place: composer`, "Live Island"): the same cards, bare on
+/// the island's one face, and no panel beside the chat.
+pub(crate) fn in_island(s: &State) -> bool { s.status_place == awui_api::StatusPlace::Composer }
+
+/// The rows' column inside a card's body: 3 px in, 2 px apart; on the island's face they keep its own rows' edge.
+fn list(s: &State) -> El {
+    let rows = col().w_full().gap(2.0);
+    if in_island(s) { rows } else { rows.padding(3.0) }
+}
+
+/// A row on the island's face: 8 px in like its heads, with the icon starting where their words do.
+pub(crate) fn island_row(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, current: bool, t: &Theme) -> El {
+    row_on(key, lead, title, meta, aside, current, true, t)
 }
 
 /// One row: a 24 px icon column, the title and its second line, the status at the end. `current` takes the chosen wash.
-pub(crate) fn context_row(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, current: bool, t: &Theme) -> El {
+fn context_row(s: &State, key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, current: bool) -> El {
+    row_on(key, lead, title, meta, aside, current, in_island(s), &s.theme)
+}
+
+fn row_on(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, current: bool, island: bool, t: &Theme) -> El {
     // A chapter is one line (`.is-chapter`: 32 px, centred, a single-line title); every other row may wrap to two.
     let chapter = key.starts_with("chapter-");
     // HTML's ordinary title whitespace rule: an embedded paragraph separator collapses,
@@ -580,12 +636,12 @@ pub(crate) fn context_row(key: String, lead: El, title: &str, meta: Option<&str>
         .key(key)
         .w_full()
         .min_h(if chapter { 32.0 } else { 44.0 })
-        .px(6.0)
+        .px(if island { 8.0 } else { 6.0 })
         .py(if chapter { 3.0 } else { 5.0 })
         .gap(6.0)
-        .radius(6.0)
+        .radius(if island { 8.0 } else { 6.0 })
         .hover(t.hover())
-        .child(el().w(24.0).h(18.0).center().child(lead))
+        .child(if island { row().w(18.0).h(18.0).shrink_by(0.0).center_y().child(lead) } else { el().w(24.0).h(18.0).center().child(lead) })
         .child(text_col);
     r = if chapter { r.center_y() } else { r.items_start() };
     if current {
@@ -627,7 +683,7 @@ fn chapters_card(s: &State, chapters: &[Chapter], sheet: bool) -> El {
     // The chapter in view, from the same reading position the tick rail uses (`turn-spy.ts`): an outline that
     // marked only the newest prompt would light the wrong row as soon as the reader scrolled back.
     let active = crate::transcript_nav::active_id(s);
-    let mut rows = list();
+    let mut rows = list(s);
     for (i, c) in chapters.iter().enumerate() {
         let ordinal = text(format!("{:02}", c.ordinal)).font(TextStyle::new(10.5, 500.0).lh(14.0).mono()).color(t.muted);
         // `.chapter-mark`: waiting is the amber dot with its halo, an error one solid danger dot, a stop a hollow ring
@@ -646,12 +702,13 @@ fn chapters_card(s: &State, chapters: &[Chapter], sheet: bool) -> El {
         let target = c.id.clone();
         let label = c.label.clone();
         let mark = c.mark.as_ref().map(|mark| format!(", {}", mark.text)).unwrap_or_default();
-        let row = context_row(format!("chapter-{i}"), ordinal, &label, None, aside, current, t)
+        let row = context_row(s, format!("chapter-{i}"), ordinal, &label, None, aside, current)
             .role("button")
             .focusable(true)
             .label(format!("Chapter {}: {label}{mark}", c.ordinal))
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 if sheet { s.ctx_sheet = false; }
+                s.island.close();
                 tx.scroll_key_to(format!("turn-{target}"), 0.0);
             })
             .hover(t.hover());
@@ -662,28 +719,28 @@ fn chapters_card(s: &State, chapters: &[Chapter], sheet: bool) -> El {
 
 fn agents_card(s: &State, agents: &[AgentRow], lineage: Option<&awui_view::session_groups::ChatLineage>) -> El {
     let t = &s.theme;
-    let mut rows = list();
+    let mut rows = list(s);
     // The lineage row leads, as the web's: who delegated this chat, at what depth, and the way
     // back to the parent. Its chevron is the press; the row is the button.
     if let Some(lineage) = lineage {
         let title = format!("Delegated from {}", lineage.parent_title.as_deref().filter(|title| !title.is_empty()).unwrap_or("another chat"));
         let meta = format!("Depth {}", lineage.depth);
         let parent = lineage.parent_chat_id.clone();
-        rows = rows.child(context_row("agent-lineage".into(), icon("g", icons::FORK, 13.0, t.muted), &title, Some(&meta), Some(chevron_aside(t)), false, t)
+        rows = rows.child(context_row(s, "agent-lineage".into(), icon("g", icons::FORK, 13.0, t.muted), &title, Some(&meta), Some(chevron_aside(t)), false)
             .role("button")
             .label("Open parent")
             .focusable(true)
             .hover(t.hover())
-            .on_press(move |s: &mut State| s.open_work_chat(&parent)));
+            .on_press(move |s: &mut State| { s.island.close(); s.open_work_chat(&parent); }));
     }
     let shown = &agents[agents.len().saturating_sub(8)..];
     for (i, a) in shown.iter().enumerate() {
-        let mut row = context_row(format!("agent-{i}"), icon("g", icons::AGENTS, 13.0, t.muted), &a.title, Some(&a.meta), Some(readout(&a.tone, &a.word, t)), false, t);
+        let mut row = context_row(s, format!("agent-{i}"), icon("g", icons::AGENTS, 13.0, t.muted), &a.title, Some(&a.meta), Some(readout(&a.tone, &a.word, t)), false);
         // "Open {agent} run": the call behind the run opens in the transcript.
         if let Some(tool_id) = &a.tool_id {
             let tool_id = tool_id.clone();
             row = row.role("button").label(format!("Open {} run", a.agent)).focusable(true).hover(t.hover())
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| open_agent_run(s, &tool_id, tx));
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| { s.island.close(); open_agent_run(s, &tool_id, tx); });
         }
         rows = rows.child(row);
     }
@@ -712,7 +769,7 @@ fn jobs_card(s: &State, jobs: &[awui_view::model::BackgroundJob]) -> El {
         }
     }
     latest.reverse();
-    let mut rows = list();
+    let mut rows = list(s);
     for (i, j) in latest.iter().take(8).enumerate() {
         let (tone, word) = match j.status {
             JobStatus::Running => ("working", "Running"),
@@ -731,7 +788,7 @@ fn jobs_card(s: &State, jobs: &[awui_view::model::BackgroundJob]) -> El {
         let toggle = format!("ctx-job-{}", j.id);
         let open = s.is_open(&toggle);
         let label = format!("{title}, {word}");
-        let row = context_row(format!("job-{i}"), icon("g", glyph, 13.0, t.muted), title, Some(&meta), Some(readout(tone, word, t)), false, t)
+        let row = context_row(s, format!("job-{i}"), icon("g", glyph, 13.0, t.muted), title, Some(&meta), Some(readout(tone, word, t)), false)
             .role("button")
             .label(label)
             .expanded(open)
@@ -779,7 +836,7 @@ fn work_card(s: &State, section: &awui_view::work::WorkSection) -> El {
         "opinions" => icons::SWAP,
         _ => icons::EDIT,
     };
-    let mut rows = list();
+    let mut rows = list(s);
     for (i, r) in section.rows.iter().enumerate() {
         let tone = match r.readout.tone {
             StatusTone::Working => "working",
@@ -792,7 +849,7 @@ fn work_card(s: &State, section: &awui_view::work::WorkSection) -> El {
             Some(note) => format!("{} · {note}", r.meta),
             None => r.meta.clone(),
         };
-        let mut row = context_row(format!("{}-{i}", section.id), icon("g", glyph, 13.0, t.muted), &r.title, Some(&meta), Some(readout(tone, r.readout.word, t)), false, t);
+        let mut row = context_row(s, format!("{}-{i}", section.id), icon("g", glyph, 13.0, t.muted), &r.title, Some(&meta), Some(readout(tone, r.readout.word, t)), false);
         // A row that leads somewhere is a button: a chat, a side chat that still has its live chat, a review comment (the
         // Review pane), a race (the Races room). A side chat stopped by a restart stays a plain row; there is nowhere honest to go.
         let target = r.target.clone();
@@ -802,7 +859,7 @@ fn work_card(s: &State, section: &awui_view::work::WorkSection) -> El {
             _ => false,
         };
         if opens {
-            row = row.role("button").label(format!("Open {}", r.title)).focusable(true).hover(t.hover()).on_press(move |s: &mut State| s.open_work_target(&target));
+            row = row.role("button").label(format!("Open {}", r.title)).focusable(true).hover(t.hover()).on_press(move |s: &mut State| { s.island.close(); s.open_work_target(&target); });
         }
         rows = rows.child(row);
     }
@@ -888,16 +945,16 @@ fn idle_card(t: &Theme) -> El {
 fn usage_card(s: &State) -> El {
     let t = &s.theme;
     let Some(data) = crate::context_details::data(s) else {
-        return card(s, "usage", "memory", "Context and usage", None, None, list().child(context_row("usage-unreported".into(), el().w(24.0), "Context unreported", Some("No context figures reported"), None, false, t)));
+        return card(s, "usage", "memory", "Context and usage", None, None, list(s).child(context_row(s, "usage-unreported".into(), el().w(24.0), "Context unreported", Some("No context figures reported"), None, false)));
     };
-    let mut rows = list();
+    let mut rows = list(s);
     // The delegated children's own totals, kept apart from this chat's window (`ContextPanel.tsx`):
     // only completed children that reported usage count, and the first one's chat opens from here.
     if let Some(report) = &data.delegates {
         let meta = format!("{} tokens across {} {} with reported usage · {} cached input",
             awui_view::context_panel::token_count(Some(report.tokens)), report.children as u64,
             if report.children == 1.0 { "child" } else { "children" }, awui_view::context_panel::token_count(Some(report.cached_input)));
-        let mut row = context_row("delegated-tokens".into(), icon("g", icons::AGENTS, 13.0, t.muted), "Delegated work tokens", Some(&meta), Some(chevron_aside(t)), false, t);
+        let mut row = context_row(s, "delegated-tokens".into(), icon("g", icons::AGENTS, 13.0, t.muted), "Delegated work tokens", Some(&meta), Some(chevron_aside(t)), false);
         if let Some(child) = report.child_session_ids.first() {
             let child = child.clone();
             row = row.role("button").label("Open delegated child usage").focusable(true).hover(t.hover())
@@ -906,7 +963,7 @@ fn usage_card(s: &State) -> El {
         rows = rows.child(row).child(text("Actual completed child-session totals, separate from the parent's window and session usage. Running or unreported child work is excluded.").font(row_meta()).color(t.muted).wrap().px(6.0).py(2.0));
     }
     rows = rows.child(
-        context_row("usage".into(), crate::context_details::pie(data, t, 24.0), "Context used", Some(&data.meta()), Some(chevron_aside(t)), false, t)
+        context_row(s, "usage".into(), crate::context_details::pie(data, t, 24.0), "Context used", Some(&data.meta()), Some(chevron_aside(t)), false)
             .role("button")
             .label("Open context and timings")
             .focusable(true)

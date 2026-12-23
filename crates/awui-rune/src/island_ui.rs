@@ -1,6 +1,7 @@
 //! The status island (`StatusIsland.tsx`): one surface above the prompt that says the thing that matters most, widens for
 //! a moment when something changes, and opens upward into the sections the status stack used to keep on show. What it says
-//! and when it peeks is `awui_view::island`; the sections themselves are `composer_ui`'s, `git_panel_ui`'s and `job_ui`'s.
+//! and when it peeks is `awui_view::island`; the sections themselves are `composer_ui`'s, `git_panel_ui`'s and `job_ui`'s, and with Live Island
+//! chosen (`status_place: composer`) the Active work panel's too, which then has no pane of its own (`context_ui`).
 //!
 //! The pill is one button for its whole life: opening grows the surface around it, so the thing just pressed stays under
 //! the pointer and pressing it again closes. The row it stands in never changes height. The surface hangs from that row's
@@ -9,7 +10,7 @@
 //! it runs the same few points past its mark whether that is a word away or half the window.
 
 use awui_view::delegated_tasks::{DelegatedTaskView, task_line, tasks_meta};
-use awui_view::island::{self, COALESCE_MS, Event, Git, Input, Job, Mark, Note, PeekClock, Recap, Section, Task};
+use awui_view::island::{self, COALESCE_MS, Event, Git, Input, Job, Mark, Note, Panel, PeekClock, Recap, Section, Side, Task};
 use rune::{Color, Drag, El, LineCap, Path, Phase, ScrollSpec, Shadow, Shape, Spring, TextStyle, Transition, col, el, row, text};
 use std::time::Duration;
 
@@ -127,8 +128,21 @@ pub(crate) fn tasks(s: &State) -> Vec<DelegatedTaskView> {
     list.iter().filter_map(|task| serde_json::from_value::<DelegatedTaskView>(task.clone()).ok()).collect()
 }
 
+/// The chat's side chats (`snapshot.sideChats`, kept current by `side_chats` events).
+fn sides(s: &State) -> Vec<Side> {
+    let Some(list) = s.session.as_ref().and_then(|session| session.value.get("sideChats")).and_then(serde_json::Value::as_array) else { return Vec::new() };
+    let word = |side: &serde_json::Value, key: &str| side.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+    list.iter().map(|side| Side { id: word(side, "id"), title: word(side, "title"), status: word(side, "status") }).collect()
+}
+
 /// The chat as the island reads it.
 pub(crate) fn input(s: &State) -> Input {
+    let background = crate::composer_ui::shown_background(s);
+    let panel = (crate::context_ui::in_island(s) && s.session.is_some()).then(|| Panel {
+        more: crate::context_ui::island_more(s, &background),
+        sides: sides(s),
+        percent: crate::context_details::data(s).and_then(|data| data.context.percent),
+    });
     let git = s.git_ui.status().map(|git| Git {
         branch: git.branch.clone(),
         head: git.head.clone(),
@@ -146,7 +160,7 @@ pub(crate) fn input(s: &State) -> Input {
         chain: crate::chain_ui::steps(s).iter().map(|step| crate::chain_ui::step_text(s, step)).collect(),
         chain_paused: crate::chain_ui::paused(s),
         jobs: s.jobs.clone(),
-        background: crate::composer_ui::shown_background(s).iter().map(|job| Job {
+        background: background.iter().map(|job| Job {
             id: job.id.clone(),
             label: awui_view::jobs::view_title(job).unwrap_or(&job.label).to_string(),
             status: job.status.clone(),
@@ -160,6 +174,7 @@ pub(crate) fn input(s: &State) -> Input {
         recap: s.recap().map(|recap| Recap { counts: awui_view::work_recap::recap_counts(&recap.recap), failed: !recap.recap.issues.is_empty() || recap.recap.tests.iter().any(|test| test.failed == Some(true)) }),
         git,
         env: git_panel_ui::env_loaded(s),
+        panel,
     }
 }
 
@@ -348,11 +363,11 @@ fn soft_shadow(e: El, t: &Theme) -> El {
 /// What a note's kind of news tints: one wash per kind, and none for what only stands there (the web's `is-tone-*`).
 fn tone(t: &Theme, mark: Mark) -> Option<Color> {
     match mark {
-        Mark::Ask | Mark::Warn => Some(t.warn),
+        Mark::Ask | Mark::Warn | Mark::Full => Some(t.warn),
         Mark::Failed => Some(t.danger),
         Mark::Done | Mark::Env => Some(t.ok),
         Mark::Busy | Mark::Progress => Some(t.accent),
-        Mark::Git | Mark::Queue | Mark::Recap => None,
+        Mark::Git | Mark::Queue | Mark::Recap | Mark::Context => None,
     }
 }
 
@@ -541,7 +556,7 @@ fn mark(s: &State, note: &Note) -> El {
         if s.reduced { rays } else { crate::indicator::indicator(rays, rune::LoopSpec::rotation(2.6)) }
     };
     let child = match (note.mark, note.progress) {
-        (Mark::Progress, Some((done, total))) => ring(t, if total > 0 { done as f32 / total as f32 } else { 0.0 }),
+        (Mark::Progress | Mark::Context | Mark::Full, Some((done, total))) => ring(t, if total > 0 { done as f32 / total as f32 } else { 0.0 }, if note.mark == Mark::Full { t.warn } else { t.accent }),
         (Mark::Ask, _) => el().size(6.0, 6.0).radius(3.0).fill(t.warn).border(2.0, t.warn.alpha(0.2)),
         (Mark::Warn, _) => icon("m", icons::ALERT_CIRCLE, 14.0, t.warn),
         (Mark::Busy | Mark::Progress, _) => turning(t.accent),
@@ -551,6 +566,7 @@ fn mark(s: &State, note: &Note) -> El {
         (Mark::Recap, _) => icon("m", icons::FILE, 14.0, t.muted),
         (Mark::Git, _) => icon("m", icons::BRANCH, 14.0, t.accent),
         (Mark::Env, _) => icon("m", icons::TERMINAL, 14.0, t.ok),
+        (Mark::Context | Mark::Full, _) => icon("m", icons::GAUGE, 14.0, t.muted),
     };
     // A new mark lands a beat after its words, and comes forward under the pointer.
     el().key("island-mark").size(16.0, 16.0).center().shrink_by(0.0)
@@ -562,17 +578,17 @@ fn mark(s: &State, note: &Note) -> El {
         .child(child)
 }
 
-/// How much of the plan is done, as a 16 px ring from the top.
-fn ring(t: &Theme, share: f32) -> El {
+/// How much of the plan is done, or of the context used, as a 16 px ring from the top.
+fn ring(t: &Theme, share: f32, ink: Color) -> El {
     let circle = Path::from_svg("M8 2a6 6 0 1 1 0 12a6 6 0 1 1 0 -12Z");
     let share = share.clamp(0.0, 1.0);
     let mut shape = Shape::new().stroke_path(&circle, 2.0, LineCap::Round, t.hairline_strong());
     if share >= 1.0 {
-        shape = shape.stroke_path(&circle, 2.0, LineCap::Round, t.accent);
+        shape = shape.stroke_path(&circle, 2.0, LineCap::Round, ink);
     } else if share > 0.0 {
         let a = share * std::f32::consts::TAU;
         let arc = Path::from_svg(&format!("M8 2A6 6 0 {} 1 {:.3} {:.3}", u8::from(share > 0.5), 8.0 + 6.0 * a.sin(), 8.0 - 6.0 * a.cos()));
-        shape = shape.stroke_path(&arc, 2.0, LineCap::Round, t.accent);
+        shape = shape.stroke_path(&arc, 2.0, LineCap::Round, ink);
     }
     el().key("island-ring").size(16.0, 16.0).shape(shape)
 }
@@ -657,18 +673,18 @@ fn body(s: &State, have: &[Section], note: &Note, width: f32) -> El {
             .key(format!("island-section-{}", section.label()))
             .w_full()
             .px(4.0)
-            .max_h(if section == Section::Git { git_room(have.len() > 1) } else { (window * 0.4).min(340.0) })
+            .max_h(if matches!(section, Section::Git | Section::Context) { panel_room(have.len() > 1) } else { (window * 0.4).min(340.0) })
             .scroll(ScrollSpec { stick_bottom: false })
             .transition(Transition::offset(page * PAGE, 0.0).combined(Transition::opacity()))
             .transition_motion(theme::SPRING_ANIM, AWAY)
             .transition_opacity_motion(theme::ENTER, AWAY)
-            .child(content(s, section)),
+            .child(content(s, section, width - 8.0)),
     ))
 }
 
-/// How tall the Git section may stand: a panel's worth, less where the window ends sooner. The island grows from its row's
+/// How tall the Git and Context sections may stand: a panel's worth, less where the window ends sooner. The island grows from its row's
 /// foot, so what is above that, under the window's header, is all there is.
-fn git_room(tabs: bool) -> f32 {
+fn panel_room(tabs: bool) -> f32 {
     let foot = rune::memo::layout_with("island-row", |r| r[1] + r[3]).unwrap_or(600.0);
     let around = HEADER_GAP + height() + ROW_GAP + 16.0 + if tabs { 44.0 } else { 0.0 };
     (foot - around).clamp(140.0, 520.0)
@@ -682,18 +698,20 @@ fn rise(e: El, nth: usize) -> El {
         .enter_delay(STEP * nth.min(6) as f32)
 }
 
-fn content(s: &State, section: Section) -> El {
+fn content(s: &State, section: Section, width: f32) -> El {
     use crate::composer_ui as dock;
     let cards: Vec<(&str, Option<El>)> = match section {
         Section::Activity => {
             let background = dock::shown_background(s);
-            vec![
+            let mut cards = vec![
                 ("lost", s.lost_queue_notice.then(|| dock::lost_queue_card(s))),
                 ("notice", git_panel_ui::harness_notice(s).map(|notice| dock::notice_card(s, &notice))),
                 ("jobs", s.jobs.as_ref().map(|jobs| dock::jobs_row(s, jobs))),
                 ("delegated", delegated(s)),
                 ("background", (!background.is_empty()).then(|| dock::background_card(s, &background))),
-            ]
+            ];
+            if crate::context_ui::in_island(s) { cards.extend(crate::context_ui::island_cards(s, &background)); }
+            cards
         }
         Section::Queue => {
             let chain = crate::chain_ui::steps(s);
@@ -704,6 +722,7 @@ fn content(s: &State, section: Section) -> El {
         }
         Section::Plan => vec![("plan", Some(dock::todos_body(s)))],
         Section::Recap => vec![("recap", s.recap().map(|recap| dock::recap_body(s, &recap)))],
+        Section::Context => crate::context_ui::island_context(s, width),
         // The Git panel itself: the island grows into it, rather than leading to a window of its own.
         Section::Git => vec![
             ("env", git_panel_ui::env_loaded(s).then(|| git_panel_ui::direnv_row(s)).flatten()),
@@ -730,7 +749,7 @@ fn delegated(s: &State) -> Option<El> {
     let open = crate::composer_ui::group_open(s, "island-delegated", true);
     let mut group = col().key("island-delegated").w_full().child(crate::composer_ui::group_head(s, "island-delegated", "Delegated", tasks_meta(&tasks).unwrap_or_default(), open));
     if open {
-        let mut rows = col().key("island-delegated-rows").w_full().px(4.0).pb(4.0).gap(2.0);
+        let mut rows = col().key("island-delegated-rows").w_full().pb(4.0).gap(2.0);
         for (index, task) in tasks.iter().enumerate() {
             let tone = match (task.state.as_str(), task.outcome.as_deref()) {
                 ("working", _) => "working",
@@ -741,7 +760,7 @@ fn delegated(s: &State) -> Option<El> {
             };
             let who = awui_view::delegated_tasks::meta_text(task, |id| crate::chain_ui::harness_name(s, id));
             let line = task_line(task).unwrap_or(who);
-            let mut one = crate::context_ui::context_row(format!("island-task-{index}"), icon("g", icons::AGENTS, 13.0, t.muted), &task.title, Some(&line), Some(crate::context_ui::readout(tone, awui_view::delegated_tasks::state_words(task), t)), false, t);
+            let mut one = crate::context_ui::island_row(format!("island-task-{index}"), icon("g", icons::AGENTS, 13.0, t.muted), &task.title, Some(&line), Some(crate::context_ui::readout(tone, awui_view::delegated_tasks::state_words(task), t)), false, t);
             if let Some(chat) = task.child_chat_id.clone().filter(|chat| !chat.is_empty()) {
                 one = one.role("button").label(format!("Open {}", task.title)).focusable(true).on_press(move |s: &mut State| {
                     s.island.close();
@@ -774,6 +793,16 @@ pub fn scene(s: &mut State, open: Option<Section>) {
     s.island.picked = open;
     s.island.shown = open;
     s.island.open = open.is_some();
+}
+
+/// The Active work panel's own rows in it as well: side chats, comparisons, opinions, review comments and the usage.
+pub fn scene_panel(s: &mut State, section: Section) {
+    scene(s, Some(section));
+    s.work = crate::context_ui::sample_work();
+    if let Some(session) = &mut s.session { session.value["lineage"] = serde_json::json!({"kind": "delegate", "parentChatId": "p", "parentTitle": "Plan the release", "depth": 1}); }
+    crate::context_details::sample(s, 61.0);
+    // The groups it had already are folded, so what the panel brought is in view.
+    s.open.extend(["background-shut".to_string(), "island-delegated-shut".to_string()]);
 }
 
 /// A chat at rest on a branch with nothing to commit: git and its environment are all there is to say.

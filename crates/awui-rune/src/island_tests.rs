@@ -297,7 +297,8 @@ fn an_island_with_nothing_to_say_closes_its_row_and_opens_it_again() {
     let mut rt = runtime(None, (1280.0, 800.0));
     rt.poll = None;
     let mut t = 100.0;
-    rt.update(|s, _| s.island.dirty = true);
+    // Under Live Island there is always the context to say, so this is the Automatic island's.
+    rt.update(|s, _| { s.status_place = awui_api::StatusPlace::Auto; s.island.dirty = true; });
     tick(&mut rt, &mut t);
     let full = rect(&rt, "dock")[3];
     rt.update(|s, _| {
@@ -319,9 +320,46 @@ fn an_island_with_nothing_to_say_closes_its_row_and_opens_it_again() {
     assert!((full - shut - 38.0).abs() < 0.5, "{full} {shut}");
     assert!(heights.iter().filter(|h| **h < full - 1.0 && **h > shut + 1.0).count() > 5, "the row closes rather than going: {heights:?}");
     assert!(heights.windows(2).all(|pair| pair[1] <= pair[0] + 0.1), "and only ever closes: {heights:?}");
-    rt.update(|s, _| { crate::island_ui::scene(s, None); s.island.dirty = true; });
+    rt.update(|s, _| { crate::island_ui::scene(s, None); s.status_place = awui_api::StatusPlace::Auto; s.island.dirty = true; });
     heights.clear();
     for _ in 0..40 { tick(&mut rt, &mut t); heights.push(rect(&rt, "dock")[3]); }
     assert!(drawn(&rt, "island") && (heights.last().unwrap() - full).abs() < 0.5);
     assert!(heights.iter().filter(|h| **h < full - 1.0 && **h > shut + 1.0).count() > 5, "{heights:?}");
+}
+
+#[test]
+fn live_island_stands_in_for_the_active_work_panel() {
+    let mut rt = runtime(None, (1280.0, 800.0));
+    rt.update(|s, _| { crate::island_ui::scene_panel(s, Section::Activity); s.island.dirty = true; });
+    settle(&mut rt);
+    assert!(!drawn(&rt, "head-tool-context") && !drawn(&rt, "context-dock-slot"), "neither the panel nor its button");
+    for id in ["agents", "sideChats", "races", "opinions", "review"] {
+        assert!(drawn(&rt, &format!("ctx-{id}-head")), "{id} is in Activity");
+    }
+    assert!(!drawn(&rt, "ctx-tasks-head"), "the island's own Delegated lists those");
+    let (island, head) = (rect(&rt, "island"), rect(&rt, "ctx-sideChats-head"));
+    // The hover face stands 4 px in and its words 12, as the island's own rows do.
+    assert_eq!((head[0] - island[0], island[0] + island[2] - head[0] - head[2]), (4.0, 4.0), "{island:?} {head:?}");
+
+    rt.update(|s, _| s.open_context());
+    settle(&mut rt);
+    assert!(!rt.state.island.open, "the panel's shortcut shuts an open island");
+    rt.update(|s, _| s.open_context());
+    settle(&mut rt);
+    assert!(rt.state.island.open && drawn(&rt, "island-section-Context") && !rt.state.ctx_open && !rt.state.ctx_sheet, "and opens it at Context");
+}
+
+#[test]
+fn the_active_work_panel_comes_back_as_it_was_when_live_island_is_put_away() {
+    use awui_api::StatusPlace::{Auto, Composer};
+    let mut rt = runtime(None, (1280.0, 800.0));
+    rt.update(|s, _| { s.place_status(Auto); if !s.ctx_open { s.open_context(); } });
+    settle(&mut rt);
+    assert!(rt.state.ctx_open && drawn(&rt, "head-tool-context"));
+    rt.update(|s, _| s.place_status(Composer));
+    settle(&mut rt);
+    assert!(!rt.state.ctx_open && !drawn(&rt, "head-tool-context"));
+    rt.update(|s, _| s.place_status(Auto));
+    settle(&mut rt);
+    assert!(rt.state.ctx_open && drawn(&rt, "head-tool-context"), "its open wish was kept");
 }
