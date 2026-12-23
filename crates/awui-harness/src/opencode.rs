@@ -42,6 +42,24 @@ impl Connection {
     }
 }
 
+/// One chat's config: the project's models and roles, with the choices its own session record makes.
+fn chat_config(mut catalog: Value, record: &Value) -> Value {
+    let model = record.get("model").unwrap_or(&Value::Null);
+    catalog["model"] = messages::model_key(model).map(Value::String).unwrap_or(Value::Null);
+    catalog["thinkingLevel"] = messages::level_of(model).map(Value::String).unwrap_or(Value::Null);
+    // The levels are the chat's own model's: the catalogue knows only the default model's.
+    catalog["thinkingLevels"] = catalog["models"].as_array().into_iter().flatten().find(|entry| !entry["key"].is_null() && entry["key"] == catalog["model"])
+        .and_then(|entry| entry.get("levels").cloned()).unwrap_or_else(|| json!([]));
+    catalog["agent"] = record.get("agent").cloned().unwrap_or(Value::Null);
+    // A session can run under a role this project does not list; the picker must still name it.
+    if let Some(agent) = catalog["agent"].as_str().map(str::to_string)
+        && let Some(agents) = catalog["agents"].as_array_mut()
+        && !agents.iter().any(|entry| entry["id"].as_str() == Some(&agent))
+    { agents.insert(0, json!({"id":agent,"label":agent,"description":"This session's primary agent"})); }
+    catalog.as_object_mut().map(|fields|fields.retain(|key,_|!key.starts_with('_')));
+    catalog
+}
+
 /// Mutable native state is behind Arcs so prompt/config tasks can synchronize
 /// without duplicating server connections or accidentally mixing session ids.
 struct OwnedToolServer { name:String, config:Value }
@@ -57,10 +75,11 @@ struct ChatState {
     ready: Notify,
     events: UnboundedSender<HarnessEvent>,
     tools: Mutex<std::collections::HashMap<String, String>>,
-    delegations: Mutex<std::collections::HashMap<String, String>>,
+    delegations: Mutex<crate::opencode_children::Delegations>,
     forms: Arc<Mutex<std::collections::HashMap<String, Value>>>,
     todos: Mutex<Vec<TodoItem>>,
-    inbox: Mutex<Vec<(String, String, String)>>,
+    /// What OpenCode holds undelivered: id, text, delivery, and how many files came with it.
+    inbox: Mutex<Vec<(String, String, String, u32)>>,
 
     /// Forms whose cards were answered or withdrawn elsewhere (the harness's own reply
     /// event, a stop): their field cards close without a second answer, and a re-created
@@ -69,7 +88,10 @@ struct ChatState {
     /// Cards the connection already raised, by request id. A form whose cards were
     /// answered in another client is not asked again when OpenCode re-announces it.
     raised: Arc<Mutex<HashSet<String>>>,
+    /// What the last model call held: the context figure. The session's own totals count every
+    /// call's re-read prompt again, so they are `usage`, never this.
     tokens: Mutex<u64>,
+    usage: Mutex<crate::types::HarnessUsage>,
     streamed: Mutex<String>,
     starting_stream: Mutex<bool>,
     /// The event stream has answered and is receiving events; a prompt waits for it so a
@@ -386,7 +408,7 @@ impl Adapter for OpenCodeAdapter {
         let Some(location) = record.get("location").and_then(|location|location.get("directory")).and_then(Value::as_str) else { return Vec::new() };
         let matches = std::fs::canonicalize(location).ok().zip(std::fs::canonicalize(cwd).ok()).is_some_and(|(session,project)|session==project);
         if !matches { return Vec::new(); }
-        messages::transcript_of(&read_messages(&connection,native_id))
+        transcript(&connection,&read_messages(&connection,native_id))
     }
     fn stored_title(&self, cwd: &std::path::Path, native_id: &str) -> Option<String> {
         let record = self.connect(cwd)?.call("GET",&format!("/api/session/{native_id}"),None).ok()?;
@@ -421,7 +443,8 @@ impl Adapter for OpenCodeAdapter {
         let location = record.get("location").and_then(|location|location.get("directory")).and_then(Value::as_str).unwrap_or("");
         let matches = std::fs::canonicalize(location).ok().zip(std::fs::canonicalize(cwd).ok()).is_some_and(|(session,project)|session==project);
         if !matches { return Err("Session not found in this project's OpenCode sessions".to_string()) }
-        let before = messages::prompt_ids(&read_messages(&connection,native_id)).into_iter().nth(through_turns as usize);
+        // A failed read is an error, never "no such prompt", which would copy the whole session.
+        let before = messages::prompt_ids(&all_messages(&connection,native_id)?).into_iter().nth(through_turns as usize);
         let body = before.map(|before|json!({"before":before})).unwrap_or_else(||json!({}));
         let forked = connection.call("POST",&format!("/api/session/{native_id}/fork"),Some(body)).map_err(|error|error)?;
         let id = forked.get("data").and_then(|data|data.get("id")).and_then(Value::as_str).filter(|id|!id.is_empty()).ok_or_else(||"OpenCode made no copy".to_string())?;
@@ -442,11 +465,13 @@ impl Adapter for OpenCodeAdapter {
         // The last answer already in the stored transcript: a reconnect must not show it again.
         let answered = prior.iter().rev().find(|message| message.get("type").and_then(Value::as_str) == Some("assistant")).and_then(|message| message.get("id").and_then(Value::as_str)).unwrap_or("").to_string();
         let session_id = resume.unwrap_or("").to_string();
+        let mut usage = crate::types::HarnessUsage { turns: messages::prompt_ids(&prior).len() as u64, ..Default::default() };
+        take_usage(&mut usage, &record);
         let state = Arc::new(ChatState {
             server:Arc::clone(&self.server),cwd:directory.clone(),record:Mutex::new(record),catalog:Mutex::new(catalog),session:Mutex::new(session_id),
             creating:Mutex::new(false),ready:Notify::new(),events,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),
             todos:Mutex::new(messages::latest_todos(&prior)),inbox:Mutex::new(Vec::new()),
-            tokens:Mutex::new(messages::context_tokens(&prior)),
+            tokens:Mutex::new(messages::context_tokens(&prior)),usage:Mutex::new(usage),
             streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream:Attached::default(),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(answered),disposed:std::sync::atomic::AtomicBool::new(false),
             tool_env: options.tool_env.unwrap_or_default(),
             tool_servers: Mutex::new(None),
@@ -533,21 +558,29 @@ impl OpenCodeChat {
     }
     fn config(&self) -> Value {
         let shared = &self.shared;
-        let mut catalog = shared.catalog.lock().map(|catalog|catalog.clone()).unwrap_or_else(|_|json!({"models":[],"agents":[]}));
+        let catalog = shared.catalog.lock().map(|catalog|catalog.clone()).unwrap_or_else(|_|json!({"models":[],"agents":[]}));
         let record = shared.record.lock().map(|record|record.clone()).unwrap_or(Value::Null);
-        let model = record.get("model").unwrap_or(&Value::Null);
-        catalog["model"] = messages::model_key(model).map(Value::String).unwrap_or(Value::Null);
-        catalog["thinkingLevel"] = messages::level_of(model).map(Value::String).unwrap_or(Value::Null);
-        catalog["agent"] = record.get("agent").cloned().unwrap_or(Value::Null);
-        catalog.as_object_mut().map(|fields|fields.retain(|key,_|!key.starts_with('_')));
-        catalog
+        chat_config(catalog, &record)
     }
     fn publish_config(&self) {
         let config = self.config();
         let _ = self.shared.events.send(HarnessEvent::Config { config });
     }
     fn wait_identity(&self) -> String { self.shared.session.lock().map(|id|id.clone()).unwrap_or_default() }
-    fn send(&self, text: String, delivery: Option<&str>) {
+    /// A prompt into OpenCode's inbox; "/name args" runs a command OpenCode knows. False when an attachment cannot go.
+    fn send(&self, text: String, images: &[Value], delivery: Option<&str>) -> bool {
+        let files = match crate::types::inline_images(images) {
+            Ok(images) => images.into_iter().enumerate().map(|(at, image)| json!({
+                "uri": format!("data:{};base64,{}", image.mime_type, image.data),
+                "name": format!("image-{}.{}", at + 1, image.mime_type.rsplit('/').next().unwrap_or("png")),
+            })).collect::<Vec<_>>(),
+            Err(message) => {
+                if delivery.is_none() { let _ = self.shared.events.send(HarnessEvent::Rejected { message: message.clone() }); }
+                let _ = self.shared.events.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:message });
+                if delivery.is_none() { let _ = self.shared.events.send(HarnessEvent::Settled); }
+                return false;
+            }
+        };
         let shared = Arc::clone(&self.shared);
         let delivery = delivery.map(str::to_string);
         tokio::spawn(async move {
@@ -567,16 +600,26 @@ impl OpenCodeChat {
                 let _ = shared.events.send(HarnessEvent::Settled);
                 return;
             }
-            let mut body = json!({"text":text});
-            if let Some(delivery) = delivery { body["delivery"] = json!(delivery); }
+            let cwd = shared.cwd.clone();
             shared.turn_open.store(true, std::sync::atomic::Ordering::SeqCst);
-            let answer = tokio::task::spawn_blocking(move || conn.call("POST",&format!("/api/session/{id}/prompt"),Some(body))).await;
+            let answer = tokio::task::spawn_blocking(move || {
+                let slash = text.strip_prefix('/').map(|rest| rest.split_once(char::is_whitespace).unwrap_or((rest, "")))
+                    .filter(|(name, _)| !name.is_empty() && command_list(&conn, &cwd).iter().any(|command| command["name"] == **name));
+                let (route, mut body) = match slash {
+                    Some((name, rest)) => ("command", json!({"name":name,"text":rest.trim_start()})),
+                    None => ("prompt", json!({"text":text})),
+                };
+                if !files.is_empty() { body["files"] = Value::Array(files); }
+                if let Some(delivery) = delivery { body["delivery"] = json!(delivery); }
+                conn.call("POST",&format!("/api/session/{id}/{route}"),Some(body))
+            }).await;
             if let Err(error) = answer.unwrap_or_else(|join|Err(join.to_string())) {
                 shared.turn_open.store(false, std::sync::atomic::Ordering::SeqCst);
                 let _ = shared.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:error });
                 let _ = shared.events.send(HarnessEvent::Settled);
             }
         });
+        true
     }
     fn set_agent(&self, role: &str) -> bool {
         let allowed = self.shared.catalog.lock().ok().and_then(|catalog|catalog.get("agents").and_then(Value::as_array).cloned())
@@ -610,6 +653,19 @@ impl OpenCodeChat {
     fn current_model_is_valid(&self,_patch:&Value)->bool { true }
 }
 
+/// The commands OpenCode offers in this folder, as the slash menu lists them.
+fn command_list(conn: &Connection, cwd: &str) -> Vec<Value> {
+    conn.call("GET",&format!("/api/command?{}",location_query(cwd)),None).ok()
+        .and_then(|response|response.get("data").and_then(Value::as_array).cloned()).unwrap_or_default().into_iter()
+        .filter_map(|command| {
+            let name = command.get("name").and_then(Value::as_str).filter(|name|!name.is_empty())?;
+            let mut row = json!({"name":name});
+            if let Some(text) = command.get("description").and_then(Value::as_str).filter(|text|!text.is_empty()) { row["description"] = json!(text); }
+            row["source"] = json!("command");
+            Some(row)
+        }).collect()
+}
+
 impl LiveChat for OpenCodeChat {
     fn native_id(&self) -> String { self.wait_identity() }
     fn subagent_transcript(&self, parent: &str, child: &str) -> Option<Vec<Value>> {
@@ -620,14 +676,18 @@ impl LiveChat for OpenCodeChat {
         Some(messages::transcript_of(&read_messages(&conn, child)))
     }
     fn prompt_images(&self, _images: &[crate::types::InlineImage]) -> Result<(), String> { Ok(()) }
-    fn prompt(&self, text:String,_source:Option<&'static str>) { self.send(text,None); }
-    fn steer(&self,text:String)->bool { self.send(text,Some("steer"));true }
-    fn follow_up(&self,text:String)->bool { self.send(text,Some("queue"));true }
+    fn prompt(&self, text:String,_source:Option<&'static str>) { self.send(text,&[],None); }
+    fn steer(&self,text:String)->bool { self.send(text,&[],Some("steer")) }
+    fn follow_up(&self,text:String)->bool { self.send(text,&[],Some("queue")) }
+    fn prompt_with_images(&self, text:String,_source:Option<&'static str>,images:Vec<Value>) { self.send(text,&images,None); }
+    fn steer_with_images(&self,text:String,images:Vec<Value>)->bool { self.send(text,&images,Some("steer")) }
+    fn follow_up_with_images(&self,text:String,images:Vec<Value>)->bool { self.send(text,&images,Some("queue")) }
     fn compact(&self,_instructions:Option<&str>)->bool {
         let id=self.wait_identity();if id.is_empty(){return false}
         let Some(conn)=self.shared.conn() else { return false };
-        if conn.call("POST",&format!("/api/session/{id}/compact"),Some(json!({}))).is_err() { return false }
-        let _ = self.shared.events.send(HarnessEvent::Notice {level:NoticeLevel::Info,text:"Compacted conversation".into()});true
+        // OpenCode only accepts the request here; its own events say when the compaction ends, so they must be heard.
+        if crate::jsonrpc::block_on(tokio::time::timeout(std::time::Duration::from_secs(10),self.shared.stream.wait())).is_err() { return false }
+        conn.call("POST",&format!("/api/session/{id}/compact"),Some(json!({}))).is_ok()
     }
     fn stop(&self) {
         let id = self.wait_identity();
@@ -639,13 +699,13 @@ impl LiveChat for OpenCodeChat {
     fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool {
         let Some(conn)=self.shared.conn() else { return false };
         let id=self.wait_identity();
-        let queued=self.shared.inbox.lock().map(|inbox|inbox.iter().map(|(id, _, _)| id.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        let queued=self.shared.inbox.lock().map(|inbox|inbox.iter().map(|(id, ..)| id.clone()).collect::<Vec<_>>()).unwrap_or_default();
         for inbox_id in queued {
             let _=conn.call("DELETE",&format!("/api/session/{id}/inbox/{inbox_id}"),None);
-            if let Ok(mut inbox)=self.shared.inbox.lock() { inbox.retain(|(id, _, _)| id != &inbox_id); }
+            if let Ok(mut inbox)=self.shared.inbox.lock() { inbox.retain(|(id, ..)| id != &inbox_id); }
         }
-        for text in steering { self.send(text.clone(),Some("steer")); }
-        for text in follow_up { self.send(text.clone(),Some("queue")); }
+        for text in steering { self.send(text.clone(),&[],Some("steer")); }
+        for text in follow_up { self.send(text.clone(),&[],Some("queue")); }
         true
     }
     fn rename(&self, name: &str) -> bool {
@@ -654,9 +714,8 @@ impl LiveChat for OpenCodeChat {
         let Some(conn)=self.shared.conn() else { return false };
         conn.call("PATCH",&format!("/api/session/{id}"),Some(json!({"title":name}))).is_ok()
     }
-    /// Revert the session to before prompt `turn` (the conversation only), then run `text` in its
-    /// place. Text only: the reference passes images too, but this port's rewind carries text.
-    fn rewind(&self, turn: u64, text: String, _images: Vec<Value>) -> bool {
+    /// Revert the session to before prompt `turn` (the conversation only), then run `text` in its place.
+    fn rewind(&self, turn: u64, text: String, images: Vec<Value>) -> bool {
         let id = self.wait_identity();
         if id.is_empty() { return false; }
         let Some(conn)=self.shared.conn() else { return false };
@@ -664,8 +723,9 @@ impl LiveChat for OpenCodeChat {
         let Some(target)=target else { return false };
         if conn.call("POST",&format!("/api/session/{id}/revert/stage"),Some(json!({"messageID":target,"files":false}))).is_err() { return false }
         let _=conn.call("POST",&format!("/api/session/{id}/revert/commit"),Some(json!({})));
-        self.send(text,None);
-        true
+        // The prompt sent below counts itself when it is delivered.
+        if let Ok(mut usage)=self.shared.usage.lock() {usage.turns=turn.saturating_sub(1);}
+        self.send(text,&images,None)
     }
     fn dispose(&self) {
         let _ = self.stop();
@@ -688,8 +748,7 @@ impl LiveChat for OpenCodeChat {
     fn todos(&self)->Vec<TodoItem> { self.shared.todos.lock().map(|todos|todos.clone()).unwrap_or_default() }
     fn commands(&self)->Vec<Value> {
         let Some(conn)=self.shared.conn() else { return Vec::new() };
-        conn.call("GET",&format!("/api/command?{}",location_query(&self.shared.cwd)),None).ok()
-            .and_then(|response|response.get("data").and_then(Value::as_array).cloned()).unwrap_or_default()
+        command_list(&conn,&self.shared.cwd)
     }
     fn respond(&self,request:&str,answer:Value) {
         // A withdrawn request's card was closed by the harness's own reply event (another
@@ -749,8 +808,22 @@ impl LiveChat for OpenCodeChat {
                 .get("limit")?.get("context")?.as_u64()
         }).unwrap_or(0);
         let tokens = self.shared.tokens.lock().ok().map(|tokens| *tokens).unwrap_or(0);
-        if window==0 { None } else { Some(json!({"tokens":tokens,"window":window,"percent":tokens as f64/window as f64*100.0})) }
+        if window==0 { None } else if tokens==0 { Some(json!({"tokens":null,"window":window,"percent":null})) } else { Some(json!({"tokens":tokens,"window":window,"percent":tokens as f64/window as f64*100.0})) }
     }
+    fn usage(&self)->Option<Value> { self.shared.usage.lock().ok().map(|usage|usage.to_json()) }
+}
+
+/// OpenCode's own totals (`tokens` and `cost`, on a session's record and its usage events alike). A
+/// model with no price costs nothing there, which is not a price.
+fn take_usage(usage: &mut crate::types::HarnessUsage, said: &Value) {
+    let tokens = said.get("tokens").unwrap_or(&Value::Null);
+    let count = |value: Option<&Value>| value.and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as u64;
+    let cache = |key: &str| count(tokens.get("cache").and_then(|cache| cache.get(key)));
+    usage.input = count(tokens.get("input"));
+    usage.output = count(tokens.get("output")) + count(tokens.get("reasoning"));
+    usage.cached_input = cache("read");
+    usage.cache_write = cache("write");
+    usage.cost = said.get("cost").and_then(Value::as_f64).filter(|cost| *cost > 0.0);
 }
 
 /// Keep the actual step's role and model distinct; no catalog order controls a role.
@@ -812,8 +885,46 @@ fn last_message_at(connection:&Connection,native_id:&str)->Option<i64> {
 }
 
 fn read_messages(connection:&Connection,native_id:&str)->Vec<Value> {
-    let response = connection.call("GET",&format!("/api/session/{native_id}/message?order=asc&limit=200"),None);
-    response.ok().and_then(|response|response.get("data").and_then(Value::as_array).cloned()).unwrap_or_default()
+    all_messages(connection,native_id).unwrap_or_else(|error|{
+        eprintln!("awui: could not read OpenCode session {native_id}: {error}");
+        Vec::new()
+    })
+}
+
+/// OpenCode answers a session's messages a page at a time, oldest first: the first page alone leaves out a long chat's newest turns.
+const PAGE: usize = 200;
+const MAX_MESSAGES: usize = 5000;
+fn all_messages(connection:&Connection,native_id:&str)->Result<Vec<Value>,String> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut cursor = String::new();
+    while out.len() < MAX_MESSAGES {
+        let mut page = connection.call("GET",&format!("/api/session/{native_id}/message?order=asc&limit={PAGE}{cursor}"),None)?;
+        let Value::Array(data) = page["data"].take() else { break };
+        let full = data.len() >= PAGE;
+        out.extend(data);
+        let Some(next) = page["cursor"]["next"].as_str().filter(|next| full && !next.is_empty()) else { break };
+        cursor = format!("&cursor={}",percent(next));
+    }
+    Ok(out)
+}
+
+/// A session's rows, each subagent run filled in from its child session (model, tokens, cost, time), which the call's own
+/// result does not keep. At most 50 children are asked about, all at once.
+fn transcript(connection:&Connection,messages:&[Value])->Vec<Value> {
+    let mut rows = messages::pi_messages(messages);
+    let runs: Vec<&mut Value> = rows.iter_mut().filter_map(|row| row.get_mut("details")?.get_mut("results")?.as_array_mut()).flatten().take(50).collect();
+    std::thread::scope(|scope| for run in runs {
+        scope.spawn(move || {
+            let Some(info) = run["id"].as_str().and_then(|id| connection.call("GET",&format!("/api/session/{id}"),None).ok()).map(|mut answer| answer["data"].take()) else { return };
+            if run.get("model").is_none_or(Value::is_null) && let Some(model) = messages::model_key(&info["model"]) { run["model"] = json!(model); }
+            let tokens = crate::opencode_children::spent(&info["tokens"]);
+            if tokens > 0 { run["tokens"] = json!(tokens); }
+            if let Some(cost) = info["cost"].as_f64().filter(|cost| *cost > 0.0) { run["cost"] = json!(cost); }
+            let time = |key: &str| info["time"][key].as_f64().filter(|at| *at > 0.0);
+            if let (Some(from),Some(to)) = (time("created"),time("idle").or_else(||time("updated"))) { run["durationMs"] = json!((to - from) as i64); }
+        });
+    });
+    crate::history::messages_items(&rows,&[])
 }
 
 /// Scope one session to this chat's tool servers: its own pair allowed, every other awui server
@@ -966,6 +1077,7 @@ fn start_events(shared:Arc<ChatState>) {
                     reconcile_turn(&shared, &conn);
                 }
                 let Ok(mut event)=serde_json::from_str::<Value>(&line) else {continue};
+                if follow_child(&shared,&event) {continue;}
                 if !belongs(&shared,&event) {continue;}
                 let kind=event.get("type").and_then(Value::as_str).unwrap_or("").to_string();
                 let data=event.get("data").cloned().unwrap_or(Value::Null);
@@ -977,25 +1089,27 @@ fn start_events(shared:Arc<ChatState>) {
                     let Some(id) = data.get("inboxID").and_then(Value::as_str) else { continue };
                     let mut inbox = shared.inbox.lock().unwrap_or_else(|error|error.into_inner());
                     let delivered = if kind == "session.inbox.delivered" {
-                        inbox.iter().position(|(known, _, _)| known == id).map(|at| inbox.remove(at))
+                        inbox.iter().position(|(known, ..)| known == id).map(|at| inbox.remove(at))
                     } else {
                         let item = &data["item"];
                         if item["type"] != "user" { continue }
-                        if !inbox.iter().any(|(known, _, _)| known == id) {
+                        if !inbox.iter().any(|(known, ..)| known == id) {
                             let text = item["payload"]["text"].as_str().unwrap_or_default();
                             let delivery = item["delivery"].as_str().unwrap_or_default();
-                            inbox.push((id.to_string(), text.to_string(), delivery.to_string()));
+                            let files = item["payload"]["files"].as_array().map_or(0, Vec::len) as u32;
+                            inbox.push((id.to_string(), text.to_string(), delivery.to_string(), files));
                         }
                         None
                     };
-                    let steering = inbox.iter().filter(|(_, _, mode)| mode == "steer").map(|(_, text, _)| text.clone()).collect();
-                    let follow_up = inbox.iter().filter(|(_, _, mode)| mode == "queue").map(|(_, text, _)| text.clone()).collect();
+                    let steering = inbox.iter().filter(|(_, _, mode, _)| mode == "steer").map(|(_, text, ..)| text.clone()).collect();
+                    let follow_up = inbox.iter().filter(|(_, _, mode, _)| mode == "queue").map(|(_, text, ..)| text.clone()).collect();
                     drop(inbox);
                     let _=shared.events.send(HarnessEvent::Queue { steering,follow_up });
-                    if let Some((_, text, delivery)) = delivered {
+                    if let Some((_, text, delivery, files)) = delivered {
+                        if let Ok(mut usage) = shared.usage.lock() { usage.turns += 1; }
                         let _ = shared.events.send(HarnessEvent::Busy);
                         let _ = shared.events.send(HarnessEvent::UserMessage {
-                            text, image_count: None, images: Vec::new(), source: None, interjected: delivery == "steer",
+                            text, image_count: (files > 0).then_some(files), images: Vec::new(), source: None, interjected: delivery == "steer",
                         });
                     }
                     continue;
@@ -1014,9 +1128,12 @@ fn start_events(shared:Arc<ChatState>) {
                     }
                     publish_config_from(shared.clone());
                 }
-                if kind=="session.usage.updated" {
-                    let total=number(data.get("tokens").and_then(|t|t.get("input")))+number(data.get("tokens").and_then(|t|t.get("cache").and_then(|c|c.get("read"))))+number(data.get("tokens").and_then(|t|t.get("cache").and_then(|c|c.get("write"))))+number(data.get("tokens").and_then(|t|t.get("output")))+number(data.get("tokens").and_then(|t|t.get("reasoning")));
-                    if let Ok(mut tokens)=shared.tokens.lock() {*tokens=total as u64;}
+                if kind=="session.usage.updated" && let Ok(mut usage)=shared.usage.lock() { take_usage(&mut usage,&data); }
+                if kind=="session.step.ended" {
+                    let mut call=crate::types::HarnessUsage::default();
+                    take_usage(&mut call,&data);
+                    if let Ok(mut tokens)=shared.tokens.lock() {*tokens=call.input+call.cached_input+call.cache_write+call.output;}
+                    if let Ok(mut usage)=shared.usage.lock() {usage.steps+=1;}
                 }
                 if kind=="session.tool.input.started" {
                     if let (Some(id),Some(name))=(data.get("id").and_then(Value::as_str),data.get("name").and_then(Value::as_str)) {
@@ -1031,11 +1148,7 @@ fn start_events(shared:Arc<ChatState>) {
                         if name.to_ascii_lowercase().contains("todo")&&args.get("todos").is_some() {if let Ok(mut todos)=shared.todos.lock() {*todos=updates::todos_of(&args["todos"]);}}
                     }
                     if crate::opencode_messages::is_agent_call(&name) {
-                        let agent = event.get("data").and_then(|data|data.get("input")).and_then(|input|input.get("agent").or_else(||input.get("subagent_type"))).and_then(Value::as_str)
-                            .map(str::to_string);
-                        if let Some(agent) = agent {
-                            let _ = shared.delegations.lock().ok().and_then(|mut calls| Some(calls.insert(id.to_string(),agent)));
-                        }
+                        if let Ok(mut delegations) = shared.delegations.lock() { delegations.started(id, &event["data"]["input"]); }
                     }
                     event["data"]["_openCodeName"]=json!(name.clone());
                     event["data"]["name"]=json!(name);
@@ -1074,16 +1187,15 @@ fn start_events(shared:Arc<ChatState>) {
                     withdraw_form(&shared,data.get("id").and_then(Value::as_str).unwrap_or(""),true);
                     continue;
                 }
+                // A queued prompt starts right after: settling now would flash Idle, and say "finished", between them.
+                if kind=="session.execution.succeeded" && shared.inbox.lock().is_ok_and(|inbox|!inbox.is_empty()) {continue}
                 let id=shared.session.lock().map(|id|id.clone()).unwrap_or_default();
                 let mut streamed=shared.streamed.lock().unwrap_or_else(|error|error.into_inner());
                 if kind=="session.tool.progress" {
                     let id = data.get("id").and_then(Value::as_str).unwrap_or("");
                     if let Some(child) = updates::child(data.get("metadata")) {
-                        let agent = shared.delegations.lock().ok().and_then(|calls|calls.get(id).cloned()).unwrap_or_else(||"agent".to_string());
-                        let _=shared.events.send(HarnessEvent::ToolUpdate {
-                            tool_call_id:id.to_string(),output:String::new(),
-                            details:Some(serde_json::json!({ "progress": [{"id":child,"agent":agent,"status":"running"}] })),
-                        });
+                        let told = shared.delegations.lock().ok().and_then(|mut delegations| delegations.adopt(id, &child, now));
+                        if let Some(told) = told { let _ = shared.events.send(told); }
                     }
                     continue;
                 }
@@ -1093,15 +1205,17 @@ fn start_events(shared:Arc<ChatState>) {
                     if let Some(name) = shared.tools.lock().ok().and_then(|tools| tools.get(call).cloned()) {
                         event["data"]["_openCodeName"] = json!(name);
                     }
-                    if let Some(agent) = shared.delegations.lock().ok().and_then(|calls| calls.get(call).cloned()) {
-                        event["data"]["_openCodeAgent"] = json!(agent);
-                    }
+                    if let Ok(delegations) = shared.delegations.lock() { delegations.returning(call, &mut event["data"]); }
                 }
-                for folded in updates::fold_event(&event,&id,&mut streamed) {let _=shared.events.send(folded);}
+                for mut folded in updates::fold_event(&event,&id,&mut streamed) {
+                    if let HarnessEvent::ToolEnd { tool_call_id, details, .. } = &mut folded && let Ok(mut delegations) = shared.delegations.lock() {
+                        delegations.returned(tool_call_id, details.as_mut(), now);
+                    }
+                    let _=shared.events.send(folded);
+                }
                 if kind == "session.tool.success" || kind == "session.tool.failed" {
                     let call_id = data.get("id").and_then(Value::as_str).unwrap_or("");
                     if let Ok(mut tools) = shared.tools.lock() { tools.remove(call_id); }
-                    if let Ok(mut delegations) = shared.delegations.lock() { delegations.remove(call_id); }
                 }
                 if kind == "session.execution.succeeded" || kind == "session.execution.failed" || kind == "session.execution.interrupted" {
                     shared.turn_open.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1115,9 +1229,24 @@ fn start_events(shared:Arc<ChatState>) {
     });
 }
 
+/// A delegation's child session reports on its call's row, never on the parent's conversation: true when the event was a child's.
+fn follow_child(shared:&Arc<ChatState>,event:&Value)->bool {
+    let (kind,data)=(event["type"].as_str().unwrap_or(""),&event["data"]);
+    let Some(session)=data["sessionID"].as_str() else { return false };
+    let Ok(mut delegations)=shared.delegations.lock() else { return false };
+    let told = if delegations.follows(session) {
+        delegations.event(session,kind,data,chrono_now())
+    } else if kind=="session.created" && shared.session.lock().is_ok_and(|id|!id.is_empty()&&data["parentID"]==json!(*id)) {
+        delegations.created(session,chrono_now())
+    } else { return false };
+    drop(delegations);
+    if let Some(told)=told { let _=shared.events.send(told); }
+    true
+}
+
 fn belongs(shared:&Arc<ChatState>,event:&Value)->bool {
     let kind=event.get("type").and_then(Value::as_str).unwrap_or("");
-    if !["session.created","session.execution.succeeded","session.execution.failed","session.execution.interrupted","session.usage.updated","session.step.started","session.step.ended","session.step.failed","session.text.delta","session.text.ended","session.reasoning.delta","session.reasoning.ended","session.tool.progress","session.tool.called","session.tool.success","session.tool.failed","permission.asked","permission.replied","form.created","form.replied","form.cancelled","session.inbox.enqueued","session.inbox.delivered","session.tool.input.started","session.renamed","session.model.selected","session.agent.selected"].contains(&kind) {return false;}
+    if !["session.created","session.execution.succeeded","session.execution.failed","session.execution.interrupted","session.usage.updated","session.step.started","session.step.ended","session.step.failed","session.text.delta","session.text.ended","session.reasoning.delta","session.reasoning.ended","session.tool.progress","session.tool.called","session.tool.success","session.tool.failed","permission.asked","permission.replied","form.created","form.replied","form.cancelled","session.inbox.enqueued","session.inbox.delivered","session.tool.input.started","session.renamed","session.model.selected","session.agent.selected","session.compaction.started","session.compaction.ended","session.compaction.failed"].contains(&kind) {return false;}
     let id=shared.session.lock().map(|id|id.clone()).unwrap_or_default();
     if id.is_empty() {return false;}
     let data=event.get("data").unwrap_or(&Value::Null);
@@ -1125,7 +1254,6 @@ fn belongs(shared:&Arc<ChatState>,event:&Value)->bool {
     actual==id
 }
 
-fn number(value:Option<&Value>)->f64 {value.and_then(Value::as_f64).unwrap_or(0.0)}
 fn chrono_now()->i64 {std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|a|a.as_millis()as i64).unwrap_or(0)}
 /// One request id and, for a form, every field card it raised: their cards close
 /// without a second answer, their answers are dropped, and the form's id is marked
@@ -1152,9 +1280,12 @@ fn withdraw_form(shared:&Arc<ChatState>,id:&str,form:bool) {
     }
 }
 fn location_query(cwd:&str)->String {
+    format!("location%5Bdirectory%5D={}",percent(cwd))
+}
+fn percent(value:&str)->String {
     let mut query=String::new();
-    for byte in cwd.bytes() { if byte.is_ascii_alphanumeric()||matches!(byte,b'/'|b'.'|b'_'|b'-') {query.push(byte as char)} else {query.push_str(&format!("%{byte:02x}"));}}
-    format!("location%5Bdirectory%5D={query}")
+    for byte in value.bytes() { if byte.is_ascii_alphanumeric()||matches!(byte,b'/'|b'.'|b'_'|b'-') {query.push(byte as char)} else {query.push_str(&format!("%{byte:02x}"));}}
+    query
 }
 
 /// Model choice without turning an agent profile into a silent model rewrite.
@@ -1298,7 +1429,7 @@ mod tests {
     #[test] fn parent_and_child_sessions_have_distinct_events() {
         let source=Arc::new(ChatState {
             server:Arc::new(Server::default()),
-            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(Vec::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream:Attached::default(),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(String::new()),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
+            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(Vec::new()),tokens:Mutex::new(0),usage:Default::default(),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream:Attached::default(),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(String::new()),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
         });
         assert!(!belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_other"}})));
         assert!(belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_a"}})));
@@ -1342,6 +1473,42 @@ mod tests {
     }
 
     #[test] fn location_encoding_never_leaves_spaces() { assert!(!location_query("/tmp/space dir").contains(' ')); }
+
+    #[test]
+    fn a_chat_offers_its_own_models_levels_and_names_its_own_role() {
+        let catalog = json!({"models":[{"key":"a/one","levels":["low"]},{"key":"a/two","levels":["high","max"]}],"agents":[{"id":"build","label":"Build"}],"thinkingLevels":["low"],"_window":1});
+        let own = chat_config(catalog.clone(), &json!({"model":{"providerID":"a","id":"two"},"agent":"orchestrator"}));
+        assert_eq!((&own["model"], &own["thinkingLevels"]), (&json!("a/two"), &json!(["high","max"])));
+        assert_eq!(own["agents"].as_array().unwrap().iter().map(|agent| agent["id"].as_str().unwrap()).collect::<Vec<_>>(), ["orchestrator", "build"]);
+        let gone = chat_config(catalog, &json!({"model":{"providerID":"a","id":"retired"},"agent":"build"}));
+        assert_eq!((&gone["thinkingLevels"], gone["agents"].as_array().unwrap().len()), (&json!([]), 1));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stored_image_and_a_command_reach_opencode_as_themselves() {
+        let scene = Scene::new("images");
+        let chat = scene.chat(Some(Vec::new()));
+        let stored = awui_core::image_store::remember_image("image/png", "b2NvZGU=").unwrap();
+        let said = |text: &str| chat.items().iter().any(|item| item["kind"] == "assistant" && item["text"].as_str().is_some_and(|words| words.contains(text)));
+        chat.send_with_images("look here", vec![stored.clone()]);
+        until(|| said("look here") && chat.status() == crate::chats::Status::Idle).await;
+        chat.send("second");
+        until(|| said("second") && chat.status() == crate::chats::Status::Idle).await;
+        chat.rewind(1, "look again", vec![stored.clone()]).await.expect("the message is replaced");
+        until(|| said("look again") && chat.status() == crate::chats::Status::Idle).await;
+        let users = chat.items().into_iter().filter(|item| item["kind"] == "user").collect::<Vec<_>>();
+        assert_eq!(users.len(), 1, "sent once, in the old one's place: {users:?}");
+        assert_eq!((&users[0]["imageCount"], &users[0]["images"]), (&json!(1), &json!([stored])));
+        chat.send("/review the  diff");
+        until(|| scene.state()["commands"] == json!([{"name":"review","text":"the  diff"}])).await;
+        chat.send("/nosuch thing");
+        until(|| said("/nosuch thing")).await;
+        let state = scene.state();
+        assert_eq!(state["commands"].as_array().unwrap().len(), 1);
+        let files = state["replies"].as_array().unwrap().iter().filter(|row| row["kind"] == "files").cloned().collect::<Vec<_>>();
+        assert_eq!(files, vec![json!({"kind":"files","files":[{"name":"image-1.png","uri":"data:image/png;base64,b2NvZGU="}]}); 2]);
+        chat.dispose("done");
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_steer_moves_from_the_native_inbox_to_the_transcript() {
@@ -1427,6 +1594,91 @@ mod tests {
         let child=scene.state()["sessions"].as_object().unwrap().keys().find(|id|**id!=parent).cloned().expect("a child session");
         until(|| scene.permissions(&child).len()==3).await;
         assert_eq!(scene.permissions(&child),scene.permissions(&parent));
+    }
+
+    /// The ring shows what the last call held; the session's totals count every call's re-read prompt again.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn the_context_is_the_last_call_and_the_usage_is_the_session() {
+        let scene=Scene::new("opencode-context");
+        let chat=scene.chat(None);
+        chat.send("hello");
+        until(|| done_with(&chat,"Echo: hello")).await;
+        let first=chat.snapshot()["context"].clone();
+        assert!(first["tokens"].as_u64().is_some_and(|tokens|tokens>0),"{first}");
+        let once=chat.snapshot()["usage"]["input"].as_u64().expect("a usage");
+        chat.send("again");
+        until(|| done_with(&chat,"Echo: again")).await;
+        until(|| chat.snapshot()["usage"]["input"]==json!(once*2)).await;
+        let usage=chat.snapshot()["usage"].clone();
+        assert_eq!(chat.snapshot()["context"],first,"a second turn of the same size holds as much, not twice as much");
+        assert_eq!((&usage["turns"],&usage["steps"]),(&json!(2),&json!(2)));
+        let id=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();
+        let (again,_events)=scene.adapter.open(Some(&id),scene.path(),Default::default());
+        assert_eq!(again.context(),Some(first));
+        let again=again.usage().expect("a usage");
+        assert_eq!((&again["turns"],&again["input"]),(&usage["turns"],&usage["input"]));
+    }
+
+    /// OpenCode answers a compact request at once and compacts after: the chat is busy until its event says it ended.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_compaction_lasts_until_opencode_says_it_ended() {
+        let scene=Scene::new("opencode-compact");
+        let chat=scene.chat(None);
+        chat.send("hello");
+        until(|| done_with(&chat,"Echo: hello")).await;
+        chat.compact(None).expect("accepted");
+        assert_eq!(chat.status(),crate::chats::Status::Compacting);
+        assert!(!answered(&chat,"Compacted conversation"));
+        until(|| chat.status()==crate::chats::Status::Idle).await;
+        until(|| answered(&chat,"Compacted conversation")).await;
+    }
+
+    /// A delegation's row says what its child does: its model, tools and totals, live and once reopened.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_subagents_child_session_is_followed() {
+        let scene=Scene::new("opencode-follow");
+        let chat=scene.chat(None);
+        chat.send("delegate this");
+        until(|| done_with(&chat,"Echo: delegate this")).await;
+        let run_of=|items:&[Value]|items.iter().find(|item|item["kind"]=="tool").expect("the call")["subagents"]["runs"][0].clone();
+        let live=run_of(&chat.items());
+        let id=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();
+        let stored=run_of(&scene.adapter.history(scene.path(),&id));
+        for run in [&live,&stored] {
+            assert_eq!(run["agent"],"explorer");
+            assert_eq!(run["status"],"done");
+            assert_eq!(run["model"],"opencode-go/mini");
+            assert_eq!(run["tokens"],540);
+            assert_eq!(run["cost"],0.003);
+            assert_eq!(run["output"],"Found README.md, a fake project.");
+        }
+        assert_eq!(live["toolCount"],1);
+    }
+
+    /// A long chat's newest turns are past the first page.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_long_session_is_read_to_its_end() {
+        let mut scene=Scene::new("opencode-long");
+        let chat=scene.chat(None);
+        chat.send("hello");
+        until(|| done_with(&chat,"Echo: hello")).await;
+        let id=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();
+        let mut state=scene.state();
+        let messages=state["sessions"][&id]["messages"].as_array_mut().unwrap();
+        for n in 0..450 { messages.push(json!({"id":format!("msg_long{n}"),"type":"user","time":{"created":n},"text":format!("prompt {n}")})); }
+        // The stand-in reads its store when it starts.
+        let _=scene.child.as_mut().unwrap().kill();
+        let _=scene.child.as_mut().unwrap().wait();
+        std::fs::write(&scene.state,state.to_string()).unwrap();
+        let mut child=std::process::Command::new("node").arg(fixture()).args(["serve"]).env("OPENCODE_SERVER_PASSWORD",&scene.password).env("FAKE_OPENCODE_STATE",&scene.state)
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let mut first=String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).unwrap();
+        scene.child=Some(child);
+        let adapter=OpenCodeAdapter::with_external(first[first.find("http://").unwrap()..].trim(),&scene.password);
+        let items=adapter.history(scene.path(),&id);
+        assert_eq!(items.last().unwrap()["text"],"prompt 449");
+        assert_eq!(items.iter().filter(|item|item["kind"]=="user").count(),451);
     }
 
     /// OpenCode acknowledges awui's own reply with the event another client's reply sends: the card keeps the answer.

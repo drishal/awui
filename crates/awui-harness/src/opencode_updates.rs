@@ -64,6 +64,12 @@ pub fn fold_event(event: &Value, session: &str, streamed: &mut String) -> Vec<Ha
         "session.execution.succeeded" => vec![HarnessEvent::Settled],
         "session.execution.interrupted" => vec![HarnessEvent::Notice { level: NoticeLevel::Warning, text: "Stopped".to_string() }, HarnessEvent::Settled],
         "session.execution.failed" => vec![HarnessEvent::Notice { level: NoticeLevel::Error, text: data.get("error").and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or("OpenCode's run failed").to_string() }, HarnessEvent::Settled],
+        "session.compaction.started" => vec![HarnessEvent::Compacting { active: true }],
+        "session.compaction.ended" => vec![HarnessEvent::Compacting { active: false }, HarnessEvent::Notice { level: NoticeLevel::Info, text: if data["reason"] == "manual" { "Compacted conversation" } else { "Compacted conversation automatically" }.to_string() }],
+        "session.compaction.failed" => {
+            let why = data["error"]["message"].as_str().filter(|why| !why.is_empty()).map(|why| format!(": {why}")).unwrap_or_default();
+            vec![HarnessEvent::Compacting { active: false }, HarnessEvent::Notice { level: NoticeLevel::Error, text: format!("Compaction failed{why}") }]
+        }
         "session.renamed" => data.get("title").and_then(Value::as_str).filter(|title| !title.is_empty()).map(|title| HarnessEvent::Title { title: title.to_string() }).into_iter().collect(),
         "session.model.selected" => data.get("model").map(|model| HarnessEvent::Config { config: json!({ "model":model_key(model), "thinkingLevel":level_of(model) }) }).into_iter().collect(),
         "session.agent.selected" => data.get("agent").and_then(Value::as_str).filter(|agent| !agent.is_empty()).map(|agent| HarnessEvent::Config { config: json!({ "agent":agent }) }).into_iter().collect(),

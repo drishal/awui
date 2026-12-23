@@ -38,7 +38,7 @@ pub fn primary_agents(raw: &Value) -> Vec<Value> {
 pub fn transcript_of(messages: &[Value]) -> Vec<Value> { crate::history::messages_items(&pi_messages(messages), &[]) }
 
 /// OpenCode's messages, oldest first, as the list the history fold reads (`transcriptOf`).
-fn pi_messages(messages: &[Value]) -> Vec<Value> {
+pub(crate) fn pi_messages(messages: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     for message in messages {
         let created = message.get("time").and_then(|time| time.get("created")).cloned().unwrap_or(Value::Null);

@@ -127,11 +127,12 @@ function runOf(sid) {
   return r;
 }
 
-function enqueue(s, text, delivery) {
+function enqueue(s, text, delivery, files) {
   const r = runOf(s.id);
-  const item = { id: id("msg"), sessionID: s.id, time: { created: Date.now() }, type: "user", payload: { text }, delivery };
+  const payload = { text, ...(files?.length ? { files } : {}) };
+  const item = { id: id("msg"), sessionID: s.id, time: { created: Date.now() }, type: "user", payload, delivery };
   r.inbox.push(item);
-  emit("session.inbox.enqueued", { inboxID: item.id, sessionID: s.id, item: { type: "user", payload: { text }, delivery } }, s.location.directory);
+  emit("session.inbox.enqueued", { inboxID: item.id, sessionID: s.id, item: { type: "user", payload, delivery } }, s.location.directory);
   if (!r.active) void drive(s);
   return item;
 }
@@ -574,9 +575,10 @@ const server = http.createServer(async (req, res) => {
     if (rest === "prompt" || rest === "command") {
       const body = await readBody(req);
       const text = rest === "command" ? `/${body.name}${body.text ? ` ${body.text}` : ""}` : body.text;
+      if (rest === "command") state.commands = [...(state.commands ?? []), { name: body.name, text: body.text }];
       if (body.files?.length) state.replies.push({ kind: "files", files: body.files.map((f) => ({ name: f.name, uri: String(f.uri).slice(0, 30) })) });
       save();
-      const item = enqueue(s, text, body.delivery ?? (r.active ? "steer" : "steer"));
+      const item = enqueue(s, text, body.delivery ?? "steer", body.files);
       return send(res, 200, { data: item });
     }
     if (rest === "interrupt") {
