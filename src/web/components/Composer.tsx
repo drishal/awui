@@ -50,7 +50,7 @@ import { useFocusPulse } from "../composer-pulse.js";
 import type { HandoffOptions } from "../../shared/handoff.js";
 import { durationMs, glide, handheld, land, motionOff, peekBox, pending as pendingHandoff, takeBox, type Box } from "../morph.js";
 import { composerFolded } from "../composer-fold.js";
-import { DirenvRow, GitPanel, GitRow } from "./GitStatusView.js";
+import { DirenvRow, GitPanel, GitRow, GitSection } from "./GitStatusView.js";
 import { useGitStatus } from "../git.js";
 import { setDockContents, useDockSlot, useStatusInPanel, type DockContents } from "../status-place.js";
 import { jobProgress } from "../job-progress.js";
@@ -1071,7 +1071,7 @@ export function Composer({
         top={direnv ? <DirenvRow direnv={direnv} /> : null}
         base={git ? <GitRow git={git} onOpen={openGit} /> : null}
         git={git}
-        onGit={openGit}
+        gitSection={git ? <GitSection chatId={chat.chatId} git={git} at={gitAt} onRefresh={refreshGit} /> : null}
         env={direnv !== null && direnv.rcPath !== null && !direnv.blocked && direnv.allowed === true}
         asking={pending.length > 0}
         onAsk={() => root.current?.querySelector<HTMLElement>(".approval-card button, .approval-card input, .approval-card textarea")?.focus()}

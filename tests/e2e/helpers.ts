@@ -162,8 +162,8 @@ export async function openIsland(page: Page, section?: "Activity" | "Queue" | "P
   await expect(stack).toBeVisible({ timeout: 15_000 });
   await expect(async () => {
     if (!(await stack.evaluate((el) => el.classList.contains("is-open")))) {
-      const pill = stack.getByTestId("island-pill");
-      // A pill that leads elsewhere (a waiting request, the branch) leaves the sections to the bubble.
+      const pill = stack.locator(".island-pill");
+      // A pill that leads elsewhere (a waiting request) leaves the sections to the bubble.
       const opens = (await pill.count()) > 0 && (await pill.getAttribute("aria-expanded")) !== null;
       await (opens ? pill : stack.getByTestId("island-bubble")).click({ timeout: 1_000 });
       await expect(stack).toHaveClass(/is-open/, { timeout: 500 });
@@ -171,6 +171,8 @@ export async function openIsland(page: Page, section?: "Activity" | "Queue" | "P
     if (!section) return;
     const strip = stack.getByRole("group", { name: "Status sections" });
     if (await strip.count()) await strip.getByRole("button", { name: section }).click({ timeout: 1_000 });
+    // A lone section has no strip, and it may not be the one asked for yet (a recap comes as its turn ends).
+    await expect(stack.locator(`.stack-body.is-${section.toLowerCase()}:not(.is-leaving)`)).toBeVisible({ timeout: 500 });
   }).toPass({ timeout: 15_000 });
   return stack;
 }

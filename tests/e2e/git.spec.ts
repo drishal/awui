@@ -12,8 +12,10 @@ test("the git panel stages a file, commits it, and unstages another", async ({ p
   const row = page.getByTestId("git-row");
   await expect(row).toContainText("main");
   await row.click();
-  const panel = page.getByRole("dialog", { name: "Git status" });
+  // The island itself grows into the panel: no window comes up over the page.
+  const panel = page.getByRole("region", { name: "Chat status" });
   await expect(panel).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   // One modified file and one untracked one, before any write.
   await expect(panel.getByText("hello.txt")).toBeVisible();
   await expect(panel.getByText("new.txt")).toBeVisible();
@@ -24,6 +26,11 @@ test("the git panel stages a file, commits it, and unstages another", async ({ p
   await expect(message).toBeEnabled();
   await expect(panel.getByRole("heading", { name: "Staged" })).toBeVisible();
   await message.fill("e2e: change hello");
+  // Shut by a press elsewhere, it opens again with the message still there.
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await row.click();
+  await expect(message).toHaveValue("e2e: change hello");
   await panel.getByRole("button", { name: /^Commit 1$/ }).click();
   // The commit is in the branch the panel reports, and the staged group is gone.
   await expect(panel.getByText("e2e: change hello")).toBeVisible();
