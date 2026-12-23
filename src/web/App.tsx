@@ -3424,7 +3424,15 @@ export function App() {
       <UpdateBanner />
         {chat && chat.status !== "starting" && chat.config.models.length === 0 && chat.capabilities.supportsModelSelection ? (
           <div className="banner banner-warning">
-            {chatHarness?.setupCommand ? (
+            {chat.harnessId === "awui" ? (
+              // Its providers are its own, kept apart from the ones `pi` logs in to.
+              <>
+                <span>No models are available. Awui keeps its own providers: add one, or share your Pi login, then reopen this chat.</span>
+                <button type="button" className="btn btn-small banner-action" onClick={stableOpenAwuiSettings}>
+                  Open settings
+                </button>
+              </>
+            ) : chatHarness?.setupCommand ? (
               <>
                 No models are available. Run <code>{chatHarness.setupCommand}</code> in a terminal and log in to a provider.
               </>
