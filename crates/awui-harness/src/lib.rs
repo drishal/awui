@@ -55,4 +55,6 @@ pub mod claude_sessions;
 
 pub mod normalizer;
 #[cfg(test)]
+mod history_golden;
+#[cfg(test)]
 pub mod testing;
