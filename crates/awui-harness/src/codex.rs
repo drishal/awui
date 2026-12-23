@@ -711,7 +711,8 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                 let text = string_field(params.get(if method == "warning" { "message" } else { "summary" }));
                 // Codex 0.174 sends this both as a config warning and as a thread warning.
                 let deprecated = method == "deprecationNotice" || text.starts_with("`[features].multi_agent` is deprecated.");
-                if !text.is_empty() {
+                // Codex 0.179 tells whoever drives its app-server how to page a resume. It is no news to the person reading the chat.
+                if !text.is_empty() && !text.starts_with("Full-history hydration is deprecated") {
                     if deprecated {
                         if state.config_notices.insert(text.clone()) {
                             folded.push(HarnessEvent::AmbientNotice { level: NoticeLevel::Info, text });
@@ -1723,6 +1724,7 @@ mod tests {
                 let mut notices = Vec::new();
                 while let Some(event) = events.recv().await {
                     match event {
+                        HarnessEvent::AmbientNotice { ref text, .. } if text.contains("hydration") => panic!("a note to the app-server's client reached the chat"),
                         HarnessEvent::AmbientNotice { level, ref text } | HarnessEvent::Notice { level, ref text }
                             if text.contains("multi_agent` is deprecated") => {
                                 assert_eq!(level, NoticeLevel::Info);
