@@ -103,10 +103,14 @@ function jobCard(job: ChatJob): TrayCard {
   };
 }
 
+/** How long finished work stays news in a chat nothing has happened in since. */
+const NEWS_FOR_MS = 30 * 60_000;
+
 /**
  * The cards for a chat: what still runs, whichever turn began it, and what the latest turn's work came to. The next prompt
  * clears what is finished. A run that says "running" in a turn that is over, and was not sent to the background, lost its
- * report with a stopped harness: it is not live.
+ * report with a stopped harness: it is not live. A chat left alone since then has no news: opened again days later, it said
+ * "3 jobs finished" of work long read.
  */
 export function trayCards(chat: Pick<ChatState, "items" | "status" | "delegated">, now: number, harnessName: (id: string) => string): TrayCard[] {
   const items: readonly ChatItem[] = chat.items;
@@ -137,6 +141,10 @@ export function trayCards(chat: Pick<ChatState, "items" | "status" | "delegated"
     if (job.status === "running" ? now - (card.startedAt ?? now) >= STALE_AFTER_MS : !newest.has(job.toolId) && !(since !== undefined && (job.endedAt ?? 0) >= since)) continue;
     cards.set(card.ref, card);
   }
+  // A call is stamped when it began, so its runs' own time is added: an hour's work that has just ended is news.
+  const ended = (i: ChatItem) => (i.at ?? 0) + (i.kind === "tool" ? Math.max(0, ...(i.subagents?.runs ?? []).map((run) => run.durationMs ?? 0)) : 0);
+  const last = Math.max(0, ...items.slice(Math.max(0, from)).map(ended), ...(chat.delegated ?? []).map((task) => task.endedAt ?? 0), ...chatJobs(items).map((job) => job.endedAt ?? 0));
+  if (!busy && last > 0 && now - last > NEWS_FOR_MS && ![...cards.values()].some(live)) return [];
   return [...cards.values()].sort((a, b) => ORDER[a.status] - ORDER[b.status]).slice(0, MOST);
 }
 

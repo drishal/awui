@@ -26,6 +26,14 @@ describe("Tern's tray", () => {
     expect(cards([user("u1", NOW - 90_000), agents("old", [{ status: "running" }])], "idle")).toEqual([]);
   });
 
+  it("has no news of work that finished long ago", () => {
+    const later = (ms: number, run: Partial<SubagentRun>) => trayCards({ items: [user("u", NOW - 9_000), agents("t", [run])], status: "idle", delegated: [] } as unknown as Parameters<typeof trayCards>[0], NOW + ms, (id) => id);
+    expect(later(60_000, { status: "done" })).toHaveLength(1);
+    expect(later(3 * 3600_000, { status: "done" })).toEqual([]);
+    // Work that has only just ended is news, though its call began long ago.
+    expect(later(3 * 3600_000, { status: "done", durationMs: 3 * 3600_000 - 60_000 })).toHaveLength(1);
+  });
+
   it("shows a delegated worker until the next prompt", () => {
     const task = { id: "d1", title: "Fix it", harnessId: "pi", model: null, role: "implementation", state: "result_available", outcome: "failed", createdAt: NOW - 8_000, endedAt: NOW - 2_000, result: { finalText: "", error: "Out of credit", usage: null } } as unknown as DelegatedTaskView;
     expect(cards([user("u", NOW - 9_000)], "idle", [task])[0]).toMatchObject({ ref: "task:d1", status: "failed", why: "Out of credit", took: 6_000, target: { kind: "task", taskId: "d1" } });
