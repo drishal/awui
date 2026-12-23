@@ -524,8 +524,8 @@ impl LiveChat for GrokChat {
         let model = self.state.model.lock().unwrap().clone();
         let window = self.state.models.lock().unwrap().window(model.as_deref())?;
         if window == 0 { return None }
-        let tokens = self.state.last_turn.lock().unwrap().as_ref().map(|turn| grok_transcript::context_tokens(turn.step))?;
-        Some(json!({"tokens":tokens,"window":window,"percent":((tokens as f64 * 100.0) / window as f64).round() as i64}))
+        let tokens = self.state.last_turn.lock().unwrap().as_ref().map(|turn| grok_transcript::context_tokens(turn.step));
+        Some(json!({"tokens":tokens,"window":window,"percent":tokens.map(|tokens| ((tokens as f64 * 100.0) / window as f64).round() as i64)}))
     }
     fn usage(&self) -> Option<Value> { Some(self.state.usage()) }
     fn todos(&self) -> Vec<TodoItem> { self.state.todos.lock().unwrap().clone() }

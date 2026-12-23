@@ -252,7 +252,11 @@ function serverRequest(method, params) {
   const id = state.requestId++;
   const promise = new Promise((resolve) => state.pending.set(id, resolve));
   out({ id, method, params });
-  return promise;
+  // Codex says a request is over however it ended: awui's own answer, another client's, or a stopped turn.
+  return promise.then((answer) => {
+    notify("serverRequest/resolved", { threadId: params.threadId, requestId: id });
+    return answer;
+  });
 }
 
 function emit(event) {
@@ -450,6 +454,7 @@ async function runTurn(thread, input, { queued = false, turn: started = null } =
     }
     if (text.includes("think")) await streamThinking(thread, turn);
     if (text.includes("question")) {
+      if (text.includes("elsewhere")) setTimeout(() => state.pending.get(state.requestId - 1)?.({ answers: {} }), 300);
       const answer = await serverRequest("item/tool/requestUserInput", {
         threadId: thread.id,
         turnId: turn.id,

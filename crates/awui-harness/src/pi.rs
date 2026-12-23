@@ -87,6 +87,8 @@ impl LiveChat for PiChat {
                 let _ = self.events.send(HarnessEvent::AssistantEnd { text:format!("```text\n{}\n```",if outputs.trim().is_empty() { "(no output)" } else { &outputs }),thinking:String::new(),error:None,usage:None });
                 let _ = self.events.send(HarnessEvent::Settled);
             }
+            // An extension's command ran right there: no agent run follows to end the turn.
+            Ok(answer) if answer.get("disposition").and_then(Value::as_str) == Some("handled") => { let _ = self.events.send(HarnessEvent::Settled); }
             Ok(_) => {}
             Err(error) if error.to_ascii_lowercase().contains("already processing") => { let _ = self.events.send(HarnessEvent::Busy); },
             Err(error) => { let _ = self.events.send(HarnessEvent::Rejected { message:error.clone() }); let _ = self.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:error }); },
@@ -1109,6 +1111,26 @@ mod tests {
             }
         }).await;
         assert!(delivered.is_ok(), "Pi did not start a turn for the late steer: {}\n{}", chat.snapshot(), std::fs::read_to_string(commands).unwrap_or_default());
+        chat.dispose("test");
+    }
+
+    /// A command an extension runs in place starts no agent run, so nothing else would end the turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_pi_handled_itself_leaves_the_chat_idle() {
+        let scratch = crate::testing::Scratch::new("pi-handled");
+        let adapter = PiAdapter::with_launch("pi", Some(&awui_core::user_config::LaunchSetting {
+            command: Some("node".into()),
+            args: vec![fixture("fake-pi.mjs")],
+            env: awui_core::user_config::EnvMap(vec![("PI_CODING_AGENT_DIR".into(), scratch.path.join("agent").to_string_lossy().into_owned())]),
+        }));
+        let chat = crate::chats::Chats::new().create_bare(&adapter, awui_core::workspaces::WorkspaceInfo {
+            id: "w".into(), path: scratch.path.to_string_lossy().into_owned(), name: "scratch".into(), direnv: None,
+        }, false);
+        chat.send("/fixture-action");
+        let idle = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while chat.status() != crate::chats::Status::Idle { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        }).await;
+        assert!(idle.is_ok(), "{}", chat.snapshot());
         chat.dispose("test");
     }
 
