@@ -340,6 +340,46 @@ test("the new tab's composer takes the dock's box through its shared spring", as
 });
 
 
+test("the composer travels once between tabs: it takes off where it stood and never drops back after landing", async ({ page }) => {
+  await signInAndOpen(page);
+  await sendAndWait(page, "a chat to switch away from and back to");
+  // Every frame's box of the one card on screen, from before the press until well after the spring is over.
+  const travel = async (press: () => Promise<void>) => {
+    await page.waitForTimeout(700);
+    await page.evaluate(() => {
+      const w = window as unknown as { tops: number[]; watching: boolean };
+      w.tops = [];
+      w.watching = true;
+      const look = () => {
+        const card = document.querySelector(".composer-card");
+        if (card) w.tops.push(card.getBoundingClientRect().top);
+        if (w.watching) requestAnimationFrame(look);
+      };
+      look();
+    });
+    await press();
+    await page.waitForTimeout(1200);
+    const tops = await page.evaluate(() => {
+      const w = window as unknown as { tops: number[]; watching: boolean };
+      w.watching = false;
+      return w.tops;
+    });
+    const [from, to] = [tops[0]!, tops.at(-1)!];
+    const way = Math.sign(to - from);
+    expect(Math.abs(to - from), "the card changes places").toBeGreaterThan(60);
+    expect(tops.some((top) => Math.abs(top - from) > 3 && Math.abs(top - to) > 40), "it is seen on the way").toBe(true);
+    const passed = tops.findIndex((top) => (top - to) * way >= 0);
+    for (const top of tops.slice(0, passed)) expect((top - from) * way, "it leaves from where it stood").toBeGreaterThan(-3);
+    // The spring's one overshoot is a few pixels; the bug threw the card more than a hundred back out.
+    for (const top of tops.slice(passed)) expect(Math.abs(top - to), `landed once: ${tops.map(Math.round).join(" ")}`).toBeLessThan(20);
+  };
+  await travel(() => page.getByRole("button", { name: "New chat in a new tab" }).click());
+  const count = await tabs(page).count();
+  await travel(() => tabs(page).nth(count - 2).click());
+  await travel(() => tabs(page).nth(count - 1).click());
+  await travel(() => page.getByRole("tablist", { name: "Open tabs" }).getByRole("button", { name: /^Close / }).last().click());
+});
+
 test("the settled composer and its controls spring after a window resize", async ({ page }) => {
   await signInAndOpen(page);
   await sendAndWait(page, "a settled chat to resize");

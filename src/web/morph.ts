@@ -225,6 +225,11 @@ function cancelMove(el: HTMLElement, id: string): void {
   }
 }
 
+/** The glide (`land`, `glide`) that is painting `el` away from its layout right now: its box is the flight's until it ends. */
+export function flightOf(el: Element): Animation | undefined {
+  return el.getAnimations?.().find((run) => run.id.startsWith("morph:"));
+}
+
 /**
  * The first line of text in `el` as a box, else the element's own box: a label that wrapped to two lines
  * hands over the one line it starts with, since a two-line box would drag both of them across the screen.

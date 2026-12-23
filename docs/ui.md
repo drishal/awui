@@ -766,6 +766,9 @@ remaining differences, all known:
 
 Rune's start composer springing into the dock on the first send, and a new tab's card landing from the old dock, are
 on both surfaces (`StartScreen.tsx`'s `land("start-card")`, `start_ui.rs`'s matched `start-card`).
+So is every other way between a chat and a start screen (switching to a draft tab, closing one): the web's `leaveCard`
+(`App.tsx`) leaves the card's painted box behind, mid-flight or not, and no view transition runs over it. While a card
+flies, `useMorph` keeps its hands off (`flightOf`) and the start screen's box holds the height it will land at (`is-held`).
 
 ## 4. See it without touching real chats
 

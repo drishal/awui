@@ -11,7 +11,7 @@ import { useAddImagesToDraft } from "../draft-bus.js";
 import { useDismiss, useLeave } from "../hooks.js";
 import { useFocusPulse } from "../composer-pulse.js";
 import { useMorph } from "../hooks.js";
-import { handoff, handheld, land, pending, type Box } from "../morph.js";
+import { flightOf, handoff, handheld, land, pending, type Box } from "../morph.js";
 import { fluidEffectsOn } from "../capillary.js";
 import { boxOf } from "../measure.js";
 import { usePopupMorph } from "../model-morph.js";
@@ -182,7 +182,7 @@ export function StartScreen({
     if (!landing) {
       // Mid-glide the painted box is the flight's, not the layout's (the glide animates the height too):
       // recording it would hand the next swap a box from halfway through this one. Keep the settled box.
-      if (!card.current?.classList.contains("is-landing")) {
+      if (card.current && !flightOf(card.current) && !card.current.classList.contains("is-morphing")) {
         left.current = cardCopy ? { card: cardCopy, words: null, text: "" } : null;
       }
       return;
@@ -194,16 +194,27 @@ export function StartScreen({
     () => () => {
       const mine = left.current;
       if (!mine) return;
-      handoff("start-card", mine.card);
+      // A tab switch has already left the box as it was painted, which is nearer the eye than the settled one kept here.
+      if (!pending("start-card")) handoff("start-card", mine.card);
       handoff(`start-prompt:${mine.text.trim()}`, mine.words);
     },
     [],
   );
 
+  // The wrapper's height while the card glides in. The column is centred, so it would drift as the card's own height
+  // runs; held at the landed height, the card has one place to land. React owns the class with it: a render during the
+  // flight would otherwise strip the one `land` put on.
+  const [held, setHeld] = useState<number | null>(null);
   useLayoutEffect(() => {
-    if (landing || handheld() || !pending("start-card") || !fluidEffectsOn()) return;
+    const el = card.current;
+    if (landing || !el || handheld() || !pending("start-card") || !fluidEffectsOn()) return;
+    const height = el.parentElement!.offsetHeight;
     // A new tab is the same card at another place, not a blank composer: it takes the previous dock's spring in reverse.
-    land("start-card", card.current, { height: true, anchor: "bottom", spring: true, while: "is-landing" });
+    const run = land("start-card", el, { height: true, anchor: "bottom", spring: true, while: "is-landing" });
+    if (!run) return;
+    setHeld(height);
+    const landed = () => setHeld(null);
+    run.finished.then(landed, landed);
   }, []);
   // Focus once on desktop (a phone would open the keyboard at it).
   useEffect(() => {
@@ -327,10 +338,10 @@ export function StartScreen({
             </li>
           ))}
         </ul>
-        <div className="composer is-hero">
+        <div className={`composer is-hero${held !== null ? " is-held" : ""}`} style={held !== null ? { height: held } : undefined}>
           <div
             ref={card}
-            className={`composer-card${dragging ? " is-dragging" : ""}${pulsing ? " is-pulsing" : ""}`}
+            className={`composer-card${dragging ? " is-dragging" : ""}${pulsing ? " is-pulsing" : ""}${held !== null ? " is-landing" : ""}`}
             onFocus={pulseOnFocus}
             onBlur={pulseOnBlur}
             onDragOver={(e) => {

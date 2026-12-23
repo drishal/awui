@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { VIEW_SLIDE_MS, VIEW_SLIDE_OFFSET, viewSlideDirection } from "./view-slide.js";
 import { startAlignedTimer } from "./aligned-clock.js";
 import { fluidEffectsOn } from "./capillary.js";
+import { flightOf } from "./morph.js";
 
 /** A ticking clock for "2m ago" style labels; paused while `enabled` is false. */
 export function useNow(enabled: boolean, intervalMs = 1000): number {
@@ -230,10 +231,18 @@ export function useMorph(root: RefObject<HTMLElement | null>, state: unknown, pa
     el.classList.remove("is-morphing");
     const before = last.current;
     was.current = state;
-    if (!changed && el.classList.contains("is-landing")) {
-      const box = el.getBoundingClientRect();
-      contentHeight.current = box.height;
-      last.current = { box, parts: parts.map((sel) => el.querySelector(sel)?.getBoundingClientRect() ?? null) };
+    // A card in flight paints the flight's boxes, not its own: morphing from one of those would throw it back out
+    // after it has landed. The flight is asked, not a class a render can take away; the base is read when it lands.
+    const flight = flightOf(el);
+    if (flight) {
+      last.current = null;
+      contentHeight.current = null;
+      flight.finished.then(() => {
+        if (last.current || !el.isConnected || flightOf(el)) return;
+        const box = el.getBoundingClientRect();
+        contentHeight.current = box.height;
+        last.current = { box, parts: parts.map((sel) => el.querySelector(sel)?.getBoundingClientRect() ?? null) };
+      }, () => undefined);
       return;
     }
     const now = { box: el.getBoundingClientRect(), parts: parts.map((sel) => el.querySelector(sel)?.getBoundingClientRect() ?? null) };
@@ -248,7 +257,6 @@ export function useMorph(root: RefObject<HTMLElement | null>, state: unknown, pa
     last.current = now;
     if ((!changed && (!before || !heightBefore || (heightBefore.width === now.box.width && heightBefore.height === now.box.height))) || !before || !heightBefore || typeof el.animate !== "function") return;
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || !fluidEffectsOn()) return;
-    if (el.classList.contains("is-landing")) return;
     // A keystroke that wraps no line moves nothing: gliding a box to where it already is would lay the composer out
     // on every frame of the spring, right through the typing.
     const still = (a: DOMRect | null | undefined, b: DOMRect | null | undefined) => a === b || (!!a && !!b && Math.abs(a.left - b.left) < 0.5 && Math.abs(a.top - b.top) < 0.5 && Math.abs(a.width - b.width) < 0.5 && Math.abs(a.height - b.height) < 0.5);

@@ -160,6 +160,13 @@
   max-width: none;
 }
 
+/* While its card glides in, the box keeps the height it will have, and the card stands on its foot (StartScreen.tsx). */
+.start-screen .composer.is-held {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
 .start-screen .composer-input {
   min-height: 52px;
 }
