@@ -132,7 +132,9 @@ function besideSidebar(width: number, pageCap: string, dockCap: string): string 
     `[data-role='${role}'] { width: calc(100% - ${side}) !important; margin-left: calc(${side} + max(0px, (100% - ${side} - ${max}) / 2)) !important; margin-right: auto !important; }\n`;
   // The tray and the row its dots hang in are the dock's own children, so they are placed as the composer's card is.
   const card = `[data-role='omp.tray'], [data-role='omp.hud.activity'] { width: calc(min(100% - ${side}, ${dockCap}) - 2 * ${DOCK_INSET}) !important; margin-left: calc(${side} + max(0px, (100% - ${side} - ${dockCap}) / 2) + ${DOCK_INSET}) !important; margin-right: auto !important; }\n`;
-  return rule("awui.page", pageCap) + rule("awui.dock", dockCap) + rule("awui.dock-end", dockCap) + card;
+  // A sheet belongs to the chat, so it is centred over it: centred on the pane, a wide one slid under the sidebar with its names.
+  const sheets = `.sf-overlay.at-center, .sf-overlay.at-bottom { padding-left: calc(${side} + 12px) !important; }\n.sf-picker:not(.at-composer) { box-sizing: border-box; padding-left: ${side}; }\n`;
+  return rule("awui.page", pageCap) + rule("awui.dock", dockCap) + rule("awui.dock-end", dockCap) + card + sheets;
 }
 
 /**
@@ -498,9 +500,9 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
  * like the dock's, so what scrolls under them never shows through, and their cards read on it.
  */
 [data-role='awui.layer'] { background: ${SOLID}; }
-/* A picker sheet (the palette, sessions, models) is a solid card, not Tern's frosted glass: through the blur the
+/* A sheet (the palette, sessions, models, Git, the board, a caret menu) is a solid card, not Tern's frosted glass: through the blur the
    conversation and sidebar behind it showed as smudges. Its row shortcuts and Close step back a tier. */
-.pk-sheet { background: ${cardTint(5)} !important; backdrop-filter: none !important; }
+.pk-sheet, .sf-overlay:not([data-role='awui.sidebar'], [data-role='awui.side-rail']) > .sf-ov-card { background: ${cardTint(5)} !important; backdrop-filter: none !important; }
 /* Close is a button beside Choose, bordered, not a bare word that reads as a caption. */
 .pk-sheet .pk-btn.esc { box-shadow: inset 0 0 0 1px ${tint(12)}; color: var(--t2); }
 /* Choose is the footer's primary, solid ink as Approve is, so the pair reads quiet then solid; Tern's own fill was a near twin of Close. */
