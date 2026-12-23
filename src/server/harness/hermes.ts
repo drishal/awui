@@ -508,6 +508,46 @@ function toolOutput(result: unknown): string {
 }
 
 /**
+ * The user rows Hermes writes itself: a finished background process, a delegation's results, a turn it
+ * picked up again. They read as notices, and are never counted as something the person typed.
+ */
+const MACHINE_KINDS = new Set(["process_complete", "async_delegation_complete", "internal_notification", "auto_continue", "model_switch"]);
+
+/** Whether a transcript row is a prompt the page shows as the person's own. */
+const isPrompt = (row: Obj): boolean => row.role === "user" && str(row.text) !== "" && !MACHINE_KINDS.has(str(row.display_kind));
+
+/**
+ * A prompt as the page was given it. A compaction writes the rows it keeps again under new ids, and the
+ * time is what stays.
+ */
+interface ShownPrompt {
+  rowId: number | null;
+  at: number | null;
+}
+
+const shownPrompts = (messages: unknown[]): ShownPrompt[] =>
+  messages.filter((row): row is Obj => isObj(row) && isPrompt(row)).map((row) => ({ rowId: num(row.row_id), at: num(row.timestamp) }));
+
+/**
+ * The gateway's row for the prompt this chat shows as `turn`. `shown` holds the prompts the page was
+ * opened with: the gateway's own list can start elsewhere (what a compaction folded away, or a long
+ * chat's oldest rows), so counting from its start would cut the wrong conversation.
+ */
+export function promptRow(users: Obj[], shown: ShownPrompt[], turn: number): Obj | undefined {
+  const last = shown.at(-1);
+  // A gateway that names no rows can only be counted.
+  if (!last || users.every((row) => num(row.row_id) === null)) return users[turn - 1];
+  const from = shown[turn - 1] ?? last;
+  const past = Math.max(0, turn - shown.length);
+  let found = users.findIndex((row) => from.rowId !== null && num(row.row_id) === from.rowId);
+  if (found < 0 && from.at !== null) {
+    const same = users.flatMap((row, index) => (num(row.timestamp) === from.at ? [index] : []));
+    if (same.length === 1) found = same[0] as number;
+  }
+  return found < 0 ? undefined : users[found + past];
+}
+
+/**
  * One stored row as the shared transcript reconstruction (`historyToItems`)
  * expects: user/assistant rows become messages, a tool row becomes a tool call
  * plus its result. Hermes's other roles are not displayable and stay dropped.
@@ -518,8 +558,11 @@ function rowToMessages(row: Obj): unknown[] {
   switch (str(row.role)) {
     case "user": {
       const text = str(row.text);
-      return text ? [{ role: "user", content: text, ...stamp }] : [];
+      if (!text) return [];
+      return isPrompt(row) ? [{ role: "user", content: text, ...stamp }] : [{ role: "custom", customType: row.display_kind, content: text, display: true, ...stamp }];
     }
+    case "system":
+      return row.row_kind === "compaction" ? [{ role: "compactionSummary", ...stamp }] : [];
     case "assistant": {
       const text = str(row.text);
       const thinking = str(row.reasoning);
@@ -644,6 +687,8 @@ class HermesLiveChat implements LiveChat {
   private rpc: GatewayLink | null = null;
   private runtimeId: string | null = null;
   private storedId: string | null = null;
+  /** The prompts the page was opened with, which its turn numbers count from. */
+  private shown: ShownPrompt[] = [];
   private sessionTitle: string | null = null;
   private info: Obj = {};
   private usage: Obj = {};
@@ -745,7 +790,10 @@ class HermesLiveChat implements LiveChat {
       throw error;
     }
     // 0.22.2 names no stored id on a lazy resume (only `resumed`) until a turn builds the agent.
-    if (resumeNativeId) this.storedId = resumeNativeId;
+    if (resumeNativeId) {
+      this.storedId = resumeNativeId;
+      this.shown = this.adapter.shownIn(resumeNativeId);
+    }
     this.applySnapshot(result);
     await this.requestLiveReasoning(rpc);
   }
@@ -1183,7 +1231,9 @@ class HermesLiveChat implements LiveChat {
     const id = this.runtimeId;
     if (!id) return [];
     const result = await this.live.request<Obj>("session.history", { session_id: id });
-    return transcriptItems(Array.isArray(result?.messages) ? result.messages : []);
+    const messages = await this.adapter.fillOutputs(this.storedId ?? id, Array.isArray(result?.messages) ? result.messages : []);
+    this.shown = shownPrompts(messages);
+    return transcriptItems(messages);
   }
 
   async getConfig(): Promise<ChatConfig> {
@@ -1286,8 +1336,9 @@ class HermesLiveChat implements LiveChat {
   async rewind(turn: number, text: string, images: ImageAttachment[] = []): Promise<void> {
     const id = this.requireSession();
     const result = await this.live.request<Obj>("session.history", { session_id: id });
-    const users = (Array.isArray(result?.messages) ? result.messages : []).filter((m): m is Obj => isObj(m) && m.role === "user");
-    const target = users[turn - 1];
+    const users = (Array.isArray(result?.messages) ? result.messages : []).filter((m): m is Obj => isObj(m) && isPrompt(m));
+    // With older rows left out and nothing to line the page up by, a count would name another prompt.
+    const target = this.shown.length === 0 && result?.partial === true ? undefined : promptRow(users, this.shown, turn);
     if (!target) throw new Error("That message is no longer in the session");
     for (const image of images) {
       await this.live.request("image.attach_bytes", { session_id: id, content_base64: image.data, filename: `pasted.${image.mimeType.split("/")[1] ?? "png"}` });
@@ -1300,6 +1351,7 @@ class HermesLiveChat implements LiveChat {
       ...(rowId !== null ? { truncate_before_row_id: rowId } : { truncate_before_user_ordinal: turn - 1 }),
       ...(turn === 1 ? { confirm_empty_truncate: true } : {}),
     });
+    this.shown = this.shown.slice(0, turn - 1);
     this.emit({ type: "user_message", text, ...(images.length > 0 ? { imageCount: images.length } : {}) });
   }
 
@@ -2081,14 +2133,15 @@ export class HermesAdapter implements HarnessAdapter {
    */
   async readTranscript(req: { cwd: string; nativeId: string }): Promise<{ items: ChatItem[]; title: string | null } | null> {
     if (this.options.command) return null;
-    // The home's own store answers a plain session in about a millisecond; the gateway costs a fresh
-    // attach and a resume to read the same rows (measured tens to hundreds of milliseconds per
-    // session, 18-2000 ms in the wild). The store only answers when it would show exactly what
-    // session.history shows (see storedTranscript), so every other session still takes the gateway path.
-    const stored = await this.storedTranscript(req, true);
-    if (stored) return stored;
+    // The running gateway's own transcript (a median 6 to 17 ms, the dial included). With none, the store
+    // answers for a session its rows show exactly as the gateway would (see storedTranscript).
+    const known = await this.storedSession(req.nativeId);
+    if (known?.folder && path.resolve(known.folder) !== path.resolve(req.cwd)) return null;
     const home = await this.resolveAgentDir();
-    const link = await this.attachVia(
+    const dialled = await this.attach(home, (endpoint, ticket) => CanonicalChatLink.open(endpoint, ticket, () => undefined, () => undefined)).catch(() => null);
+    const stored = dialled ? null : await this.storedTranscript(req, true);
+    if (stored) return this.remember(req.nativeId, stored);
+    const link = dialled ?? await this.attachVia(
       home,
       (endpoint, ticket) => CanonicalChatLink.open(endpoint, ticket, () => undefined, () => undefined),
       (grant) => CanonicalChatLink.openGrant(grant, () => undefined, () => undefined),
@@ -2096,20 +2149,99 @@ export class HermesAdapter implements HarnessAdapter {
     );
     if (!link) return null;
     try {
-      const result = await link.request<Obj>("session.history", { session_id: req.nativeId });
-      const info = isObj(result?.info) ? result.info : {};
+      // The transcript names no folder or title. The store does; a session it lacks is asked of the gateway by opening it.
+      const opened = known ? null : await link.request<Obj>("session.resume", { session_id: req.nativeId, source: "webui" });
+      const info = isObj(opened?.info) ? opened.info : {};
       const folder = str(info.cwd);
       if (folder && path.resolve(folder) !== path.resolve(req.cwd)) return null;
-      return { items: transcriptItems(Array.isArray(result?.messages) ? result.messages : []), title: str(info.title) || null };
+      const result = await link.request<Obj>("session.history", { session_id: req.nativeId });
+      const messages = await this.fillOutputs(req.nativeId, Array.isArray(result?.messages) ? result.messages : []);
+      return this.remember(req.nativeId, { messages, title: known ? known.title : str(info.title) || null });
     } catch (error) {
       // The gateway lists these and then refuses to mount them (older awui chats, source
       // `webui`). The rows are still in state.db; show them, and let openChat say why a
       // new turn cannot run here.
       if (!(error instanceof HermesRpcError) || error.message !== "not_found") throw error;
-      return this.storedTranscript(req);
+      const rows = await this.storedTranscript(req);
+      return rows && this.remember(req.nativeId, rows);
     } finally {
       await link.kill().catch(() => undefined);
     }
+  }
+
+  /** The prompts each session's page was last given, which its chat's edits are counted from. */
+  private readonly shownBySession = new Map<string, ShownPrompt[]>();
+
+  shownIn(nativeId: string): ShownPrompt[] {
+    return this.shownBySession.get(nativeId) ?? [];
+  }
+
+  private remember(nativeId: string, read: { messages: unknown[]; title: string | null }): { items: ChatItem[]; title: string | null } {
+    this.shownBySession.set(nativeId, shownPrompts(read.messages));
+    return { items: transcriptItems(read.messages), title: read.title };
+  }
+
+  /** The store's word on a session's folder and title; null when it has no such session, or there is no store. */
+  private async storedSession(nativeId: string): Promise<{ folder: string; title: string | null } | null> {
+    return this.withStore((db) => {
+      const row = db.prepare("SELECT cwd, title FROM sessions WHERE id = ?").get(nativeId) as Record<string, unknown> | undefined;
+      return row ? { folder: str(row.cwd), title: str(row.title) || null } : null;
+    });
+  }
+
+  /** One read of the home's state.db; null when there is none, or it cannot answer. */
+  private async withStore<T>(read: (db: DatabaseSync) => T): Promise<T | null> {
+    let db: DatabaseSync;
+    try {
+      db = new DatabaseSync(path.join(await this.resolveAgentDir(), "state.db"), { readOnly: true });
+    } catch {
+      return null;
+    }
+    try {
+      return read(db);
+    } catch {
+      return null;
+    } finally {
+      db.close();
+    }
+  }
+
+  /**
+   * The gateway's transcript leaves a tool's output out (only edits and questions keep theirs). It is
+   * looked up in the store by the call's id and time, across the sessions a compaction split this
+   * conversation into.
+   */
+  async fillOutputs(nativeId: string, messages: unknown[]): Promise<unknown[]> {
+    const missing = (row: unknown): row is Obj => isObj(row) && row.role === "tool" && row.content === undefined && row.result === undefined && str(row.tool_call_id) !== "";
+    if (this.options.command || !messages.some(missing)) return messages;
+    const select = "SELECT tool_call_id, timestamp, content FROM messages WHERE role = 'tool' AND session_id";
+    const lineage = `WITH RECURSIVE up(id, parent) AS (SELECT id, parent_session_id FROM sessions WHERE id = ?
+        UNION SELECT s.id, s.parent_session_id FROM sessions s JOIN up ON s.id = up.parent),
+      line(id) AS (SELECT id FROM up UNION SELECT s.id FROM sessions s JOIN line ON s.parent_session_id = line.id WHERE COALESCE(s.source, '') != 'subagent')
+      ${select} IN (SELECT id FROM line) ORDER BY id`;
+    const rows = await this.withStore((db) => {
+      try {
+        return db.prepare(lineage).all(nativeId) as Obj[];
+      } catch {
+        // A store from before these columns has only the session itself.
+        return db.prepare(`${select} = ? ORDER BY id`).all(nativeId) as Obj[];
+      }
+    });
+    const byCall = new Map<string, Obj[]>();
+    for (const row of rows ?? []) {
+      const id = str(row.tool_call_id);
+      const calls = byCall.get(id);
+      if (calls) calls.push(row);
+      else byCall.set(id, [row]);
+    }
+    return messages.map((row) => {
+      const found = missing(row) ? byCall.get(str(row.tool_call_id)) : undefined;
+      if (!found) return row;
+      // A provider can use one call id twice; without the same time, only an id used once is this call's.
+      const at = num((row as Obj).timestamp);
+      const same = found.find((call) => at !== null && num(call.timestamp) === at) ?? (found.every((call) => call.content === found[0]?.content) ? found[0] : undefined);
+      return same ? { ...(row as Obj), content: same.content } : row;
+    });
   }
 
   /**
@@ -2186,8 +2318,8 @@ export class HermesAdapter implements HarnessAdapter {
    * this is the harness's own store, not a second one. Null when the row is missing or belongs to
    * another folder, so the manager's session-list guard still says that.
    *
-   * `exact` is readTranscript's fast path: it answers only when these rows are exactly what the
-   * gateway's session.history would return, so the two reads can be swapped without a chat changing.
+   * `exact` is readTranscript's read with no gateway to ask: it answers only when these rows are exactly
+   * what the gateway's transcript would be, so the two reads can be swapped without a chat changing.
    * Anything the gateway's display projection reshapes answers null instead: a compression lineage,
    * a folded row (compaction archives rows, removes them, or merges them), a typed row (steer,
    * skill invocation, hidden scaffolding — the projection unwraps or drops those), structured
@@ -2195,7 +2327,7 @@ export class HermesAdapter implements HarnessAdapter {
    * this read's cap. The not-found fallback in readTranscript reads with `exact` off: a session the
    * gateway will not mount shows what the store has.
    */
-  private async storedTranscript(req: { cwd: string; nativeId: string }, exact = false): Promise<{ items: ChatItem[]; title: string | null } | null> {
+  private async storedTranscript(req: { cwd: string; nativeId: string }, exact = false): Promise<{ messages: unknown[]; title: string | null } | null> {
     const file = path.join(await this.resolveAgentDir(), "state.db");
     let db: DatabaseSync;
     try {
@@ -2232,7 +2364,7 @@ export class HermesAdapter implements HarnessAdapter {
           ...(typeof row.id === "number" ? { row_id: row.id } : {}),
         });
       }
-      return { items: transcriptItems(messages), title: str(session.title) || null };
+      return { messages, title: str(session.title) || null };
     } catch {
       return null;
     } finally {
@@ -2243,7 +2375,7 @@ export class HermesAdapter implements HarnessAdapter {
   /**
    * Whether this session's stored rows are the gateway's display transcript, row for row (the checks
    * `storedTranscript`'s `exact` path relies on). One aggregate inside one handle, so the fast path
-   * costs two indexed reads, and a session it cannot vouch for goes straight to the gateway.
+   * costs two indexed reads, and a session it cannot vouch for is left to the gateway.
    */
   private plainTranscript(db: DatabaseSync, nativeId: string): boolean {
     // A store too old to carry the display columns cannot answer "would the gateway reshape this?":

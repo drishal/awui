@@ -18,6 +18,8 @@
 //   FAKE_HERMES_RESTART_WAIT=refuse  refuses ticket parameters carrying `restart_wait`
 //   FAKE_HERMES_TICKET=refuse        refuses session-ticket unless params.via is `cli`
 //                                    (the stand-in `gateway attach` sends that; a client does not)
+//   FAKE_HERMES_NO_TRANSCRIPT=1      an older gateway: `session.transcript` is an unknown method
+//   FAKE_HERMES_TRANSCRIPT=<file>    the rows `session.transcript` answers with (see transcriptPage)
 //   FAKE_HERMES_INSTALL_SHA=…        `install_code_sha`, for the gateway-outlived-an-update warning
 import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -229,6 +231,21 @@ server.on("upgrade", (req, socket) => {
       info: { desktop_protocol: "hermes-gateway-v1", ...(legacy.info ?? {}), ...(session.cwd ? { cwd: session.cwd } : {}) },
     };
   };
+  // gateway/session_stored_reads.py::transcript, newest page first: rows in reading order, no tool output, null after
+  // the oldest page. FAKE_HERMES_TRANSCRIPT names a file of rows to answer with instead of the child's, read on every
+  // call (a test can rewrite it, as a compaction would); its `page` is the page size and `resetAt` the cursor that is
+  // answered once with `reset` and the newest page again.
+  let hasReset = false;
+  const transcriptPage = (params, childRows) => {
+    const file = process.env.FAKE_HERMES_TRANSCRIPT;
+    const saved = file ? JSON.parse(readFileSync(file, "utf8")) : null;
+    const rows = saved ? saved.rows : canonicalHistory(childRows).display_messages.map((row) => ({ ...row, row_kind: "message" }));
+    const reset = saved?.resetAt !== undefined && String(saved.resetAt) === params.cursor && !hasReset;
+    if (reset) hasReset = true;
+    const end = params.cursor && !reset ? Number(params.cursor) : rows.length;
+    const start = Math.max(0, end - Math.min(params.limit, saved?.page ?? params.limit));
+    return { session_id: params.session_id, rows: rows.slice(start, end), next_cursor: start > 0 ? String(start) : null, reset };
+  };
   // As the real owner: the receipt answers while the prompt is queued, so it names the generation as it is; the
   // generation moves when the prompt starts running (hermes_state_runtime.py), which its events then carry.
   const admission = (params) => {
@@ -273,6 +290,16 @@ server.on("upgrade", (req, socket) => {
         // The real gateway's refusal for a session it lists but will not mount (source webui).
         if (params.session_id === "refused-webui") return send({ jsonrpc: "2.0", id, error: { code: 4001, message: "not_found", data: { reason: "not_found" } } });
         return callChild(id, "session.resume", { session_id: params.session_id, source: params.source }, (legacy) => snapshot(legacy, params));
+      case "session.transcript": {
+        // A gateway from before the method, and one that keeps it from a session it does not know.
+        if (process.env.FAKE_HERMES_NO_TRANSCRIPT === "1") return send({ jsonrpc: "2.0", id, error: { code: -32601, message: `unknown method: ${method}`, data: { reason: "unknown_method" } } });
+        if (params.session_id === "refused-webui") return send({ jsonrpc: "2.0", id, error: { code: 4001, message: "not_found", data: { reason: "not_found" } } });
+        const closed = new Set(["session_id", "profile", "subagent_id", "cursor", "limit", "order", "inline_images"]);
+        if (Object.keys(params).some((key) => !closed.has(key)) || !(params.limit >= 1 && params.limit <= 500)) {
+          return send({ jsonrpc: "2.0", id, error: { code: 4002, message: "invalid_params", data: { reason: "invalid_params" } } });
+        }
+        return callChild(id, "session.history", { session_id: params.session_id }, (legacy) => transcriptPage(params, legacy.messages ?? []));
+      }
       case "prompt.submit":
         // "silentrename": another viewer renames the session and its session.updated never reaches this client,
         // so the revision this client holds is stale without it knowing.

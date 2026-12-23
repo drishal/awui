@@ -103,6 +103,10 @@ fn project_snapshot(snapshot: &Value) -> Vec<Value> {
     }).collect()
 }
 
+/// The most rows one transcript read asks for, and holds. A longer chat keeps its newest.
+const TRANSCRIPT_PAGE: usize = 500;
+const TRANSCRIPT_ROWS: usize = 4000;
+
 /// The `approval` / `clarify` request frame the chat already understands, for one canonical prompt.
 fn prompt_frame(approval: bool, prompt_id: &str, payload: &Value) -> Value {
     if approval {
@@ -248,16 +252,47 @@ impl CanonicalLink {
         self.adopt(snapshot)
     }
 
-    /// `session.history` is the stdio dialect's read; this wire projects the same rows on
-    /// create/resume, so the snapshot is the history.
+    /// `session.history` is the stdio dialect's read. On this wire it is `session.transcript`: Hermes's own
+    /// display rows, what a compaction folded away included, read without attaching to the session.
+    /// A gateway from before that method projects the rows it still holds on a resume.
     fn history(&self, session_id: &str) -> Result<Value, RpcError> {
         let held = self.session.lock().ok().and_then(|session| session.clone());
+        let attached = held.is_some();
         let target = held.map(|session| session.stored_id.clone()).unwrap_or_else(|| session_id.to_string());
+        match self.transcript(&target) {
+            Ok((rows, partial)) => return Ok(json!({ "messages": rows, "partial": partial, "info": self.info_value() })),
+            Err(error) if error.reason() == "unknown_method" || error.code == Some(-32601) || (attached && error.reason() == "not_found") => {}
+            Err(error) => return Err(error),
+        }
         self.resume(&target)?;
         Ok(json!({
             "messages": self.rows.lock().ok().and_then(|rows| rows.clone()).unwrap_or_default(),
             "info": self.info_value(),
         }))
+    }
+
+    /// `session.transcript`, newest page first and put back in reading order; true when older rows were left out.
+    fn transcript(&self, session_id: &str) -> Result<(Vec<Value>, bool), RpcError> {
+        let (mut pages, mut held): (Vec<Vec<Value>>, usize) = (Vec::new(), 0);
+        let (mut cursor, mut resets) = (None::<String>, 0);
+        loop {
+            let mut params = json!({ "session_id": session_id, "order": "latest", "limit": TRANSCRIPT_PAGE });
+            if let Some(cursor) = &cursor { params["cursor"] = json!(cursor) }
+            let mut page = self.wire().request("session.transcript", params)?;
+            // The conversation was rewritten under the cursor: this page starts the read over.
+            if page.get("reset").and_then(Value::as_bool) == Some(true) {
+                resets += 1;
+                if resets > 3 { return Err(RpcError::new("the conversation kept changing while it was read")) }
+                pages.clear();
+                held = 0;
+            }
+            let rows = page.get_mut("rows").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
+            held += rows.len();
+            pages.push(rows);
+            cursor = page.get("next_cursor").and_then(Value::as_str).filter(|cursor| !cursor.is_empty()).map(str::to_string);
+            if cursor.is_none() || held >= TRANSCRIPT_ROWS || pages.len() > TRANSCRIPT_ROWS { break }
+        }
+        Ok((pages.into_iter().rev().flatten().collect(), cursor.is_some()))
     }
 
     /// Take a canonical snapshot as the stdio create/resume answer, keeping its fences.
@@ -314,8 +349,12 @@ impl CanonicalLink {
             let users: Vec<Value> = history.get("messages").and_then(Value::as_array).into_iter().flatten().filter(|row| row.get("role").and_then(Value::as_str) == Some("user")).cloned().collect();
             let ordinal = num_of(params.get("truncate_before_user_ordinal")).unwrap_or(0) as usize;
             target = users.get(ordinal).and_then(|row| num_of(row.get("row_id")));
+            // Submitting without the cut would add a second prompt where one was to be replaced.
+            if target.is_none() { return Err(RpcError::new("That message is no longer in the session")) }
         }
         if let Some(target) = target {
+            // Reading the transcript attaches to nothing, so the fences the cut is checked against are asked for here.
+            self.resume(&session.stored_id)?;
             self.mutate("rewind", &json!({ "target_message_id": target }), true)?;
         }
         // The receipt fences the queued prompt, which the owner may only later start.
