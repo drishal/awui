@@ -101,20 +101,6 @@ export function tipAt(now: number, everyMs = 8000, style: KeybindStyle = "emacs"
   return tips[Math.floor(now / everyMs) % tips.length] as string;
 }
 
-/**
- * The escape sequence that asks the terminal for a desktop notification:
- * OSC 777 where the terminal speaks it (foot, WezTerm, Ghostty, urxvt), OSC 9
- * elsewhere (kitty, iTerm2, Windows Terminal). Control characters are
- * stripped, since a session title is the agent's text and must not end the
- * sequence early and inject another.
- */
-export function notifySequence(env: Record<string, string | undefined>, title: string, body: string): string {
-  const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f;]/g, " ").slice(0, 200);
-  const term = `${env.TERM_PROGRAM ?? ""} ${env.TERM ?? ""}`.toLowerCase();
-  if (/foot|wezterm|ghostty|rxvt/.test(term)) return `\x1b]777;notify;${clean(title)};${clean(body)}\x1b\\`;
-  return `\x1b]9;${clean(title)}: ${clean(body)}\x1b\\`;
-}
-
 /** A passage as a Markdown quote, one "> " per line (the web UI's asQuote, for M-q on a selection). */
 export function quoteText(text: string): string {
   return text
