@@ -152,6 +152,8 @@ impl OpenCodeAdapter {
 /// stale session finds it again in the restarted server's own store.
 #[derive(Default)]
 struct Server {
+    /// The last start and how long a background retry waits after it.
+    starts: Mutex<Option<(std::time::Instant,std::time::Duration)>>,
     /// What the last start that failed said on its way out, for the chat that asked for it.
     failure: Mutex<Option<String>>,
     connection: Mutex<Option<Connection>>,
@@ -187,7 +189,27 @@ impl Attached {
         }
     }
 }
+/// The first wait before a background restart, doubled for each start that did not last, and its bound.
+const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const RESTART_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+/// A start this long ago says nothing about the next one.
+const RESTART_FORGET: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 impl Server {
+    /// The connection for a watcher in the background. It starts a server too, so an open chat outlives a crash, but at a
+    /// growing pace: a missing or broken `opencode` was spawned again every 200 ms for as long as a chat was open. A person's
+    /// own action goes through `current`, which never waits, and the watcher finds what it started at its next look.
+    fn watched(&self, cwd: &std::path::Path) -> Option<Connection> {
+        if let Some(live)=self.connection.lock().ok()?.as_ref().filter(|connection|connection.alive()) { return Some(live.clone()); }
+        let due=self.starts.lock().ok()?.is_none_or(|(at,wait)|at.elapsed()>=wait);
+        if due { self.current(cwd) } else { None }
+    }
+    fn note_start(&self) {
+        if let Ok(mut starts)=self.starts.lock() {
+            let wait=match *starts { Some((at,wait)) if at.elapsed()<RESTART_FORGET => (wait*2).min(RESTART_WAIT_MAX), _ => RESTART_WAIT };
+            *starts=Some((std::time::Instant::now(),wait));
+        }
+    }
+    fn has_chats(&self) -> bool { self.sessions.lock().is_ok_and(|sessions|!sessions.is_empty()) }
     fn attach(&self, connection: Connection) { if let Ok(mut slot)=self.connection.lock() { *slot=Some(connection); } }
     fn set_program(&self, program: String) { if let Ok(mut own)=self.program.lock() { *own=program; } }
     fn set_env(&self, env: awui_core::user_config::EnvMap) { if let Ok(mut own)=self.env.lock() { *own=env; } }
@@ -238,7 +260,9 @@ impl Server {
     /// once, so no chat races another chat wiring the same session.
     fn watch_created(server: Arc<Server>) {
         std::thread::spawn(move || loop {
-            let Some(conn)=server.current(std::path::Path::new(".")) else { std::thread::sleep(std::time::Duration::from_millis(200)); continue };
+            // With no chat open there is nobody to start a server for, only one to follow if it comes.
+            if !server.has_chats() { std::thread::sleep(std::time::Duration::from_millis(200)); continue }
+            let Some(conn)=server.watched(std::path::Path::new(".")) else { std::thread::sleep(std::time::Duration::from_millis(200)); continue };
             let request=http::Request::default().basic("opencode",&conn.password);
             let Ok(lines)=http::stream(&conn.base,"/api/event",&request) else { std::thread::sleep(std::time::Duration::from_millis(80)); continue };
             for line in lines {
@@ -290,6 +314,7 @@ impl Server {
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let failed = |why: Option<String>| if let Ok(mut held) = self.failure.lock() { *held = why; };
         failed(None);
+        self.note_start();
         let mut child = awui_core::process::spawn_kept(command).inspect_err(|error| failed(Some(error.to_string()))).ok()?;
         // Read for as long as the server runs, which outlives every chat.
         let stderr = child.stderr.take().map(crate::stderr_tail::StderrTail::follow).unwrap_or_default();
@@ -1067,7 +1092,7 @@ fn start_events(shared:Arc<ChatState>) {
         let mut seen: Option<(String,u16)> = None;
         loop {
             if shared.disposed.load(std::sync::atomic::Ordering::Relaxed) { return }
-            let Some(conn)=shared.conn() else {std::thread::sleep(std::time::Duration::from_millis(80));continue;};
+            let Some(conn)=shared.server.watched(std::path::Path::new(&shared.cwd)) else {std::thread::sleep(std::time::Duration::from_millis(80));continue;};
             // Only re-open when the server endpoint actually changed; a dropped stream on a live
             // server is retried against the same one.
             let endpoint=(conn.base.host.clone(),conn.base.port);
@@ -1338,6 +1363,30 @@ mod tests {
             HarnessEvent::Notice { text, .. } => assert!(text.contains("the config file is not valid"), "{text}"),
             other => panic!("expected the reason, got {other:?}"),
         }
+    }
+
+    /// A broken `opencode` under an open chat is tried again at a growing pace; the person's own action never waits for it.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_will_not_start_is_not_spawned_in_a_loop() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = crate::testing::Scratch::new("opencode-paced");
+        let (program, log) = (scratch.path.join("opencode"), scratch.path.join("starts"));
+        std::fs::write(&program, "#!/bin/sh\necho start >>\"$STARTS\"\nexit 1\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let adapter = OpenCodeAdapter::with_launch(Some(&awui_core::user_config::LaunchSetting {
+            command: Some(program.to_string_lossy().into_owned()), args: Vec::new(),
+            env: [("STARTS".to_string(), log.to_string_lossy().into_owned())].into_iter().collect(),
+        })).with_launch_dir(&scratch.path);
+        let starts = || std::fs::read_to_string(&log).map_or(0, |text| text.lines().count());
+        let server = &adapter.server;
+        server.note_session("ses_open", Some(Vec::new()));
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let paced = starts();
+        assert!((1..=3).contains(&paced), "{paced} starts in 2.5 s");
+        assert!(server.current(&scratch.path).is_none());
+        assert!(starts() > paced, "an action of the person's own starts at once");
+        server.forget_session("ses_open");
     }
 
     #[test]
