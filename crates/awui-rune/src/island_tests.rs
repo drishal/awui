@@ -215,52 +215,62 @@ fn tick(rt: &mut Runtime<State>, t: &mut f64) {
 }
 
 #[test]
-fn the_git_panel_pours_out_of_the_row_that_was_pressed_and_back_into_the_pill() {
-    let mut rt = runtime(Some(Section::Git), (1280.0, 800.0));
+fn the_pill_that_names_the_branch_grows_into_the_git_panel_and_shrinks_back() {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    crate::island_ui::scene_clean(&mut s, false);
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     rt.poll = None;
     let mut t = 100.0;
-    let pressed = rect(&rt, "git-row");
-    rt.click("git-row");
-    let mut widths = Vec::new();
-    for _ in 0..50 {
+    for _ in 0..90 { tick(&mut rt, &mut t); }
+    let foot = |r: [f32; 4]| r[1] + r[3];
+    let (pill, dock) = (rect(&rt, "island"), rect(&rt, "dock"));
+    rt.click("island-pill");
+    let mut heights = Vec::new();
+    for _ in 0..90 {
         tick(&mut rt, &mut t);
-        if let Some((r, ..)) = rt.presented("sheet-shell") {
-            if widths.is_empty() { assert!((r[1] + r[3] - pressed[1] - pressed[3]).abs() < 40.0 && r[3] < 140.0, "it starts where it was pressed: {pressed:?} {r:?}"); }
-            widths.push(r[2]);
-        }
+        let now = rect(&rt, "island");
+        assert!((foot(now) - foot(pill)).abs() < 1.0, "it grows from its foot: {pill:?} {now:?}");
+        assert_eq!(rect(&rt, "dock"), dock, "the dock never moves for it");
+        heights.push(now[3]);
     }
-    assert!(widths.len() > 10, "it grows over many frames: {widths:?}");
-    let card = rect(&rt, "git-room");
-    assert!(!drawn(&rt, "sheet-shell") && card[3] > 300.0, "and lands as an ordinary card: {card:?}");
-    let pill = rect(&rt, "island");
+    let tall = *heights.last().unwrap();
+    assert!(tall > 260.0 && heights.iter().filter(|h| **h > pill[3] + 4.0 && **h < tall - 4.0).count() > 5, "over many frames: {heights:?}");
+    assert!(drawn(&rt, "git-panel-body") && !drawn(&rt, "git-room") && !drawn(&rt, "sheet-shell") && !rt.state.git_ui.open, "in the island, with no window over it");
     rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
-    let mut last = card;
-    let mut frames = 0;
-    for _ in 0..40 {
+    for _ in 0..90 {
         tick(&mut rt, &mut t);
-        if let Some((r, ..)) = rt.presented("sheet-shell") { last = r; frames += 1; }
+        let now = rect(&rt, "island");
+        assert!((foot(now) - foot(pill)).abs() < 1.0 && now[3] > pill[3] - 4.0, "it goes back down to its foot and no smaller: {now:?}");
     }
-    assert!(frames > 8, "it goes back over many frames");
-    assert!((last[0] + last[2] / 2.0 - pill[0] - pill[2] / 2.0).abs() < 12.0 && last[3] < 80.0, "into the pill: {pill:?} {last:?}");
-    assert!(!rt.state.git_ui.open && !drawn(&rt, "git-room"));
+    assert!(!rt.state.island.open && !drawn(&rt, "git-panel-body"));
+    assert!(rect(&rt, "island")[3] < pill[3] + 6.0);
 }
 
 #[test]
-fn reduced_motion_opens_and_shuts_the_git_panel_at_once() {
-    let mut rt = runtime(Some(Section::Git), (1280.0, 800.0));
+fn the_git_section_stays_below_the_header_in_a_short_window() {
+    for height in [560.0, 800.0] {
+        let rt = runtime(Some(Section::Git), (1280.0, height));
+        let island = rect(&rt, "island");
+        assert!(island[1] >= 43.0, "{height}: {island:?}");
+    }
+}
+
+#[test]
+fn reduced_motion_opens_and_shuts_the_git_section_at_once() {
+    let mut rt = runtime(None, (1280.0, 800.0));
     rt.poll = None;
     rt.set_system_reduced_motion(true);
     rt.update(|s, _| s.reduced = true);
     rt.frame(FRAME);
     let mut t = 100.0;
-    rt.click("git-row");
-    for _ in 0..2 { tick(&mut rt, &mut t); }
-    assert!(!drawn(&rt, "sheet-shell") && rect(&rt, "git-room")[3] > 300.0);
+    let shut = rect(&rt, "island")[3];
+    rt.update(|s, _| s.island.open_at(Section::Git));
+    for _ in 0..3 { tick(&mut rt, &mut t); }
+    assert!(rect(&rt, "island")[3] > 300.0);
     rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
-    tick(&mut rt, &mut t);
-    assert!(!rt.state.git_ui.open && !drawn(&rt, "sheet-shell"), "no way back is drawn");
-    for _ in 0..12 { tick(&mut rt, &mut t); }
-    assert!(!drawn(&rt, "git-room"));
+    for _ in 0..3 { tick(&mut rt, &mut t); }
+    assert!((rect(&rt, "island")[3] - shut).abs() < 6.0, "{:?}", rect(&rt, "island"));
 }
 
 #[test]

@@ -1,8 +1,9 @@
-//! A dialog that pours out of what opened it (`src/web/sheet-pour.ts`): the status island's pill, its bubble and its git
-//! row lead to the Git panel, which grows from the box that was pressed and is drawn back into it, on the island's springs.
+//! A dialog that pours out of what opened it (`src/web/sheet-pour.ts`): the context panel's git lane leads to the Git
+//! panel, which grows from the lane and is drawn back into it, on the island's springs. (The island needs none of this: the
+//! panel is a section of it, and its own surface grows.)
 //! Like the model picker's (picker_pour.rs) only a bare surface changes size, while the words are laid out once at rest and
 //! cut to it. This one stays in the tree on its way back, so that way is sampled too: what is thrown away is a surface that
-//! has already melted into the pill.
+//! has already melted into the lane.
 
 use std::cell::Cell;
 
@@ -38,9 +39,8 @@ enum Phase {
 #[derive(Default)]
 pub struct SheetPour {
     phase: Phase,
-    /// The key it came out of and the one it goes back into: a row's island shuts behind it, and leaves the pill.
+    /// The key it came out of and goes back into.
     from: &'static str,
-    to: &'static str,
     /// The card at rest and what was pressed, as the last views had them: layout is only answered while a view is built, and
     /// a press and the clock both run outside one. The pressed box is kept from the first view that still has it.
     card: Cell<Option<[f32; 4]>>,
@@ -64,9 +64,9 @@ fn run(from: Parts, speed: Parts, to: Parts, back: bool, t: f32) -> (Parts, Part
 }
 
 impl SheetPour {
-    /// Opened by a press on `from`, to be drawn back into `to`.
-    pub fn out_of(from: &'static str, to: &'static str, still: bool) -> Self {
-        SheetPour { phase: if still { Phase::Plain } else { Phase::New }, from, to, ..Default::default() }
+    /// Opened by a press on `from`, to be drawn back into it.
+    pub fn out_of(from: &'static str, still: bool) -> Self {
+        SheetPour { phase: if still { Phase::Plain } else { Phase::New }, from, ..Default::default() }
     }
 
     /// On its way back: still drawn, though its dialog is shut.
@@ -94,7 +94,7 @@ impl SheetPour {
         let none = Frame { left: 0.0, top: 0.0, w: 0.0, h: 0.0, radius, ink: 0.0, melt: 0.0, card: [0.0, 0.0], open: 0.0 };
         let Phase::Moving { from, speed, since, back } = self.phase else { return (self.phase == Phase::New).then_some(none) };
         let Some(rest) = card(key) else { return Some(none) };
-        let to = if back { box_of(self.to).map_or(from, |r| parts(r, r[3] / 2.0, 0.0)) } else { parts(rest, radius, 1.0) };
+        let to = if back { box_of(self.from).map_or(from, |r| parts(r, r[3] / 2.0, 0.0)) } else { parts(rest, radius, 1.0) };
         let (at, _) = run(from, speed, to, back, (now - since).max(0.0) as f32);
         let open = at[5].clamp(0.0, 1.0);
         let bloom = 4.0 * open * (1.0 - open);

@@ -744,9 +744,11 @@ remaining differences, all known:
   height, radius and shift a spring each, thins and rounds the surface halfway, ties the contents' focus to how far it is
   open, and draws a liquid neck while the bubble parts from the pill; Rune's box follows its layout on one spring, its
   contents resolve on a clock, and its bubble slides out without the neck. On both, the island's row opens and closes under
-  it, a section that empties slides on to the next, and the Git panel pours out of the row that was pressed (`sheet-pour.ts`,
-  `sheet_pour.rs`). The web's island wells up from a dot, Rune's from half its size (the engine's floor); Rune shuts the
-  island behind the panel, so closing always lands in the pill; and Rune opens a recap's file in the docked reader, which
+  it, and a section that empties slides on to the next. Rune's Git section is the Git panel itself: the island grows into it
+  over the composer (as tall as the room under the header) and shrinks back into the pill, with no window and no dimmed
+  page; only the context panel's Git lane still pours a dialog (`sheet_pour.rs`). The web's Git opens as a sheet poured
+  out of what was pressed (`sheet-pour.ts`). The web's island wells up from a dot, Rune's from half its size (the engine's
+  floor); and Rune opens a recap's file in the docked reader, which
   is a pane beside the chat and not a sheet, so it does not pour. Reduced motion lands it all at once on both.
 - **Ripple strength.** The ripple's clocks match `ripple.ts` (450 ms grow, 220/340 ms hold, 280 ms ease-out fade). Rune's
   shared `ripple::on` handles small controls and `ripple::row` handles unscaled rows; a pointer starts ink where it landed,

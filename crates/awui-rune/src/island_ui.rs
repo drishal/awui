@@ -39,6 +39,8 @@ const AWAY: rune::Curve = rune::Curve::tween(0.18, theme::EASE_OUT);
 /// How long its row takes to open for it, or to close after it: what stands above follows instead of jumping.
 const ROW_FOR: f64 = 0.28;
 const ROW_GAP: f32 = 6.0;
+/// What the tallest section leaves free at the window's top: its header, and a little air under that.
+const HEADER_GAP: f32 = 64.0;
 
 /// What the surface is doing, which decides its spring: pouring open, drawn back in, another section, or a smaller change
 /// (a peek, a hover, words that got longer).
@@ -78,6 +80,8 @@ pub struct IslandUi {
     /// The shut pill's laid-out width, and what it was when the pointer came: the pill never shrinks under it.
     width: f32,
     held_width: f32,
+    /// How tall it last stood open: the far side of a trip that is mostly up and down.
+    tall: f32,
     pub(crate) peek: Option<Event>,
     clock: PeekClock,
     /// The chat last looked at and how it stood: what differs from it is news.
@@ -323,10 +327,8 @@ fn island(s: &State, input: &Input) -> Option<El> {
 /// A finger's target is the whole pill.
 fn height() -> f32 { if ui::narrow() { 44.0 } else { 32.0 } }
 
-/// `from` is the part that was pressed: what a press opens elsewhere comes out of it.
-fn act(s: &mut State, id: &str, section: Section, from: &'static str, tx: &mut rune::Tx) {
+fn act(s: &mut State, id: &str, section: Section, tx: &mut rune::Tx) {
     match id {
-        "git" => git_panel_ui::open_from(s, from, from),
         // Its card stands right below: that is where it is answered.
         "ask" => {
             s.request_drafts.focused = None;
@@ -378,8 +380,11 @@ fn surface(s: &State, note: &Note, open: Option<&[Section]>, room: f32, tall: f3
     let radius = if is_open { OPEN_RADIUS } else { (tall + if swell { SWELL_H } else { 0.0 }) / 2.0 };
     let widest = room.min(PILL_MAX);
     let shape = spring(s.island.trip, match s.island.trip {
-        Trip::Open | Trip::Shut => room.min(OPEN_MAX) - s.island.width,
-        Trip::Turn | Trip::Settle => 80.0,
+        // The longer way of the two, or a tall section would run too far past its mark, and a pill coming back from one
+        // would dip to nothing.
+        Trip::Open | Trip::Shut => (room.min(OPEN_MAX) - s.island.width).max(s.island.tall - tall),
+        Trip::Turn => (s.island.tall - tall).max(80.0),
+        Trip::Settle => 80.0,
     });
     let mut surface = col()
         .key("island")
@@ -399,7 +404,7 @@ fn surface(s: &State, note: &Note, open: Option<&[Section]>, room: f32, tall: f3
         .on_focus_within_change(|s: &mut State, inside: bool, tx: &mut rune::Tx| s.island.focus = inside && tx.focus_visible())
         .on_layout_tx(move |s: &mut State, rect: [f32; 4], tx: &mut rune::Tx| {
             tx.live_only();
-            if !s.island.open && !s.island.hover { s.island.width = rect[2]; }
+            if s.island.open { s.island.tall = rect[3]; } else if !s.island.hover { s.island.width = rect[2]; }
         });
     surface = if is_open {
         surface.w(room.min(OPEN_MAX)).shrink_by(0.0)
@@ -452,7 +457,7 @@ fn pill(s: &State, note: &Note, open: bool, tall: f32) -> El {
         .focus_ring(2.0, -3.0, t.accent)
         .hover_group()
         .hover_motion(theme::HOVER, theme::HOVER)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| if s.island.open { s.island.close() } else { act(s, &id, section, "island", tx) })
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| if s.island.open { s.island.close() } else { act(s, &id, section, tx) })
         // The whole surface gives under a press, so the press is kept here and drawn there.
         .on_drag(|s: &mut State, drag: &mut Drag, _tx: &mut rune::Tx| match drag.phase {
             Phase::Down => {
@@ -470,7 +475,7 @@ fn pill(s: &State, note: &Note, open: bool, tall: f32) -> El {
     pill = pill.child_exit(Transition::offset(0.0, -12.0).combined(Transition::opacity()).combined(Transition::blur(4.0)).combined(Transition::scale(0.94)))
         .child_exit_motion(AWAY)
         .child(words(s, note, open, tall));
-    if open || !(alone || note.id == "ask") { pill = pill.expanded(open); }
+    if open || note.id != "ask" { pill = pill.expanded(open); }
     if alone && !open { pill = pill.help("Git status: open for files and diffs"); }
     pill
 }
@@ -514,8 +519,8 @@ fn words(s: &State, note: &Note, open: bool, tall: f32) -> El {
             .child(text(note.label.clone()).key("island-label").font(TextStyle::new(13.0, 600.0).lh(18.0)).color(t.text).truncate().min_w(0.0).shrink())
             .children(note.detail.clone().map(|detail| if note.progress.is_some() { rolling("island-detail", &detail, theme::small(), t.muted) } else { text(detail).key("island-detail").font(theme::small()).color(t.muted).truncate().min_w(0.0).shrink_by(4.0) })),
     };
-    // The chevron says which way a press goes; what goes somewhere else (the branch's panel, a waiting request) has none.
-    if open || !matches!(note.id.as_str(), "git" | "ask") {
+    // The chevron says which way a press goes; a waiting request, which is answered below, has none.
+    if open || note.id != "ask" {
         words = words.child(
             el().key("island-chevron").size(12.0, 12.0).shrink_by(0.0)
                 .rotate(if open { 0.0 } else { std::f32::consts::PI })
@@ -602,7 +607,7 @@ fn bubble(s: &State, note: &Note, tall: f32) -> El {
         // It swims out after the pill has moved over, and bobs once.
         .transition_motion(Spring::from_omega_zeta(15.0, 0.55), AWAY)
         .transition_opacity_motion(theme::ENTER, AWAY)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| act(s, &id, section, "island-bubble", tx))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| act(s, &id, section, tx))
         .child(mark(s, note));
     if !note.short.is_empty() {
         let (key, font) = (format!("island-short-{}", note.id), TextStyle::new(12.0, 600.0).lh(16.0));
@@ -652,13 +657,21 @@ fn body(s: &State, have: &[Section], note: &Note, width: f32) -> El {
             .key(format!("island-section-{}", section.label()))
             .w_full()
             .px(4.0)
-            .max_h((window * 0.4).min(340.0))
+            .max_h(if section == Section::Git { git_room(have.len() > 1) } else { (window * 0.4).min(340.0) })
             .scroll(ScrollSpec { stick_bottom: false })
             .transition(Transition::offset(page * PAGE, 0.0).combined(Transition::opacity()))
             .transition_motion(theme::SPRING_ANIM, AWAY)
             .transition_opacity_motion(theme::ENTER, AWAY)
             .child(content(s, section)),
     ))
+}
+
+/// How tall the Git section may stand: a panel's worth, less where the window ends sooner. The island grows from its row's
+/// foot, so what is above that, under the window's header, is all there is.
+fn git_room(tabs: bool) -> f32 {
+    let foot = rune::memo::layout_with("island-row", |r| r[1] + r[3]).unwrap_or(600.0);
+    let around = HEADER_GAP + height() + ROW_GAP + 16.0 + if tabs { 44.0 } else { 0.0 };
+    (foot - around).clamp(140.0, 520.0)
 }
 
 /// Opening, the tabs and then each card rise into place one after the other; past the sixth they arrive together.
@@ -691,9 +704,13 @@ fn content(s: &State, section: Section) -> El {
         }
         Section::Plan => vec![("plan", Some(dock::todos_body(s)))],
         Section::Recap => vec![("recap", s.recap().map(|recap| dock::recap_body(s, &recap)))],
+        // The Git panel itself: the island grows into it, rather than leading to a window of its own.
         Section::Git => vec![
             ("env", git_panel_ui::env_loaded(s).then(|| git_panel_ui::direnv_row(s)).flatten()),
-            ("git", git_panel_ui::git_row(s)),
+            ("git", git_panel_ui::panel_parts(s).map(|parts| {
+                let deal = |(at, part)| if s.island.page == 0.0 { rise(part, at + 2) } else { part };
+                col().key("git-panel-body").w_full().px(8.0).pt(4.0).pb(8.0).gap(10.0).children(parts.into_iter().enumerate().map(deal))
+            })),
         ],
     };
     let mut list = col().w_full().gap(2.0);
@@ -757,4 +774,18 @@ pub fn scene(s: &mut State, open: Option<Section>) {
     s.island.picked = open;
     s.island.shown = open;
     s.island.open = open.is_some();
+}
+
+/// A chat at rest on a branch with nothing to commit: git and its environment are all there is to say.
+pub fn scene_clean(s: &mut State, open: bool) {
+    git_panel_ui::scene(s, false);
+    s.status_place = awui_api::StatusPlace::Composer;
+    s.working = false;
+    if let Some(session) = &mut s.session { session.value["extensionStatus"] = serde_json::json!({}); }
+    if let Some(git) = s.git_ui.reading.as_mut().and_then(|reading| reading.status.as_mut()) {
+        git.files.clear();
+        git.counts = Default::default();
+        (git.added, git.removed, git.more, git.ahead, git.behind) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    }
+    if open { s.island.open_at(Section::Git); }
 }
