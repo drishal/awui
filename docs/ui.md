@@ -752,7 +752,9 @@ remaining differences, all known:
   still pours a sheet (`sheet-pour.ts`, `sheet_pour.rs`). Rune's is as tall as the room under the header, the web's stops
   at 560px. The web's island wells up from a dot, Rune's from half its size (the engine's
   floor); and Rune opens a recap's file in the docked reader, which
-  is a pane beside the chat and not a sheet, so it does not pour. Reduced motion lands it all at once on both.
+  is a pane beside the chat and not a sheet, so it does not pour. Under Live Island both hold the Active work panel's cards
+  in Activity and Context with heads like the island's own groups; Rune adds the chat's computer to Context, and its
+  panel shortcut opens and shuts the island there. A row that leads somewhere else shuts the island. Reduced motion lands it all at once on both.
 - **Ripple strength.** The ripple's clocks match `ripple.ts` (450 ms grow, 220/340 ms hold, 280 ms ease-out fade). Rune's
   shared `ripple::on` handles small controls and `ripple::row` handles unscaled rows; a pointer starts ink where it landed,
   Enter/Space starts it at the measured control centre, and both retire it through the same release tail. Small buttons,

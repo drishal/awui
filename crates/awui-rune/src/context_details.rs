@@ -173,12 +173,14 @@ fn field_row(label: &str, value: String, t: &Theme) -> El {
         .child(text(label.to_string()).font(theme::small()).color(t.text_2).grow(1.0).min_w(0.0))
         .child(text(value).font(theme::mono_small()).color(t.text).align(Align::End))
 }
-fn section(t: &Theme, id: &str, title: &str, rows: El) -> El {
-    col().key(format!("context-section-{id}")).w_full().padding(12.0).radius(12.0).fill(crate::context_ui::face(t)).border(1.0,t.hairline()).gap(8.0)
+fn section(t: &Theme, bare: bool, id: &str, title: &str, rows: El) -> El {
+    // The island is one flat face: a part of the report there is outlined, not raised off it a second time.
+    let fill = if bare { Color::TRANSPARENT } else { crate::context_ui::face(t) };
+    col().key(format!("context-section-{id}")).w_full().padding(12.0).radius(12.0).fill(fill).border(1.0,t.hairline()).gap(8.0)
         .child(text(title.to_string()).font(theme::heading()).color(t.text_2)).child(rows)
 }
 
-fn context_section(data: &ContextData, s: &State) -> El {
+fn context_section(data: &ContextData, s: &State, bare: bool) -> El {
     let t=&s.theme;
     let capacity=usage::capacity_mix(&data.capacity());
     let mut rows=col().w_full().gap(3.0);
@@ -216,10 +218,10 @@ fn context_section(data: &ContextData, s: &State) -> El {
         let warning=token_estimate::draft_warning(draft,data.can_compact).unwrap_or_default();
         rows=rows.child(text(format!("{} {}",token_estimate::draft_row(draft),warning)).key("draft-row").font(theme::small()).color(if draft.near {t.warn} else {t.muted}).wrap());
     }
-    section(t,"window","Context window",rows)
+    section(t,bare,"window","Context window",rows)
 }
 
-fn usage_sections(data: &ContextData, t: &Theme) -> Vec<El> {
+fn usage_sections(data: &ContextData, t: &Theme, bare: bool) -> Vec<El> {
     let Some(usage)=&data.usage else { return Vec::new() };
     if usage.steps<=0.0 { return Vec::new() }
     let uncached=usage.input+usage.cache_write;
@@ -236,32 +238,39 @@ fn usage_sections(data: &ContextData, t: &Theme) -> Vec<El> {
         .child(field_row("LLM time",usage.llm_ms.map(duration).unwrap_or_else(||"—".into()),t))
         .child(field_row("Avg time to first token",usage.ttft_ms.map(duration).unwrap_or_else(||"—".into()),t))
         .child(field_row("Tokens per second",usage.tokens_per_second.map(|n|format!("{n} tok/s")).unwrap_or_else(||"—".into()),t));
-    vec![section(t,"tokens",&format!("Tokens this session · {}",full(input+usage.output)),token),section(t,"session","Session",session)]
+    vec![section(t,bare,"tokens",&format!("Tokens this session · {}",full(input+usage.output)),token),section(t,bare,"session","Session",session)]
 }
 fn duration(ms:f64)->String {if ms<1000.0 {format!("{ms}ms")} else {format!("{:.1}s",ms/1000.0)}}
 
-fn latest_timing(s:&State,t:&Theme,width:f32)->El {
+fn latest_timing(s:&State,t:&Theme,width:f32,bare:bool)->El {
     // The web's Latest turn section is the full TimingView waterfall of the newest turn
     // (`ContextRing.tsx`), its axis and slowest badge included; with no turn yet it says so.
     let content=match s.source.last() {
         Some(turn)=>crate::timeline_ui::timing_view(s,turn,width,"ctx-timing",true),
         None=>col().child(text("No times reported for this chat yet.").key("usage-timing-empty").font(theme::small()).color(t.muted).wrap()),
     };
-    section(t,"timing","Latest turn",content)
+    section(t,bare,"timing","Latest turn",content)
 }
 
 pub fn body(s:&State,width:f32)->El {
-    let mut body=col().key("context-details-body").w_full().px(20.0).py(16.0).gap(12.0);
-    if let Some(data)=for_current(s) {
-        body=body.child(context_section(&data,s));
-        for section in usage_sections(&data,&s.theme) {body=body.child(section);}
-    }else{
-        body=body.child(text("The harness has not reported a context percentage.").font(theme::small()).color(s.theme.muted).wrap());
-    }
     // The timing section's own card insets its rows by 12 px on each side (plus its border),
     // inside this body's 20 px and the shell's 16 px: the waterfall's columns get what is left
     // of the dialog width, or its track runs past the card's right border at phone width.
-    body.child(latest_timing(s,&s.theme,(width-82.0).max(64.0)))
+    sections(s,width-82.0,false).px(20.0).py(16.0).gap(12.0)
+}
+
+/// The same report inside the status island, which is already its frame: the sections alone, 8 px in like its rows.
+pub(crate) fn inline(s:&State,width:f32)->El { sections(s,width-42.0,true).px(8.0).pt(4.0).pb(8.0).gap(8.0) }
+
+fn sections(s:&State,timing:f32,bare:bool)->El {
+    let mut body=col().key("context-details-body").w_full();
+    if let Some(data)=for_current(s) {
+        body=body.child(context_section(&data,s,bare));
+        for section in usage_sections(&data,&s.theme,bare) {body=body.child(section);}
+    }else{
+        body=body.child(text("The harness has not reported a context percentage.").font(theme::small()).color(s.theme.muted).wrap());
+    }
+    body.child(latest_timing(s,&s.theme,timing.max(64.0),bare))
 }
 
 pub fn dialog_ui(s:&State,window:(f32,f32))->Option<El> {
@@ -270,15 +279,26 @@ pub fn dialog_ui(s:&State,window:(f32,f32))->Option<El> {
     Some(dialog::shell(s,"context-details","Context, usage, and timing",width,window,crate::close_context_details,body(s,width)).focus_return(if s.context_details_header { "head-context-usage" } else { "context-figure" }))
 }
 
-pub fn scene(s:&mut State,percent:Option<f64>,draft:bool,compacting:bool,flight:bool) {
-    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"),"/../../tests/fixtures/chats/showcase.json")));
+fn sample_value(percent:Option<f64>,compacting:bool,now:f64)->Value {
     let pct=percent.unwrap_or(61.0);
-    let value=serde_json::json!({
+    serde_json::json!({
         "status":if compacting {"compacting"}else{"idle"},"context":{"window":200000,"tokens":200000.0*pct/100.0,"percent":percent,"categories":[
             {"id":"system","label":"System context","tokens":21000},{"id":"tools","label":"Tools","tokens":17000},{"id":"messages","label":"Messages","tokens":84000}]},
-        "usage":{"turns":4,"steps":9,"input":23000,"cachedInput":36000,"cacheWrite":1000,"output":16000,"cost":0.134,"llmMs":49000,"ttftMs":820,"tokensPerSecond":32,"promptCacheExpiresAt":s.wall_now()+1_200_000.0},
+        "usage":{"turns":4,"steps":9,"input":23000,"cachedInput":36000,"cacheWrite":1000,"output":16000,"cost":0.134,"llmMs":49000,"ttftMs":820,"tokensPerSecond":32,"promptCacheExpiresAt":now+1_200_000.0},
         "contextHistory":[{"percent":26.0,"tokens":52000},{"percent":40.0,"tokens":80000},{"percent":pct,"tokens":200000.0*pct/100.0}],
-    });
+    })
+}
+
+/// The same report behind another scene's chat.
+pub fn sample(s:&mut State,percent:f64) {
+    let value=sample_value(Some(percent),false,s.wall_now());
+    if let Some(session)=&mut s.session { for key in ["context","usage","contextHistory"] { session.value[key]=value[key].clone(); } }
+    s.apply_session();
+}
+
+pub fn scene(s:&mut State,percent:Option<f64>,draft:bool,compacting:bool,flight:bool) {
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"),"/../../tests/fixtures/chats/showcase.json")));
+    let value=sample_value(percent,compacting,s.wall_now());
     let draft = if draft { "word ".repeat(1200) } else { String::new() };
     s.context_data=Some(ContextData::from_value(&value,&draft,s.wall_now()));
     s.context=percent.map(|p|p as f32/100.0).unwrap_or(0.0);

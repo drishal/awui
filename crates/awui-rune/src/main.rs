@@ -2005,7 +2005,23 @@ impl State {
         });
     }
 
+    /// Where the status sits. Live Island takes in the Active work panel, which then has no pane; the saved wish for one is
+    /// left alone, so the panel is back as it was with another place.
+    fn place_status(&mut self, place: awui_api::StatusPlace) {
+        if self.status_place == place { return; }
+        self.status_place = place;
+        let island = context_ui::in_island(self);
+        self.ctx_open = !island && self.prefs.flag("context.open");
+        self.ctx_selected = !island && self.file_open.is_none() && !self.side.open;
+        self.ctx_sheet = false;
+        self.island.dirty = true;
+    }
+
     fn open_context(&mut self) {
+        if context_ui::in_island(self) {
+            if self.island.open { self.island.close(); } else { self.island.open_at(awui_view::island::Section::Context); }
+            return;
+        }
         if crate::ui::window_width() < 820.0 {
             self.ctx_sheet = true;
             return;
@@ -4273,7 +4289,6 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                             Ok(server) => {
                                 if let Some(draft) = s.settings.draft.as_mut() {
                                     draft.saved(server, None);
-                                    s.status_place = draft.values.status_place.clone().unwrap_or(awui_api::StatusPlace::Auto);
                                     s.followup_mode = draft.values.followup_mode.clone();
                                     s.settings.restart_note = draft.view().restart_message();
                                     if DESKTOP.load(Ordering::Relaxed) {
@@ -4557,6 +4572,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 if s.session.as_ref().is_some_and(|x| x.chat_id == chat) {
                     s.work = view;
                     s.work_links = links;
+                    s.island.dirty = true;
                     changed = true;
                 }
             }
@@ -4568,7 +4584,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if let Some((client, workspace)) = s.session.as_ref().and_then(|x| x.file_client()) {
             let chat = s.session.as_ref().map(|x| x.chat_id.clone()).unwrap_or_default();
             let fresh = s.work_chat.as_deref() == Some(chat.as_str());
-            if !fresh || (s.ctx_open && millis_now().saturating_sub(s.work_at) > 6000) {
+            if !fresh || ((s.ctx_open || (s.island.open && context_ui::in_island(s))) && millis_now().saturating_sub(s.work_at) > 6000) {
                 if !fresh {
                     s.work = awui_view::work::WorkView::default();
                 }
@@ -6977,6 +6993,11 @@ fn main() {
             ("island-activity", |s| island_ui::scene(s, Some(awui_view::island::Section::Activity))),
             ("island-queue", |s| island_ui::scene(s, Some(awui_view::island::Section::Queue))),
             ("island-git", |s| island_ui::scene(s, Some(awui_view::island::Section::Git))),
+            ("island-work", |s| island_ui::scene_panel(s, awui_view::island::Section::Activity)),
+            ("island-context", |s| island_ui::scene_panel(s, awui_view::island::Section::Context)),
+            ("island-context-light", |s| { island_ui::scene_panel(s, awui_view::island::Section::Context); s.set_scheme(true); }),
+            ("island-context-base16", |s| { island_ui::scene_panel(s, awui_view::island::Section::Context); base16_ocean(s); }),
+            ("island-work-light", |s| { island_ui::scene_panel(s, awui_view::island::Section::Activity); s.set_scheme(true); }),
             ("island-clean", |s| island_ui::scene_clean(s, false)),
             ("island-clean-git", |s| island_ui::scene_clean(s, true)),
             ("island-light", |s| { island_ui::scene(s, None); s.set_scheme(true); }),
@@ -8123,7 +8144,8 @@ fn start_state() -> State {
                 if let Some(boot) = boot.as_ref() {
                     s.appearance.server_version = boot.version.clone();
                     s.harnesses = boot.harnesses.clone();
-                    s.status_place = boot.extra.get("ui").and_then(|ui| ui.get("statusPlace")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::StatusPlace>>(v).ok()).flatten().unwrap_or(s.status_place);
+                    let place = boot.extra.get("ui").and_then(|ui| ui.get("statusPlace")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::StatusPlace>>(v).ok()).flatten().unwrap_or(s.status_place.clone());
+                    s.place_status(place);
                     s.followup_mode = boot.extra.get("ui").and_then(|ui| ui.get("followupMode")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::FollowupMode>>(v).ok()).flatten().or(s.followup_mode.take());
                     if let Some(rules) = boot.extra.get("breakdown").and_then(|v| serde_json::from_value(v.clone()).ok()) { s.breakdown_rules = Some(rules); }
                     let saved = s.prefs.value(session_nav::HARNESS_KEY).as_str().or_else(|| boot.start_harness.as_deref()).unwrap_or("");
