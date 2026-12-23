@@ -155,6 +155,9 @@ impl Adapter for Instance {
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<serde_json::Value> {
         if self.refusal.is_some() { Vec::new() } else { self.adapter.history(cwd, native_id) }
     }
+    fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> {
+        if self.refusal.is_some() { None } else { self.adapter.stored_title(cwd, native_id) }
+    }
     fn resume_command(&self, cwd: &Path, native_id: &str) -> Option<Vec<String>> {
         if self.refusal.is_some() { None } else { self.adapter.resume_command(cwd, native_id) }
     }

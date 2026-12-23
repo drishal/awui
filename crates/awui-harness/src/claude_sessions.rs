@@ -103,6 +103,15 @@ pub fn finish_meta(fold: ClaudeMetaFold, fallback_id: &str) -> Option<ClaudeSess
     })
 }
 
+/// The title Claude Code recorded for a session, a person's own over the generated one.
+pub fn named_title(file: &Path) -> Option<String> {
+    let mut fold = ClaudeMetaFold::default();
+    crate::jsonl::stream_lines(file, |line| {
+        if (line.contains("\"custom-title\"") || line.contains("\"ai-title\"")) && let Ok(entry) = serde_json::from_str::<Value>(line) { fold_meta_entry(&mut fold, &entry); }
+    }).ok()?;
+    fold.custom_title.or(fold.ai_title)
+}
+
 pub fn session_meta(text: &str, fallback_id: &str) -> Option<ClaudeSession> {
     finish_meta(crate::jsonl::fold_jsonl_text(text, ClaudeMetaFold::default, fold_meta_entry), fallback_id)
 }

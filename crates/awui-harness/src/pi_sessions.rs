@@ -131,16 +131,17 @@ pub fn session_meta(text: &str, fallback_id: &str) -> Option<PiSession> {
     finish_meta(crate::jsonl::fold_text(text, PiMetaFold::default, fold_meta_line), fallback_id)
 }
 
-/// Every session under `sessions_root` whose own folder is inside one of `roots`, newest first.
-pub fn list_recent_sessions(cache: &mut crate::jsonl::FoldStore<PiMetaFold>, sessions_root: &Path, roots: &[PathBuf], limit: usize) -> Vec<PiSession> {
-    let mut out = list_files(cache, sessions_root, roots);
+/// Every session under `sessions_root` whose own folder is inside one of `roots`, newest first. `titled` files
+/// (omp's) carry their title at the head.
+pub fn list_recent_sessions(cache: &mut crate::jsonl::FoldStore<PiMetaFold>, sessions_root: &Path, roots: &[PathBuf], limit: usize, titled: bool) -> Vec<PiSession> {
+    let mut out = list_files(cache, sessions_root, roots, titled);
     out.sort_by(|a, b| b.updated_at.unwrap_or(0).cmp(&a.updated_at.unwrap_or(0)).then_with(|| b.id.cmp(&a.id)));
     out.truncate(limit);
     cache.flush();
     out
 }
 
-fn list_files(cache: &mut crate::jsonl::FoldStore<PiMetaFold>, sessions_root: &Path, roots: &[PathBuf]) -> Vec<PiSession> {
+fn list_files(cache: &mut crate::jsonl::FoldStore<PiMetaFold>, sessions_root: &Path, roots: &[PathBuf], titled: bool) -> Vec<PiSession> {
     let paths = record_paths(sessions_root);
     let folded = crate::jsonl::fold_lines_parallel(cache, paths.clone(), PiMetaFold::default, fold_meta_line);
     let mut out = Vec::new();
@@ -148,12 +149,32 @@ fn list_files(cache: &mut crate::jsonl::FoldStore<PiMetaFold>, sessions_root: &P
         if let Some(fold) = fold {
             let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
             let fallback = stem.rsplit_once('_').map(|(_, id)| id).unwrap_or(stem);
-            if let Some(session) = finish_meta(fold, fallback)
+            if let Some(mut session) = finish_meta(fold, fallback)
                 && session.cwd.as_ref().is_some_and(|cwd| roots.iter().any(|root| Path::new(cwd).starts_with(root)))
-            { out.push(session); }
+            {
+                if titled && let Some(title) = head_title(&file) { session.title = title; }
+                out.push(session);
+            }
         }
     }
     out
+}
+
+/// The title omp keeps in a padded slot ahead of the header. It is rewritten in place once omp has named the
+/// session, so an append-only fold would keep the empty one: this reads the head of the file each time.
+pub fn head_title(file: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(file).ok()?.take(16 * 1024).read_to_end(&mut head).ok()?;
+    String::from_utf8_lossy(&head).lines().take(2).filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|entry| entry.get("title").and_then(Value::as_str).map(str::trim).filter(|title| !title.is_empty()).map(str::to_string)).last()
+}
+
+/// The name a person or an extension gave a Pi session (`session_info`), the newest one.
+pub fn given_name(file: &Path) -> Option<String> {
+    let mut fold = PiMetaFold::default();
+    crate::jsonl::stream_lines(file, |line| if line.contains("\"session_info\"") { fold_meta_line(&mut fold, line) }).ok()?;
+    fold.name
 }
 
 /// Session files live directly under an override, or in one project bucket below the store root.
@@ -519,9 +540,23 @@ mod tests {
         )
         .unwrap();
         let mut cache = crate::jsonl::FoldStore::new("pi-meta-test", META_FOLD_SHAPE);
-        let recent = list_recent_sessions(&mut cache, &root, &[PathBuf::from("/w/code")], 10);
+        let recent = list_recent_sessions(&mut cache, &root, &[PathBuf::from("/w/code")], 10, false);
         assert_eq!(recent.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["newer", "older"]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn omps_own_title_slot_names_a_session_over_its_first_prompt() {
+        let scratch = crate::testing::Scratch::new("omp-title-slot");
+        let file = scratch.path.join("one.jsonl");
+        let write = |title: &str| std::fs::write(&file, [
+            format!("{:<200}", serde_json::json!({"type":"title","title":title}).to_string()),
+            serde_json::json!({"type":"session","id":"one","cwd":"/w/code","timestamp":"2026-12-06T10:00:00.000Z"}).to_string(),
+            serde_json::json!({"type":"message","message":{"role":"user","content":"the prompt"}}).to_string(),
+        ].join("\n")).unwrap();
+        write("Named by omp");
+        assert_eq!(head_title(&file).as_deref(), Some("Named by omp"));
+        write("Renamed");
+        assert_eq!(head_title(&file).as_deref(), Some("Renamed"), "the slot is rewritten in place, so it is read each time");
     }
     #[test]
     fn native_usage_follows_the_first_record_and_skips_torn_or_non_message_lines() {

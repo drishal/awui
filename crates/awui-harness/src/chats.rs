@@ -343,6 +343,12 @@ fn is_denial(request: &Value, answer: &Value) -> bool {
     }
 }
 
+/// What a chat is called until its harness names it: the opening of its first prompt.
+fn first_user_text(items: &[Value]) -> String {
+    items.iter().find(|item| item["kind"] == "user").and_then(|item| item["text"].as_str())
+        .map(|text| crate::history::cut_utf16(text, 80)).unwrap_or_default()
+}
+
 fn item_id(chat_id: &str, counter: u64) -> String {
     format!("{chat_id}-i{counter}")
 }
@@ -1378,20 +1384,7 @@ impl Chat {
     pub fn seed(&self, items: Vec<Value>) {
         if let Ok(mut state) = self.state.lock() {
             state.next_item = items.len() as u64;
-            state.title = items
-                .iter()
-                .rev()
-                .find(|item| item.get("kind").and_then(|k| k.as_str()) == Some("user"))
-                .and_then(|item| item.get("text").and_then(|t| t.as_str()))
-                .map(|text| {
-                    text.lines()
-                        .next()
-                        .unwrap_or("")
-                        .chars()
-                        .take(80)
-                        .collect::<String>()
-                })
-                .unwrap_or_default();
+            state.title = first_user_text(&items);
             let newest = items.iter().filter_map(|item| {
                 item.get("at").and_then(Value::as_i64).or_else(|| item.get("endedAt").and_then(Value::as_i64))
             }).max().filter(|at| *at > 0);
@@ -1399,6 +1392,12 @@ impl Chat {
             state.items = items;
         }
         self.sync_checkpoint_turns();
+    }
+
+    /// The name the harness keeps for a reopened session, over the first prompt `seed` fell back to.
+    fn name_from_store(&self, title: Option<String>) {
+        let Some(title) = title.filter(|title| !title.trim().is_empty()) else { return };
+        if let Ok(mut state) = self.state.lock() { state.title = title; }
     }
 
     fn publish(&self, event: Value) {
@@ -3219,6 +3218,7 @@ impl Chats {
         if !history.is_empty() {
             chat.seed(history);
         }
+        if let Some(native) = resume { chat.name_from_store(blocking(|| adapter.stored_title(std::path::Path::new(&chat.workspace.path), native))); }
         // The session id the adapter assigned at open, announced before the first prompt.
         let native = chat.live.native_id();
         if let Ok(mut state) = chat.state.lock() {

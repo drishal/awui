@@ -735,6 +735,7 @@ impl Adapter for GrokAdapter {
         Some(json!({"model":current,"thinkingLevel":null}))
     }
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> { self.store.transcript(cwd, native_id).map(|(_, items)| items).unwrap_or_default() }
+    fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> { read_summary(&self.store.find(cwd, native_id)?)?.summary.generated_title }
     fn resume_command(&self, cwd: &Path, native_id: &str) -> Option<Vec<String>> { self.store.resume_command(cwd, native_id) }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent(roots, limit) }
     fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent(roots, limit) }

@@ -613,7 +613,7 @@ fn bound_text(text: String, max: usize) -> (String, bool) {
     (format!("{head}\n…[{} chars omitted]…\n{tail}",length - head.encode_utf16().count() - tail.encode_utf16().count()), true)
 }
 
-fn cut_utf16(text: &str, max: usize) -> String {
+pub(crate) fn cut_utf16(text: &str, max: usize) -> String {
     let mut units = 0;
     let mut cut = text.len();
     for (at, ch) in text.char_indices() {

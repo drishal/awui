@@ -433,6 +433,9 @@ pub trait Adapter: Send + Sync {
     fn history(&self, _cwd: &std::path::Path, _native_id: &str) -> Vec<serde_json::Value> {
         Vec::new()
     }
+    /// The name the harness itself keeps for a session, when it has one. Never its first prompt: the chat
+    /// falls back to that itself.
+    fn stored_title(&self, _cwd: &std::path::Path, _native_id: &str) -> Option<String> { None }
     /// The argv that resumes this session in the harness's own CLI, when its store holds the
     /// session for this folder; None when nothing is saved, which the route turns into a 404.
     fn resume_command(&self, _cwd: &std::path::Path, _native_id: &str) -> Option<Vec<String>> {

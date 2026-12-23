@@ -618,7 +618,7 @@ impl Adapter for PiAdapter {
         let Some(root) = self.session_root() else { return Vec::new() };
         let Ok(mut cache) = self.meta_cache.lock() else { return Vec::new() };
         let hidden = self.hidden_session_ids();
-        crate::pi_sessions::list_recent_sessions(&mut cache,&root,roots,limit + hidden.len()).into_iter().filter(|session| !hidden.contains(&session.id)).take(limit).map(|session| SessionRow { native_id: session.id,title: session.title,cwd: session.cwd,updated_at: session.updated_at }).collect()
+        crate::pi_sessions::list_recent_sessions(&mut cache,&root,roots,limit + hidden.len(),self.is_omp()).into_iter().filter(|session| !hidden.contains(&session.id)).take(limit).map(|session| SessionRow { native_id: session.id,title: session.title,cwd: session.cwd,updated_at: session.updated_at }).collect()
     }
     fn awui_agent_dir(&self) -> Option<PathBuf> { self.agent_dir() }
     fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent_sessions(roots,limit) }
@@ -645,6 +645,10 @@ impl Adapter for PiAdapter {
         let Ok(items) = crate::pi_sessions::session_items_file(&file) else { return Vec::new() };
         if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, items.clone(), None); }
         items
+    }
+    fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> {
+        let file = self.file_for(cwd,native_id)?;
+        if self.is_omp() { crate::pi_sessions::head_title(&file) } else { crate::pi_sessions::given_name(&file) }
     }
     fn branches(&self, cwd: &Path, native_id: &str) -> Option<Vec<Value>> {
         let file = self.file_for(cwd,native_id)?;
