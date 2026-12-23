@@ -102,6 +102,20 @@ export function sideChatReadout(status: SideChatStatus): StatusReadout {
   }
 }
 
+/**
+ * What the Active work panel holds beyond what the status island already shows (island.ts): delegated tasks, questions
+ * and the jobs in `shown` have rows of their own there. Null when the island does not stand in for the panel.
+ */
+export function islandPanel(chat: Pick<ChatSnapshot, "items" | "lineage" | "sideChats" | "workspace" | "context">, work: { races: RaceSummary[] | null; opinions: SecondOpinion[] | null; threads: ReviewThread[] | null }, shown: ReadonlySet<string>): { more: number; sides: SideChatSummary[]; percent: number | null } {
+  const sides = chat.sideChats ?? [];
+  const more = runEntries(chat.items).length + (chat.lineage ? 1 : 0) + endedJobs(chat.items, shown).length + sides.length
+    + (work.races ?? []).filter((race) => race.workspaceId === chat.workspace.id).length + (work.opinions?.length ?? 0) + (work.threads?.length ?? 0);
+  return { more, sides, percent: chat.context?.percent ?? null };
+}
+
+/** The jobs the island has no row for: over, and no longer among those it still shows. */
+export const endedJobs = (items: ChatSnapshot["items"], shown: ReadonlySet<string>): JobSummary[] => jobEntries(items).filter((job) => job.status !== "running" && !shown.has(job.id));
+
 /** Whether a side chat's row wants the person: a run in progress or one waiting on them. */
 export const sideChatWantsAttention = (side: SideChatSummary): boolean => side.status === "running" || side.status === "needs_attention";
 

@@ -45,7 +45,8 @@ auth:
 # (one quiet line per call, a chevron only under the pointer);
 # status_place is auto (the composer's status pills — git, direnv, the queue,
 # todos, jobs — sit in the context panel's sheet on a phone and in the island
-# above the composer elsewhere), panel (in the context panel on every screen), or composer;
+# above the composer elsewhere), panel (in the context panel on every screen), or composer
+# ("Live Island": the island on every screen, holding the whole Active work panel too);
 # followup_mode chooses what Enter does while the agent works: steer (the default)
 # corrects the active run, or queue holds the message until it settles. A harness
 # that cannot steer always queues; one that cannot queue always steers.

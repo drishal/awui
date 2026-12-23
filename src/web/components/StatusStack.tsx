@@ -21,7 +21,7 @@ import { recapCounts } from "../work-recap.js";
 import { useMediaQuery } from "../hooks.js";
 import { IconAgents, IconAlertCircle, IconChevronDown, IconClock, IconEdit, IconFile, IconFlask, IconQueue, IconSteer, IconSwap, IconWarning, IconX, Spinner } from "../icons.js";
 import { jobLine, type JobProgress } from "../job-progress.js";
-import type { IslandInput } from "../island.js";
+import type { IslandInput, IslandPanel } from "../island.js";
 import { announceLanding, type Spot } from "../queue-glide.js";
 import { TodoTree } from "./TodoTree.js";
 import { JobCard } from "./JobCard.js";
@@ -118,6 +118,11 @@ export function StatusStack({
   env = false,
   asking = false,
   onAsk,
+  panel = null,
+  work,
+  usage,
+  left: ways = 0,
+  onOpen,
 }: {
   chatId: string;
   workspaceId: string;
@@ -169,6 +174,13 @@ export function StatusStack({
   /** A request waits for the person, and what takes them to its card. */
   asking?: boolean;
   onAsk: () => void;
+  /** With Live Island chosen: what the Active work panel holds, its work cards, and the Context section. */
+  panel?: IslandPanel | null;
+  work?: React.ReactNode;
+  usage?: React.ReactNode;
+  /** Presses in those that led elsewhere, and what to do as the island opens (StatusIsland.tsx). */
+  left?: number;
+  onOpen?: (() => void) | undefined;
 }) {
   // The panel's cards start shut on a phone (a title and its count), so the sheet shows what there is before it scrolls.
   const phone = useMediaQuery("(max-width: 600px)");
@@ -422,8 +434,8 @@ export function StatusStack({
           ) : null;
 
   const island = useMemo<IslandInput>(
-    () => ({ asking, working, notice: notice ?? null, lost, queue, chain, chainPaused, jobs, background, tasks, todos, recap: recap ?? null, git, env }),
-    [asking, working, notice, lost, queue, chain, chainPaused, jobs, background, tasks, todos, recap, git, env],
+    () => ({ asking, working, notice: notice ?? null, lost, queue, chain, chainPaused, jobs, background, tasks, todos, recap: recap ?? null, git, env, panel }),
+    [asking, working, notice, lost, queue, chain, chainPaused, jobs, background, tasks, todos, recap, git, env, panel],
   );
 
   if (inPanel) {
@@ -448,21 +460,23 @@ export function StatusStack({
       </div>
     );
   }
-  const activity = jobsRow || backgroundJobs || noticeRow || lostRow || taskCard;
+  const activity = jobsRow || backgroundJobs || noticeRow || lostRow || taskCard || work;
   return (
     <StatusIsland
       input={island}
       sections={{
-        activity: activity ? <>{lostRow}{noticeRow}{jobsRow}{taskCard}{backgroundJobs}</> : null,
+        activity: activity ? <>{lostRow}{noticeRow}{jobsRow}{taskCard}{backgroundJobs}{work}</> : null,
         queue: queueList || chainList ? <>{queueList}{chainList}</> : null,
         plan: todos.length > 0 ? <TodoTree todos={todos} working={working} jobs={jobsById} /> : null,
         recap: recapRows,
         git: git || env ? <>{top}{gitSection}</> : null,
+        context: usage,
       }}
       git={git ? <GitWords git={git} /> : null}
       onAsk={onAsk}
       editing={editing !== null}
-      left={left}
+      left={left + ways}
+      onOpen={onOpen}
       pillRef={pill}
     />
   );

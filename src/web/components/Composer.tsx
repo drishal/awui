@@ -6,7 +6,7 @@
 // limit offers to continue when the limit resets. A dropped file that is not
 // an image becomes an `@path` reference when the project has it (matched by
 // name: file-drop.ts), else offers to be added to the project first.
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { type FollowupMode, type ChainStep, type ConfigPatch, type DelegatedTaskView, IMAGE_MIME_TYPES, type HarnessStatus, type ImageAttachment, type InteractionAnswer, MAX_IMAGES, MAX_PASTE_BYTES, type PasteAttachment, type QueueState, type SendMode, type SlashCommand, type UsageLimits } from "../../shared/protocol.js";
 import { api, errorText, idempotencyKey } from "../api.js";
@@ -29,7 +29,7 @@ import { type FoldedRequest, foldRequest } from "../approval-fold.js";
 import { ChipEditor, type ChipEditorHandle } from "./ChipEditor.js";
 import { ComposerControls } from "./ComposerControls.js";
 import { RunningSendRow } from "./RunningSendRow.js";
-import { ContextRing } from "./ContextRing.js";
+import { ContextRing, ContextUsageSection } from "./ContextRing.js";
 import { StatusStack } from "./StatusStack.js";
 import { useAddImagesToDraft, useAddToDraft, useLinkedPrompt } from "../draft-bus.js";
 import { recallStep, sentPrompts, type Recall } from "../prompt-history.js";
@@ -52,7 +52,11 @@ import { durationMs, glide, handheld, land, motionOff, peekBox, pending as pendi
 import { composerFolded } from "../composer-fold.js";
 import { DirenvRow, GitPanel, GitRow, GitSection } from "./GitStatusView.js";
 import { useGitStatus } from "../git.js";
-import { setDockContents, useDockSlot, useStatusInPanel, type DockContents } from "../status-place.js";
+import { useProjectWork } from "../project-work.js";
+import { islandPanel } from "../context-panel.js";
+import { ContextPanel, warmContextPanel } from "./lazy-context-panel.js";
+import type { ContextActions, ContextRailProps } from "./ContextPanel.js";
+import { setDockContents, useDockSlot, useLiveIsland, useStatusInPanel, type DockContents } from "../status-place.js";
 import { jobProgress } from "../job-progress.js";
 import { chatJobs, FINISHED_SHOWN_MS, shownJobs } from "../jobs.js";
 import { buildTurns } from "../turns.js";
@@ -67,6 +71,14 @@ const MORPH_PARTS = [".composer-input", ".composer-images", ".composer-attach", 
 /** The prompt box's drag limits: a line, or most of a screen. */
 const MIN_PROMPT_H = 26;
 const MAX_PROMPT_H = 420;
+
+/** What the Active work panel can do, and the outline it follows (App.tsx). */
+export type PanelActions = ContextActions & Required<Pick<ContextRailProps, "activeChapterId" | "onChapter" | "onClose">>;
+
+/** The same actions, each telling `left` that the person has gone where it leads. */
+function leaving(actions: PanelActions, left: () => void): PanelActions {
+  return Object.fromEntries(Object.entries(actions).map(([name, act]) => [name, typeof act === "function" ? (...args: unknown[]) => { left(); (act as (...args: unknown[]) => void)(...args); } : act])) as unknown as PanelActions;
+}
 
 /** Paste larger than this many UTF-16 chars offers "attach as file" instead of filling the box. */
 const PASTE_FILE_OFFER = 12_000;
@@ -132,6 +144,7 @@ export function Composer({
   onOpenTask,
   onCancelTask,
   onReview,
+  panelActions,
 }: {
   chat: ChatState;
   harnesses: HarnessStatus[];
@@ -165,6 +178,8 @@ export function Composer({
   onCancelTask?: (task: DelegatedTaskView) => void;
   /** Open the review panel from the work recap's changed files; absent where there is none (a side pane). */
   onReview?: () => void;
+  /** The Active work panel's actions, where the island may stand in for it (the main pane): its cards are drawn in the island then. */
+  panelActions?: PanelActions;
 }) {
   const draftKey = `draft.${chat.chatId}`;
   const [text, setText] = useState(() => load<string>(draftKey, ""));
@@ -182,6 +197,13 @@ export function Composer({
   // Where the status pills sit (status-place.ts): in the context panel, they are drawn into its slot while it shows
   // its cards, and into an element that is never attached while it does not, so the stack keeps its state and count.
   const inPanel = useStatusInPanel();
+  const liveIsland = useLiveIsland() && panelActions !== undefined;
+  const projectWork = useProjectWork(liveIsland ? chat : null);
+  useEffect(() => {
+    if (liveIsland) warmContextPanel();
+  }, [liveIsland]);
+  // A press in one of the panel's cards that leads elsewhere shuts the island, as its own rows do.
+  const [ways, setWays] = useState(0);
   const dockSlot = useDockSlot(chat.chatId);
   const parking = useMemo(() => document.createElement("div"), []);
   const reportDock = useCallback((contents: DockContents) => setDockContents(chat.chatId, contents), [chat.chatId]);
@@ -998,6 +1020,13 @@ export function Composer({
   const jobsTicking = allJobs.some((j) => j.status === "running" || (j.endedAt !== undefined && Date.now() - j.endedAt < FINISHED_SHOWN_MS));
   const jobsNow = useNow(jobsTicking, 2000);
   const background = useMemo(() => shownJobs(allJobs, jobsNow), [allJobs, jobsNow]);
+  const shownIds = useMemo(() => new Set(background.map((job) => job.id)), [background]);
+  const { races, opinions, threads } = projectWork;
+  const islandWork = useMemo(
+    () => (liveIsland ? islandPanel(chat, { races, opinions, threads }, shownIds) : null),
+    // The parts of the chat it reads: a streamed word in the draft of an answer is none of them.
+    [liveIsland, chat.items, chat.lineage, chat.sideChats, chat.workspace, chat.context, races, opinions, threads, shownIds],
+  );
   const recap = useMemo<ComposeRecap | null>(() => {
     const turns = buildTurns(chat.items, chat.status, chat.runStartedAt);
     return buildComposerRecap(turns, chat.workspace.path);
@@ -1084,6 +1113,22 @@ export function Composer({
         {...(onReview ? { onReview } : {})}
         {...(onOpenTask ? { onOpenTask } : {})}
         {...(onCancelTask ? { onCancelTask } : {})}
+        {...(liveIsland && panelActions
+          ? {
+              panel: islandWork,
+              work: islandWork && islandWork.more > 0 ? <Suspense fallback={null}><ContextPanel part="work" chat={chat} given={projectWork} shownJobs={shownIds} {...leaving(panelActions, () => setWays((n) => n + 1))} /></Suspense> : null,
+              usage: (
+                <>
+                  <Suspense fallback={null}><ContextPanel part="chapters" chat={chat} given={projectWork} {...leaving(panelActions, () => setWays((n) => n + 1))} /></Suspense>
+                  {chat.context ? (
+                    <ContextUsageSection context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} canCompact={caps.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} />
+                  ) : <p className="stack-row context-none">This harness has not reported its context yet.</p>}
+                </>
+              ),
+              left: ways,
+              onOpen: projectWork.refresh,
+            }
+          : {})}
         inPanel={inPanel}
         onContents={reportDock}
       />;

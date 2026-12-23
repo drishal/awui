@@ -157,7 +157,7 @@ export function expectDraft(box: Locator) {
  * Open the status island above the composer, at one of its sections. It says one thing at a time, so what a chat has
  * waiting (its queue, plan, jobs, recap) is read here. Opens it again if a press elsewhere has shut it.
  */
-export async function openIsland(page: Page, section?: "Activity" | "Queue" | "Plan" | "Recap" | "Git"): Promise<Locator> {
+export async function openIsland(page: Page, section?: "Activity" | "Queue" | "Plan" | "Recap" | "Git" | "Context"): Promise<Locator> {
   const stack = page.locator(".status-stack.is-island").first();
   await expect(stack).toBeVisible({ timeout: 15_000 });
   await expect(async () => {

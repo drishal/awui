@@ -7,6 +7,9 @@
 // stack into the panel's slot while the panel shows its cards, and into an element that is never attached while it
 // does not, which keeps the stack's state and its count alive. The count is what the header's context button shows
 // then, so a waiting queue or a running job is never out of sight just because its card moved.
+//
+// `composer` is Settings' "Live Island": the other way round, the island takes in what the context panel holds, and there
+// is no panel beside the chat.
 import { useSyncExternalStore } from "react";
 import type { StatusPlace } from "../shared/protocol.js";
 import { useMediaQuery } from "./hooks.js";
@@ -71,6 +74,11 @@ export function useStatusInPanel(): boolean {
   const phone = useMediaQuery(PHONE_DOCK_QUERY);
   const place = useSyncExternalStore(subscribe, () => state.place, () => state.place);
   return place === "panel" || (place === "auto" && phone);
+}
+
+/** Whether the island stands in for the context panel (Settings' "Live Island"), on every screen. */
+export function useLiveIsland(): boolean {
+  return useSyncExternalStore(subscribe, () => state.place, () => state.place) === "composer";
 }
 
 /** The panel's slot for this chat while it shows its cards, else null. */

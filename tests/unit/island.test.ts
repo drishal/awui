@@ -5,7 +5,7 @@ import type { DelegatedTaskView, TodoItem } from "../../src/shared/protocol.js";
 const git: IslandInput["git"] = { branch: "main", head: "abc", files: [], more: 0, counts: { conflicts: 0 } as NonNullable<IslandInput["git"]>["counts"], operation: null } as unknown as IslandInput["git"];
 const idle: IslandInput = {
   asking: false, working: false, notice: null, lost: false, queue: { steering: [], followUp: [] }, chain: [], chainPaused: null,
-  jobs: null, background: [], tasks: [], todos: [], recap: null, git, env: false,
+  jobs: null, background: [], tasks: [], todos: [], recap: null, git, env: false, panel: null,
 };
 const todo = (text: string, status: string): TodoItem => ({ text, status }) as TodoItem;
 const task = (id: string, extra: Partial<DelegatedTaskView> = {}): DelegatedTaskView => ({ id, title: `Task ${id}`, state: "running", ...extra }) as DelegatedTaskView;
@@ -54,6 +54,36 @@ describe("what the island says", () => {
   it("offers only the sections that hold something, in one order", () => {
     expect(islandSections(idle)).toEqual(["git"]);
     expect(islandSections({ ...idle, todos: plan, queue: { steering: [], followUp: ["next"] } })).toEqual(["queue", "plan", "git"]);
+  });
+});
+
+describe("Live Island: standing in for the Active work panel", () => {
+  const panel = (extra: Partial<NonNullable<IslandInput["panel"]>> = {}): NonNullable<IslandInput["panel"]> => ({ more: 0, sides: [], percent: 12.4, ...extra });
+  const side = (status: string, title = "Try the other way") => ({ id: "s1", title, status }) as NonNullable<IslandInput["panel"]>["sides"][number];
+
+  it("always has the Context section, last, and only there", () => {
+    expect(islandSections(idle)).toEqual(["git"]);
+    expect(islandSections({ ...idle, panel: panel() })).toEqual(["git", "context"]);
+    expect(islandNotes({ ...idle, git: null, panel: panel() })).toMatchObject([{ id: "context", mark: "context", detail: "12% used" }]);
+    expect(islandNotes({ ...idle, git: null, panel: panel({ percent: null }) })[0]).toMatchObject({ detail: "Usage not reported" });
+  });
+
+  it("opens Activity for rows only the panel had", () => {
+    expect(islandSections({ ...idle, panel: panel({ more: 2 }) })).toEqual(["activity", "git", "context"]);
+  });
+
+  it("leaves a roomy context to the composer's own ring, and puts a filling one in the bubble", () => {
+    expect(islandBubble(islandNotes({ ...idle, panel: panel() }))).toBeNull();
+    expect(islandBubble(islandNotes({ ...idle, panel: panel({ percent: 80 }) }))).toMatchObject({ id: "context", mark: "full", short: "80%" });
+    expect(islandEvent({ ...idle, panel: panel({ percent: 79 }) }, { ...idle, panel: panel({ percent: 81 }) })).toMatchObject({ label: "Context is filling up", detail: "81% used" });
+    expect(islandEvent({ ...idle, panel: panel({ percent: 81 }) }, { ...idle, panel: panel({ percent: 90 }) })).toBeNull();
+    expect(islandEvent(idle, { ...idle, panel: panel({ percent: 90 }) })).toBeNull();
+  });
+
+  it("names a side chat that needs you, and counts a running one as an agent", () => {
+    expect(islandNotes({ ...idle, panel: panel({ more: 1, sides: [side("needs_attention")] }) })[0]).toMatchObject({ mark: "ask", label: "Try the other way needs you" });
+    expect(islandNotes({ ...idle, panel: panel({ more: 1, sides: [side("running")] }) })[0]).toMatchObject({ id: "workers", label: "Try the other way" });
+    expect(ids({ ...idle, panel: panel({ more: 1, sides: [side("done")] }) })).toEqual(["git", "context"]);
   });
 });
 
