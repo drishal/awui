@@ -88,7 +88,7 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     let island = crate::island_ui::view(s);
     let has_island = island.is_some();
     if let Some(island) = island {
-        dock = dock.child(island).child(el().h(6.0));
+        dock = dock.child(island);
     }
     // A project's environment that waits for a word from the person asks for it in the open, not inside the island.
     if !status_in_panel(s) && let Some(note) = crate::git_panel_ui::direnv_note(s) {
@@ -156,6 +156,7 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
 fn dock_rows(s: &State, island: bool) -> Vec<(String, bool)> {
     let mut rows = vec![
         ("status-island".into(), island),
+        (format!("island-row-{:?}", crate::island_ui::row_moving(s)), true),
         ("direnv-note".into(), !status_in_panel(s) && crate::git_panel_ui::direnv_note(s).is_some()),
         ("approvals".into(), s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty()),
         ("limit-recovery".into(), limit_card(s).is_some()),

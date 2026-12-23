@@ -544,8 +544,8 @@ fn composer_chips_settle_in_as_the_web_frame_by_frame() {
     }
 }
 
-/// The status island against the web (`motion.css`'s `stack-grow`): it fades in where it belongs over 0.18 s on
-/// `--ease-out`, never rising, and a prompt queued while its queue is open fades in alone on the same clock.
+/// The status island against the web: it wells up from the dock's edge at half its size while it fades in over
+/// 0.18 s on `--ease-out`, its foot staying where it belongs, and a prompt queued while its queue is open fades in alone on the same clock.
 pub(crate) fn stack_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     let mut out = Vec::new();
     let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
@@ -554,10 +554,15 @@ pub(crate) fn stack_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)>
     rt.frame(FRAME);
     // A run is going, so the queue waits (an idle chat sends it at once).
     rt.update(|s, _| { s.working = true; s.queue.follow_up.push("then the docs".into()); s.queued = crate::queue_ui::rows(&s.queue); });
-    let island = shots(rt, "status-island", 40);
+    let mut boxes = Vec::new();
+    let island: Vec<Option<Shot>> = (0..40).map(|_| {
+        rt.frame(FRAME);
+        rt.presented("status-island").map(|(r, o)| { boxes.push(r); Shot { x: r[0], y: r[1], w: r[2], opacity: o } })
+    }).collect();
     settle(rt);
     let rest = rt.presented("status-island").expect("the island stands").0;
-    add("island y", table("island: y - rest", &island, |_| 0.0, |s| s.y - rest[1]));
+    assert!(boxes[0][2] < rest[2] * 0.75 && boxes.iter().any(|r| r[2] > rest[2] * 0.75 && r[2] < rest[2] * 0.95), "it wells up: {boxes:?}");
+    assert!(boxes.iter().all(|r| (r[1] + r[3] - rest[1] - rest[3]).abs() < 0.05), "from its foot: {boxes:?}");
     add("island opacity", table("island: opacity", &island, grow, |s| s.opacity));
     rt.update(|s, _| s.island.open = true);
     settle(rt);

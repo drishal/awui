@@ -201,3 +201,117 @@ fn a_section_change_keeps_the_island_where_it_stands() {
     }
     assert_eq!(rt.state.island.picked, Some(Section::Activity));
 }
+
+/// Runs the window's clock for the island and for what it opened.
+fn tick(rt: &mut Runtime<State>, t: &mut f64) {
+    *t += FRAME;
+    let now = *t;
+    rt.update(move |s, tx| {
+        s.now = now;
+        crate::island_ui::poll(s, now, tx);
+        crate::git_panel_ui::pour(s, now, tx);
+    });
+    rt.frame(FRAME);
+}
+
+#[test]
+fn the_git_panel_pours_out_of_the_row_that_was_pressed_and_back_into_the_pill() {
+    let mut rt = runtime(Some(Section::Git), (1280.0, 800.0));
+    rt.poll = None;
+    let mut t = 100.0;
+    let pressed = rect(&rt, "git-row");
+    rt.click("git-row");
+    let mut widths = Vec::new();
+    for _ in 0..50 {
+        tick(&mut rt, &mut t);
+        if let Some((r, ..)) = rt.presented("sheet-shell") {
+            if widths.is_empty() { assert!((r[1] + r[3] - pressed[1] - pressed[3]).abs() < 40.0 && r[3] < 140.0, "it starts where it was pressed: {pressed:?} {r:?}"); }
+            widths.push(r[2]);
+        }
+    }
+    assert!(widths.len() > 10, "it grows over many frames: {widths:?}");
+    let card = rect(&rt, "git-room");
+    assert!(!drawn(&rt, "sheet-shell") && card[3] > 300.0, "and lands as an ordinary card: {card:?}");
+    let pill = rect(&rt, "island");
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+    let mut last = card;
+    let mut frames = 0;
+    for _ in 0..40 {
+        tick(&mut rt, &mut t);
+        if let Some((r, ..)) = rt.presented("sheet-shell") { last = r; frames += 1; }
+    }
+    assert!(frames > 8, "it goes back over many frames");
+    assert!((last[0] + last[2] / 2.0 - pill[0] - pill[2] / 2.0).abs() < 12.0 && last[3] < 80.0, "into the pill: {pill:?} {last:?}");
+    assert!(!rt.state.git_ui.open && !drawn(&rt, "git-room"));
+}
+
+#[test]
+fn reduced_motion_opens_and_shuts_the_git_panel_at_once() {
+    let mut rt = runtime(Some(Section::Git), (1280.0, 800.0));
+    rt.poll = None;
+    rt.set_system_reduced_motion(true);
+    rt.update(|s, _| s.reduced = true);
+    rt.frame(FRAME);
+    let mut t = 100.0;
+    rt.click("git-row");
+    for _ in 0..2 { tick(&mut rt, &mut t); }
+    assert!(!drawn(&rt, "sheet-shell") && rect(&rt, "git-room")[3] > 300.0);
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+    tick(&mut rt, &mut t);
+    assert!(!rt.state.git_ui.open && !drawn(&rt, "sheet-shell"), "no way back is drawn");
+    for _ in 0..12 { tick(&mut rt, &mut t); }
+    assert!(!drawn(&rt, "git-room"));
+}
+
+#[test]
+fn a_section_that_empties_gives_way_to_the_next_and_the_island_stays_open() {
+    let mut rt = runtime(Some(Section::Queue), (1280.0, 800.0));
+    rt.poll = None;
+    let mut t = 100.0;
+    rt.update(|s, _| s.island.dirty = true);
+    tick(&mut rt, &mut t);
+    rt.update(|s, _| { s.queued.clear(); s.island.dirty = true; });
+    let foot = |r: [f32; 4]| r[1] + r[3];
+    let before = rect(&rt, "island");
+    for _ in 0..90 {
+        tick(&mut rt, &mut t);
+        let now = rect(&rt, "island");
+        assert!((foot(now) - foot(before)).abs() < 1.0, "{before:?} {now:?}");
+    }
+    assert!(rt.state.island.open && rt.state.island.trip == crate::island_ui::Trip::Turn);
+    assert!(drawn(&rt, "island-section-Plan") && !drawn(&rt, "island-section-Queue"));
+}
+
+#[test]
+fn an_island_with_nothing_to_say_closes_its_row_and_opens_it_again() {
+    let mut rt = runtime(None, (1280.0, 800.0));
+    rt.poll = None;
+    let mut t = 100.0;
+    rt.update(|s, _| s.island.dirty = true);
+    tick(&mut rt, &mut t);
+    let full = rect(&rt, "dock")[3];
+    rt.update(|s, _| {
+        if let Some(session) = &mut s.session {
+            session.value["delegated"] = serde_json::json!([]);
+            session.value["queue"] = serde_json::json!({"steering": [], "followUp": []});
+        }
+        s.chat_items.clear();
+        s.queued.clear();
+        s.todos.clear();
+        s.jobs = None;
+        s.git_ui.reading = None;
+        s.island.dirty = true;
+    });
+    let mut heights = Vec::new();
+    for _ in 0..40 { tick(&mut rt, &mut t); heights.push(rect(&rt, "dock")[3]); }
+    assert!(!drawn(&rt, "island") && !drawn(&rt, "island-row"), "{}", label(&rt, "island-pill"));
+    let shut = *heights.last().unwrap();
+    assert!((full - shut - 38.0).abs() < 0.5, "{full} {shut}");
+    assert!(heights.iter().filter(|h| **h < full - 1.0 && **h > shut + 1.0).count() > 5, "the row closes rather than going: {heights:?}");
+    assert!(heights.windows(2).all(|pair| pair[1] <= pair[0] + 0.1), "and only ever closes: {heights:?}");
+    rt.update(|s, _| { crate::island_ui::scene(s, None); s.island.dirty = true; });
+    heights.clear();
+    for _ in 0..40 { tick(&mut rt, &mut t); heights.push(rect(&rt, "dock")[3]); }
+    assert!(drawn(&rt, "island") && (heights.last().unwrap() - full).abs() < 0.5);
+    assert!(heights.iter().filter(|h| **h < full - 1.0 && **h > shut + 1.0).count() > 5, "{heights:?}");
+}

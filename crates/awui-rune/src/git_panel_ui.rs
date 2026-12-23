@@ -42,6 +42,8 @@ pub struct GitUi {
     pub at: f64,
     /// The panel stands open.
     pub open: bool,
+    /// How it comes out of what was pressed, and goes back.
+    pub pour: crate::sheet_pour::SheetPour,
     /// The commit message field.
     pub message: TextEdit,
     /// "read", "stage", "unstage" or "commit" while a call is out.
@@ -62,7 +64,7 @@ pub struct GitUi {
 
 impl Default for GitUi {
     fn default() -> Self {
-        GitUi { reading: None, chat_id: String::new(), at: 0.0, open: false, message: TextEdit::new(""), busy: None, error: None, diffs: HashMap::new(), was_working: false, direnv_busy: false, direnv_error: None, direnv_dismissed: None, seq: 0, rx: None }
+        GitUi { reading: None, chat_id: String::new(), at: 0.0, open: false, pour: Default::default(), message: TextEdit::new(""), busy: None, error: None, diffs: HashMap::new(), was_working: false, direnv_busy: false, direnv_error: None, direnv_dismissed: None, seq: 0, rx: None }
     }
 }
 
@@ -190,6 +192,7 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
         s.git_ui.at = 0.0;
         s.git_ui.diffs.clear();
         s.git_ui.open = false;
+        s.git_ui.pour = Default::default();
         s.git_ui.direnv_busy = false;
         s.git_ui.direnv_error = None;
         s.git_ui.direnv_dismissed = None;
@@ -381,8 +384,10 @@ pub fn git_row(s: &State) -> Option<El> {
             .focusable(true)
             .hover(t.hover())
             .on_press(|st: &mut State| {
+                // Its island shuts behind it, so it goes back into the pill; the panel's row stays where it is.
+                let to = if crate::composer_ui::status_in_panel(st) { "git-row" } else { "island" };
                 st.island.close();
-                st.git_ui.open = true;
+                open_from(st, "git-row", to);
             })
             .children(words_of(s, git, true, tight || crate::ui::narrow()))
             .child(icon("git-open", icons::CHEVRON_RIGHT, 13.0, t.muted)),
@@ -473,10 +478,31 @@ fn small_button(s: &State, key: &str, label: String, ghost: bool, enabled: bool,
     crate::ripple::on(b, key, 8.0, s.theme.text, 0.12)
 }
 
+fn still(s: &State) -> bool { s.reduced_motion() || !crate::appearance_ui::liquid(s) }
+
+/// Open the panel out of the part that was pressed (`from`), to go back into `to`.
+pub(crate) fn open_from(s: &mut State, from: &'static str, to: &'static str) {
+    s.git_ui.open = true;
+    s.git_ui.pour = crate::sheet_pour::SheetPour::out_of(from, to, still(s));
+}
+
+fn close(s: &mut State) {
+    if !s.git_ui.open { return; }
+    let (now, still) = (s.now, still(s));
+    s.git_ui.open = false;
+    s.git_ui.pour.shut(crate::dialog::RADIUS, now, still);
+}
+
+/// The panel's pour, once a frame.
+pub fn pour(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
+    let still = still(s);
+    s.git_ui.pour.tick(now, still, tx)
+}
+
 /// The panel (`GitPanel`): facts, the write row, and every changed file by group, each opening
 /// to its diff against HEAD. Drawn as the shared dialog shell over the dock's layer.
 pub fn dialog(s: &State) -> Option<El> {
-    if !s.git_ui.open {
+    if !s.git_ui.open && !s.git_ui.pour.leaving() {
         return None;
     }
     let git = s.git_ui.status()?;
@@ -582,7 +608,7 @@ pub fn dialog(s: &State) -> Option<El> {
         body = body.child(text(format!("and {} more files", awui_view::words::js_number_to_string(git.more))).font(theme::small()).color(t.muted));
     }
     let width = (window.0 - 24.0).min(720.0).max(280.0);
-    Some(crate::dialog::shell(s, "git", "Git", width, window, |st: &mut State| st.git_ui.open = false, body))
+    Some(crate::dialog::shell_poured(s, "git", "Git", width, window, close, body, &s.git_ui.pour))
 }
 
 fn file_row(s: &State, path: &str, entry: &awui_view::git_words::GroupedFile) -> El {

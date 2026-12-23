@@ -246,6 +246,7 @@ mod completion;
 mod gesture_motion;
 mod indicator;
 mod island_ui;
+mod sheet_pour;
 mod image_store;
 #[cfg(test)]
 mod image_tests;
@@ -4055,6 +4056,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if render_ui::tick(s) { changed = true; }
     if git_panel_ui::poll(s, tx) { changed = true; s.island.dirty = true; }
     if island_ui::poll(s, t, tx) { changed = true; }
+    if git_panel_ui::pour(s, t, tx) { changed = true; }
     if s.render_ui.waiting() || s.render_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     if let Some(rx) = &s.github_rx {
         match rx.try_recv() {
@@ -6976,6 +6978,8 @@ fn main() {
             ("island-queue", |s| island_ui::scene(s, Some(awui_view::island::Section::Queue))),
             ("island-git", |s| island_ui::scene(s, Some(awui_view::island::Section::Git))),
             ("island-light", |s| { island_ui::scene(s, None); s.set_scheme(true); }),
+            ("island-git-light", |s| { island_ui::scene(s, Some(awui_view::island::Section::Git)); s.set_scheme(true); }),
+            ("island-git-base16", |s| { island_ui::scene(s, Some(awui_view::island::Section::Git)); base16_ocean(s); }),
             ("island-plan-light", |s| { island_ui::scene(s, Some(awui_view::island::Section::Plan)); s.set_scheme(true); }),
             ("island-plan-base16", |s| { island_ui::scene(s, Some(awui_view::island::Section::Plan)); base16_ocean(s); }),
             ("status-todos", |s| crate::composer_ui::scene_todos(s, true)),
