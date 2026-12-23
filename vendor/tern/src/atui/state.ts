@@ -72,8 +72,6 @@ export interface AtuiOptions {
   presets?: Preset[];
   /** Reasoning is expanded by default, like pi's neat-render; false starts it folded. */
   showThoughts?: boolean;
-  /** Tell the desktop (a terminal notification) that a background session finished or asks; none in tests. */
-  notify?: (title: string, body: string) => void;
   /** false (--no-herdr): in a herdr pane, report nothing to herdr (main.tsx does the reporting). */
   herdr?: boolean;
 }
@@ -233,7 +231,7 @@ export function createAtui(server: Server, opts: AtuiOptions) {
   const toastTimers = new Set<ReturnType<typeof setTimeout>>();
   const dismissToast = (id: number) => setToasts((list) => list.filter((x) => x.id !== id));
 
-  /** A background session finished, failed, or asks: a toast, and the desktop's own notification. */
+  /** A background session finished, failed, or asks: a toast. */
   const announce = (news: News[]) => {
     for (const n of news) {
       const toast = { ...n, id: ++toastId };
@@ -243,7 +241,6 @@ export function createAtui(server: Server, opts: AtuiOptions) {
         dismissToast(toast.id);
       }, TOAST_MS);
       toastTimers.add(timer);
-      opts.notify?.(n.kind === "asking" ? "Needs you" : n.kind === "failed" ? "Failed" : "Done", n.title);
     }
   };
 
@@ -251,9 +248,11 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     try {
       const ws = workspace();
       const next = await server.call<SessionsOverview>(`/api/sessions${ws ? `?path=${encodeURIComponent(ws.path)}` : ""}`);
-      announce(newsBetween(lastSessions, next.sessions, chat()?.sessionId ?? null));
+      const news = newsBetween(lastSessions, next.sessions, chat()?.sessionId ?? null);
       lastSessions = next.sessions;
       setOverview(next);
+      // After the list it is about: what follows the news checks it against the sessions as they are now.
+      announce(news);
       // A tab not shown whose run just finished gets a mark.
       const busyNow = runningChats(next.sessions);
       const finished = new Set([...busyBefore].filter((id) => !busyNow.has(id) && id !== chat()?.chatId));

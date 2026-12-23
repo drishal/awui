@@ -23,12 +23,12 @@ import { sentPrompts, recallStep, type Recall } from "../web/prompt-history.js";
 import { blanks, matchPrompts, nextBlank, promptGist } from "../web/prompt-blanks.js";
 import type { Atui } from "../atui/state.js";
 import { accentOf } from "../atui/theme.js";
-import { applyMention, ghostCompletion, mentionAt, notifySequence } from "../atui/assist.js";
+import { applyMention, ghostCompletion, mentionAt, type News } from "../atui/assist.js";
 import { optionsOf } from "../atui/requests.js";
 import { isDenial } from "../shared/approval.js";
 import { applyEdit, draftState, editKey, insert, lineStep, moveTo, setText, undo as undoDraft, type Draft, type DraftState } from "./draft.js";
 import { conversation, firstFailedCall, headNode, PAGE_ID, PAGE_KEY, plural, TURN_WINDOW } from "./view.js";
-import { CLEAR_STATUS, programStatus } from "./status.js";
+import { clearSession, CLEAR_STATUS, newsStands, programStatus, sessionReport } from "./status.js";
 import { ANSWER_ID, dock, EDITOR_ID, inputReady } from "./dock.js";
 import { AT_CARET, filterItems, groupPalette, menuNode, moveSelection, sessionRows, SHEETS, type Menu, type MenuItem, type MenuKind } from "./overlays.js";
 import { stepRange, USAGE_SCROLL_ID, usageNode, type UsageScreen } from "./usage.js";
@@ -101,9 +101,6 @@ const LEADER: Array<{ key: string; label: string }> = [
   { key: "d", label: "Review changes" },
   { key: "q", label: "Quit" },
 ];
-
-/** How long a background chat's toast waits for the terminal notification of the same news to be shown first. */
-const NOTICE_AFTER_OSC_MS = 400;
 
 /** How long a key that was a command stays in the composer before it is taken back: long enough for Tern to draw one frame of it. */
 const GIVE_BACK_MS = 34;
@@ -345,6 +342,24 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       opts.write(report);
     });
     onCleanup(() => opts.write(CLEAR_STATUS));
+
+    // The sessions not shown: each one's news as a record of its own, taken back once it is opened, answered, or running again.
+    const told = new Map<string, News["kind"]>();
+    let lastNews = 0;
+    createEffect(() => {
+      for (const t of app.toasts()) {
+        if (t.id <= lastNews) continue;
+        lastNews = t.id;
+        told.set(t.sessionId, t.kind);
+        opts.write(sessionReport({ ...t, title: plainTitle(t.title) }));
+      }
+      const sessions = app.overview().sessions;
+      for (const [id, kind] of told) {
+        if (newsStands(kind, sessions.find((s) => s.id === id), app.chat()?.sessionId === id)) continue;
+        told.delete(id);
+        opts.write(clearSession(id));
+      }
+    });
 
     // ---- the composer's menus: / and $ and # at the start, @ at the end -------------------
     const caretKind = createMemo((): MenuKind | null => {
@@ -1427,17 +1442,12 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
               if (s) void app.openSession(s);
               else if (t.chatId) void app.openChat(t.chatId);
             };
-            // A moment after the terminal notification the same news sends (notifySequence): Tern shows that one as
-            // a toast too, and the later toast replaces the earlier, so this one, with its button, is what stays.
-            setTimeout(() => {
-              if (closed) return;
-              say(`${t.kind === "asking" ? "Needs you" : t.kind === "failed" ? "Failed" : "Done"}: ${plainTitle(t.title)}`, t.kind === "failed" ? "error" : "info", {
-                name: "open",
-                label: t.kind === "asking" ? "Answer" : "Open",
-                key: "o",
-                run: open,
-              });
-            }, NOTICE_AFTER_OSC_MS);
+            say(`${t.kind === "asking" ? "Needs you" : t.kind === "failed" ? "Failed" : "Done"}: ${plainTitle(t.title)}`, t.kind === "failed" ? "error" : "info", {
+              name: "open",
+              label: t.kind === "asking" ? "Answer" : "Open",
+              key: "o",
+              run: open,
+            });
           }
         },
       ),
@@ -2596,5 +2606,3 @@ function noticeToast(n: Notice): Node {
   const hint = n.action ? { sub: `C-x ${n.action.key}: ${n.action.label.toLowerCase()}` } : {};
   return ui.toast({ key: `n${n.n}`, text: n.text, tone, ...hint, ...button });
 }
-
-export const notify = (write: (s: string) => void) => (title: string, body: string) => write(notifySequence(process.env, title, body));

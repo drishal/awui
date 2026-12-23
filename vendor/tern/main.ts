@@ -10,7 +10,7 @@ import type { ThemeInfo } from "./src/shared/protocol.js";
 import { Server } from "./src/atui/client.js";
 import { createAtui, message } from "./src/atui/state.js";
 import { parseTernArgs, TERN_USAGE } from "./src/tern/args.js";
-import { createTernApp, notify } from "./src/tern/app.js";
+import { createTernApp } from "./src/tern/app.js";
 import { DEBUG_LOG_WARNING } from "./src/tern/debug-log.js";
 
 /** Whether Solid runs reactively here: under its server build a memo never updates. */
@@ -44,7 +44,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   const write = (data: string) => void process.stdout.write(data);
   // The server first: a client that cannot reach it says so before taking the pane.
   const theme = await server.call<ThemeInfo>("/api/theme").catch(() => null);
-  const app = createRoot(() => createAtui(server, { ...parsed, notify: notify(write) }));
+  const app = createRoot(() => createAtui(server, parsed));
   try {
     await app.init();
   } catch (error) {

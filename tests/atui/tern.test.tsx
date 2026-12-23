@@ -295,6 +295,20 @@ describe("awui tern", () => {
     expect(states().at(-1)).toBe("clear");
   });
 
+  it("reports a run that ends behind another chat, and takes it back once it is opened", async () => {
+    client = await start();
+    const { tern, app, until, written } = client;
+    const records = () => written.flatMap((w) => [...w.matchAll(/\x1b\]7501;state=(\w+):id=(\w+)/g)].map((m) => ({ state: m[1], id: m[2] })));
+    tern.type("ticking please\r");
+    await until(() => app.chat()?.status === "running" && app.overview().sessions.some((s) => s.id === app.chat()?.sessionId && s.status === "running"), "the run to show in the list");
+    const behind = app.chat()?.chatId as string;
+    app.newChat({ newTab: true });
+    await until(() => records().at(-1)?.state === "done", "the other chat's news", 15_000);
+    await app.openChat(behind);
+    await until(() => records().at(-1)?.state === "clear", "the news to be taken back");
+    expect(records().at(-1)?.id).toBe(records()[0]?.id);
+  }, 30_000);
+
   it("closes the pane without asking, since the run lives on the server", async () => {
     client = await start();
     // `closable` tells Tern closing the pane loses nothing: the chat keeps running on the server.

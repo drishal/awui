@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatState } from "../../src/web/chat-state.js";
-import { programStatus } from "../../vendor/tern/src/tern/status.js";
+import { clearSession, newsStands, programStatus, sessionReport } from "../../vendor/tern/src/tern/status.js";
 
 const chat = (over: Partial<ChatState> = {}): ChatState => ({ chatId: "c", harnessId: "claude", status: "idle", items: [], pending: [], ...over }) as unknown as ChatState;
 /** A report's fields, its message decoded. */
@@ -33,5 +33,23 @@ describe("the Tern pane's program status", () => {
     const { msg } = read(programStatus(chat({ items: answer(`a\x1b\\\x07‮${"é".repeat(400)}`) }), "", true)) as { msg: string };
     expect(msg).toMatch(/^a \\ é+…$/);
     expect(Buffer.byteLength(msg)).toBeLessThanOrEqual(303);
+  });
+
+  it("reports another session's news under an id of its own, and takes back that one", () => {
+    const report = sessionReport({ sessionId: "/home/x/a:b.jsonl", kind: "asking", title: "Fix: the parser" });
+    const { id, title, ...rest } = read(report) as Record<string, string>;
+    expect(rest).toEqual({ state: "blocked", msg: "Needs you" });
+    expect(Buffer.from(title as string, "base64").toString("utf8")).toBe("Fix: the parser");
+    expect(id).toMatch(/^[0-9a-f]{16}$/);
+    expect(read(clearSession("/home/x/a:b.jsonl"))).toEqual({ state: "clear", id });
+  });
+
+  it("keeps a session's news until it is opened, answered, or runs again", () => {
+    expect(newsStands("asking", { asking: true, status: "running" }, false)).toBe(true);
+    expect(newsStands("asking", { asking: false, status: "running" }, false)).toBe(false);
+    expect(newsStands("done", { status: "idle" }, false)).toBe(true);
+    expect(newsStands("done", { status: "running" }, false)).toBe(false);
+    expect(newsStands("done", { status: "idle" }, true)).toBe(false);
+    expect(newsStands("done", undefined, false)).toBe(true);
   });
 });
