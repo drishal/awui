@@ -241,6 +241,8 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   session-state.ts, sidebar-view.ts, recent-view.ts, team.ts   The sidebar's pure models: a row's title, facts and state (its words are the button's
                               `aria-description`, never a native title); which view lists sessions (Recent, Projects, Team) kept per browser; the flat
                               Recent list and its sections; the Team mode (bots, their threads, rooms).
+  model-rows.ts, model-pour.ts, model-flow.ts   The model picker: its filters and what a row says (pure; awui-view's model_rows.rs is Rune's twin, held to one
+                              golden fixture), the panel pouring out of its chip, and the gliding highlight and sliding rows; components/ModelRow.tsx draws a row.
   chapters.ts, turn-spy.ts    Conversation chapters from the genuine prompt turns, and which turn the viewport shows (one scroll listener, shared by the
                               tick rail and the Active work panel's chapters card).
   measure.ts, focus-trap.ts   Placement boxes read through a control's press scale (`boxOf`); what is focusable in one surface and how Tab wraps at its ends

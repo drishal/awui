@@ -46,7 +46,11 @@ test("the model picker bounds a long id, reasoning label and provider heading", 
   const row = page.locator(".model-option").filter({ hasText: "very-long-reasoning" });
   await expect(row).toBeVisible();
   expect(await row.evaluate(textOutside)).toEqual([]);
-  await expect(row.locator(".model-id")).toHaveJSProperty("clientWidth", 0);
+  // The id is said once, under the list, for the row under the highlight; a long one is cut there.
+  await row.hover();
+  const foot = page.locator(".model-foot");
+  await expect(foot).toContainText("very-long-reasoning");
+  expect(await foot.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   const heading = page.locator(".model-group-head").first();
   expect(await heading.evaluate(textOutside)).toEqual([]);
   expect((await row.locator(".model-name").boundingBox())?.width).toBeGreaterThan(100);

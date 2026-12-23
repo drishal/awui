@@ -1,0 +1,645 @@
+/* ---- model picker's panel (ModelPicker.tsx, ModelRow.tsx) -------------------------
+   Everything only the model picker draws, under `.model-panel`: `.model-pop`, `.model-search`, `.model-list` and
+   `.model-option` are also the theme menu's, the command palette's and the effort menu's (model-picker.css).
+   Four things hold it together: every row is the same columns, one highlight glides between them (model-flow.ts),
+   the panel pours out of its chip (model-pour.ts), and colour is kept for the family marks and the accent. */
+
+.model-panel {
+  --row-pad: 8px;
+  /* Over the status island, which stands on the composer too. */
+  z-index: 41;
+  overflow: visible;
+  /* Solid, where other menus frost: a list this long is read, and its headings stick over rows in the same material. */
+  background: var(--dock-face);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  /* The face comes back in one frame when the pour ends: a fade there would show the page through the rows. */
+  transition: none;
+}
+
+/* The face while it pours: one bare surface in the panel's own material, under the words. The panel keeps its place
+   and its size and takes its face off for as long. */
+.model-shell {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  contain: strict;
+  background: var(--dock-face);
+  box-shadow: var(--glass-rim), var(--shadow-float), 0 0 0 1px var(--hairline-strong);
+  will-change: transform, width, height;
+}
+
+.model-panel[data-pouring] {
+  background: transparent;
+  box-shadow: none;
+}
+
+.model-panel[data-pouring]::before {
+  opacity: 0;
+}
+
+.model-panel[data-pouring] > .model-shell {
+  display: block;
+  /* A strict box would cut its own float shadow away; it holds nothing to paint. */
+  contain: layout size style;
+}
+
+/* The words, cut to the panel's corners at rest and to the surface while it pours. */
+.model-body {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+/* ---- search row ---- */
+
+.model-panel .model-search {
+  height: 48px;
+  padding: 0 8px 0 14px;
+  gap: 8px;
+}
+
+/* One hairline that takes the accent: the search is focused for as long as the panel is open. */
+.model-panel .model-search:focus-within {
+  box-shadow: none;
+}
+
+.model-panel .model-search > .icon {
+  flex: none;
+}
+
+.model-panel .model-search input {
+  height: 100%;
+  font-weight: 500;
+}
+
+.model-panel .model-search input::placeholder {
+  font-weight: 400;
+}
+
+.model-count {
+  flex: none;
+  margin-right: 4px;
+  color: var(--muted-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The mode toggle: a quiet control in the search row that says which list is shown. */
+.model-compare-toggle {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.model-compare-toggle.is-on {
+  background: var(--active);
+  color: var(--text);
+}
+
+.model-panel .model-search .model-refresh {
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  border-radius: var(--r-control);
+}
+
+.model-search .model-refresh:disabled {
+  opacity: 0.55;
+}
+
+/* ---- what is in use, and the filters ---- */
+
+.model-now {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 32px;
+  padding: 0 8px 0 16px;
+}
+
+.model-current {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted-text);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.model-current > strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* How many models are hidden, and the switch that shows them. */
+.model-hidden-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  margin-left: auto;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--muted-text);
+  font-size: 12px;
+}
+
+/* One row of filters that scrolls sideways and fades at the edge it runs past. */
+.model-filters {
+  position: relative;
+  display: flex;
+  flex: none;
+  gap: 2px;
+  height: 36px;
+  padding: 0 12px 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to right, transparent, var(--text) 12px, var(--text) calc(100% - 28px), transparent);
+}
+
+.model-filter {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--muted-text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.model-filter > span {
+  margin-left: 3px;
+  color: var(--muted-text);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.model-filter.is-on {
+  color: var(--text);
+}
+
+.sliding-indicator.model-filter-face {
+  position: absolute;
+  top: 0;
+  height: 28px;
+  border-radius: var(--r-control);
+  background: var(--active);
+}
+
+.model-compare-toggle,
+.model-hidden-toggle,
+.model-filter {
+  transition:
+    background-color var(--dur-hover) var(--ease-out),
+    color var(--dur-hover) var(--ease-out),
+    transform var(--dur-press) var(--spring-press);
+}
+
+.model-compare-toggle:hover:not(.is-on),
+.model-hidden-toggle:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.model-filter:hover {
+  color: var(--text);
+}
+
+.model-compare-toggle:active,
+.model-hidden-toggle:active,
+.model-filter:active {
+  transform: scale(var(--pill-press));
+}
+
+/* ---- the list ---- */
+
+.model-panel .model-list {
+  position: relative;
+  /* A search holds the height it began at (`--model-list-h`), so the panel does not jump as rows come and go. */
+  flex: 1 1 var(--model-list-h, auto);
+  padding: 0 6px 6px;
+  border-top: 1px solid var(--hairline);
+  scroll-padding-top: 28px;
+}
+
+/* A quiet heading in the panel's own material: what scrolls under it must not show through. */
+.model-panel .model-group-head {
+  z-index: 2;
+  align-items: center;
+  height: 28px;
+  margin: 0 -6px;
+  padding: 4px 16px 0;
+  background: var(--dock-face);
+  color: var(--muted-text);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.model-panel .model-group-head > span:last-child {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The one highlight: it glides from row to row, and arrives when it has far to go. */
+.model-face {
+  position: absolute;
+  top: 0;
+  right: 6px;
+  left: 6px;
+  border-radius: var(--r-sm);
+  background: var(--active);
+  pointer-events: none;
+  transition:
+    transform var(--dur-enter) var(--ease-out),
+    height var(--dur-enter) var(--ease-out);
+}
+
+.model-face.is-placing {
+  transition: none;
+}
+
+.model-face::before {
+  content: "";
+  position: absolute;
+  inset: 9px auto 9px 0;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+}
+
+/* Mark, name, level, vision or Hide, check or star: the same five columns in every row. */
+.model-panel .model-option {
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto 24px 24px;
+  column-gap: 8px;
+  min-height: 38px;
+  padding: 0 var(--row-pad) 0 10px;
+  background: none;
+}
+
+.model-panel .model-option::before {
+  display: none;
+}
+
+.model-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--mark) 16%, transparent);
+  color: color-mix(in srgb, var(--mark) 82%, var(--text));
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.model-mark > .harness-mark {
+  background: currentColor;
+}
+
+/* The mask paints the glyph; the source picture is not drawn. */
+.model-mark > .harness-mark > img {
+  display: block;
+  opacity: 0;
+}
+
+.model-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.model-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  transition: color var(--dur-hover) var(--ease-out);
+}
+
+.model-option.is-active .model-name,
+.model-option.is-current .model-name {
+  color: var(--text);
+}
+
+.model-option.is-current .model-name {
+  font-weight: 600;
+}
+
+/* What the search found in the name. */
+.model-hit {
+  color: var(--accent);
+}
+
+.model-from {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The model's reasoning ceiling, in one word down one column: quiet grey, not a pill in the effort hue, where it read
+   as the level in force. */
+.model-tag {
+  grid-column: 3;
+  color: var(--muted-text);
+  font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.model-tag > [data-word]::before {
+  content: attr(data-word);
+}
+
+.model-option.is-add {
+  grid-template-columns: 24px auto minmax(0, 1fr) 24px;
+}
+
+.model-option.is-add .model-tag {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-sees,
+.model-row-actions > .model-hide {
+  grid-area: 1 / 4;
+}
+
+.model-sees {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-text);
+  opacity: 0.75;
+  transition: opacity var(--dur-hover) var(--ease-out);
+}
+
+/* The star and Hide take the places of the check and the vision mark while the row is pointed at, so a resting row has
+   no holes in it. A favorite's star stays, unless the check is there. They never pick the row. */
+.model-row-actions {
+  display: contents;
+}
+
+.model-row-actions > .model-fav {
+  grid-row: 1;
+  grid-column: 5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-text);
+  opacity: 0;
+  transition:
+    opacity var(--dur-hover) var(--ease-out),
+    background-color var(--dur-hover) var(--ease-out),
+    color var(--dur-hover) var(--ease-out),
+    transform var(--dur-press) var(--spring-press);
+}
+
+.model-row-actions > .model-fav.model-hide {
+  grid-column: 4;
+}
+
+.model-option.is-active .model-row-actions > .model-fav,
+.model-group.is-hidden .model-row-actions > .model-hide,
+.model-option:not(.is-current) > .model-row-actions > .model-fav.is-fav {
+  opacity: 1;
+}
+
+.model-option.is-active:has(.model-hide) .model-sees,
+.model-group.is-hidden .model-sees,
+.model-option.is-active > .model-row-actions + .model-check {
+  opacity: 0;
+}
+
+.model-row-actions > .model-fav:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.model-row-actions > .model-fav:active {
+  transform: scale(var(--pill-press));
+}
+
+.model-row-actions > .model-fav.is-fav {
+  color: var(--accent);
+}
+
+.model-check {
+  grid-column: -2 / -1;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  color: var(--accent);
+  pointer-events: none;
+  transition: opacity var(--dur-hover) var(--ease-out);
+}
+
+/* A hidden model shown again reads as set aside. */
+.model-group.is-hidden .model-name {
+  color: var(--muted-text);
+}
+
+.model-group.is-hidden .model-mark {
+  opacity: 0.55;
+}
+
+/* A compare row states the model's declared facts under its name, in the name's own column. */
+.model-panel .model-option.is-compare {
+  grid-template-columns: 24px minmax(0, 1fr) 24px;
+  min-height: 54px;
+}
+
+.is-compare > .model-title {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 1px 8px;
+}
+
+.model-caps {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 12px;
+  min-width: 0;
+  color: var(--muted-text);
+  font-size: 12px;
+}
+
+.model-cap {
+  flex: none;
+  white-space: nowrap;
+}
+
+.model-cap:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.is-compare .model-row-actions > .model-fav {
+  grid-column: 3;
+}
+
+/* ---- the foot: the highlighted model, in full ---- */
+
+.model-foot {
+  flex: none;
+  height: 36px;
+  padding: 0 16px;
+  border-top: 1px solid var(--hairline);
+  color: var(--muted-text);
+  font-size: 12px;
+}
+
+.model-foot-words {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 100%;
+  animation: model-foot-in var(--dur-enter) var(--ease-out);
+}
+
+@keyframes model-foot-in {
+  from {
+    opacity: 0.35;
+    transform: translateY(0.35em);
+  }
+}
+
+.model-foot-key {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-foot-fact {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.model-panel .model-empty > p {
+  margin: 0 0 10px;
+}
+
+.model-note {
+  margin: 8px 16px;
+  color: var(--danger);
+  font-size: 12px;
+  animation: settle-in var(--dur-enter) var(--ease-out);
+}
+
+/* ---- touch, and a phone's sheet ---- */
+
+@media (pointer: coarse) {
+  .model-panel .model-option {
+    min-height: 44px;
+  }
+
+  .model-compare-toggle,
+  .model-panel .model-search .model-refresh {
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .model-hidden-toggle {
+    height: 34px;
+  }
+
+  .model-filters {
+    height: 44px;
+  }
+
+  .model-filter,
+  .sliding-indicator.model-filter-face {
+    height: 36px;
+  }
+}
+
+/* No pointer to point with: the controls stay in view, so Hide keeps the column and the vision mark steps out. */
+@media (hover: none) {
+  .model-row-actions > .model-fav {
+    opacity: 0.6;
+  }
+
+  .model-option:has(.model-hide) > .model-sees {
+    display: none;
+  }
+
+  .model-option.is-current > .model-row-actions > .model-fav:not(.model-hide) {
+    opacity: 0;
+  }
+
+  .model-option.is-active > .model-row-actions + .model-check {
+    opacity: 1;
+  }
+
+  .model-foot {
+    display: none;
+  }
+}
+
+/* The levels under the list keep the panel's own 16 px edge. */
+.model-panel .model-thinking {
+  padding-right: 16px;
+  padding-left: 16px;
+}
