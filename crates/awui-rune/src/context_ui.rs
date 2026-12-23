@@ -288,14 +288,46 @@ pub(crate) fn island_cards(s: &State, shown: &[awui_view::jobs::JobView]) -> Vec
     cards
 }
 
-/// The island's Context section: the chat's computer, its chapters, then the whole usage report on a card per part.
+/// The island's Context section: the chat's computer, its chapters, then the usage.
 pub(crate) fn island_context(s: &State, width: f32) -> Vec<(&'static str, Option<El>)> {
     let chapters = chapters(s);
     vec![
         ("computer", computer_card(s)),
         ("chapters", (chapters.len() >= 3).then(|| chapters_card(s, &chapters, false))),
-        ("usage", Some(crate::context_details::inline(s, width))),
+        ("usage", Some(island_usage(s, width))),
     ]
+}
+
+/// How long the island takes to close over a report that folds.
+const COVERED: rune::Curve = rune::Curve::tween(0.24, rune::Easing::Linear);
+
+/// The panel's own usage row until it is pressed; then the whole report unfolds under it and the island grows with it.
+fn island_usage(s: &State, width: f32) -> El {
+    let t = &s.theme;
+    let Some(data) = crate::context_details::data(s) else { return crate::context_details::inline(s, width) };
+    let open = s.island.report;
+    let chevron = el().key("island-usage-chev").size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN)
+        .child(icon("g", icons::CHEVRON_RIGHT, 13.0, t.muted));
+    // The pie is the panel's 24 px, so the row keeps the panel's icon column on the island's 8 px edge.
+    let head = row_on("island-usage-head".into(), crate::context_details::pie(data, t, 24.0), "Context used", Some(&data.meta()), Some(el().h_full().center().child(chevron)), false, false, t)
+        .px(8.0)
+        .radius(8.0)
+        .center_y()
+        .role("button")
+        .label(format!("Context used, {}", data.meta()))
+        .expanded(open)
+        .focusable(true)
+        .on_press(|s: &mut State| s.island.fold_report());
+    let mut body = col().key("island-usage-body").w_full().clip_rounded(8.0).h(if open { f32::NAN } else { 0.0 }).fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
+    if open {
+        body = body.child(col().key("island-usage-report").w_full()
+            .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
+            // It stays to be read until the surface has closed over it: gone any sooner, an empty box would shrink.
+            .transition_motion(theme::SPRING_ANIM, COVERED)
+            .transition_opacity_motion(theme::ENTER, COVERED)
+            .child(crate::context_details::inline(s, width)));
+    }
+    col().key("island-usage").w_full().child(head).child(body)
 }
 
 /// The whole column: its header, then the stack of cards in a scroller.
