@@ -81,7 +81,7 @@ export class FakeTern {
       // 140 columns is a pane under the sidebar's 150, so it starts folded (its rail in the layer); the sidebar's own
       // test widens the pane with a resize.
       this.#reply(
-        `${ESC}_tsp;r;${JSON.stringify({ r: "hello", v: 1, term: "tern", ver: "0.8.3", kinds: KINDS, features: ["blobs", "settle", "adopt", "dock", "scroll", "styles", "flow"], apc: 65536, credits: 2, cols: 140, cell: { w: 8, h: 16 }, dark: true, reduceMotion: false, hour12: false })}${ESC}\\`,
+        `${ESC}_tsp;r;${JSON.stringify({ r: "hello", v: 1, term: "tern", ver: "0.8.3", kinds: KINDS, features: ["blobs", "settle", "adopt", "dock", "scroll", "styles", "flow", "tray"], apc: 65536, credits: 2, cols: 140, cell: { w: 8, h: 16 }, dark: true, reduceMotion: false, hour12: false })}${ESC}\\`,
       );
     } else if (verb === "f") this.#frame(body as { sf: string; s: number; ops: unknown[][] });
   }

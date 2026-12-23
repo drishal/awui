@@ -211,7 +211,7 @@ describe("the Tern dock", () => {
   it("moves only the request in the dock's layout transition, and shows a command's key in the editor alone", () => {
     const request = { id: "r", kind: "select", title: "Run it?", options: ["Allow", "Deny"] } as unknown as InteractionRequest;
     const node = dock(dockCx({ pending: [request], todos: [{ text: "a", status: "pending" }] } as Partial<ChatState>, { taken: { text: "1", cursor: 1, anchor: null } }));
-    expect(node.props.transition).toBe("layout");
+    expect(node.children[0]?.props.transition).toBe("layout");
     expect(all(node).filter((n) => n.props.motionKey !== undefined).map((n) => n.props.motionKey)).toEqual(["req"]);
     expect(all(node).find((n) => n.kind === "editor")?.props).toMatchObject({ text: "1", cursor: 1 });
     expect(JSON.stringify(node.toJSON())).not.toContain("send ready");
@@ -305,14 +305,14 @@ describe("the Tern client's typeahead", () => {
 });
 
 describe("the Tern sheet's page and dock", () => {
-  const rule = (css: string, role: string) => css.split("\n").find((line) => line.startsWith(`[data-role='${role}'] {`)) ?? "";
+  const rule = (css: string, role: string) => css.split("\n").find((line) => line.startsWith(`[data-role='${role}']`) && /width: 100%/.test(line)) ?? "";
 
   it("insets the page and the dock from a narrow pane's edge, with the longhands Tern reads", () => {
     for (const width of [null, "wide", "full"] as const) {
       for (const role of ["awui.page", "awui.dock"]) {
         const line = rule(stylesheet(width), role);
-        expect(line).toMatch(/padding-left: (calc\()?clamp\(/);
-        expect(line).toMatch(/padding-right: (calc\()?clamp\(/);
+        expect(line).toMatch(/padding-left: (calc\(\(?)?clamp\(/);
+        expect(line).toMatch(/padding-right: (calc\(\(?)?clamp\(/);
         // Tern drops a declaration it does not know, silently: padding-inline is one it does not.
         expect(line).not.toContain("padding-inline");
       }
