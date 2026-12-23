@@ -7,7 +7,7 @@
 // here, so nothing re-renders to make time pass. Pure apart from the
 // handlers it attaches, which call back into the app: the clock (`now`) and
 // the live phase's wording come in through ConversationCx, never read here.
-import { span, ui, html, type IconName, type Json, type Node, type PropsOf, type Span } from "@stencil-hq/tern";
+import { span, ui, html, type IconName, type Json, type Node, type Span } from "@stencil-hq/tern";
 import { formatFullWhen, formatWhen } from "../web/turn-time.js";
 import { iconStack, scriptLeadChip, toolKind, toolKinds, type ToolKindChip } from "../web/tool-kinds.js";
 import type { AssistantItem, ChatItem, HarnessStatus, JobBlock, JobTone, NoticeItem, RequestItem, SubagentRun, ToolItem, UserItem } from "../shared/protocol.js";
@@ -103,9 +103,9 @@ function promptMeta(prompt: UserItem): Node | null {
 }
 
 /**
- * A phone's long-press menu (`actions.hold`) with the same entries as the right-click one. Tern 0.9.14
- * lists them on a long press and sends the pick as an action event with that name, which the node's
- * onMenu handler of the same name answers; SDK 0.2.0's types predate `hold`, hence the casts above.
+ * A phone's long-press menu (`actions.hold`) with the same entries as the right-click one: Tern lists them on a
+ * long press and sends the pick as an action event with that name, which the node's onMenu handler of the same
+ * name answers.
  */
 export function holdMenu(names: string[]): { actions: { hold: string[] } } {
   return { actions: { hold: names } };
@@ -630,7 +630,7 @@ function promptNode(turn: Turn, prompt: UserItem, cx: ConversationCx): Node {
       onClick: () => cx.on.pick(picked ? null : turn.id),
       onMenu: menu,
       ...holdMenu(Object.keys(menu)),
-    } as PropsOf<"text">),
+    }),
     promptMeta(prompt),
     acts.length > 0 ? ui.row({ key: "acts", role: "awui.prompt-acts" }, acts) : null,
     !prompt.text.trim() && (prompt.imageCount ?? 0) > 0 && !images.some(Boolean) ? ui.text({ key: "n", role: "awui.prompt-meta" }, plural(prompt.imageCount ?? 0, "image")) : null,
@@ -749,7 +749,7 @@ function turnNode(turn: Turn, cx: ConversationCx, latest = true): Node {
   }
 
   const answer = turn.answer;
-  if (answer?.text.trim()) parts.push(ui.md({ key: "answer", role: "awui.reply", stream: answer.streaming, actions: { menu: ["copy"], ...holdMenu(["copy"]).actions } } as PropsOf<"md">, answer.text));
+  if (answer?.text.trim()) parts.push(ui.md({ key: "answer", role: "awui.reply", stream: answer.streaming, actions: { menu: ["copy"], ...holdMenu(["copy"]).actions } }, answer.text));
   // Work the agent did after writing its reply: its own fold below it.
   const after = workAfterSegment(turn);
   if (after) {

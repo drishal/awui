@@ -9,7 +9,7 @@
 // view attached. The keys are atui's: C-k commands, C-x then a letter.
 import { openDebugLog } from "./debug-log.js";
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
-import { blobId, span, ui, html, type Key, type Node, type PropsOf, type Session, type Surface } from "@stencil-hq/tern";
+import { blobId, span, ui, html, type Key, type Node, type Session, type Surface } from "@stencil-hq/tern";
 import { canCopy, cannotCopyReason, handoffBlocked, handoffSource, HANDOFF_LABELS, HANDOFF_SHORT_HINTS, HANDOFF_WRITTEN_CHOOSE, HANDOFF_WRITTEN_ROW, handoffWrittenRow, howFor, limitedHarnessNames, planWriter, writerHarnesses } from "../shared/handoff.js";
 import type { ChatSnapshot, GitDiffSide, GitFileDiff, GitHubCheckView, HarnessStatus, IntegrationRecord, InteractionRequest, ModelInfo, PrStack, RaceSummary, ReviewThread, SavedPrompt, SecondOpinion, SlashCommand, Tour } from "../shared/protocol.js";
 import type { ChatState } from "../web/chat-state.js";
@@ -2541,15 +2541,14 @@ interface Notice {
 }
 
 /**
- * A notice as Tern's toast: a button for what it offers (`action`, `label`, answered by onAction; Tern
- * 0.9.14 draws it and keeps the toast up longer, SDK 0.2.0's ToastProps predate the two) and, as its
- * `sub` line, the C-x key that does the same from the keyboard.
+ * A notice as Tern's toast: a button for what it offers (`action`, `label`, answered by onAction; Tern keeps such
+ * a toast up longer) and, as its `sub` line, the C-x key that does the same from the keyboard.
  */
 function noticeToast(n: Notice): Node {
   const tone = n.tone === "error" ? "error" : n.tone === "success" ? "success" : "info";
   const button = n.action ? { action: n.action.name, label: n.action.label, onAction: { [n.action.name]: n.action.run } } : {};
   const hint = n.action ? { sub: `C-x ${n.action.key}: ${n.action.label.toLowerCase()}` } : {};
-  return ui.toast({ key: `n${n.n}`, text: n.text, tone, ...hint, ...button } as PropsOf<"toast">);
+  return ui.toast({ key: `n${n.n}`, text: n.text, tone, ...hint, ...button });
 }
 
 export const notify = (write: (s: string) => void) => (title: string, body: string) => write(notifySequence(process.env, title, body));
