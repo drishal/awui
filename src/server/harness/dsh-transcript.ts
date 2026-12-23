@@ -282,10 +282,21 @@ export function lastSaid(events: DshEvent[]): number | null {
   return null;
 }
 
+/**
+ * Whether the person said it. DSH files what it tells the model (the runtime
+ * context, the skill catalogue, the time, a finished job) as user messages too,
+ * each naming its source; a row with no source is an older log's prompt.
+ */
+function saidByPerson(event: DshEvent): boolean {
+  if (event.type !== "user/message" || !isObj(event.data)) return false;
+  const kind = isObj(event.data.source) ? event.data.source.kind : undefined;
+  return typeof kind !== "string" || kind === "user";
+}
+
 /** The first human prompt, for a session that has no title yet. */
 export function firstPrompt(events: DshEvent[]): string | null {
   for (const event of events) {
-    if (event.type !== "user/message" || !isObj(event.data)) continue;
+    if (!saidByPerson(event) || !isObj(event.data)) continue;
     const text = textOfContent(event.data.content).trim();
     if (text) return oneLine(text, 80);
   }
@@ -295,7 +306,7 @@ export function firstPrompt(events: DshEvent[]): string | null {
 /** How many conversation messages a log holds (prompts and committed answers). */
 export function messageCount(events: DshEvent[]): number {
   let count = 0;
-  for (const event of events) if (event.type === "user/message" || event.type === "assistant/message") count += 1;
+  for (const event of events) if (saidByPerson(event) || event.type === "assistant/message") count += 1;
   return count;
 }
 
@@ -463,7 +474,7 @@ export function itemsFromEvents(events: DshEvent[]): ChatItem[] {
   let n = 0;
   for (const event of events) {
     if (event.type === "user/message") {
-      if (!isObj(event.data)) continue;
+      if (!isObj(event.data) || !saidByPerson(event)) continue;
       const text = textOfContent(event.data.content);
       const imageCount = imageCountOf(event.data.content);
       if (!text && imageCount === 0) continue;
