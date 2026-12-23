@@ -74,6 +74,8 @@ pub struct IslandUi {
     page: f32,
     /// The section last on show, so one that empties while it is open gives way with the same slide a tab makes.
     shown: Option<Section>,
+    /// The Context section's usage report stands open under its row; a row again each time the section comes up.
+    pub(crate) report: bool,
     /// The pill is held down.
     pub pressed: bool,
     hover: bool,
@@ -112,11 +114,18 @@ impl IslandUi {
         self.open = false;
     }
 
+    /// The usage report unfolds or folds: a trip as long as the surface is tall, so it lands without cutting into the row.
+    pub(crate) fn fold_report(&mut self) {
+        self.trip = Trip::Turn;
+        self.report = !self.report;
+    }
+
     pub(crate) fn open_at(&mut self, section: Section) {
         self.trip = Trip::Open;
         self.page = 0.0;
         self.picked = Some(section);
         self.shown = Some(section);
+        self.report = false;
         self.peek = None;
         self.open = true;
     }
@@ -278,6 +287,7 @@ fn turn(island: &mut IslandUi, before: Section, now: Section) {
     let place = |section| Section::ALL.iter().position(|one| *one == section);
     island.page = if place(now) > place(before) { 1.0 } else { -1.0 };
     island.trip = Trip::Turn;
+    if now == Section::Context { island.report = false; }
 }
 
 fn said(input: &Input) -> String {

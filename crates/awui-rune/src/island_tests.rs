@@ -350,6 +350,34 @@ fn live_island_stands_in_for_the_active_work_panel() {
 }
 
 #[test]
+fn the_usage_report_unfolds_inside_the_island() {
+    let mut rt = runtime(None, (1280.0, 800.0));
+    rt.update(|s, _| { crate::island_ui::scene_panel(s, Section::Context); s.island.dirty = true; });
+    settle(&mut rt);
+    assert!(drawn(&rt, "island-usage-head") && !drawn(&rt, "island-usage-report"), "one row until it is pressed");
+    let (folded, head) = (rect(&rt, "island"), rect(&rt, "island-usage-head"));
+    assert_eq!((head[0] - folded[0], folded[0] + folded[2] - head[0] - head[2]), (4.0, 4.0));
+
+    rt.click("island-usage-head");
+    let (mut t, mut heights) = (100.0, vec![]);
+    for _ in 0..60 { tick(&mut rt, &mut t); heights.push(rect(&rt, "island")[3]); }
+    let open = *heights.last().unwrap();
+    assert!(open > folded[3] + 150.0 && drawn(&rt, "island-usage-report"), "{} {open}", folded[3]);
+    assert!(heights.iter().filter(|h| **h > folded[3] + 2.0 && **h < open - 2.0).count() > 5, "it grows rather than cuts: {heights:?}");
+    assert!((rect(&rt, "island")[1] + open - folded[1] - folded[3]).abs() < 1.0, "from its foot");
+
+    rt.click("island-usage-head");
+    settle(&mut rt);
+    assert!((rect(&rt, "island")[3] - folded[3]).abs() < 0.5 && !drawn(&rt, "island-usage-report"));
+
+    rt.click("island-usage-head");
+    settle(&mut rt);
+    rt.update(|s, _| { s.open_context(); s.open_context(); });
+    settle(&mut rt);
+    assert!(!rt.state.island.report, "and it is a row again the next time it opens");
+}
+
+#[test]
 fn the_active_work_panel_comes_back_as_it_was_when_live_island_is_put_away() {
     use awui_api::StatusPlace::{Auto, Composer};
     let mut rt = runtime(None, (1280.0, 800.0));
