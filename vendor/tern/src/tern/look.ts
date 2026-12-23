@@ -149,7 +149,7 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.page'] { width: 100%; max-width: ${cap(page)}; margin: 0 auto; padding-left: ${GUTTER}; padding-right: ${GUTTER}; font-family: var(--sans); gap: 18px; }
 [data-role='awui.page'] .md { font-family: var(--sans); }
 /* Code stays in the code font inside the reading font's prose, as the web UI's: the rule above reached it too. */
-[data-role='awui.page'] .md code, [data-role='awui.page'] .md pre, [data-role='awui.page'] .md pre * { font-family: var(--tv-font, var(--mono, monospace)); }
+[data-role='awui.page'] .md code, [data-role='awui.page'] .md pre, [data-role='awui.page'] .md pre *, [data-role='awui.page'] .sf-diff-body, [data-role='awui.page'] .sf-diff-body * { font-family: var(--tv-font, var(--mono, monospace)); }
 /*
  * Markdown's headings and code take the pane's ink, as the web UI's do, not the accent and green of the omp
  * theme tokens Tern reads them from (a plan's "## Plan" read as a link).
@@ -236,7 +236,7 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.calls'] .sf-tool-head { margin: 0 !important; padding: 6px 12px !important; border-radius: 0 !important; }
 [data-role='awui.calls'] > :last-child.collapsed .sf-tool-head { border-radius: 0 0 11px 11px !important; }
 [data-role='awui.calls'] > * + * { border-top: 1px solid ${tint(6)}; }
-[data-role^='awui.fold'] > .sf-section-body { margin: 0; padding: 0; border: 0; }
+[data-role^='awui.fold'] > .sf-section-body { margin: 0; padding: 0; border: 0; box-shadow: none; }
 /* One settled call is its own card: its rows with no head, so no hairline over them, and the corners are its own. */
 [data-role='awui.fold-single'] > [data-role='awui.calls'] { border-top: 0; }
 [data-role='awui.fold-single'] [data-role='awui.calls'] > :first-child .sf-tool-head { border-radius: 11px 11px 0 0 !important; }
