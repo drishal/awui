@@ -716,6 +716,9 @@ remaining differences, all known:
 
 - **Pop clip.** The web's `pop-down`/`pop-up` uncovers a menu through a clip that runs 24 px past the box, so its shadow
   shows from the first frame; Rune's clip stops at the box's own edge.
+- **Model panel.** Rune pours the panel out of its chip on the same springs (`picker_pour.rs`) and glides the same
+  highlight, but shuts it with a clip from the bottom edge and an 8 px slide (what has left Rune's tree cannot be
+  sampled), and a search or a filter changes the rows at once, without the web's slide.
 - **Sibling menu glide.** The web glides a menu across to a sibling trigger over 260 ms; Rune closes one and opens the other.
 - **Group arrival.** `:--batch-delay` is the user-initiated Group by project entrance's optional paint delay: 20 ms per revealed entry, limited to four, with no waiting mount or focus. Existing `settle-in`’s timing covers the initial 60 ms as well. Reduced motion drops the arrival entirely in both surfaces.
 - **Presence phase.** A Rune transition's clock starts at the commit that handled the input, one frame before the

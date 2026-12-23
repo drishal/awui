@@ -93,7 +93,7 @@ mod dialog_field_geometry_tests {
     }
 
     #[test]
-    fn the_model_current_line_names_the_model_at_one_12px_line() {
+    fn the_model_current_line_names_the_model_after_a_quiet_word() {
         let mut s = State::new();
         s.prefs = crate::prefs::Prefs::memory();
         crate::start_ui::scene(&mut s);
@@ -105,7 +105,7 @@ mod dialog_field_geometry_tests {
         assert!((style.size - 12.0).abs() <= 0.1 && (style.weight - 400.0).abs() <= 0.1, "the word is the web's quiet 12/400: {style:?}");
         let name = rt.elements().into_iter().find(|e| e.path.ends_with("model-current/#1")).expect("the model name is drawn");
         let name_style = name.text_style.as_ref().expect("the model name carries its style");
-        assert!((name_style.size - 12.0).abs() <= 0.1 && (name_style.weight - 600.0).abs() <= 0.1, "the model is the web's 12/600 strong: {name_style:?}");
+        assert!((name_style.size - 13.0).abs() <= 0.1 && (name_style.weight - 600.0).abs() <= 0.1, "the model is the web's 13/600 strong: {name_style:?}");
         assert_eq!(name.text.as_deref(), Some("DeepSeek V4.1 Flash"), "the Current line names the fixture's model");
     }
 }

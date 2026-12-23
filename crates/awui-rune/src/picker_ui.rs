@@ -5,20 +5,23 @@
 //!
 //! Pure shaping lives in `sections` (one tested function: prefs over the list, search ranking, the
 //! Favorites/Recent/Hidden groups and the Add-a-model row); the elements here only draw that answer.
-//! Geometry follows `model-picker.css`: a 440 px popover above the chip, 34 px rows with an 8 px radius,
-//! a 12 px inset on the search and current lines, the agent list 420 px with its name over a description.
+//! Geometry follows `model-panel.css`: a 440 px popover above the chip whose rows are columns (the family's mark, the
+//! name, the strongest level, vision or Hide, the check or the star), 38 px each, under one highlight that glides between
+//! them; the agent list is 420 px with its name over a description. The panel pours out of its chip (`picker_pour.rs`).
 
 use awui_client::{AgentInfo, ModelInfo};
 use awui_view::model_capabilities::capability_lines;
 use awui_view::model_label::{level_title, ChipInput, ChipWords};
+use awui_view::model_rows::{self, ModelFilter};
 use awui_view::model_prefs::{self, CustomModel, ModelPrefs};
 use awui_view::model_search::{compare_models, group_models};
-use rune::{Align, Color, El, Side, TextEdit, TextStyle, col, el, row, text};
+use rune::{Align, Color, Edge, Effect, El, Reveal, Side, Span, TextEdit, TextStyle, Transition, Vec2, col, el, row, text};
 use rune_kit::TextInput;
 
 use crate::icons::Glyph;
 
 use crate::State;
+use crate::picker_pour::Pour;
 use crate::theme::{self, Theme};
 use crate::ui::{icon, icon_button, icons};
 
@@ -53,45 +56,86 @@ pub struct ModelSource {
 /// query the ranked provider groups, else Favorites, Recent, and the groups; Hidden last when asked for.
 /// Returns the sections, the flat row order, and the hidden count the toggle names.
 pub fn sections(source: &ModelSource, query: &str, show_hidden: bool) -> (Vec<Section>, Vec<ModelInfo>, usize) {
+    filtered(source, query, show_hidden, "all")
+}
+
+/// `sections` within one choice of the filter strip: `all`, `favorites`, `recent`, or `provider:<id>`.
+pub fn filtered(source: &ModelSource, query: &str, show_hidden: bool, filter: &str) -> (Vec<Section>, Vec<ModelInfo>, usize) {
     let shaped = model_prefs::apply_model_prefs(&source.models, source.prefs.as_ref(), &[source.current.clone(), source.default_model.clone()]);
     let all = shaped.shown;
     let typed = query.trim();
     let add_key = (model_prefs::is_model_key(typed) && !source.models.iter().any(|m| m.key == typed) && !source.prefs.as_ref().is_some_and(|p| p.custom.iter().any(|c| c.key == typed))).then(|| typed.to_string());
     if let Some(key) = &add_key {
         let mut out = vec![Section { provider: "Add".into(), label: "Add a model".into(), models: vec![model_prefs::custom_model_info(&CustomModel { key: key.clone(), name: None })], hidden: false, recent: false }];
-        let mut rest = groups(source, &all, query, show_hidden, &shaped.hidden);
+        let mut rest = groups(source, &all, query, show_hidden, &shaped.hidden, filter);
         out.append(&mut rest);
         let flat = out.iter().flat_map(|s| s.models.iter().cloned()).collect();
         return (out, flat, shaped.hidden.len());
     }
-    let out = groups(source, &all, query, show_hidden, &shaped.hidden);
+    let out = groups(source, &all, query, show_hidden, &shaped.hidden, filter);
     let flat = out.iter().flat_map(|s| s.models.iter().cloned()).collect();
     (out, flat, shaped.hidden.len())
 }
 
-/// The Favorites/Recent/provider/Hidden order (no Add row). Shared by both `sections` arms.
-fn groups(source: &ModelSource, all: &[ModelInfo], query: &str, show_hidden: bool, hidden_models: &[ModelInfo]) -> Vec<Section> {
-    let favorites = source.prefs.as_ref().map(|p| p.favorites.clone()).unwrap_or_default();
-    let mut out: Vec<Section> = Vec::new();
-    if query.trim().is_empty() {
-        let favored: Vec<ModelInfo> = all.iter().filter(|m| m.favorite == Some(true)).cloned().collect();
-        if !favored.is_empty() { out.push(Section { provider: "Favorites".into(), label: "Favorites".into(), models: favored, hidden: false, recent: true }); }
-        let recent: Vec<ModelInfo> = source.recents.iter()
-            .filter(|key| Some(key.as_str()) != source.current.as_deref() && !favorites.contains(*key))
-            .filter_map(|key| all.iter().find(|m| &m.key == key).cloned())
-            .take(RECENT_SHOWN)
-            .collect();
-        if !recent.is_empty() { out.push(Section { provider: "Recent".into(), label: "Recent".into(), models: recent, hidden: false, recent: true }); }
+/// The person's own two lists, in their order: the favorites, and the recents that are neither in use nor a favorite.
+fn own_lists(source: &ModelSource, all: &[ModelInfo]) -> (Vec<ModelInfo>, Vec<ModelInfo>) {
+    let favorites = source.prefs.as_ref().map(|p| p.favorites.as_slice()).unwrap_or_default();
+    let favored = all.iter().filter(|m| m.favorite == Some(true)).cloned().collect();
+    let recent = source.recents.iter()
+        .filter(|key| Some(key.as_str()) != source.current.as_deref() && !favorites.contains(*key))
+        .filter_map(|key| all.iter().find(|m| &m.key == key).cloned())
+        .take(RECENT_SHOWN)
+        .collect();
+    (favored, recent)
+}
+
+/// The models one filter keeps, in the catalogue's order.
+fn within(source: &ModelSource, all: &[ModelInfo], filter: &str) -> Vec<ModelInfo> {
+    match filter {
+        "favorites" => own_lists(source, all).0,
+        "recent" => own_lists(source, all).1,
+        _ => match filter.strip_prefix("provider:") {
+            Some(provider) => all.iter().filter(|m| m.provider == provider).cloned().collect(),
+            None => all.to_vec(),
+        },
     }
-    for group in group_models(all, query, source.current.as_deref()) {
+}
+
+/// The Favorites/Recent/provider/Hidden order (no Add row). Shared by both `sections` arms.
+fn groups(source: &ModelSource, all: &[ModelInfo], query: &str, show_hidden: bool, hidden_models: &[ModelInfo], filter: &str) -> Vec<Section> {
+    let mut out: Vec<Section> = Vec::new();
+    let own = matches!(filter, "favorites" | "recent");
+    if query.trim().is_empty() && (own || filter == "all") {
+        let (favored, recent) = own_lists(source, all);
+        if filter != "recent" && !favored.is_empty() { out.push(Section { provider: "Favorites".into(), label: "Favorites".into(), models: favored, hidden: false, recent: true }); }
+        if filter != "favorites" && !recent.is_empty() { out.push(Section { provider: "Recent".into(), label: "Recent".into(), models: recent, hidden: false, recent: true }); }
+        if own { return out; }
+    }
+    for group in group_models(&within(source, all, filter), query, source.current.as_deref()) {
         let label = group.models.first().and_then(|m| m.provider_name.clone()).unwrap_or_else(|| group.provider.clone());
         out.push(Section { provider: group.provider, label, models: group.models, hidden: false, recent: false });
     }
-    if show_hidden {
+    if show_hidden && filter == "all" {
         let hidden: Vec<ModelInfo> = group_models(hidden_models, query, None).into_iter().flat_map(|g| g.models).collect();
         if !hidden.is_empty() { out.push(Section { provider: "Hidden".into(), label: "Hidden".into(), models: hidden, hidden: true, recent: false }); }
     }
     out
+}
+
+/// The filter strip's choices, and which of them is on: a filter whose list has gone is All again.
+fn strip(source: &ModelSource, filter: &str) -> (Vec<ModelFilter>, usize) {
+    let all = shaped_models(source);
+    let (favored, recent) = own_lists(source, &all);
+    let filters = model_rows::model_filters(&all, favored.len(), recent.len(), source.current.as_deref());
+    let chosen = filters.iter().position(|f| f.id == filter).unwrap_or(0);
+    (filters, chosen)
+}
+
+/// The filter in force, by id.
+fn chosen_filter(source: &ModelSource, filter: &str) -> String {
+    if filter == "all" { return filter.into(); }
+    let (filters, chosen) = strip(source, filter);
+    filters.into_iter().nth(chosen).map_or_else(|| "all".into(), |f| f.id)
 }
 
 /// The chip's label capped to one line, as the web's `shortName` caps 28 characters.
@@ -141,6 +185,18 @@ pub struct PickerState {
     /// The query text the last real text edit saw: a caret-only move (Alt+Up in the editor)
     /// fires `on_edit` with the same text and must not reset the active row.
     pub query_seen: String,
+    /// The filter strip's choice; every visit starts on All, so yesterday's filter never hides a model today.
+    pub filter: String,
+    /// Bumped when the highlight has far to go or the list under it changed: it then arrives in place, and does not glide.
+    pub jump: u32,
+    /// The open's pour out of the chip (picker_pour.rs).
+    pub(crate) pour: Pour,
+    /// The next frame brings the active row to the list's middle (it has just opened).
+    pub(crate) middle: bool,
+    /// The highlight was last moved by a key: rows that scroll under a still pointer do not take it.
+    pub(crate) keyed: bool,
+    /// Whether the panel has been laid out: only a view can read a box, so the view tells the clocks (`tick`).
+    pub(crate) laid: std::cell::Cell<bool>,
 }
 
 /// A background chat refresh's answer, joined with the seq it was started under.
@@ -152,21 +208,36 @@ pub struct RefreshReply {
 
 impl PickerState {
     pub fn new(kind: PickKind, host: PickerHost) -> PickerState {
-        PickerState { kind, query: TextEdit::new(""), active: 0, comparing: false, show_hidden: false, refreshing: false, prefs_error: None, host, refresh_seq: 0, fav_drag: None, fav_cursor: None, query_seen: String::new() }
+        PickerState { kind, query: TextEdit::new(""), active: 0, comparing: false, show_hidden: false, refreshing: false, prefs_error: None, host, refresh_seq: 0, fav_drag: None, fav_cursor: None, query_seen: String::new(), filter: "all".into(), jump: 0, pour: Pour::Rest, middle: true, keyed: false, laid: std::cell::Cell::new(false) }
     }
 
     /// Arrow/Page keys inside the model search; Up/Down never move the one-line caret. Whether the key was used.
     pub fn key(&mut self, key: &rune::Key, rows: usize) -> bool {
         if rows == 0 { return false; }
-        self.active = match key {
+        let to = match key {
             rune::Key::Down => (self.active + 1).min(rows - 1),
             rune::Key::Up => self.active.saturating_sub(1),
             rune::Key::PageDown => (self.active + 8).min(rows - 1),
             rune::Key::PageUp => self.active.saturating_sub(8),
             _ => return false,
         };
-        self.fav_cursor = Some(self.active);
+        self.point(to);
+        self.keyed = true;
         true
+    }
+
+    /// Move the highlight to `row`.
+    fn point(&mut self, row: usize) {
+        if row.abs_diff(self.active) > 3 { self.jump += 1; }
+        self.active = row;
+        self.fav_cursor = Some(row);
+    }
+
+    /// The list is another one: its first row is the one Enter takes.
+    fn relist(&mut self) {
+        self.active = 0;
+        self.fav_cursor = Some(0);
+        self.jump += 1;
     }
 
     /// The agent list wraps and takes Home/End, exactly as `AgentOptions` does. `has_default` adds row 0.
@@ -186,20 +257,191 @@ impl PickerState {
 
 // ------------------------------------------------------------------ model popover
 
-/// The model popover: search row (count, compare, refresh), the current line, the grouped list, the
-/// hidden toggle and a prefs refusal. The caller supplies `popup` already anchored to the chip.
+/// A row's height, a compare row's (its facts stand under its name), and a heading's (`model-panel.css`).
+const ROW: f32 = 38.0;
+const COMPARE_ROW: f32 = 54.0;
+const HEAD: f32 = 28.0;
+/// The list's own foot under its last row.
+const LIST_PB: f32 = 6.0;
+/// The tallest a panel gets (`--pop-max-h`).
+const PANEL_MAX: f32 = 520.0;
+const RADIUS: f32 = 12.0;
+
+/// The open model panel's element, and the chip it pours out of.
+pub(crate) fn panel_key(host: PickerHost) -> &'static str {
+    match host { PickerHost::Chat => "model-menu", PickerHost::Start => "start-model-menu" }
+}
+fn chip_key(host: PickerHost) -> &'static str {
+    match host { PickerHost::Chat => "model-chip", PickerHost::Start => "start-model" }
+}
+
+/// The open picker's clocks: its pour, and the first look at a list, which brings the active row to its middle.
+pub(crate) fn tick(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
+    let mut changed = false;
+    if let Some(picker) = s.picker.as_mut().filter(|p| p.middle && p.kind == PickKind::Model) {
+        changed = true;
+        if picker.laid.get() {
+            picker.middle = false;
+            if picker.active == 0 { tx.scroll_to_instant("model-list", 0.0, 0.0); }
+            else { tx.scroll_center_in_instant("model-list", format!("model-opt-{}", picker.active)); }
+        } else { tx.wake_after(std::time::Duration::ZERO); }
+    }
+    changed | crate::picker_pour::tick(s, now, tx)
+}
+
+/// How tall the list stands: what the whole catalogue needs, within the room beside the chip. A search or a filter keeps
+/// it, so the panel does not jump as rows come and go.
+fn list_height(s: &State, source: &ModelSource, show_hidden: bool, chrome: f32) -> f32 {
+    let (groups, flat, _) = sections(source, "", show_hidden);
+    let natural = groups.len() as f32 * HEAD + flat.len() as f32 * ROW + LIST_PB;
+    let host = s.picker.as_ref().map_or(PickerHost::Chat, |p| p.host);
+    let window_h = crate::ui::window_height();
+    let beside = rune::memo::layout_with(chip_key(host), move |r| r[1].max(window_h - r[1] - r[3])).unwrap_or(window_h);
+    natural.min(PANEL_MAX.min(beside - 20.0) - chrome).max(120.0)
+}
+
+/// The model popover: the search row (count, compare, refresh), the current line with the hidden toggle, the filter strip,
+/// the grouped list, the highlighted model in full, and a prefs refusal. The caller supplies `popup` anchored to the chip.
 pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
     let t = &s.theme;
     let Some(picker) = &s.picker else { return popup };
+    if rune::memo::layout_with("model-list", |r| r[3] > 0.0) == Some(true) { picker.laid.set(true); }
     let comparing = picker.comparing;
-    let (sections, flat, hidden_total) = sections(source, &picker.query.text, picker.show_hidden);
-    let favorites = source.prefs.as_ref().map(|p| p.favorites.clone()).unwrap_or_default();
-    let compare = if comparing { compare_models(&shaped_models(source), &picker.query.text, &favorites) } else { vec![] };
-    let rows = if comparing { compare.len() } else { flat.len() };
-    let active = picker.active.min(rows.saturating_sub(1));
+    let (filters, chosen) = strip(source, &picker.filter);
+    let filter = filters.get(chosen).map_or("all", |f| f.id.as_str());
+    let (sections, flat, hidden_total) = filtered(source, &picker.query.text, picker.show_hidden, filter);
+    let compare = if comparing { compare_rows(source, &picker.query.text, filter) } else { vec![] };
+    let rows = if comparing { &compare } else { &flat };
+    let active = picker.active.min(rows.len().saturating_sub(1));
     let current_key = source.current.clone().or_else(|| source.default_model.clone());
     let current_model = source.models.iter().find(|m| Some(m.key.as_str()) == current_key.as_deref());
+    let mut sheet = col().key("model-sheet").w_full().child(search_row(s, rows));
 
+    // What is in use, and the hidden models' switch.
+    let toggles = hidden_total > 0 && !comparing;
+    if current_model.is_some() || toggles {
+        let mut now = row().key("model-now").w_full().h(32.0).pl(16.0).pr(8.0).gap(12.0).center_y();
+        now = now.child(match current_model {
+            Some(current) => row().key("model-current").grow(1.0).min_w(0.0).gap(6.0).center_y()
+                .child(text("Current").font(TextStyle::new(12.0, 400.0).lh(18.0)).color(t.muted))
+                .child(text(current.name.clone()).font(TextStyle::new(13.0, 600.0).lh(18.0)).color(t.text).truncate().min_w(0.0).shrink()),
+            None => el().grow(1.0),
+        });
+        if toggles { now = now.child(hidden_toggle(t, picker.show_hidden, hidden_total)); }
+        sheet = sheet.child(now);
+    }
+    if !filters.is_empty() { sheet = sheet.child(filter_strip(t, &filters, chosen)); }
+
+    let thinking = (picker.host == PickerHost::Start).then(|| start_stops(s)).filter(|stops| stops.len() > 1);
+    let chrome = 49.0 + if current_model.is_some() || toggles { 32.0 } else { 0.0 } + if filters.is_empty() { 0.0 } else { 36.0 } + 36.0
+        + if thinking.is_some() { rune::memo::layout_with("start-model-thinking", |r| r[3]).unwrap_or(96.0) } else { 0.0 };
+    let mut list = col().key("model-list").role("listbox").label("Models").w_full().h(list_height(s, source, picker.show_hidden, chrome))
+        // The headings' fill must stop at the panel's own border, and their hairline stands over the list, not under them.
+        .px(1.0)
+        .scroll(rune::ScrollSpec { stick_bottom: false });
+    let mut body = col().key("model-rows").w_full().pb(LIST_PB);
+    // Where each row stands is known without asking the layout: rows and headings have one height each.
+    let mut tops = Vec::with_capacity(rows.len());
+    let mut y = 0.0;
+    if comparing { for _ in rows { tops.push(y); y += COMPARE_ROW; } }
+    else { for section in &sections { y += HEAD; for _ in &section.models { tops.push(y); y += ROW; } } }
+    if let Some(&top) = tops.get(active) {
+        body = body.child(highlight(t, picker.jump, top, if comparing { COMPARE_ROW } else { ROW }));
+    }
+    let query = picker.query.text.as_str();
+    if rows.is_empty() {
+        let place = if filter == "all" { String::new() } else { format!(" in {}", filters[chosen].label) };
+        let mut empty = col().key("model-empty").w_full().px(15.0).py(18.0).gap(10.0).items_start()
+            .child(text(format!("No models match “{}”{place}", query.trim())).font(theme::small()).color(t.muted).wrap_anywhere());
+        if filter != "all" {
+            empty = empty.child(crate::ui::small_action(t, "model-search-all", "Search all models", crate::ui::SmallTone::Neutral, true, None)
+                .on_press(|s: &mut State| pick_filter(s, "all")));
+        }
+        body = body.child(empty);
+    } else if comparing {
+        let from = model_rows::same_names(&compare);
+        for (i, model) in compare.iter().enumerate() {
+            body = body.child(el().w_full().px(5.0).child(model_row(s, model, i, active, None, from.get(&model.key).map(String::as_str), false, None)));
+        }
+    } else {
+        let mut counts = std::collections::HashMap::new();
+        for model in &flat { *counts.entry(&model.key).or_insert(0) += 1; }
+        let mut index = 0usize;
+        for section in &sections {
+            let from = if section.recent || section.hidden { by_provider(&section.models) } else { model_rows::same_names(&section.models) };
+            let mut group = col().key(format!("model-section-{}", section.provider)).w_full().child(group_head(&section.label, section.models.len(), t));
+            // Favourite rows drag to reorder (start_extras_ui.rs): the shown favourites in their
+            // section order, with the rows' layout boxes for the drag geometry.
+            let fav: Option<(std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>)> =
+                (section.provider == "Favorites" && section.models.len() > 1).then(|| {
+                    let flat: Vec<usize> = (index..index + section.models.len()).collect();
+                    (section.models.iter().map(|m| m.key.clone()).collect(), crate::start_extras_ui::fav_rects(&flat).into())
+                });
+            for (fav_pos, model) in section.models.iter().enumerate() {
+                let drag = fav.as_ref().map(|(keys, rects)| (fav_pos, keys.clone(), rects.clone()));
+                group = group.child(el().w_full().px(5.0).child(model_row(s, model, index, active, Some(section), from.get(&model.key).map(String::as_str), counts.get(&model.key) == Some(&1), drag)));
+                index += 1;
+            }
+            body = body.child(group);
+        }
+    }
+    list = list.child(body);
+    sheet = sheet.child(el().w_full().h(1.0).fill(t.hairline())).child(list);
+
+    if let Some(model) = rows.get(active) { sheet = sheet.child(foot(t, model)); }
+    if let Some(error) = &picker.prefs_error {
+        sheet = sheet.child(el().key("model-prefs-error").w_full().px(16.0).pb(8.0).child(text(error.clone()).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.danger).wrap()));
+    }
+    // The level a new chat starts on, in this picker's own footer (ModelPicker.tsx's `.model-thinking`): the chosen
+    // model's own levels, not only the harness's list. Its first stop is the model's own default.
+    if let Some(stops) = thinking {
+        let stop = crate::ui::stop_for_level(Some(&s.start.thinking), &stops);
+        let label = start_level_title(&s.start.thinking);
+        sheet = sheet.child(
+            col()
+                .key("start-model-thinking")
+                .role("group")
+                .label("Thinking level")
+                .w_full()
+                // `.model-panel .model-thinking`: 12 px over, the panel's own 16 px at the sides, 14 px under.
+                .px(16.0)
+                .pt(12.0)
+                .pb(14.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline())
+                .child(crate::ui::effort_body(s, stop, stops.len(), START_TRACK_W, &label, set_start_thinking)),
+        );
+    }
+    poured(s, popup, sheet)
+}
+
+/// The panel around its words: at rest one face, and while it pours a bare surface behind words cut to it (picker_pour.rs).
+fn poured(s: &State, popup: El, sheet: El) -> El {
+    let t = &s.theme;
+    let host = s.picker.as_ref().map_or(PickerHost::Chat, |p| p.host);
+    // The panel itself never fades: a face half see-through over the page reads as a glitch, not as a surface.
+    let popup = popup.opacity_motion(rune::Anim::INSTANT);
+    let still = |e: El| e.frame_motion(rune::Anim::INSTANT).opacity_motion(rune::Anim::INSTANT);
+    let Some((at, w, h)) = crate::picker_pour::surface(s, panel_key(host), chip_key(host), RADIUS) else {
+        let face = popup.clip_rounded(RADIUS).fill(t.raised()).border(1.0, t.hairline_strong());
+        return crate::ui::float_shadow(face, t).child(still(el().key("model-body").w_full()).child(still(sheet)));
+    };
+    // Not laid out yet: the words take their place unseen for one frame.
+    if h == 0.0 { return popup.opacity(0.0).child(el().key("model-body").w_full().child(sheet)); }
+    let shell = el().key("model-shell").absolute(at.left, at.top).size(at.w, at.h).radius(at.radius).fill(t.raised()).border(1.0, t.hairline_strong())
+        // It takes the chip's place and gives way to the panel's own face between two frames: neither may fade.
+        .transition(Transition::none());
+    popup.h(h)
+        .child(still(crate::ui::float_shadow(shell, t)))
+        .child(still(el().key("model-body")).absolute(at.left + 1.0, at.top + 1.0).size((at.w - 2.0).max(0.0), (at.h - 2.0).max(0.0)).clip_rounded((at.radius - 1.0).max(0.0)).opacity(at.ink)
+            .child(still(sheet).absolute(-at.left - 1.0, -at.top - 1.0).w(w)))
+}
+
+fn search_row(s: &State, rows: &[ModelInfo]) -> El {
+    let t = &s.theme;
+    let Some(picker) = &s.picker else { return row() };
+    let comparing = picker.comparing;
+    // Each model once: a favorite is listed in its own group and in its provider's.
+    let count = rows.iter().map(|m| m.key.as_str()).collect::<std::collections::HashSet<_>>().len();
     let field = TextInput::new(&picker.query)
         .label("Search models")
         .plain()
@@ -211,8 +453,7 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
                 // (Alt+Up/Down in the editor) keeps the row the person is on.
                 if picker.query.text != picker.query_seen {
                     picker.query_seen = picker.query.text.clone();
-                    picker.active = 0;
-                    picker.fav_cursor = Some(0);
+                    picker.relist();
                 }
             }
             s.picker_query()
@@ -226,7 +467,9 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
                 }
                 return true;
             }
-            search_key(s, &k.key)
+            let used = search_key(s, &k.key);
+            if used { follow(s, tx); }
+            used
         })
         .on_submit(|s: &mut State, _tx: &mut rune::Tx| choose_active(s))
         .build(&s.kit)
@@ -234,36 +477,22 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
         // Alt+Up/Down reorders the active favourite; preview runs before the editor's own key
         // handling, which would otherwise reset the active row (start_extras_ui.rs).
         .on_key_preview(|s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| crate::start_extras_ui::fav_keyboard(s, k));
-
-    let search_focused = picker.query.focused;
-    let mut search = row()
-        .key("model-search")
-        .w_full()
-        .min_h(46.0)
-        .px(12.0)
-        .py(10.0)
-        .gap(8.0)
-        .center_y()
-        .border_sides([0.0, 0.0, if search_focused { 2.0 } else { 1.0 }, 0.0], if search_focused { t.accent } else { t.hairline() })
-        .child(icon("model-search-mark", icons::SEARCH, 14.0, t.muted))
-        .child(el().grow(1.0).min_w(0.0).child(field))
-        .child(text(format!("{rows} {}", if rows == 1 { "model" } else { "models" })).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted));
     let compare_button = row()
         .key("model-compare")
         .role("button")
         .label("Compare models")
         .focusable(true)
-        .h(26.0)
-        .px(8.0)
-        .gap(5.0)
-        .radius(13.0)
+        .checked(comparing)
+        .h(30.0)
+        .px(10.0)
+        .radius(8.0)
         .center_y()
         .fill(if comparing { t.active() } else { Color::TRANSPARENT })
-        .hover(t.hover())
+        .hover(if comparing { t.active() } else { t.hover() })
         .press_scale(theme::PILL_PRESS)
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .on_press(|s: &mut State| {
-            if let Some(picker) = &mut s.picker { picker.comparing = !picker.comparing; picker.active = 0; }
+            if let Some(picker) = &mut s.picker { picker.comparing = !picker.comparing; picker.relist(); picker.middle = true; }
             refocus_search(s);
         })
         .on_key(|s: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
@@ -274,117 +503,174 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
             if matches!(k.key, rune::Key::Escape) { close(s); return true; }
             false
         })
-        .child(icon("compare-mark", icons::SPARK, 12.0, if comparing { t.accent } else { t.muted }))
-        .child(text("Compare").font(TextStyle::new(12.0, 400.0).lh(16.0)).color(if comparing { t.text } else { t.muted }));
-    search = search.child(crate::ripple::on(compare_button, "model-compare", 13.0, t.text, 0.14));
-    search = search.child(
-        icon_button("model-refresh", if picker.refreshing { icons::RAYS } else { icons::REFRESH }, "Refresh models", t.muted, t)
-            .size(26.0, 26.0)
-            .opacity(if picker.refreshing { 0.55 } else { 1.0 })
-            .on_press(|s: &mut State| refresh(s))
-            .on_key(|s: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
-                if matches!(k.key, rune::Key::Tab) {
-                    if k.mods.shift { tx.focus("model-search-input", true); } else { close(s); }
-                    return true;
-                }
-                if matches!(k.key, rune::Key::Escape) { close(s); return true; }
-                false
-            }),
-    );
-    let mut menu = popup.child(search);
-    if let Some(current) = current_model {
-        menu = menu.child(
-            row()
-                .key("model-current")
-                .w_full()
-                .py(7.0)
-                .px(14.0)
-                .gap(6.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], t.hairline())
-                // `.model-current`: one 12px line, the word quiet and the model 600, not two sizes.
-                .child(text("Current").font(TextStyle::new(12.0, 400.0).lh(18.0)).color(t.muted))
-                .child(text(current.name.clone()).font(TextStyle::new(12.0, 600.0).lh(18.0)).color(t.text_2).truncate().grow(1.0).min_w(0.0)),
-        );
-    }
+        .child(text("Compare").font(TextStyle::new(12.0, 500.0).lh(16.0)).color(if comparing { t.text } else { t.text_2 }));
+    row()
+        .key("model-search")
+        .w_full()
+        .h(48.0)
+        .pl(14.0)
+        .pr(8.0)
+        .gap(8.0)
+        .center_y()
+        .child(icon("model-search-mark", icons::SEARCH, 16.0, t.muted))
+        .child(el().grow(1.0).min_w(0.0).child(field))
+        .child(text(format!("{count} {}", if count == 1 { "model" } else { "models" })).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted).mr(4.0))
+        .child(crate::ripple::on(compare_button, "model-compare", 8.0, t.text, 0.14))
+        .child(
+            icon_button("model-refresh", if picker.refreshing { icons::RAYS } else { icons::REFRESH }, "Refresh models", t.muted, t)
+                .size(30.0, 30.0)
+                .opacity(if picker.refreshing { 0.55 } else { 1.0 })
+                .on_press(|s: &mut State| refresh(s))
+                .on_key(|s: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
+                    if matches!(k.key, rune::Key::Tab) {
+                        if k.mods.shift { tx.focus("model-compare", true); }
+                        else if !focus_strip(s, tx) { close(s); }
+                        return true;
+                    }
+                    if matches!(k.key, rune::Key::Escape) { close(s); return true; }
+                    false
+                }),
+        )
+}
 
-    let mut list = col().key("model-list").w_full().px(6.0).pb(6.0).max_h(340.0).scroll(rune::ScrollSpec { stick_bottom: false });
-    if rows == 0 {
-        list = list.child(el().px(10.0).py(18.0).child(text(format!("No models match “{}”", picker.query.text.trim())).font(theme::small()).color(t.muted).wrap_anywhere()));
-    } else if comparing {
-        for (i, model) in compare.iter().enumerate() {
-            list = list.child(model_row(s, model, i, active, None, true, false, None));
-        }
-    } else {
-        let mut counts = std::collections::HashMap::new();
-        for model in &flat { *counts.entry(&model.key).or_insert(0) += 1; }
-        let mut index = 0usize;
-        for section in &sections {
-            list = list.child(group_head(&section.label, section.models.len(), t, index == 0));
-            // Favourite rows drag to reorder (start_extras_ui.rs): the shown favourites in their
-            // section order, with the rows' layout boxes for the drag geometry.
-            let fav: Option<(std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>, usize)> =
-                (section.provider == "Favorites" && section.models.len() > 1).then(|| {
-                    let flat: Vec<usize> = (index..index + section.models.len()).collect();
-                    (section.models.iter().map(|m| m.key.clone()).collect(), crate::start_extras_ui::fav_rects(&flat).into(), index)
-                });
-            for (fav_pos, model) in section.models.iter().enumerate() {
-                let drag = fav.as_ref().map(|(keys, rects, _)| (fav_pos, keys.clone(), rects.clone()));
-                list = list.child(model_row(s, model, index, active, Some(section), false, counts.get(&model.key) == Some(&1), drag));
-                index += 1;
-            }
-        }
-    }
-    menu = menu.child(list);
+/// How many models are hidden, and the switch that shows them.
+fn hidden_toggle(t: &Theme, showing: bool, total: usize) -> El {
+    let words = format!("{} {total} hidden {}", if showing { "Leave out" } else { "Show" }, if total == 1 { "model" } else { "models" });
+    let hidden = row()
+        .key("model-hidden-toggle")
+        .role("button")
+        .label(words.clone())
+        .focusable(true)
+        .expanded(showing)
+        .h(26.0)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .radius(8.0)
+        .hover(t.hover())
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
+        .on_press(|s: &mut State| {
+            if let Some(picker) = &mut s.picker { picker.show_hidden = !picker.show_hidden; picker.filter = "all".into(); picker.jump += 1; }
+            refocus_search(s);
+        })
+        .child(icon("hidden-mark", if showing { icons::EYE_OFF } else { icons::EYE }, 13.0, t.muted))
+        .child(text(words).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted));
+    crate::ripple::on(hidden, "model-hidden-toggle", 8.0, t.text, 0.14)
+}
 
-    if hidden_total > 0 && !comparing {
-        let showing = picker.show_hidden;
-        let words = format!("{} {hidden_total} hidden {}", if showing { "Leave out" } else { "Show" }, if hidden_total == 1 { "model" } else { "models" });
-        let hidden = row()
-            .key("model-hidden-toggle")
+/// One row of filters that scrolls sideways and fades at the edge it runs past, under the web's sliding face.
+fn filter_strip(t: &Theme, filters: &[ModelFilter], chosen: usize) -> El {
+    let mut strip = row().key("model-filter-row").px(12.0).gap(2.0).h(28.0).shrink_by(0.0);
+    let at = |key: &str| rune::memo::layout_with(key, |r| (r[0], r[2]));
+    if let (Some((row_x, _)), Some((x, w))) = (at("model-filter-row"), at(&format!("model-filter-{chosen}"))) {
+        let (left, width, _) = crate::sliding_indicator::place("model-filter", x - row_x, w, false, false);
+        strip = strip.child(el().key("model-filter-face").absolute(left, 0.0).size(width, 28.0).radius(8.0).fill(t.active()).frame_motion(rune::Anim::INSTANT));
+    }
+    for (i, filter) in filters.iter().enumerate() {
+        let on = i == chosen;
+        let id = filter.id.clone();
+        let (last, count) = (filters.len() - 1, filter.count.to_string());
+        strip = strip.child(row()
+            .key(format!("model-filter-{i}"))
             .role("button")
-            .label(words.clone())
-            .focusable(true)
-            .expanded(showing)
-            .h(26.0)
-            .px(8.0)
-            .gap(6.0)
+            .label(format!("{} {count}", filter.label))
+            .checked(on)
+            .focusable(on)
+            .h(28.0)
+            .px(10.0)
+            .gap(5.0)
+            .radius(8.0)
+            .shrink_by(0.0)
             .center_y()
-            .radius(13.0)
-            .hover(t.hover())
-            .on_press(|s: &mut State| {
-                if let Some(picker) = &mut s.picker { picker.show_hidden = !picker.show_hidden; }
-                refocus_search(s);
+            .press_scale(theme::PILL_PRESS)
+            .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                pick_filter(s, &id);
+                tx.scroll_into_view_in("model-filters", format!("model-filter-{i}"));
             })
-            .child(icon("hidden-mark", if showing { icons::EYE_OFF } else { icons::EYE }, 13.0, t.muted))
-            .child(text(words).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted));
-        menu = menu.child(row().w_full().px(8.0).pt(2.0).pb(6.0).child(crate::ripple::on(hidden, "model-hidden-toggle", 13.0, t.text, 0.14)));
+            .on_key(move |s: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
+                match k.key {
+                    rune::Key::Left | rune::Key::Right => step_filter(s, if k.key == rune::Key::Left { i.saturating_sub(1) } else { (i + 1).min(last) }, tx),
+                    rune::Key::Down => refocus_search(s),
+                    rune::Key::Tab if k.mods.shift => tx.focus("model-refresh", true),
+                    rune::Key::Tab | rune::Key::Escape => close(s),
+                    _ => return false,
+                }
+                true
+            })
+            .child(text(filter.label.clone()).font(TextStyle::new(12.0, 500.0).lh(16.0)).color(if on { t.text } else { t.muted }))
+            .child(text(count).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted)));
     }
-    if let Some(error) = &picker.prefs_error {
-        menu = menu.child(el().key("model-prefs-error").px(12.0).pb(8.0).child(text(error.clone()).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.danger).wrap()));
+    el().key("model-filters").role("group").label("Show models from").w_full().h(36.0).scroll_x().scroll_edge_fade(20.0).child(strip)
+}
+
+/// Show one filter's models, from the first; typing goes on in the search.
+fn pick_filter(s: &mut State, id: &str) {
+    if let Some(picker) = &mut s.picker {
+        if picker.filter != id { picker.filter = id.into(); picker.relist(); picker.middle = true; }
     }
-    // The level a new chat starts on, in this picker's own footer (ModelPicker.tsx's `.model-thinking`): the chosen
-    // model's own levels, not only the harness's list. Its first stop is the model's own default.
-    if picker.host == PickerHost::Start {
-        let stops = start_stops(s);
-        if stops.len() > 1 {
-            let stop = crate::ui::stop_for_level(Some(&s.start.thinking), &stops);
-            let label = start_level_title(&s.start.thinking);
-            menu = menu.child(
-                col()
-                    .key("start-model-thinking")
-                    .role("group")
-                    .label("Thinking level")
-                    .w_full()
-                    // `.model-thinking`: 12 px over, 14 px at the sides and under, the slider's own words inside.
-                    .px(14.0)
-                    .pt(12.0)
-                    .pb(14.0)
-                    .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline())
-                    .child(crate::ui::effort_body(s, stop, stops.len(), START_TRACK_W, &label, set_start_thinking)),
-            );
-        }
-    }
-    menu
+    refocus_search(s);
+}
+
+/// Left and Right walk the strip and keep the keyboard on it.
+fn step_filter(s: &mut State, to: usize, tx: &mut rune::Tx) {
+    let Some(source) = current_source(s) else { return };
+    let Some(picker) = &mut s.picker else { return };
+    let Some(filter) = strip(&source, &picker.filter).0.into_iter().nth(to) else { return };
+    if picker.filter != filter.id { picker.filter = filter.id; picker.relist(); picker.middle = true; }
+    let key = format!("model-filter-{to}");
+    tx.focus_when_shown(key.clone(), true);
+    tx.scroll_into_view_in("model-filters", key);
+}
+
+/// Put the keyboard on the chosen filter; false when there is no strip.
+fn focus_strip(s: &mut State, tx: &mut rune::Tx) -> bool {
+    let (Some(source), Some(picker)) = (current_source(s), &s.picker) else { return false };
+    let (filters, chosen) = strip(&source, &picker.filter);
+    if !filters.is_empty() { tx.focus(format!("model-filter-{chosen}"), true); }
+    !filters.is_empty()
+}
+
+/// A key moved the highlight: its row comes into view, and the first row brings its heading with it.
+fn follow(s: &State, tx: &mut rune::Tx) {
+    let Some(picker) = &s.picker else { return };
+    if picker.active == 0 { tx.scroll_to_y("model-list", 0.0); }
+    else { tx.scroll_into_view_in("model-list", format!("model-opt-{}", picker.active)); }
+}
+
+/// The one highlight: it glides from row to row, and arrives in place when it has far to go (a new `jump` is a new face).
+fn highlight(t: &Theme, jump: u32, top: f32, height: f32) -> El {
+    el()
+        .key(format!("model-face-{jump}"))
+        .pin(Some(5.0), Some(top), Some(5.0), None)
+        .h(height)
+        .radius(8.0)
+        .fill(t.active())
+        
+        .frame_motion(theme::ENTER)
+        .transition(Transition::opacity())
+        .transition_motion(theme::HOVER, rune::Anim::INSTANT)
+        .child(el().pin(Some(0.0), Some(9.0), None, Some(9.0)).w(3.0).radius(1.5).fill(t.accent))
+}
+
+/// The strip under the list: the highlighted model's whole key, and what its harness declared about it. It picks nothing.
+fn foot(t: &Theme, model: &ModelInfo) -> El {
+    let style = TextStyle::new(12.0, 400.0).lh(16.0);
+    let fact = |key: &str, glyph: Glyph, words: String| row().gap(5.0).shrink_by(0.0).center_y().child(icon(key.to_string(), glyph, 13.0, t.muted)).child(text(words).font(style).color(t.muted));
+    let range = match (model.levels.first(), model.levels.last()) {
+        (Some(low), Some(top)) if low != top => format!("{} to {}", level_title(low), level_title(top)),
+        (Some(only), _) => level_title(only),
+        _ if model.reasoning == Some(true) => "Reasoning".into(),
+        _ => String::new(),
+    };
+    let mut words = row().key(format!("model-foot-{}", model.key.replace('/', "~"))).w_full().h(35.0).gap(12.0).center_y()
+        .transition(Transition::offset(0.0, 4.0).combined(Transition::opacity()))
+        .transition_motion(theme::ENTER, rune::Anim::INSTANT)
+        .child(text(model.key.clone()).font(theme::mono_small_plain()).color(t.text_2).truncate().grow(1.0).min_w(0.0));
+    if !range.is_empty() { words = words.child(fact("foot-levels", icons::GAUGE, range)); }
+    if model.vision == Some(true) { words = words.child(fact("foot-sees", icons::IMAGE, "Reads images".into())); }
+    el().key("model-foot").w_full().h(36.0).px(16.0).border_sides([1.0, 0.0, 0.0, 0.0], t.hairline()).child(words)
 }
 
 /// The levels the start screen's picker footer offers: the chosen model's own when it lists them (omp's
@@ -434,39 +720,82 @@ fn shaped_models(source: &ModelSource) -> Vec<ModelInfo> {
     model_prefs::apply_model_prefs(&source.models, source.prefs.as_ref(), &[source.current.clone(), source.default_model.clone()]).shown
 }
 
-/// A provider heading: uppercase quiet label with its count on the same row.
-fn group_head(label: &str, count: usize, t: &Theme, _first: bool) -> El {
-    let style = TextStyle::new(11.0, 600.0).lh(16.0);
+/// The compare list: the filter's models by strength, favorites first.
+fn compare_rows(source: &ModelSource, query: &str, filter: &str) -> Vec<ModelInfo> {
+    let favorites = source.prefs.as_ref().map(|p| p.favorites.clone()).unwrap_or_default();
+    compare_models(&within(source, &shaped_models(source), filter), query, &favorites)
+}
+
+/// In a list the person made, or the hidden one, rows come from every provider: each says which.
+fn by_provider(models: &[ModelInfo]) -> std::collections::BTreeMap<String, String> {
+    models.iter().map(|m| (m.key.clone(), m.provider_name.clone().unwrap_or_else(|| m.provider.clone()))).collect()
+}
+
+/// A provider's quiet heading with its count, in the panel's own material: it stays while its rows pass under it.
+fn group_head(label: &str, count: usize, t: &Theme) -> El {
+    let style = |weight: f32| TextStyle::new(12.0, weight).lh(16.0);
     row()
         .key(format!("model-group-{label}"))
         .w_full()
-        .px(8.0)
-        .pt(9.0)
-        .pb(4.0)
-        .fill(t.card())
+        .h(HEAD)
+        .px(15.0)
+        .pt(4.0)
+        .gap(8.0)
+        .fill(t.raised())
         .center_y()
-        .child(text(label.to_uppercase()).font(style).color(t.muted).truncate().grow(1.0).min_w(0.0))
-        .child(text(count.to_string()).font(style).color(t.muted))
+        .sticky_top(0.0)
+        .child(text(label.to_string()).font(style(500.0)).color(t.muted).truncate().grow(1.0).min_w(0.0))
+        .child(text(count.to_string()).font(style(400.0)).color(t.muted))
 }
 
-/// One model row: name, the bare id (full key on Recent/Favorites), the reasoning ceiling, the star and
-/// hide/remove controls, then the current check. 34 px, an 8 px radius, hover wash, current washed stronger.
-fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section: Option<&Section>, compare: bool, unique: bool, fav: Option<(usize, std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>)>) -> El {
+/// A model family's mark: the maker's own where awui ships it, else its initial, on a faint tile of its hue.
+fn family_mark(t: &Theme, name: &str, index: usize) -> El {
+    let mark = model_rows::model_mark(name);
+    let hue = match mark.hue { "info" => t.info, "thinking" => t.thinking, "orange" => t.orange, "link" => t.link, _ => t.accent };
+    let ink = theme::srgb_mix(hue, t.text, 0.18);
+    let tile = el().key(format!("model-mark-{index}")).size(24.0, 24.0).radius(7.0).fill(hue.alpha(0.16)).center().shrink_by(0.0);
+    match mark.art.and_then(crate::harness_mark::mark) {
+        Some(pixels) => tile.child(el().size(15.0, 15.0).pixels_fit(&pixels, rune::SurfaceFit::Fit).pixels_tint(ink)),
+        None => tile.child(text(mark.letter).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(ink)),
+    }
+}
+
+/// What a favorite row needs to be dragged: its place among the favorites, their keys, and their boxes.
+type FavDragRow = (usize, std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>);
+
+/// One model row, as columns so the same fact is at the same place all the way down: the family's mark, the name, the
+/// strongest level, whether it reads images, and the check. Hide and the star take the last two places while the row is
+/// the active one. The id and the full level range are said once, in the strip at the foot.
+fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section: Option<&Section>, from: Option<&str>, unique: bool, fav: Option<FavDragRow>) -> El {
     let t = &s.theme;
     let key = model.key.clone();
     let name = model.name.clone();
+    let compare = section.is_none();
     let is_active = index == active;
-    let current = section.is_some() && s.picker_current_model().as_deref() == Some(model.key.as_str());
+    let current = s.picker_current_model().as_deref() == Some(model.key.as_str());
     let favorite = model.favorite == Some(true);
     let hidden = section.is_some_and(|s| s.hidden);
     let add = section.is_some_and(|s| s.provider == "Add");
     let custom = model.custom == Some(true);
-    let name_style = TextStyle::new(14.0, if current { 600.0 } else { 400.0 }).lh(20.0);
-    let name_ink = if hidden { t.muted } else { t.text };
-    let label = text(name.clone()).font(name_style).color(name_ink).truncate().max_w(256.0);
-    let label = if unique && !current && !compare && !hidden && !add && s.session.is_some() {
-        label.key(format!("option-label-{index}")).matched(format!("choice-model-{key}")).matched_motion(theme::SPRING_ANIM)
-    } else { label };
+    let quiet = TextStyle::new(12.0, 400.0).lh(16.0);
+    let ink = if hidden { t.muted } else if is_active || current { t.text } else { t.text_2 };
+
+    let query = s.picker.as_ref().map_or("", |p| p.query.text.as_str());
+    let mut at = 0usize;
+    let mut spans = Vec::new();
+    for part in model_rows::name_parts(&name, query) {
+        if part.hit { spans.push(Span::new(at, at + part.text.len()).color(t.accent)); }
+        at += part.text.len();
+    }
+    let mut label = text(name.clone()).font(TextStyle::new(14.0, if current { 600.0 } else { 400.0 }).lh(20.0)).color(ink).truncate().min_w(0.0).shrink();
+    if !spans.is_empty() { label = label.spans(spans); }
+    // The name flies to the chip when its row is chosen, so it must be the only one of its key on screen.
+    if unique && !current && !compare && !hidden && !add && s.session.is_some() {
+        label = label.key(format!("option-label-{index}")).matched(format!("choice-model-{key}")).matched_motion(theme::SPRING_ANIM);
+    }
+    let mut title = row().min_w(0.0).gap(8.0).center_y().child(label);
+    if let Some(from) = from { title = title.child(text(from.to_string()).font(quiet).color(t.muted).truncate().min_w(0.0).shrink_by(1000.0).pt(1.0)); }
+
     let mut r = row()
         .key(format!("model-opt-{index}"))
         .role("option")
@@ -474,87 +803,55 @@ fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section:
         .focusable(false)
         .checked(current)
         .w_full()
-        .min_h(34.0)
-        .pl(8.0)
-        .pr(if compare { 4.0 } else { 8.0 })
-        .py(4.0)
+        .h(if compare { COMPARE_ROW } else { ROW })
+        .pl(10.0)
+        .pr(8.0)
         .gap(8.0)
         .radius(8.0)
         .center_y()
-        .fill(if current { t.active() } else if is_active { t.hover() } else { Color::TRANSPARENT })
-        .hover(t.hover())
         .on_press({
             let key = key.clone();
             move |s: &mut State| choose(s, &key)
         })
-        .child(label);
-    if is_active && !current {
-        r = r.child(el().key(format!("model-active-bar-{index}")).pin(Some(0.0), Some(5.0), None, Some(5.0)).w(2.0).fill(t.muted));
-    }
-    // The bare id only when it says something the name does not (model-picker.css's model-id rule).
-    let bare = name.to_lowercase().replace(' ', "-") != model.id && section.map_or(true, |s| s.label.to_lowercase() != model.id.to_lowercase());
+        .child(family_mark(t, &name, index).opacity(if hidden { 0.55 } else { 1.0 }));
+    let star = |shown: bool| {
+        let key = key.clone();
+        row_action(&format!("model-fav-{index}"), icons::SPARK, &format!("{} {name}", if favorite { "Unfavorite" } else { "Favorite" }), if favorite { t.accent } else { t.muted }, shown, move |s: &mut State| save_pref(s, PrefEdit::Favorite, &key))
+    };
+    let check = || icon("model-check", icons::CHECK, 14.0, t.accent);
     if compare {
-        let mut caps = row().grow(1.0).min_w(0.0).gap(10.0).justify_end().center_y();
-        for line in capability_lines(model) {
-            caps = caps.child(text(line).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted).truncate());
+        let mut caps = row().w_full().min_w(0.0).gap(12.0);
+        for (i, line) in capability_lines(model).into_iter().enumerate() {
+            let line = text(line).font(quiet).color(t.muted).truncate();
+            caps = caps.child(if i == 0 { line.min_w(0.0).shrink() } else { line.shrink_by(0.0) });
         }
-        r = r.child(caps);
-    } else if bare {
-        let id = if section.is_some_and(|s| s.recent) { model.key.clone() } else { model.id.clone() };
-        r = r.child(text(id).font(theme::mono_small_plain()).color(t.muted).truncate().min_w(0.0).grow(1.0));
+        r = r.child(col().grow(1.0).min_w(0.0).gap(1.0).child(title.w_full()).child(caps));
+        r = r.child(slot().child(if current && !is_active { check() } else { star(favorite || is_active) }));
+    } else if add {
+        r = r.child(title.shrink())
+            .child(text("Not listed by the harness: it is sent as typed").font(quiet).color(t.muted).truncate().grow(1.0).shrink_by(1000.0).min_w(0.0));
     } else {
-        r = r.child(el().grow(1.0));
-    }
-    if add {
-        r = r.child(text("Not listed by the harness: it is sent as typed").font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted).truncate());
-    } else if !model.levels.is_empty() && !compare {
-        let ceiling = model.levels.last().map(|l| level_title(l)).unwrap_or_default();
-        r = r.child(text(format!("Reasoning up to {ceiling}")).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted).truncate().shrink());
-    }
-    if compare {
-        r = r.child(row_action(
-            &format!("model-fav-{index}"),
-            icons::SPARK,
-            &format!("{} {}", if favorite { "Unfavorite" } else { "Favorite" }, name),
-            if favorite { t.accent } else { t.muted },
-            26.0,
-            true,
-            {
-                let key = key.clone();
-                move |s: &mut State| save_pref(s, PrefEdit::Favorite, &key)
-            },
-        ));
-    } else if !add {
-        let show_actions = is_active || hidden;
-        if !hidden {
-            r = r.child(row_action(
-                &format!("model-fav-{index}"),
-                icons::SPARK,
-                &format!("{} {}", if favorite { "Unfavorite" } else { "Favorite" }, name),
-                if favorite { t.accent } else { t.muted },
-                24.0,
-                favorite || show_actions,
-                {
-                    let key = key.clone();
-                    move |s: &mut State| save_pref(s, PrefEdit::Favorite, &key)
-                },
-            ));
+        r = r.child(title.grow(1.0));
+        // The ceiling, not the level in force (that one is on the chip), so assistive tech hears it in full.
+        let word = model_rows::level_word(model);
+        if !word.is_empty() {
+            let full = model.levels.last().map(|l| level_title(l)).unwrap_or_default();
+            r = r.child(text(word).font(quiet).color(t.muted).shrink_by(0.0).label(format!("Reasoning up to {full}")));
         }
-        r = r.child(row_action(
-            &format!("model-hide-{index}"),
-            if custom { icons::X } else if hidden { icons::EYE } else { icons::EYE_OFF },
-            &format!("{} {}", if custom { "Remove" } else if hidden { "Show" } else { "Hide" }, name),
-            t.muted,
-            24.0,
-            show_actions,
-            {
-                let key = key.clone();
-                move |s: &mut State| save_pref(s, if custom { PrefEdit::Remove } else { PrefEdit::Hide }, &key)
-            },
-        ));
-    }
-    if !compare {
-        r = r.child(if current { icon("model-check", icons::CHECK, 13.0, t.accent) } else { el().w(13.0) });
+        let shown = is_active || hidden;
+        let hide = {
+            let key = key.clone();
+            row_action(&format!("model-hide-{index}"), if custom { icons::X } else if hidden { icons::EYE } else { icons::EYE_OFF },
+                &format!("{} {name}", if custom { "Remove" } else if hidden { "Show" } else { "Hide" }), t.muted, shown,
+                move |s: &mut State| save_pref(s, if custom { PrefEdit::Remove } else { PrefEdit::Hide }, &key))
+        };
+        let mut fourth = slot();
+        if model.vision == Some(true) && !shown { fourth = fourth.child(icon("model-sees", icons::IMAGE, 14.0, t.muted).opacity(0.75)); }
+        r = r.child(fourth.child(hide.absolute(0.0, 0.0)));
+        let mut fifth = slot();
+        if current && (hidden || !is_active) { fifth = fifth.child(check()); }
+        if !hidden { fifth = fifth.child(star(is_active || (favorite && !current)).absolute(0.0, 0.0)); }
+        r = r.child(fifth);
     }
     // A favourite row drags to reorder: lifted it follows the pointer with a card face and float
     // shadow, passed rows step aside on the spring, and the drop commits the saved order.
@@ -571,29 +868,41 @@ fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section:
             r = r.fill(t.card()).scale(1.02).shadow(6.0, 16.0, t.bg.alpha(0.55)).paint_order(2);
         }
     }
+    // Rows that scroll under a still pointer must not take the highlight back from the keyboard: after a key, only a
+    // pointer that moves does.
+    if s.picker.as_ref().is_some_and(|p| p.keyed) {
+        return r.on_pointer_move(move |s: &mut State, _| {
+            if let Some(picker) = &mut s.picker { picker.keyed = false; picker.point(index); }
+        });
+    }
     r.on_hover(move |s: &mut State| {
-        if let Some(picker) = &mut s.picker { picker.active = index; picker.fav_cursor = Some(index); }
+        if let Some(picker) = &mut s.picker { if !picker.keyed { picker.point(index); } }
     })
 }
 
-/// A row's own star/hide control: acts on the prefs and never picks the row (ModelRowActions).
-fn row_action(key: &str, glyph: Glyph, label: &str, ink: Color, size: f32, visible: bool, act: impl Fn(&mut State) + 'static) -> El {
-    let radius = size / 2.0;
+/// One of a row's two 24 px places.
+fn slot() -> El {
+    el().size(24.0, 24.0).shrink_by(0.0).center()
+}
+
+/// A row's own star/hide control: acts on the prefs and never picks the row.
+fn row_action(key: &str, glyph: Glyph, label: &str, ink: Color, visible: bool, act: impl Fn(&mut State) + 'static) -> El {
     let r = el()
         .key(key.to_string())
         .role("button")
         .label(label.to_string())
         .focusable(false)
-        .size(size, size)
-        .radius(radius)
+        .size(24.0, 24.0)
+        .radius(7.0)
         .center()
         .opacity(if visible { 1.0 } else { 0.0 })
-        .hover(Color::p3(0.5, 0.5, 0.5).alpha(0.14))
+        .opacity_motion(theme::HOVER)
+        .hover(ink.alpha(0.10))
         .press_scale(theme::PILL_PRESS)
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .on_press(act)
         .child(icon("glyph", glyph, 13.0, ink));
-    crate::ripple::on(r, key, radius, ink, 0.14)
+    crate::ripple::on(r, key, 7.0, ink, 0.14)
 }
 
 // ------------------------------------------------------------------ agent listbox
@@ -665,24 +974,37 @@ fn agent_row(s: &State, index: usize, active: usize, label: &str, desc: &str, cu
 
 // ------------------------------------------------------------------ shared face
 
-/// The popover face both pickers share with the other composer menus (menus_ui's `popup`, widened to the
-/// model-picker.css width): anchored above the chip, raised, hairlined, gliding in from 8 px toward the chip and
-/// back out (`theme::picker`, the web's `usePopupMorph`).
+/// The agent list's popover, in the face the other composer menus share (menus_ui's `popup`, widened): anchored above
+/// the chip, raised, hairlined, gliding in from 8 px toward the chip and back out (`theme::picker`).
 pub fn popup(t: &Theme, key: &str, chip: &str, width: f32) -> El {
-    let pop = col()
-        .key(key.to_string())
-        .role("dialog")
-        .label(if key.starts_with("agent") || key.starts_with("start-role") { "Primary agent".to_string() } else { "Choose a model".to_string() })
-        .anchored(chip.to_string(), Side::Top, Align::Start, 8.0)
-        .w(width)
-        .radius(12.0)
+    let pop = shell(key, chip, width, "Primary agent")
         .clip_rounded(12.0)
         .fill(t.raised())
-        .border(1.0, if key.contains("model") { t.hairline_strong() } else { t.hairline() })
-        .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
+        .border(1.0, t.hairline())
         .transition(theme::picker(8.0))
         .transition_motion(theme::PICK_IN, theme::PICK_OUT);
     crate::ui::float_shadow(pop, t)
+}
+
+/// The model panel's place: `poured` gives it a face. It is there at once, since its surface pours out of the chip, and
+/// it leaves drawn back toward the chip by a clip, which costs one small slide and no layout.
+pub fn model_popup(host: PickerHost) -> El {
+    let leave = Effect { reveal: Some(Reveal { edge: Edge::Bottom, feather: 0.0 }), offset: Vec2::new(0.0, 8.0), opacity: 0.0, ..Effect::IDENTITY };
+    let chip = chip_key(host);
+    shell(panel_key(host), chip, 440.0, "Choose a model")
+        .transition(Transition { insertion: Effect::IDENTITY, removal: leave, ..Transition::opacity() })
+        .transition_motion(theme::PICK_IN, theme::PICK_OUT)
+}
+
+fn shell(key: &str, chip: &str, width: f32, label: &str) -> El {
+    col()
+        .key(key.to_string())
+        .role("dialog")
+        .label(label.to_string())
+        .anchored(chip.to_string(), Side::Top, Align::Start, 8.0)
+        .w(width)
+        .radius(12.0)
+        .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
 }
 
 // ------------------------------------------------------------------ sources and actions
@@ -734,10 +1056,9 @@ fn current_source(s: &State) -> Option<ModelSource> {
 fn open_rows(s: &State) -> Vec<ModelInfo> {
     let Some(picker) = &s.picker else { return vec![] };
     let Some(source) = current_source(s) else { return vec![] };
-    if picker.comparing {
-        return compare_models(&shaped_models(&source), &picker.query.text, &source.prefs.as_ref().map(|p| p.favorites.clone()).unwrap_or_default());
-    }
-    sections(&source, &picker.query.text, picker.show_hidden).1
+    let filter = chosen_filter(&source, &picker.filter);
+    if picker.comparing { return compare_rows(&source, &picker.query.text, &filter); }
+    filtered(&source, &picker.query.text, picker.show_hidden, &filter).1
 }
 
 impl State {
@@ -769,6 +1090,8 @@ impl State {
         let flat = sections(&source, typed, false).1;
         picker.active = if typed.is_empty() { flat.iter().position(|m| Some(m.key.as_str()) == current.as_deref()).unwrap_or(0) } else { 0 };
         picker.query.focused = true;
+        // A scene is built before the first frame: it stands open, and nothing pours.
+        if self.now > 0.0 && !self.reduced_motion() && crate::appearance_ui::liquid(self) { picker.pour = Pour::New; }
         self.draft.focused = false;
         if start { self.start.menu = None; }
         self.picker = Some(picker);
@@ -1027,7 +1350,7 @@ pub(crate) fn agent_pop_key(s: &mut State, key: &rune::Key) -> bool {
 fn picker_catalog() -> awui_client::ModelCatalog {
     let m = |key: &str, name: &str, levels: &[&str]| {
         let (provider, id) = key.split_once('/').unwrap();
-        ModelInfo { key: key.into(), provider: provider.into(), id: id.into(), name: name.into(), provider_name: None, reasoning: Some(!levels.is_empty()), vision: None, levels: levels.iter().map(|l| (*l).into()).collect(), favorite: None, custom: None }
+        ModelInfo { key: key.into(), provider: provider.into(), id: id.into(), name: name.into(), provider_name: None, reasoning: Some(!levels.is_empty()), vision: key.starts_with("anthropic/").then_some(true), levels: levels.iter().map(|l| (*l).into()).collect(), favorite: None, custom: None }
     };
     awui_client::ModelCatalog {
         models: vec![
@@ -1313,24 +1636,70 @@ mod tests {
         for _ in 0..4 { rt.frame(1.0 / 60.0); }
         let find = |rt: &rune::Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"));
         let cmp = find(&rt, "model-compare");
-        assert_eq!((cmp.rect[3], cmp.radius), (26.0, 13.0), "compare toggle is a 26px pill");
+        assert_eq!((cmp.rect[3], cmp.radius), (30.0, 8.0), "the compare toggle stands as tall as refresh");
         let refresh = find(&rt, "model-refresh");
-        assert_eq!((refresh.rect[2], refresh.rect[3]), (26.0, 26.0), "refresh is 26x26");
+        assert_eq!((refresh.rect[2], refresh.rect[3]), (30.0, 30.0));
         let hidden = find(&rt, "model-hidden-toggle");
-        assert!(hidden.rect[2] < 220.0 && hidden.rect[3] == 26.0 && hidden.radius == 13.0, "hidden toggle is a compact 26px pill: {:?}", hidden.rect);
-        // Active favorite row shows both icons as 24px circles; inactive non-favorite row hides them.
+        assert!(hidden.rect[2] < 220.0 && hidden.rect[3] == 26.0 && hidden.radius == 8.0, "hidden toggle is a compact 26px control: {:?}", hidden.rect);
+        // The star and Hide stand in the row's own two columns, seen on the active row only.
         let fav0 = find(&rt, "model-fav-0");
-        assert_eq!((fav0.rect[2], fav0.rect[3], fav0.radius), (24.0, 24.0, 12.0));
-        let non_active_hide = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("model-hide-3")).expect("hide action");
-        assert_eq!(non_active_hide.opacity, 0.0, "inactive row hides its action icons");
+        assert_eq!((fav0.rect[2], fav0.rect[3], fav0.radius), (24.0, 24.0, 7.0));
+        assert_eq!(find(&rt, "model-hide-3").opacity, 0.0, "inactive row hides its action icons");
+        // Every row's mark and every row's star are in one column.
+        let column = |rt: &rune::Runtime<State>, prefix: &str| rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix))).map(|e| e.rect[0].round() as i32).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!((column(&rt, "model-mark-").len(), column(&rt, "model-fav-").len(), column(&rt, "model-hide-").len()), (1, 1, 1));
 
-        // Compare mode: 26px favorite star only, no hide button or check mark.
+        // Compare mode: the star in the last column, and no Hide.
         rt.click("model-compare");
         rt.settle_all();
         rt.frame(0.0);
-        let cfav = find(&rt, "model-fav-0");
-        assert!((cfav.rect[2] - 26.0).abs() <= 0.1 && (cfav.rect[3] - 26.0).abs() <= 0.1 && (cfav.radius - 13.0).abs() <= 0.1, "compare fav star: {:?}", cfav.rect);
-        assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("model-hide-"))));
+        assert_eq!(find(&rt, "model-opt-0").rect[3], COMPARE_ROW);
+        assert_eq!((column(&rt, "model-fav-").len(), column(&rt, "model-hide-").len()), (1, 0));
+    }
+
+    #[test]
+    fn a_filter_keeps_its_own_models_and_a_gone_one_is_all_again() {
+        let mut s = State::new();
+        scene_model_picker(&mut s);
+        let source = start_source(&s);
+        let ids: Vec<String> = strip(&source, "all").0.into_iter().map(|f| f.id).collect();
+        assert_eq!(ids[..3], ["all", "favorites", "recent"].map(String::from));
+        let keys = |filter: &str| filtered(&source, "", false, filter).1.into_iter().map(|m| m.key).collect::<Vec<_>>();
+        assert_eq!(keys("favorites"), ["anthropic/claude-opus-4.6"]);
+        assert_eq!(keys("recent"), ["opencode-go/gpt-5.5"]);
+        assert!(keys("provider:pi").iter().all(|k| k.starts_with("pi/")) && keys("provider:pi").len() == 2);
+        assert_eq!(chosen_filter(&source, "provider:gone"), "all");
+        // The strip, by pointer and by key: the arrows stay on it and the list follows.
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(crate::poll);
+        for _ in 0..4 { rt.frame(1.0 / 60.0); }
+        rt.click("model-filter-1");
+        assert_eq!((rt.state.picker.as_ref().unwrap().filter.as_str(), open_rows(&rt.state).len()), ("favorites", 1));
+    }
+
+    #[test]
+    fn an_opened_picker_pours_brings_the_current_row_into_view_and_comes_to_rest() {
+        let mut s = State::new();
+        scene_model_picker(&mut s);
+        close(&mut s);
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(crate::poll);
+        for _ in 0..4 { rt.frame(1.0 / 60.0); }
+        rt.click("start-model");
+        let chip = rt.presented("start-model").unwrap().0;
+        let mut heights = vec![];
+        for _ in 0..70 {
+            rt.frame(1.0 / 60.0);
+            if let Some((r, _)) = rt.presented("model-shell") { heights.push(r[3]); }
+        }
+        assert!(heights.len() > 20 && heights[0] < chip[3] * 2.0, "it leaves from the chip: {heights:?}");
+        let panel = rt.presented("start-model-menu").unwrap().0;
+        assert!((heights[heights.len() - 1] - panel[3]).abs() < 1.0, "it lands on the panel: {panel:?}");
+        assert_eq!(rt.state.picker.as_ref().unwrap().pour, Pour::Rest);
+        assert!(rt.presented("model-shell").is_none(), "the panel's own face is back");
+        let list = rt.presented("model-list").unwrap().0;
+        let row = rt.presented(&format!("model-opt-{}", rt.state.picker.as_ref().unwrap().active)).unwrap().0;
+        assert!(row[1] >= list[1] && row[1] + row[3] <= list[1] + list[3], "the current model is on screen: {row:?} in {list:?}");
     }
 
     #[test]

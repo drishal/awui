@@ -150,7 +150,7 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
     // groups, favorites/recents, prefs and refresh (picker_ui.rs, ModelPicker.tsx/AgentOptions.tsx).
     if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host == crate::picker_ui::PickerHost::Chat) {
         let source = crate::picker_ui::chat_source(s);
-        let pop = crate::picker_ui::popup(t, "model-menu", "model-chip", 440.0);
+        let pop = crate::picker_ui::model_popup(crate::picker_ui::PickerHost::Chat);
         layer.push(crate::picker_ui::model_menu(s, &source, pop));
     }
     if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent && p.host == crate::picker_ui::PickerHost::Chat) {

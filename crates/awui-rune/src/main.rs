@@ -18,6 +18,7 @@ mod composer_pulse;
 mod sliding_indicator;
 mod composer_ui;
 mod rotation_ui;
+mod picker_pour;
 mod picker_ui;
 mod start_extras_ui;
 mod queue_ui;
@@ -4618,6 +4619,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     composer_pulse::tick(t, tx);
     changed |= composer_pulse::active();
     changed |= sliding_indicator::tick(tx);
+    changed |= picker_ui::tick(s, t, tx);
     // The composer's context ring sweeps to the figure this frame brought.
     // The shell releases its modal first. The end-of-poll ask then targets the ring that owns the current composer.
     if s.context_details_close_focus && !s.context_details_open {

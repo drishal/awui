@@ -109,11 +109,11 @@ fn shift_for(drag: &FavDrag, index: usize) -> f32 {
 }
 
 /// The favourite rows' layout boxes, read while the menu builds (the header drag's reads): each
-/// row's `(top, height)` from its flat-list element key. A row not yet laid out reads 0x34.
+/// row's `(top, height)` from its flat-list element key. A row not yet laid out reads 0x38.
 pub fn fav_rects(flat_indices: &[usize]) -> Vec<(f32, f32)> {
     flat_indices.iter().map(|index| {
         rune::memo::layout_with(&format!("model-opt-{index}"), |r| (r[1], r[3]))
-            .unwrap_or((0.0, 34.0))
+            .unwrap_or((0.0, 38.0))
     }).collect()
 }
 
@@ -159,7 +159,7 @@ pub fn fav_keyboard(s: &mut State, ev: &rune::KeyEvent) -> bool {
         _ => return false,
     };
     let Some(picker) = &s.picker else { return false };
-    if picker.comparing || !picker.query.text.trim().is_empty() { return false; }
+    if picker.comparing || !picker.query.text.trim().is_empty() || !matches!(picker.filter.as_str(), "all" | "favorites") { return false; }
     // The editor may have reset `active` on the caret move this key also caused; the cursor
     // the keyboard/hover last placed (fav_cursor) is the row the person means.
     let active = picker.fav_cursor.unwrap_or(picker.active);
