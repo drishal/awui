@@ -98,6 +98,14 @@ describe("DSH's session events", () => {
     expect(messageCount(parsed)).toBe(2);
   });
 
+  it("hides what DSH itself told the model from the conversation", () => {
+    const said = (seq: number, text: string, source?: string) => ({ type: "user/message", seq, time: seq, data: { content: [{ type: "text", text }], ...(source ? { source: { kind: source } } : {}) } });
+    const list = events(HEADER, said(1, "<runtime-context>", "runtime-context"), said(2, "fix the bug", "user"), said(3, "job done", "background-job"), said(4, "an older log's prompt"));
+    expect(firstPrompt(list)).toBe("fix the bug");
+    expect(messageCount(list)).toBe(2);
+    expect(itemsFromEvents(list).map((item) => (item.kind === "user" ? item.text : item.kind))).toEqual(["fix the bug", "an older log's prompt"]);
+  });
+
   it("adds up token usage and leaves every call unpriced", () => {
     const parsed = events(
       { type: "turn/start", seq: 1, time: 1, data: { turn: 1 } },

@@ -76,9 +76,10 @@ pub fn decode_session_log(buffer:&[u8],max_bytes:usize)->String {
     let head_budget=(max_bytes/2).max(1);let mut head=String::new();let mut head_end=0;
     for frame in frames.iter() {let text=frame_text(buffer,*frame);if !head.is_empty()&&head.len()+text.len()>head_budget{break}head.push_str(&text);head_end+=1;}
     if head_end>=frames.len(){return head}
-    let tail_budget=(max_bytes-head.len()).max(1);let mut tail=String::new();
-    for frame in frames[..].iter().rev() {let text=frame_text(buffer,*frame);if !tail.is_empty()&&tail.len()+text.len()>tail_budget{break}tail.insert_str(0,&text);}
-    if !tail.is_empty(){head.truncate(head.rfind('\n').map(|at|at+1).unwrap_or(0));head.push_str(&tail)}
+    // Only what the head did not take: a log between half the budget and all of it is read whole, once.
+    let tail_budget=max_bytes.saturating_sub(head.len()).max(1);let mut tail=Vec::<String>::new();let mut tail_length=0;
+    for frame in frames[head_end..].iter().rev() {let text=frame_text(buffer,*frame);if !tail.is_empty()&&tail_length+text.len()>tail_budget{break}tail_length+=text.len();tail.push(text);}
+    if !tail.is_empty(){head.truncate(head.rfind('\n').map(|at|at+1).unwrap_or(0));for text in tail.iter().rev(){head.push_str(text)}}
     head
 }
 
@@ -94,8 +95,12 @@ fn image_count(content:Option<&Value>)->usize{content.and_then(Value::as_array).
 fn time(event:&Value)->Option<i64>{event.get("time").and_then(Value::as_i64)}
 /// When the newest message in these events was written, in milliseconds.
 pub fn last_said(events:&[Value])->Option<i64>{events.iter().rev().filter(|event|matches!(event["type"].as_str(),Some("user/message")|Some("assistant/message"))).find_map(time)}
-pub fn first_prompt(events:&[Value])->Option<String>{events.iter().find(|event|event["type"]=="user/message").and_then(|event|event.get("data")).map(|data|block_text(data.get("content")).split_whitespace().take(80).collect::<Vec<_>>().join(" ")).filter(|text|!text.is_empty())}
-pub fn message_count(events:&[Value])->u64{events.iter().filter(|event|matches!(event["type"].as_str(),Some("user/message")|Some("assistant/message"))).count()as u64}
+/// Whether the person said it. DSH files what it tells the model (the runtime context, the skill
+/// catalogue, the time, a finished job) as user messages too, each naming its source; a row with no
+/// source is an older log's prompt.
+fn said_by_person(event:&Value)->bool{event["type"]=="user/message"&&event["data"]["source"]["kind"].as_str().is_none_or(|kind|kind=="user")}
+pub fn first_prompt(events:&[Value])->Option<String>{events.iter().filter(|event|said_by_person(event)).map(|event|crate::history::cut_utf16(&block_text(event["data"].get("content")).split_whitespace().collect::<Vec<_>>().join(" "),80)).find(|text|!text.is_empty())}
+pub fn message_count(events:&[Value])->u64{events.iter().filter(|event|said_by_person(event)||event["type"]=="assistant/message").count()as u64}
 
 #[derive(Default,Debug,Clone)]
 pub struct DshUsage{pub usage:crate::types::HarnessUsage,pub entries:Vec<Value>,pub last_tokens:Option<u64>,pub context_window:Option<u64>,last_model:Option<String>}
@@ -168,6 +173,7 @@ pub fn items_from_events(events: &[Value]) -> Vec<Value> {
     let mut n = 0usize;
     for event in events {
         if event["type"] == "user/message" {
+            if !said_by_person(event) { continue }
             let text = block_text(event["data"].get("content"));
             let count = image_count(event["data"].get("content"));
             if text.is_empty() && count == 0 { continue } n += 1;
@@ -346,6 +352,23 @@ mod tests {
         let torn=[a.clone(),b[..b.len()-5].to_vec()].concat();let text=decode_session_log(&torn,8000);assert!(text.contains("\"type\":\"session\""));assert!(!text.contains("\"type\":\"model/selection\""));assert_eq!(scan_zstd_frames(&both,usize::MAX).unwrap().frames.len(),2);
         assert_eq!(decode_session_log(b"{\"type\":\"session\"}\n",1000),"");let tail=[b"garbage".as_slice(),b.as_slice()].concat();assert!(decode_session_log(&resync_zstd(&tail),1000).contains("\"type\":\"model/selection\""));
         let one=frame(&format!("{}\n",json!({"type":"user/message","data":{"content":[{"type":"text","text":"a".repeat(180)}]}}).to_string()));let two=frame(&format!("{}\n",json!({"type":"assistant/message","data":{"message":{"content":[{"type":"text","text":"b".repeat(180)}]}}}).to_string()));let three=frame(&format!("{}\n",json!({"type":"session/title","data":{"title":"c".repeat(180)}}).to_string()));let text=decode_session_log(&[one,two,three].concat(),400);assert!(text.contains(&"a".repeat(180)));assert!(text.contains(&"c".repeat(180)));assert!(!text.contains(&"b".repeat(180)));assert!(text.ends_with('\n'));
+    }
+    #[test]fn a_log_past_half_the_budget_is_read_once(){
+        let frames=(0..6).map(|n|zstd::stream::encode_all(format!("{}\n",json!({"type":"user/message","data":{"content":format!("{n}{}","x".repeat(100))}})).as_bytes(),1).unwrap()).collect::<Vec<_>>().concat();
+        let rows=|max|events_from_text(&decode_session_log(&frames,max)).iter().map(|event|event["data"]["content"].as_str().unwrap()[..1].to_string()).collect::<String>();
+        assert_eq!(rows(100_000),"012345");assert_eq!(rows(1_000),"012345","the tail starts where the head stopped");assert_eq!(rows(500),"045","past the budget the middle goes, not the ends");
+    }
+    #[test]fn what_dsh_tells_the_model_is_not_a_prompt(){
+        let user=|kind:&str,text:&str|json!({"type":"user/message","time":1,"data":{"content":[{"type":"text","text":text}],"source":{"kind":kind}}});
+        let events=[user("runtime-context","<system-reminder>\ncwd\n</system-reminder>"),user("user","fix it"),user("time-context","Time sampled"),json!({"type":"user/message","data":{"content":"an older log"}})];
+        let items=items_from_events(&events);
+        assert_eq!(items.iter().map(|item|item["text"].as_str().unwrap()).collect::<Vec<_>>(),["fix it","an older log"]);
+        assert_eq!(first_prompt(&events).as_deref(),Some("fix it"));assert_eq!(message_count(&events),2);
+        assert_eq!(first_prompt(&[user("user",&"word ".repeat(100))]).unwrap().len(),80,"a title is cut in characters, not words");
+    }
+    #[test]fn a_stored_result_is_bounded_and_its_diff_is_numbered(){
+        let items=items_from_events(&[json!({"type":"tool/call","data":{"callId":"c","name":"edit","arguments":{"file_path":"a"}}}),json!({"type":"tool/result","data":{"message":{"toolCallId":"c","content":"x".repeat(40_000)},"meta":{"diffs":[{"oldText":"a\n","newText":"b\n"}]}}})]);
+        assert_eq!(items[0]["truncated"],true);assert!(items[0]["output"].as_str().unwrap().len()<16_100);assert_eq!(items[0]["diff"]["lines"][0]["line"],1);
     }
     #[test]fn committed_acp_updates_and_envelopes(){assert_eq!(fold_acp_update(&json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}),1),DshFold::Delta{field:"text",delta:"hi".into()});
         assert_eq!(fold_acp_update(&json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hm"}}),1),DshFold::Delta{field:"thinking",delta:"hm".into()});
