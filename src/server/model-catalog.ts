@@ -11,10 +11,9 @@
 // also warms the other harnesses' answers there, one spawn at a time, so switching harness on
 // the start screen is instant too. A refresh that fails keeps the last answer; only a request
 // with nothing to serve sees the failure.
-import { writeJson, readJson, isObj } from "./state-file.js";
-import type { ModelInfo } from "../shared/protocol.js";
+import { CoalescedJson, isObj, readJson } from "./state-file.js";
 import type { HarnessAdapter } from "./harness/types.js";
-import type { AgentInfo } from "../shared/protocol.js";
+import type { AgentInfo, ModelInfo } from "../shared/protocol.js";
 
 /** Past this, the answer is still served, and a refresh starts behind it. */
 const FRESH_MS = 60_000;
@@ -49,10 +48,15 @@ export class ModelCatalog {
   private warming = Promise.resolve();
 
   /** `file` is where answers are saved (null: memory only, as in tests). `now` is for tests. */
-  constructor(
-    private readonly file: string | null,
-    private readonly now: () => number = Date.now,
-  ) {}
+  private readonly file: string | null;
+  private readonly now: () => number;
+  private readonly writer: CoalescedJson;
+
+  constructor(file: string | null, now: () => number = Date.now) {
+    this.file = file;
+    this.now = now;
+    this.writer = new CoalescedJson(file, () => ({ version: 1, entries: Object.fromEntries(this.entries) }));
+  }
 
   /**
    * The answer for `adapter` in `cwd`: the saved one at once when there is one (refreshed behind it when
@@ -198,15 +202,19 @@ export class ModelCatalog {
     for (const [key] of oldest) this.entries.delete(key);
   }
 
-  private saving: Promise<void> = Promise.resolve();
 
   private save(): void {
-    this.saving = writeJson(this.file, { version: 1, entries: Object.fromEntries(this.entries) });
+    this.writer.save();
   }
 
-  /** Resolves once the last answer kept is on disk (writes to one file are queued in order). */
+  /** Resolves once the last answer kept is on disk (a burst is written once). */
   saved(): Promise<void> {
-    return this.saving;
+    return this.writer.flush();
+  }
+
+  /** Write any scheduled save now (a clean shutdown does), resolving once it is on disk. */
+  flush(): Promise<void> {
+    return this.writer.flush();
   }
 
   /** The saved answers, read once; a missing or unreadable file is an empty catalog. */
