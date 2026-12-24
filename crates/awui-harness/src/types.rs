@@ -454,10 +454,20 @@ pub trait Adapter: Send + Sync {
     fn held_elsewhere(&self, _native_id: &str) -> Result<bool, String> { Ok(false) }
     /// A session's transcript for searching every chat: as `history`, unless that costs more than a file read.
     fn search_history(&self, cwd: &std::path::Path, native_id: &str) -> Vec<serde_json::Value> { self.history(cwd, native_id) }
+    /// The same transcript shared out of the cache, for a search that only reads it.
+    fn search_shared(&self, cwd: &std::path::Path, native_id: &str) -> Option<std::sync::Arc<Vec<serde_json::Value>>> {
+        self.transcript_shared(cwd, native_id)
+    }
     /// One session's transcript, as items, read from this harness's own store. Empty when the
     /// store holds no such session, which a resume route turns into a 404 rather than an empty chat.
     fn history(&self, _cwd: &std::path::Path, _native_id: &str) -> Vec<serde_json::Value> {
         Vec::new()
+    }
+    /// The same transcript shared out of a cache when this harness caches parsed files, so
+    /// several readers (preview, search, open) do not deep-clone the item tree per call. The
+    /// default wraps `history` in a fresh share and caches nothing.
+    fn transcript_shared(&self, cwd: &std::path::Path, native_id: &str) -> Option<std::sync::Arc<Vec<serde_json::Value>>> {
+        Some(std::sync::Arc::new(self.history(cwd, native_id)))
     }
     /// The name the harness itself keeps for a session, when it has one. Never its first prompt: the chat
     /// falls back to that itself.

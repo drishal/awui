@@ -360,6 +360,10 @@ pub struct PiAdapter {
     env: awui_core::user_config::EnvMap,
     meta_cache: Mutex<crate::jsonl::FoldStore<crate::pi_sessions::PiMetaFold>>,
     resume_paths: Mutex<std::collections::HashMap<(PathBuf,String),PathBuf>>,
+    /// A bounded id-to-file index per store root, so a resume, preview, search or usage lookup
+    /// does not walk the whole store per row. Every hit is checked to still exist; a miss falls
+    /// back to the walk and refreshes the index.
+    file_index: Mutex<std::collections::HashMap<PathBuf, std::collections::HashMap<String, PathBuf>>>,
     /// A generated isolated agent directory overrides any inherited Pi account/session directory.
     isolated_agent: Option<PathBuf>,
     hidden: Mutex<std::collections::BTreeSet<String>>,
@@ -380,7 +384,7 @@ impl PiAdapter {
         Self::with_parts("awui","Awui",program,vec!["--mode".to_string(),"rpc".to_string()],Default::default(),Some(state_dir.join("awui-agent")))
     }
     fn with_parts(id: &str, display_name: &str, program: String, args: Vec<String>, env: awui_core::user_config::EnvMap, isolated_agent: Option<PathBuf>) -> PiAdapter {
-        PiAdapter { id: id.to_string(), display_name: display_name.to_string(), program, args, env, meta_cache: Mutex::new(crate::jsonl::FoldStore::from_environment(if id == "omp" { "omp-meta" } else { "pi-meta" },crate::pi_sessions::META_FOLD_SHAPE)), resume_paths: Mutex::new(std::collections::HashMap::new()), isolated_agent, hidden: Mutex::new(Default::default()) }
+        PiAdapter { id: id.to_string(), display_name: display_name.to_string(), program, args, env, meta_cache: Mutex::new(crate::jsonl::FoldStore::from_environment(if id == "omp" { "omp-meta" } else { "pi-meta" },crate::pi_sessions::META_FOLD_SHAPE)), resume_paths: Mutex::new(std::collections::HashMap::new()), file_index: Mutex::new(std::collections::HashMap::new()), isolated_agent, hidden: Mutex::new(Default::default()) }
     }
     pub fn agent_dir(&self) -> Option<PathBuf> { self.isolated_agent.clone() }
     fn is_omp(&self) -> bool { awui_core::user_config::instance_base_of(&self.id).unwrap_or(&self.id) == "omp" }
@@ -410,7 +414,13 @@ impl PiAdapter {
         self.agent_root().and_then(|root| crate::launch::session_dir(cwd,Some(&root.to_string_lossy())))
     }
     fn file_for(&self, cwd: &Path, native_id: &str) -> Option<PathBuf> {
-        if let Some(path) = self.resume_paths.lock().ok()?.get(&(cwd.to_path_buf(),native_id.to_string())).cloned() { return Some(path) }
+        if let Ok(mut paths) = self.resume_paths.lock()
+            && let Some(path) = paths.get(&(cwd.to_path_buf(),native_id.to_string())).cloned()
+        {
+            // A cached path that vanished (an older index) falls through to a fresh lookup.
+            if path.is_file() { return Some(path) }
+            paths.remove(&(cwd.to_path_buf(),native_id.to_string()));
+        }
         let root = self.session_root()?;
         // An explicit Pi session directory replaces the per-project default, even when both exist.
         // omp's custom root can instead hold a flat file or a project bucket, so search the root itself.
@@ -418,8 +428,38 @@ impl PiAdapter {
             self.own("PI_CODING_AGENT_SESSION_DIR").or_else(|| std::env::var("PI_CODING_AGENT_SESSION_DIR").ok()).filter(|dir| !dir.is_empty()).map(PathBuf::from)
                 .or_else(|| self.session_override(cwd).filter(|dir| dir.is_dir()))
         };
-        if let Some(dir) = dir { return crate::pi_sessions::session_file(&dir,native_id).or_else(|| crate::pi_sessions::session_file(&root,native_id)) }
-        crate::pi_sessions::session_file(&root,native_id)
+        let found = if let Some(dir) = dir {
+            self.indexed_file(&dir, native_id).or_else(|| self.indexed_file(&root, native_id))
+        } else {
+            self.indexed_file(&root, native_id)
+        };
+        if let Some(path) = &found
+            && let Ok(mut paths) = self.resume_paths.lock()
+        {
+            paths.insert((cwd.to_path_buf(),native_id.to_string()),path.clone());
+        }
+        found
+    }
+
+    /// One session file under a store root, through a bounded id-to-path index that is checked
+    /// for existence and falls back to walking the store on a miss.
+    fn indexed_file(&self, root: &Path, native_id: &str) -> Option<PathBuf> {
+        if let Ok(index) = self.file_index.lock()
+            && let Some(found) = index.get(root).and_then(|bucket| bucket.get(native_id))
+        {
+            if found.is_file() { return Some(found.clone()); }
+        }
+        let found = crate::pi_sessions::session_file(root, native_id)?;
+        if let Ok(mut index) = self.file_index.lock() {
+            // Bound: one entry per store root, each capped at 2048 ids.
+            if index.len() >= 32 && !index.contains_key(root) {
+                if let Some(oldest) = index.keys().next().cloned() { index.remove(&oldest); }
+            }
+            let bucket = index.entry(root.to_path_buf()).or_default();
+            if bucket.len() >= 2048 { bucket.clear(); }
+            bucket.insert(native_id.to_string(), found.clone());
+        }
+        Some(found)
     }
 
     fn spawn_args(&self, cwd: &Path, resume: Option<&str>, options: &OpenChat) -> Vec<String> {
@@ -591,7 +631,7 @@ fn negotiate(rpc: &Arc<PiRpc>) {
 impl PiAdapter {
     /// The launch alone, for a child started off the caller's thread: no caches, no hidden sessions.
     fn launcher(&self) -> PiAdapter {
-        PiAdapter { id: self.id.clone(), display_name: self.display_name.clone(), program: self.program.clone(), args: self.args.clone(), env: self.env.clone(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("omp-meta",crate::pi_sessions::META_FOLD_SHAPE)), resume_paths: Default::default(), isolated_agent: self.isolated_agent.clone(), hidden: Default::default() }
+        PiAdapter { id: self.id.clone(), display_name: self.display_name.clone(), program: self.program.clone(), args: self.args.clone(), env: self.env.clone(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("omp-meta",crate::pi_sessions::META_FOLD_SHAPE)), resume_paths: Default::default(), file_index: Mutex::new(std::collections::HashMap::new()), isolated_agent: self.isolated_agent.clone(), hidden: Default::default() }
     }
     /// A no-session child supplies the start screen only; it never creates a writer to a live session.
     fn probe_catalog(&self, cwd: &Path) -> Option<Value> {
@@ -642,7 +682,16 @@ impl Adapter for PiAdapter {
     fn awui_agent_dir(&self) -> Option<PathBuf> { self.agent_dir() }
     fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent_sessions(roots,limit) }
     fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
-        self.file_for(cwd,native_id).and_then(|file| crate::pi_sessions::native_usage_file(&file,cwd)).unwrap_or_default()
+        let Some(file) = self.file_for(cwd, native_id) else { return Vec::new() };
+        let tag = cwd.to_string_lossy().to_string();
+        if let Some(hit) = crate::file_cache::usage_get(&file, &tag) { return (*hit).clone(); }
+        let before = crate::transcript_cache::stamp(&file);
+        let Some(usage) = crate::pi_sessions::native_usage_file(&file, cwd) else { return Vec::new() };
+        if let Some(before) = before {
+            let bytes = usage.len() * 128;
+            crate::file_cache::usage_put(&file, &tag, before, bytes, std::sync::Arc::new(usage.clone()));
+        }
+        usage
     }
     fn held_elsewhere(&self, native_id: &str) -> Result<bool,String> {
         if !self.is_omp() || native_id.is_empty() || native_id.chars().count() > 128 || !native_id.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch,'_'|'-'|'.')) { return Ok(false); }
@@ -655,15 +704,18 @@ impl Adapter for PiAdapter {
         }))).unwrap_or(false))
     }
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
-        let Some(file) = self.file_for(cwd,native_id) else { return Vec::new() };
-        if let Ok(mut paths) = self.resume_paths.lock() { paths.insert((cwd.to_path_buf(),native_id.to_string()),file.clone()); }
+        self.transcript_shared(cwd, native_id).map(|items| (*items).clone()).unwrap_or_default()
+    }
+    fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> {
+        let file = self.file_for(cwd, native_id)?;
         // Reuse a preview parse of this file while its stamp holds (see transcript_cache).
-        if let Some(cached) = crate::transcript_cache::get(&file) { return cached.items; }
+        if let Some(cached) = crate::transcript_cache::get(&file) { return Some(cached.items); }
         let stamp = crate::transcript_cache::stamp(&file);
         // A failed read is not an empty session, so it is never kept as one.
-        let Ok(items) = (if self.is_omp() { crate::pi_sessions::omp_session_items_file(&file) } else { crate::pi_sessions::session_items_file(&file) }) else { return Vec::new() };
-        if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, items.clone(), None); }
-        items
+        let items = (if self.is_omp() { crate::pi_sessions::omp_session_items_file(&file) } else { crate::pi_sessions::session_items_file(&file) }).ok()?;
+        let items = std::sync::Arc::new(items);
+        if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, (*items).clone(), None); }
+        Some(items)
     }
     fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> {
         let file = self.file_for(cwd,native_id)?;
@@ -1294,6 +1346,39 @@ mod tests {
                 assert_eq!(flat_usage.len(),2,"a flat Pi override wins even when the default bucket exists: {flat_usage:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_edited_session_file_is_read_again_and_a_vanished_index_entry_walks_the_store() {
+        let scratch = crate::testing::Scratch::new("pi-re-read");
+        let adapter = PiAdapter::with_launch("pi", Some(&awui_core::user_config::LaunchSetting {
+            command: None,
+            args: Vec::new(),
+            env: awui_core::user_config::EnvMap(vec![("PI_CODING_AGENT_DIR".into(), scratch.path.join("agent").to_string_lossy().to_string())]),
+        }));
+        let bucket = scratch.path.join("agent/sessions/--project--");
+        std::fs::create_dir_all(&bucket).unwrap();
+        let file = bucket.join("2026-12-06T10-00-00-000Z_native-edit.jsonl");
+        let write = |text: &str| std::fs::write(&file, [
+            json!({"type":"session","id":"native-edit","cwd":"/project","timestamp":"2026-12-06T10:00:00.000Z"}).to_string(),
+            json!({"type":"message","id":"u","parentId":null,"timestamp":"2026-12-06T10:00:01.000Z","message":{"role":"user","content":text}}).to_string(),
+            json!({"type":"message","id":"a","parentId":"u","timestamp":"2026-12-06T10:00:02.000Z","message":{"role":"assistant","content":"ok"}}).to_string(),
+        ].join("
+")).unwrap();
+        write("first prompt");
+        let first = adapter.history(Path::new("/project"), "native-edit");
+        assert_eq!(first[0]["text"], "first prompt");
+        assert_eq!(adapter.native_usage(Path::new("/project"), "native-edit").len(), 0);
+        // A grown/edited file misses both the transcript and the usage cache: same stamp differs.
+        write("first prompt has become longer text");
+        let edited = adapter.history(Path::new("/project"), "native-edit");
+        assert_eq!(edited[0]["text"], "first prompt has become longer text", "an edited session file is read again");
+        // The path index is checked for existence: deleting the file does not keep a stale hit.
+        std::fs::remove_file(&file).unwrap();
+        assert!(adapter.history(Path::new("/project"), "native-edit").is_empty(), "a vanished file falls back to the walk and finds nothing");
+        // Running the lookup twice on the same store must not repeat the walk; behaviour is the same answer.
+        write("back again");
+        assert_eq!(adapter.history(Path::new("/project"), "native-edit")[0]["text"], "back again");
     }
 
     #[test]

@@ -1219,7 +1219,11 @@ impl Adapter for CodexAdapter {
         }).collect()
     }
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
-        self.session_file(native_id).and_then(|file| crate::codex_transcript::read_rollout(&file, cwd)).map(|(_, history, _)| history).unwrap_or_default()
+        self.transcript_shared(cwd, native_id).map(|items| (*items).clone()).unwrap_or_default()
+    }
+    fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> {
+        let file = self.session_file(native_id)?;
+        crate::codex_transcript::cached_rollout_items(&file, cwd)
     }
     fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
         let mut rows = native_rollout_rows(&self.agent_home().join("sessions"), limit);
@@ -1229,11 +1233,11 @@ impl Adapter for CodexAdapter {
         if rows.is_empty() { self.recent_sessions(roots, limit) } else { rows.truncate(limit); rows }
     }
     fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
-        self.session_file(native_id).and_then(|file| crate::codex_transcript::read_rollout(&file, cwd)).map(|(_, _, usage)| usage).unwrap_or_default()
+        self.session_file(native_id).and_then(|file| crate::codex_transcript::cached_rollout_usage(&file, cwd)).map(|usage| (*usage).clone()).unwrap_or_default()
     }
     fn resume_command(&self, cwd: &Path, native_id: &str) -> Option<Vec<String>> {
         let file = self.session_file(native_id)?;
-        crate::codex_transcript::read_rollout(&file, cwd)?;
+        crate::codex_transcript::cached_rollout_meta(&file, cwd)?;
         Some(vec!["codex".to_string(), "resume".to_string(), native_id.to_string()])
     }
     fn held_elsewhere(&self, native_id: &str) -> Result<bool, String> {

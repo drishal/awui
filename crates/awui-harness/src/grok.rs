@@ -54,6 +54,19 @@ fn model_state(init: &Value) -> &Value {
 }
 
 #[derive(Clone)]
+struct GrokParsed {
+    summary: grok_transcript::Summary,
+    folds: std::sync::Arc<Vec<GrokFold>>,
+    items: std::sync::Arc<Vec<Value>>,
+    usage: std::sync::Arc<Vec<Value>>,
+}
+
+fn grok_cache() -> &'static crate::file_cache::VersionedCache<GrokParsed> {
+    static CACHE: std::sync::OnceLock<crate::file_cache::VersionedCache<GrokParsed>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(32, 32 * 1024 * 1024))
+}
+
+#[derive(Clone)]
 pub struct GrokStore { root: PathBuf }
 impl GrokStore {
     pub fn new(root: PathBuf) -> Self { Self { root } }
@@ -93,19 +106,37 @@ impl GrokStore {
         Some(format!("{}{}", head[..head.rfind('\n').map_or(0, |at| at + 1)].to_string(), tail[tail.find('\n').map_or(0, |at| at + 1)..].to_string()))
     }
     fn read(&self, cwd: &Path, native_id: &str) -> Option<(grok_transcript::Summary, Vec<GrokFold>)> {
+        let parsed = self.parsed(cwd, native_id)?;
+        Some((parsed.summary.clone(), (*parsed.folds).clone()))
+    }
+    /// The session's summary, folds (shared) and derived transcript items (shared), cached
+    /// by the updates log's stamp and the project folder.
+    fn parsed(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<GrokParsed>> {
         let dir = self.find(cwd, native_id)?;
-        let summary = read_summary(&dir)?.summary;
-        let text = Self::text(&dir.join("updates.jsonl"))?;
-        Some((summary, grok_transcript::folds_from_jsonl(&text)))
+        let log = dir.join("updates.jsonl");
+        let tag = realpath(cwd).to_string_lossy().to_string();
+        crate::file_cache::cached(grok_cache(), &log, &tag, || {
+            let summary = read_summary(&dir)?.summary;
+            let text = Self::text(&log)?;
+            let folds = grok_transcript::folds_from_jsonl(&text);
+            let items = grok_transcript::items_from_folds(&folds);
+            let bytes = crate::file_cache::approx_items_bytes(&items) + 128;
+            let usage = grok_transcript::usage_from_folds(&folds);
+            Some((GrokParsed { summary, folds: std::sync::Arc::new(folds), items: std::sync::Arc::new(items), usage: std::sync::Arc::new(usage.1) }, bytes))
+        })
     }
     pub fn transcript(&self, cwd: &Path, native_id: &str) -> Option<(Option<String>, Vec<Value>)> {
-        let (meta, folds) = self.read(cwd, native_id)?;
-        Some((meta.generated_title, grok_transcript::items_from_folds(&folds)))
+        let parsed = self.parsed(cwd, native_id)?;
+        Some((parsed.summary.generated_title.clone(), (*parsed.items).clone()))
+    }
+    pub fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<(Option<String>, std::sync::Arc<Vec<Value>>)> {
+        let parsed = self.parsed(cwd, native_id)?;
+        Some((parsed.summary.generated_title.clone(), parsed.items.clone()))
     }
     /// The same folds a resume seeds from: usage, context, the plan, and the subagent joins.
     pub fn folds(&self, cwd: &Path, native_id: &str) -> Option<Vec<GrokFold>> { self.read(cwd, native_id).map(|(_, folds)| folds) }
     pub fn usage_entries(&self, cwd: &Path, native_id: &str) -> Option<Vec<Value>> {
-        self.read(cwd, native_id).map(|(_, folds)| grok_transcript::usage_from_folds(&folds).1)
+        self.parsed(cwd, native_id).map(|parsed| (*parsed.usage).clone())
     }
     pub fn usage(&self, cwd: &Path, native_id: &str) -> Option<HarnessUsage> {
         self.read(cwd, native_id).map(|(_, folds)| grok_transcript::usage_from_folds(&folds).0)
@@ -738,7 +769,8 @@ impl Adapter for GrokAdapter {
         let current = table.current.clone().filter(|model| table.models.iter().any(|entry| entry.get("key").and_then(Value::as_str) == Some(model)))?;
         Some(json!({"model":current,"thinkingLevel":null}))
     }
-    fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> { self.store.transcript(cwd, native_id).map(|(_, items)| items).unwrap_or_default() }
+    fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> { self.transcript_shared(cwd, native_id).map(|items| (*items).clone()).unwrap_or_default() }
+    fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> { self.store.transcript_shared(cwd, native_id).map(|(_, items)| items) }
     fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> { read_summary(&self.store.find(cwd, native_id)?)?.summary.generated_title }
     fn resume_command(&self, cwd: &Path, native_id: &str) -> Option<Vec<String>> { self.store.resume_command(cwd, native_id) }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent(roots, limit) }
