@@ -191,6 +191,8 @@ import type { Security } from "./security.js";
 import { makeRequireGrant, InviteStore, invitesFileOf, isGrant, GRANTS, type Grant, type GrantsOf as GrantsOfFn } from "./grants.js";
 import type { ThemeStore } from "./theme.js";
 import { normalizerSettings, readSettings, savedAcpAgent, savedAcpAgents, savedHarnessPrefs, writeSettings, type Requester, type SettingsContext } from "./settings.js";
+import { BookService } from "./book/service.js";
+import { memoryAppendixBodySchema, memoryAppendixDeleteSchema, memoryChapterQuerySchema, memoryNoteSchema, memoryQuerySchema } from "../shared/protocol.js";
 import { NormalizerService } from "./normalizer/service.js";
 import { AcpAdapter } from "./harness/acp.js";
 import { commandsFound } from "./acp-command-detection.js";
@@ -345,6 +347,8 @@ export interface AppDeps {
   modelCatalog?: ModelCatalog;
   /** The optional tool-card normalizer; built over this server's settings and state folder when absent. */
   normalizer?: NormalizerService;
+  /** The memory book service; built over this server's config and state folder when absent. */
+  book?: BookService;
   /** Herdr's panes, to mark the sessions they run; none when absent (tests that do not ask for it). */
   herdr?: Herdr;
   /** Device hosts (emulators/simulators, device-host.ts); none when absent — the route answers 404. */
@@ -783,6 +787,13 @@ export async function createApp(deps: AppDeps) {
     };
   }
   const log = deps.log ?? ((m: string) => console.error(m));
+  // The memory book: config.yml's `memory:` block is re-read per request; off means nothing is created.
+  const book = deps.book ?? new BookService({
+    config: () => userConfig(),
+    env: process.env,
+    home: deps.home,
+    stateDir: deps.stateDir ?? null,
+  });
   const prWatchesPromise = deps.prWatches ?? Promise.resolve(PrWatches.open(deps.stateDir ?? null, async (watch, report) => {
     const ws = await workspaces.get(watch.workspaceId);
     const nativeId = watch.nativeId.startsWith(`${watch.harnessId}:`) ? watch.nativeId.slice(watch.harnessId.length + 1) : watch.nativeId;
@@ -4685,6 +4696,41 @@ export async function createApp(deps: AppDeps) {
     const chat = manager.get(req.params.id);
     await chat.dispose("Closed by user");
     res.json({ disposed: true });
+  });
+
+  // ---- Memory book (server/book/) ----
+  // The book is a shared store outside the state folder; every route needs a session
+  // (chat.read for reads, chat.write for edits). Memory is off by default: the status
+  // route says so and every other route refuses with 409 memory_off until enabled.
+  app.get("/api/memory/status", requireGrant("chat.read"), (_req, res) => {
+    res.json(book.status());
+  });
+  app.get("/api/memory", requireGrant("chat.read"), (req, res) => {
+    const q = (key: string): string | undefined => (typeof req.query[key] === "string" ? (req.query[key] as string) : undefined);
+    const input = memoryQuerySchema.parse({ project: q("project"), scope: q("scope"), query: q("query") });
+    res.json(book.list({ ...(input.project !== undefined ? { project: input.project } : {}), ...(input.scope !== undefined ? { scope: input.scope } : {}), ...(input.query !== undefined ? { query: input.query } : {}) }));
+  });
+  app.get("/api/memory/chapter", requireGrant("chat.read"), (req, res) => {
+    const { rel } = memoryChapterQuerySchema.parse({ rel: typeof req.query.rel === "string" ? req.query.rel : undefined });
+    res.json(book.chapter(rel));
+  });
+  app.post("/api/memory/notes", requireGrant("chat.write"), express.json({ limit: "32kb" }), (req, res) => {
+    const input = memoryNoteSchema.parse(req.body ?? {});
+    res.json(book.note(input));
+  });
+  app.post("/api/memory/appendix", requireGrant("chat.write"), express.json({ limit: "32kb" }), (req, res) => {
+    const input = memoryAppendixBodySchema.parse(req.body ?? {});
+    res.json(book.saveAppendix({ ...input, title: input.title ?? "" }));
+  });
+  app.delete("/api/memory/appendix", requireGrant("chat.write"), (req, res) => {
+    const { rel } = memoryAppendixDeleteSchema.parse(req.body ?? {});
+    res.json(book.deleteAppendix(rel));
+  });
+  app.get("/api/memory/changes", requireGrant("chat.read"), (_req, res) => {
+    res.json(book.changes());
+  });
+  app.post("/api/memory/changes/:id/undo", requireGrant("chat.write"), (req, res) => {
+    res.json(book.undo(req.params.id));
   });
 
   app.use("/api", (_req, res) => {

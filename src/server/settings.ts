@@ -173,6 +173,9 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
         hasCloudflareToken: n.keys.cloudflare !== null,
       };
     })(),
+    // The memory book: off by default; the path follows pi-book's order when dir is blank.
+    memoryEnabled: c.memory?.enabled ?? false,
+    memoryDir: c.memory?.dir ?? "",
   };
 }
 
@@ -495,6 +498,11 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
   }
   const normalizerBlock = doc.getIn(["normalizer"]) as { items?: unknown[] } | undefined;
   if (normalizerBlock && Array.isArray(normalizerBlock.items) && normalizerBlock.items.length === 0) doc.deleteIn(["normalizer"]);
+  // The memory book: off saves as no key; a blank dir saves as no key; an empty block goes with them.
+  if (patch.memoryEnabled !== undefined) set(["memory", "enabled"], patch.memoryEnabled ? true : false);
+  if (patch.memoryDir !== undefined) set(["memory", "dir"], patch.memoryDir.trim() || null);
+  const memoryBlock = doc.getIn(["memory"]) as { items?: unknown[] } | undefined;
+  if (memoryBlock && Array.isArray(memoryBlock.items) && memoryBlock.items.length === 0) doc.deleteIn(["memory"]);
 
   const voiceFields = {
     voiceProvider: "provider",
