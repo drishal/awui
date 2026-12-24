@@ -554,7 +554,7 @@ impl Core {
     fn config(&self) -> Value {
         json!({
             "model": self.model_key(),
-            "thinkingLevel": str_of(self.info.get("reasoning_effort")),
+            "thinkingLevel": (!str_of(self.info.get("reasoning_effort")).is_empty()).then(|| str_of(self.info.get("reasoning_effort"))),
             "models": self.models.clone().unwrap_or_default(),
             "thinkingLevels": REASONING_LEVELS,
             "thinkingSent": self.thinking_sent(),
@@ -2314,6 +2314,9 @@ impl Adapter for HermesAdapter {
         std::thread::spawn(move || {
             opening.connect(cwd_text, resume);
         });
+        // An ordinary open's first snapshot must name the session's model and effort, as the reference's
+        // awaited start does; a deferred resume shows its stored transcript and lets the handshake land behind it.
+        if !options.deferred { chat.wait_ready(); }
         (Box::new(ChatHolder(chat)), rx)
     }
 }
@@ -2806,6 +2809,21 @@ mod tests {
         assert_eq!(str_of(assistant.get("thinking")), "hmm ");
         let session = chat.session_id().unwrap_or_default();
         assert!(session.starts_with("hermes:20261002_120000_fake1"), "the stored session is the gateway's: {session}");
+        chat.dispose("test");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_chat_reports_its_session_model_and_effort_and_nulls_an_absent_level() {
+        let Some(adapter) = adapter_for("fake-hermes.mjs") else { return };
+        let scratch = crate::testing::Scratch::new("hermes-opening-config");
+        scratch_state(&scratch);
+        let chat = open_chat(&adapter, &scratch, None);
+        // The first snapshot names the session's model and reasoning effort, as the reference does.
+        let config = chat.config_json();
+        assert_eq!(config["model"], "fake/fake-model");
+        assert_eq!(config["thinkingLevel"], "medium");
+        chat.set_config(&json!({ "thinkingLevel": "max" })).expect("the level is accepted");
+        assert_eq!(chat.config_json()["thinkingLevel"], "max");
         chat.dispose("test");
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
