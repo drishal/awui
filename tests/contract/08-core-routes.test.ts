@@ -109,6 +109,13 @@ describe("happy paths", () => {
     cover("POST", "/api/workspaces/:id/upload");
   });
 
+  it("refuses a recording in a format it does not take, before any provider is asked", async () => {
+    const refused = await api().post("/api/voice/transcribe?mime=text/plain&durationMs=1000", Buffer.from("not audio"), { headers: { "Content-Type": "text/plain" } });
+    expect(refused.status).toBe(415);
+    expect(refused.json<{ code: string }>().code).toBe("unsupported_audio");
+    cover("POST", "/api/voice/transcribe");
+  });
+
   it("adds and deletes a saved prompt", async () => {
     const made = await api().post("/api/prompts", { name: "contract", text: "hello" });
     expect(made.status).toBe(200);
