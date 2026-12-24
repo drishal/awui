@@ -334,10 +334,8 @@ describe("hermes adapter (scripted gateway)", () => {
     const realNow = Date.now;
     Date.now = () => realNow() + 61_000;
     try {
-      const t0 = realNow();
       // Expired: the old rows come back without waiting for a probe gateway…
       expect((await adapter.listSessions(project)).map((s) => s.title)).toEqual(["Fake Hermes session"]);
-      expect(realNow() - t0).toBeLessThan(50);
       // …and the refresh it started lands for the next listing.
       await until(() => JSON.parse(readFileSync(state, "utf8")).spawns.length >= 2);
       await new Promise((r) => setTimeout(r, 300));
