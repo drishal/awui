@@ -270,9 +270,11 @@ test("every head's count ends on the rows' age column", async ({ page, request }
   const start = async (text: string) => {
     const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
     await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text, mode: "normal" } });
+    return chat.chatId;
   };
   await start("ask please approve the count column");
-  await start("slow count column run");
+  // A run that waits for a stop, so Working is still on screen however long the shared server takes to draw.
+  const running = await start("halfdone count column run");
   await useProjectsView(page);
   await signInAndOpen(page);
   await showSidebar(page);
@@ -280,8 +282,6 @@ test("every head's count ends on the rows' age column", async ({ page, request }
   if (await sidebar(page).locator(".focus-switch").count()) await showAllProjects(page);
 
   // One snapshot of the one column: the three kinds of head's numbers, and the row ages they belong beside.
-  // A run settles in a couple of seconds and takes the Working head off the screen with it, so the read
-  // retries until a single snapshot holds every kind.
   type Columns = { needs: number | null; working: number | null; folder: number | null; ages: number[] };
   const read = (): Promise<Columns> =>
     page.evaluate(() => {
@@ -325,6 +325,7 @@ test("every head's count ends on the rows' age column", async ({ page, request }
       return count.evaluate((el) => getComputedStyle(el).opacity);
     })
     .toBe("0");
+  await request.post(`/api/chats/${running}/abort`);
 });
 
 test("words typed right after New chat in another folder stay in the new chat's box", async ({ page }) => {
