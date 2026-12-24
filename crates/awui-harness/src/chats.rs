@@ -315,6 +315,11 @@ struct Log {
     next: u64,
 }
 
+/// The newest call with this id, for the output it streams.
+fn tool_of<'a>(items: &'a mut [Value], id: &str) -> Option<&'a mut Value> {
+    items.iter_mut().rev().find(|item| item["kind"] == "tool" && item["id"] == id)
+}
+
 /// Whether a stream's cursor still sits inside the replay window (chat.ts's `canReplay`):
 /// not past the newest event, and no older than the oldest frame kept — a cursor one
 /// before the oldest has seen every frame the log dropped.
@@ -1367,12 +1372,14 @@ impl Chat {
     /// Serialize the borrowed snapshot once and log it as the one snapshot frame. The snapshot's
     /// `lastEventId` is the cursor before this frame's id, as the value-built frame always had.
     pub fn publish_snapshot(&self) {
-        // An event another thread publishes while the body is written is missing from it, and this frame would
-        // take it away from every viewer: write it again (a few times at most, on a chat that never pauses).
+        // The state stays locked until the frame is in the log, so nothing the body lacks can be published before it.
+        // An event published meanwhile was a change made earlier, or one kept outside the state (a checkpoint, the
+        // config): the body is written again for those, a few times at most on a chat that never pauses.
         for attempt in 0..4 {
-            let (body, cursor) = self.write_snapshot_with_cursor();
+            let Some(snapshot) = SnapshotBorrowed::new(self) else { return };
+            let body = serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string());
             let Ok(mut log) = self.log.lock() else { return };
-            if log.next != cursor && attempt < 3 { continue; }
+            if log.next != snapshot.last_event_id && attempt < 3 { continue; }
             log.next += 1;
             let frame = Frame::snapshot(log.next, &body);
             // A snapshot stands for everything before it, as chat.ts's EventLog keeps only the newest.
@@ -2316,15 +2323,14 @@ impl Chat {
         Some(item.clone())
     }
 
-    /// A streaming text update returns only the item id. Its caller publishes the incoming
-    /// delta, not a second copy of the whole item it just extended.
-    fn edit_streaming_item(&self, at: usize, edit: impl FnOnce(&mut Value)) -> Option<String> {
-        let Ok(mut state) = self.state.lock() else {
-            return None;
-        };
-        let item = state.items.get_mut(at)?;
-        edit(item);
-        item.get("id").and_then(Value::as_str).map(str::to_string)
+    /// Extend one item's text and publish only what was added. Both happen under the state lock: appending is the one
+    /// change a client cannot apply twice, so no snapshot may hold the text while its cursor is still before the frame.
+    fn stream_text(&self, item: impl FnOnce(&mut [Value]) -> Option<&mut Value>, field: &str, delta: &str) {
+        let Ok(mut state) = self.state.lock() else { return };
+        let Some(item) = item(&mut state.items) else { return };
+        Self::append_text(item, field, delta);
+        let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        self.publish(json!({ "type": "delta", "itemId": id, "field": field, "append": delta }));
     }
 
     /// Append to a text field without copying its current contents.
@@ -2339,14 +2345,6 @@ impl Chat {
         text.push_str(delta);
     }
 
-
-    /// The tool row is announced on its own event; searches never need to deserialize a snapshot.
-    fn edit_streaming_tool(&self, tool_call_id: &str, edit: impl FnOnce(&mut Value)) -> Option<()> {
-        let mut state = self.state.lock().ok()?;
-        let item = state.items.iter_mut().rev().find(|item| item.get("id").and_then(Value::as_str) == Some(tool_call_id))?;
-        edit(item);
-        Some(())
-    }
 
     /// A snapshot's state-derived fields borrow one lock for the whole serialization. The
     /// adapter's config/models live outside that lock and are read first, as they were before.
@@ -2604,12 +2602,7 @@ impl Chat {
                 {
                     state.first_token_at = Some(now_ms());
                 }
-                let Some(id) = self.edit_streaming_item(at, |item| {
-                    Self::append_text(item, field.as_str(), &delta);
-                }) else {
-                    return;
-                };
-                self.publish(json!({ "type": "delta", "itemId": id, "field": field.as_str(), "append": delta }));
+                self.stream_text(|items| items.get_mut(at), field.as_str(), &delta);
             }
             HarnessEvent::AssistantEnd {
                 text,
@@ -2823,49 +2816,43 @@ impl Chat {
             HarnessEvent::ToolOutput { tool_call_id, output, details } => {
                 let args = self.open_args(&tool_call_id);
                 let (text, truncated) = bound_text(output.as_str(), MAX_TOOL_OUTPUT_CHARS);
-                let mut added = None;
+                // Output that only grew travels as what was added, not as the whole row again.
+                let grown = (!truncated && details.is_none()).then(|| self.with_items(|items| {
+                    let item = items.iter().rev().find(|item| item["kind"] == "tool" && item["id"] == tool_call_id)?;
+                    text.strip_prefix(item["output"].as_str().unwrap_or("")).map(str::to_string)
+                })).flatten();
+                if let Some(added) = grown {
+                    if !added.is_empty() { self.stream_text(|items| tool_of(items, &tool_call_id), "output", &added); }
+                    return;
+                }
                 let updated = self.update_tool(&tool_call_id, |item| {
-                    let before = item.get("output").and_then(Value::as_str).unwrap_or("");
                     // A script's update is its record of calls so far: the output it has stays.
                     if !(text.is_empty() && details.is_some()) {
-                        if !truncated && details.is_none() { added = text.strip_prefix(before).map(str::to_string); }
                         item["output"] = json!(text);
                         item["truncated"] = json!(truncated);
                     }
                     if let Some(details) = details.as_ref() { Self::fold_details(item, args.as_deref(), details, &output); }
                 });
-                match (updated, added) {
-                    (Some(_), Some(added)) if added.is_empty() => {}
-                    (Some(_), Some(added)) => self.publish(json!({ "type": "delta", "itemId": tool_call_id, "field": "output", "append": added })),
-                    (Some(item), None) => self.publish(json!({ "type": "item", "item": item })),
-                    (None, _) => {}
-                }
+                if let Some(item) = updated { self.publish(json!({ "type": "item", "item": item })); }
             }
             HarnessEvent::ToolUpdate {
                 tool_call_id,
                 output,
                 details,
             } => {
-                let folded = details.is_some();
-                let args = self.open_args(&tool_call_id);
-                let updated = if folded {
-                    self.update_tool(&tool_call_id, |item| {
-                        Self::append_text(item, "output", &output);
-                        if let Some(details) = details.as_ref() {
-                            Self::fold_details(item, args.as_deref(), details, &output);
-                        }
-                    })
-                } else {
-                    self.edit_streaming_tool(&tool_call_id, |item| Self::append_text(item, "output", &output)).map(|_| Value::Null)
-                };
                 // A details update changes the item's own subagent rows; an output delta cannot
                 // carry them, so the whole row is published. Text-only updates stay deltas.
-                if folded {
-                    if let Some(item) = updated {
-                        self.publish(json!({ "type": "item", "item": item }));
-                    }
-                } else {
-                    self.publish(json!({ "type": "delta", "itemId": tool_call_id, "field": "output", "append": output }));
+                let Some(details) = details else {
+                    self.stream_text(|items| tool_of(items, &tool_call_id), "output", &output);
+                    return;
+                };
+                let args = self.open_args(&tool_call_id);
+                let updated = self.update_tool(&tool_call_id, |item| {
+                    Self::append_text(item, "output", &output);
+                    Self::fold_details(item, args.as_deref(), &details, &output);
+                });
+                if let Some(item) = updated {
+                    self.publish(json!({ "type": "item", "item": item }));
                 }
             }
             HarnessEvent::ToolEnd {
@@ -3561,14 +3548,11 @@ fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
         self.write_snapshot_json(None)
     }
 
-    pub fn snapshot_sse(&self) -> bytes::Bytes {
+    /// The whole chat for one stream that cannot resume. Its id is the last event it holds: a frame up to that id
+    /// is already in it, and sending it again would repeat streamed text.
+    pub fn snapshot_frame(&self) -> Frame {
         let (body, marker) = self.write_snapshot_with_cursor();
-        let snapshot = Self::raw_snapshot(body);
-        let event = serde_json::to_vec(&json!({ "type": "snapshot", "snapshot": snapshot })).unwrap_or_else(|_| b"{}".to_vec());
-        let mut wire = format!("id: {marker}\nevent: chat\ndata: ").into_bytes();
-        wire.extend_from_slice(&event);
-        wire.extend_from_slice(b"\n\n");
-        bytes::Bytes::from(wire)
+        Frame::snapshot(marker, &body)
     }
 
     /// The full snapshot route adds the parent's durable children beside the live items.
@@ -5713,8 +5697,8 @@ mod tests {
         assert_eq!(snapshot["status"], "idle");
         let (_, _, replayable) = chat.subscribe(Some(4));
         assert!(replayable);
-        let fresh = chat.snapshot_sse();
-        let fresh_event: Value = serde_json::from_str(std::str::from_utf8(&fresh).unwrap().rsplit_once("data: ").unwrap().1.trim()).unwrap();
+        let fresh = chat.snapshot_frame();
+        let fresh_event = fresh.event();
         assert_eq!(fresh_event["snapshot"]["lastEventId"], 4);
         assert_eq!(fresh_event["snapshot"]["status"], "idle");
     }

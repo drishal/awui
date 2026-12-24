@@ -99,7 +99,8 @@ impl Reconnect {
                     match serde_json::from_str::<ChatEvent>(&frame.data) {
                         Ok(ChatEvent::Snapshot { snapshot }) => {
                             // A snapshot is the server's coherent cursor and may reset it; events only move forward.
-                            self.cursor = Some(snapshot.last_event_id);
+                            // A snapshot kept in the log carries the cursor before its own frame: the frame's id is the newer one.
+                            self.cursor = Some(id.unwrap_or(snapshot.last_event_id));
                             self.pending.push_back(Ok(StreamEvent::Snapshot { id, snapshot }));
                         }
                         Ok(event) => {
