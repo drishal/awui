@@ -97,6 +97,7 @@ fn fold(state: &mut ChatState, event: &Value) -> bool {
         "context" => {
             set(state, "context", &event["context"]) | push_context_point(array_mut(state, "contextHistory"), &event["context"])
         }
+        "suggestion" => set(state, "suggestion", &event["text"]),
         "viewers" => set(state, "viewers", &event["viewers"]),
         "usage" => set(state, "usage", &event["usage"]),
         "todos" => set(state, "todos", &event["todos"]),

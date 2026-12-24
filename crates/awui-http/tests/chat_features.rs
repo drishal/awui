@@ -327,3 +327,27 @@ async fn fallback_ask_with_no_usable_entry_leaves_the_chat_alone() {
     assert!(live.items().iter().all(|item| !item["fallback"].is_object()));
     assert_eq!(f.state.chats().list().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_run_suggests_the_next_prompt_only_when_settings_say_so() {
+    let f = fixture().await;
+    let run = async |on: bool| {
+        let (status, saved) = request(&f, "PUT", "/api/settings", Some(json!({"promptSuggestions": on}))).await;
+        assert_eq!(status, 200, "{saved}");
+        assert_eq!(saved["values"]["promptSuggestions"], on);
+        let source = chat(&f).await;
+        let id = source["chatId"].as_str().unwrap();
+        let live = f.state.chats().get(id).unwrap();
+        // Only a chat someone is looking at asks for one.
+        let viewer = live.subscribe(None).1;
+        send(&f, id, "nextup").await;
+        eventually(|| (live.items().len() > 1 && live.status() == Status::Idle).then_some(())).await;
+        (live, viewer)
+    };
+    let (asked, _viewer) = run(true).await;
+    let text = eventually(|| asked.snapshot()["suggestion"].as_str().map(str::to_string)).await;
+    assert!(!text.is_empty());
+    let (quiet, _viewer) = run(false).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(quiet.snapshot().get("suggestion").is_none());
+}

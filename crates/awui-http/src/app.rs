@@ -538,6 +538,12 @@ impl AppState {
                 crate::book_routes::book_service(&AppState { inner }).enabled()
             }
         }));
+        self.chats().set_suggestions_hook(std::sync::Arc::new({
+            let inner = inner.clone();
+            move || inner.upgrade().is_some_and(|inner| {
+                awui_core::user_config::read_user_config(AppState { inner }.config().config_dir.as_deref()).is_ok_and(|read| read.and_then(|read| read.config.prompt_suggestions) == Some(true))
+            })
+        }));
         // A chat's first prompt carries the book's matching notes; the book service is read at each send.
         self.chats().set_recall_hook(std::sync::Arc::new(move |chat, prompt| {
             let Some(inner) = inner.upgrade() else { return String::new() };
@@ -2133,6 +2139,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "statusPlace": c.status_place,
         "followupMode": c.followup_mode,
         "autoResume": c.auto_resume.unwrap_or(true),
+        "promptSuggestions": c.prompt_suggestions.unwrap_or(false),
         "font": c.font,
         "autocollapseSidebar": c.autocollapse_sidebar.unwrap_or(true),
         "showStatusBar": c.show_status_bar.unwrap_or(false),

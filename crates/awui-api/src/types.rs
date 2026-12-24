@@ -822,6 +822,9 @@ pub struct ChatSnapshot {
     pub capabilities: HarnessCapabilities,
     #[serde(default)]
     pub extension_status: BTreeMap<String, String>,
+    /// What the model thinks you will ask next, for the empty composer.
+    #[serde(default)]
+    pub suggestion: Option<String>,
     #[serde(default)]
     pub context: Option<ContextUsage>,
     #[serde(default)]

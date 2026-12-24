@@ -258,7 +258,8 @@ impl Sessions {
             let history = crate::app::read_history(&adapter, &workspace.path, id)
                 .await
                 .ok_or_else(|| conflict("history_failed", "This bot's session could not be read"))?;
-            state.chats().attach_or_create(adapter.as_ref(), workspace.clone(), id, history, None).0
+            let options = state.chats().unattended_options(adapter.as_ref(), &workspace);
+            state.chats().attach_or_create(adapter.as_ref(), workspace.clone(), id, history, Some(options)).0
         } else {
             state.chats().create_bare(adapter.as_ref(), workspace.clone(), false)
         };

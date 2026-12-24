@@ -1199,7 +1199,11 @@ impl Adapter for ClaudeAdapter {
         let (events, rx) = tokio::sync::mpsc::unbounded_channel();
         let session = resume.map(str::to_string).unwrap_or_else(crate::chats::uuid_v4);
         let args = self.launch_args(&options, resume, &session);
-        let env = self.child_env(options.tool_env.as_ref());
+        let mut env = self.child_env(options.tool_env.as_ref());
+        // Outside its own terminal UI the CLI needs this as well as the initialize field; one the user set stays.
+        if options.suggest && !env.iter().any(|(name, _)| name == "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION") {
+            env.push(("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "true".to_string()));
+        }
         let spawn = spawn_child(&self.program, &args, cwd, &env);
         let (child, stdin, stdout) = match spawn {
             Ok(spawn) => spawn,
@@ -1257,7 +1261,7 @@ impl Adapter for ClaudeAdapter {
             }
             let ready = Arc::clone(&chat.ready);
             std::thread::spawn(move || {
-                match start(rpc.as_ref(), fold.as_ref(), &session) {
+                match start(rpc.as_ref(), fold.as_ref(), &session, options.suggest) {
                     Ok(()) => fold.emit(HarnessEvent::Config { config: fold.with(State::config) }),
                     Err(error) => {
                         let error = rpc.startup_failure(error);
@@ -1270,7 +1274,7 @@ impl Adapter for ClaudeAdapter {
             });
             return (Box::new(chat), rx);
         }
-        if let Err(error) = start(rpc.as_ref(), fold.as_ref(), &session) {
+        if let Err(error) = start(rpc.as_ref(), fold.as_ref(), &session, options.suggest) {
             // Startup refused (or the child died): report before disposal, or the fatal notice is lost.
             let error = rpc.startup_failure(error);
             if !rpc.death_told.swap(true, Ordering::SeqCst) { let _ = events.send(HarnessEvent::Fatal { message: error.clone() }); }
@@ -1373,6 +1377,10 @@ fn spawn_reader(rpc: Arc<Rpc>, stdout: std::process::ChildStdout, fold: Arc<Fold
                 "system" => fold.on_system(&frame),
                 "control_request" => fold.on_control_request(&rpc, &frame),
                 "control_cancel_request" => cancel_request(&fold, &str_of(frame.get("request_id"))),
+                // It follows the result by a second or two; a message sent meanwhile makes it stale.
+                "prompt_suggestion" => if !fold.with(|state| state.running) {
+                    fold.emit(HarnessEvent::PromptSuggestion { text: str_of(frame.get("suggestion")) });
+                },
                 "rate_limit_event" => {
                     let info = frame.get("rate_limit_info").cloned().unwrap_or(Value::Null);
                     if info.get("status").and_then(Value::as_str) == Some("rejected") {
@@ -2153,8 +2161,10 @@ fn resume_state(fold: &Fold, resumed: Resumed) {
 }
 
 /// The handshake: the initialize answer, then settings and context, then the session's name.
-fn start(rpc: &Rpc, fold: &Fold, session: &str) -> Result<(), String> {
-    let init = rpc.request(json!({"subtype": "initialize"}), READY_TIMEOUT)?;
+fn start(rpc: &Rpc, fold: &Fold, session: &str, suggest: bool) -> Result<(), String> {
+    let mut hello = json!({"subtype": "initialize"});
+    if suggest { hello["promptSuggestions"] = json!(true); }
+    let init = rpc.request(hello, READY_TIMEOUT)?;
     let init = if init.is_object() { init } else { json!({}) };
     let raw_models = init.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
     let models: Vec<Value> = raw_models.iter().filter_map(model_info).collect();
@@ -2223,6 +2233,24 @@ fn read_settings(rpc: &Rpc, fold: &Fold) -> Option<Value> {
     Some(effective)
 }
 
+/// The adapter on the scripted CLI, for this file's tests and the ones that drive a whole chat.
+#[cfg(test)]
+impl ClaudeAdapter {
+    pub(crate) fn fixture(env: awui_core::user_config::EnvMap) -> Self {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-claude.mjs");
+        Self {
+            id: "claude".to_string(),
+            display_name: "Claude Code".to_string(),
+            program: "node".to_string(),
+            prefix: vec![fixture.to_string_lossy().to_string()],
+            env: env,
+            meta_cache: Mutex::new(crate::jsonl::FoldStore::new("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
+            models: Mutex::new(None),
+            limits: Mutex::new(None),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2259,17 +2287,7 @@ mod tests {
             self.adapter_with(&[])
         }
         fn adapter_with(&self, extra: &[(&str, &str)]) -> ClaudeAdapter {
-            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-claude.mjs");
-            ClaudeAdapter {
-                id: "claude".to_string(),
-                display_name: "Claude Code".to_string(),
-                program: "node".to_string(),
-                prefix: vec![fixture.to_string_lossy().to_string()],
-                env: self.env(extra),
-                meta_cache: Mutex::new(crate::jsonl::FoldStore::new("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
-                models: Mutex::new(None),
-                limits: Mutex::new(None),
-            }
+            ClaudeAdapter::fixture(self.env(extra))
         }
         fn record(&self, key: &str) -> Vec<Value> {
             std::fs::read_to_string(self.state())

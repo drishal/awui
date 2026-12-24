@@ -81,6 +81,7 @@ impl Transport {
 }
 
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
+const SUGGEST_TIMEOUT: Duration = Duration::from_secs(60);
 const MODEL_CACHE: Duration = Duration::from_secs(300);
 const USAGE_CACHE_MS: i64 = 180_000;
 const ALLOW_ONCE: &str = "Allow once";
@@ -145,6 +146,8 @@ struct State {
     picked_mode: Option<String>,
     mode: String,
     turn: Option<String>,
+    /// The turn that settled last: what a suggestion is sampled after.
+    last_turn: Option<String>,
     running: bool,
     /// Native ids already settled; interruption and late ordinary completion may both arrive.
     settled_turns: std::collections::BTreeSet<String>,
@@ -222,6 +225,11 @@ impl CodexChat {
         let _ = self.events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "Codex is not connected. Fix the error above, then reopen this chat.".to_string() });
         let _ = self.events.send(HarnessEvent::Settled);
     }
+    /// The turn a suggestion may be about: the last one settled, while no other runs.
+    fn resting_turn(state: &Mutex<State>) -> Option<(String, String)> {
+        let state = state.lock().ok()?;
+        (!state.running).then(|| state.last_turn.clone().map(|turn| (state.thread.clone(), turn))).flatten()
+    }
     fn call(&self, method: &'static str, fields: Value, on_error: bool) {
         let client = Arc::clone(&self.client); let state = Arc::clone(&self.state); let events = self.events.clone(); let mut start = self.start.clone();
         tokio::spawn(async move {
@@ -253,6 +261,18 @@ impl CodexChat {
 }
 
 impl LiveChat for CodexChat {
+    /// One throwaway turn over this thread's cached context (experimental `thread/sample`); older versions of
+    /// Codex do not have it, and their refusal is simply no suggestion.
+    fn suggest_prompt(&self) {
+        let Some((thread, turn)) = Self::resting_turn(&self.state) else { return };
+        let (client, state, events) = (Arc::clone(&self.client), Arc::clone(&self.state), self.events.clone());
+        tokio::spawn(async move {
+            let params = json!({ "threadId": thread, "expectedTurnId": turn, "turnTrigger": "automation", "prompt": crate::suggestion::SUGGEST_INSTRUCTION, "effort": "low" });
+            let Ok(answer) = client.call_with_timeout("thread/sample", params, SUGGEST_TIMEOUT).await else { return };
+            let text = string_field(answer.get("text"));
+            if !text.is_empty() && Self::resting_turn(&state).is_some_and(|(_, last)| last == turn) { let _ = events.send(HarnessEvent::PromptSuggestion { text }); }
+        });
+    }
     fn native_id(&self) -> String {
         // The resume preset names the thread before the handshake answers, and a failed start
         // never owned it: only a completed start/resume publishes the id, so a repeated reopen
@@ -597,7 +617,7 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                     Some("interrupted") => folded.push(HarnessEvent::Notice { level: NoticeLevel::Info, text: "Run stopped".to_string() }),
                     _ => {}
                 }
-                if !id.is_empty() { state.settled_turns.insert(id); }
+                if !id.is_empty() { state.last_turn = Some(id.clone()); state.settled_turns.insert(id); }
                 let usage = state.usage.get_or_insert_with(State::usage);
                 usage["turns"] = json!(usage.get("turns").and_then(Value::as_u64).unwrap_or(0) + 1);
                 folded.push(HarnessEvent::Settled);
@@ -1310,7 +1330,7 @@ impl Adapter for CodexAdapter {
 
 #[cfg(test)]
 impl CodexAdapter {
-    fn fixture(home: &Path, state: &Path) -> Self {
+    pub(crate) fn fixture(home: &Path, state: &Path) -> Self {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-codex.mjs");
         let codex_home = home.join(".codex");
         Self { id: "codex".to_string(), display_name: "Codex".to_string(), program: "node".to_string(), args: vec![fixture.to_string_lossy().to_string(), "app-server".to_string()], env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_STATE".to_string(), state.to_string_lossy().to_string())]), home: home.to_path_buf(), probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default(), catalog_miss: Default::default(), probe_error: Default::default() }
