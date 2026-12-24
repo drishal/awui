@@ -191,6 +191,13 @@ impl SettingsDraft {
                 "normalizerTimeoutMs" if self.normalizer_timeout_ms.trim().is_empty() => Value::Null,
                 "normalizerTimeoutMs" => number(self.normalizer_timeout_ms.trim()),
                 "username" => json!(self.values.username.trim()),
+                "voiceEndpoint" | "voiceModel" | "voiceWhisperModel" => {
+                    json!(current.get(*key).and_then(Value::as_str).map(str::trim).unwrap_or_default())
+                }
+                "voiceLanguage" => {
+                    let language = current.get(*key).and_then(Value::as_str).map(str::trim).unwrap_or_default();
+                    json!(if language.is_empty() { "auto" } else { language })
+                }
                 "normalizerEndpoint" | "normalizerJevBaseUrl" | "normalizerJevModel" | "normalizerCloudflareAccountId" => {
                     json!(current.get(*key).and_then(Value::as_str).map(str::trim).unwrap_or_default())
                 }
@@ -466,6 +473,7 @@ const SCALAR_PATCH_FIELDS: &[&str] = &[
     "harnessOrder", "harnessesOff", "harnessCheckMinutes",
     "normalizerEnabled", "normalizerBackend", "normalizerEndpoint", "normalizerJevBaseUrl", "normalizerJevModel", "normalizerCloudflareAccountId",
     "normalizerMinChoiceProbability", "normalizerMinNoul", "normalizerCache", "normalizerTimeoutMs", "normalizerAllowFreeText",
+    "voiceProvider", "voiceEndpoint", "voiceModel", "voiceWhisperModel", "voiceLanguage", "voiceShortcutMode",
 ];
 
 #[cfg(test)]
@@ -586,6 +594,31 @@ mod tests {
         assert_eq!(reset.patch(), json!({"textScale":1.0}));
         reset.values.text_scale = None;
         assert_eq!(reset.patch(), json!({"textScale":null}));
+    }
+
+    #[test]
+    fn voice_fields_patch_only_what_changed_and_keep_the_saved_key() {
+        let mut document: serde_json::Value = serde_json::from_str(&settings_text(4783)).unwrap();
+        document["values"]["voiceProvider"] = json!("openai-compatible");
+        document["values"]["voiceEndpoint"] = json!("https://api.openai.com/v1");
+        document["values"]["voiceModel"] = json!("whisper-1");
+        document["values"]["voiceLanguage"] = json!("auto");
+        document["values"]["hasVoiceKey"] = json!(true);
+        let server: ServerSettings = serde_json::from_value(document).unwrap();
+        let mut draft = SettingsDraft::from_responses(server, &harnesses());
+        draft.values.has_voice_key = true;
+        assert_eq!(draft.patch(), json!({}), "a server-only key flag is never a write");
+        draft.values.voice_provider = None;
+        draft.values.voice_endpoint = "  https://speech.example/v1  ".into();
+        draft.values.voice_language = "  ".into();
+        draft.values.voice_shortcut_mode = awui_client::VoiceMode::Toggle;
+        assert_eq!(draft.patch(), json!({"voiceProvider": null, "voiceEndpoint": "https://speech.example/v1", "voiceShortcutMode": "toggle"}), "only changed voice keys, trimmed, null clears the provider");
+        draft.values.voice_language = "pt-BR".into();
+        assert_eq!(draft.patch(), json!({"voiceProvider": null, "voiceEndpoint": "https://speech.example/v1", "voiceLanguage": "pt-BR", "voiceShortcutMode": "toggle"}));
+        draft.discard();
+        draft.values.voice_provider = Some(awui_client::VoiceProvider::WhisperCli);
+        draft.values.voice_whisper_model = "  /models/ggml-base.bin  ".into();
+        assert_eq!(draft.patch(), json!({"voiceProvider": "whisper-cli", "voiceWhisperModel": "/models/ggml-base.bin"}));
     }
 
     #[test]
