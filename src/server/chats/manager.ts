@@ -635,7 +635,7 @@ export class ChatManager {
       toolEnv: toolEnvFor(tools, this.memory?.enabled() ?? false),
       ...(delegated ? { delegated: true } : {}),
       ...(readOnly ? { readOnly: true } : {}),
-      ...(!chat.owner && !side && !delegated && chat.suggested !== false && this.suggestions?.() ? { suggest: true } : {}),
+      ...(!chat.owner && !side && !delegated && this.suggestions?.() ? { suggest: true } : {}),
     };
     const releaseReserved = () => {
       if (tools?.render) this.reservedRender.delete(tools.render.token);
@@ -690,7 +690,7 @@ export class ChatManager {
 
   /** Whether automatic release/park may touch this chat at all (policy enabled, provenance and adapter opt-in). */
   private parkEligible(chat: Chat): boolean {
-    if (chat.owner || chat.purpose || chat.side || chat.lineage || chat.routine) return false;
+    if (chat.owner || chat.purpose || chat.side || chat.lineage) return false;
     if (this.delegatedSession?.(chat.harnessId, chat.nativeId ?? "") === true) return false;
     const adapter = chat.adapter as { supportsIdleResume?: boolean };
     if (adapter.supportsIdleResume === false) return false;
@@ -721,7 +721,7 @@ export class ChatManager {
     // count ordinary attached runtimes including busy ones, release oldest safe idle ones >= 60 s idle until cap remains.
     const cap = surface?.maxLiveChats ?? 0;
     if (policyOn && cap > 0) {
-      const ordinary = [...this.chats.values()].filter((chat) => this.isCurrent(chat) && !chat.owner && !chat.purpose && !chat.side && !chat.lineage && !chat.routine && chat.hasLive && !chat.parked);
+      const ordinary = [...this.chats.values()].filter((chat) => this.isCurrent(chat) && !chat.owner && !chat.purpose && !chat.side && !chat.lineage && chat.hasLive && !chat.parked);
       let excess = ordinary.length - cap;
       if (excess > 0) {
         const oldest = ordinary

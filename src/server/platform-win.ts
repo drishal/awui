@@ -317,24 +317,6 @@ const ownedHarnesses = new Map<ChildProcessWithoutNullStreams, OwnedHarnessChild
 const ownedTerminations = new Map<ChildProcessWithoutNullStreams, Promise<void>>();
 let ownedExitHookInstalled = false;
 
-function ownedRecordOf(child: ChildProcess): OwnedHarnessChild | undefined {
-  for (const [candidate, record] of ownedHarnesses) {
-    if (candidate === child) return record;
-  }
-  return undefined;
-}
-
-/** Whether `pid` is still a live process (ESRCH means gone). A reused pid is not detectable here. */
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "EPERM";
-  }
-}
-
 /** Whether any process in the group `pgid` is still alive (ESRCH from `kill(-pgid, 0)`). */
 function groupAlive(pgid: number): boolean {
   if (pgid <= 1) return false;
@@ -393,7 +375,7 @@ function retireOwned(child: ChildProcessWithoutNullStreams): void {
 
 /** The owned record for a running child, if the server spawned it through spawnOwnedHarness. */
 export function ownedHarnessOf(child: ChildProcess): OwnedHarnessChild | undefined {
-  return ownedRecordOf(child);
+  return ownedHarnesses.get(child as ChildProcessWithoutNullStreams);
 }
 
 /** Number of owned harness groups not yet confirmed gone (tests assert zero after teardown). */
@@ -414,7 +396,7 @@ export function terminateOwnedHarness(child: ChildProcessWithoutNullStreams, tim
   const ongoing = ownedTerminations.get(child);
   if (ongoing) return ongoing;
   const run = (async () => {
-    const record = ownedRecordOf(child);
+    const record = ownedHarnesses.get(child);
     if (IS_WINDOWS) {
       if (child.pid === undefined) {
         retireOwned(child);

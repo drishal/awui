@@ -206,11 +206,6 @@ class OpenCodeChat implements LiveChat {
     return this.adapter.server;
   }
 
-  /** Test hook: holds a lease on the shared server like an open chat (or releases it when disposed). */
-  leaseServerForTest(): () => void {
-    return this.server.lease();
-  }
-
   private emit(event: Parameters<HarnessEventListener>[0]): void {
     this.hub.emit(event);
   }
@@ -806,11 +801,11 @@ class OpenCodeChat implements LiveChat {
   async canPark(cwd: string): Promise<boolean> {
     if (this.disposed || !this.sessionId) return false;
     if (this.running || this.step || this.compactWaiter || this.inbox.size > 0 || this.children.size > 0) return false;
-    const active = await this.adapter.activeSessions().catch(() => null);
-    if (!active || active.has(this.sessionId)) return false;
-    const permissions = await this.server.call<{ data?: unknown[] }>("GET", `/api/session/${this.sessionId}/permission`).catch(() => null);
+    // No answer is not "nothing is running": a call that fails throws, and the park is refused.
+    if ((await this.adapter.activeSessions()).has(this.sessionId)) return false;
+    const permissions = await this.server.call<{ data?: unknown[] }>("GET", `/api/session/${this.sessionId}/permission`);
     if ((permissions?.data?.length ?? 0) > 0) return false;
-    const forms = await this.server.call<{ data?: unknown[] }>("GET", `/api/session/${this.sessionId}/form`).catch(() => null);
+    const forms = await this.server.call<{ data?: unknown[] }>("GET", `/api/session/${this.sessionId}/form`);
     if ((forms?.data?.length ?? 0) > 0) return false;
     const info = await this.adapter.sessionInfo(this.sessionId);
     return Boolean(info && path.resolve(str(isObj(info.location) ? info.location.directory : "")) === path.resolve(cwd));
@@ -1019,12 +1014,11 @@ export class OpenCodeAdapter implements HarnessAdapter {
     return isObj(found?.data) ? found.data : null;
   }
 
-  /** Session ids OpenCode reports as having an active run right now. */
+  /** The sessions OpenCode is running right now: it answers with an object keyed by session id. */
   async activeSessions(): Promise<Set<string>> {
-    const active = await this.server.call<{ data?: unknown[] }>("GET", "/api/session/active").catch(() => null);
-    const ids = new Set<string>();
-    for (const row of active?.data ?? []) if (isObj(row) && typeof row.sessionID === "string") ids.add(row.sessionID);
-    return ids;
+    const active = await this.server.call<{ data?: unknown }>("GET", "/api/session/active");
+    if (!isObj(active?.data)) throw new Error("OpenCode did not say which sessions are running");
+    return new Set(Object.keys(active.data));
   }
 
   /** The session's messages, oldest first, a page at a time. */
