@@ -1911,7 +1911,7 @@ impl HermesAdapter {
             verdict: Arc::new(Mutex::new(None)),
             attach_support: Mutex::new(None),
             shown: Arc::default(),
-            parsed_cache: Mutex::new(crate::file_cache::VersionedCache::new(256, 32 * 1024 * 1024)),
+            parsed_cache: Mutex::new(crate::file_cache::VersionedCache::new(512, 64 * 1024 * 1024)),
         }
     }
 

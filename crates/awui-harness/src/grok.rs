@@ -63,7 +63,7 @@ struct GrokParsed {
 
 fn grok_cache() -> &'static crate::file_cache::VersionedCache<GrokParsed> {
     static CACHE: std::sync::OnceLock<crate::file_cache::VersionedCache<GrokParsed>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(32, 32 * 1024 * 1024))
+    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(256, 64 * 1024 * 1024))
 }
 
 #[derive(Clone)]

@@ -103,12 +103,12 @@ pub fn db_stamp(file: &Path) -> Option<Stamp> {
 
 fn usage() -> &'static VersionedCache<Vec<crate::types::UsageEntry>> {
     static CACHE: OnceLock<VersionedCache<Vec<crate::types::UsageEntry>>> = OnceLock::new();
-    CACHE.get_or_init(|| VersionedCache::new(128, 4 * 1024 * 1024))
+    CACHE.get_or_init(|| VersionedCache::new(1024, 16 * 1024 * 1024))
 }
 
 fn history() -> &'static VersionedCache<Vec<serde_json::Value>> {
     static CACHE: OnceLock<VersionedCache<Vec<serde_json::Value>>> = OnceLock::new();
-    CACHE.get_or_init(|| VersionedCache::new(64, 32 * 1024 * 1024))
+    CACHE.get_or_init(|| VersionedCache::new(256, 64 * 1024 * 1024))
 }
 
 /// A session's usage calls from the shared bounded cache, keyed by file stamp and project tag.

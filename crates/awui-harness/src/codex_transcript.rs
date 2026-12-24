@@ -524,7 +524,7 @@ struct CachedRollout {
 
 fn rollout_cache() -> &'static crate::file_cache::VersionedCache<CachedRollout> {
     static CACHE: std::sync::OnceLock<crate::file_cache::VersionedCache<CachedRollout>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(32, 32 * 1024 * 1024))
+    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(256, 64 * 1024 * 1024))
 }
 
 fn cached_rollout(file: &Path, cwd: &Path) -> Option<std::sync::Arc<CachedRollout>> {

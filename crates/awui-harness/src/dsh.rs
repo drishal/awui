@@ -130,7 +130,7 @@ struct DshParsed {
 
 fn dsh_cache() -> &'static crate::file_cache::VersionedCache<DshParsed> {
     static CACHE: std::sync::OnceLock<crate::file_cache::VersionedCache<DshParsed>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(32, 32 * 1024 * 1024))
+    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(256, 64 * 1024 * 1024))
 }
 
 fn parsed_session(agent: &Path, cwd: &Path, id: &str) -> Option<std::sync::Arc<DshParsed>> {
