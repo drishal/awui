@@ -69,6 +69,13 @@ pub fn composer_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if primary {
         return false;
     }
+    if !ev.mods.shift && matches!(ev.key, Key::Tab | Key::Right) && crate::composer_ui::take_suggestion(s) {
+        return true;
+    }
+    if ev.key == Key::Escape && crate::composer_ui::suggestion(s).is_some() {
+        if let Some(session) = &s.session { s.declined_suggestions.put_away(&session.value); }
+        return true;
+    }
     match &ev.key {
         Key::Up => history_key(s, true),
         Key::Down => history_key(s, false),

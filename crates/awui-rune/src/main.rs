@@ -623,6 +623,8 @@ struct State {
     recall: Option<awui_view::prompt_history::Recall>,
     /// The `@`/`#`/`/`/`$` menu state for the composer (mention_ui.rs).
     mention: mention_ui::MentionState,
+    /// The suggested prompts put away with Escape, by chat.
+    declined_suggestions: awui_view::suggestion::Declined,
     /// Last draft whose leading token decided the menu kind: on a change the dismissal resets.
     mention_seed: String,
     /// A fixture-only hint that the in-flight run can be steered/followed-up (a real session answers from its record).
@@ -1076,6 +1078,7 @@ impl State {
             scene_config: None,
             scene_delivery: None,
             mention: Default::default(),
+            declined_suggestions: Default::default(),
             mention_seed: String::new(),
             player: feed::Player::new(),
             card_open: false,
@@ -7090,6 +7093,10 @@ fn main() {
             ("status-git-panel", |s| crate::git_panel_ui::scene(s, true)),
             ("status-git-light", |s| { crate::git_panel_ui::scene(s, true); s.set_scheme(true); }),
             ("status-git-base16", |s| { crate::git_panel_ui::scene(s, true); base16_ocean(s); }),
+            ("suggestion", |s| composer_ui::suggestion_scene(s, "Run the tests and commit it")),
+            ("suggestion-light", |s| { composer_ui::suggestion_scene(s, "Run the tests and commit it"); s.set_scheme(true); }),
+            ("suggestion-base16", |s| { composer_ui::suggestion_scene(s, "Run the tests and commit it"); base16_ocean(s); }),
+            ("suggestion-long", |s| composer_ui::suggestion_scene(s, "Check every caller of the parser for the old argument order, then run the whole suite again and commit the fix with a note on why the order changed")),
             ("island", |s| island_ui::scene(s, None)),
             ("island-plan", |s| island_ui::scene(s, Some(awui_view::island::Section::Plan))),
             ("island-activity", |s| island_ui::scene(s, Some(awui_view::island::Section::Activity))),

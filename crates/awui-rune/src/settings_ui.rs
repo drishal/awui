@@ -841,6 +841,14 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                 )))
                 .chain(std::iter::once(toggle_row(
                     t,
+                    "prompt-suggestions".into(),
+                    "Suggest the next prompt",
+                    "After a run, the empty composer offers what you might ask next: Tab takes it, Escape puts it away. Each one is an extra request on your plan. Works with Claude Code and Codex; a Claude Code chat that is already open picks a change up when it is reopened.",
+                    draft_switch(s, values.prompt_suggestions, "Suggest the next prompt", |d, on| d.values.prompt_suggestions = on),
+                    false,
+                )))
+                .chain(std::iter::once(toggle_row(
+                    t,
                     "delegate".into(),
                     "Agents delegate to other agents",
                     "A chat's agent can hand a task to another agent chat, watch it, stop it, and read the result back. Off: no chat is given the tools.",
