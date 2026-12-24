@@ -150,6 +150,16 @@ fn pictured_turn(source: &Turn, raw: Option<&awui_view::turns::Turn>, open: &Has
             rows.push(Visible::new(with_left(cells, left), id.clone()));
         }
     }
+    for notice in source.after.iter().chain(&source.errors) {
+        if notice.fallback.is_some() {
+            let card_width = crate::turn_cards::size(width);
+            let left = width.saturating_sub(card_width) / 2;
+            for cells in crate::fallback::rows(notice, card_width, crate::app::now_ms()) { rows.push(Visible::new(with_left(cells, left), None)); }
+        } else {
+            let role = if notice.level == "error" { Role::Danger } else { Role::Muted };
+            for line in crate::text::wrap(&[span(&notice.text, role)], width) { rows.push(Visible::new(line, None)); }
+        }
+    }
     if !source.files.is_empty() { file_rows(&mut rows, source, open, width); }
     Layout { rows }
 }

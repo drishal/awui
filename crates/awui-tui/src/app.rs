@@ -644,11 +644,12 @@ impl App {
             Action::Bottom => { if self.focus == Focus::Sessions { self.selected = self.rows.len().saturating_sub(1); self.remember_selection(); self.process_scroll(); } else { self.follow = true; self.scroll = 0; } },
             Action::Stop => { if self.find.is_some() { crate::find::clear(self); } else { self.stop(); } },
             Action::Approve | Action::Deny => {
-                // Approve and Deny are an approval card's two decisions, denied at once with the
-                // real confirmed=false; a question answers through its numbered choices and a typed
-                // request through its own editor pane, so neither travels through the transport's
-                // Select("Approve"/"Deny") fallback by accident.
-                if matches!(self.folded.as_ref().and_then(|folded| folded.requests.first()).map(|request| &request.kind), Some(RequestKind::Approval)) {
+                let fallback = self.folded.as_ref().and_then(crate::fallback::pending).cloned();
+                if let Some(notice) = fallback {
+                    if matches!(action, Action::Approve) { crate::fallback::answer(self, "handoff"); }
+                    else if awui_view::fallback::card(&notice, crate::app::now_ms() as f64).is_some_and(|card| card.can_wait) { crate::fallback::answer(self, "wait"); }
+                } else if matches!(self.folded.as_ref().and_then(|folded| folded.requests.first()).map(|request| &request.kind), Some(RequestKind::Approval)) {
+                    // Only an actual approval uses this route; a usage-limit notice is not a request.
                     if matches!(&action, Action::Approve) { self.answer(Answer::Approve); } else { self.answer(Answer::Deny); }
                 }
             }
@@ -681,7 +682,7 @@ impl App {
 
     pub fn status(&self) -> Status {
         let request = self.folded.as_ref().and_then(|folded| folded.requests.first());
-        Status { working: self.folded.as_ref().is_some_and(|folded| folded.working), approval: request.is_some(), choices: request_status(request) }
+        Status { working: self.folded.as_ref().is_some_and(|folded| folded.working), approval: request.is_some() || self.folded.as_ref().and_then(crate::fallback::pending).is_some(), choices: request_status(request) }
     }
     pub fn chat_config(&self) -> Option<awui_client::ChatConfig> {
         self.session.as_ref().and_then(|session| session.value.get("config")).cloned().and_then(|value| serde_json::from_value(value).ok())
