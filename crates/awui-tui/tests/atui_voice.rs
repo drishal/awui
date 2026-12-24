@@ -25,11 +25,11 @@ fn recorder() -> Fixture {
     let pid = Arc::new(Mutex::new(None));
     let marker = pid.clone();
     let script = format!("#!/bin/sh\nprintf '%s' $$ > '{}'\nprintf 'RIFF\\000\\000\\000\\000WAVEfmt \\020\\000\\000\\000\\001\\000\\001\\000\\200\\076\\000\\000\\000\\175\\000\\000\\002\\000\\020\\000data\\377\\377\\377\\377\\001\\002' > \"$7\"\ntrap 'exit 0' INT\nwhile :; do :; done\n", directory.join("child.pid").display());
-    std::fs::write(&file, script).expect("fake recorder script");
-    #[cfg(unix)] {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("fake recorder mode");
-    }
+    // Another process writes the program: were it open here, a recorder another test starts at that moment would
+    // inherit the open file and Linux would refuse to run it ("Text file busy").
+    let text = directory.join("script");
+    std::fs::write(&text, script).expect("fake recorder script");
+    assert!(std::process::Command::new("install").args(["-m", "755"]).arg(&text).arg(&file).status().expect("install runs").success(), "fake recorder program");
     Fixture { _directory: Directory(directory.clone()), path: directory.into_os_string(), pid: marker }
 }
 
