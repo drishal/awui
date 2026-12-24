@@ -358,7 +358,7 @@ fn live_mark(s: &State, index: usize, tab: &awui_view::tabs::Tab) -> LiveMark {
         if let Some(session) = &s.session { return from_value(&session.value); }
     }
     if let Some(native) = &tab.session_id {
-        if let Some(reader) = s.tab_lifecycle.reader(native) { return from_value(&reader.value); }
+        if let Some(reader) = s.tab_lifecycle.reader(native) && !reader.is_paused() { return from_value(&reader.value); }
     }
     match s.tab_rows.get(index).and_then(|row| s.rows.get(*row)).map(|row| row.state) {
         Some(crate::feed::RowState::Asking) => LiveMark::Asking,
