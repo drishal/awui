@@ -300,6 +300,129 @@ pub fn digest_title(title: &str) -> String {
     if looks_secret(title) { "session".into() } else { title.to_string() }
 }
 
+pub const CAPTURE_TIMEOUT_MS: u64 = 60_000;
+pub const CAPTURE_TIMEOUT_MAX_MS: u64 = 90_000;
+pub const CAPTURE_RETRY_DELAY_MS: u64 = 300;
+pub const CAPTURE_MAX_TOKENS: usize = 4096;
+pub const CAPTURE_MAX_ANSWER_BYTES: usize = 256 * 1024;
+pub const CAPTURE_DEFAULT_MAX_PER_HOUR: i64 = 30;
+pub const CAPTURE_HOURLY_MAX: i64 = 200;
+pub const CAPTURE_DEFAULT_TTL_DAYS: i64 = 30;
+
+/// `memory.capture` resolved against the server's environment: the key is server-side only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CaptureConfig {
+    pub enabled: bool,
+    pub model: String,
+    pub base_url: String,
+    /// The resolved key, or None. Never sent to a browser, never logged.
+    pub api_key: Option<String>,
+    pub max_per_hour: i64,
+    pub ttl_days: i64,
+}
+
+/// The block as config.yml states it, with `api_key_env` resolved from the server's environment.
+pub fn capture_config_of(file: Option<&crate::user_config::MemoryCaptureFileConfig>, env: &crate::config::Env) -> CaptureConfig {
+    let text = |value: Option<&String>| value.map(|v| v.trim().to_string()).unwrap_or_default();
+    let env_key = match file.map(|f| text(f.api_key_env.as_ref())).filter(|name| !name.is_empty()) {
+        Some(name) => env.get(&name).map(|value| value.trim().to_string()).unwrap_or_default(),
+        None => String::new(),
+    };
+    let file_key = text(file.and_then(|f| f.api_key.as_ref()));
+    let api_key = if !file_key.is_empty() { Some(file_key) } else if !env_key.is_empty() { Some(env_key) } else { None };
+    let trunc = |value: i64| value;
+    let max_per_hour = trunc(file.and_then(|f| f.max_per_hour).unwrap_or(CAPTURE_DEFAULT_MAX_PER_HOUR)).clamp(1, CAPTURE_HOURLY_MAX);
+    let ttl_days = trunc(file.and_then(|f| f.ttl_days).unwrap_or(CAPTURE_DEFAULT_TTL_DAYS)).max(0);
+    CaptureConfig {
+        enabled: file.and_then(|f| f.enabled).unwrap_or(false),
+        model: text(file.and_then(|f| f.model.as_ref())),
+        base_url: text(file.and_then(|f| f.base_url.as_ref())),
+        api_key,
+        max_per_hour,
+        ttl_days,
+    }
+}
+
+/// Loopback, link-local, private IPv4 and IPv6 hosts: plain http is allowed only to these.
+pub fn is_private_host(hostname: &str) -> bool {
+    let host = hostname.to_lowercase();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host == "localhost" || host.ends_with(".localhost") { return true; }
+    let is_ipv4 = |prefix: &str, bits: usize| -> bool {
+        host.strip_prefix(prefix).is_some_and(|rest| {
+            let _ = bits;
+            !rest.is_empty() && rest.split('.').count() == (4 - prefix.matches('.').count()) && rest.split('.').all(|part| !part.is_empty() && part.len() <= 3 && part.chars().all(|c| c.is_ascii_digit()))
+        })
+    };
+    if is_ipv4("127.", 8) || is_ipv4("10.", 8) || is_ipv4("192.168.", 16) || is_ipv4("169.254.", 16) { return true; }
+    if let Some(rest) = host.strip_prefix("172.") {
+        let mut parts = rest.split('.');
+        let second = parts.next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
+        if (16..=31).contains(&second) && parts.clone().count() == 2 && parts.all(|part| !part.is_empty() && part.len() <= 3 && part.chars().all(|c| c.is_ascii_digit())) { return true; }
+    }
+    if host == "::1" { return true; }
+    let b = host.as_bytes();
+    if b.len() >= 7 && b[0] == b'f' && (b[1] == b'c' || b[1] == b'd') && b[2..5].iter().all(u8::is_ascii_hexdigit) && b[5] == b':' { return true; }
+    if b.len() >= 6 && b[0] == b'f' && b[1] == b'e' && matches!(b[2], b'8' | b'9' | b'a' | b'b') && b[3].is_ascii_hexdigit() && b[4] == b':' { return true; }
+    false
+}
+
+/// Why the configured endpoint is not usable, or None when it is. One sentence for the status route.
+pub fn base_url_problem(base_url: &str) -> Option<String> {
+    if base_url.is_empty() { return Some("Memory capture has no base_url: set memory.capture.base_url (an OpenAI-compatible endpoint ending in /v1).".into()); }
+    let Ok(url) = url::Url::parse(base_url) else { return Some("Memory capture's base_url is not a valid URL.".into()); };
+    if url.scheme() != "https" && url.scheme() != "http" { return Some("Memory capture's base_url must use https (or http for a loopback or private-network host).".into()); }
+    let host = url.host_str().unwrap_or("");
+    if url.scheme() == "http" && !is_private_host(host) { return Some("Memory capture's base_url uses http to a host that is not on a loopback or private network; use https.".into()); }
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return Some("Memory capture's base_url must not carry credentials, a query or a fragment.".into());
+    }
+    if !url.path().trim_end_matches('/').ends_with("/v1") { return Some("Memory capture's base_url must end in /v1.".into()); }
+    None
+}
+
+/// Whether capture can run now, and if not, one sentence saying why.
+pub fn capture_unavailable_reason(config: &CaptureConfig, memory_enabled: bool) -> Option<String> {
+    if !memory_enabled { return Some("Memory is off.".into()); }
+    if !config.enabled { return Some("Automatic memory capture is off.".into()); }
+    if config.model.is_empty() { return Some("Memory capture has no model: set memory.capture.model.".into()); }
+    base_url_problem(&config.base_url)
+}
+
+/// Remove a reasoning model's think block if the endpoint left it in the content (pi-book's stripThinking).
+pub fn strip_thinking(text: &str) -> String {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(?s)<think>.*?</think>").expect("constant regex"));
+    re.replace_all(text, "").trim().to_string()
+}
+
+/// The short 8-character session id pi-book's journal headings use.
+pub fn short_sid(raw: &str) -> String {
+    let native = raw.split_once(':').map(|(_, rest)| rest).unwrap_or(raw);
+    let cleaned: String = native.chars().filter(|c| *c != '-').collect();
+    let count = utf16_len(&cleaned);
+    let tail = if count > 8 { slice_utf16(&cleaned, 0) } else { cleaned.clone() };
+    let result = if count > 8 {
+        let chars: Vec<char> = cleaned.chars().collect();
+        let mut skip = count - 8;
+        let mut start = 0usize;
+        for (index, ch) in chars.iter().enumerate() { if skip == 0 { start = index; break; } let units = ch.len_utf16(); if units <= skip { skip -= units; start = index + 1; } else { start = index; break; } }
+        chars[start..].iter().collect::<String>()
+    } else { tail };
+    if result.is_empty() { "session".into() } else { result }
+}
+
+/// The first user prompt, clipped to 60 characters: the digest heading's title when the chat has none.
+pub fn first_user_text(items: &[serde_json::Value]) -> String {
+    for item in items {
+        if item.get("kind").and_then(|k| k.as_str()) == Some("user") {
+            let text = item.get("text").and_then(|t| t.as_str()).unwrap_or("").trim();
+            if !text.is_empty() { return slice_utf16(text, 60); }
+        }
+    }
+    String::new()
+}
+
 // pi-book's memory.ts prompts, copied word for word so the model sees the same contract.
 const OPS_FORMAT: &str = r#"Output format — JSON only, no prose:
 {"ops": [
@@ -435,6 +558,30 @@ mod tests {
         assert_eq!(ops.len(), 1);
         assert_eq!(digest_title("Bearer abcdefghijkl"), "session");
         assert_eq!(digest_title("Store lock"), "Store lock");
+    }
+
+    #[test]
+    fn capture_config_defaults_endpoint_rules_and_unavailable_reasons() {
+        let config = capture_config_of(None, &crate::config::Env::default());
+        assert!(!config.enabled && config.model.is_empty() && config.base_url.is_empty() && config.api_key.is_none() && config.max_per_hour == 30 && config.ttl_days == 30);
+        let file = crate::user_config::MemoryCaptureFileConfig { enabled: Some(true), model: Some("m".into()), base_url: Some("http://127.0.0.1:8080/v1".into()), api_key_env: Some("MY_KEY".into()), ..Default::default() };
+        assert_eq!(capture_config_of(Some(&file), &crate::config::Env::from_pairs(&[("MY_KEY", "abc")])).api_key.as_deref(), Some("abc"));
+        assert!(is_private_host("127.0.0.1"));
+        assert!(is_private_host("192.168.1.4"));
+        assert!(is_private_host("172.16.0.1"));
+        assert!(is_private_host("::1"));
+        assert!(!is_private_host("example.com"));
+        assert!(base_url_problem("http://example.com/v1").unwrap().contains("https"));
+        assert_eq!(base_url_problem("http://127.0.0.1:8080/v1"), None);
+        assert_eq!(base_url_problem("https://api.example.com/v1"), None);
+        assert!(capture_unavailable_reason(&capture_config_of(Some(&Default::default()), &crate::config::Env::default()), true).unwrap().contains("off"));
+        let only_on = crate::user_config::MemoryCaptureFileConfig { enabled: Some(true), ..Default::default() };
+        assert!(capture_unavailable_reason(&capture_config_of(Some(&only_on), &crate::config::Env::default()), true).unwrap().contains("model"));
+        let no_url = crate::user_config::MemoryCaptureFileConfig { enabled: Some(true), model: Some("m".into()), ..Default::default() };
+        assert!(capture_unavailable_reason(&capture_config_of(Some(&no_url), &crate::config::Env::default()), true).unwrap().contains("base_url"));
+        assert_eq!(strip_thinking("<think>hmm</think> answer"), "answer");
+        assert_eq!(short_sid("fake:abcd-1234-5678-90ef"), "567890ef");
+        assert_eq!(short_sid(""), "session");
     }
 
     #[test]
