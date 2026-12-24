@@ -215,6 +215,13 @@ replies are sent in pieces of at most 4000 characters and the next piece is
 fetched while the current one plays. Audio is played from memory and is not
 saved. A phone gets the same action in the reply's long-press sheet.
 
+Rune has the same button in the answer's action row, between **Copy reply** and
+**Copy turn as Markdown**, and plays WAV through the system's default output
+device (via ALSA, PulseAudio or PipeWire as `cpal` finds it). The terminal
+client offers it in the palette as **Read the last reply aloud** / **Stop
+reading**, and needs a player on `PATH`: `pw-play`, `paplay`, `aplay`, or
+`afplay`.
+
 ## The headless CLI
 
 `awui run` drives the server that is already running, so a script, a cron job, or an editor hook can use the agents without a browser:

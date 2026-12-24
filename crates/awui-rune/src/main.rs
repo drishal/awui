@@ -19,6 +19,7 @@ mod composer_images;
 mod composer_keys;
 mod composer_send;
 mod voice_capture;
+mod voice_playback;
 mod voice_ui;
 mod running_send_menu;
 mod composer_pulse;
@@ -91,6 +92,8 @@ mod agents_runtime_tests;
 mod reading_tools_tests;
 #[cfg(test)]
 mod chat_actions_tests;
+#[cfg(test)]
+mod read_aloud_tests;
 #[cfg(test)]
 mod chat_thought_tests;
 #[cfg(test)]
@@ -2858,6 +2861,8 @@ impl State {
         if value.is_empty() || self.draft.text.len() > crate::composer_send::MAX_MESSAGE_CHARS {
             return;
         }
+        // Sending a prompt stops any reply still being read aloud (web App.tsx send).
+        crate::voice_ui::stop_reading(self);
         // Only a normal Enter interprets slash commands. A steer, queued follow-up or stop-and-send
         // carries its text through the mode chosen for the active run, never as a command.
         if mode == "normal" {
@@ -2976,6 +2981,7 @@ impl State {
 
     /// Draw the open chat from its record: the turns, what waits on the person, the checklist, whether it runs.
     fn apply_session(&mut self) {
+        crate::voice_ui::stop_reading_for_chat(self);
         self.island.dirty = true;
         let Some(session) = &self.session else { return };
         if self.fallback.chat_id.as_deref() != Some(session.chat_id.as_str()) { self.fallback = fallback_ui::FallbackState::default(); }
@@ -3503,6 +3509,7 @@ impl State {
             pages_version: render_ui::version(self),
             retry_sent: self.turn_retry_sent.as_deref(),
             opinions_version: self.opinions_version,
+            read_aloud_version: self.voice.read_version(),
         }
     }
 
@@ -5275,6 +5282,14 @@ fn scene_continued_source(s: &mut State, light: bool) {
 /// CHAT-03's still: one chat holding every message-action form at once — a quoted prompt with a
 /// link and the agent source badge, an emoji reaction, a stopped answer, and a final errored
 /// turn with its error line, its Retry, and a second-opinion card under its answer.
+/// `answer-reading`: a finished reply with its action row, the speaker button in its pressed look
+/// (Stop reading) while this reply is being read aloud. The sibling row's controls set the sizes.
+fn scene_answer_reading(s: &mut State, light: bool) {
+    scene_chat_actions(s, light);
+    s.voice.speak = true;
+    // The last finished reply ("a4") is the one in view at the bottom of the transcript.
+    s.voice.reading = Some(crate::voice_ui::Reading::staged("u4", s.session.as_ref().map(|session| session.chat_id.clone())));
+}
 fn scene_chat_actions(s: &mut State, light: bool) {
     s.player.no_stream = true;
     let snapshot = r#"{
@@ -6408,6 +6423,8 @@ fn main() {
             ("chat-actions-top", |s| { scene_chat_actions(s, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-actions-top-light", |s| { scene_chat_actions(s, true); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-actions-light", |s| scene_chat_actions(s, true)),
+            ("answer-reading", |s| scene_answer_reading(s, false)),
+            ("answer-reading-light", |s| scene_answer_reading(s, true)),
             ("sidebar-recent", |s| scene_session_nav(s, "recent")),
             ("sidebar-compact", |s| scene_session_nav(s, "sidebar-compact")),
             ("sidebar-compact-folded", |s| scene_session_nav(s, "sidebar-compact-folded")),
@@ -8322,6 +8339,7 @@ fn start_state() -> State {
                     // The web gates the mic on `chat.write` and shows it only when the server resolved a provider.
                     s.voice.can_write = boot.grants.as_ref().is_none_or(|grants| grants.iter().any(|grant| grant == "chat.write"));
                     s.voice.mode = if s.voice.can_write { boot.voice_mode } else { None };
+                    s.voice.speak = s.voice.can_write && boot.voice_speak == Some(true);
                     let place = boot.extra.get("ui").and_then(|ui| ui.get("statusPlace")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::StatusPlace>>(v).ok()).flatten().unwrap_or(s.status_place.clone());
                     s.place_status(place);
                     s.followup_mode = boot.extra.get("ui").and_then(|ui| ui.get("followupMode")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::FollowupMode>>(v).ok()).flatten().or(s.followup_mode.take());

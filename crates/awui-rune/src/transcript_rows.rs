@@ -83,6 +83,9 @@ pub struct TranscriptRows<'a> {
     pub opinions_version: u64,
     /// The agent-page pictures' epoch (`render_ui::version`), read only by the rows that draw them.
     pub pages_version: u64,
+    /// Read-aloud state: whether the server can speak and which reply is playing, so the answer's
+    /// speaker button (inside the memoized row) swaps its face when a reading starts or stops.
+    pub read_aloud_version: u64,
 }
 
 impl<'a> TranscriptRows<'a> {
@@ -135,7 +138,7 @@ impl<'a> TranscriptRows<'a> {
         // One hasher over independent words; wrapping keeps it cheap and total.
         let retry_bits = u64::from(part == Part::Answer && self.retry_sent == Some(turn.id.as_str()));
         let pages_bits = if part == Part::Pages { self.pages_version } else { 0 };
-        pages_bits.rotate_left(17) ^ base ^ fold_bits.rotate_left(21) ^ self.keys_version.rotate_left(42) ^ self.fallback_version.rotate_left(47) ^ self.find.rotate_left(11) ^ self.images_version.rotate_left(31) ^ self.code_actions.rotate_left(53) ^ retry_bits.rotate_left(59) ^ self.opinions_version.rotate_left(7)
+        pages_bits.rotate_left(17) ^ base ^ fold_bits.rotate_left(21) ^ self.keys_version.rotate_left(42) ^ self.fallback_version.rotate_left(47) ^ self.find.rotate_left(11) ^ self.images_version.rotate_left(31) ^ self.code_actions.rotate_left(53) ^ retry_bits.rotate_left(59) ^ self.opinions_version.rotate_left(7) ^ self.read_aloud_version.rotate_left(61)
     }
 }
 
@@ -365,7 +368,7 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let revisions = vec![1u64; 2000];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 0, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 0, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         assert_eq!(rows.row_count(), 5001, "five thousand parts plus the tail");
 
         // Every even turn is [Prompt, Process, Answer]; every odd one [Prompt, Answer].
@@ -415,21 +418,21 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let mut revisions = vec![7u64; 3];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         let before = rows.row_version(1, Part::Answer);
 
         // An unrelated turn's revision does not version this row.
         revisions[0] = 8;
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         assert_eq!(rows.row_version(1, Part::Answer), before);
 
         // This turn's revision does.
         revisions[1] = 9;
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         assert_ne!(rows.row_version(1, Part::Answer), before);
 
         // The chat's identity epoch versions every row.
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 4, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 4, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         let changed = TranscriptRows { fallback_version: 1, ..rows };
         assert_ne!(changed.row_version(1, Part::After), before, "a card's fallback error/busy epoch redraws it");
         let rows = changed;

@@ -51,6 +51,8 @@ pub const EYE: Glyph = Glyph { stroke: "M1.75 8s2.25-4.25 6.25-4.25S14.25 8 14.2
 pub const EYE_OFF: Glyph = Glyph { stroke: "M6.2 4c.57-.16 1.17-.25 1.8-.25 4 0 6.25 4.25 6.25 4.25a11 11 0 0 1-1.7 2.2M10.2 11.85c-.68.25-1.42.4-2.2.4C4 12.25 1.75 8 1.75 8a10.8 10.8 0 0 1 2.55-2.95M6.6 6.6a1.9 1.9 0 0 0 2.8 2.8M2.5 2.5l11 11", fill: "" };
 /// `IconArrowUp`.
 pub const ARROW_UP: Glyph = Glyph { stroke: "M8 13V3M3.75 7.25L8 3l4.25 4.25", fill: "" };
+/// `IconArrowRight`.
+pub const ARROW_RIGHT: Glyph = Glyph { stroke: "M3 8h10M8.75 3.75L13 8l-4.25 4.25", fill: "" };
 /// `IconArrowLeft`.
 pub const ARROW_LEFT: Glyph = Glyph { stroke: "M3 8 L13 8 M3 8 L7.25 12.25 M3 8 l7.25 3.75", fill: "" };
 /// `IconDownload`.
@@ -59,6 +61,8 @@ pub const DOWNLOAD: Glyph = Glyph { stroke: "M8 2.75v7.5M4.75 7L8 10.25 11.25 7M
 pub const STOP: Glyph = Glyph { stroke: "", fill: "M5.75 4.25h4.5a1.5 1.5 0 0 1 1.5 1.5v4.5a1.5 1.5 0 0 1 -1.5 1.5h-4.5a1.5 1.5 0 0 1 -1.5 -1.5v-4.5a1.5 1.5 0 0 1 1.5 -1.5z" };
 /// `IconCopy`.
 pub const COPY: Glyph = Glyph { stroke: "M7 5.25h5a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1 -1.75 1.75h-5a1.75 1.75 0 0 1 -1.75 -1.75v-5a1.75 1.75 0 0 1 1.75 -1.75zM10.75 5.25V3.75a1.5 1.5 0 00-1.5-1.5h-5a1.5 1.5 0 00-1.5 1.5v5a1.5 1.5 0 001.5 1.5h1.5", fill: "" };
+/// `IconSpeaker`.
+pub const SPEAKER: Glyph = Glyph { stroke: "M2.75 6.25h2.5L8.25 3.5v9L5.25 9.75h-2.5zM10.75 6a2.75 2.75 0 010 4M12.25 4.25a5 5 0 010 7.5", fill: "" };
 /// `IconWrap`.
 pub const WRAP: Glyph = Glyph { stroke: "M3 4.5h10M3 8h5.5a2.5 2.5 0 0 1 2.5 2.5v1M8.75 9.75l2.25 1.75-2.25 1.75M3 13.25h5", fill: "" };
 /// `IconPlay`.
@@ -101,10 +105,11 @@ pub const PALETTE: Glyph = Glyph { stroke: "M8 1.75a6.25 6.25 0 0 0 0 12.5c.9 0 
 pub const SIDEBAR: Glyph = Glyph { stroke: "M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v7a1.75 1.75 0 0 1 -1.75 1.75h-9a1.75 1.75 0 0 1 -1.75 -1.75v-7a1.75 1.75 0 0 1 1.75 -1.75zM6 2.75v10.5M3.5 5.5h1M3.5 7.5h1", fill: "" };
 /// `IconImage`.
 pub const IMAGE: Glyph = Glyph { stroke: "M3.75 2.75h8.5a1.75 1.75 0 0 1 1.75 1.75v7a1.75 1.75 0 0 1 -1.75 1.75h-8.5a1.75 1.75 0 0 1 -1.75 -1.75v-7a1.75 1.75 0 0 1 1.75 -1.75zM4.65 6.25a1.1 1.1 0 1 0 2.2 0a1.1 1.1 0 1 0 -2.2 0M2.5 11.5l3.25-3 2.5 2.25 2-1.75 3.25 2.75", fill: "" };
+/// `IconMic`.
+pub const MIC: Glyph = Glyph { stroke: "M8 1.75h0a2.25 2.25 0 0 1 2.25 2.25v3.5a2.25 2.25 0 0 1 -2.25 2.25h-0a2.25 2.25 0 0 1 -2.25 -2.25v-3.5a2.25 2.25 0 0 1 2.25 -2.25zM3.75 7.75v.5a4.25 4.25 0 0 0 8.5 0v-.5M8 12.5v1.75m-2 0h4", fill: "" };
 /// `IconScreen`.
 pub const SCREEN: Glyph = Glyph { stroke: "M3.25 2.5h9.5a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1 -1.5 1.5h-9.5a1.5 1.5 0 0 1 -1.5 -1.5v-5.5a1.5 1.5 0 0 1 1.5 -1.5zM6 14h4M8 11v3", fill: "" };
 /// `IconPlus`.
-pub const MIC: Glyph = Glyph { stroke: "M8 1.75a2.25 2.25 0 0 1 2.25 2.25v3.5a2.25 2.25 0 0 1 -4.5 0V4A2.25 2.25 0 0 1 8 1.75zM3.75 7.75v.5a4.25 4.25 0 0 0 8.5 0v-.5M8 12.5v1.75M6 14.25h4", fill: "" };
 pub const PLUS: Glyph = Glyph { stroke: "M8 3v10M3 8h10", fill: "" };
 /// `IconStash`.
 pub const STASH: Glyph = Glyph { stroke: "M2.5 9.5h3l1 1.5h3l1-1.5h3M2.5 9.5v3a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3M8 2.5v5M5.75 5.25 8 7.5l2.25-2.25", fill: "" };

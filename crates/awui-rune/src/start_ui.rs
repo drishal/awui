@@ -1204,6 +1204,7 @@ fn fixtures_allowed(live: bool) -> bool { !live }
 
     /// Blank the transcript to the start form without touching the tab strip.
     pub(crate) fn show_start_surface(&mut self) {
+        crate::voice_ui::stop_reading(self);
         self.cancel_splash();
         self.capture_tab_session();
         self.open.clear();
