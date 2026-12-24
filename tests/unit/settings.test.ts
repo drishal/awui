@@ -72,6 +72,7 @@ describe("settings", () => {
       harnessLaunch: ["pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh"].map((id) => ({ id, command: "", args: [], envNames: [], commandFromEnv: null, takesArgs: id !== "hermes" && id !== "opencode", takesEnv: id !== "hermes" })),
       harnessInstances: [],
       modelPrefs: {},
+      fallbacks: { chain: [], how: "summary", on_limit: "ask", max_hops: 2 },
       // The tool-card normalizer's defaults: off, the local backend, nothing to send to yet.
       normalizerEnabled: false,
       normalizerBackend: "local-clef-flash",

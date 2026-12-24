@@ -93,3 +93,80 @@ describe("a continuation after a usage limit", () => {
     expect((await agent.post("/api/chats/no-such-chat/continue-at").send({ at: Date.now() + 60_000 })).status).toBe(404);
   });
 });
+
+describe("usage-limit fallback chains", () => {
+  async function setupFallback(on_limit: "handoff" | "ask" | "wait", max_hops = 2, how: "copy" | "summary" = "copy") {
+    t = await makeTestApp({ withSettings: true });
+    const app = t;
+    const agent = await signedIn(app);
+    const { body: ws } = await agent.post("/api/workspaces/open").send({ path: app.project });
+    const { body: chat } = await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id });
+    const live = app.manager.get(chat.chatId);
+    const saved = await agent.put("/api/settings").send({ fallbacks: {
+      how, on_limit, max_hops,
+      chain: [{ harness: "missing" }, { harness: "fake-b", model: "fake/slow", thinking: "high" }, { harness: "fake", model: "fake/slow" }],
+    } });
+    expect(saved.status).toBe(200);
+    const sendLimit = (chatId: string) => agent.post(`/api/chats/${chatId}/messages`).send({ text: "ratelimit" });
+    const card = () => live.snapshot().items.find((item) => item.kind === "notice" && item.fallback);
+    const answer = (action: "handoff" | "wait") => agent.post(`/api/chats/${chat.chatId}/fallback`).send({ id: card()?.id, action });
+    const moved = () => app.manager.list().find((candidate) => candidate.harnessId === "fake-b");
+    return { app, agent, chat, live, sendLimit, moved, card, answer };
+  }
+
+  it("skips an unavailable harness, applies the target model and thinking level, and continues a copied chat", async () => {
+    const { chat, live, sendLimit, moved } = await setupFallback("handoff");
+    await sendLimit(chat.chatId);
+    await until(() => moved()?.snapshot().items.some((item) => item.kind === "user" && item.text === "Continue the task.") === true);
+    expect(moved()?.snapshot().config).toMatchObject({ model: "fake/slow", thinkingLevel: "high" });
+    expect(live.snapshot().items).toContainEqual(expect.objectContaining({ kind: "notice", chatId: moved()?.chatId }));
+    expect(moved()?.snapshot().items).toContainEqual(expect.objectContaining({ kind: "notice", text: expect.stringContaining("Continued from Fake") }));
+  });
+
+  it("schedules a reset on a target that has reached the hop cap", async () => {
+    const { app, chat, sendLimit, moved } = await setupFallback("handoff", 1, "summary");
+    await sendLimit(chat.chatId);
+    await until(() => moved()?.status === "idle" && moved()?.snapshot().items.some((item) => item.kind === "user" && item.text.includes("Continue the task.")) === true);
+    const target = moved()!;
+    await sendLimit(target.chatId);
+    await until(() => target.continueAt !== null);
+    expect(app.manager.list()).toHaveLength(2);
+  });
+
+  it("can continue with a different provider/model on the same harness", async () => {
+    const { app, agent, chat, sendLimit } = await setupFallback("handoff");
+    const saved = await agent.put("/api/settings").send({ fallbacks: { on_limit: "handoff", chain: [{ harness: "fake", model: "fake/slow" }] } });
+    expect(saved.status).toBe(200);
+    await sendLimit(chat.chatId);
+    await until(() => app.manager.list().some((target) => target.chatId !== chat.chatId && target.snapshot().items.some((item) => item.kind === "user" && item.text.includes("Continue the task."))));
+    expect(app.manager.list().find((target) => target.chatId !== chat.chatId)?.snapshot().config.model).toBe("fake/slow");
+  });
+
+  it("waits for a known reset without starting another chat", async () => {
+    const { app, chat, live, sendLimit } = await setupFallback("wait");
+    await sendLimit(chat.chatId);
+    await until(() => live.continueAt !== null);
+    expect(live.continueAt).toBeGreaterThan(Date.now());
+    expect(app.manager.list()).toHaveLength(1);
+  });
+
+  it.each(["handoff", "wait"] as const)("answers the ask card with %s once", async (action) => {
+    const { chat, live, agent, sendLimit, moved, card, answer } = await setupFallback("ask");
+    await sendLimit(chat.chatId);
+    await until(() => card() !== undefined);
+    const id = card()?.id;
+    expect(card()).toMatchObject({ fallback: { target: "Fake B · fake/slow", resetsAt: expect.any(Number) } });
+    const response = await answer(action);
+    expect(response.status).toBe(200);
+    if (action === "wait") {
+      expect(response.body.continueAt).toBe(live.continueAt);
+      expect(live.continueAt).toBeGreaterThan(Date.now());
+      expect(moved()).toBeUndefined();
+    } else {
+      expect(response.body.chatId).toBe(moved()?.chatId);
+      expect(live.continueAt).toBeNull();
+    }
+    expect(card()).toBeUndefined();
+    expect((await agent.post(`/api/chats/${chat.chatId}/fallback`).send({ id, action })).status).toBe(409);
+  });
+});

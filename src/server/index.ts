@@ -428,6 +428,7 @@ async function main(): Promise<void> {
     secondOpinions,
     races,
     prStacks,
+    fallbacks: config.fallbacks,
     limits,
     notifier,
     presence,

@@ -5,6 +5,7 @@
 // transcript itself stays in the source harness's own store and is read when asked.
 // A grant has no expiry: it lasts while both sessions do, as t3code's thread reads do.
 // Kept in the state folder, newest MAX_GRANTS only.
+import type { FallbackLineage } from "./fallbacks.js";
 import { isObj, readJson, writeJson } from "./state-file.js";
 
 /** Grants kept; the oldest drop out first. */
@@ -21,6 +22,7 @@ export interface HandoffGrant {
   /** The source harness as the user knows it, for the tool's heading. */
   from: string;
   at: number;
+  fallback?: FallbackLineage;
 }
 
 const valid = (g: Record<string, unknown>): boolean => ["key", "sourceHarness", "sourceNativeId", "cwd", "from"].every((k) => typeof g[k] === "string") && typeof g.at === "number";

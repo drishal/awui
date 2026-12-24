@@ -67,6 +67,17 @@ tui_icons: nerd
 
 # Continue an interrupted run when you reopen its chat after a server restart.
 # auto_resume: false
+#
+# Settings → Fallbacks. An empty chain leaves usage-limit recovery manual.
+# fallbacks:
+#   chain:
+#     - harness: codex
+#     - harness: omp
+#       model: anthropic/claude-sonnet-4-6
+#       thinking: high
+#   how: summary       # summary or copy
+#   on_limit: ask      # ask, handoff, or wait
+#   max_hops: 2        # 0–16
 
 # Fold the sidebar away in narrow windows (below 1200 px; phones use the
 # drawer anyway). A sidebar you collapsed yourself stays collapsed.

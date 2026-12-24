@@ -23,6 +23,7 @@ import type {
   OauthAccountChoice,
   LimitAccount,
   NoticeAction,
+  NoticeItem,
   PushNote,
   QueueState,
   SendMode,
@@ -896,7 +897,7 @@ class EventReducer {
     }
   }
 
-  private put(item: ChatItem): void {
+  put(item: ChatItem): void {
     this.upsert(item);
     this.emit({ type: "item", item: { ...item } });
   }
@@ -1010,6 +1011,10 @@ export class Chat implements CheckpointHost {
   onNews?: (chat: Chat, kind: PushNote["kind"], body: string, request?: InteractionRequest) => void;
   /** A run started. */
   onRunStart?: (chat: Chat) => void;
+  onLimitSettled?: (chat: Chat) => void;
+  fallbackInProgress = false;
+  fallbackAwaitingDecision = false;
+  private awaitingSettle = false;
   /**
    * A structural change: a session, a title, a run's state, a request or its answer, a tool call,
    * a rename. What a side chat's durable record tracks, and what a parent's Side chats list is
@@ -1399,6 +1404,8 @@ export class Chat implements CheckpointHost {
   }
 
   apply(event: HarnessEvent): void {
+    const checkLimit = event.type === "settled" && this.awaitingSettle && this.status !== "stopping" && !this.quiet;
+    if (event.type === "settled" || this.status === "stopping") this.awaitingSettle = false;
     if (event.type === "limits") {
       this.onLimits?.(event.account);
       this.limitedAccounts = event.account.limited ? [event.account.id] : [];
@@ -1424,6 +1431,7 @@ export class Chat implements CheckpointHost {
     if (event.type === "user_message" || event.type === "session" || event.type === "title" || event.type === "request" || event.type === "request_cancelled") noteChat(this);
     if (event.type === "session") noteSessionOfChat(this);
     if (event.type === "user_message") this.checkpoints?.onUserTurn(event.text, event.command === true);
+    if (checkLimit) this.onLimitSettled?.(this);
   }
 
   /**
@@ -1471,6 +1479,7 @@ export class Chat implements CheckpointHost {
     if (status === "running") this.reducer.runPromptSeen = false;
     if (status === "running") {
       this.ranHere = true;
+      this.awaitingSettle = true;
       this.onRunStart?.(this);
     }
     // A run that ends on its own moves the chain on; one that fails stops it until you say.
@@ -1619,6 +1628,7 @@ export class Chat implements CheckpointHost {
 
   async send(text: string, mode: SendMode, images: ImageAttachment[] = [], options: { compactFirst?: boolean; /** The message is another agent's, the server's, or a guest's release (a delegation brief, a wake), so the item reads as one. */ origin?: "agent" | "guest" } = {}): Promise<void> {
     this.assertOpen();
+    if (this.fallbackInProgress) throw new ChatError(409, "handoff_running", "This chat is being handed off");
     // A prompt-only side chat asks for read-only in every prompt it sends (normal, steering, and a
     // queued follow-up alike): the harness has no mode to enforce it, so the one line goes where the
     // work would start. A chat the harness really opens read-only gets none — its badge is enforced.
@@ -1967,6 +1977,12 @@ export class Chat implements CheckpointHost {
    * A line in this chat's transcript that no harness said: awui's own record of something that happened to the chat
    * (the new chat a handoff went to, which a client can open from it). Live state, like every notice.
    */
+  fallbackNotice(id: string, text: string, fallback?: NoticeItem["fallback"], chatId?: string): void {
+    if (this.status === "disposed") return;
+    this.fallbackAwaitingDecision = fallback !== undefined;
+    this.reducer.put({ kind: "notice", id, level: "info", text, ambient: true, ...(fallback ? { fallback } : {}), ...(chatId ? { chatId } : {}) });
+  }
+
   note(text: string, more: { chatId?: string } = {}): void {
     this.assertOpen();
     this.reducer.notice("info", text, undefined, more);

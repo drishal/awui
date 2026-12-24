@@ -8,6 +8,8 @@ import type { ModelPolicy } from "./orchestration/model-policy.js";
 import { expandHome as expandTilde } from "../shared/desktop.js";
 import { defaultStateDir } from "./platform-win.js";
 
+import { fallbacksSchema, type FallbackSettings } from "../shared/protocol.js";
+
 export const DEFAULT_PORT = 4783;
 
 /** Re-resolve from the current Settings file so dictation changes apply without a restart. */
@@ -52,6 +54,7 @@ export interface ServerConfig {
   launch: ReturnType<typeof launchSettings>;
   /** config.yml's agent list: the order menus draw, and the harnesses turned off (see HarnessRegistry.setPrefs). */
   harnessPrefs: HarnessPrefs;
+  fallbacks: FallbackSettings;
   /** The orchestration surface's bounds: config.yml's `orchestration:` over the defaults (orchestrationLimits). */
   /** Optional model allow/deny policy for agent orchestration; no restrictions by default. */
   modelPolicy: ModelPolicy;
@@ -71,6 +74,10 @@ export interface ServerConfig {
    */
   hibernateAfterMinutes: number;
   home: string;
+}
+
+export function fallbacksOf(file?: UserConfig): FallbackSettings {
+  return file?.fallbacks ?? fallbacksSchema.parse({});
 }
 
 export class ConfigError extends Error {}
@@ -324,6 +331,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, file?: UserConf
     harnessPrefs: harnessPrefs(file),
     orchestration: orchestrationLimits(file),
     modelPolicy: orchestrationModelPolicy(file),
+    fallbacks: fallbacksOf(file),
     claude: claudeSettings(file),
     settleAfterDays: file?.settle_after_days ?? 0,
     hibernateAfterMinutes: file?.hibernate_after_minutes ?? 0,

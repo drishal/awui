@@ -1117,6 +1117,7 @@ export interface NoticeItem {
    * the row draws that as a button. A harness's notice never carries one.
    */
   action?: NoticeAction;
+  fallback?: { target: string; resetsAt: number | null };
   at?: number;
   /** Arrived while the agent was idle (e.g. extension notices on open): not part of any turn's work. */
   ambient?: boolean;
@@ -2695,8 +2696,32 @@ export const delegationRolePatchSchema = z.object({
   maxDepth: z.number().int().min(0).max(4).optional(),
 }).strict();
 
+export const MAX_FALLBACK_ENTRIES = 32;
+export const MAX_FALLBACK_HOPS = 16;
+
+const fallbackEntrySchema = z.object({
+  harness: z.string().trim().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]*$/),
+  model: z.string().trim().min(1).max(512).optional(),
+  thinking: z.string().trim().min(1).max(128).optional(),
+}).strict();
+
+export const fallbacksSchema = z.object({
+  chain: z.array(fallbackEntrySchema).max(MAX_FALLBACK_ENTRIES).default([]),
+  how: z.enum(["copy", "summary"]).default("summary"),
+  on_limit: z.enum(["handoff", "wait", "ask"]).default("ask"),
+  max_hops: z.number().int().min(0).max(MAX_FALLBACK_HOPS).default(2),
+}).strict();
+
+export type FallbackSettings = z.output<typeof fallbacksSchema>;
+export type FallbackEntry = z.output<typeof fallbackEntrySchema>;
+export const fallbackAnswerSchema = z.object({
+  id: z.string().min(1).max(512),
+  action: z.enum(["handoff", "wait"]),
+}).strict();
+
 /** config.yml's settings as the Settings dialog shows them; the password itself never leaves the server. */
 export interface ServerSettingsValues {
+  fallbacks: FallbackSettings;
   port: number;
   host: "127.0.0.1" | "0.0.0.0";
   /** Sign-in name for other devices ("" when none is set). */
@@ -3133,6 +3158,7 @@ export interface AcpRegistryResponse {
 /** A change from the Settings dialog; omitted fields stay as they are. `password: null` removes it. */
 export const settingsPatchSchema = z
   .object({
+    fallbacks: fallbacksSchema.optional(),
     port: z.number().int().min(1).max(65_535).optional(),
     host: z.enum(["127.0.0.1", "0.0.0.0"]).optional(),
     username: z.string().trim().max(64).optional(),
