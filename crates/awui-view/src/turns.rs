@@ -102,6 +102,8 @@ pub struct NoticeItem {
     pub ambient: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<awui_client::FallbackOffer>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

@@ -145,4 +145,14 @@ mod tests {
         assert_eq!(req.body.as_deref(), Some(r#"{"text":"hello"}"#));
         assert_eq!(req.query, [("z".into(), "1".into())]);
     }
+    #[test]
+    fn the_fallback_route_and_typed_notice_match_the_server_contract() {
+        let req = crate::endpoints::fallback("chat/one", "fallback:limit/1", "handoff").expect("request");
+        assert_eq!(req.method, crate::Method::Post);
+        assert_eq!(req.path, "/api/chats/chat%2Fone/fallback");
+        assert_eq!(req.body.as_deref(), Some(r#"{"id":"fallback:limit/1","action":"handoff"}"#));
+        let notice: crate::NoticeItem = serde_json::from_value(serde_json::json!({"kind":"notice","id":"fallback:limit","level":"info","text":"Usage limit reached","ambient":true,"fallback":{"target":"Claude","resetsAt":12345}})).unwrap();
+        assert_eq!(notice.fallback.as_ref().map(|offer| offer.target.as_str()), Some("Claude"));
+        assert_eq!(notice.fallback.and_then(|offer| offer.resets_at), Some(12345));
+    }
 }
