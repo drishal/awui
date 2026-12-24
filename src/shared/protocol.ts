@@ -1776,7 +1776,7 @@ export const transcribeVoiceQuerySchema = z.object({
 export type TranscribeVoiceQuery = z.infer<typeof transcribeVoiceQuerySchema>;
 
 export const VOICE_SPEAK_MAX_CHARS = 4000;
-export const speakVoiceSchema = z.object({ text: z.string().trim().min(1).max(VOICE_SPEAK_MAX_CHARS) }).strict();
+export const speakVoiceSchema = z.object({ text: z.string().trim().min(1).max(VOICE_SPEAK_MAX_CHARS), format: z.enum(["mp3", "wav"]).optional() }).strict();
 export type SpeakVoiceRequest = z.infer<typeof speakVoiceSchema>;
 
 export interface VoiceTranscript {

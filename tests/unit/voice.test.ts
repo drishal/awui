@@ -147,6 +147,8 @@ it("reads text aloud through the configured endpoint and keeps the key write-onl
   await save({ voiceSpeakVoice: "alloy" }).expect(200);
   await save({ voiceApiKey: "-" }).expect(200);
   await speak({ text: "Again." }).expect(200);
+  await speak({ text: "Again, as WAV.", format: "wav" }).expect(200);
+  expect(provider.speechCalls[2]).toMatchObject({ input: "Again, as WAV.", response_format: "wav" });
   expect(provider.speechCalls[1]).toMatchObject({ voice: "alloy", hasAuthorization: false });
   await save({ voiceSpeakModel: "" }).expect(200);
   expect((await request(app.server).get("/api/bootstrap")).body.voiceSpeak).toBeUndefined();
@@ -168,6 +170,8 @@ it("validates the spoken text, requires chat.write and returns only generic prov
   await speak({ text: "   " }).expect(400);
   await speak({ text: "x".repeat(4001) }).expect(400);
   await speak({ text: "x", extra: true }).expect(400);
+  await speak({ text: "x", format: "ogg" }).expect(400);
+  await speak({ text: "x", format: "mp3" }).expect(200);
   await speak({ text: "x".repeat(4000) }).expect(200);
   await save({ voiceEndpoint: provider.url + "/fail/v1" }).expect(200);
   const failed = await speak({ text: "Hello." }).expect(502);

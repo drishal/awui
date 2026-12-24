@@ -86,7 +86,11 @@ pub fn transcribe_voice(query: &crate::TranscribeVoiceQuery, body: Vec<u8>) -> c
     }
 }
 
-pub fn speak_voice(text: &str) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/voice/speak", &json!({ "text": text })) }
+pub fn speak_voice(text: &str, format: Option<crate::SpeakFormat>) -> Result<Req, ApiError> {
+    let mut body = json!({ "text": text });
+    if let Some(format) = format { body["format"] = json!(format.as_str()); }
+    Req::json(Method::Post, "/api/voice/speak", &body)
+}
 
 pub fn normalizer_test() -> Result<Req, ApiError> { Req::json(Method::Post, "/api/settings/normalizer/test", &json!({})) }
 /// Ask one harness again now (Settings → Agents' Check again): POST, no body.

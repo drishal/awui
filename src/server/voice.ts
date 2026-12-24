@@ -170,7 +170,7 @@ export async function transcribeVoice(config: VoiceConfig, audio: Buffer, query:
   throw new ChatError(409, "voice_not_configured", "Configure a transcription provider in Settings → Voice");
 }
 
-export async function speak(config: VoiceConfig, text: string, signal: AbortSignal): Promise<{ audio: Buffer; type: string }> {
+export async function speak(config: VoiceConfig, text: string, signal: AbortSignal, format: "mp3" | "wav" = "mp3"): Promise<{ audio: Buffer; type: string }> {
   if (!speaks(config)) throw new ChatError(409, "voice_off", "Reading aloud is not set up");
   const endpoint = config.endpoint.replace(/\/+$/, "") + "/audio/speech";
   try {
@@ -180,7 +180,7 @@ export async function speak(config: VoiceConfig, text: string, signal: AbortSign
         "content-type": "application/json",
         ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}),
       },
-      body: JSON.stringify({ model: config.speakModel, voice: config.speakVoice, input: text, response_format: "mp3" }),
+      body: JSON.stringify({ model: config.speakModel, voice: config.speakVoice, input: text, response_format: format }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
     });
     const rawType = (response.headers.get("content-type") ?? "").trim().toLowerCase();

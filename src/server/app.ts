@@ -1517,12 +1517,12 @@ export async function createApp(deps: AppDeps) {
   });
 
   app.post("/api/voice/speak", requireGrant("chat.write"), async (req, res) => {
-    const { text } = body(speakVoiceSchema, req);
+    const { text, format } = body(speakVoiceSchema, req);
     const controller = new AbortController();
     const abort = () => controller.abort();
     res.once("close", abort);
     try {
-      const { audio, type } = await speak(voiceConfig(), text, controller.signal);
+      const { audio, type } = await speak(voiceConfig(), text, controller.signal, format);
       res.setHeader("Content-Type", type);
       res.setHeader("Cache-Control", "no-store");
       res.send(audio);
