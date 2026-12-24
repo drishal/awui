@@ -45,6 +45,10 @@ pub struct Folded {
     /// The chat is compacting its context now: the web draws the live line at the thread's end
     /// (`Conversation.tsx` `CompactionLive`), which no settled item says yet.
     pub compacting: bool,
+    /// The status word this snapshot gave the web fold, reused by callers that need it again.
+    pub source_status: turns::ChatStatus,
+    /// A fresh identity per fold, so a cache keyed on a folded chat notices a replacement.
+    pub revision: u64,
 }
 
 /// Fold one chat record. The server's item cap is repeated here so a direct caller gets the same
@@ -76,7 +80,9 @@ pub fn fold(snapshot: &Value) -> Folded {
         groups.splice(..1, [&first[..kept], &first[kept..]]);
     }
 
-    let (source, whole, typed) = web_turns(snapshot, items);
+    let status_word = string_at(snapshot, "status");
+    let source_status = serde_json::from_value::<ChatStatus>(Value::String(status_word.to_string())).unwrap_or(ChatStatus::Idle);
+    let (source, whole, typed) = web_turns(snapshot, items, source_status);
     let switches: HashMap<String, String> = turns::model_switches(&source).0.into_iter().collect();
     let workspace = snapshot.get("workspace").and_then(|w| w.get("path")).and_then(Value::as_str).unwrap_or("");
     // Both folds split at each prompt, so the web's turn at an index is this group's. An item the typed protocol
@@ -125,17 +131,18 @@ pub fn fold(snapshot: &Value) -> Folded {
         .map(pending_request)
         .collect();
     let title = snapshot.get("title").and_then(Value::as_str).map(|title| cut(title, MAX_TITLE)).unwrap_or_default();
-    Folded { turns, requests, todos, jobs, working, title, source, queue, items: typed, compacting: status == "compacting" }
+    static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Folded { turns, requests, todos, jobs, working, title, source, queue, items: typed, compacting: status == "compacting", source_status, revision }
 }
 
 /// The snapshot's items as the web groups them. Items are read one by one, so one the typed protocol does not know
 /// (an old record's `thinking` row) is left out rather than costing the whole chat its turns.
 /// Says too whether every item was read, and hands back the typed items.
-fn web_turns(snapshot: &Value, items: &[Value]) -> (Vec<turns::Turn>, bool, Vec<ChatItem>) {
+fn web_turns(snapshot: &Value, items: &[Value], status: ChatStatus) -> (Vec<turns::Turn>, bool, Vec<ChatItem>) {
     let window = &items[..items.len().min(MAX_ITEMS)];
     let typed: Vec<ChatItem> = window.iter().filter_map(|item| ChatItem::from_ref(item).ok()).collect();
     let whole = typed.len() == window.len();
-    let status = snapshot.get("status").cloned().and_then(|status| serde_json::from_value::<ChatStatus>(status).ok()).unwrap_or(ChatStatus::Idle);
     (turns::build_turns(typed.clone(), status, snapshot.get("runStartedAt").and_then(Value::as_f64)), whole, typed)
 }
 

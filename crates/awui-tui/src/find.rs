@@ -45,10 +45,24 @@ fn presented(app: &App) -> std::collections::HashMap<String, ToolSentence> {
     }).collect()).unwrap_or_default()
 }
 
-pub fn refresh(app: &mut App) {
-    let (query, selected) = app.find.as_ref().map(|find| (find.query.clone(), find.selected)).unwrap_or_default();
+pub fn refresh(app: &mut App) -> bool {
+    // With no open find, or a blank query, there is nothing to search: skip building the presented map.
+    let Some(find) = &app.find else { return false };
+    if find.query.trim().is_empty() {
+        if find.matches.is_empty() { return false; }
+        if let Some(find) = &mut app.find { find.matches.clear(); find.selected = 0; }
+        return true;
+    }
+    let (query, selected) = (find.query.clone(), find.selected);
     let matches = matches(app, &query);
-    if let Some(find) = &mut app.find { find.selected = selected.min(matches.len().saturating_sub(1)); find.matches = matches; }
+    let mut changed = false;
+    if let Some(find) = &mut app.find {
+        let next_selected = selected.min(matches.len().saturating_sub(1));
+        changed = find.matches != matches || find.selected != next_selected;
+        find.selected = next_selected;
+        find.matches = matches;
+    }
+    changed
 }
 
 pub fn open(app: &mut App) {

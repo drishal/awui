@@ -15,6 +15,8 @@ use awui_view::sidebar_nav::SidebarRow;
 use crate::theme::Theme;
 use crate::transcript::Visible;
 use crate::vim::Vim;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkPaneKind {
@@ -49,6 +51,20 @@ pub struct TabLive {
     pub scroll: u16,
     pub follow: bool,
     pub find: Option<crate::find::Find>,
+}
+
+/// The drawn transcript rows and what they were built from. The same chat drawn at the same width
+/// and folds reuses them instead of rebuilding every turn's wrapped Markdown several times a frame.
+pub struct TranscriptCache {
+    revision: u64,
+    width: usize,
+    open: HashSet<String>,
+    selected: Option<String>,
+    icons: crate::icons::Set,
+    links: bool,
+    images: u64,
+    workspace: String,
+    lines: Rc<Vec<Visible>>,
 }
 
 pub struct App {
@@ -114,7 +130,10 @@ pub struct App {
     pub images: crate::images::Store,
     pub links: crate::links::LinkSetting,
     pub link_cells: Vec<crate::links::Hot>,
-
+    /// Set when the drawn state changed; the event loop draws once and clears it.
+    pub dirty: bool,
+    pub last_draw: Instant,
+    pub transcript_cache: RefCell<Option<TranscriptCache>>,
 }
 
 impl App {
@@ -166,7 +185,7 @@ impl App {
         let rows = crate::sidebar_nav::rows(&overview, &awui_view::session_groups::GroupOptions { current_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), harness_id: overview.sessions.first().map(|session| session.harness_id.clone()), ..Default::default() }, &HashSet::new());
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
         let chat_width = None;
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new() }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), transcript_cache: RefCell::new(None) }
     }
 
     pub fn open_work_pane(&mut self, kind: WorkPaneKind) {
@@ -203,7 +222,7 @@ impl App {
         self.work_pane = None;
     }
 
-    pub fn work_items(&self) -> Vec<awui_view::turns::ChatItem> { self.session.as_ref().and_then(|session| session.value.get("items")).and_then(|items| serde_json::from_value(items.clone()).ok()).unwrap_or_default() }
+    pub fn work_items(&self) -> Vec<awui_view::turns::ChatItem> { self.folded.as_ref().map(|folded| folded.items.clone()).unwrap_or_default() }
     pub fn work_workspace(&self) -> Option<String> { self.session.as_ref().and_then(|session| session.value.pointer("/workspace/id").and_then(serde_json::Value::as_str).map(str::to_string)).or_else(|| self.workspace_id.clone()) }
 
     /// Construct a deterministic app from the same snapshot a live Session carries.
@@ -214,7 +233,7 @@ impl App {
         app.apply_record(value)
     }
 
-    pub(crate) fn apply_record(mut self, value: Value) -> Self { self.folded = Some(fold(&value)); self }
+    pub(crate) fn apply_record(mut self, value: Value) -> Self { self.folded = Some(fold(&value)); self.invalidate_transcript(); self }
     /// Point an offline Session's mutations at a local scripted transport, retaining its snapshot.
     #[doc(hidden)]
     pub fn set_recorded_transport(&mut self, base: &str) {
@@ -242,26 +261,28 @@ impl App {
         self.rows = crate::sidebar::rows(self);
         self.selected = crate::sidebar_nav::selected(&self.rows, self.selected_session.as_deref());
         self.remember_selection();
+        self.dirty = true;
         Ok(())
     }
 
     pub fn tick(&mut self) {
-        crate::handoff::tick(self);
-        crate::voice::tick(self);
+        if crate::handoff::tick(self) { self.dirty = true; }
+        if crate::voice::tick(self) { self.dirty = true; }
         self.recompute(false);
         match self.work_pane.take() {
             Some(WorkPane::Review(mut state)) => {
                 if state.last_read.is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(1)) {
                     state.files = awui_view::review::collect_changes(&self.work_items(), &state.path);
                     state.refresh(self);
+                    self.dirty = true;
                 }
                 self.work_pane = Some(WorkPane::Review(state));
             }
             Some(WorkPane::Git(state)) => self.work_pane = Some(WorkPane::Git(state)),
-            Some(WorkPane::Github(state)) => { self.work_pane = Some(WorkPane::Github(state)); crate::github_pane::tick(self); }
+            Some(WorkPane::Github(state)) => { self.work_pane = Some(WorkPane::Github(state)); if crate::github_pane::tick(self) { self.dirty = true; } }
             Some(WorkPane::Info(state)) => { self.work_pane = Some(WorkPane::Info(state)); },
             Some(WorkPane::Active(state)) => { self.work_pane = Some(WorkPane::Active(state)); },
-            Some(WorkPane::Terminal(mut state)) => { state.tick(self); self.work_pane = Some(WorkPane::Terminal(state)); },
+            Some(WorkPane::Terminal(mut state)) => { if state.tick(self) { self.dirty = true; } self.work_pane = Some(WorkPane::Terminal(state)); },
             Some(WorkPane::Files(state)) => { self.work_pane = Some(WorkPane::Files(state)); },
             Some(WorkPane::Request(state)) => { self.work_pane = Some(WorkPane::Request(state)); },
             Some(WorkPane::Answer(state)) => { self.work_pane = Some(WorkPane::Answer(state)); },
@@ -272,6 +293,129 @@ impl App {
             self.refresh_git();
             if let Err(error) = self.refresh_rows() { self.notice = error; }
         }
+    }
+
+    /// Whether a stream or worker can deliver a change soon: poll quickly while a run, a handoff, a
+    /// dictation upload or a PTY streams. An idle chat's open SSE stream polls at the slower cadence.
+    pub fn stream_working(&self) -> bool {
+        let active = |session: &Session| session.busy();
+        self.session.as_ref().is_some_and(active)
+            || self.live.values().any(|live| active(&live.session))
+            || self.handoff.as_ref().is_some_and(|state| state.busy.is_some())
+            || self.voice.active.as_ref().is_some_and(|active| active.phase == awui_view::voice::DictationPhase::Transcribing)
+            || matches!(self.work_pane, Some(WorkPane::Terminal(_)))
+    }
+
+    /// Record that a frame was just drawn, anchoring periodic animation deadlines.
+    pub fn mark_drawn(&mut self, at: Instant) { self.last_draw = at; }
+
+    /// The wait before the next self-driven frame, or `None` when nothing moves. Zero means due now.
+    /// `needs_frame_at` takes an injected clock so tests can check every moving thing deterministically:
+    /// the sidebar spinner phase and running agent, a live subagent or background job row's elapsed
+    /// clock, the dictation clock, a pending request's expiry, a warm cache tip that appears or ages,
+    /// and a sidebar age label that crosses its next boundary.
+    pub fn needs_frame_at(&self, now: Instant, wall_ms: i64) -> Option<Duration> {
+        let mut next: Option<Duration> = None;
+        let mut consider = |d: Duration| { next = Some(next.map_or(d, |cur| cur.min(d))); };
+        let reduced = std::env::var_os("NO_MOTION").is_some();
+        // The sidebar spinner's Unicode phase advances every 120 ms; Nerd and reduced motion keep one glyph.
+        let spinner = self.sidebar_visible && !reduced && self.icons == crate::icons::Set::Unicode && self.rows.iter().any(|row| matches!(row, SidebarRow::Session { s, .. } if s.status.as_ref().is_some_and(|status| awui_view::session_groups::is_busy(Some(status)))));
+        if spinner {
+            let rem = 120 - wall_ms.rem_euclid(120);
+            consider(Duration::from_millis(rem as u64));
+        }
+        // A running agent or streamed text catching up: redraw at the stream cadence while the fold is live.
+        let working = self.folded.as_ref().is_some_and(|folded| folded.working || folded.turns.iter().any(|turn| turn.running || turn.answer_streaming));
+        let live_rows = self.live_job_rows() || self.pane_delegated.as_ref().is_some_and(|pane| pane.tasks.as_deref().is_some_and(|tasks| tasks.iter().any(|task| task.state != "result_available")));
+        if working || live_rows {
+            let interval = if live_rows && !working { Duration::from_millis(100) } else { Duration::from_millis(50) };
+            consider(interval.saturating_sub(now.saturating_duration_since(self.last_draw)));
+        }
+        // A GitHub pane rereads its routes every 10 s; a Review pane rereads every 1 s.
+        if let Some(WorkPane::Github(state)) = &self.work_pane {
+            if let Some(last) = state.time { consider(Duration::from_secs(10).saturating_sub(last.elapsed())); }
+        }
+        if let Some(WorkPane::Review(state)) = &self.work_pane {
+            if let Some(last) = state.last_read { consider(Duration::from_secs(1).saturating_sub(last.elapsed())); }
+        }
+        // The dictation clock shows whole seconds while recording; a transcribing upload polls for its answer.
+        if let Some(active) = &self.voice.active {
+            match active.phase {
+                awui_view::voice::DictationPhase::Recording => {
+                    let elapsed = active.started_at.elapsed().as_millis() as u64;
+                    consider(Duration::from_millis(1000 - elapsed % 1000));
+                }
+                awui_view::voice::DictationPhase::Transcribing => consider(Duration::from_millis(50)),
+                awui_view::voice::DictationPhase::Idle => {}
+            }
+        }
+        // A request card with a deadline expires at that moment.
+        if let Some(folded) = &self.folded {
+            for request in &folded.requests {
+                if let Some(expires_at) = request.expires_at {
+                    let left = expires_at as i64 - wall_ms;
+                    if left > 0 { consider(Duration::from_millis(left as u64)); }
+                }
+            }
+        }
+        // The status stack's cold-resume tip appears when the prompt cache expires and then ages by the minute.
+        if let Some(deadline) = self.tip_deadline(wall_ms) {
+            consider(deadline);
+        }
+        // The sidebar's age words change at the next minute, hour or day boundary.
+        if self.sidebar_visible {
+            for row in &self.rows {
+                let SidebarRow::Session { s, .. } = row else { continue };
+                let Some(at) = s.updated_at.as_deref().map(crate::sidebar_nav::parse_iso).filter(|at| *at > 0) else { continue };
+                let delta = wall_ms.saturating_sub(at);
+                let rem = if delta < 60_000 { 60_000 - delta } else if delta < 3_600_000 { 60_000 - delta % 60_000 } else if delta < 86_400_000 { 3_600_000 - delta % 3_600_000 } else { 86_400_000 - delta % 86_400_000 };
+                consider(Duration::from_millis(rem.max(1) as u64));
+            }
+        }
+        next
+    }
+
+    /// A live background job or subagent row: a job still running, or a delegated run still going.
+    fn live_job_rows(&self) -> bool {
+        let running_jobs = |jobs: &[awui_view::model::BackgroundJob]| jobs.iter().any(|job| job.status == awui_view::model::JobStatus::Running);
+        let live = self.folded.as_ref().is_some_and(|folded| {
+            running_jobs(&folded.jobs) || folded.turns.iter().filter_map(|turn| turn.process.as_ref()).chain(folded.turns.iter().filter_map(|turn| turn.work_after.as_ref())).any(|process| process.steps.iter().any(|step| match step {
+                Step::Tool(call) => call.status == awui_view::model::Status::Running || running_jobs(&call.jobs),
+                Step::Agents { runs, jobs, .. } => runs.iter().any(|run| !run.done) || running_jobs(jobs),
+                _ => false,
+            }))
+        });
+        live || self.pane_delegated.as_ref().and_then(|pane| pane.tasks.as_deref()).is_some_and(|tasks| tasks.iter().any(|task| task.state != "result_available"))
+    }
+
+    /// When a dock tip changes by itself: the cold-resume hint appearing at cache expiry, or its age.
+    fn tip_deadline(&self, wall_ms: i64) -> Option<Duration> {
+        let session = self.session.as_ref()?;
+        let value = &session.value;
+        let folded = self.folded.as_ref()?;
+        if folded.working { return None; }
+        let supports = value.pointer("/capabilities/supportsCompact").and_then(Value::as_bool).unwrap_or(false);
+        let tokens = value.pointer("/context/tokens").and_then(Value::as_f64).unwrap_or(0.0);
+        if !supports || tokens < awui_view::cold_resume::COLD_RESUME_MIN_TOKENS { return None; }
+        let usage: Option<awui_client::SessionUsage> = value.get("usage").cloned().and_then(|usage| serde_json::from_value(usage).ok());
+        let expires_at = usage.as_ref().and_then(|usage| usage.prompt_cache_expires_at).or_else(|| awui_view::cold_resume::last_activity(&folded.items).map(|last| last + usage.as_ref().and_then(|usage| usage.prompt_cache_ttl_ms).unwrap_or(awui_view::cold_resume::COLD_RESUME_FALLBACK_MS)))?;
+        let now = wall_ms as f64;
+        if now < expires_at {
+            let wait = (expires_at - now).ceil() as u64;
+            return Some(Duration::from_millis(wait.max(1)));
+        }
+        // The hint's "expired 40m ago" advances once a minute.
+        Some(Duration::from_secs(60))
+    }
+
+    /// The wait before the next self-driven frame, or `None` when nothing moves.
+    pub fn needs_frame(&self) -> Option<Duration> { self.needs_frame_at(Instant::now(), now_ms()) }
+
+    /// The event poll's timeout: the next frame deadline, capped at 1 s, with a fast 50 ms poll while
+    /// a stream or worker is active and 250 ms otherwise.
+    pub fn poll_wait(&self) -> Duration {
+        let frame = self.needs_frame().unwrap_or(Duration::from_secs(1)).min(Duration::from_secs(1));
+        frame.min(if self.stream_working() { Duration::from_millis(50) } else { Duration::from_millis(250) })
     }
     /// One draft and caret: view code reads this especially for its ghost text and scroll calculation.
     pub fn draft(&self) -> &Draft { &self.composer.draft }
@@ -332,12 +476,22 @@ impl App {
             changed |= session.drain();
             if !session.note.is_empty() { note = Some(session.note.clone()); }
         }
-        if changed { self.folded = self.session.as_ref().map(|session| fold(&session.value)); }
+        if changed { self.folded = self.session.as_ref().map(|session| fold(&session.value)); self.dirty = true; }
         if changed { crate::delegated::refresh(self); }
-        if let Some(note) = note { self.notice = note; }
-        crate::find::refresh(self);
+        if let Some(note) = note { if self.notice != note { self.notice = note; self.dirty = true; } }
+        if crate::find::refresh(self) { self.dirty = true; }
         if let Some(session) = &self.session {
-            self.tabs = awui_view::tabs::sync_active(&self.tabs, Some(&crate::tabs::snapshot(session)));
+            // Only rebuild the tab state when the snapshot would change the shown tab, not on every recompute.
+            let snapshot = crate::tabs::snapshot(session);
+            let active = (self.tabs.active >= 0).then(|| self.tabs.tabs.get(self.tabs.active as usize)).flatten();
+            let differs = active.is_some_and(|tab| {
+                let matched = tab.chat_id == snapshot.chat_id || (snapshot.session_id.is_some() && tab.session_id == snapshot.session_id);
+                matched && (tab.chat_id != snapshot.chat_id || tab.session_id != snapshot.session_id || tab.harness_id != snapshot.harness_id || tab.title != snapshot.title || tab.unread == Some(true))
+            });
+            if differs {
+                let next = awui_view::tabs::sync_active(&self.tabs, Some(&snapshot));
+                if next != self.tabs { self.tabs = next; self.dirty = true; }
+            }
         }
     }
 
@@ -505,20 +659,35 @@ impl App {
     }
     }
 
-    pub fn transcript(&self, width: usize) -> Vec<Visible> {
-        let Some(folded) = &self.folded else { return vec![Visible::plain(crate::text::span("Choose a session with Tab, ↑/↓ and Enter. Or create a chat there.", crate::theme::Role::Muted))] };
-        if folded.title.is_empty() && folded.turns.is_empty() { return vec![Visible::plain(crate::text::span("What should the agent do? Type a prompt and press Enter.", crate::theme::Role::Muted))]; }
+    /// Drop cached transcript rows after a direct edit to `folded` outside a fold.
+    pub fn invalidate_transcript(&mut self) { *self.transcript_cache.borrow_mut() = None; }
+    pub fn transcript(&self, width: usize) -> Rc<Vec<Visible>> {
         let selected = if self.focus == Focus::Processes { self.selected_process_id() } else { None };
-        let mut rows = crate::transcript::flat_with_images(&folded.turns, &folded.source, &self.open, width, selected.as_deref(), self.icons, &self.images, self.links.enabled());
-        if self.links.enabled() {
-            let workspace = self.session.as_ref().and_then(|session| session.value.pointer("/workspace/path")).and_then(serde_json::Value::as_str).unwrap_or("");
-            if !workspace.is_empty() {
-                for row in &mut rows {
-                    for cell in &mut row.cells {
-                        let Some(target) = cell.link.as_deref().and_then(|target| target.strip_prefix("file://")) else { continue };
-                        if !target.starts_with('/') && !target.starts_with("../") && target != ".." && !target.starts_with("~/") {
-                            cell.link = crate::links::file_target(&format!("{}/{target}", workspace.trim_end_matches('/')));
-                        }
+        let links = self.links.enabled();
+        let workspace = if links { self.session.as_ref().and_then(|session| session.value.pointer("/workspace/path")).and_then(serde_json::Value::as_str).unwrap_or("").to_string() } else { String::new() };
+        let revision = self.folded.as_ref().map_or(0, |folded| folded.revision);
+        let images = self.images.revision();
+        if let Some(cached) = self.transcript_cache.borrow().as_ref()
+            && cached.revision == revision && cached.width == width && cached.selected == selected && cached.icons == self.icons
+            && cached.links == links && cached.images == images && cached.workspace == workspace && cached.open == self.open
+        {
+            return cached.lines.clone();
+        }
+        let rows = self.build_transcript(width, selected.as_deref(), links, &workspace);
+        let lines = Rc::new(rows);
+        *self.transcript_cache.borrow_mut() = Some(TranscriptCache { revision, width, open: self.open.clone(), selected, icons: self.icons, links, images, workspace, lines: lines.clone() });
+        lines
+    }
+    fn build_transcript(&self, width: usize, selected: Option<&str>, links: bool, workspace: &str) -> Vec<Visible> {
+        let Some(folded) = &self.folded else { return vec![Visible::plain(crate::text::span("Choose a session with Tab, ↑/↓ and Enter. Or create a chat there.", crate::theme::Role::Muted))] };
+        if folded.title.is_empty() && folded.turns.is_empty() { return vec![Visible::plain(crate::text::span("What should the agent do? Type a prompt and press Enter.", crate::theme::Role::Muted))] };
+        let mut rows = crate::transcript::flat_with_images(&folded.turns, &folded.source, &self.open, width, selected, self.icons, &self.images, links);
+        if links && !workspace.is_empty() {
+            for row in &mut rows {
+                for cell in &mut row.cells {
+                    let Some(target) = cell.link.as_deref().and_then(|target| target.strip_prefix("file://")) else { continue };
+                    if !target.starts_with('/') && !target.starts_with("../") && target != ".." && !target.starts_with("~/") {
+                        cell.link = crate::links::file_target(&format!("{}/{target}", workspace.trim_end_matches('/')));
                     }
                 }
             }
@@ -659,6 +828,7 @@ impl App {
         // Replacing a tab's chat must not discard an open work pane.
         let Some(mut live) = self.live.remove(&tab.key) else { self.session = None; self.folded = None; return };
         self.folded = Some(fold(&live.session.value));
+        self.invalidate_transcript();
         self.session = Some(live.session);
         self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)));
         self.git = None;
@@ -998,6 +1168,109 @@ mod tests {
         app.open_picker(super::PickerKind::Effort);
         assert_eq!(app.picker.as_ref().map(|p| p.choices.len()), Some(3));
     }
+    fn idle_app() -> App {
+        let mut app = App::recorded_snapshot(serde_json::json!({"status":"idle","items":[{"kind":"user","id":"u","text":"hi","at":1000},{"kind":"tool","id":"t","name":"read","category":"read","status":"done","args":"{}","output":"x"},{"kind":"assistant","id":"a","text":"done","thinking":"","streaming":false,"at":2000,"endedAt":3000}]}));
+        app.dirty = false;
+        app
+    }
+
+    #[test]
+    fn an_idle_chat_has_no_self_driven_frame_and_each_moving_thing_asks_for_one() {
+        let mut app = idle_app();
+        let now = Instant::now();
+        let wall = 1_796_788_000_000i64;
+        assert_eq!(app.needs_frame_at(now, wall), None, "nothing moves at rest");
+
+        // A running agent (live fold) asks for the stream cadence.
+        let running = App::recorded_snapshot(serde_json::json!({"status":"running","items":[{"kind":"user","id":"u","text":"go","at":1},{"kind":"tool","id":"t","name":"read","category":"read","status":"running","args":"{}"}]}));
+        assert_eq!(running.needs_frame_at(now, wall), Some(Duration::from_millis(50)), "a running agent redraws at the stream cadence");
+
+        // A live subagent row keeps the frame moving too.
+        let sub = App::recorded_snapshot(serde_json::json!({"status":"idle","items":[{"kind":"user","id":"u","text":"go","at":1},{"kind":"tool","id":"t","name":"task","category":"agent","status":"done","args":"{}","subagents":{"runs":[{"id":"r","agent":"scout","task":"look","status":"running"}]}}]}));
+        assert!(sub.needs_frame_at(now, wall).is_some(), "a live subagent row moves");
+
+        // A sidebar spinner on a busy session ticks every 120 ms (Unicode + motion).
+        app.overview = serde_json::from_value(serde_json::json!({"workspaces":[{"id":"p","path":"/p","name":"P"}],"sessions":[{"id":"s","harnessId":"fake","title":"Busy","workspaceId":"p","status":"running"}]})).unwrap();
+        app.rows = crate::sidebar::rows(&app);
+        assert_eq!(app.needs_frame_at(now, wall + 50), Some(Duration::from_millis((120 - (wall + 50).rem_euclid(120)) as u64)), "the spinner's next 120 ms phase");
+
+        // The dictation clock ticks once a second while recording.
+        app.rows.clear();
+        app.voice.active = Some(crate::voice::Active { phase: awui_view::voice::DictationPhase::Recording, started_at: Instant::now() - Duration::from_millis(250), recorder: None, receiver: None, chat_id: "recorded".into() });
+        let wait = app.needs_frame_at(now, wall).expect("dictation clock");
+        assert!(wait <= Duration::from_millis(1000) && wait > Duration::from_millis(700), "the next whole second: {wait:?}");
+        app.voice.active = None;
+
+        // A pending request with a deadline wakes at that deadline.
+        app.folded.as_mut().unwrap().requests = vec![awui_view::model::Request { id: "q".into(), kind: RequestKind::Approval, title: "Allow?".into(), detail: String::new(), subject: String::new(), waited: 0, expires_at: Some(wall as u64 + 2_500), details: vec![], prefill: String::new(), placeholder: String::new() }];
+        assert_eq!(app.needs_frame_at(now, wall), Some(Duration::from_millis(2_500)), "the request's deadline");
+
+        // The cold-resume tip appears when the cache expires, and a warm cache asks for a frame then.
+        let mut warm = idle_app();
+        warm.session.as_mut().unwrap().value["capabilities"] = serde_json::json!({"supportsCompact": true});
+        warm.session.as_mut().unwrap().value["context"] = serde_json::json!({"tokens": 250_000});
+        warm.session.as_mut().unwrap().value["usage"] = serde_json::json!({"promptCacheExpiresAt": (wall + 60_000) as f64});
+        warm.recompute(true);
+        assert_eq!(warm.needs_frame_at(now, wall), Some(Duration::from_millis(60_000)), "the tip appears at expiry");
+        // Once the hint is shown, its "expired … ago" advances once a minute.
+        warm.session.as_mut().unwrap().value["usage"] = serde_json::json!({"promptCacheExpiresAt": (wall - 3_600_000) as f64});
+        warm.recompute(true);
+        assert_eq!(warm.needs_frame_at(now, wall), Some(Duration::from_millis(60_000)), "the tip's age advances each minute");
+
+        // A sidebar age label wakes when it crosses its next minute.
+        let mut aged = idle_app();
+        aged.workspace_id = Some("p".into());
+        aged.overview = serde_json::from_value(serde_json::json!({"workspaces":[{"id":"p","path":"/p","name":"P"}],"sessions":[{"id":"s","harnessId":"fake","title":"Old","workspaceId":"p","status":"idle","updatedAt":"2026-12-05T00:00:00Z"}]})).unwrap();
+        aged.rows = crate::sidebar::rows(&aged);
+        assert!(aged.rows.iter().any(|row| matches!(row, SidebarRow::Session { .. })), "the aged row is listed: {:?}", aged.rows);
+        let at = crate::sidebar_nav::parse_iso("2026-12-05T00:00:00Z");
+        assert_eq!(aged.needs_frame_at(now, at + 30_000), Some(Duration::from_millis(30_000)), "the age label reaches 1m");
+
+        // A background job still running keeps its elapsed row moving.
+        let job = App::recorded_snapshot(serde_json::json!({"status":"idle","items":[{"kind":"user","id":"u","text":"go","at":1},{"kind":"tool","id":"t","name":"bash","category":"command","status":"done","args":"{}","jobs":[{"id":"j","kind":"shell","status":"running","label":"cargo test","startedAt":1}]}]}));
+        assert!(job.needs_frame_at(now, wall).is_some(), "a running background job row moves");
+    }
+
+    #[test]
+    fn tick_draws_nothing_at_rest_and_marks_dirty_when_a_stream_changes() {
+        let mut app = idle_app();
+        app.last_list = Instant::now();
+        app.tick();
+        assert!(!app.dirty, "an idle tick draws nothing");
+        app.session.as_mut().unwrap().value["status"] = serde_json::json!("running");
+        app.recompute(true);
+        assert!(app.dirty, "a changed record marks the frame dirty");
+    }
+
+    #[test]
+    fn transcript_rows_are_reused_until_the_fold_open_set_or_width_changes() {
+        let mut app = idle_app();
+        let first = app.transcript(60);
+        let again = app.transcript(60);
+        assert!(Rc::ptr_eq(&first, &again), "the same chat at the same width reuses its rows");
+        let narrower = app.transcript(40);
+        assert!(!Rc::ptr_eq(&first, &narrower));
+        let process = app.latest_process().expect("process");
+        app.open.insert(process);
+        let opened = app.transcript(60);
+        assert!(!Rc::ptr_eq(&first, &opened));
+        app.folded = Some(fold(&serde_json::json!({"status":"idle","items":[{"kind":"user","id":"u","text":"changed","at":1}]})));
+        let folded = app.transcript(60);
+        assert!(!Rc::ptr_eq(&opened, &folded));
+        assert!(folded.iter().any(|row| row.cells.iter().any(|cell| cell.text.contains("changed"))));
+    }
+
+    #[test]
+    fn find_refresh_returns_at_once_without_an_open_find_or_a_query() {
+        let mut app = idle_app();
+        assert!(!crate::find::refresh(&mut app), "no find open does no work");
+        app.find = Some(crate::find::Find::new(String::new()));
+        assert!(!crate::find::refresh(&mut app), "a blank query searches nothing");
+        app.find.as_mut().unwrap().query = "done".into();
+        assert!(crate::find::refresh(&mut app), "a real query updates matches");
+        assert_eq!(app.find.as_ref().unwrap().matches.len(), 1);
+    }
+
     #[test]
     fn process_open_select_then_fold_and_scrolling_stays_bounded() {
         let value = serde_json::from_str(include_str!("../../../tests/fixtures/chats/showcase.json")).unwrap();

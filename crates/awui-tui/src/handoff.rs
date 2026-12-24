@@ -285,12 +285,13 @@ fn failure_value(error: ApiError) -> Value {
 }
 
 /// Called every frame: pick up the worker's answer and open the new chat, or show why it failed.
-pub fn tick(app: &mut App) {
-    let Some(state) = &app.handoff else { return };
-    let Some(busy) = &state.busy else { return };
+/// True when it changed anything on screen.
+pub fn tick(app: &mut App) -> bool {
+    let Some(state) = &app.handoff else { return false };
+    let Some(busy) = &state.busy else { return false };
     let (display_name, was_running, outcome) = match busy.receiver.try_recv() {
         Ok(result) => (busy.display_name.clone(), busy.was_running, result),
-        Err(TryRecvError::Empty) => { app.notice = busy_words(busy); return; }
+        Err(TryRecvError::Empty) => { let words = busy_words(busy); if app.notice != words { app.notice = words; return true; } return false; }
         Err(TryRecvError::Disconnected) => (busy.display_name.clone(), busy.was_running, Err(json!({ "status": 0, "code": "network", "message": "The handoff worker stopped without an answer" }))),
     };
     if let Some(state) = &mut app.handoff { state.busy = None; }
@@ -303,9 +304,10 @@ pub fn tick(app: &mut App) {
         Err(failure) => {
             let text = shared::handoff_failure_text(&display_name, &failure, was_running);
             if let Some(state) = &mut app.handoff { state.error = Some(text.clone()); }
-            app.notice = text;
+            if app.notice != text { app.notice = text; return true; }
         }
     }
+    true
 }
 
 fn finish(app: &mut App, done: HandoffResult) {

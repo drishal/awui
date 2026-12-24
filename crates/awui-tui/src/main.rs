@@ -4,7 +4,6 @@
 
 use std::io::{self, IsTerminal};
 use std::path::Path;
-use std::time::Duration;
 use awui_tui::app::{App, PaneKey, WorkPane};
 use awui_tui::{dock, endpoint, links, minimap, panes, shot, tabs, view, vim};
 use awui_tui::input::{Action, Focus, decide};
@@ -68,15 +67,26 @@ fn terminal(app: &mut App, home: &Path) -> Result<(), String> {
 
 fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App, home: &Path) -> Result<(), String> {
     let mut pending_paste: std::collections::VecDeque<char> = std::collections::VecDeque::new();
+    app.dirty = true;
     while !app.quit {
         let areas = view::areas_for(terminal.size().map_err(|error| error.to_string())?.width, terminal.size().map_err(|error| error.to_string())?.height, app.sidebar_visible, !app.tabs.tabs.is_empty(), dock::height(app));
         if app.work_pane.is_some() && !pending_paste.is_empty() {
             while let Some(character) = pending_paste.pop_front() { app.action(Action::Pane(PaneKey::Character(character)), areas.chat.height as usize); }
+            app.dirty = true;
         }
-        terminal.draw(|frame| view::draw(frame, app)).map_err(|error| error.to_string())?;
-        if app.links.enabled() { let _ = links::write(&mut terminal.backend_mut(), &app.link_cells); }
-        while crossterm::event::poll(Duration::from_millis(50)).map_err(|error| error.to_string())? {
+        let due = app.dirty || app.needs_frame().is_some_and(|wait| wait.is_zero());
+        if due {
+            terminal.draw(|frame| view::draw(frame, app)).map_err(|error| error.to_string())?;
+            app.dirty = false;
+            app.mark_drawn(std::time::Instant::now());
+            if app.links.enabled() { let _ = links::write(&mut terminal.backend_mut(), &app.link_cells); }
+        }
+        // Wait for input until the next deadline; tick drains streams, workers and panes, and only
+        // marks dirty when something actually changed.
+        while crossterm::event::poll(app.poll_wait()).map_err(|error| error.to_string())? {
             let event = crossterm::event::read().map_err(|error| error.to_string())?;
+            // Every input can change what is on screen; the next loop draws it.
+            app.dirty = true;
             match event {
                 Event::Key(event) if app.pane.is_some() && panes::handle_key(app, &event, areas.chat.height as usize) => {
                     app.recompute(false);
@@ -140,7 +150,7 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
             app.recompute(false);
             if app.quit { break; }
         }
-        app.tick();
+        if !app.quit { app.tick(); }
     }
     Ok(())
 }
