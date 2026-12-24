@@ -100,6 +100,8 @@ impl IslandUi {
     /// The pointer on it, or a keyboard in it: nothing peeks, so what is about to be pressed does not move away.
     fn held(&self) -> bool { self.hover || self.focus }
 
+    fn spoke(&self) -> bool { self.said.starts_with("voice/") }
+
     /// How much of its row there is, for one that is (`there`) or is not to stay.
     fn row_share(&self, there: bool, now: f64) -> f32 {
         let Some((from, since, _)) = self.row else { return if there { 1.0 } else { 0.0 } };
@@ -113,6 +115,10 @@ impl IslandUi {
         if self.open { self.trip = Trip::Shut; }
         self.open = false;
     }
+
+    /// The drop from the microphone has landed: it swells into dictation's face (`voice_ui::face`), and draws back after it.
+    pub(crate) fn caught(&mut self) { self.trip = Trip::Open; }
+    pub(crate) fn spoken(&mut self) { self.trip = Trip::Shut; }
 
     /// The usage report unfolds or folds: a trip as long as the surface is tall, so it lands without cutting into the row.
     pub(crate) fn fold_report(&mut self) {
@@ -209,7 +215,12 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
     let due = s.island.settle_at.is_some_and(|at| now >= at);
     if std::mem::take(&mut s.island.dirty) || due {
         let current = input(s);
-        let said = said(&current);
+        // Dictation needs the row whatever else there is to say, and even where the panel holds the status.
+        let said = match (s.voice.speaking(), crate::composer_ui::status_in_panel(s)) {
+            (true, _) => format!("voice/{}{}", s.voice.landed, said(&current)),
+            (false, true) => NOTHING.to_string(),
+            (false, false) => said(&current),
+        };
         let chat = s.session.as_ref().map(|session| session.chat_id.clone()).unwrap_or_default();
         if s.island.baseline.is_none() {
             // The first look: how the chat stands is not news.
@@ -244,7 +255,8 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
             let (was, is) = (s.island.said != NOTHING, said != NOTHING);
             if was != is && !s.reduced_motion() { s.island.row = Some((s.island.row_share(was, t), t, is)); }
             s.island.said = said;
-            if !s.island.open { s.island.trip = Trip::Settle; }
+            // Dictation's own way in and out is set by whoever began or ended it.
+            if !s.island.open && !s.voice.speaking() && s.island.trip != Trip::Shut { s.island.trip = Trip::Settle; }
             tx.animated();
             changed = true;
         }
@@ -298,13 +310,18 @@ fn said(input: &Input) -> String {
 
 /// The island in its row above the composer, or nothing where the panel holds the status or there is nothing to say.
 pub fn view(s: &State) -> Option<El> {
-    if crate::composer_ui::status_in_panel(s) { return None; }
-    let input = input(s);
+    let quiet = crate::composer_ui::status_in_panel(s);
+    if quiet && !s.voice.speaking() && s.island.row.is_none() && !s.island.spoke() { return None; }
+    let input = if quiet { Input::default() } else { input(s) };
     let island = island(s, &input);
-    let share = s.island.row_share(island.is_some(), s.now);
+    // Dictation begins and ends at a press, between two polls: until the next one sets the row moving it stands as it stood,
+    // or the prompt under it would jump for a frame.
+    let there = if s.voice.speaking() || s.island.spoke() { s.island.said != NOTHING } else { island.is_some() };
+    let share = s.island.row_share(there, s.now);
     if island.is_none() && share <= 0.0 { return None; }
-    // The island stands on the row's foot, and may be taller than a row that is still opening.
-    Some(col().key("island-row").w_full().h((height() + ROW_GAP) * share).shrink_by(0.0).items_center().justify_end().paint_order(1)
+    // The island stands on the row's foot, and may be taller than a row that is still opening. The height is eased above, so
+    // a glide of its own would trail the dock's and push the prompt under it.
+    Some(col().key("island-row").w_full().h((height() + ROW_GAP) * share).shrink_by(0.0).items_center().justify_end().paint_order(1).frame_motion(rune::Anim::INSTANT)
         // The island has an entrance of its own; a second fade around it would only dim that.
         .transition(Transition::none())
         .children(island).child(el().h(ROW_GAP).shrink_by(0.0)))
@@ -315,6 +332,7 @@ pub(crate) fn row_moving(s: &State) -> Option<u32> { s.island.row.map(|(_, _, th
 
 fn island(s: &State, input: &Input) -> Option<El> {
     let notes = island::notes(input);
+    if s.voice.speaking() && (s.voice.landed || notes.is_empty()) { return Some(voice(s, notes.first())); }
     let first = notes.first()?;
     let have = island::sections(input);
     let open = s.island.open && !have.is_empty();
@@ -322,10 +340,19 @@ fn island(s: &State, input: &Input) -> Option<El> {
     let peek = s.island.peek.as_ref().map(|event| &event.note).filter(|_| !open && first.mark != Mark::Ask);
     let main = peek.unwrap_or(first);
     let beside = if open { None } else if peek.is_some() { notes.iter().find(|note| note.section != main.section) } else { island::bubble(&notes) };
-    let tall = height();
-    // The dock's own column, or what a narrow window leaves of it inside the dock's gutters.
-    let room = ui::dock_col(s).min(ui::chat_width() - if ui::narrow() { 16.0 } else { 2.0 * ui::CHAT_GUTTER + ui::CHAT_SCROLL_GUTTER });
-    let mut slot = row()
+    let (tall, room) = (height(), room(s));
+    let mut slot = slot(room, tall).child(surface(s, main, open.then_some(have.as_slice()), room, tall));
+    if let Some(note) = beside {
+        slot = slot.child(bubble(s, note, tall));
+    }
+    Some(slot)
+}
+
+/// The dock's own column, or what a narrow window leaves of it inside the dock's gutters.
+fn room(s: &State) -> f32 { ui::dock_col(s).min(ui::chat_width() - if ui::narrow() { 16.0 } else { 2.0 * ui::CHAT_GUTTER + ui::CHAT_SCROLL_GUTTER }) }
+
+fn slot(room: f32, tall: f32) -> El {
+    row()
         .key("status-island")
         .w_full()
         .max_w(room)
@@ -342,15 +369,40 @@ fn island(s: &State, input: &Input) -> Option<El> {
         .transition(Transition::opacity().combined(Transition::scale(0.5)).allow_small_scale())
         .transition_motion(theme::SPRING_ANIM, AWAY)
         .transition_opacity_motion(theme::ENTER, AWAY)
-        .child(surface(s, main, open.then_some(have.as_slice()), room, tall));
+}
+
+/// The island as dictation's face, or the dot that waits for the drop where there was nothing to say. What it said before
+/// waits in the bubble beside it, at the middle of a face that is taller than the row.
+fn voice(s: &State, waiting: Option<&Note>) -> El {
+    let t = &s.theme;
+    let (tall, room, landed) = (height(), room(s), s.voice.landed);
+    let beside = waiting.filter(|_| landed && !ui::narrow());
+    let (w, h) = if landed { (crate::voice_ui::FACE_W.min(room - if beside.is_some() { 96.0 } else { 0.0 }), crate::voice_ui::face_height()) } else { (tall, tall) };
+    let shape = spring(s.island.trip, crate::voice_ui::FACE_W - s.island.width.min(crate::voice_ui::FACE_W - 80.0));
+    let mut face = col().key("island").w(w).h(h).shrink_by(0.0).radius(h / 2.0).clip_rounded(h / 2.0).frame_motion(rune::Anim::from(shape)).motion(shape).origin(0.5, 1.0)
+        .justify_end().items_center()
+        .fill(theme::srgb_mix(t.card(), t.accent, 0.11)).border(1.0, theme::srgb_mix(t.hairline(), t.accent, 0.22))
+        .on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut rune::Tx| {
+            tx.live_only();
+            if s.voice.landed { s.voice.face = rect; }
+        })
+        .child_exit(Transition::opacity()).child_exit_motion(theme::LEAVE);
+    face = soft_shadow(face, t).box_shadow(Shadow { x: 0.0, y: 0.0, blur: 28.0, spread: 2.0, color: t.accent.alpha(if landed { 0.3 } else { 0.0 }), inset: false });
+    if landed { face = face.child(crate::voice_ui::face(s, w)); }
+    let mut row = slot(room, tall).child(face);
     if let Some(note) = beside {
-        slot = slot.child(bubble(s, note, tall));
+        row = row.child(bubble(s, note, tall).offset(0.0, (tall - h) / 2.0).offset_motion(shape).inert());
     }
-    Some(slot)
+    row
+}
+
+/// The start screen has no dock and no row for it: there it floats, so the prompt under it does not move.
+pub(crate) fn floating(s: &State) -> Option<El> {
+    s.voice.speaking().then(|| voice(s, None))
 }
 
 /// A finger's target is the whole pill.
-fn height() -> f32 { if ui::narrow() { 44.0 } else { 32.0 } }
+pub(crate) fn height() -> f32 { if ui::narrow() { 44.0 } else { 32.0 } }
 
 fn act(s: &mut State, id: &str, section: Section, tx: &mut rune::Tx) {
     match id {

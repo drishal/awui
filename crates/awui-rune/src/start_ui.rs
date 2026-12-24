@@ -633,6 +633,7 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     // The web's start bar leads with the same Attach-images button a chat's composer has, and refuses it at
     // the per-message cap.
     controls = controls.child(crate::start_extras_ui::attach_button(s));
+    controls = controls.children(crate::voice_ui::composer_button(s).map(|button| if phone { button.size(44.0, 44.0) } else { button.size(32.0, 32.0) }));
     if !s.start.catalog.agents.is_empty() {
         controls = controls.child(start_choice(s, "role", s.start_agent_label(), "role", t.text));
     }
@@ -725,7 +726,13 @@ pub fn view(s: &State, layer: &mut Vec<El>) -> El {
         el().key("start-examples-slot").w_full()
             .child(examples_row.opacity(0.0).inert())
             .child(col().key("start-ghost").absolute(0.0, 0.0).w_full().h_full().px(8.0).items_center().justify_center().child(crate::splash_ui::answer(t, hue, s.reduced, 2).max_w(460.0)))
-    } else { examples_row };
+    } else {
+        // Dictation's island stands where the examples are, so they make room while it does.
+        let island = crate::island_ui::floating(s);
+        el().key("start-examples-slot").w_full()
+            .child(if island.is_some() { examples_row.opacity(0.0).inert() } else { examples_row }.opacity_motion(theme::ENTER))
+            .children(island.map(|island| col().key("start-island").absolute(0.0, 0.0).w_full().h_full().items_center().justify_end().transition(Transition::none()).child(island)))
+    };
     let mut inner = col().key("start-inner").w_full().max_w(ui_col(s)).px(if phone { 8.0 } else { 16.0 }).gap(if phone { 0.0 } else { 15.0 }).items_center().justify_center().grow(if phone { 1.0 } else { 0.0 }).min_h(if phone { 0.0 } else { 0.0 });
     if phone {
         // The web's `.hero-inner` puts `margin-top: auto` on its first child and its composer:

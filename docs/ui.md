@@ -729,8 +729,9 @@ intentional, and this is where they are recorded:
 - Rune has no `corner-shape: squircle`, so the dialog keeps the 14 px fallback radius (web: 18
   only through the squircle enhancement).
 
-Voice dictation is available in the web composer. Rune voice capture and its
-Settings controls are planned for a later phase.
+Dictation in Rune is the web's (`voice_ui.rs`, `island_ui.rs`; the numbers in `awui-view/src/voice.rs`, held to the web's by a
+test): the same drop, face and bubble. One thing differs on purpose: the drop falls to the end of the prompt's last line as Rune
+estimates it, not to a caret in the middle of the text.
 
 ## 3b. Rune's motion against the web's
 

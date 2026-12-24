@@ -130,6 +130,12 @@ impl Recorder {
         duration_ms(self.sample_rate.load(Ordering::Relaxed), len)
     }
 
+    /// How loud the last `ms` were, 0 to 1, for the island's bars.
+    pub fn level(&self, ms: u32) -> f32 {
+        let window = (self.sample_rate.load(Ordering::Relaxed) as usize * ms as usize / 1000).max(1);
+        self.samples.lock().map(|samples| awui_view::voice::sound_level(&samples[samples.len().saturating_sub(window)..])).unwrap_or(0.0)
+    }
+
     /// Whether the capture finished by itself: it could not start, the device failed, or a cap was reached.
     pub fn ended(&self) -> bool { self.handle.as_ref().is_none_or(JoinHandle::is_finished) }
 

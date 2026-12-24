@@ -118,15 +118,6 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     if let Some(dialog) = crate::git_panel_ui::dialog(s) {
         layer.push(dialog);
     }
-    // One card at a time, as the web's stack draws it: the front request's card, with the queued
-    // depth behind it and its count in the strip. Answering it brings the next one forward. The
-    // composer itself is not drawn while a request waits: the web replaces that card with the
-    // approval, so there is no second input or second Stop below it.
-    if let Some(first) = s.requests.first() {
-        dock = dock.child(crate::chat_ui::request_card(s, first, s.requests.len()));
-    } else {
-        dock = dock.child(composer(s, layer));
-    }
     // The web springs only the composer card's own resize (`useMorph` on a ResizeObserver: `--spring` over 0.38 s, the
     // rows above riding its top); a row standing above the card, or the request card taking the composer's place, comes
     // and goes with no move at all ("never its height": the dock sits over the transcript). So the dock follows a new
@@ -136,6 +127,17 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
         std::hash::Hash::hash(&dock_rows(s, has_island), &mut hasher);
         std::hash::Hasher::finish(&hasher)
     };
+    // One card at a time, as the web's stack draws it: the front request's card, with the queued
+    // depth behind it and its count in the strip. Answering it brings the next one forward. The
+    // composer itself is not drawn while a request waits: the web replaces that card with the
+    // approval, so there is no second input or second Stop below it.
+    if let Some(first) = s.requests.first() {
+        dock = dock.child(crate::chat_ui::request_card(s, first, s.requests.len()));
+    } else {
+        // Its place in the dock moves with those rows too, and a glide there would lag the dock's own step.
+        let card = composer(s, layer);
+        dock = dock.child(if rows != s.dock_rows_seen { card.frame_motion(rune::Anim::INSTANT) } else { card });
+    }
     // The web's anchored height uses --spring on growth and the quick --ease-out exit on removal.
     // The measured layout handler picks the quick curve only for a smaller native target.
     dock
@@ -1137,9 +1139,6 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let bar_top = if crate::ui::window_width() <= 600.0 { 2.0 } else { 6.0 };
     if let Some(chips) = crate::composer_images::composer_chips(s) {
         card = card.child(chips);
-    }
-    if let Some(strip) = crate::voice_ui::strip(s) {
-        card = card.child(strip);
     }
     card = card
         .child(controls.mt(bar_top))
