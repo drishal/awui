@@ -54,6 +54,7 @@
 @import "./styles/chat-search.css";
 @import "./styles/file-viewer.css";
 @import "./styles/saved-prompts.css";
+@import "./styles/memory.css";
 @import "./styles/usage.css";
 @import "./styles/side-pane.css";
 @import "./styles/timeline.css";

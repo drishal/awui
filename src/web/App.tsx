@@ -160,6 +160,7 @@ const ReviewPanel = lazy(() => import("./components/ReviewPanel.js").then((m) =>
 const DocumentReader = lazy(() => import("./components/DocumentReader.js").then((m) => ({ default: m.DocumentReader })));
 const ChatSearch = lazy(() => import("./components/ChatSearch.js").then((m) => ({ default: m.ChatSearch })));
 const SavedPromptsDialog = lazy(() => import("./components/SavedPromptsDialog.js").then((m) => ({ default: m.SavedPromptsDialog })));
+const MemoryDialog = lazy(() => import("./components/MemoryDialog.js").then((m) => ({ default: m.MemoryDialog })));
 const SecondOpinionDialog = lazy(() => import("./components/SecondOpinionDialog.js").then((m) => ({ default: m.SecondOpinionDialog })));
 const SideThreadDialog = lazy(() => import("./components/SideThreadDialog.js").then((m) => ({ default: m.SideThreadDialog })));
 const HerdrDialog = lazy(() => import("./components/HerdrDialog.js").then((m) => ({ default: m.HerdrDialog })));
@@ -403,6 +404,7 @@ export function App() {
   const [discardSide, setDiscardSide] = useState<ChatState | null>(null);
   const [pairOpen, setPairOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   /** The section a `?settings=<id>` link asked for; undefined opens the one this browser used last. */
   const [settingsSection, setSettingsSection] = useState<string | undefined>(undefined);
   /** A session open in a herdr pane, being opened here: the choice to make first. */
@@ -775,6 +777,9 @@ export function App() {
 
   /** Background notices (a run finished, a question waiting) and mark changes' Undo, stacked. */
   const toasts = useToasts();
+  // Only the status route's yes can put Memory into the palette: an unsaved switch must not open a refused reader.
+  const [memoryStatus, setMemoryStatus] = useState<{ enabled: boolean } | null>(null);
+  useEffect(() => { if (boot) void api<{ enabled: boolean }>("/api/memory/status").then(setMemoryStatus).catch(() => setMemoryStatus({ enabled: false })); }, [boot?.build]);
   const voiceMode = boot?.grants === null || boot?.grants?.includes("chat.write") ? boot?.voiceMode : undefined;
   const voiceProps = {
     voiceMode,
@@ -2616,6 +2621,7 @@ export function App() {
     items.push({ id: "search-all", section: "Work", label: "Browse sessions", hint: shortcutHint("history-search"), keys: true, keywords: "search every chat history find old sessions resume", run: () => setChatSearch("") });
     items.push({ id: "folder", section: "Work", label: "Choose project folder…", run: () => setPickerOpen(true) });
     items.push({ id: "prompts", section: "Work", label: "Saved prompts…", hint: "#", keys: true, keywords: "templates snippets", run: () => setPromptsOpen({}) });
+    if (memoryStatus?.enabled) items.push({ id: "memory", section: "Work", label: "Memory", hint: "Your shared note book", keywords: "remember chapters notes project knowledge", run: () => setMemoryOpen(true) });
     items.push({ id: "routines", section: "Work", label: "Routines…", hint: "scheduled prompts", keywords: "schedule cron jobs recurring", run: () => setRoutinesOpen(true) });
     // The command palette keeps New room reachable when the empty section is hidden.
     items.push({ id: "new-room", section: "Work", label: "New room", run: () => setRoomEditor({ mode: "create" }) });
@@ -3096,6 +3102,7 @@ export function App() {
           harnesses={boot.harnesses}
           workspaceId={workspace?.id ?? overview.workspaces[0]?.id ?? null}
           onHarnessMark={(id, src) => setBoot((b) => (b ? { ...b, harnesses: b.harnesses.map((h) => (h.id === id ? { ...h, icon: src ?? undefined } : h)) } : b))}
+          onOpenMemory={() => { setSettingsOpen(false); setMemoryOpen(true); }}
           onHarnessesSaved={(harnesses) => {
             setBoot((b) => (b ? { ...b, harnesses } : b));
             // The shown harness was turned off: the page moves to the first one still on, as a fresh page would.
@@ -4002,6 +4009,7 @@ export function App() {
       {paletteOpen ? <GuardedSuspense what="Commands" fallback={<Loader label="Opening commands…" overlay />}><CommandPalette items={paletteItems()} onClose={() => setPaletteOpen(false)} onPreviewEnd={endPreview} /></GuardedSuspense> : null}
       {shortcutsOpen ? <GuardedSuspense what="Keyboard shortcuts" fallback={<Loader label="Opening keyboard shortcuts…" overlay />}><ShortcutSheet onClose={() => setShortcutsOpen(false)} /></GuardedSuspense> : null}
       {promptsOpen ? <GuardedSuspense what="Saved prompts" fallback={<Loader label="Opening saved prompts…" overlay />}><SavedPromptsDialog {...promptsOpen} onClose={() => setPromptsOpen(null)} /></GuardedSuspense> : null}
+      {memoryOpen ? <GuardedSuspense what="Memory" fallback={<Loader label="Opening memory…" overlay />}><MemoryDialog project={workspace?.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "")} onClose={() => setMemoryOpen(false)} onToast={toasts.push} /></GuardedSuspense> : null}
       {timelineOpen && chat ? (
         <GuardedSuspense what="File timeline" fallback={<Loader label="Opening file timeline…" overlay />}>
         <TimelineDialog
