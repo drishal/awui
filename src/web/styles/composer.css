@@ -1195,7 +1195,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin: 0 0 4px 28px;
+  margin: 8px 0 4px 28px;
 }
 
 .handoff-repo-field {
@@ -1209,12 +1209,9 @@
   flex-basis: 100%;
 }
 
-.handoff-form.is-pane .handoff-write {
-  margin-left: 4px;
-}
-
+.handoff-form.is-pane .handoff-write,
 .handoff-form.is-pane .handoff-repository {
-  margin-left: 4px;
+  margin-left: 0;
 }
 
 .handoff-form.is-pane .handoff-repo-field .input,

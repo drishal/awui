@@ -2,10 +2,10 @@
 // A primary-agent choice opens a sub-pane of this same native Dialog, not an
 // overlay that can escape the parent sheet. Back restores the settings list.
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { HandoffForm, type OpenContinuedChat, type RunHandoff } from "./HandoffDialog.js";
+import { HandoffForm, handoffTitle, type OpenContinuedChat, type RunHandoff } from "./HandoffDialog.js";
 import { AgentPicker } from "./AgentPicker.js";
 import { AgentOptions } from "./AgentOptions.js";
-import { CONTINUE_DESTINATION } from "../../shared/continue-on.js";
+import { CONTINUE_ELSEWHERE } from "../../shared/continue-on.js";
 import type { ChatState } from "../chat-state.js";
 import type { ConfigPatch, HarnessStatus } from "../../shared/protocol.js";
 import { handoffChoice } from "../handoff.js";
@@ -38,8 +38,6 @@ function AgentPane({ harnessName, agents, current, disabled, applying, error, on
     </div>
   );
 }
-
-
 
 /**
  * "Hand off to <harness>" inside this same sheet, as Primary agent opens its own pane: the same form the desktop
@@ -85,6 +83,7 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
   /** The composer's text: a handoff carries it as the new chat's first request. */
   draft: string;
   onHandoff: RunHandoff;
+  /** Opens the chat a linked computer continued; without it only this computer is offered. */
   openContinued?: OpenContinuedChat;
   /** A handoff that fails after this sheet was closed (its request is not cancelled by closing). */
   onHandoffError: (error: unknown) => void;
@@ -222,7 +221,7 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
     };
   }, [branch]);
   return (
-    <Dialog title={handingTo ? `Hand off to ${handingTo.displayName}` : choosing ? "Primary agent" : "Chat settings"} onClose={onClose} closeLocked={applying} ownerRef={ownerRef} returnFocus={returnFocus} morphFrom={morphFrom} className="config-sheet">
+    <Dialog title={handingTo ? handoffTitle(handingTo, chat.harnessId) : choosing ? "Primary agent" : "Chat settings"} onClose={onClose} closeLocked={applying} ownerRef={ownerRef} returnFocus={returnFocus} morphFrom={morphFrom} className="config-sheet">
       <div className="config-panes">
         {handingTo ? (
           <HandoffPane target={handingTo} chat={chat} harnesses={harnesses} draft={draft} busy={handoffBusy} onBack={back} onBusy={setHandoffBusy} run={onHandoff} onClose={onClose} onError={onHandoffError} openContinued={openContinued} />
@@ -256,12 +255,13 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
               {harnesses.map((h) => {
                 const choice = handoffChoice(h);
                 const here = h.id === chat.harnessId;
-                const note = here ? "This chat" : (choice.blocked ?? choice.note);
+                const note = here ? (openContinued ? CONTINUE_ELSEWHERE : "This chat") : (choice.blocked ?? choice.note);
+                const refused = here ? openContinued === undefined : choice.blocked !== null;
                 return (
-                  <button key={h.id} type="button" className="config-choice" disabled={here || choice.blocked !== null || applying} aria-current={here ? "true" : undefined} data-handoff-target={h.id}
+                  <button key={h.id} type="button" className="config-choice" disabled={refused || applying} aria-current={here ? "true" : undefined} data-handoff-target={h.id}
                     onClick={() => navigate("handoff", h)}>
                     <span className="harness-dot" style={harnessColor(h.id)}><HarnessMark harness={h} /></span>
-                    <span className="config-choice-main"><span className="config-choice-name">{h.displayName}</span><span className="config-choice-note">{note}{h.id !== chat.harnessId ? ` · ${CONTINUE_DESTINATION}` : ""}</span></span>
+                    <span className="config-choice-main"><span className="config-choice-name">{h.displayName}</span><span className="config-choice-note">{note}</span></span>
                     {here ? <IconCheck size={14} /> : null}
                   </button>
                 );

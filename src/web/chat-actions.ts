@@ -5,7 +5,6 @@
 // (Edit and Retry by branching, forks, file undo), so it keeps them.
 import type { HandoffOptions } from "../shared/handoff.js";
 import { handoffRequestBody } from "../shared/handoff.js";
-import { continueRequestBody } from "../shared/continue-on.js";
 import type { ChatSnapshot, ConfigPatch, HandoffResult, ImageAttachment, InteractionAnswer, SendMode, SideThreadResult } from "../shared/protocol.js";
 import { api, ApiError, idempotencyKey } from "./api.js";
 import type { ChatState } from "./chat-state.js";
@@ -19,8 +18,6 @@ export interface ChatActions {
   refreshModels: () => Promise<void>;
   /** Hand the chat off the way the dialog chose; throws what the server said, for the dialog to show. */
   handoff: (harnessId: string, draft: string, opts: HandoffOptions, key: string) => Promise<void>;
-  /** Continue the chat on a linked computer and open its proxy here; throws what the server said. */
-  continueOn: (computer: string, draft: string, opts: HandoffOptions, targetRepo: string, harness: string, key: string, snapshot?: ChatSnapshot) => Promise<void>;
 }
 
 export function chatActions(
@@ -111,11 +108,6 @@ export function chatActions(
       // The new chat opens with the server's own notice of where it came from; nothing is said twice here.
       const result = await api<HandoffResult>(`/api/chats/${id}/handoff`, { body: handoffRequestBody(harnessId, opts, prompt), idempotencyKey: key });
       onReplaced(result.snapshot);
-    },
-    continueOn: async (computer, draft, opts, targetRepo, harness, key, snapshot) => {
-      const prompt = draft.trim() ? draft : undefined;
-      const made = await api<{ chatId: string; snapshot?: ChatSnapshot }>(`/api/chats/${encodeURIComponent(id)}/computers/${encodeURIComponent(computer)}/continue`, { body: continueRequestBody(opts, targetRepo, prompt, harness), idempotencyKey: key });
-      onReplaced(made.snapshot ?? await api<ChatSnapshot>(`/api/chats/${encodeURIComponent(made.chatId)}`));
     },
   };
 }

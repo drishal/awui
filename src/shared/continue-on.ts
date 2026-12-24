@@ -21,6 +21,8 @@ export interface ContinueDestination {
 
 export const CONTINUE_DESTINATION = "Continue on…";
 export const CONTINUE_THIS_HARNESS = "This computer";
+/** The dialog for the chat's own harness, which can only go to another computer. */
+export const CONTINUE_ELSEWHERE = "Continue on another computer";
 export const CONTINUE_BUSY = "Continuing on…";
 export const CONTINUE_GRANT_REASON = "Continue on requires full control with agent access on the linked computer";
 export const BRING_BACK = "Bring back";
@@ -38,7 +40,12 @@ export function continueDestinations(computers: readonly ContinueComputer[]): Co
   });
 }
 
-/** The remote transfer keeps the source harness and model; only how its transcript and draft cross is chosen here. */
+/** The picked harness cannot start on the chosen computer. */
+export function continueHarnessMissing(harness: string, computer: string): string {
+  return `${harness} is not available on ${computer}.`;
+}
+
+/** What crosses, where it lands, and the harness that takes it there; the model is the target computer's own default. */
 export function continueRequestBody(opts: HandoffOptions, targetRepo: string, prompt?: string, harness?: string): Record<string, unknown> {
   return {
     how: opts.writer ? "summary" : opts.how,
