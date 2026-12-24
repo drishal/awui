@@ -1,12 +1,13 @@
 import { noteChat, overviewEvents } from "../../src/server/overview-events.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { approvalAnswers } from "../../src/shared/approval.js";
 import { MAX_MESSAGE_CHARS, type ChatSnapshot, type HandoffResult, type PushNote, type SessionsOverview } from "../../src/shared/protocol.js";
 import { makeTestApp, openSse, signedIn, tempDir, type TestApp } from "../helpers/app.js";
 import type { FakeAdapter } from "../../src/server/harness/fake.js";
+import { CodexAdapter } from "../../src/server/harness/codex.js";
 
 let t: TestApp | null = null;
 afterEach(async () => {
@@ -198,6 +199,41 @@ describe("chat lifecycle over HTTP + SSE", () => {
     expect(source.items.filter((i) => i.kind === "user").map((i) => (i.kind === "user" ? i.text : ""))).toEqual(["first question", "a better second question"]);
     expect((await agent.post(`/api/chats/${chat.chatId}/branch`).send({ leafId: "nope" })).status).toBe(404);
     sse.close();
+  });
+
+  it("hands a chat off to Codex as injected thread items, with no turn run", async () => {
+    const home = tempDir("awui-codex-api-");
+    const codexHome = path.join(home, ".codex");
+    const state = path.join(home, "state.json");
+    const codex = new CodexAdapter({
+      command: path.join(import.meta.dirname, "..", "fixtures", "fake-codex.mjs"),
+      home,
+      env: { ...process.env, CODEX_HOME: codexHome, FAKE_CODEX_HOME: codexHome, FAKE_CODEX_STATE: state },
+    });
+    try {
+      const { agent, ws } = await setup({ extraHarnesses: [codex] });
+      const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+      const sse = openSse(t as TestApp, chat.chatId, agent.cookie);
+      await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+      await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "first tool question" });
+      await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "status" && e.status === "idle"));
+      const moved = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "codex" });
+      expect(moved.status).toBe(201);
+      expect(moved.body).toMatchObject({ how: "copied", turns: 1, fallback: null });
+      const target = (t as TestApp).manager.get((moved.body as HandoffResult).snapshot.chatId);
+      expect(target.snapshot().items.filter((i) => i.kind === "user").map((i) => (i.kind === "user" ? i.text : ""))).toEqual(["first tool question"]);
+      expect(target.snapshot().items.some((i) => i.kind === "tool")).toBe(true);
+      const recordedCalls = (JSON.parse(readFileSync(state, "utf8")) as { calls?: Array<{ method: string }> }).calls ?? [];
+      expect(recordedCalls.filter((c) => c.method === "thread/inject_items")).toHaveLength(1);
+      expect(recordedCalls.filter((c) => c.method === "turn/start")).toHaveLength(0);
+      const transcript = await codex.readTranscript({ cwd: t!.project, nativeId: target.nativeId as string });
+      expect(transcript?.items.filter((i) => i.kind === "user").map((i) => (i.kind === "user" ? i.text : ""))).toEqual(["first tool question"]);
+      sse.close();
+    } finally {
+      await t?.close().catch(() => undefined);
+      t = null;
+      await codex.shutdown();
+    }
   });
 
   it("hands a chat off to another harness with transcript and draft", async () => {

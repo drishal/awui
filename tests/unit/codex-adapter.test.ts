@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Chat } from "../../src/server/chats/chat.js";
 import { CodexAdapter, liveCodexChildren, updatedAtOf } from "../../src/server/harness/codex.js";
 import { codexExecCalls, codexExecOutput } from "../../src/server/harness/codex-exec.js";
+import { toSeed } from "../../src/server/harness/handoff.js";
 import type { HarnessEvent, LiveChat } from "../../src/server/harness/types.js";
 import type { WorkspaceInfo } from "../../src/shared/protocol.js";
 import { tempDir } from "../helpers/app.js";
@@ -186,6 +187,48 @@ describe("the codex adapter (scripted app-server)", () => {
     } finally {
       await paid.shutdown();
     }
+  });
+
+  it("seeds a new thread through thread/inject_items, shows the turns live and after resume, and never runs a turn", async () => {
+    const seed = toSeed([
+      { kind: "user", id: "u1", text: "first question" },
+      { kind: "assistant", id: "a1", text: "first answer", thinking: "", streaming: false },
+      { kind: "user", id: "u2", text: "second question" },
+      { kind: "tool", id: "t1", name: "shell", args: "{}", status: "done", output: "out", truncated: false, category: "command", summary: "ls", paths: [] },
+      { kind: "assistant", id: "a2", text: "second answer", thinking: "hmm", streaming: false },
+    ], { title: "Seeded chat" });
+    const live = await adapter.seedChat({ cwd: project, seed });
+    open.push(live);
+    const nativeId = live.nativeId as string;
+    expect(nativeId).toMatch(/^[0-9a-f-]{36}$/);
+    const injected = calls("thread/inject_items");
+    expect(injected).toHaveLength(1);
+    expect(injected[0]?.params).toMatchObject({
+      threadId: nativeId,
+      items: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "first question" }] },
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "first answer" }] },
+        { type: "message", role: "user", content: [{ type: "input_text", text: "second question" }] },
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "[Handed off from another harness] shell: ls\nout" }] },
+        { type: "reasoning", summary: [{ type: "summary_text", text: "hmm" }], content: [] },
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "second answer" }] },
+      ],
+    });
+    expect(calls("turn/start")).toHaveLength(0);
+    const chat = await Chat.open("seeded", adapter, ws(), live);
+    expect(chat.snapshot().title).toBe("Seeded chat");
+    expect(chat.snapshot().items.map((i) => i.kind)).toEqual(["user", "assistant", "user", "tool", "assistant", "assistant"]);
+    expect(chat.snapshot().items.filter((i) => i.kind === "user").map((i) => (i.kind === "user" ? i.text : ""))).toEqual(["first question", "second question"]);
+    expect(chat.snapshot().items.find((i) => i.kind === "tool")).toMatchObject({ name: "shell", summary: "ls", output: "out" });
+    expect(chat.snapshot().items.at(-1)).toMatchObject({ kind: "assistant", text: "second answer" });
+    expect(chat.snapshot().items.some((i) => i.kind === "assistant" && i.thinking === "hmm")).toBe(true);
+    // A later turn on the same thread leaves the injected items in the reopened history.
+    await chat.send("third prompt", "normal");
+    await until(() => chat.status === "idle" && answered(chat, "Fake reply: third prompt"));
+    await chat.dispose("done");
+    const { chat: resumed } = await openChat(nativeId);
+    expect(resumed.snapshot().items.filter((i) => i.kind === "user").map((i) => (i.kind === "user" ? i.text : ""))).toEqual(["first question", "second question", "third prompt"]);
+    expect(resumed.snapshot().items.find((i) => i.kind === "tool")).toMatchObject({ name: "shell", summary: "ls", output: "out" });
   });
 
   it("streams a turn and counts its tokens and the window it filled", async () => {

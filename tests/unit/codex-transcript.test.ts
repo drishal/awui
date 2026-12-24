@@ -51,6 +51,26 @@ describe("codex rollout files", () => {
     expect(tool).toMatchObject({ kind: "tool", name: "exec_command", category: "command", status: "done", output: "a.txt\nb.txt", summary: "ls" });
   });
 
+  it("folds injected response items beside live turns and draws a handed-off tool record as a row", () => {
+    const text = [
+      line("session_meta", { id: "019e7c79-aef0-7b32-8ba8-33d2106cae5c", timestamp: "2026-11-09T09:59:00.000Z", cwd: "/work/proj" }),
+      line("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: "seeded prompt" }] }),
+      line("response_item", { type: "reasoning", summary: [{ type: "summary_text", text: "seeded thought" }], content: [] }),
+      line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "seeded answer" }] }),
+      line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "[Handed off from another harness] shell: ls\nout" }] }),
+      line("event_msg", { type: "user_message", message: "live prompt" }),
+      line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "live answer" }] }),
+    ].join("\n");
+    const items = itemsToChatItems(rolloutItems(parseRollout(text)));
+    expect(items.map((i) => i.kind)).toEqual(["user", "assistant", "assistant", "tool", "user", "assistant"]);
+    expect(items[0]).toMatchObject({ kind: "user", text: "seeded prompt" });
+    expect(items[1]).toMatchObject({ kind: "assistant", thinking: "seeded thought" });
+    expect(items[2]).toMatchObject({ kind: "assistant", text: "seeded answer" });
+    expect(items[3]).toMatchObject({ kind: "tool", name: "shell", summary: "ls", output: "out" });
+    expect(items[4]).toMatchObject({ kind: "user", text: "live prompt" });
+    expect(items[5]).toMatchObject({ kind: "assistant", text: "live answer" });
+  });
+
   it("does not take an injected AGENTS.md for the prompt", () => {
     const user = (text: string) => line("response_item", { type: "message", role: "user", content: [{ type: "input_text", text }] });
     const items = itemsToChatItems(rolloutItems(parseRollout([user("# AGENTS.md instructions for /w/proj\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>"), user("acp")].join("\n"))));

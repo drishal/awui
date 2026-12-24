@@ -593,6 +593,13 @@ const HANDLERS = {
     notify("thread/name/updated", { threadId: params.threadId, threadName: params.name });
     return {};
   },
+  "thread/inject_items": (params) => {
+    const thread = loadThread(params.threadId);
+    if (!thread) throw { code: -32602, message: `no such thread ${params.threadId}` };
+    const items = Array.isArray(params.items) ? params.items : [];
+    if (items.length > 0) writeRollout(thread, items.map((payload) => ({ timestamp: new Date().toISOString(), type: "response_item", payload })));
+    return {};
+  },
   "thread/fork": (params) => {
     const source = loadThread(params.threadId);
     if (!source) throw { code: -32602, message: "no such thread" };
