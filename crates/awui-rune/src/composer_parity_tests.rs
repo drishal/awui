@@ -425,3 +425,55 @@ fn phone_start_title_is_one_twenty_px_line_above_the_floor_box() {
     let examples = el(&rt, "start-examples");
     assert!((examples.rect[1] - 345.63).abs() <= 1.5, "examples follow the same auto margin: {:?}", examples.rect);
 }
+
+#[test]
+fn a_suggested_prompt_lies_in_the_empty_box_and_tab_or_its_key_takes_it() {
+    let mut s = chat_state();
+    s.session.as_mut().expect("a chat").value["suggestion"] = "run the tests".into();
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    settle(&mut rt);
+    let press = |rt: &mut Runtime<State>, key: rune::Key| { rt.key(rune::KeyEvent { key, mods: rune::Mods::default() }); };
+    let drawn = |rt: &Runtime<State>| rt.elements().into_iter().any(|e| e.key.as_deref() == Some("composer-ghost") && !e.exiting);
+    assert!(drawn(&rt));
+    let (input, words, key) = (el(&rt, "composer-input"), el(&rt, "composer-ghost"), el(&rt, "key-tab"));
+    assert_eq!(input.rect, words.rect, "the box lies over the words, so they sit where they land");
+    assert!(key.rect[0] + key.rect[2] <= words.rect[0] + words.rect[2]);
+
+    // A press on the words is a press in the box, and typing hides them.
+    rt.pointer_down(words.rect[0] + 40.0, words.rect[1] + 12.0);
+    rt.pointer_up(words.rect[0] + 40.0, words.rect[1] + 12.0);
+    settle(&mut rt);
+    assert!(rt.state.draft.focused, "the words do not swallow the press");
+    press(&mut rt, rune::Key::Text("x".into()));
+    settle(&mut rt);
+    assert!(!drawn(&rt));
+    press(&mut rt, rune::Key::Backspace);
+    settle(&mut rt);
+    assert!(drawn(&rt), "an emptied box offers it again");
+
+    press(&mut rt, rune::Key::Escape);
+    settle(&mut rt);
+    assert!(!drawn(&rt), "Escape puts it away");
+    rt.update(|s, _| s.session.as_mut().expect("a chat").value["suggestion"] = "commit this".into());
+    settle(&mut rt);
+    press(&mut rt, rune::Key::Tab);
+    settle(&mut rt);
+    assert_eq!((rt.state.draft.text.as_str(), rt.state.draft.range()), ("commit this", (11, 11)), "taken with the caret after it, not sent");
+    assert!(rt.state.draft.focused && !drawn(&rt));
+
+    rt.update(|s, _| s.draft = TextEdit::new(""));
+    settle(&mut rt);
+    rt.click("key-tab");
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "commit this", "the key works by mouse");
+
+    // A long one wraps and the box grows to hold it.
+    rt.update(|s, _| {
+        s.draft = TextEdit::new("");
+        s.session.as_mut().expect("a chat").value["suggestion"] = "check every caller of the parser ".repeat(8).into();
+    });
+    settle(&mut rt);
+    let (input, words, card) = (el(&rt, "composer-input"), el(&rt, "composer-ghost"), el(&rt, "composer-card"));
+    assert!(words.rect[3] > 50.0 && input.rect == words.rect, "{:?} {:?}", input.rect, words.rect);
+    assert!(words.rect[0] + words.rect[2] <= card.rect[0] + card.rect[2] - 12.0);
+}

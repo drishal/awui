@@ -989,6 +989,50 @@ fn small_icon(key: String, path: Glyph, label: &str, t: &Theme, on_press: impl F
 
 // -------------------------------------------------------------------- composer
 
+/// The next prompt the chat's model suggests, while the composer can take it: the box empty, nothing attached or being dictated,
+/// no send on its way. The chat's own side of the rule is `awui_view::suggestion`.
+pub(crate) fn suggestion(s: &State) -> Option<&str> {
+    let c = &s.composer;
+    let empty = s.draft.text.is_empty() && c.images.is_empty() && c.pastes.is_empty() && c.pending_paste.is_none();
+    if !empty || c.sending || c.dragging || s.working || s.compacting || s.voice.speaking() || crate::remote_ui::open_remote(s).is_some_and(|remote| remote.read_only) { return None; }
+    s.declined_suggestions.offered(&s.session.as_ref()?.value)
+}
+
+/// Tab, the right arrow or the key itself: the words become the draft, the caret after them. Nothing is sent.
+pub(crate) fn take_suggestion(s: &mut State) -> bool {
+    let Some(words) = suggestion(s).map(str::to_string) else { return false };
+    let mut draft = rune::TextEdit::new(&words);
+    draft.focused = true;
+    draft.set_caret(words.len());
+    s.draft = draft;
+    true
+}
+
+/// A chat at rest whose model suggested what to ask next.
+pub(crate) fn suggestion_scene(s: &mut State, words: &str) {
+    crate::island_ui::scene_clean(s, false);
+    if let Some(session) = &mut s.session {
+        session.value["status"] = "idle".into();
+        session.value["suggestion"] = words.into();
+    }
+}
+
+fn ghost(s: &State, words: &str) -> El {
+    let t = &s.theme;
+    let style = appearance_ui::scale_text(TextStyle::new(15.0, 400.0).lh(22.5), s.appearance.text_scale);
+    row()
+        .key("composer-ghost")
+        .w_full()
+        .px(2.0)
+        .py(4.0)
+        .gap(8.0)
+        .items_end()
+        .transition(Transition::opacity())
+        .transition_motion(theme::ENTER, rune::Anim::INSTANT)
+        .child(text(words.to_string()).font(style).color(t.muted).min_w(0.0).shrink().wrap())
+        .child(crate::palette_ui::keycap("⇥ Tab", t).key("key-tab").role("button").label("Use suggested prompt").mb(1.0).hover(t.hover()).on_press(|s: &mut State| { take_suggestion(s); }))
+}
+
 fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
     let sigma = s.blur_sigma();
@@ -996,6 +1040,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let glass = if sigma > 0.0 { t.dock().alpha(0.92) } else { t.dock() };
 
     let input_kit = text_kit(s);
+    let suggested = suggestion(s);
     let field = rune_kit::TextArea::new(&s.draft)
         .label("Message")
         .plain()
@@ -1004,7 +1049,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .auto_grow(1, 12)
         .max_height(260.0)
         .wrap_anywhere()
-        .placeholder(if crate::remote_ui::open_remote(s).is_some_and(|remote| remote.read_only) { "This linked chat is read only." } else if s.working { "Working · Steer the agent, or queue a follow-up…" } else { "Message the agent…" })
+        .placeholder(if suggested.is_some() { "" } else if crate::remote_ui::open_remote(s).is_some_and(|remote| remote.read_only) { "This linked chat is read only." } else if s.working { "Working · Steer the agent, or queue a follow-up…" } else { "Message the agent…" })
         .on_edit(|s: &mut State| &mut s.draft)
         .on_submit(|s: &mut State, tx: &mut rune::Tx| s.send_mode(if s.working { s.effective_followup() } else { crate::composer_send::SendMode::Normal }, tx))
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
@@ -1022,6 +1067,13 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .key("composer-input")
         .px(2.0)
         .py(4.0);
+    // The suggestion sits exactly where it lands when taken, and gives the empty box its height: the box lies over it whole.
+    let field = match suggested {
+        Some(words) => el().key("composer-write").w_full()
+            .child(field.description(format!("Suggested: {words}. Press Tab to use it.")).absolute(0.0, 0.0).w_full().h_full())
+            .child(ghost(s, words)),
+        None => el().key("composer-write").w_full().child(field),
+    };
 
     // The row never overflows: as the chat column narrows, what gives way is chosen by how much it says, not by where it sits.
     // Tier 0 shows everything; 1 drops the two extra attach buttons; 2 keeps the branch as a mark with no words, shows the
