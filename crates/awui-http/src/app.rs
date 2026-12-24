@@ -3448,6 +3448,26 @@ fn last_event_id(req: &Request) -> Option<u64> {
     raw.parse().ok()
 }
 
+/// Write one SSE frame, waiting for room when the client is slow. Awaiting capacity bounds the
+/// memory a slow viewer can hold; dropping on a full channel used to close the stream mid-replay.
+async fn send_sse_frame(
+    tx: &tokio::sync::mpsc::Sender<Result<bytes::Bytes, std::io::Error>>,
+    encoder: &mut Option<flate2::write::GzEncoder<Vec<u8>>>,
+    frame: bytes::Bytes,
+) -> bool {
+    let out = match encoder {
+        Some(encoder) => {
+            use std::io::Write;
+            if encoder.write_all(&frame).is_err() {
+                return false;
+            }
+            let _ = encoder.flush();
+            bytes::Bytes::from(std::mem::take(encoder.get_mut()))
+        }
+        None => frame,
+    };
+    tx.send(Ok(out)).await.is_ok()
+}
 /// One chat's stream: a `retry`, the replay, then live frames and heartbeats.
 async fn chat_events(
     State(state): State<AppState>,
@@ -3496,34 +3516,16 @@ async fn chat_events(
         // One gzip stream for the whole response: each frame is flushed as it is made.
         let mut encoder = wants_gzip
             .then(|| flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(4)));
-        let send = {
-            let tx = tx.clone();
-            move |encoder: &mut Option<flate2::write::GzEncoder<Vec<u8>>>, frame: bytes::Bytes| {
-                let tx = tx.clone();
-                match encoder {
-                    Some(encoder) => {
-                        use std::io::Write;
-                        if encoder.write_all(&frame).is_err() {
-                            return false;
-                        }
-                        let _ = encoder.flush();
-                        let out = std::mem::take(encoder.get_mut());
-                        tx.try_send(Ok(bytes::Bytes::from(out))).is_ok()
-                    }
-                    None => tx.try_send(Ok(frame)).is_ok(),
-                }
-            }
-        };
-        if !send(&mut encoder, bytes::Bytes::from_static(b"retry: 2000\n\n")) {
+        if !send_sse_frame(&tx, &mut encoder, bytes::Bytes::from_static(b"retry: 2000\n\n")).await {
             return;
         }
         if let Some(opening) = opening
-            && !send(&mut encoder, bytes::Bytes::from(opening))
+            && !send_sse_frame(&tx, &mut encoder, bytes::Bytes::from(opening)).await
         {
             return;
         }
         for frame in replay {
-            if !send(&mut encoder, frame.bytes()) {
+            if !send_sse_frame(&tx, &mut encoder, frame.bytes()).await {
                 return;
             }
         }
@@ -3533,7 +3535,7 @@ async fn chat_events(
             tokio::select! {
                 frame = live.recv() => match frame {
                     Ok(frame) => {
-                        if !send(&mut encoder, frame.bytes()) {
+                        if !send_sse_frame(&tx, &mut encoder, frame.bytes()).await {
                             return;
                         }
                     }
@@ -3543,7 +3545,7 @@ async fn chat_events(
                         // current log cursor. The client replaces its state rather than guessing
                         // which item deltas disappeared while this socket was backpressured.
                         let opening = chat.snapshot_sse();
-                        if !send(&mut encoder, opening) {
+                        if !send_sse_frame(&tx, &mut encoder, opening).await {
                             return;
                         }
                         continue;
@@ -3551,7 +3553,7 @@ async fn chat_events(
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 },
                 _ = heartbeat.tick() => {
-                    if !send(&mut encoder, bytes::Bytes::from_static(b"event: heartbeat\ndata: {}\n\n")) {
+                    if !send_sse_frame(&tx, &mut encoder, bytes::Bytes::from_static(b"event: heartbeat\ndata: {}\n\n")).await {
                         return;
                     }
                 }
