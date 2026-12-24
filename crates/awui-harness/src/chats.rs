@@ -62,7 +62,6 @@ const MAX_TOOL_OUTPUT_CHARS: usize = 16_000;
 const BROADCAST_CAPACITY: usize = 1024;
 
 /// One log entry a stream sends as `id: <n>\nevent: chat\ndata: <json>`.
-/// One log entry a stream sends as `id: <n>\nevent: chat\ndata: <json>`.
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub id: u64,
@@ -761,7 +760,7 @@ impl Chat {
             });
         }
         let set = self.state.lock().ok().and_then(|state| state.continue_at);
-        self.publish_snapshot();;
+        self.publish_snapshot();
         Ok(set)
     }
 
@@ -773,10 +772,10 @@ impl Chat {
             return;
         }
         if let Ok(mut state) = self.state.lock() { state.continue_at = None; }
-        self.publish_snapshot();;
+        self.publish_snapshot();
         let status = self.status();
         if status != Status::Idle && status != Status::Error { return; }
-        self.publish_snapshot();;
+        self.publish_snapshot();
         self.send_as(CONTINUE_TEXT, None);
     }
 
@@ -785,7 +784,7 @@ impl Chat {
         let pending = self.state.lock().ok().and_then(|state| state.continue_at).is_some();
         if let Ok(mut state) = self.state.lock() { state.continue_at = None; }
         if pending && notify {
-            self.publish_snapshot();;
+            self.publish_snapshot();
         }
     }
 
@@ -833,7 +832,7 @@ impl Chat {
             drop(state);
             drop(handoff);
             if had || closed_offer {
-                self.publish_snapshot();;
+                self.publish_snapshot();
             }
         }
         // The row starts working and may take its title from this prompt: the sidebar must hear it
@@ -921,7 +920,7 @@ impl Chat {
             state.disposed_reason = None;
         }
         if let Some(checkpoints) = &self.checkpoints { checkpoints.forget_from(turn as u32); }
-        self.publish_snapshot();;
+        self.publish_snapshot();
         // Stand-ins have no session to cut: the item list is theirs.
         if self.harness_id == "fake" || self.harness_id == "fake-b" {
             self.send_with_images(text, images);
@@ -940,7 +939,7 @@ impl Chat {
         self.sync_checkpoint_turns();
         self.apply_event(HarnessEvent::Notice { level: NoticeLevel::Error, text: "Could not replace the message; the conversation is unchanged".into() });
         self.apply_event(HarnessEvent::Settled);
-        self.publish_snapshot();;
+        self.publish_snapshot();
         Err((422, "rewind_failed"))
     }
 
@@ -953,12 +952,12 @@ impl Chat {
         if self.status() != Status::Idle {
             return Err((409, "busy"));
         }
-        if let Ok(mut state) = self.state.lock() {
+        if let Ok(mut state) = self.state.lock() && state.status != Status::Disposed {
             state.status = Status::Compacting;
         }
         self.publish(json!({ "type": "status", "status": "compacting", "runStartedAt": Value::Null }));
         if !self.live.compact(instructions) {
-            if let Ok(mut state) = self.state.lock() {
+            if let Ok(mut state) = self.state.lock() && state.status == Status::Compacting {
                 state.status = Status::Idle;
             }
             self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": Value::Null }));
@@ -1013,7 +1012,7 @@ impl Chat {
             false
         };
         if paused {
-            self.publish_snapshot();;
+            self.publish_snapshot();
         }
         self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": null }));
     }
@@ -1026,7 +1025,7 @@ impl Chat {
                 state.chain_paused = None;
             }
         }
-        self.publish_snapshot();;
+        self.publish_snapshot();
         // A chain set while the run already settled starts at once; while one runs, its
         // settle starts it (run_chain no-ops for a busy chat).
         let _ = resume;
@@ -1042,7 +1041,7 @@ impl Chat {
             }
             state.chain.remove(0)
         };
-        self.publish_snapshot();;
+        self.publish_snapshot();
         let prompt = next.get("text").and_then(Value::as_str).or_else(|| next.get("prompt").and_then(Value::as_str));
         if let Some(prompt) = prompt.filter(|prompt| !prompt.is_empty()) {
             let same_harness = next.get("harnessId").and_then(Value::as_str).is_none_or(|harness| harness == self.harness_id);
@@ -1084,7 +1083,7 @@ impl Chat {
     /// second copy of the transcript. Older saved snapshots keep the creation row they carry.
     pub fn replace_delegated(&self, tasks: Vec<Value>, publish: bool) {
         if let Ok(mut state) = self.state.lock() { state.delegated = tasks; }
-        if publish { self.publish_snapshot();; }
+        if publish { self.publish_snapshot(); }
         self.changed();
     }
 
@@ -1595,7 +1594,7 @@ impl Chat {
             if let Some(at) = state.stream_item.as_mut() { *at += shift; }
         }
         self.sync_checkpoint_turns();
-        self.publish_snapshot();;
+        self.publish_snapshot();
     }
 
     fn publish(&self, event: Value) {
@@ -2411,7 +2410,7 @@ impl Chat {
                         }
                     }
                 }
-                self.publish_snapshot();;
+                self.publish_snapshot();
             }
             event @ (HarnessEvent::Notice { .. } | HarnessEvent::AmbientNotice { .. }) => {
                 let (level, text, ambient) = match event {
@@ -2492,7 +2491,7 @@ impl Chat {
                         state.rejected = true;
                     }
                 }
-                self.publish_snapshot();;
+                self.publish_snapshot();
                 self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": Value::Null }));
             }
             HarnessEvent::Delegate { .. } => {}

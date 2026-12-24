@@ -9920,7 +9920,7 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     if !patch.is_empty(){let _=child.set_config(&Value::Object(patch));}
     let actual_mode=child.side_meta().map(|meta|meta.context_mode).unwrap_or_else(||actual_mode.to_string());
     let prompt=if actual_mode=="fork"||actual_mode=="seed"{question_text}else{
-        let digest=if busy{chat.with_items(|items|awui_harness::handoff::side_digest(&items[cut.len()..],adapter.display_name()))}else{None};
+        let digest=if busy{chat.with_items(|items|awui_harness::handoff::side_digest(items.get(cut.len()..).unwrap_or_default(),adapter.display_name()))}else{None};
         let contextual=awui_harness::handoff::side_brief(&seed,adapter.display_name(),&chat.workspace.name,&question_text,digest.as_deref());
         if read_only{contextual}else{format!("{}\n\n{contextual}",awui_harness::handoff::SIDE_READ_ONLY_LINE)}
     };
