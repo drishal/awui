@@ -10,6 +10,8 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 
 pub const MAX_ROWS: u16 = 12;
 pub const MAX_COLS: u16 = 48;
+/// Pictures asked for per chat.
+const MAX_PICTURES: usize = 64;
 const MAX_PIXELS: u64 = 32_000_000;
 const PIXEL_SAMPLE: &str = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAYAAADwdn+XAAAANElEQVR4nGO4Y2P0Hxm7LTiBggnJM1CiGSTGQIlmuAHkagYbQIlmDAPICVAGSjTDDaAkKgE0pj2QQ+g3uQAAAABJRU5ErkJggg==";
 
@@ -95,8 +97,8 @@ impl Store {
             if self.fixture {
                 if let Some((dynamic, width, height)) = decode(&pixel_sample()) { self.insert(reference.clone(), dynamic, width, height); }
             } else if let Some(sender) = &self.sender {
-                // A full queue leaves the MIME placeholder for the next recompute.
-                let _ = sender.try_send((reference.clone(), client.clone()));
+                // A full queue leaves the placeholder; the picture is asked for again once one of those arrives.
+                if sender.try_send((reference.clone(), client.clone())).is_err() { self.requested.remove(&reference.id); break; }
             }
         }
     }
@@ -158,15 +160,17 @@ fn pixel_sample() -> Vec<u8> {
     base64::engine::general_purpose::STANDARD.decode(PIXEL_SAMPLE).expect("valid built-in sample")
 }
 
+/// The newest pictures of a chat, newest first. Each is held decoded, so a chat full of screenshots keeps only its last ones.
 pub fn references(value: &serde_json::Value) -> Vec<Reference> {
     let mut refs = Vec::new();
-    for item in value.get("items").and_then(serde_json::Value::as_array).into_iter().flatten().take(400) {
+    for item in value.get("items").and_then(serde_json::Value::as_array).into_iter().flatten().rev() {
         if !matches!(item.get("kind").and_then(serde_json::Value::as_str), Some("user" | "tool")) { continue; }
         for image in item.get("images").and_then(serde_json::Value::as_array).into_iter().flatten().take(16) {
             let id = image.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
             let mime_type = image.get("mimeType").and_then(serde_json::Value::as_str).unwrap_or("");
             if !id.is_empty() && matches!(mime_type, "image/png" | "image/jpeg" | "image/gif" | "image/webp") { refs.push(Reference { id: id.into(), mime_type: mime_type.into() }); }
         }
+        if refs.len() >= MAX_PICTURES { break; }
     }
     refs
 }
@@ -175,6 +179,13 @@ pub fn references(value: &serde_json::Value) -> Vec<Reference> {
 mod tests {
     use super::*;
     use ratatui::widgets::{Block, Borders};
+
+    #[test]
+    fn a_long_chat_asks_for_its_newest_pictures_first() {
+        let items: Vec<_> = (0..500).map(|n| serde_json::json!({"kind":"user","images":[{"id":format!("p{n}"),"mimeType":"image/png"}]})).collect();
+        let refs = references(&serde_json::json!({"items":items}));
+        assert_eq!((refs.len(), refs[0].id.as_str(), refs[MAX_PICTURES - 1].id.as_str()), (MAX_PICTURES, "p499", "p436"));
+    }
 
     #[test]
     fn pictures_and_fallbacks_keep_their_bounds_and_labels() {
