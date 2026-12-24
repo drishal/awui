@@ -113,7 +113,11 @@ abstract class ReconnectingStream<E> {
         // Leave lastId untouched so a reconnect replays this frame.
         return;
       }
-      if (msg.lastEventId) this.lastId = Number(msg.lastEventId);
+      if (msg.lastEventId) {
+        const id = Number(msg.lastEventId);
+        // A snapshot is the server's coherent cursor and may reset it; events never move it backwards.
+        this.lastId = (event as { type?: string }).type === "snapshot" ? id : Math.max(this.lastId ?? 0, id);
+      }
       this.handlers.onEvent(event);
       if (this.shape.terminal?.(event) === true) this.stop();
     });
