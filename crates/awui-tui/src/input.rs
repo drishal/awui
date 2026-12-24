@@ -32,13 +32,13 @@ pub struct KeyBinding {
     pub action: Action,
 }
 
-/// One table names the key, action and description. Help and the short status
-/// hint use this same contract, so a new key cannot have an invented label.
+/// One table names the key, action and description, and help draws it, so a new key
+/// cannot have an invented label.
 pub fn bindings() -> Vec<KeyBinding> {
     let mut rows = vec![
-        ("m", Action::OpenPicker(crate::picker::PickerKind::Model), "Model picker"),
-        ("p", Action::OpenPicker(crate::picker::PickerKind::Permission), "Permission-mode picker"),
-        ("e", Action::OpenPicker(crate::picker::PickerKind::Effort), "Effort picker (when levels exist)"),
+        ("m", Action::OpenPicker(crate::picker::PickerKind::Model), "Model picker (vim NORMAL, process list)"),
+        ("p", Action::OpenPicker(crate::picker::PickerKind::Permission), "Permission-mode picker (vim NORMAL, process list)"),
+        ("e", Action::OpenPicker(crate::picker::PickerKind::Effort), "Effort picker (vim NORMAL, process list; when levels exist)"),
         ("?", Action::Help, "Open help"),
         ("tab", Action::FocusNext, "Next pane"),
         ("backtab", Action::CyclePermission, "Cycle permission mode; Shift+Tab elsewhere returns to composer"),
@@ -48,7 +48,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         ("space", Action::Space, "Open or close process"),
         ("k", Action::ProcessPrevious, "Previous session or picker option"),
         ("j", Action::ProcessNext, "Next session or picker option"),
-        ("n", Action::New, "New chat (empty composer or sessions)"),
+        ("n", Action::New, "New chat (sessions list, or before any chat is open)"),
         ("home", Action::Home, "Start of transcript"),
         ("end / G", Action::Bottom, "End of transcript; resume following output"),
         ("pageup", Action::Scroll(-10), "Scroll up a page"),
@@ -100,7 +100,7 @@ fn action_for(key: &str) -> Option<Action> {
     bindings().into_iter().find(|binding| binding.key == key).map(|binding| binding.action)
 }
 pub fn hint(has_effort: bool) -> String {
-    bindings().into_iter().take(4).filter(|binding| has_effort || binding.key != "e").map(|binding| format!("{} {}", binding.key, if binding.key == "?" { "help".into() } else { binding.help.split(" picker").next().unwrap_or(binding.help).to_lowercase() })).collect::<Vec<_>>().join(" · ")
+    format!("Alt+M model · Shift+Tab mode{} · ? help", if has_effort { " · Alt+T effort" } else { "" })
 }
 /// startup sequence can then be replayed as key/actions in a regression test.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -108,7 +108,7 @@ pub struct KeyState {
     pub leader: bool,
     pub finding: bool,
     pub focus: Focus,
-    /// INSERT allows question marks, spaces and letters to reach the prompt instead of global navigation.
+    /// The composer takes ordinary typing (Emacs style, or vim's INSERT); false only in vim's NORMAL.
     pub insert_mode: bool,
     pub has_chat: bool,
     pub draft_empty: bool,
@@ -206,12 +206,12 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
         };
         return KeyDecision { action, focus: state.focus };
     }
-    if state.insert_mode && state.focus == Focus::Composer && !ctrl && matches!(ch, Some('?' | 'G')) {
-        return KeyDecision { action: Action::Character(ch.expect("matched printable")), focus: state.focus };
-    }
-    if ch == Some('?') && !ctrl && !state.insert_mode { return KeyDecision { action: if state.insert_mode { Action::Help } else { action_for("?").unwrap_or(Action::None) }, focus: state.focus }; }
-    if ch == Some('G') && !ctrl && !state.insert_mode { return KeyDecision { action: action_for("end / G").unwrap_or(Action::None), focus: state.focus }; }
-    if !state.insert_mode && state.focus != Focus::Sessions {
+    // A letter shortcut never takes a letter from a prompt being typed: only `?` on an
+    // empty draft, and `n` before any chat is open, still act from the composer.
+    let typing = state.insert_mode && state.focus == Focus::Composer;
+    if ch == Some('?') && !ctrl && (!typing || state.draft_empty) { return KeyDecision { action: action_for("?").unwrap_or(Action::None), focus: state.focus }; }
+    if ch == Some('G') && !ctrl && !typing { return KeyDecision { action: action_for("end / G").unwrap_or(Action::None), focus: state.focus }; }
+    if !typing && !ctrl && state.focus != Focus::Sessions {
         match ch {
             Some('m') if state.has_models => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Model), focus: state.focus },
             Some('p') if state.has_permission_modes => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Permission), focus: state.focus },
@@ -220,8 +220,8 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
         }
     }
     // Creating a chat selects its row. Tab goes forward from that row into its
-    // composer after a successful creation; an empty composer exposes n again.
-    if !state.insert_mode && name == "n" && ch == Some('n') && state.draft_empty {
+    // composer after a successful creation.
+    if (!typing || !state.has_chat) && name == "n" && ch == Some('n') && state.draft_empty {
         return KeyDecision { action: Action::New, focus: state.focus };
     }
     let action = key(name, ch, ctrl, state.focus, &Status { working: working && !state.approval && state.choices == 0, ..status });
@@ -294,8 +294,8 @@ mod tests {
         assert_eq!(decide(help, "?", Some('?'), false, false).action, Action::CloseOverlay);
         assert_eq!(decide(help, "down", None, false, false).action, Action::HelpScroll(1));
         assert_eq!(decide(help, "m", Some('m'), false, false).action, Action::None);
-        assert!(hint(true).contains("e effort"));
-        assert!(!hint(false).contains("e effort"));
+        assert!(hint(true).contains("Alt+T effort"));
+        assert!(!hint(false).contains("effort"));
         assert!(hint(true).contains("? help"));
     }
     #[test]
@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn new_tab_prompt_keeps_typing_in_the_new_chat() {
-        let mut state = KeyState { focus: Focus::Sessions, draft_empty: true, ..KeyState::default() };
+        let mut state = KeyState { focus: Focus::Sessions, insert_mode: true, draft_empty: true, has_models: true, has_permission_modes: true, has_effort: true, ..KeyState::default() };
         let first = decide(state, "n", Some('n'), false, false);
         assert_eq!(first.action, Action::New, "n must not become composer text");
         state = KeyState { has_chat: true, focus: first.focus, ..state };
@@ -332,10 +332,11 @@ mod tests {
         assert_eq!(tab.action, Action::FocusNext);
         assert_eq!(tab.focus, Focus::Composer);
         state.focus = tab.focus;
-        for ch in "first prompt".chars() {
+        for ch in "new models, Gemma? please".chars() {
             let decision = decide(state, &ch.to_string(), Some(ch), false, false);
             assert_eq!(decision.action, Action::Character(ch), "the first prompt must stay editable after Tab");
             state.focus = decision.focus;
+            state.draft_empty = false;
         }
         let enter = decide(state, "enter", None, false, false);
         assert_eq!(enter.action, Action::Enter);
@@ -360,5 +361,7 @@ mod tests {
         let state = KeyState { insert_mode: true, focus: Focus::Composer, ..KeyState::default() };
         assert_eq!(decide(state, "p", Some('p'), false, false).action, Action::Character('p'));
         assert_eq!(decide(state, "G", Some('G'), false, false).action, Action::Character('G'));
+        assert_eq!(decide(KeyState { draft_empty: true, ..state }, "?", Some('?'), false, false).action, Action::Help);
+        assert_eq!(decide(KeyState { focus: Focus::Sessions, ..state }, "?", Some('?'), false, false).action, Action::Help);
     }
 }
