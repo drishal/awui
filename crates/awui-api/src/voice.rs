@@ -33,9 +33,28 @@ pub struct VoiceTranscript {
     pub provider: VoiceProvider,
 }
 
+/// The audio container a reading asks the speech provider for; absent means `mp3`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeakFormat {
+    Mp3,
+    Wav,
+}
+
+impl SpeakFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mp3 => "mp3",
+            Self::Wav => "wav",
+        }
+    }
+}
+
 /// The spoken text a reply sends to `POST /api/voice/speak`; the schema also refuses unknown fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpeakVoiceRequest {
     pub text: String,
+    #[serde(default)]
+    pub format: Option<SpeakFormat>,
 }

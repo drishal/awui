@@ -105,7 +105,8 @@ provider redirects.
 **Read aloud** (`POST /api/voice/speak`) takes the same `chat.write` grant and
 same-origin CSP (`media-src 'self' blob:` for the in-memory player). It accepts
 at most 4000 characters of an answer, sent as JSON to the configured
-`openai-compatible` endpoint's `/audio/speech`. Only the answered audio bytes
+`openai-compatible` endpoint's `/audio/speech`, asking for `response_format: "mp3"`
+by default or `"wav"` when the request's `format` is `"wav"` (the native clients). Only the answered audio bytes
 return, at most 16 MB; awui stores and logs neither the text nor the audio and
 follows no provider redirects.
 

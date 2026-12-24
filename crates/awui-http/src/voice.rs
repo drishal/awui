@@ -162,11 +162,12 @@ async fn speak_request(state: &AppState, req: Request) -> Result<(Vec<u8>, Strin
     let request: SpeakVoiceRequest = if is_json && !bytes.is_empty() {
         serde_json::from_slice(&bytes).map_err(|_| (StatusCode::BAD_REQUEST, "bad_request", "Malformed request"))?
     } else {
-        SpeakVoiceRequest { text: String::new() }
+        SpeakVoiceRequest { text: String::new(), format: None }
     };
     let text = speak_text(&request)?;
     let voice = config(state).filter(|voice| speaks(Some(voice))).ok_or(SPEAK_OFF)?;
-    tokio::task::spawn_blocking(move || speak_openai(&voice, &text)).await.map_err(|_| SPEAK_FAILED)?
+    let format = request.format.unwrap_or(awui_api::SpeakFormat::Mp3);
+    tokio::task::spawn_blocking(move || speak_openai(&voice, &text, format)).await.map_err(|_| SPEAK_FAILED)?
 }
 
 /// The schema's rules for a spoken reply: trimmed text of 1 to 4000 characters.
@@ -217,7 +218,7 @@ async fn transcribe_request(state: &AppState, req: Request) -> Result<VoiceTrans
     Ok(VoiceTranscript { text, provider })
 }
 
-fn speak_openai(voice: &VoiceFileConfig, input: &str) -> Result<(Vec<u8>, String), VoiceError> {
+fn speak_openai(voice: &VoiceFileConfig, input: &str, format: awui_api::SpeakFormat) -> Result<(Vec<u8>, String), VoiceError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -229,7 +230,7 @@ fn speak_openai(voice: &VoiceFileConfig, input: &str) -> Result<(Vec<u8>, String
         "model": voice.speak_model,
         "voice": voice.speak_voice.as_deref().unwrap_or("alloy"),
         "input": input,
-        "response_format": "mp3",
+        "response_format": format.as_str(),
     }).to_string();
     let mut request = agent.post(&endpoint).header("content-type", "application/json");
     if !voice.api_key.is_empty() { request = request.header("authorization", &format!("Bearer {}", voice.api_key)); }
@@ -385,15 +386,20 @@ mod tests {
     async fn speaks_json_to_the_endpoint_with_the_allowed_type_and_key() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let router = Router::new()
-            .route("/v1/audio/speech", post(|req: Request| async move {
+            .route("/v1/audio/speech", post(move |req: Request| { let count = count.clone(); async move {
                 assert_eq!(req.headers()[header::AUTHORIZATION], "Bearer fixture-key");
                 assert!(req.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("application/json"));
                 let body = axum::body::to_bytes(req.into_body(), 4096).await.unwrap();
                 let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(body, serde_json::json!({"model": "tts-1", "voice": "nova", "input": "Read this.", "response_format": "mp3"}));
+                assert_eq!(body["model"], "tts-1");
+                assert_eq!(body["input"], "Read this.");
+                let wanted = if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { "mp3" } else { "wav" };
+                assert_eq!(body["response_format"], wanted);
+                assert_eq!(body["voice"], "nova");
                 ([(header::CONTENT_TYPE, "audio/wav; charset=binary")], b"RIFF-audio".to_vec())
-            }))
+            } }))
             .route("/v1/html/audio/speech", post(|| async { ([(header::CONTENT_TYPE, "text/html")], b"<p>no</p>".to_vec()) }))
             .route("/v1/fail/audio/speech", post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, b"provider body".to_vec()) }));
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -404,13 +410,17 @@ mod tests {
         };
         assert!(speaks(Some(&config)));
         let voice = config.clone();
-        let answer = tokio::task::spawn_blocking(move || speak_openai(&voice, "Read this.")).await.unwrap();
+        let answer = tokio::task::spawn_blocking(move || speak_openai(&voice, "Read this.", awui_api::SpeakFormat::Mp3)).await.unwrap();
         assert_eq!(answer, Ok((b"RIFF-audio".to_vec(), "audio/wav".to_string())));
+        let wav_voice = config.clone();
+        let wav = tokio::task::spawn_blocking(move || speak_openai(&wav_voice, "Read this.", awui_api::SpeakFormat::Wav)).await.unwrap();
+        assert_eq!(wav, Ok((b"RIFF-audio".to_vec(), "audio/wav".to_string())));
+        assert_eq!(awui_api::SpeakFormat::Wav.as_str(), "wav");
         let html = VoiceFileConfig { endpoint: format!("{}/html", config.endpoint), ..config.clone() };
-        let answer = tokio::task::spawn_blocking(move || speak_openai(&html, "Read this.")).await.unwrap();
+        let answer = tokio::task::spawn_blocking(move || speak_openai(&html, "Read this.", awui_api::SpeakFormat::Mp3)).await.unwrap();
         assert_eq!(answer, Err(SPEAK_FAILED));
         let failed = VoiceFileConfig { endpoint: format!("{}/fail", config.endpoint), ..config };
-        let answer = tokio::task::spawn_blocking(move || speak_openai(&failed, "Read this.")).await.unwrap();
+        let answer = tokio::task::spawn_blocking(move || speak_openai(&failed, "Read this.", awui_api::SpeakFormat::Mp3)).await.unwrap();
         assert_eq!(answer, Err(SPEAK_FAILED));
         server.abort();
         let mut not_set = VoiceFileConfig { speak_model: "tts-1".into(), endpoint: "http://127.0.0.1:1/v1".into(), ..Default::default() };
@@ -427,11 +437,15 @@ mod tests {
 
     #[test]
     fn spoken_text_is_trimmed_and_bounded_like_the_schema() {
-        let ok = speak_text(&SpeakVoiceRequest { text: "  hello  ".into() }).unwrap();
+        let ok = speak_text(&SpeakVoiceRequest { text: "  hello  ".into(), format: None }).unwrap();
         assert_eq!(ok, "hello");
-        assert_eq!(speak_text(&SpeakVoiceRequest { text: "   ".into() }).unwrap_err().1, "invalid_request");
+        assert_eq!(speak_text(&SpeakVoiceRequest { text: "   ".into(), format: None }).unwrap_err().1, "invalid_request");
         let long = "x".repeat(VOICE_SPEAK_MAX_CHARS + 1);
-        assert_eq!(speak_text(&SpeakVoiceRequest { text: long }).unwrap_err().2, "String must contain at most 4000 character(s)");
-        assert!(speak_text(&SpeakVoiceRequest { text: "x".repeat(VOICE_SPEAK_MAX_CHARS) }).is_ok());
+        assert_eq!(speak_text(&SpeakVoiceRequest { text: long, format: None }).unwrap_err().2, "String must contain at most 4000 character(s)");
+        let wav: SpeakVoiceRequest = serde_json::from_str(r#"{"text":"x","format":"wav"}"#).unwrap();
+        assert_eq!(wav.format, Some(awui_api::SpeakFormat::Wav));
+        assert!(serde_json::from_str::<SpeakVoiceRequest>(r#"{"text":"x","format":"ogg"}"#).is_err());
+        assert!(serde_json::from_str::<SpeakVoiceRequest>(r#"{"text":"x","extra":true}"#).is_err());
+        assert!(speak_text(&SpeakVoiceRequest { text: "x".repeat(VOICE_SPEAK_MAX_CHARS), format: None }).is_ok());
     }
 }

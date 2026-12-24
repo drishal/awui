@@ -314,13 +314,12 @@ impl Client {
         self.decode(self.execute_raw(api::endpoints::transcribe_voice(&query, bytes.to_vec())))
     }
 
-    /// Ask the server's configured speech provider to read one reply aloud; the audio bytes stay in memory.
+    /// Ask the server's configured speech provider to read one reply aloud as WAV, which a native client plays directly; the audio bytes stay in memory.
     pub fn speak(&self, text: &str) -> Result<Vec<u8>, ClientError> {
-        let request = api::endpoints::speak_voice(text)?;
+        let request = api::endpoints::speak_voice(text, Some(api::SpeakFormat::Wav))?;
         let (status, body) = read_response(self.execute(request, None)?)?;
         if (200..300).contains(&status) { Ok(body) } else { Err(api::server_error(status, &body)) }
     }
-
     /// The project's managed Git checkouts; only folders that still exist are listed.
     pub fn worktrees(&self, workspace_id: &str) -> Result<Vec<api::worktree::WorktreeInfo>, ClientError> {
         Ok(self.decode::<api::worktree::WorktreeList>(self.execute(api::worktree::worktrees(workspace_id), None))?.worktrees)
@@ -2065,7 +2064,7 @@ mod tests {
                     assert!(n > 0);
                     data.extend_from_slice(&chunk[..n]);
                 }
-                assert_eq!(serde_json::from_slice::<Value>(&data[header_end..header_end + length]).unwrap(), serde_json::json!({"text":"Read this."}));
+                assert_eq!(serde_json::from_slice::<Value>(&data[header_end..header_end + length]).unwrap(), serde_json::json!({"text":"Read this.","format":"wav"}));
                 let (status, content_type, body) = match expected {
                     None => ("200 OK", "audio/wav", b"RIFF-audio".to_vec()),
                     Some(error) => ("409 Conflict", "application/json", format!(r#"{{{error}}}"#).into_bytes()),
