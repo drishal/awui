@@ -40,8 +40,9 @@ impl PiChat {
         if let Ok(mut fold) = self.fold.lock() { fold.todos = Some(persisted.clone()); }
         Some(persisted)
     }
+    /// Asked fresh, never read from the fold: a state read during the last run still says streaming after it settled,
+    /// and a prompt queued as a follow-up on that word would wait in an idle Pi for good.
     pub(crate) fn state_is_running(&self) -> bool {
-        if self.fold.lock().ok().is_some_and(|fold| fold.state.as_ref().and_then(|state| state.get("isStreaming")).and_then(Value::as_bool) == Some(true)) { return true }
         self.method("get_state",json!({})).ok().and_then(|state| state.get("isStreaming").or_else(|| state.get("streaming")).and_then(Value::as_bool)).unwrap_or(false)
     }
     fn remove_queued(&self) {
@@ -1115,6 +1116,8 @@ mod tests {
             std::thread::spawn(move||crate::pi_rpc::read_records(stdout,answers,omp,|_|Vec::new(),reader_events));
             let chat = PiChat { rpc,fold:Arc::new(Mutex::new(crate::pi_events::PiFold::default())),omp,sessions:None,events,ready:Arc::new((Mutex::new(false),std::sync::Condvar::new())) };
             let image = json!({"type":"image","data":PNG,"mimeType":"image/png"});
+            chat.fold.lock().unwrap().state = Some(json!({"isStreaming":true}));
+            assert!(!chat.state_is_running(), "{base}: a state left from the last run does not make an idle harness busy");
             chat.prompt_with_images("prompt".into(),None,vec![image.clone()]);
             assert!(chat.steer_with_images("steer".into(),vec![image.clone()]));
             assert!(chat.follow_up_with_images("follow_up".into(),vec![image.clone()]));
