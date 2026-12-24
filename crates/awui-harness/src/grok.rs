@@ -632,16 +632,22 @@ impl LiveChat for GrokChat {
             let options = self.state.options.lock().unwrap();
             if !model_option(&options).is_some_and(|option| option.values.iter().any(|value| value == model)) { return false }
         }
-        let patch = patch.clone();
-        let state = self.state.clone();
-        tokio::spawn(async move {
-            if let Some(model) = patch.get("model").and_then(Value::as_str) {
-                if let Err(error) = set_option(&state, "model", model).await { state.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:error }); }
+        let session = self.state.native_id.lock().unwrap().clone();
+        let client = self.state.client.clone();
+        // Applied before returning, as the reference awaits its answers: a create's own snapshot and an
+        // immediate read must show the model and level the person picked.
+        if let Some(model) = patch.get("model").and_then(Value::as_str) {
+            if let Err(error) = crate::jsonrpc::block_on(set_option_call(&self.state, &client, &session, "model", model)) {
+                self.state.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:error });
+                return false;
             }
-            if let Some(level) = patch.get("thinkingLevel").and_then(Value::as_str) {
-                if let Err(error) = set_option(&state, "reasoning_effort", level).await { state.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:error }); }
+        }
+        if let Some(level) = patch.get("thinkingLevel").and_then(Value::as_str) {
+            if let Err(error) = crate::jsonrpc::block_on(set_option_call(&self.state, &client, &session, "reasoning_effort", level)) {
+                self.state.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:error });
+                return false;
             }
-        });
+        }
         true
     }
     fn refresh_models(&self) -> bool {
@@ -668,9 +674,8 @@ impl LiveChat for GrokChat {
     }
 }
 
-async fn set_option(state: &GrokState, id: &str, value: &str) -> Result<(), String> {
-    let session = state.native_id.lock().unwrap().clone();
-    let result = state.client.call("session/set_config_option", json!({"sessionId":session,"configId":id,"value":value})).await?;
+async fn set_option_call(state: &GrokState, client: &Arc<Client>, session: &str, id: &str, value: &str) -> Result<(), String> {
+    let result = client.call("session/set_config_option", json!({"sessionId":session,"configId":id,"value":value})).await?;
     let options = options_from(result.get("configOptions").unwrap_or(&Value::Null));
     if !options.is_empty() {
         *state.options.lock().unwrap() = options.clone();
@@ -1354,6 +1359,8 @@ mod live {
         assert_eq!(chat.set_config(&json!({"thinkingLevel":"xhigh"})).unwrap_err(), (422, "config_rejected"));
         assert_eq!(scene.record("setConfig").len(), 1);
         chat.set_config(&json!({"thinkingLevel":"low"})).unwrap();
+        assert_eq!(chat.snapshot()["config"]["thinkingLevel"], "low");
+        assert_eq!(scene.record("setConfig").last(), Some(&json!({"configId":"reasoning_effort","value":"low"})));
         chat.dispose("done");
     }
 

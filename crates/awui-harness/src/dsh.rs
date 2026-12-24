@@ -568,7 +568,8 @@ impl LiveChat for DshChat {
     fn usage(&self) -> Option<Value> { self.state.usage() }
     fn set_config(&self, patch: &Value) -> bool {
         let catalog = self.state.models.lock().unwrap().clone();
-        let model = patch.get("model").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| catalog.current.clone().unwrap_or_default());
+        let requested = patch.get("model").and_then(Value::as_str).map(str::to_string);
+        let model = requested.clone().unwrap_or_else(|| catalog.current.clone().unwrap_or_default());
         let Some(value) = catalog.values.get(&model).or_else(|| catalog.values.values().find(|value| value.as_str() == model)).cloned() else { return false };
         let level = patch.get("thinkingLevel").and_then(Value::as_str).map(str::to_string);
         if level.as_ref().is_some_and(|level| !catalog.levels.contains(level)) { return false }
@@ -576,24 +577,25 @@ impl LiveChat for DshChat {
         let end = Instant::now() + READY;
         while !self.state.ready_done.load(Ordering::SeqCst) && Instant::now() < end { std::thread::sleep(Duration::from_millis(20)); }
         if !self.state.accepting.load(Ordering::SeqCst) { return false }
-        let change_model = patch.get("model").is_some();
-        let state = self.state.clone();
-        tokio::spawn(async move {
-            if !state.wait_ready().await { return }
-            if change_model {
-                match state.client().call("session/set_config_option", json!({"sessionId":state.native_id.lock().unwrap().clone(),"configId":"model","value":value})).await {
-                    Ok(result) => apply_options(&state, result.get("configOptions").unwrap_or(&Value::Null)),
-                    Err(error) => { state.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error }); return; }
-                }
+        let session = self.state.native_id.lock().unwrap().clone();
+        let client = self.state.client();
+        // Applied before returning, as the reference awaits its answer: the create route's own snapshot
+        // and a caller's immediate read must show the level the person picked.
+        if requested.is_some() {
+            let result = crate::jsonrpc::block_on(client.call("session/set_config_option", json!({"sessionId":session,"configId":"model","value":value})));
+            match result {
+                Ok(result) => apply_options(&self.state, result.get("configOptions").unwrap_or(&Value::Null)),
+                Err(error) => { self.state.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error }); return false }
             }
-            if let Some(level) = level {
-                let value = (level == "default").then_some("").unwrap_or(&level);
-                match state.client().call("session/set_config_option", json!({"sessionId":state.native_id.lock().unwrap().clone(),"configId":"reasoning_effort","value":value})).await {
-                    Ok(result) => apply_options(&state, result.get("configOptions").unwrap_or(&Value::Null)),
-                    Err(error) => state.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error }),
-                }
+        }
+        if let Some(level) = level {
+            let value = if level == "default" { String::new() } else { level };
+            let result = crate::jsonrpc::block_on(client.call("session/set_config_option", json!({"sessionId":session,"configId":"reasoning_effort","value":value})));
+            match result {
+                Ok(result) => apply_options(&self.state, result.get("configOptions").unwrap_or(&Value::Null)),
+                Err(error) => { self.state.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error }); return false }
             }
-        });
+        }
         true
     }
     fn refresh_models(&self) -> bool { self.set_config(&json!({"model":self.state.config.lock().unwrap().get("model").cloned().unwrap_or(Value::Null)})) }
@@ -1199,6 +1201,20 @@ mod live {
         }).await;
         assert!(matches!(end, Ok(true)), "the real turn end settles it");
         live.dispose();
+    }
+
+    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    async fn a_thinking_pick_applies_before_set_config_returns() {
+        let scene = Scene::new(&[("AWUI_DSH_FLOW","0")]);
+        let chat = scene.open();
+        assert_eq!(chat.snapshot()["config"]["thinkingLevel"],"high");
+        chat.set_config(&json!({"thinkingLevel":"max"})).unwrap();
+        assert_eq!(chat.snapshot()["config"]["thinkingLevel"],"max");
+        assert_eq!(scene.record("setConfig").last(),Some(&json!({"configId":"reasoning_effort","value":"max"})));
+        chat.set_config(&json!({"model":"opencode-go/deepseek-v4.1-flash"})).unwrap();
+        assert_eq!(chat.snapshot()["config"]["model"],"opencode-go/deepseek-v4.1-flash");
+        assert_eq!(chat.snapshot()["config"]["thinkingLevel"],"max");
+        chat.dispose("done");
     }
 }
 
