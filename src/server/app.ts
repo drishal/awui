@@ -36,6 +36,9 @@ import {
   checkpointCompareSchema,
   type CheckpointComparison,
   continueAtSchema,
+  fallbackAnswerSchema,
+  type FallbackEntry,
+  type FallbackSettings,
   orchCallSchema,
   compactSchema,
   createChatSchema,
@@ -193,7 +196,7 @@ import { AcpAdapter } from "./harness/acp.js";
 import { commandsFound } from "./acp-command-detection.js";
 import { readAwuiConfig, writeAwuiConfig } from "./awui-settings.js";
 import { breakdownRules, modelPrefsOf, readUserConfig, uiSettings } from "./user-config.js";
-import { agentProfiles, orchestrationModelPolicy, voiceConfigOf } from "./config.js";
+import { agentProfiles, fallbacksOf, orchestrationModelPolicy, voiceConfigOf } from "./config.js";
 import { gatherMcpInventory } from "./mcp-inventory.js";
 import type { ModelPolicy } from "./orchestration/model-policy.js";
 import { HerdrError, type Herdr } from "./herdr.js";
@@ -246,6 +249,8 @@ import { PressureMonitor } from "./pressure.js";
 import type { TerminalManager } from "./terminal.js";
 import { outputEvent, replayEvents } from "./terminal-events.js";
 import { ManagedWorktrees, worktreeProblem } from "./worktrees.js";
+import { limitStop, type LimitStop } from "../shared/limit-stop.js";
+import { FALLBACK_PROMPT, fallbackChoices, fallbackDestination, fallbackHop, type FallbackLineage } from "./fallbacks.js";
 import { PROJECT_CONFIG_FILE, projectConfigStatus, ProjectConfigTrust, readProjectConfig } from "./project-config.js";
 import { Races, raceChatsFor, type RaceRecord } from "./races.js";
 import { githubStatus, pushBranch, createPullRequest, pullRequestChecks, currentPullRequest, pullRequestDetail, mergePullRequest, runGh } from "./github.js";
@@ -329,6 +334,7 @@ export interface AppDeps {
   handovers?: Handovers;
   /** Subscription limits; in memory when absent. */
   limits?: Limits;
+  fallbacks?: FallbackSettings;
   /** Notes and Web Push for devices that turned notifications on; in memory when absent. */
   notifier?: Notifier;
   /** Which connected client visibly focuses which chat or room, so its notifications are not sent; in memory when absent. */
@@ -596,6 +602,7 @@ export async function createApp(deps: AppDeps) {
   };
   // Routine ownership, bot tags, and pending side records become durable on assignment.
   manager.onSessionOfChat = (chat) => {
+    if (fallbackLineage.has(chat)) void handoffGrants.then((grants) => grants.forChat(chat));
     const sessionId = chat.sessionId;
     if (!sessionId) return;
     noteInbox(chat);
@@ -661,6 +668,11 @@ export async function createApp(deps: AppDeps) {
   const sideTitle = (question: string): string => question.replace(/\s+/g, " ").trim().slice(0, 80);
 
   const limits = deps.limits ?? Limits.inMemory(registry);
+  let fallbackSettings = deps.fallbacks ?? fallbacksOf();
+  type Offer = { stop: LimitStop; entry: FallbackEntry; how: HandoffHow; lineage: FallbackLineage; target: string };
+  const offers = new WeakMap<Chat, Offer>();
+  const fallbackLineage = new WeakMap<Chat, FallbackLineage>();
+  const offerId = (stop: LimitStop) => `fallback:${stop.id}`;
   manager.onLimits = (account) => limits.report(account);
   manager.limitedSources = async (source) => [...await limits.limitedSources(source)];
   const notifier = deps.notifier ?? Notifier.inMemory();
@@ -745,6 +757,11 @@ export async function createApp(deps: AppDeps) {
   // something, when the note above wakes it. A run also takes a parked chat back: its mark
   // said the live chat was gone, and a chat that works is not parked any more.
   manager.onRunStart = (chat) => {
+    const offer = offers.get(chat);
+    if (offer) {
+      offers.delete(chat);
+      chat.fallbackNotice(offerId(offer.stop), "Fallback offer closed.");
+    }
     if (chat.owner || chat.side || chat.purpose) return;
     if (chat.sessionId) {
       marks.unsettle(chat.sessionId);
@@ -1565,6 +1582,7 @@ export async function createApp(deps: AppDeps) {
     }
     const who = requester(req, res);
     const saved = writeSettings(ctx, patch, req.headers["tailscale-user-login"] ? { ...who, tailscaleUser: String(req.headers["tailscale-user-login"]) } : who);
+    if (patch.fallbacks !== undefined) fallbackSettings = saved.values.fallbacks;
     if (patch.autoResume === false) await resumeIntents.clear();
     // The agent list applies at once: a harness turned off stops being offered, and one turned back on is asked again
     // before the answer, so the list the dialog reads next already says whether it is available.
@@ -3837,6 +3855,11 @@ export async function createApp(deps: AppDeps) {
     const { at } = body(continueAtSchema, req);
     if (at !== null && at > Date.now() + 24 * 86_400_000) throw new ChatError(400, "bad_continue", "That is further away than a month");
     chat.scheduleContinue(at);
+    const offer = offers.get(chat);
+    if (at !== null && offer) {
+      offers.delete(chat);
+      chat.fallbackNotice(offerId(offer.stop), "Waiting until the usage limit resets.");
+    }
     res.json({ ok: true, continueAt: chat.continueAt });
   });
   app.post("/api/chats/:id/run", requireGrant("chat.write"), async (req, res) => {
@@ -4052,7 +4075,11 @@ export async function createApp(deps: AppDeps) {
   const handoffChat = async (
     chat: Chat,
     harness: string,
-    { through, prompt, how, whole, model, writer }: { through?: number; prompt?: string; how?: HandoffHow; whole?: boolean; model?: string; writer?: { harness?: string | undefined; model?: string | undefined } } = {},
+    { through, prompt, how, whole, model, writer, automatic }: {
+      through?: number; prompt?: string; how?: HandoffHow; whole?: boolean; model?: string;
+      writer?: { harness?: string | undefined; model?: string | undefined };
+      automatic?: { lineage: FallbackLineage; stop: LimitStop; thinking?: string | undefined };
+    } = {},
   ): Promise<{ moved: Chat; how: HandoffDone; turns: number; writer?: WriterChoice; fallback: string | null }> => {
     // A Board room's bot or a peer's task runs under its owner's rules; a copy of it would carry on outside them.
     // The /api/chats/:id guard above already answers 404 for these; this is the check for a caller that never went through it (a chain step, a server without boards).
@@ -4061,7 +4088,8 @@ export async function createApp(deps: AppDeps) {
     // would turn it into an ordinary one and take checkpoints (S4).
     if (chat.side) throw new ChatError(409, "side_chat_action", "Not available in a side chat.");
     const target = await availableAdapter(harness);
-    if (target.id === chat.adapter.id) throw new ChatError(400, "same_harness", "That chat is already in this harness");
+    if (chat.fallbackInProgress && !automatic) throw new ChatError(409, "handoff_running", "This chat is being handed off");
+    if (target.id === chat.adapter.id && (!automatic || !model || model === chat.snapshot().config.model)) throw new ChatError(400, "same_harness", "That chat is already in this harness");
     if (!chat.nativeId) throw new ChatError(409, "not_started", "This chat has no session to hand off yet");
     // A chat started as a bot continues as that bot: both ways of making the target stamp the source's
     // profile on it before its session is registered, so the target is tagged by the same path that tags a
@@ -4085,6 +4113,9 @@ export async function createApp(deps: AppDeps) {
       // Busy chats stop first (stop-here-continue-there); the source stays open
       // in aborted state so nothing is lost if seeding fails.
       if (chat.status === "running" || chat.status === "compacting" || chat.status === "stopping") await chat.abort();
+      const sourceIdentity = { chatId: chat.chatId, harnessId: chat.harnessId, nativeId: chat.nativeId };
+      const grants = await handoffGrants;
+      const lineage = automatic?.lineage ?? fallbackLineage.get(chat) ?? grants.forChat(sourceIdentity)?.fallback;
       const snap = chat.snapshot();
       const seedOpts = { title: snap.title, todos: snap.todos, ...(through !== undefined ? { throughTurns: through } : {}) };
       // As it is: every turn (a record in the first message counts as whole too, since it is the only way it goes).
@@ -4095,7 +4126,17 @@ export async function createApp(deps: AppDeps) {
       // The model is chosen before the first message so that message runs on it. A model the harness then refuses
       // leaves the chat on its default, as a rotation does, rather than losing the handoff.
       const choose = async (moved: Chat) => {
-        if (model) await moved.setConfig({ model }).catch(() => undefined);
+        if (!automatic) {
+          if (model) await moved.setConfig({ model }).catch(() => undefined);
+          return;
+        }
+        try {
+          if (model) await moved.setConfig({ model });
+          if (automatic.thinking) await moved.setConfig({ thinkingLevel: automatic.thinking });
+        } catch (error) {
+          await moved.dispose("The fallback settings were rejected");
+          throw error;
+        }
       };
       /**
        * Say where the chat went, in both chats, before the new one's first message is sent (so the line is not read as
@@ -4109,18 +4150,19 @@ export async function createApp(deps: AppDeps) {
         moved.note(handoffNotice({ source: chat.adapter.displayName, how: done.how, turns: done.turns, model: modelName, writer: writerName, fallback: done.fallback }));
         // A chat closed under a long handoff has nowhere to say it; the handoff itself still stands.
         try {
-          chat.note(handoffWhere(target.displayName), { chatId: moved.chatId });
+          const text = handoffWhere(target.displayName);
+          if (automatic) chat.fallbackNotice(offerId(automatic.stop), text, undefined, moved.chatId);
+          else chat.note(text, { chatId: moved.chatId });
         } catch {
           /* the source chat is gone */
         }
       };
       /** Let the new chat's agent read this one (handoff_read), by the new chat's session once it has one. */
-      const grant = (moved: Chat): void => {
+      const grant = async (moved: Chat): Promise<void> => {
         const nativeId = chat.nativeId;
         if (!nativeId) return;
-        void handoffGrants.then((grants) =>
-          grants.add({ key: moved.nativeId ? `${target.id}:${moved.nativeId}` : `chat:${moved.chatId}`, sourceHarness: chat.adapter.id, sourceNativeId: nativeId, cwd: chat.workspace.path, from: chat.adapter.displayName, at: Date.now() }),
-        );
+        if (lineage) fallbackLineage.set(moved, lineage);
+        await grants.add({ key: moved.sessionId ?? `chat:${moved.chatId}`, sourceHarness: chat.adapter.id, sourceNativeId: nativeId, cwd: chat.workspace.path, from: chat.adapter.displayName, at: Date.now(), ...(lineage ? { fallback: lineage } : {}) });
       };
       let live: LiveChat | null = null;
       if (chosen === "copy" && !asRecord) {
@@ -4173,30 +4215,131 @@ export async function createApp(deps: AppDeps) {
         await choose(moved);
         const done: HandoffDone = asRecord ? "copied" : written ? "written" : "summary";
         announce(moved, { how: done, turns, ...(written ? { writer: written } : {}), fallback });
+        if (lineage) await grant(moved);
         // The pictures ride along; a harness that refuses them still gets the record, without them.
         const sent = await moved.send(text, "normal", images, { origin: "agent" }).then(
           () => true,
           () => false,
         );
         if (!sent && images.length > 0) await moved.send(text, "normal", [], { origin: "agent" }).catch(() => undefined);
+        else if (!sent && automatic) moved.notice("error", "The fallback could not start. Send a message to continue.");
         // After the send: some harnesses only have a session to name once the first prompt is in.
         if (seed.title && target.capabilities.supportsRename) await moved.rename(seed.title).catch(() => undefined);
-        grant(moved);
+        void grant(moved);
         return { moved, how: done, turns, ...(written ? { writer: written } : {}), fallback };
       }
       if (!live) throw new ChatError(502, "handoff_failed", `${target.displayName} could not take this session`);
       const moved = await manager.seedOpen(target, chat.workspace, live, asBot);
       await choose(moved);
-      grant(moved);
+      if (lineage) await grant(moved);
+      else void grant(moved);
       announce(moved, { how: "copied", turns, fallback: null });
       // The draft is the target's first real turn: sent, not just recorded.
       // A rejected send leaves its notice in the new chat, which still opens.
-      if (draft) await moved.send(draft, "normal").catch(() => undefined);
+      if (draft) await moved.send(draft, "normal", [], automatic ? { origin: "agent" } : {}).catch(() => {
+        if (automatic) moved.notice("error", "The fallback could not start. Send a message to continue.");
+      });
       return { moved, how: "copied", turns, fallback: null };
     } finally {
       handingOff.delete(chat.chatId);
     }
   };
+  const currentLimit = (chat: Chat) => {
+    const { items, status } = chat.snapshot();
+    return limitStop(items, status, null, chat.adapter.displayName);
+  };
+  const resetTime = (stop: LimitStop): number | null => {
+    const now = Date.now();
+    return stop.resetsAt !== null && stop.resetsAt > now && stop.resetsAt <= now + 24 * 86_400_000 ? stop.resetsAt : null;
+  };
+  const waitForReset = (chat: Chat, stop: LimitStop): boolean => {
+    const at = resetTime(stop);
+    if (at === null) return false;
+    chat.scheduleContinue(at);
+    return true;
+  };
+  const moveAfterLimit = async (chat: Chat, offer: Offer): Promise<string> => {
+    if (chat.fallbackInProgress || handingOff.has(chat.chatId) || currentLimit(chat)?.id !== offer.stop.id) {
+      throw new ChatError(409, "fallback_expired", "This fallback is no longer available");
+    }
+    chat.fallbackInProgress = true;
+    try {
+      const { moved } = await handoffChat(chat, offer.entry.harness, {
+        how: offer.how, whole: true, prompt: FALLBACK_PROMPT,
+        ...(offer.entry.model ? { model: offer.entry.model } : {}),
+        automatic: { lineage: offer.lineage, stop: offer.stop, thinking: offer.entry.thinking },
+      });
+      chat.scheduleContinue(null);
+      return moved.chatId;
+    } finally {
+      chat.fallbackInProgress = false;
+    }
+  };
+
+  const handledLimits = new WeakMap<Chat, string>();
+  const recoverLimitStop = async (chat: Chat): Promise<void> => {
+    const settings = fallbackSettings;
+    if (settings.chain.length === 0 || !inboxEligible(chat) || !chat.nativeId || chat.chainLength || handingOff.has(chat.chatId)) return;
+    const snapshot = chat.snapshot();
+    if (snapshot.pending.length || snapshot.queue.followUp.length || snapshot.continueAt !== null) return;
+    const detected = currentLimit(chat);
+    if (!detected || handledLimits.get(chat) === detected.id) return;
+    handledLimits.set(chat, detected.id);
+    const stop = detected.resetsAt === null
+      ? limitStop(snapshot.items, snapshot.status, await limits.get(), chat.adapter.displayName) ?? detected
+      : detected;
+    const grants = await handoffGrants;
+    const current = fallbackDestination(chat.harnessId, snapshot.config.model);
+    const lineage = fallbackLineage.get(chat) ?? grants.forChat(chat)?.fallback;
+    let offer: Offer | undefined;
+    if (settings.on_limit !== "wait") {
+      for (const entry of fallbackChoices(settings, current, lineage)) {
+        const target = registry.get(entry.harness);
+        if (!target || (entry.model && !target.capabilities.supportsModelSelection) ||
+          (entry.thinking && !target.capabilities.supportsThinkingLevel) || !await registry.available(target.id)) continue;
+        offer = { entry, stop, how: settings.how, target: entry.model ? `${target.displayName} · ${entry.model}` : target.displayName, lineage: fallbackHop(current, entry, lineage) };
+        break;
+      }
+    }
+    // A prompt from another tab, a manual timer or a handoff takes precedence while discovery is pending.
+    if (currentLimit(chat)?.id !== stop.id || chat.continueAt !== null || handingOff.has(chat.chatId)) return;
+    if (!offer) {
+      waitForReset(chat, stop);
+    } else if (settings.on_limit === "ask") {
+      offers.set(chat, offer);
+      chat.fallbackNotice(offerId(stop), "Usage limit reached", { target: offer.target, resetsAt: resetTime(stop) });
+    } else {
+      try {
+        await moveAfterLimit(chat, offer);
+      } catch (error) {
+        if (currentLimit(chat)?.id !== stop.id) return;
+        chat.note(`Fallback could not start: ${errorMessage(error)}`);
+        waitForReset(chat, stop);
+      }
+    }
+  };
+  manager.onLimitSettled = (chat) => {
+    void recoverLimitStop(chat).catch((error: unknown) => log(`fallback failed: ${errorMessage(error)}`));
+  };
+  app.post("/api/chats/:id/fallback", requireGrant("chat.write"), async (req, res) => {
+    const chat = manager.get(req.params.id);
+    const { id, action } = body(fallbackAnswerSchema, req);
+    const offer = offers.get(chat);
+    if (!offer || offerId(offer.stop) !== id || chat.fallbackInProgress || currentLimit(chat)?.id !== offer.stop.id) {
+      throw new ChatError(409, "fallback_expired", "This fallback is no longer available");
+    }
+    if (action === "wait") {
+      if (!waitForReset(chat, offer.stop)) throw new ChatError(409, "reset_unknown", "The reset time is unknown or has passed");
+      offers.delete(chat);
+      chat.fallbackNotice(id, "Waiting until the usage limit resets.");
+      res.json({ continueAt: chat.continueAt });
+      return;
+    }
+    const chatId = await moveAfterLimit(chat, offer);
+    offers.delete(chat);
+    res.json({ chatId });
+  });
+
   /**
    * Stop a handoff that asked for a briefing writer: from the moment the request is recorded, even while the source
    * is still stopping, up to the moment the new chat is made. The writer is stopped and closed, no summary is sent,

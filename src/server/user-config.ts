@@ -9,7 +9,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { BUILT_IN_HARNESS_IDS } from "../shared/acp-command.js";
 import { DEFAULT_BREAKDOWN_RULES, type BreakdownRules } from "../shared/breakdown.js";
-import { chatWidthSchema, densitySchema, followupModeSchema, INSTANCE_BASE_IDS, modelPrefsSchema, INSTANCE_FOLDER_VARS, NORMALIZER_BACKENDS, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type FollowupMode, type InstanceBaseId, type ModelPrefs, type Density, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
+import { fallbacksSchema, chatWidthSchema, densitySchema, followupModeSchema, INSTANCE_BASE_IDS, modelPrefsSchema, INSTANCE_FOLDER_VARS, NORMALIZER_BACKENDS, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type FollowupMode, type InstanceBaseId, type ModelPrefs, type Density, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
 import { VOICE_MODES, VOICE_PROVIDERS, voiceEndpointSchema, voiceKeySchema, voiceLanguageSchema } from "../shared/protocol.js";
 import { IS_WINDOWS, defaultConfigDir } from "./platform-win.js";
 
@@ -370,6 +370,7 @@ const schema = z
      * the harness's own list is never changed. The model picker's star, hide, and Add manage it; applied at once.
      */
     models: z.record(harnessRefSchema, modelPrefsSchema).optional(),
+    fallbacks: fallbacksSchema.optional(),
     /**
      * Which changed paths a worktree or race card counts as tests and as generated
      * output (shared/breakdown.ts holds the defaults). File-only; globs, `**` crossing

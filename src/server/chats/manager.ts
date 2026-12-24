@@ -154,6 +154,7 @@ export class ChatManager {
    * A live chat replaced its own native id (a harness /clear, /new, or a session-replacing
    * compaction). Records keyed by the old session follow it, or every side chat detaches.
    */
+  onLimitSettled?: (chat: Chat) => void;
   onSessionChanged?: (chat: Chat, previousSessionId: string) => void;
   /** A structural change in any chat (a run, a title, a request, a tool call): what a side record tracks. */
   onStructural?: (chat: Chat) => void;
@@ -341,6 +342,7 @@ export class ChatManager {
     if (this.limitedSources) chat.limitedFor = (source) => this.limitedSources?.(source) ?? Promise.resolve([]);
     chat.onNews = (c, kind, body, request) => this.onNews?.(c, kind, body, request);
     chat.onDenied = (c, request, reason) => this.onDenied?.(c, request, reason);
+    chat.onLimitSettled = (c) => this.onLimitSettled?.(c);
     chat.onRunStart = (c) => this.onRunStart?.(c);
     chat.onStructural = (c) => this.onStructural?.(c);
     chat.onChainHandoff = async (c, step, rest) => {
@@ -537,7 +539,7 @@ export class ChatManager {
       // The harness's own vetoes: a chat waiting on an answer or an approval (the child that can
       // take the answer is the only place it goes), one whose chain has more to run, and one
       // waiting to continue after a usage limit all stay open until they are done.
-      if (chat.pendingCount > 0 || chat.continueAt !== null || chat.chainLength > 0) continue;
+      if (chat.pendingCount > 0 || chat.continueAt !== null || chat.chainLength > 0 || chat.fallbackAwaitingDecision || chat.fallbackInProgress) continue;
       if (idle && chat.subscriberCount === 0 && now - chat.lastSeen > this.idleDisposeMs) {
         await chat.dispose("Closed after being idle with no viewers").catch(() => undefined);
       }
@@ -565,7 +567,7 @@ export class ChatManager {
       if (!idle || chat.subscriberCount > 0) continue;
       // The same vetoes the idle dispose takes, plus the child's own deferred work: queued
       // messages, background jobs, subagents still out — a closed chat loses all of them.
-      if (chat.pendingCount > 0 || chat.continueAt !== null || chat.chainLength > 0 || chat.hasDeferredWork) continue;
+      if (chat.pendingCount > 0 || chat.continueAt !== null || chat.chainLength > 0 || chat.hasDeferredWork || chat.fallbackAwaitingDecision || chat.fallbackInProgress) continue;
       if (now - chat.lastSeen <= surface.afterMs) continue;
       await chat.dispose("Hibernated: parked after being idle, unviewed, and unread").catch(() => undefined);
       surface.onParked?.(chat);

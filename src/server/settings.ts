@@ -7,7 +7,7 @@ import path from "node:path";
 import { parseDocument } from "yaml";
 import type { HarnessLaunchSettings, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch } from "../shared/protocol.js";
 import { ChatError } from "./chats/chat.js";
-import { acpAgents, agentProfiles, ConfigError, harnessPrefs, type HarnessPrefs, DEFAULT_PORT, expandHome, loadConfig, normalizeAuthority, USERNAME_PATTERN, voiceConfigOf, type AcpAgentConfig } from "./config.js";
+import { acpAgents, agentProfiles, ConfigError, fallbacksOf, harnessPrefs, type HarnessPrefs, DEFAULT_PORT, expandHome, loadConfig, normalizeAuthority, USERNAME_PATTERN, voiceConfigOf, type AcpAgentConfig } from "./config.js";
 import { binEnvOf, checkUserConfig, CONFIG_FILE, configEnv, harnessInstances, modelPrefsOf, LAUNCH_HARNESS_IDS, launchSettings, UserConfigError, type LaunchHarnessId, type UserConfig } from "./user-config.js";
 import { normalizerConfigOf, type NormalizerConfig } from "./normalizer/config.js";
 
@@ -148,6 +148,7 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
     ),
     harnessInstances: harnessInstances(c),
     modelPrefs: modelPrefsOf(c),
+    fallbacks: fallbacksOf(c),
     agentProfiles: agentProfiles(c),
     harnessOrder: harnessPrefs(c).order,
     harnessesOff: harnessPrefs(c).disabled,
@@ -321,6 +322,7 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
   if (patch.workspaceRoots !== undefined) set(["workspace_roots"], patch.workspaceRoots);
   if (patch.allowedHosts !== undefined) set(["allowed_hosts"], patch.allowedHosts);
   if (patch.allowedTailscaleUsers !== undefined) set(["allowed_tailscale_users"], patch.allowedTailscaleUsers);
+  if (patch.fallbacks !== undefined) set(["fallbacks"], patch.fallbacks);
   if (patch.theme !== undefined) set(["theme"], patch.theme);
   if (patch.themeScheme !== undefined) set(["theme_scheme"], patch.themeScheme);
   if (patch.textScale !== undefined) set(["text_scale"], patch.textScale);
