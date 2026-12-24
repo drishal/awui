@@ -495,6 +495,10 @@ pub struct UserConfig {
     pub font: Option<String>,
     pub herdr: Option<bool>,
     pub settle_after_days: Option<i64>,
+    /// `hibernate_after_minutes`: idle child release in minutes (0 disables; absent 10).
+    pub hibernate_after_minutes: Option<i64>,
+    /// `max_live_chats`: soft warm-chat cap (0 disables pressure eviction; absent 4).
+    pub max_live_chats: Option<i64>,
     /// A built-in's `harnesses.<id>` launch, in the order the settings API lists them.
     pub launch: Vec<(String, HarnessLaunchFile)>,
     /// The ACP agents under `harnesses.acp`, in the file's own order.
@@ -669,6 +673,14 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.font = optional_string(file, doc, "font")?;
     config.herdr = optional_bool(file, doc, "herdr")?;
     config.settle_after_days = optional_int(file, doc, "settle_after_days")?;
+    config.hibernate_after_minutes = optional_int(file, doc, "hibernate_after_minutes")?;
+    if let Some(minutes) = config.hibernate_after_minutes && !(0..=60 * 24 * 30).contains(&minutes) {
+        return Err(UserConfigError(format!("{}: hibernate_after_minutes must be 0-43200", file.display())));
+    }
+    config.max_live_chats = optional_int(file, doc, "max_live_chats")?;
+    if let Some(cap) = config.max_live_chats && !(0..=1000).contains(&cap) {
+        return Err(UserConfigError(format!("{}: max_live_chats must be 0-1000", file.display())));
+    }
     config.harness_order = harnesses_list(doc, "order");
     config.harnesses_off = harnesses_list(doc, "disabled");
     if let Some(value) = doc.get("harnesses").and_then(|harnesses| harnesses.get("check_minutes")) {
@@ -1683,6 +1695,19 @@ mod tests {
 
     fn file() -> PathBuf {
         PathBuf::from("/tmp/config.yml")
+    }
+
+    #[test]
+    fn hibernate_and_cap_bounds_and_precedence_inputs() {
+        let config = |yaml: &str| check_user_config(&serde_norway::from_str::<Value>(yaml).unwrap(), &file());
+        assert_eq!(config("{}").unwrap().hibernate_after_minutes, None);
+        assert_eq!(config("hibernate_after_minutes: 0\n").unwrap().hibernate_after_minutes, Some(0));
+        assert_eq!(config("hibernate_after_minutes: 120\n").unwrap().hibernate_after_minutes, Some(120));
+        assert_eq!(config("max_live_chats: 0\n").unwrap().max_live_chats, Some(0));
+        assert_eq!(config("max_live_chats: 10\n").unwrap().max_live_chats, Some(10));
+        for bad in ["hibernate_after_minutes: -1\n", "hibernate_after_minutes: 43201\n", "hibernate_after_minutes: 1.5\n", "max_live_chats: -1\n", "max_live_chats: 1001\n", "max_live_chats: 2.5\n"] {
+            assert!(config(bad).is_err(), "accepted {bad}");
+        }
     }
 
     #[test]

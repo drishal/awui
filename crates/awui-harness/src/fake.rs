@@ -570,11 +570,10 @@ impl LiveChat for FakeChat {
         if self.adapter.park_failure.as_deref() == Some("fail") { return false; }
         let meta = self.adapter.meta.lock().ok();
         let in_folder = meta.as_ref().and_then(|meta| meta.get(&self.native_id)).is_some_and(|(folder, _)| std::path::Path::new(folder) == cwd);
-        let queued = self.adapter.sessions.lock().ok().is_some_and(|sessions| sessions.get(&self.native_id).is_some_and(|items| items.iter().any(|item| item["kind"] == "user")));
         // The stand-in has a saved session in this folder and nothing waiting in its own queue.
         let own_queue = self.queues.lock().is_ok_and(|queues| !queues.0.is_empty() || !queues.1.is_empty());
         let pending = self.answers.lock().is_ok_and(|answers| !answers.is_empty());
-        in_folder && queued && !own_queue && !pending
+        in_folder && !own_queue && !pending
     }
     /// "nextup" in the last prompt: the model has a next prompt to suggest ("nextup long": one that wraps).
     fn suggest_prompt(&self) {

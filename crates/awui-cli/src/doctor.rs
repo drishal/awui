@@ -566,6 +566,7 @@ mod tests {
             harnesses: vec!["fake".into()], launch: Vec::new(), acp_agents: Vec::new(), instances: Vec::new(), config_dir: None, theme_file: PathBuf::from("/tmp/theme.yml"), theme_file_explicit: false,
             state_dir: PathBuf::from("/tmp"), home: PathBuf::from("/tmp"),
             orchestration: Default::default(), roles: Vec::new(), fallbacks: Default::default(),
+            hibernate_after_minutes: 10, hibernate_after_minutes_explicit: false, max_live_chats: 4,
         }
     }
 

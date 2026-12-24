@@ -1807,8 +1807,22 @@ impl Chat {
         if let Ok(mut done) = gate.done.lock() { *done = true; }
         gate.wake.notify_all();
     }
+    /// Run a close this sweep already claimed and set parked on.
+    fn dispose_claimed_close(&self, reason: &str) {
+        let gate = self.closing.lock().ok().and_then(|closing| closing.clone());
+        self.clear_continue(false);
+        if let Ok(mut state) = self.state.lock() { state.status = Status::Disposed; }
+        if let Some(live) = self.live() { blocking(move || { live.stop(); live.dispose(); }); }
+        if let Ok(mut state) = self.state.lock() { state.disposed_reason = Some(reason.to_string()); state.run_started_at = None; }
+        self.publish(json!({ "type": "disposed", "reason": reason }));
+        self.changed();
+        if let Some(gate) = gate { if let Ok(mut done) = gate.done.lock() { *done = true; } gate.wake.notify_all(); }
+    }
+    #[cfg(test)]
+    fn clear_viewers_for_tests(&self) { self.unviewed_since.store(now_ms(), std::sync::atomic::Ordering::SeqCst); }
+    pub fn force_unviewed_for_tests(&self, at: i64) { self.unviewed_since.store(at, std::sync::atomic::Ordering::SeqCst); }
     /// Whether a close is in flight or done.
-    fn is_closing(&self) -> bool {
+    pub(crate) fn is_closing(&self) -> bool {
         self.closing.lock().is_ok_and(|closing| closing.is_some()) || self.status() == Status::Disposed
     }
 
@@ -2410,6 +2424,9 @@ impl Chat {
     /// Take one event from the adapter into the items and the log.
     fn apply(&self, event: HarnessEvent) {
         self.last_seen.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
+        if matches!(event, HarnessEvent::UserMessage { .. } | HarnessEvent::Settled) {
+            if let Some(registry) = self.registry.as_ref().and_then(std::sync::Weak::upgrade) { registry.note_activity(&self.chat_id); }
+        }
         // Opening must not promote the chat: only real conversation counts for the sidebar's
         // order. What a harness says while it starts (config, title, usage, context) stays quiet.
         // Grok and DSH close a resumed session's load with an empty reply to carry its usage: with
@@ -3805,6 +3822,10 @@ pub struct Chats {
     /// Server-owned checks (handover locks, fallback offers) that keep a chat out of automatic cleanup.
     busy_hook: std::sync::OnceLock<ChatBusyHook>,
     park_hook: std::sync::OnceLock<ChatParkHook>,
+    /// Per-chat monotonic idle timestamp (initialized at open, reset on commands/wake/settle/work clearing).
+    idle_since: Mutex<std::collections::HashMap<String, i64>>,
+    /// Told after a true automatic removal to set the durable parked mark.
+    on_parked: std::sync::OnceLock<ChatParkHook>,
 }
 
 /// The metadata-only overview stream and its replay window: one per server, shared by
@@ -3857,6 +3878,8 @@ impl Chats {
             suggestions_hook: std::sync::OnceLock::new(),
             busy_hook: std::sync::OnceLock::new(),
             park_hook: std::sync::OnceLock::new(),
+            idle_since: Mutex::new(std::collections::HashMap::new()),
+            on_parked: std::sync::OnceLock::new(),
         }
     }
 
@@ -3938,6 +3961,102 @@ impl Chats {
     pub fn set_busy_hook(&self, hook: ChatBusyHook) { let _ = self.busy_hook.set(hook); }
     /// Told when a chat parks its child, so old per-chat tool tokens can be dropped.
     pub fn set_park_hook(&self, hook: ChatParkHook) { let _ = self.park_hook.set(hook); }
+    /// Told when automatic removal (or explicit early hibernation) truly removes a chat, to set `parked`.
+    pub fn set_parked_hook(&self, hook: ChatParkHook) { let _ = self.on_parked.set(hook); }
+    /// Reset one chat's monotonic idle timestamp (an admitted command, wake or settle).
+    pub fn note_activity(&self, chat_id: &str) {
+        if let Ok(mut held) = self.idle_since.lock() { held.insert(chat_id.to_string(), now_ms()); }
+    }
+    /// Test helper: set one chat's monotonic idle timestamp (the sweep uses it with the box clock).
+    pub fn set_idle_since_for_tests(&self, chat_id: &str, at: i64) {
+        if let Ok(mut held) = self.idle_since.lock() { held.insert(chat_id.to_string(), at); }
+    }
+    fn idle_age(&self, chat: &Chat, now: i64) -> i64 {
+        let since = self.idle_since.lock().ok().and_then(|held| held.get(&chat.chat_id).copied()).unwrap_or(0);
+        (now - since).max(0)
+    }
+    /// Refresh the clock of every chat still holding work: its idle age starts when the work clears.
+    fn refresh_idle_timestamps(&self, now: i64) {
+        if let Ok(mut held) = self.idle_since.lock() {
+            for chat in self.list() {
+                if chat.has_outstanding_work() || chat.reserved() { held.insert(chat.chat_id.clone(), now); }
+            }
+        }
+    }
+    fn park_eligible(&self, chat: &Chat) -> bool {
+        if chat.is_owned() || chat.has_purpose() || chat.side_id().is_some() || chat.lineage().is_some() { return false; }
+        let Some(adapter) = chat.adapter.as_ref().and_then(std::sync::Weak::upgrade) else { return false };
+        adapter.supports_idle_resume() && chat.session_native().is_some() && !chat.state.lock().is_ok_and(|state| !state.delegated.is_empty())
+    }
+    /// The server's default 60 s tick: age 10 min, cap 4, abandoned retention 30 min.
+    pub async fn sweep_default(&self) -> (usize, usize, usize) {
+        self.sweep_idle(10 * 60_000, 4, 30 * 60_000, None).await
+    }
+    /// One 60 s policy sweep: age release, then soft cap, then abandoned/early removal. Returns counts.
+    pub async fn sweep_idle(&self, age_ms: i64, cap: i64, retention_ms: i64, early_ms: Option<i64>) -> (usize, usize, usize) {
+        let now = now_ms();
+        self.refresh_idle_timestamps(now);
+        let (mut age_released, mut pressure, mut removed) = (0, 0, 0);
+        // 1. Age release: idle past the threshold, verified parkable shells release their child.
+        if age_ms > 0 {
+            let mut candidates: Vec<Arc<Chat>> = self.list().into_iter().filter(|chat| {
+                self.is_current(chat) && self.park_eligible(chat) && chat.status() == Status::Idle && !chat.has_outstanding_work() && !chat.reserved() && chat.has_live() && !chat.is_parked() && self.idle_age(chat, now) > age_ms
+            }).collect();
+            candidates.sort_by(|a, b| self.idle_age(b, now).cmp(&self.idle_age(a, now)).then_with(|| a.chat_id.cmp(&b.chat_id)));
+            for chat in candidates {
+                if !self.is_current(&chat) { continue; }
+                let ok = tokio::task::spawn_blocking({ let chat = Arc::clone(&chat); move || chat.try_park() }).await.unwrap_or(false);
+                if ok { age_released += 1; self.note_activity(&chat.chat_id); }
+            }
+        }
+        // 2. Soft cap: count ordinary attached runtimes including busy ones; release oldest safe idle >= 60 s until cap remains.
+        if age_ms > 0 && cap > 0 {
+            let ordinary: Vec<Arc<Chat>> = self.list().into_iter().filter(|chat| {
+                self.is_current(chat) && !chat.is_owned() && !chat.has_purpose() && chat.side_id().is_none() && chat.lineage().is_none() && chat.has_live() && !chat.is_parked()
+            }).collect();
+            let mut excess = ordinary.len() as i64 - cap;
+            if excess > 0 {
+                let mut oldest: Vec<Arc<Chat>> = ordinary.into_iter().filter(|chat| self.park_eligible(chat) && chat.status() == Status::Idle && !chat.has_outstanding_work() && !chat.reserved() && self.idle_age(chat, now) >= 60_000).collect();
+                oldest.sort_by(|a, b| {
+                    let key = |chat: &Chat| self.idle_since.lock().ok().and_then(|held| held.get(&chat.chat_id).copied()).unwrap_or(0);
+                    key(a).cmp(&key(b)).then_with(|| a.chat_id.cmp(&b.chat_id))
+                });
+                for chat in oldest {
+                    if excess <= 0 { break; }
+                    if !self.is_current(&chat) || chat.has_outstanding_work() { continue; }
+                    let ok = tokio::task::spawn_blocking({ let chat = Arc::clone(&chat); move || chat.try_park() }).await.unwrap_or(false);
+                    if ok { pressure += 1; excess -= 1; self.note_activity(&chat.chat_id); }
+                }
+            }
+        }
+        // 3. Final automatic removal: continuous absence past retention; explicit parity allows early removal of a parked shell.
+        let candidates = self.list();
+        for chat in candidates {
+            if !self.is_current(&chat) || chat.viewers() != 0 { continue; }
+            let Some(since) = chat.unviewed_since() else { continue };
+            if chat.has_outstanding_work() || chat.reserved() || chat.is_closing() { continue; }
+            let absence = now - since;
+            let idle = matches!(chat.status(), Status::Idle | Status::Error);
+            let ordinary = idle && absence > retention_ms && self.idle_age(&chat, now) > retention_ms;
+            let early = idle && chat.is_parked() && early_ms.is_some_and(|limit| absence > limit) && self.park_eligible(&chat);
+            if !ordinary && !early { continue; }
+            let Some(_) = chat.claim_close() else { continue };
+            let was_parked = chat.is_parked();
+            if !self.is_current(&chat) { continue; }
+            if let Some(hook) = self.dispose_hook.get() { hook(&chat.chat_id); }
+            // Clear old tokens/browser pages on a true close.
+            if let Some(hook) = self.park_hook.get() { hook(&chat); }
+            chat.dispose_claimed_close("Closed after being idle with no viewers");
+            if let Ok(mut chats) = self.by_id.lock() { chats.retain(|held| held.chat_id != chat.chat_id); }
+            if let Ok(mut held) = self.idle_since.lock() { held.remove(&chat.chat_id); }
+            self.overview.emit_gone(&chat.chat_id);
+            removed += 1;
+            if was_parked || early {
+                if let Some(hook) = self.on_parked.get() { hook(&chat); }
+            }
+        }
+        (age_released, pressure, removed)
+    }
     fn suggestions_on(&self) -> bool { self.suggestions_hook.get().is_some_and(|hook| hook()) }
 
     /// Bind the exact reserved token to the registry's own chat id after registration.
@@ -4171,6 +4290,7 @@ impl Chats {
         });
         let _ = chat.self_ref.set(Arc::downgrade(&chat));
         chat.unviewed_since.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut held) = self.idle_since.lock() { held.insert(chat.chat_id.clone(), now_ms()); }
         // A parked shell wakes through the installed adapter directly, never a new chat or claim.
         if let Some(chats) = self.self_ref.get().cloned() {
             let chats_weak = chats.clone();
@@ -5281,6 +5401,55 @@ mod tests {
         drop(held);
         std::thread::sleep(std::time::Duration::from_millis(5));
         assert_eq!(chats.reap_idle(1), 1, "owner release allows cleanup");
+    }
+
+    #[tokio::test]
+    async fn ten_live_streams_keep_four_warm_then_zero_and_busy_may_exceed_cap() {
+        let adapter = Arc::new(FakeAdapter::default());
+        let chats = Arc::new(Chats::new());
+        chats.set_self();
+        chats.install_adapter(adapter.clone());
+        let mut handles = Vec::new();
+        for _ in 0..10 { handles.push(chats.create(adapter.as_ref(), workspace())); }
+        // Ordinary attached runtimes: 10 > cap 4, each idle past 60 s -> 6 release.
+        for chat in &handles { chats.note_activity(&chat.chat_id); if let Ok(mut held) = chats.idle_since.lock() { held.insert(chat.chat_id.clone(), now_ms() - 120_000); } }
+        let (_age, pressure, _removed) = chats.sweep_idle(60 * 60_000, 4, 30 * 60_000, None).await;
+        assert_eq!(pressure, 6, "six oldest release to reach the cap of four");
+        let live = handles.iter().filter(|chat| chat.has_live()).count();
+        assert_eq!(live, 4);
+        // All busy may exceed the cap: none releases.
+        for chat in &handles { chat.state.lock().unwrap().status = Status::Running; chats.note_activity(&chat.chat_id); if let Ok(mut held) = chats.idle_since.lock() { held.insert(chat.chat_id.clone(), now_ms() - 120_000); } }
+        assert_eq!(chats.sweep_idle(60 * 60_000, 4, 30 * 60_000, None).await.1, 0, "busy chats are never evicted");
+        // Zero hibernate minutes keeps children warm (cap ignored too).
+        for chat in &handles { chat.state.lock().unwrap().status = Status::Idle; }
+        assert_eq!(chats.sweep_idle(0, 4, 30 * 60_000, None).await.0, 0);
+    }
+
+    #[tokio::test]
+    async fn marks_only_after_removal_and_off_preserves_ordinary_reap() {
+        let adapter = Arc::new(FakeAdapter::default());
+        let chats = Arc::new(Chats::new());
+        chats.set_self();
+        chats.install_adapter(adapter.clone());
+        let marked = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&marked);
+        chats.set_parked_hook(Arc::new(move |chat| sink.lock().unwrap().push(chat.chat_id.clone())));
+        let chat = chats.create(adapter.as_ref(), workspace());
+        chat.send("hello");
+        while chat.status() == Status::Running { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        // Release under a reader: no mark.
+        let _viewer = chat.subscribe(None).1;
+        let _ = chats.sweep_idle(0, 0, 30 * 60_000, None).await;
+        assert!(marked.lock().unwrap().is_empty(), "a child release under readers never sets the mark");
+        // A child release under readers never marks; only a previously parked shell's true removal does.
+        assert!(chat.try_park(), "the idle shell releases its child");
+        assert!(marked.lock().unwrap().is_empty(), "release alone sets no mark");
+        drop(_viewer);
+        chat.force_unviewed_for_tests(now_ms() - 31 * 60_000);
+        if let Ok(mut held) = chats.idle_since.lock() { held.insert(chat.chat_id.clone(), now_ms() - 31 * 60_000); }
+        let removed = chats.sweep_idle(0, 0, 30 * 60_000, None).await.2;
+        assert_eq!(removed, 1);
+        assert_eq!(marked.lock().unwrap().as_slice(), std::slice::from_ref(&chat.chat_id));
     }
 
     #[tokio::test]

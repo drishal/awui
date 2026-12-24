@@ -129,6 +129,12 @@ pub struct ServerConfig {
     pub orchestration: awui_orchestrate::limits::OrchestrationLimits,
     pub roles: Vec<awui_orchestrate::roles::DelegationRole>,
     pub fallbacks: crate::user_config::FallbackSettings,
+    /// config.yml's `hibernate_after_minutes` resolved: absent 10; 0 disables child parking.
+    pub hibernate_after_minutes: i64,
+    /// Whether `hibernate_after_minutes` was explicitly present in config.yml (drives early removal).
+    pub hibernate_after_minutes_explicit: bool,
+    /// config.yml's `max_live_chats` resolved: absent 4; positive explicit minutes with cap absent yields 0.
+    pub max_live_chats: i64,
     pub home: PathBuf,
 }
 
@@ -429,6 +435,16 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
         acp_agents: crate::user_config::acp_agents_resolved(file, &home),
         instances: file.map(|config| config.instances.clone()).unwrap_or_default(),
         fallbacks: file.map(|config| config.fallbacks.clone()).unwrap_or_default(),
+        hibernate_after_minutes: file.and_then(|config| config.hibernate_after_minutes).unwrap_or(10),
+        hibernate_after_minutes_explicit: file.and_then(|config| config.hibernate_after_minutes).is_some(),
+        max_live_chats: match file {
+            None => 4,
+            Some(config) => match config.max_live_chats {
+                Some(cap) => cap,
+                None if config.hibernate_after_minutes.is_some_and(|minutes| minutes > 0) => 0,
+                None => 4,
+            },
+        },
         harnesses: {
             let named = list(merged.non_empty("AWUI_HARNESSES"), ',');
             let chosen: Vec<String> = if named.is_empty() {
@@ -455,6 +471,25 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hibernate_minutes_and_cap_precedence_mirror_the_reference() {
+        let parse = |yaml: &str| crate::user_config::check_user_config(&serde_norway::from_str::<serde_norway::Value>(yaml).unwrap(), std::path::Path::new("/tmp/config.yml")).unwrap();
+        let load = |user: Option<&crate::user_config::UserConfig>| load_config(&Env::default(), user).unwrap();
+        let absent = load(None);
+        assert_eq!((absent.hibernate_after_minutes, absent.max_live_chats, absent.hibernate_after_minutes_explicit), (10, 4, false));
+        let zero = parse("hibernate_after_minutes: 0\n");
+        let zero = load(Some(&zero));
+        assert_eq!((zero.hibernate_after_minutes, zero.max_live_chats, zero.hibernate_after_minutes_explicit), (0, 4, true));
+        let positive = parse("hibernate_after_minutes: 120\n");
+        let positive = load(Some(&positive));
+        assert_eq!((positive.hibernate_after_minutes, positive.max_live_chats, positive.hibernate_after_minutes_explicit), (120, 0, true));
+        let explicit = parse("hibernate_after_minutes: 120\nmax_live_chats: 7\n");
+        let explicit = load(Some(&explicit));
+        assert_eq!((explicit.hibernate_after_minutes, explicit.max_live_chats), (120, 7));
+        let cap = parse("max_live_chats: 0\n");
+        assert_eq!((load(Some(&cap)).hibernate_after_minutes, load(Some(&cap)).max_live_chats), (10, 0));
+    }
 
     #[test]
     fn authorities_match_the_url_parser() {

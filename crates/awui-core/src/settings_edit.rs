@@ -1931,6 +1931,7 @@ mod tests {
             theme_file_explicit: false,
             state_dir: PathBuf::from("/home/me/.local/state/awui"),
             orchestration: Default::default(), roles: Vec::new(), fallbacks: Default::default(),
+            hibernate_after_minutes: 10, hibernate_after_minutes_explicit: false, max_live_chats: 4,
             home: PathBuf::from("/home/me"),
         };
         let startup = UserConfig {
