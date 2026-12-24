@@ -3,7 +3,7 @@
 // the state folder as <id>.png and served to every signed-in client at
 // /api/harness-marks/<id>.png. An upload is validated by its own bytes (the PNG
 // signature and IHDR), never by the file name or content type a browser claims.
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { ACP_AGENT_ID } from "../shared/protocol.js";
@@ -54,6 +54,8 @@ export function markUrl(id: string): string {
 /** One app's store: only its own state folder; the route resolves the saved ACP whitelist per call. */
 export class HarnessMarkStore {
   private readonly dir: string | null;
+  /** Stored bytes per mark, by (mtime, size): bootstrap and the PNG route ask for every mark on each page load. */
+  private cache = new Map<string, { mtimeMs: number; size: number; bytes: Buffer | null }>();
 
   constructor(stateDir: string | null | undefined) {
     this.dir = stateDir ? marksDirOf(stateDir) : null;
@@ -66,13 +68,26 @@ export class HarnessMarkStore {
    */
   read(id: string): Buffer | null {
     if (this.dir === null || !ACP_AGENT_ID.test(id)) return null;
+    const file = this.file(id);
+    let stat: ReturnType<typeof statSync>;
     try {
-      const bytes = readFileSync(this.file(id));
-      const dims = pngDimensions(bytes);
-      return bytes.length <= MARK_MAX_BYTES && dims?.width === MARK_SIZE && dims.height === MARK_SIZE ? bytes : null;
+      stat = statSync(file);
     } catch {
+      this.cache.delete(id);
       return null;
     }
+    const hit = this.cache.get(id);
+    if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.bytes;
+    let bytes: Buffer | null = null;
+    try {
+      const raw = readFileSync(file);
+      const dims = pngDimensions(raw);
+      bytes = raw.length <= MARK_MAX_BYTES && dims?.width === MARK_SIZE && dims.height === MARK_SIZE ? raw : null;
+    } catch {
+      bytes = null;
+    }
+    this.cache.set(id, { mtimeMs: stat.mtimeMs, size: stat.size, bytes });
+    return bytes;
   }
 
   /**
@@ -94,6 +109,7 @@ export class HarnessMarkStore {
       try { unlinkSync(tmp); } catch { /* no partial output */ }
       throw new ChatError(500, "mark_store_failed", error instanceof Error ? error.message : "Could not store the icon");
     }
+    this.cache.delete(id);
     return { icon: markUrl(id) };
   }
 
@@ -102,6 +118,7 @@ export class HarnessMarkStore {
     if (this.dir === null || !ACP_AGENT_ID.test(id)) return;
     try {
       unlinkSync(this.file(id));
+      this.cache.delete(id);
     } catch {
       // Nothing stored, or already gone: removal is idempotent.
     }

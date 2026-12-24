@@ -1465,6 +1465,20 @@ export async function createApp(deps: AppDeps) {
   // folder: the CDN is asked when the dialog opens, never at startup.
   const acpRegistryFeed = new AcpRegistry(deps.stateDir ?? null);
   let statusAt = 0;
+  /** A background status refresh already on its way, so a minute's rollover has one set of probes, not one per tab. */
+  let statusRefresh: Promise<void> | null = null;
+  const refreshStatusInBackground = (): Promise<void> => {
+    statusRefresh ??= registry
+      .refreshStatus()
+      .then(() => {
+        statusAt = Date.now();
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        statusRefresh = null;
+      });
+    return statusRefresh;
+  };
   /** Every harness's status in the person's order, a custom ACP agent's uploaded icon riding on its row (built-ins draw the web's own mark). */
   const harnessStatuses = () =>
     registry.status().map((h) => {
@@ -1473,9 +1487,13 @@ export async function createApp(deps: AppDeps) {
     });
 
   app.get("/api/bootstrap", async (req, res) => {
-    if (Date.now() - statusAt > 60_000 || req.query.refresh === "1") {
-      await registry.refreshStatus();
-      statusAt = Date.now();
+    // Stale-while-revalidate: a page load past the minute is answered from the last status at once,
+    // and the harnesses are probed behind it (the paths that apply a settings change await their own recheck).
+    if (req.query.refresh === "1") {
+      statusAt = 0;
+      await refreshStatusInBackground();
+    } else if (Date.now() - statusAt > 60_000 && !statusRefresh) {
+      void refreshStatusInBackground();
     }
     const t = await theme.get();
     const payload: Bootstrap = {

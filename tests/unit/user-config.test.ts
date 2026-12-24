@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { configDir, configEnv, launchSettings, migrateConfigDir, readUserConfig, uiSettings, UserConfigError } from "../../src/server/user-config.js";
@@ -153,5 +153,19 @@ herdr_socket: ~/run/herdr.sock
     expect(() => readUserConfig(folder("thme: dark\n"))).toThrow(UserConfigError);
     expect(() => readUserConfig(folder("theme: [dark\n"))).toThrow(/not valid YAML/);
     expect(() => readUserConfig(folder("theme: blue\n"))).toThrow(/theme/);
+  });
+
+  it("caches the parsed config until the file's mtime or size changes, then re-reads it", async () => {
+    const dir = folder("theme: base16\n");
+    const file = path.join(dir, "config.yml");
+    expect(uiSettings(readUserConfig(dir)?.config).theme).toBe("base16");
+    expect(uiSettings(readUserConfig(dir)?.config).theme).toBe("base16");
+    // A different file content with a changed size is seen on the next read (no cache-only staleness).
+    writeFileSync(file, "theme: system\ntext_scale: 1.2\n");
+    expect(uiSettings(readUserConfig(dir)?.config).theme).toBe("system");
+    expect(readUserConfig(dir)?.config.text_scale).toBe(1.2);
+    // And a file that disappears is no config again.
+    rmSync(file);
+    expect(readUserConfig(dir)).toBeNull();
   });
 });
