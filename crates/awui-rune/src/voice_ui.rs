@@ -11,7 +11,7 @@ use rune::{El, KeyEvent, TextEdit, Transition, Tx, el, row, text};
 use rune_kit::TextInput;
 
 use awui_api::{VoiceMode, VoiceProvider};
-use awui_view::voice::{DictationPhase, DictationStep, dictate_escape, dictate_press, dictate_release, insert_voice, voice_elapsed};
+use awui_view::voice::{FLIGHT, drop_at, thinking_level, DictationPhase, DictationStep, dictate_escape, dictate_press, dictate_release, insert_voice, voice_elapsed};
 
 use crate::State;
 use crate::theme;
@@ -50,15 +50,34 @@ pub struct VoiceState {
     pub pointer_held: bool,
     /// A fake recorder for scenes and tests (never a real mic).
     pub fake: bool,
+    /// The drop on its way between the mic, the island and the prompt.
+    flight: Option<Flight>,
+    /// The drop has reached the island, which is dictation's face from then until it ends.
+    pub(crate) landed: bool,
+    /// The face's bars, oldest first, how many have been, when the next is due, and when transcribing began.
+    bars: std::collections::VecDeque<f32>,
+    beat: u64,
+    due: f64,
+    settled: Option<f64>,
+    /// Where the face was last laid out: what the drop falls out of has begun to shrink by then.
+    pub(crate) face: [f32; 4],
 }
 
+/// A drop in the air: rising into the island, falling into the prompt with the words, or falling home without them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Way { Rise, Words, Home }
+
+struct Flight { way: Way, since: Option<f64> }
+
 impl Default for VoiceState {
-    fn default() -> Self { Self { active: None, mode: None, language: String::new(), provider_select: Default::default(), can_write: true, chord_held: false, pointer_held: false, fake: false } }
+    fn default() -> Self { Self { active: None, mode: None, language: String::new(), provider_select: Default::default(), can_write: true, chord_held: false, pointer_held: false, fake: false, flight: None, landed: false, bars: Default::default(), beat: 0, due: 0.0, settled: None, face: [0.0; 4] } }
 }
 
 impl VoiceState {
     pub fn phase(&self) -> DictationPhase { self.active.as_ref().map_or(DictationPhase::Idle, |a| a.phase) }
     pub fn recording(&self) -> bool { self.phase() == DictationPhase::Recording }
+    /// Dictation is under way: the island is its face, or about to be.
+    pub fn speaking(&self) -> bool { self.active.is_some() }
     /// A live recording's elapsed label (`0:07`), capped at five minutes.
     pub fn elapsed(&self) -> String {
         voice_elapsed(self.active.as_ref().map_or(0.0, |active| active.started_at.elapsed().as_secs_f64() * 1000.0))
@@ -126,6 +145,20 @@ pub fn start(s: &mut State) {
     let recorder = if s.voice.fake { Recorder::fake() } else { Recorder::start() };
     let draft = crate::composer_ui::draft_key(s);
     s.voice.active = Some(Active { phase: DictationPhase::Recording, started_at: Instant::now(), recorder: Some(recorder), rx: None, draft });
+    s.voice.flight = Some(Flight { way: Way::Rise, since: None });
+    s.voice.landed = false;
+    s.voice.bars.clear();
+    s.voice.settled = None;
+    s.island.close();
+    s.island.dirty = true;
+}
+
+/// Dictation is over: the island goes back to what it said, and the drop falls out of it.
+fn end(s: &mut State, way: Way) {
+    s.voice.active = None;
+    s.voice.flight = std::mem::take(&mut s.voice.landed).then_some(Flight { way, since: None });
+    s.island.spoken();
+    s.island.dirty = true;
 }
 
 /// Stop the capture and upload the WAV. The device is let go and the WAV built on the upload's own
@@ -152,6 +185,7 @@ pub fn stop(s: &mut State) {
 pub fn cancel(s: &mut State) {
     let Some(active) = s.voice.active.take() else { return };
     if let Some(recorder) = active.recorder { std::thread::spawn(move || drop(recorder)); }
+    end(s, Way::Home);
 }
 
 /// A press from the button or chord, per the hold/toggle rule.
@@ -179,7 +213,7 @@ pub fn escape(s: &mut State) -> bool {
 
 /// Poll the upload's answer (called from the frame poll). `true` when the state changed.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = tick(s, tx);
     if let Some(active) = s.voice.active.as_ref().filter(|active| active.phase == DictationPhase::Recording) {
         // A capture that ended by itself failed or reached a cap: stopping says why, or sends what it has.
         let ended = active.started_at.elapsed() >= Duration::from_millis(LIMIT_MS.into()) || active.recorder.as_ref().is_some_and(Recorder::ended);
@@ -202,6 +236,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         Ok(result) => {
             let draft = s.voice.active.take().and_then(|active| active.draft);
             changed = true;
+            end(s, if result.as_ref().is_ok_and(|transcript| !transcript.text.trim().is_empty()) { Way::Words } else { Way::Home });
             match result {
                 Ok(transcript) => {
                     let spoken = transcript.text.trim().to_string();
@@ -216,11 +251,57 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
         Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(50)),
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            s.voice.active = None;
+            end(s, Way::Home);
             changed = true;
             s.toasts.push("dictation", "The transcription was cancelled", crate::toasts::Kind::Warn, s.now);
         }
     }
+    changed
+}
+
+/// How much sound one bar holds, in seconds (the web's `BAR_MS`), and with no motion how often they change place.
+const BEAT: f64 = 0.072;
+const BEAT_STILL: f64 = 0.25;
+/// The most bars the widest face shows.
+const BARS: usize = 50;
+
+/// The drop's flight and the face's bars, on the window's clock.
+fn tick(s: &mut State, tx: &mut Tx) -> bool {
+    let (now, still) = (s.now, s.reduced_motion());
+    let mut changed = false;
+    if let Some(flight) = s.voice.flight.as_mut() {
+        let since = *flight.since.get_or_insert(now);
+        // Falling, nothing catches it: it spreads on what it lands on for as long again.
+        let over = still || now - since >= if flight.way == Way::Rise { FLIGHT } else { 2.0 * FLIGHT };
+        changed = true;
+        tx.wake_after(Duration::ZERO);
+        if over {
+            if flight.way == Way::Rise {
+                s.voice.landed = true;
+                s.voice.due = now;
+                s.island.caught();
+                s.island.dirty = true;
+            }
+            s.voice.flight = None;
+        }
+    }
+    if !s.voice.landed || !s.voice.speaking() { return changed; }
+    let beat = if still { BEAT_STILL } else { BEAT };
+    if now >= s.voice.due {
+        let listening = s.voice.recording();
+        if listening {
+            let level = s.voice.active.as_ref().and_then(|active| active.recorder.as_ref()).map_or(0.0, |recorder| recorder.level((beat * 1000.0) as u32));
+            s.voice.bars.push_back(level);
+            while s.voice.bars.len() > BARS { s.voice.bars.pop_front(); }
+            s.voice.beat += 1;
+        } else {
+            s.voice.settled.get_or_insert(now);
+        }
+        // A stall is not replayed bar by bar.
+        s.voice.due = (s.voice.due + beat).max(now);
+        changed = listening || !still;
+    }
+    tx.wake_after(Duration::from_secs_f64((s.voice.due - now).max(0.001)));
     changed
 }
 
@@ -271,7 +352,7 @@ pub fn composer_button(s: &State) -> Option<El> {
     let title = if hold { "Hold to dictate" } else { "Dictate" };
     let label = if recording { "Stop dictation" } else { "Dictate" };
     let chord = if mac() { "⌘⇧D" } else { "Ctrl+Shift+D" };
-    let color = if recording { t.danger } else { t.muted };
+    let color = if recording { t.accent } else { t.muted };
     let button = icon_button("voice", icons::MIC, label, color, t).description(format!("{title} ({chord})")).checked(recording);
     if phase == DictationPhase::Transcribing { return Some(button.disabled(true).opacity(0.4)); }
     // `on_press` answers a click's release: a hold follows the press itself, and leaves `on_press` to the keyboard.
@@ -288,47 +369,128 @@ pub fn composer_button(s: &State) -> Option<El> {
         }))
 }
 
-/// The recording strip: dot, "Listening…" or "Transcribing…", the mono elapsed label, and Cancel.
-/// It arrives on the spring and leaves quick; the dot pulses with the working pulse (off under reduced motion).
-pub fn strip(s: &State) -> Option<El> {
-    let phase = s.voice.phase();
-    if phase != DictationPhase::Recording && phase != DictationPhase::Transcribing { return None; }
+/// How tall the face stands: a finger's target on a phone.
+pub(crate) fn face_height() -> f32 { if crate::ui::narrow() { 56.0 } else { 46.0 } }
+/// The widest the face gets.
+pub(crate) const FACE_W: f32 = 340.0;
+/// One bar and the space after it.
+const BAR: f32 = 3.0;
+const BAR_STEP: f32 = 6.0;
+const WAVE_H: f32 = 28.0;
+
+/// What the island says while it listens (the web's `VoiceFace`): the voice as it was a moment ago running off to the
+/// left, the time, and the two ways out. Finished talking, the same bars settle and pass one swell along.
+pub(crate) fn face(s: &State, width: f32) -> El {
     let t = &s.theme;
-    let recording = phase == DictationPhase::Recording;
-    let words = if recording { "Listening…" } else { "Transcribing…" };
-    let mut pill = row()
-        .key("composer-voice-strip")
-        .w_fit()
-        .min_h(32.0)
-        .pl(12.0)
-        .pr(6.0) // the X's own box carries the rest of the 12 px, as the web's `margin-inline-end: -6px` does
-        .gap(8.0)
-        .center_y()
-        .radius(16.0)
-        .fill(t.surface_2)
-        .role("status")
-        .label(words);
-    if recording {
-        let dot = el().key("composer-voice-dot").size(6.0, 6.0).radius(3.0).fill(t.danger);
-        pill = pill.child(if s.reduced { dot } else { dot.looping(crate::pulse()) });
+    let phone = crate::ui::narrow();
+    let listening = s.voice.recording();
+    // Held, letting go is what finishes it: a button nobody has a finger free for would only be in the way.
+    let holding = listening && s.voice.mode == Some(VoiceMode::Hold);
+    let (button, pad) = if phone { (44.0, 6.0) } else { (30.0, 8.0) };
+    let round = |e: El| e.size(button, button).radius(button / 2.0).shrink_by(0.0);
+    let say = |words: &str| text(words.to_string()).font(theme::small()).color(t.text_2).shrink_by(0.0);
+    let inner = width - 2.0 - 2.0 * pad;
+    let time = text(s.voice.elapsed()).font(theme::mono()).font_features([(*b"tnum", 1)]).color(t.text).shrink_by(0.0);
+    let (words, ends) = if holding { (150.0, 26.0) } else if listening { (34.0, 2.0 * (button + 10.0)) } else { (92.0, 2.0 * (button + 10.0)) };
+    let mut face = row().key("island-voice").role("group").label("Dictation").w(width - 2.0).h(face_height() - 2.0).px(pad).gap(10.0).center_y().shrink_by(0.0)
+        .transition(Transition::opacity().combined(Transition::offset(0.0, 10.0)))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition_opacity_motion(theme::ENTER, theme::LEAVE);
+    if holding {
+        let dot = el().key("island-voice-dot").size(8.0, 8.0).ml(8.0).radius(4.0).fill(t.danger).shrink_by(0.0);
+        face = face.child(if s.reduced { dot } else { dot.looping(crate::pulse()) });
     } else {
-        pill = pill.child(crate::chat_ui::spinner(s, "composer-voice-spin", 16.0, t.text_2));
+        face = face.child(round(icon_button("voice-cancel", icons::X, "Cancel dictation", t.text_2, t)).fill(t.hover()).help("Cancel dictation (Esc)").on_press(|s: &mut State| cancel(s)));
     }
-    pill = pill.child(text(words.to_string()).font(theme::small()).color(t.text_2).truncate().min_w(0.0));
-    if recording {
-        pill = pill.child(text(s.voice.elapsed()).font(theme::mono()).color(t.text_2));
+    face = face.child(wave(s, (inner - words - ends - 10.0).max(24.0)));
+    face = face.child(if listening { time } else { say("Transcribing\u{2026}") });
+    if holding {
+        face = face.child(say("Release to finish").mr(8.0));
+    } else if listening {
+        face = face.child(round(icon_button("voice-finish", icons::CHECK, "Finish dictation", t.accent_fg, t)).fill(t.accent).hover(t.accent_hover).help("Finish and write the words").on_press(|s: &mut State| stop(s)));
+    } else {
+        face = face.child(el().key("voice-working").size(button, button).radius(button / 2.0).center().shrink_by(0.0).fill(t.hover()).child(crate::chat_ui::spinner(s, "voice-spin", 14.0, t.text_2)));
     }
-    let close = icon_button("voice-cancel", icons::X, "Cancel dictation", t.muted, t).size(32.0, 32.0).on_press(|s: &mut State| cancel(s));
-    let pill = pill.child(close);
-    Some(
-        el()
-            .key("composer-voice-slot")
-            .w_full()
-            .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
-            .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-            .transition_opacity_motion(theme::ENTER, theme::LEAVE)
-            .child(pill.mb(2.0).mt(6.0)),
-    )
+    face.child(el().key("island-voice-status").role("status").label(if listening { "Listening\u{2026}" } else { "Transcribing\u{2026}" }).absolute(0.0, 0.0).size(1.0, 1.0))
+}
+
+/// The bars. Each keeps its own key and glides one place to the left in the time the next one takes, so the page is only
+/// built when a bar is due and the frames between are Rune's.
+fn wave(s: &State, width: f32) -> El {
+    let t = &s.theme;
+    let glide = rune::Curve::tween(BEAT as f32, rune::Easing::LINEAR);
+    let listening = s.voice.recording();
+    let many = (width / BAR_STEP) as usize + 1;
+    let known = s.voice.bars.len();
+    let mut wave = row().key("island-voice-wave").w(width).h(WAVE_H).clip_x().shrink_by(0.0);
+    for i in 0..many {
+        let left = width - BAR - i as f32 * BAR_STEP;
+        let at = (left / width).clamp(0.0, 1.0);
+        let heard = known.checked_sub(i + 1).map_or(0.0, |at| s.voice.bars[at]);
+        let level = match s.voice.settled {
+            _ if listening => heard,
+            None => heard,
+            Some(_) if s.reduced_motion() => 0.12,
+            Some(since) => {
+                let settle = (((s.now - since) / 0.42) as f32).clamp(0.0, 1.0);
+                heard + (thinking_level(at, (s.now - since) * 1000.0) - heard) * settle * (2.0 - settle)
+            }
+        };
+        let tall = (level * WAVE_H).max(BAR);
+        // It fades as it gets older, and never ends in a cut.
+        let ink = ((left + BAR) / 28.0).clamp(0.0, 1.0) * if listening { 0.35 + 0.65 * at } else { 0.45 + 0.55 * (level * 1.6).min(1.0) };
+        wave = wave.child(el().key(format!("voice-bar-{}", s.voice.beat + (BARS - i) as u64)).absolute(left, (WAVE_H - tall) / 2.0).size(BAR, tall).radius(BAR / 2.0).fill(t.accent).opacity(ink)
+            .frame_motion(glide).opacity_motion(glide).transition(Transition::none()));
+    }
+    wave
+}
+
+/// The drop in the air, over everything. `None` while nothing flies, or while one of its ends is not on the page.
+pub(crate) fn drop_ui(s: &State) -> Option<El> {
+    let flight = s.voice.flight.as_ref().filter(|_| !s.reduced_motion())?;
+    let since = s.now - flight.since.unwrap_or(s.now);
+    let rect = |key: &str| rune::memo::layout_with(key, |r| r);
+    let middle = |r: [f32; 4]| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let mic = middle(rect("voice")?);
+    let (from, to) = match flight.way {
+        Way::Rise => {
+            // The point of the island's foot nearest the mic, or the dot it is about to be.
+            let island = rect("island")?;
+            let inset = (island[2] / 2.0).min(crate::island_ui::height() / 2.0);
+            (mic, (mic.0.clamp(island[0] + inset, island[0] + island[2] - inset), island[1] + island[3] - crate::island_ui::height() / 2.0))
+        }
+        // It drips off the island's foot into the words, or leaves by the end nearest the mic.
+        Way::Words => ((s.voice.face[0] + s.voice.face[2] / 2.0, s.voice.face[1] + s.voice.face[3] - 8.0), prompt_end(s, rect("composer-input")?)),
+        Way::Home => ((s.voice.face[0] + s.voice.face[3] / 2.0, s.voice.face[1] + s.voice.face[3] / 2.0), mic),
+    };
+    let ink = s.theme.accent;
+    let mut shape = rune::Shape::new();
+    if since < FLIGHT {
+        // The drop and the tail it draws out: beads close enough behind each other to stay one body at full speed.
+        for bead in 0..10 {
+            let time = ((since - f64::from(bead) * 0.005) / FLIGHT) as f32;
+            if time <= 0.0 { continue; }
+            let (at, size) = (drop_at(from, to, flight.way == Way::Rise, time), 1.0 - 0.075 * bead as f32);
+            let half = 8.0 * size * (at.long - at.thin).max(0.0);
+            let (dx, dy) = (at.turn.cos() * half, at.turn.sin() * half);
+            shape = shape.line([at.x - dx, at.y - dy], [at.x + dx, at.y + dy], 16.0 * size * at.thin, rune::LineCap::Round, ink);
+        }
+    } else {
+        let spread = 1.0 - (1.0 - ((since / FLIGHT - 1.0) as f32).clamp(0.0, 1.0)).powi(2);
+        let (w, h) = (16.0 * (1.0 + 3.0 * spread), 16.0 * (1.0 + 1.4 * spread));
+        shape = shape.rounded_rect([to.0 - w / 2.0, to.1 - h / 2.0, w, h], h / 2.0, ink.alpha(0.55 * (1.0 - spread)));
+    }
+    let window = rect("root")?;
+    Some(el().key("voice-drop").absolute(0.0, 0.0).size(window[2], window[3]).inert().shape(shape).transition(Transition::none()))
+}
+
+/// Where the new words end in the prompt.
+// shortcut: judged from an average letter, since Rune tells nobody where a field's caret is; read the caret when it does.
+fn prompt_end(s: &State, input: [f32; 4]) -> (f32, f32) {
+    let line = s.draft.text.get(..s.draft.range().1).unwrap_or(&s.draft.text).rsplit('\n').next().unwrap_or_default().chars().count();
+    let along = line as f32 * 7.4 * s.appearance.text_scale;
+    let line_h = 22.5 * s.appearance.text_scale;
+    (input[0] + 2.0 + along % (input[2] - 8.0).max(1.0), if along < input[2] && !s.draft.text.contains('\n') { input[1] + 4.0 + line_h / 2.0 } else { input[1] + input[3] - 4.0 - line_h / 2.0 })
 }
 
 // ------------------------------------------------------------------ settings
@@ -441,16 +603,41 @@ pub fn settings_rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
 
 // ------------------------------------------------------------------ scenes
 
-/// `composer-voice-recording`: a fake capture running in the composer, elapsed shown.
+/// The island as dictation's face, with a sentence already spoken into its bars.
+fn spoken(s: &mut State) {
+    s.voice.landed = true;
+    s.voice.beat = BARS as u64;
+    s.voice.bars = (0..BARS).map(|i| { let i = i as f32; (0.5 + 0.5 * (i * 0.9).sin()) * (0.45 + 0.4 * (i * 0.23).sin()) }).collect();
+}
+
+/// `start-voice`: the start screen, where the island floats over the examples.
+pub fn scene_start(s: &mut State) {
+    s.voice.mode = Some(VoiceMode::Toggle);
+    spoken(s);
+    s.voice.active = Some(Active { phase: DictationPhase::Recording, started_at: Instant::now(), recorder: None, rx: None, draft: None });
+}
+
+/// `composer-voice-toggle`: listening until it is pressed again, so the face carries its two buttons.
+pub fn scene_toggle(s: &mut State, light: bool) {
+    scene_recording(s);
+    s.set_scheme(light);
+    s.voice.mode = Some(VoiceMode::Toggle);
+}
+
+/// `composer-voice-recording`: a held capture, elapsed shown.
 pub fn scene_recording(s: &mut State) {
     scene_base(s, false);
+    spoken(s);
     let started_at = Instant::now().checked_sub(Duration::from_secs(7)).unwrap_or_else(Instant::now);
     s.voice.active = Some(Active { phase: DictationPhase::Recording, started_at, recorder: None, rx: None, draft: None });
 }
 
-/// `composer-voice-transcribing`: the upload in flight, the strip's spinner and "Transcribing…".
+/// `composer-voice-transcribing`: the upload in flight, the bars settled and "Transcribing…".
 pub fn scene_transcribing(s: &mut State, light: bool) {
     scene_base(s, light);
+    spoken(s);
+    // A headless run starts its clock at zero.
+    s.voice.settled = Some(-0.6);
     s.voice.active = Some(Active { phase: DictationPhase::Transcribing, started_at: Instant::now(), recorder: None, rx: None, draft: None });
 }
 
@@ -644,6 +831,123 @@ mod tests {
             rt.frame(1.0 / 120.0);
             assert_eq!(rt.state.voice.phase(), want, "Space starts, and Space again sends");
         }
+    }
+
+    const FRAME: f64 = 1.0 / 60.0;
+
+    fn mounted(mut s: State) -> rune::Runtime<State> {
+        s.voice.mode = Some(VoiceMode::Toggle);
+        s.voice.fake = true;
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(crate::poll);
+        for _ in 0..30 { rt.frame(FRAME); }
+        rt
+    }
+    fn at(rt: &rune::Runtime<State>, key: &str) -> Option<[f32; 4]> { rt.presented(key).map(|(rect, _)| rect) }
+    fn run(rt: &mut rune::Runtime<State>, frames: usize) { for _ in 0..frames { rt.frame(FRAME); } }
+
+    #[test]
+    fn the_mic_sends_a_drop_that_swells_into_the_island_and_falls_back_out_of_it() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        crate::island_ui::scene(&mut s, None);
+        let mut rt = mounted(s);
+        let (pill, card) = (at(&rt, "island").expect("a pill"), at(&rt, "composer-card").expect("the card"));
+        rt.click("voice");
+        run(&mut rt, 4);
+        assert!(at(&rt, "voice-drop").is_some(), "the drop is in the air");
+        assert!(at(&rt, "island-voice").is_none(), "and the island waits for it");
+        run(&mut rt, 60);
+        let face = at(&rt, "island").expect("the island");
+        assert!((face[3] - 46.0).abs() < 1.0 && face[2] > 300.0, "it is dictation's face: {face:?}");
+        assert!((face[1] + face[3] - pill[1] - pill[3]).abs() < 1.0, "on the same foot");
+        assert_eq!(at(&rt, "composer-card"), Some(card), "and the prompt has not moved");
+        assert!(at(&rt, "voice-drop").is_none(), "the drop is gone into it");
+        let bubble = at(&rt, "island-bubble").expect("what the island said waits beside it");
+        assert!((bubble[1] + bubble[3] / 2.0 - face[1] - face[3] / 2.0).abs() < 1.0, "at its middle: {bubble:?} {face:?}");
+        rt.click("voice-cancel");
+        for _ in 0..4 {
+            rt.frame(FRAME);
+            assert_eq!(at(&rt, "composer-card"), Some(card), "nor does it dip as the island lets go");
+        }
+        assert_eq!(rt.state.voice.phase(), DictationPhase::Idle);
+        assert!(at(&rt, "voice-drop").is_some(), "it falls home");
+        rt.pointer_move(5.0, 5.0); // Off the pill, which grows under a pointer.
+        run(&mut rt, 90);
+        let back = at(&rt, "island").expect("the pill again");
+        assert!((back[3] - pill[3]).abs() < 1.0 && (back[2] - pill[2]).abs() < 2.0, "{back:?} is {pill:?}");
+        assert!(at(&rt, "voice-drop").is_none());
+    }
+
+    #[test]
+    fn where_the_island_had_nothing_to_say_its_row_closes_under_a_still_prompt() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        let mut rt = mounted(s);
+        let card = at(&rt, "composer-card").expect("the card");
+        for press in ["voice", "voice-cancel"] {
+            rt.click(press);
+            for frame in 0..60 {
+                rt.frame(FRAME);
+                let now = at(&rt, "composer-card").expect("the card");
+                assert!((now[1] - card[1]).abs() < 0.5, "{press}, frame {frame}: {now:?} is {card:?}");
+            }
+            assert_eq!(at(&rt, "island-voice").is_some(), press == "voice");
+        }
+        assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("island-row") || e.exiting));
+    }
+
+    #[test]
+    fn finish_settles_the_bars_and_the_answer_ends_it() {
+        let mut s = State::new();
+        scene_base(&mut s, false);
+        let mut rt = mounted(s);
+        rt.click("voice");
+        run(&mut rt, 60);
+        assert!(rt.state.voice.bars.len() > 4, "it hears");
+        rt.click("voice-finish");
+        // No server listens here, and how soon it says so is the machine's business: the answer is the test's to give.
+        let (answer, rx) = std::sync::mpsc::channel();
+        rt.state.voice.active.as_mut().expect("on its way").rx = Some(rx);
+        run(&mut rt, 3);
+        assert_eq!(rt.state.voice.phase(), DictationPhase::Transcribing);
+        assert!(at(&rt, "voice-working").is_some(), "a spinner takes the place of Finish");
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("voice-finish") && !e.exiting), "which is on its way out");
+        answer.send(Err("No provider".to_string())).expect("it is waiting");
+        run(&mut rt, 60);
+        assert!(!rt.state.voice.speaking());
+        assert!(at(&rt, "island-voice").is_none());
+    }
+
+    #[test]
+    fn the_start_screen_has_a_mic_and_the_island_floats_over_its_examples() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        let mut rt = mounted(s);
+        let card = at(&rt, "composer-card").expect("the start card");
+        rt.click("voice");
+        run(&mut rt, 60);
+        let face = at(&rt, "island-voice").expect("the face");
+        assert!(face[1] + face[3] <= card[1], "above the card");
+        assert_eq!(at(&rt, "composer-card"), Some(card));
+        rt.click("voice-cancel");
+        run(&mut rt, 60);
+        assert!(at(&rt, "island").is_none(), "nothing else has anything to say there");
+    }
+
+    #[test]
+    fn with_reduced_motion_the_face_is_simply_there() {
+        let mut s = State::new();
+        crate::island_ui::scene(&mut s, None);
+        s.reduced = true;
+        let mut rt = mounted(s);
+        rt.set_system_reduced_motion(true);
+        rt.click("voice");
+        run(&mut rt, 4);
+        assert!(at(&rt, "voice-drop").is_none() && at(&rt, "island-voice").is_some());
+        rt.click("voice-cancel");
+        run(&mut rt, 4);
+        assert!(at(&rt, "voice-drop").is_none());
     }
 
     #[test]

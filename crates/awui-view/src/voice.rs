@@ -48,6 +48,45 @@ pub fn microphone_error(name: Option<&str>) -> &'static str {
     }
 }
 
+/// Quieter than this is silence, and this much louder fills the bars (dBFS), as the web's `soundLevel` has them.
+const FLOOR_DB: f32 = -50.0;
+const SPAN_DB: f32 = 38.0;
+
+/// `soundLevel`: how loud a moment of sound is, 0 to 1, as an ear would rank it.
+pub fn sound_level(samples: &[i16]) -> f32 {
+    let sum: f64 = samples.iter().map(|sample| (f64::from(*sample) / f64::from(i16::MAX)).powi(2)).sum();
+    if sum == 0.0 { return 0.0; }
+    let db = 10.0 * (sum / samples.len() as f64).log10() as f32;
+    ((db - FLOOR_DB) / SPAN_DB).clamp(0.0, 1.0)
+}
+
+/// `thinkingLevel`: while the words are being worked out the bars pass one swell along: bar `at` (0 to 1) after `ms`.
+pub fn thinking_level(at: f32, ms: f64) -> f32 {
+    let crest = ((ms / 1300.0) % 1.0) as f32 * 1.5 - 0.25;
+    0.1 + 0.5 * (-((at - crest) / 0.13).powi(2)).exp()
+}
+
+/// The drop dictation travels in, at one moment of its way: where it is, which way it heads (radians), and how it is
+/// stretched along that way and thinned across it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drop { pub x: f32, pub y: f32, pub turn: f32, pub long: f32, pub thin: f32 }
+
+/// How long the drop is on its way, in seconds (the web's `FLIGHT_MS`).
+pub const FLIGHT: f64 = 0.32;
+
+/// One frame of `dropFrames`, `time` from 0 to 1: rising it goes up first and bends into the island's end, and falling
+/// is the same way back.
+pub fn drop_at(from: (f32, f32), to: (f32, f32), rise: bool, time: f32) -> Drop {
+    let bend = if rise { (from.0, to.1) } else { (to.0, from.1) };
+    // It hangs on to where it leaves, and is still moving as it arrives: something catches it there.
+    let at = time * time * (2.2 - 1.2 * time);
+    let speed = (4.4 * time - 3.6 * time * time) / 1.34;
+    let (p, q) = (1.0 - at, at);
+    let along = |a: f32, m: f32, b: f32| (p * p * a + 2.0 * p * q * m + q * q * b, 2.0 * p * (m - a) + 2.0 * q * (b - m));
+    let ((x, dx), (y, dy)) = (along(from.0, bend.0, to.0), along(from.1, bend.1, to.1));
+    Drop { x, y, turn: dy.atan2(dx), long: 1.0 + 0.75 * speed, thin: 1.0 - 0.3 * speed }
+}
+
 /// What one dictation input (a chord press or a button press) does at the current phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DictationStep { None, Start, Stop, Cancel }
@@ -98,6 +137,20 @@ mod tests {
         let out = insert_voice(draft, caret, "friend");
         assert_eq!(out.text, "Hi 😀 friend there");
         assert_eq!(out.caret, utf16_len("Hi 😀 friend"));
+    }
+
+    #[test]
+    fn the_bars_and_the_drop_are_the_webs() {
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01 * b.abs().max(1.0), "{a} is not {b}");
+        // The web's own answers, from `voice.ts` and `voice-flight.ts`.
+        near(sound_level(&[1638; 160]), 0.631);
+        assert_eq!((sound_level(&[33; 160]), sound_level(&[0; 160]), sound_level(&[])), (0.0, 0.0, 0.0));
+        near(thinking_level(0.25, 433.0), 0.6);
+        near(thinking_level(0.9, 0.0), 0.1);
+        for (rise, want) in [(true, [175.76, 641.04, -0.417, 1.7276, 0.709]), (false, [361.04, 695.76, -0.1944, 1.7276, 0.709])] {
+            let drop = drop_at((114.0, 714.0), (500.0, 600.0), rise, 0.5);
+            for (got, want) in [drop.x, drop.y, drop.turn, drop.long, drop.thin].into_iter().zip(want) { near(got, want); }
+        }
     }
 
     #[test]
