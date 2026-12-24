@@ -6,7 +6,6 @@
 //! behaviourally identical.
 
 use serde_json::{Value, json};
-use std::collections::HashMap;
 
 /// A whole chat snapshot and an optional disposal reason, as the server's own JSON.
 pub type ChatState = Value;
