@@ -82,6 +82,11 @@ pub fn handle_key(app: &mut App, event: &crossterm::event::KeyEvent, viewport: u
         return true;
     }
     if (app.overlay() || app.pane.is_some()) && !app.leader { return false; }
+    // While it listens these two are the recorder's, in every mode and before a waiting approval can take them.
+    if !app.leader && event.modifiers.is_empty() {
+        if event.code == KeyCode::Esc && voice::escape(app) { return true; }
+        if event.code == KeyCode::Enter && app.voice.recording() { voice::press(app); return true; }
+    }
     let key = vim::event_key(event);
     if key.ctrl && matches!(key.name.as_str(), "x" | "k" | "p" | "s") {
         // The shared palette, find, and C-x bindings precede vim and composer editing in every mode.

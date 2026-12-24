@@ -103,7 +103,7 @@ impl Recorder {
                 child.wait().map_err(|error| format!("Could not reap the recorder: {error}"))?;
             }
         }
-        let bytes = std::fs::read(&self.file).map_err(|error| format!("Could not read the recording: {error}"))?;
+        let bytes = std::fs::read(&self.file).map_err(|_| "Nothing was recorded. Check the microphone.".to_string())?;
         self.cleanup();
         Ok(repair_wav(bytes))
     }
@@ -178,8 +178,6 @@ impl State {
     pub fn recording(&self) -> bool { self.phase() == DictationPhase::Recording }
 }
 
-pub fn recording(app: &App) -> bool { app.voice.recording() }
-
 pub fn mode(app: &App) -> Option<VoiceMode> { app.boot.as_ref().and_then(|boot| boot.voice_mode) }
 
 pub fn availability(app: &App) -> Option<String> {
@@ -224,15 +222,10 @@ fn stop(app: &mut App) {
     });
 }
 
-pub fn cancel(app: &mut App) {
-    let Some(active) = app.voice.active.take() else { return };
-    // Stopping can briefly flush the WAV, but no HTTP work belongs on this thread.
-    if let Some(recorder) = active.recorder { let _ = recorder.finish(); }
-}
-
 pub fn escape(app: &mut App) -> bool {
     if dictate_escape(app.voice.phase()) != DictationStep::Cancel { return false; }
-    cancel(app);
+    // Nobody wants the file, so the recorder is killed and not asked to finish it: this is the drawing thread.
+    app.voice.active = None;
     true
 }
 
@@ -276,14 +269,6 @@ pub fn status(app: &App) -> Option<(String, crate::theme::Role)> {
         DictationPhase::Idle => None,
         DictationPhase::Recording => app.voice.active.as_ref().map(|active| (format!("● rec {} · Enter stops · Esc discards", voice_elapsed(active.started_at.elapsed().as_secs_f64() * 1000.0)), crate::theme::Role::Danger)),
         DictationPhase::Transcribing => Some(("Transcribing…".into(), crate::theme::Role::Muted)),
-    }
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        // A terminal quit cannot rely on a later tick to release its microphone or private file.
-        let Some(active) = self.active.take() else { return };
-        if let Some(recorder) = active.recorder { let _ = recorder.finish(); }
     }
 }
 

@@ -152,6 +152,26 @@ fn escape_discards_without_stopping_a_running_agent() {
 }
 
 #[test]
+fn escape_discards_with_an_idle_agent_and_before_a_waiting_approval() {
+    for waiting in [false, true] {
+        let mut ui = mount_scene(Scene::Plain);
+        voice_enabled(&mut ui.app);
+        if waiting {
+            ui.app.session.as_mut().expect("session").value["pending"] = json!([{"id":"ask","kind":"select","title":"Run it?","options":["Approve","Deny"]}]);
+            ui.app.recompute(true);
+        }
+        assert_eq!(ui.app.status().approval, waiting);
+        let fixture = recorder();
+        start_recording(&mut ui, &fixture);
+        let directory = recording_directory(&ui.app);
+        ui.esc();
+        assert!(ui.app.voice.active.is_none(), "waiting: {waiting}");
+        assert!(!directory.exists());
+        assert_eq!(ui.app.notice, "", "nothing was sent to the agent");
+    }
+}
+
+#[test]
 fn server_errors_keep_the_draft_and_show_the_servers_reason() {
     let (_requests, server, base) = transcript(r#"{"error":{"code":"voice_not_configured","message":"Transcription is not configured"}}"#, "409 Conflict");
     let mut ui = mount_scene(Scene::Plain);
