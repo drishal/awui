@@ -296,7 +296,6 @@ impl Computers {
 
     fn spawn_overview_loop(self: &Arc<Self>) {
         // Every online computer gets its own independent, reconnecting metadata subscription.
-        for record in self.records() { self.spawn_overview_for(record.fingerprint); }
         let this=self.clone(); let mut stopping=self.stopping.subscribe();
         tokio::spawn(async move {
             let mut known=HashMap::<String,tokio::task::JoinHandle<()>>::new();
