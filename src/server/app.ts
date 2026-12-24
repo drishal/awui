@@ -4715,15 +4715,15 @@ export async function createApp(deps: AppDeps) {
     res.json(book.chapter(rel));
   });
   app.post("/api/memory/notes", requireGrant("chat.write"), express.json({ limit: "32kb" }), (req, res) => {
-    const input = memoryNoteSchema.parse(req.body ?? {});
+    const input = body(memoryNoteSchema, req);
     res.json(book.note(input));
   });
   app.post("/api/memory/appendix", requireGrant("chat.write"), express.json({ limit: "32kb" }), (req, res) => {
-    const input = memoryAppendixBodySchema.parse(req.body ?? {});
+    const input = body(memoryAppendixBodySchema, req);
     res.json(book.saveAppendix({ ...input, title: input.title ?? "" }));
   });
-  app.delete("/api/memory/appendix", requireGrant("chat.write"), (req, res) => {
-    const { rel } = memoryAppendixDeleteSchema.parse(req.body ?? {});
+  app.delete("/api/memory/appendix", requireGrant("chat.write"), express.json({ limit: "32kb" }), (req, res) => {
+    const { rel } = body(memoryAppendixDeleteSchema, req);
     res.json(book.deleteAppendix(rel));
   });
   app.get("/api/memory/changes", requireGrant("chat.read"), (_req, res) => {

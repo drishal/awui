@@ -189,9 +189,9 @@ function applyOpsLocked(book: Book, ops: Op[], project: string, opts: { date?: s
           ok: false,
           note: `refused: ${hits.length} notes contain that — quote one in full:\n${hits.map((h) => `  ${h.rel} › ${cleanFact(h.line).slice(0, 120)}`).join("\n")}`,
         });
-      else if (op.op === "update" && overlap(hits[0].norm, text) >= REWORD) out.push({ op, ok: false, note: "refused: only rewords the note" });
+      else if (op.op === "update" && overlap(hits[0]!.norm, text) >= REWORD) out.push({ op, ok: false, note: "refused: only rewords the note" });
       else {
-        const rel = book.change(hits[0], op.op === "update" ? text : undefined);
+        const rel = book.change(hits[0]!, op.op === "update" ? text : undefined);
         out.push({ op, ok: !!rel, note: rel ?? "no matching note" });
       }
     }
