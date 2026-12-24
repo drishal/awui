@@ -58,6 +58,7 @@ import type {
   UserItem,
   WorkspaceInfo,
 } from "../shared/protocol.js";
+import { broughtBackText, BRING_BACK, BRING_BACK_BUSY, continuedRemoteChat } from "../shared/continue-on.js";
 import { api, ApiError, errorText, idempotencyKey } from "./api.js";
 import { handoffRequestBody, type HandoffOptions } from "../shared/handoff.js";
 import { checkForNewBuild, rememberBuild, reloadApp, watchForNewBuild } from "./app-update.js";
@@ -399,6 +400,7 @@ export function App() {
   /** The guest link's URL once created (Share); null when the dialog is closed. */
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
+  const [bringBackBusy, setBringBackBusy] = useState(false);
   const [closingChat, setClosingChat] = useState<ChatState | null>(null);
   const [closingBusy, setClosingBusy] = useState(false);
   /** The side chat a discard is being confirmed for. */
@@ -1934,6 +1936,29 @@ export function App() {
     }
   };
 
+  /** A completed transfer opens its proxy in the main chat, as a local handoff's result does. */
+  const openContinuedChat = async (chatId: string, given?: ChatSnapshot): Promise<void> => {
+    const snapshot = given ?? await api<ChatSnapshot>(`/api/chats/${chatId}`);
+    showChat(snapshot);
+    setWorkspace(snapshot.workspace);
+    void refreshSessions();
+  };
+
+  /** Fetch the work a continued-on chat did on the linked computer back as one ref (its menu and its notice row both ask). */
+  const bringBack = async (chatId = chat?.chatId): Promise<void> => {
+    if (!chatId || bringBackBusy) return;
+    setBringBackBusy(true);
+    try {
+      const result = await api<{ ref: string; size?: number }>(`/api/chats/${encodeURIComponent(chatId)}/bring-back`, { body: {} });
+      setMenuOpen(false);
+      toasts.push({ key: `brought-back:${chatId}`, text: broughtBackText(result), kind: "ok", ms: 8000 });
+    } catch (e) {
+      setMenuOpen(false);
+      fail(e);
+    } finally {
+      setBringBackBusy(false);
+    }
+  };
   /** A `#chat=` deep link's key: a live chat id, or the stable session id (chat-link.ts).
    *  A key nothing answers to renders inert: the hash clears, the start screen shows, no error. */
   const openChatKey = async (key: string) => {
@@ -3387,6 +3412,11 @@ export function App() {
                               </button>
                             </li>
                           ) : null}
+                          {continuedRemoteChat(chat) ? (
+                            <li role="none">
+                              <button type="button" role="menuitem" disabled={bringBackBusy} onClick={() => void bringBack()}>{bringBackBusy ? BRING_BACK_BUSY : BRING_BACK}</button>
+                            </li>
+                          ) : null}
                           <li role="none">
                             <button type="button" role="menuitem" disabled={!hasTurns} onClick={exportChat}>
                               Export as Markdown
@@ -3556,6 +3586,7 @@ export function App() {
                     onConfig={configure}
                     onConfigError={fail}
                     onHandoff={handoffChat}
+                    openContinued={openContinuedChat}
                     draftTransfer={mainDraft}
                     onNewChat={() => void newChat(chat.workspace, { newTab: true })}
                     onDefaultChat={(quiet) => newDefaultChat(quiet)}
@@ -3598,6 +3629,7 @@ export function App() {
                   onOpenOpinion={(chatId) => void openChatById(chatId)}
                   onOpenChat={(chatId) => void openChatById(chatId)}
                   onRaiseBudget={(action) => setBotEditor({ botId: action.botId ?? null, focus: "budgets" })}
+                  onBringBack={(chatId) => void bringBack(chatId)}
                   onSideThread={(through) => setSideThreadTurn(through)}
                   onReview={() => setReviewOpen(true)}
                   onActiveChapter={setActiveChapter}
@@ -3621,6 +3653,7 @@ export function App() {
                   onConfig={configure}
                     onConfigError={fail}
                   onHandoff={handoffChat}
+                  openContinued={openContinuedChat}
                   onNewChat={() => void newChat(chat.workspace, { newTab: true })}
                   onDefaultChat={(quiet) => newDefaultChat(quiet)}
                   onOpenTask={(task) => void openDelegated(task)}
@@ -3724,6 +3757,8 @@ export function App() {
               draftRef={sideDraft}
               onMakeMain={makeMain}
               onOpenChat={(id) => void openChatById(id)}
+              onBringBack={(id) => void bringBack(id)}
+              openContinued={openContinuedChat}
               onClose={() => setSide(null)}
               onSignedOut={() => setSignedOut(true)}
             />

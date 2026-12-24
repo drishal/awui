@@ -1189,12 +1189,37 @@
   padding: 0 8px;
 }
 
+/* The continue-on reveal (a computer and its repository, once "Continue on…" is the chosen
+   destination): indented inside the choice like the writer row above it. */
+.handoff-repository {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 4px 28px;
+}
+
+.handoff-repo-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
 .handoff-writer .handoff-note {
   flex-basis: 100%;
 }
 
 .handoff-form.is-pane .handoff-write {
   margin-left: 4px;
+}
+
+.handoff-form.is-pane .handoff-repository {
+  margin-left: 4px;
+}
+
+.handoff-form.is-pane .handoff-repo-field .input,
+.handoff-form.is-pane .handoff-repo-field .select {
+  min-height: 44px;
 }
 
 .handoff-form.is-pane .handoff-writer .select {
