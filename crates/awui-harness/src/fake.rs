@@ -71,6 +71,10 @@ pub struct FakeAdapter {
     hidden_sessions: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     /// Test-only credential capture, skipped in production.
     pub credential_recorder: Option<std::sync::Arc<std::sync::Mutex<Vec<Vec<(String,String)>>>>>,
+    /// Test-only capture of every prompt the fake harness received, as the chat sent it.
+    pub prompt_recorder: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
+    /// Test-only permission modes a test gives the stand-in (default: ask/accept edits/bypass).
+    pub permission_modes: Option<Vec<serde_json::Value>>,
     /// Stand-in render tool's private state root, set by the fixture as the extension's server does.
     pub render_root: Option<std::path::PathBuf>,
 }
@@ -84,6 +88,8 @@ impl Default for FakeAdapter {
             meta: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             hidden_sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())),
             credential_recorder: None,
+            prompt_recorder: None,
+            permission_modes: None,
             render_root:None,
         }
     }
@@ -127,6 +133,8 @@ impl FakeAdapter {
             meta: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             hidden_sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())),
             credential_recorder: None,
+            prompt_recorder: None,
+            permission_modes: None,
             render_root:None,
         }
     }
@@ -173,6 +181,7 @@ impl FakeAdapter {
                 native_id,
                 render_endpoint:None,
                 tx,
+                permission_mode: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 forms: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
                 answers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -347,6 +356,8 @@ pub struct FakeChat {
     pub native_id: String,
     render_endpoint:Option<(String,String)>,
     tx: mpsc::UnboundedSender<HarnessEvent>,
+    /// The permission mode the chat selected, when a test gave the stand-in its own modes.
+    permission_mode: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// The list a "todo" run writes, and the list a chat reads back.
     todos: std::sync::Arc<std::sync::Mutex<Vec<TodoItem>>>,
     /// The HTML of a `form` request that is waiting: what its frame serves.
@@ -649,7 +660,20 @@ impl LiveChat for FakeChat {
         if let Some(mode) = patch.get("permissionMode").and_then(serde_json::Value::as_str) { return self.set_permission_mode(mode); }
         true
     }
+    fn config(&self) -> Option<serde_json::Value> {
+        let modes = self.adapter.permission_modes.clone()?;
+        let current = self.permission_mode.lock().ok().and_then(|held| held.clone()).unwrap_or_else(|| modes.first().and_then(|mode| mode.get("id")).and_then(|id| id.as_str()).unwrap_or("default").to_string());
+        Some(serde_json::json!({
+            "permissionMode": current,
+            "permissionModes": modes,
+        }))
+    }
     fn set_permission_mode(&self, mode: &str) -> bool {
+        if let Some(modes) = &self.adapter.permission_modes {
+            if !modes.iter().any(|row| row.get("id").and_then(|id| id.as_str()) == Some(mode)) { return false; }
+            if let Ok(mut held) = self.permission_mode.lock() { *held = Some(mode.to_string()); }
+            return true;
+        }
         // The stand-in offers the three modes and takes any of them, as the reference's fake does.
         matches!(mode, "default" | "acceptEdits" | "bypass")
     }
@@ -715,6 +739,8 @@ impl FakeChat {
 
     /// Run one prompt's script: this returns once accepted, the events follow.
     pub fn prompt(&self, text: String, source: Option<&'static str>) {
+        if let Some(recorder)=&self.adapter.prompt_recorder
+            && let Ok(mut recorded)=recorder.lock() { recorded.push(text.clone()); }
         let tx = self.tx.clone();
         // The list this run may write, shared with the chat so a snapshot can read it back.
         let todos = std::sync::Arc::clone(&self.todos);

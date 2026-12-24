@@ -893,14 +893,6 @@ impl Chat {
         };
         self.push_item(user_item.clone());
         self.publish(serde_json::json!({ "type": "item", "item": user_item.clone() }));
-        if let Some(id) = user_item.get("id").and_then(Value::as_str) {
-            let at = user_item.get("at").and_then(Value::as_i64);
-            let notice = {
-                let Ok(mut state) = self.state.lock() else { return };
-                self.note_recall_into(&mut state, id, &sent, at)
-            };
-            if let Some(row) = notice { self.publish(json!({ "type": "item", "item": row })); }
-        }
         // A slash command is a turn of the chat's own, not work the harness ran.
         let command = sent.trim_start().starts_with('/');
         self.tie_checkpoint(text, command);
