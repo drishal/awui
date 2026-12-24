@@ -260,6 +260,8 @@ export async function completeCapture(request: CaptureModelRequest): Promise<{ t
       }
       throw new CaptureModelError(`The capture model answered HTTP ${got.status}.`);
     }
+    // A refused key or an unknown model is a failure to report, not an answer with nothing in it.
+    if (got.status >= 400) throw new CaptureModelError(`The capture model answered HTTP ${got.status}.`);
     return { text: got.text, model: config.model || "default" };
   }
   throw new CaptureModelError("The capture model did not answer.");

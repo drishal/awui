@@ -3,7 +3,7 @@
 // digest are saved through BookStore, undoable; nothing is sent for an
 // acknowledgement, a credential-shaped transcript, an off switch, or a writer,
 // side or Board chat; the hourly cap, 429 retry, timeout, second-run slice,
-// status without the key, and journal expiry with and without promotion.
+// status without the key, and journal expiry (only while capture has a model).
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -269,6 +269,7 @@ describe("memory capture after a settled run", () => {
       sessionId: "fake:abcd-1234-5678-90ef",
       title: "Store lock chat",
       workspace: { path: "/nonexistent-awui-capture-project" },
+      secretValues: () => [],
       snapshot: () => ({
         items: [
           { kind: "user", id: "u1", text: "Please record how the memory book store lock is held." },
@@ -341,6 +342,34 @@ describe("memory capture after a settled run", () => {
     const conversation = prompt.slice(prompt.indexOf("<conversation>"), prompt.indexOf("</conversation>"));
     expect(conversation).toContain("Second run");
     expect(conversation).not.toContain("First run");
+    await model.close();
+  });
+
+  it("a chat whose marked item is gone (an edited prompt), or resumed with old history, sends its newest turn only", async () => {
+    const model = await fakeModel();
+    model.answer = modelReply({ ops: [], journal: null });
+    const o = await open({ yaml: (book) => captureConfig(model.url).replace("__BOOK__", JSON.stringify(book)) });
+    const items = (n: number) => [
+      { kind: "user", id: `old-${n}`, text: "An old prompt from before, long enough to capture." },
+      { kind: "assistant", id: `olda-${n}`, text: "old answer", thinking: "", streaming: false },
+      { kind: "user", id: `u-${n}`, text: `Newest prompt number ${n}, long enough to capture.` },
+      { kind: "assistant", id: `a-${n}`, text: "new answer", thinking: "", streaming: false },
+    ];
+    for (const n of [1, 2]) {
+      o.app.app.locals.captureQueue.noteSettled({ chatId: "edited", sessionId: "fake:abcd-1234", title: "t", workspace: { path: "/nonexistent-awui-capture-project" }, secretValues: () => [], snapshot: () => ({ items: items(n) }) });
+      await waitUntil(() => model.requests.length === n);
+      expect(model.requests[n - 1]?.body).toContain(`Newest prompt number ${n}`);
+      expect(model.requests[n - 1]?.body).not.toContain("An old prompt from before");
+    }
+    await model.close();
+  });
+
+  it("a refused key is a failure in the status, not an empty answer", async () => {
+    const model = await fakeModel();
+    model.replies.push({ status: 401, body: "{}" });
+    const o = await open({ yaml: (book) => captureConfig(model.url).replace("__BOOK__", JSON.stringify(book)) });
+    await say(o, "This is a long enough user message to be captured with a bad key.");
+    expect((await waitStatus(o, (c) => c.last !== undefined)).last).toMatchObject({ outcome: "failed", detail: "The capture model answered HTTP 401." });
     await model.close();
   });
 
@@ -449,6 +478,7 @@ describe("memory capture after a settled run", () => {
       sessionId: "fake:abcd-1234-5678-90ef",
       title: "go ahead",
       workspace: { path: "/nonexistent-awui-capture-project" },
+      secretValues: () => [],
       snapshot: () => ({
         items: [
           { kind: "user", id: "u1", text: "go ahead" },
@@ -516,7 +546,7 @@ describe("memory capture after a settled run", () => {
 describe("journal expiry", () => {
   const NON_SCRATCH = "/nonexistent-awui-expiry-project";
 
-  it("without a model, old digests are dropped on the first recall for a project", async () => {
+  it("without a model, old digests stay: memory alone never deletes what Pi wrote", async () => {
     const book = copyBookFixture("awui-expiry-book-");
     const journalPath = path.join(book, "projects/machine/journal.md");
     mkdirSync(path.join(book, "projects/machine"), { recursive: true });
@@ -524,13 +554,9 @@ describe("journal expiry", () => {
     const o = await open({ yaml: () => `memory:\n  enabled: true\n  dir: ${JSON.stringify(book)}\n`, bookFixture: book });
     const memory = o.app.manager.memory;
     expect(memory).toBeTruthy();
-    // A non-scratch folder gives the project id "machine"; recall triggers the expiry pass once.
     memory?.recallFor("which palette do I like", { cwd: NON_SCRATCH, nativeId: null });
-    await waitUntil(() => !readFileSync(journalPath, "utf8").includes("Old session"));
-    expect(readFileSync(journalPath, "utf8")).not.toContain("Old session");
-    // A change entry makes the expiry undoable too.
-    const changes = (await o.a.get("/api/memory/changes").expect(200)).body.changes as Array<{ rel: string; note: string; undone: boolean }>;
-    expect(changes.some((c) => c.rel === "projects/machine/journal.md" && c.note.includes("expired 1"))).toBe(true);
+    // The pass starts and drops within the call when it runs at all, so nothing is left to wait for.
+    expect(readFileSync(journalPath, "utf8")).toContain("Old session");
   });
 
   it("with a model, promotion runs first and a failed promotion keeps the digests", async () => {
@@ -554,10 +580,14 @@ describe("journal expiry", () => {
     await t?.close();
     t = null;
     const o2 = await open({ yaml: (b) => captureConfig(second.url).replace("__BOOK__", JSON.stringify(b)), bookFixture: book });
+    // A non-scratch folder gives the project id "machine"; recall triggers the expiry pass once.
     o2.app.manager.memory?.recallFor("which palette do I like", { cwd: NON_SCRATCH, nativeId: null });
     await waitUntil(() => !readFileSync(journalPath, "utf8").includes("Old session"));
     const decisions = readFileSync(path.join(book, "projects/machine/decisions.md"), "utf8");
     expect(decisions).toContain("Keep the verify step.");
+    // A change entry makes the expiry undoable too.
+    const changes = (await o2.a.get("/api/memory/changes").expect(200)).body.changes as Array<{ rel: string; note: string; undone: boolean }>;
+    expect(changes.some((c) => c.rel === "projects/machine/journal.md" && c.note.includes("expired 1"))).toBe(true);
     await second.close();
   });
 });

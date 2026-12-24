@@ -13,7 +13,7 @@ import { captureChapters, capturePrompt, digestTitle, expiredDigests, promotePro
 import { looksSecret } from "./privacy.js";
 import { captureConfigOf, captureUnavailableReason, CaptureModelError, completeCapture, type CaptureFetch, type MemoryCaptureConfig } from "./model.js";
 import type { BookService } from "./service.js";
-import { today, type Op } from "./text.js";
+import { today } from "./text.js";
 
 export interface CaptureQueueOptions {
   book: BookService;
@@ -21,6 +21,8 @@ export interface CaptureQueueOptions {
   config: () => UserConfig | undefined;
   /** The server's environment, for memory.capture.api_key_env. */
   env: NodeJS.ProcessEnv;
+  /** Whether the text holds a secret this server knows by value (a chat's typed secret, its environment's keys). */
+  knowsSecret?: (text: string, chat: Chat) => boolean;
   fetchImpl?: CaptureFetch;
   now?: () => number;
   /** The per-call timeout; tests shorten it. Default 60 s. */
@@ -31,6 +33,7 @@ export interface CaptureQueueOptions {
 }
 
 interface CaptureWork {
+  chat: Chat;
   chatId: string;
   cwd: string;
   items: ChatItem[];
@@ -87,6 +90,14 @@ export class CaptureQueue {
     while (this.calls.length && (this.calls[0] ?? 0) < cutoff) this.calls.shift();
   }
 
+  /** Take one call from the hourly budget; false when it is used up. */
+  private spend(config: MemoryCaptureConfig): boolean {
+    this.pruneCalls();
+    if (this.calls.length >= config.maxPerHour) return false;
+    this.calls.push(this.now());
+    return true;
+  }
+
   /** The status route's capture block: availability, the hourly count, and the last outcome. No key. */
   status(): MemoryCaptureStatus {
     const memoryOn = this.options.book.enabled();
@@ -124,6 +135,7 @@ export class CaptureQueue {
     const snapshot = chat.snapshot();
     const sid = shortSid(chat.sessionId ?? chat.chatId);
     const work: CaptureWork = {
+      chat,
       chatId: chat.chatId,
       cwd: chat.workspace.path,
       items: snapshot.items.map((item) => ({ ...item })),
@@ -146,14 +158,14 @@ export class CaptureQueue {
     });
   }
 
-  /** The items added since the chat's last capture (all of them on the first), bounded in memory. */
+  /**
+   * The items added since the chat's last capture. With no mark in the list (the first capture, a resumed chat's
+   * old history, an edited prompt that dropped the marked item) that is the newest prompt and what followed it.
+   */
   private newItems(work: CaptureWork): ChatItem[] {
     const mark = this.marks.get(work.chatId);
-    let start = 0;
-    if (mark !== undefined) {
-      const at = work.items.findIndex((item) => item.id === mark);
-      start = at >= 0 ? at + 1 : work.items.length;
-    }
+    const at = mark === undefined ? -1 : work.items.findIndex((item) => item.id === mark);
+    const start = at >= 0 ? at + 1 : Math.max(work.items.findLastIndex((item) => item.kind === "user" && !item.interjected), 0);
     const slice = work.items.slice(start);
     const lastId = slice.at(-1)?.id;
     if (lastId !== undefined) {
@@ -176,13 +188,8 @@ export class CaptureQueue {
       this.skip(config.model, "The run was only an acknowledgement, so there was nothing to capture.");
       return;
     }
-    if (looksSecret(transcript.text)) {
+    if (looksSecret(transcript.text) || (config.apiKey && transcript.text.includes(config.apiKey)) || this.options.knowsSecret?.(transcript.text, work.chat)) {
       this.skip(config.model, "The transcript looks like a credential, so nothing was sent.");
-      return;
-    }
-    this.pruneCalls();
-    if (this.calls.length >= config.maxPerHour) {
-      this.skip(config.model, `The hourly capture limit (${config.maxPerHour}) was reached.`);
       return;
     }
 
@@ -191,10 +198,15 @@ export class CaptureQueue {
       this.limiter.release();
       return;
     }
+    // Counted after the wait, so chats that queued together cannot pass the cap together.
+    if (!this.spend(config)) {
+      this.limiter.release();
+      this.skip(config.model, `The hourly capture limit (${config.maxPerHour}) was reached.`);
+      return;
+    }
     const controller = new AbortController();
     this.controllers.add(controller);
     const counted = config;
-    this.calls.push(this.now());
     try {
       const access = this.options.book.captureAccess(work.cwd);
       if (!access) return;
@@ -256,61 +268,46 @@ export class CaptureQueue {
   }
 
   /**
-   * Expire one project's old journal digests, once per server start: promote
-   * lasting facts first when capture has a model, then drop the rest. A failed
-   * promotion keeps the digests for the next start.
+   * Expire one project's old journal digests, once per server start: promote lasting facts, then drop the rest.
+   * Only while capture is on and usable: memory alone must never delete digests the person's own Pi wrote.
    */
   expireOnce(project: string): void {
-    if (!project || this.disposed) return;
-    if (this.expired.has(project)) return;
-    if (!this.options.book.enabled()) return;
+    if (!project || this.disposed || this.expired.has(project)) return;
+    if (captureUnavailableReason(this.config(), this.options.book.enabled()) !== null) return;
     this.expired.add(project);
     void this.expireProject(project).catch((error: unknown) => {
       this.log(`memory expiry: ${error instanceof Error ? error.message : String(error)}`);
     });
   }
 
-  /** Run the expiry pass for one project now (also used by tests). */
-  async expireProject(project: string, signal?: AbortSignal): Promise<{ expired: number; promoted: number }> {
+  /** One expiry pass. A failed promotion keeps the digests for the next start. */
+  private async expireProject(project: string): Promise<void> {
     const config = this.config();
-    const ttlDays = config.ttlDays;
-    if (!ttlDays || !project) return { expired: 0, promoted: 0 };
     const store = this.options.book.captureStore();
-    if (!store) return { expired: 0, promoted: 0 };
+    if (!config.ttlDays || !store) return;
     const now = new Date(this.now());
-    const due = expiredDigests(store.book.journal(project), ttlDays, now);
-    if (!due.length) return { expired: 0, promoted: 0 };
-    const available = captureUnavailableReason(config, this.options.book.enabled()) === null;
-    let promoted = 0;
-    if (available) {
-      const controller = new AbortController();
-      const onAbort = () => controller.abort();
-      signal?.addEventListener("abort", onAbort, { once: true });
-      this.controllers.add(controller);
-      try {
-        const built = promotePrompt({ chapters: promotionChapters(store.book, project), entries: due });
-        const delay = this.options.retryDelayMs;
-        const answer = await completeCapture({
-          config,
-          system: built.system,
-          prompt: built.prompt,
-          signal: controller.signal,
-          ...(this.options.timeoutMs !== undefined ? { timeoutMs: this.options.timeoutMs } : {}),
-          ...(delay !== undefined ? { retryDelayMs: delay } : {}),
-          ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
-        });
-        const ops = readPromotion(answer.text);
-        const applied = store.applyCapture({ project, ops: ops as Op[], date: today() }).applied;
-        promoted = applied.filter((a) => a.ok).length;
-        if (applied.some((a) => !a.ok && a.note !== "already recorded")) throw new Error("journal promotion incomplete; retained for retry");
-      } finally {
-        this.controllers.delete(controller);
-        signal?.removeEventListener("abort", onAbort);
-      }
+    const due = expiredDigests(store.book.journal(project), config.ttlDays, now);
+    if (!due.length || !this.spend(config)) return;
+    const controller = new AbortController();
+    this.controllers.add(controller);
+    try {
+      const built = promotePrompt({ chapters: promotionChapters(store.book, project), entries: due });
+      const answer = await completeCapture({
+        config,
+        system: built.system,
+        prompt: built.prompt,
+        signal: controller.signal,
+        ...(this.options.timeoutMs !== undefined ? { timeoutMs: this.options.timeoutMs } : {}),
+        ...(this.options.retryDelayMs !== undefined ? { retryDelayMs: this.options.retryDelayMs } : {}),
+        ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
+      });
+      if (this.disposed || captureUnavailableReason(this.config(), this.options.book.enabled()) !== null) return;
+      const { applied } = store.applyCapture({ project, ops: readPromotion(answer.text), date: today() });
+      if (applied.some((a) => !a.ok && a.note !== "already recorded")) throw new Error("journal promotion incomplete; retained for retry");
+      if (store.expireJournal(project, config.ttlDays, { now, expect: due }).conflict) throw new Error("journal changed during promotion; retained for retry");
+    } finally {
+      this.controllers.delete(controller);
     }
-    const dropped = store.expireJournal(project, ttlDays, { now, ...(available ? { expect: due } : {}) });
-    if (dropped.conflict) throw new Error("journal changed during promotion; retained for retry");
-    return { expired: dropped.expired, promoted };
   }
 
   /** Abort what runs and stop starting new work (server shutdown). */
@@ -333,6 +330,3 @@ function firstUserText(items: ChatItem[]): string {
   }
   return "";
 }
-
-// Re-exported for callers that only need the config type.
-export type { MemoryCaptureConfig };
