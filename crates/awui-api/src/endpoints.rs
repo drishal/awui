@@ -391,6 +391,25 @@ pub fn edit_chat_plan(chat_id: &str, action: Option<&str>, body: &Value) -> Resu
     pub fn reset_member(room_id: &str, member_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/members/{}/reset", path_segment(room_id), path_segment(member_id)), &json!({})) }
     /// The room's Markdown transcript (`GET /api/rooms/:id/export`, text/markdown).
     pub fn room_export(room_id: &str) -> Req { Req::get(format!("/api/rooms/{}/export", path_segment(room_id))) }
+/// The shared memory book's live status, project id, listing, chapter text, changes and edits.
+pub fn memory_status() -> Req { Req::get("/api/memory/status") }
+pub fn memory_project(chat: Option<&str>, workspace: Option<&str>) -> Req {
+    let mut req = Req::get("/api/memory/project");
+    if let Some(chat) = chat.filter(|id| !id.is_empty()) { req = req.with_query("chatId", chat); }
+    if let Some(workspace) = workspace.filter(|id| !id.is_empty()) { req = req.with_query("workspaceId", workspace); }
+    req
+}
+pub fn memory_list(scope: Option<&str>, project: Option<&str>, query: Option<&str>) -> Req {
+    let mut req = Req::get("/api/memory");
+    if let Some(scope) = scope.filter(|value| !value.is_empty()) { req = req.with_query("scope", scope); }
+    if let Some(project) = project.filter(|value| !value.is_empty()) { req = req.with_query("project", project); }
+    if let Some(query) = query.filter(|value| !value.is_empty()) { req = req.with_query("query", query); }
+    req
+}
+pub fn memory_chapter(rel: &str) -> Req { Req::get("/api/memory/chapter").with_query("rel", rel) }
+pub fn memory_changes() -> Req { Req::get("/api/memory/changes") }
+pub fn memory_note(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/memory/notes", body) }
+pub fn memory_undo(id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/memory/changes/{}/undo", path_segment(id)), &json!({})) }
 /// A parent's side chats, newest use first. Opening one is a separate, write-side operation.
 pub fn routines() -> Req { Req::get("/api/routines") }
 pub fn routine_runs(limit: u32) -> Req { Req::get("/api/routines/runs").with_query("limit", limit.to_string()) }

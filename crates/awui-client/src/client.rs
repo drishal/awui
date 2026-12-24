@@ -447,6 +447,15 @@ impl Client {
     pub fn save_about_you(&self, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::save_about_you(&body)?, None)) }
     pub fn harness_models_raw(&self, harness_id: &str, workspace_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::harness_models_raw(harness_id, workspace_id), None)) }
 
+    /// The shared memory book's status, project id, listing, chapter text, changes, note edit and undo.
+    pub fn memory_status(&self) -> Result<api::memory::MemoryStatus, ClientError> { self.decode(self.execute(api::endpoints::memory_status(), None)) }
+    pub fn memory_project(&self, chat: Option<&str>, workspace: Option<&str>) -> Result<api::memory::MemoryProject, ClientError> { self.decode(self.execute(api::endpoints::memory_project(chat, workspace), None)) }
+    pub fn memory_list(&self, scope: Option<&str>, project: Option<&str>, query: Option<&str>) -> Result<api::memory::MemoryList, ClientError> { self.decode(self.execute(api::endpoints::memory_list(scope, project, query), None)) }
+    pub fn memory_chapter(&self, rel: &str) -> Result<api::memory::MemoryChapterText, ClientError> { self.decode(self.execute(api::endpoints::memory_chapter(rel), None)) }
+    pub fn memory_changes(&self) -> Result<api::memory::MemoryChanges, ClientError> { self.decode(self.execute(api::endpoints::memory_changes(), None)) }
+    pub fn memory_note(&self, body: &Value) -> Result<api::memory::MemoryNoteResult, ClientError> { self.decode(self.execute(api::endpoints::memory_note(body)?, None)) }
+    pub fn memory_undo(&self, id: &str) -> Result<api::memory::MemoryUndoResult, ClientError> { self.decode(self.execute(api::endpoints::memory_undo(id)?, None)) }
+
     pub fn routines(&self) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::routines(), None)) }
     pub fn routine_runs(&self, limit: u32) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::routine_runs(limit), None)) }
     pub fn put_routine(&self, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::save_routine(&body)?, None)) }

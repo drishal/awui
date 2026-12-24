@@ -196,3 +196,5 @@ pub mod terminal_limits;
 pub mod desktop;
 pub mod qr;
 pub mod suggestion;
+
+pub mod memory_view;

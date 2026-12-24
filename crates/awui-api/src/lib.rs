@@ -6,6 +6,7 @@
 pub mod endpoints;
 pub mod project_icon;
 pub mod worktree;
+pub mod memory;
 pub mod invite;
 pub mod computers;
 pub mod mcp_inventory;
@@ -25,6 +26,7 @@ mod work;
 mod voice;
 pub use voice::*;
 
+pub use memory::*;
 pub use computers::*;
 pub use pr::*;
 pub use start::{BrowseResult, DefaultModel, DirEntry, ModelCatalog};
