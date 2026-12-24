@@ -2,7 +2,7 @@
 //! Sessions are created on the first prompt, not on opening a chat. All model
 //! catalogs, roles, events and transcripts come from OpenCode itself.
 use std::io::BufRead;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
@@ -13,7 +13,7 @@ use crate::opencode_updates as updates;
 use crate::types::{Adapter, Capabilities, HarnessEvent, HarnessStatus, LiveChat, NoticeLevel, SessionRow, TodoItem};
 
 #[derive(Clone)]
-struct Connection { child: Arc<Mutex<Option<Child>>>, base: http::Base, password: String }
+struct Connection { child: Arc<Mutex<Option<Arc<awui_core::process::OwnedChild>>>>, base: http::Base, password: String }
 impl Connection {
     fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
         let request = match body { Some(body) => http::Request::json(body.to_string()), None => http::Request::default() }.basic("opencode", &self.password);
@@ -218,11 +218,9 @@ impl Server {
         if let Ok(slot)=self.connection.lock()
             && let Some(connection)=slot.as_ref()
             && let Ok(mut child)=connection.child.lock()
-            && let Some(child)=child.as_mut()
+            && let Some(child)=child.take()
         {
-            // A child that already exited (a restart, a kill) is only waited on, never signalled.
-            if matches!(child.try_wait(), Ok(None)) { let _=child.kill(); }
-            let _=child.wait();
+            child.terminate();
         }
     }
     fn note_session(self: &Arc<Self>, session_id: &str, rules: Option<Vec<Value>>) {
@@ -315,10 +313,10 @@ impl Server {
         let failed = |why: Option<String>| if let Ok(mut held) = self.failure.lock() { *held = why; };
         failed(None);
         self.note_start();
-        let mut child = awui_core::process::spawn_kept(command).inspect_err(|error| failed(Some(error.to_string()))).ok()?;
+        let child = Arc::new(awui_core::process::OwnedChild::spawn(command).inspect_err(|error| failed(Some(error.to_string()))).ok()?);
         // Read for as long as the server runs, which outlives every chat.
-        let stderr = child.stderr.take().map(crate::stderr_tail::StderrTail::follow).unwrap_or_default();
-        let mut stdout = child.stdout.take()?;
+        let stderr = child.take_stderr().map(crate::stderr_tail::StderrTail::follow).unwrap_or_default();
+        let mut stdout = child.take_stdout()?;
         let (reported, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let reader = std::io::BufReader::new(&mut stdout);
@@ -331,15 +329,13 @@ impl Server {
         let url = match receiver.recv_timeout(std::time::Duration::from_secs(20)).ok() {
             Some(url) => url,
             None => {
-                let mut child = child;
-                let _ = child.kill(); let _ = child.wait();
+                child.terminate();
                 failed(stderr.reason(crate::stderr_tail::GRACE));
                 return None;
             }
         };
         let Some(base) = http::parse_base(&url).ok() else {
-            let mut child = child;
-            let _ = child.kill(); let _ = child.wait();
+            child.terminate();
             return None;
         };
         let connection = Connection { child: Arc::new(Mutex::new(Some(child))), base, password };
@@ -376,7 +372,13 @@ fn poll_catalog(connection:&Connection,cwd:&str,within:std::time::Duration)->Res
 }
 fn wait_catalog(connection:&Connection, cwd:&str)->Option<Value> { poll_catalog(connection,cwd,std::time::Duration::from_secs(25)).ok() }
 
+impl OpenCodeAdapter {
+    /// Stop the owned shared server, if this adapter owns one.
+    pub fn shutdown_server(&self) { self.server.shutdown(); }
+}
+
 impl Adapter for OpenCodeAdapter {
+    fn shutdown_shared(&self) { self.server.shutdown(); }
     fn id(&self) -> &str { &self.id }
     fn display_name(&self) -> &str { &self.display_name }
     fn capabilities(&self) -> Capabilities {
@@ -1497,6 +1499,33 @@ mod tests {
     }
     fn answered(chat:&crate::chats::Chat,text:&str)->bool { chat.items().iter().any(|item|item.get("text").and_then(Value::as_str)==Some(text)) }
     fn done_with(chat:&crate::chats::Chat,text:&str)->bool { chat.status()==crate::chats::Status::Idle && answered(chat,text) }
+
+    #[test]
+    fn reconcile_turn_keeps_a_turn_open_while_the_server_reports_it_running() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let bytes = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..bytes]);
+            assert!(request.starts_with("GET /api/session/active"), "{request}");
+            // OpenCode answers an object keyed by session id, not a list.
+            let body = json!({"data":{"ses_running":{"type":"running"}}}).to_string();
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+        });
+        let connection = Connection { child: Arc::new(Mutex::new(None)), base: http::parse_base(&format!("http://{address}")).unwrap(), password: "key".into() };
+        let (events, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let shared = Arc::new(ChatState {
+            server:Arc::new(Server::default()),
+            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_running".into()),creating:Mutex::new(false),ready:Notify::new(),events:events.clone(),tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(Vec::new()),tokens:Mutex::new(0),usage:Default::default(),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream:Attached::default(),turn_open:std::sync::atomic::AtomicBool::new(true),answered:Mutex::new(String::new()),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
+        });
+        reconcile_turn(&shared, &connection);
+        worker.join().unwrap();
+        assert!(shared.turn_open.load(std::sync::atomic::Ordering::SeqCst), "the turn stays open while OpenCode reports the session running");
+        assert!(receiver.try_recv().is_err(), "no premature settle was sent");
+    }
 
     #[test] fn parent_and_child_sessions_have_distinct_events() {
         let source=Arc::new(ChatState {

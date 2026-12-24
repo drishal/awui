@@ -5,7 +5,8 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use awui_core::process::OwnedChild;
 use std::sync::{Arc, Condvar, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -36,7 +37,7 @@ pub(crate) struct Answers {
 /// A child plus the answer table filled by its reader thread.
 pub struct PiRpc {
     stdin: Mutex<Option<ChildStdin>>,
-    pub(crate) child: Mutex<Option<Child>>,
+    pub(crate) child: Mutex<Option<Arc<OwnedChild>>>,
     pub(crate) answers: Arc<(Mutex<Answers>, Condvar)>,
     next_id: AtomicU64,
     /// What the child says beside its protocol: why it died, and never the server's own log.
@@ -48,10 +49,10 @@ impl PiRpc {
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd).env_clear().envs(env.iter().cloned());
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = awui_core::process::spawn_kept(command)?;
-        let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("pi child has no stdout"))?;
-        let stdin = child.stdin.take();
-        let stderr = child.stderr.take().map(StderrTail::follow).unwrap_or_default();
+        let child = Arc::new(OwnedChild::spawn(command)?);
+        let stdout = child.take_stdout().ok_or_else(|| std::io::Error::other("pi child has no stdout"))?;
+        let stdin = child.take_stdin();
+        let stderr = child.take_stderr().map(StderrTail::follow).unwrap_or_default();
         Ok((Arc::new(Self {
             stdin: Mutex::new(stdin),
             child: Mutex::new(Some(child)),
@@ -67,14 +68,14 @@ impl PiRpc {
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd).env_clear().envs(env.iter().cloned());
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = awui_core::process::spawn_kept(command).map_err(|error| error.to_string())?;
-        let stdout = child.stdout.take().ok_or_else(|| "the child has no stdout".to_string())?;
-        let stdin = child.stdin.take();
-        let stderr = child.stderr.take().map(StderrTail::follow).unwrap_or_default();
+        let child = Arc::new(OwnedChild::spawn(command).map_err(|error| error.to_string())?);
+        let stdout = child.take_stdout().ok_or_else(|| "the child has no stdout".to_string())?;
+        let stdin = child.take_stdin();
+        let stderr = child.take_stderr().map(StderrTail::follow).unwrap_or_default();
         let mut current = self.child.lock().map_err(|_| "the child is poisoned".to_string())?;
         // `kill` marks the chat closed before it takes this lock, so one of the two always ends the new child.
-        if self.is_closed() { let _ = child.kill(); let _ = child.wait(); return Err("pi is not running".to_string()) }
-        if let Some(mut old) = current.replace(child) { let _ = old.kill(); let _ = old.wait(); }
+        if self.is_closed() { child.terminate(); return Err("pi is not running".to_string()) }
+        if let Some(old) = current.replace(child) { old.terminate(); }
         if let Ok(mut held) = self.stdin.lock() { *held = stdin; }
         if let Ok(mut held) = self.stderr.lock() { *held = stderr; }
         if let Ok(mut answers) = self.answers.0.lock() { answers.done.clear(); answers.ended = false; }
@@ -144,9 +145,7 @@ impl PiRpc {
     /// The shell-like status once the child is reaped, or "its output closed" when the pipe ended while the
     /// process still runs.
     fn exit_status(&self) -> String {
-        if let Ok(mut child) = self.child.lock()
-            && let Some(child) = child.as_mut()
-            && let Ok(Some(status)) = child.try_wait()
+        if let Some(status) = self.child.lock().ok().and_then(|child| child.as_ref().and_then(|child| child.try_wait().ok().flatten()))
         {
             if let Some(code) = status.code() { return format!("exit status {code}") }
             #[cfg(unix)] {
@@ -165,7 +164,7 @@ impl PiRpc {
         if let Ok(mut answers) = lock.lock() { answers.closed = true; }
         wake.notify_all();
         let child = self.child.lock().ok().and_then(|mut child| child.take());
-        if let Some(mut child) = child { let _ = child.kill(); let _ = child.wait(); }
+        if let Some(child) = child { child.terminate(); }
     }
 }
 

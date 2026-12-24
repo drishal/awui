@@ -300,7 +300,23 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         // Preserve the person's interrupted intent before this process loses its
         // harness children. No harness is opened here; the next explicit open decides.
         awui_http::resume_intents::record_shutdown(&task_app_state,now_ms() as f64);
+        // Stop admission, then dispose chats on blocking workers so their owned process groups
+        // drain concurrently. The shared OpenCode server and web tools go after.
+        let chats: Vec<_> = task_app_state.chats().list();
+        let state_for_chats = task_app_state.clone();
+        let dispose_chats = async move {
+            let handles: Vec<_> = chats.into_iter().map(|chat| {
+                let chats = state_for_chats.chats().clone();
+                tokio::task::spawn_blocking(move || {
+                    chat.dispose("Server shutting down");
+                    chats.remove(&chat.chat_id);
+                })
+            }).collect();
+            for handle in handles { let _ = handle.await; }
+            shutdown_adapters(&state_for_chats);
+        };
         let teardown = async {
+            dispose_chats.await;
             if let Some(computers) = task_app_state.computers() { computers.drain().await; }
             // A shell that ignored the hang-up still gets its SIGKILL: wait out the
             // grace, never a hung timer, before the process leaves.
@@ -315,6 +331,11 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         result.map_err(|error| ServeError::new(format!("awui: server stopped: {error}")))
     });
     Ok(Server { address, app_state, stop, task: Some(task) })
+}
+
+/// Release owned shared harness processes (the OpenCode server's child) before the process exits.
+fn shutdown_adapters(state: &awui_http::app::AppState) {
+    for adapter in state.adapters() { adapter.shutdown_shared(); }
 }
 
 async fn prepare_state_dir(dir: &Path) -> std::io::Result<()> {

@@ -1654,7 +1654,7 @@ struct StdioLink {
     /// stop releases a reader waiting on it. The chat's open completes only after this.
     ready: Arc<(Mutex<bool>, Condvar)>,
     stdin: Mutex<Option<std::process::ChildStdin>>,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<std::sync::Arc<awui_core::process::OwnedChild>>>,
     calls: Arc<StdioCalls>,
     exited: AtomicBool,
     next_id: AtomicU64,
@@ -1676,12 +1676,12 @@ impl StdioLink {
     fn spawn(program: &str, args: &[String], cwd: &Path, env: &[(String, String)], chat: Arc<HermesChat>) -> Result<Arc<StdioLink>, String> {
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd).envs(env.iter().cloned()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = awui_core::process::spawn_kept(command).map_err(|error| format!("could not start hermes ({error})"))?;
-        let stdout = child.stdout.take().ok_or_else(|| "hermes child has no stdout".to_string())?;
-        let stderr = child.stderr.take().map(StderrTail::follow).unwrap_or_default();
+        let child = std::sync::Arc::new(awui_core::process::OwnedChild::spawn(command).map_err(|error| format!("could not start hermes ({error})"))?);
+        let stdout = child.take_stdout().ok_or_else(|| "hermes child has no stdout".to_string())?;
+        let stderr = child.take_stderr().map(StderrTail::follow).unwrap_or_default();
         let link = Arc::new(StdioLink {
             ready: Arc::new((Mutex::new(false), Condvar::new())),
-            stdin: Mutex::new(child.stdin.take()),
+            stdin: Mutex::new(child.take_stdin()),
             child: Mutex::new(Some(child)),
             calls: Arc::new(StdioCalls::default()),
             exited: AtomicBool::new(false),
@@ -1814,10 +1814,9 @@ impl Link for StdioLink {
     fn kill(&self) {
         if self.exited.swap(true, Ordering::SeqCst) { return }
         if let Ok(mut guard) = self.child.lock()
-            && let Some(mut child) = guard.take()
+            && let Some(child) = guard.take()
         {
-            let _ = child.kill();
-            let _ = child.wait();
+            child.terminate();
         }
         if let Ok(exits) = self.exits.lock() {
             for listener in exits.iter() { listener("hermes detached".to_string()) }
