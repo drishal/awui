@@ -1,4 +1,4 @@
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 // Sidebar rows keep one pitch: 36px, or 54px with a subline on a fine pointer. A two-line title takes
 // the full row; the right end of its subline holds the age, which fades out on hover
 // for the ⋯ that takes its place, so the title never changes width under the pointer.
@@ -6,24 +6,18 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 // Unread is title weight, never an accent dot; section rows do not repeat their section's
 // state word. A project group states a common branch on its head, not on every child.
 //
-// Compact keeps one 28px line: the title (flex 1 1 auto, never below 96px), the project's name as a suffix
-// of at most 56px, and a stable age slot that hover trades for the ⋯. The title takes every spare pixel and
-// the suffix yields first; the suffix holds one fact, so beside a state the agent set the project's name is
-// not drawn at any width, and under a 224px rail it goes altogether, while a branch or the state stays. The
-// tests below measure the contract.
+// Compact keeps one 28px line: the title and its age, a project badge only where the project changes from the
+// row above, quiet marks for a finished or running chat, and days that fold. Everything else a row knows is
+// in its hover card and its accessible name.
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { chooseHarness, newChat, send, sendAndWait, showAllProjects, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
 
 /** Longer than the row can hold: the title must be cut, not wrapped. */
 const LONG_TITLE =
   "a session title long enough to want a third line in the two-hundred-pixel sidebar rail, which it must not take, because one line is the whole rhythm of this list";
-
-/** A stubbed status's width inside a compact suffix before the project stopped being drawn beside it (measured
- *  at 57f5405f): the project kept its 24px floor and the sentence gave way around it. The fact is wider now. */
-const WAS_FACT_WIDTH: Record<number, number> = { 236: 10.7, 292: 62.9, 340: 62.9 };
 
 const sidebar = (page: Page) => page.getByRole("complementary", { name: "Sessions" });
 const row = (page: Page, title: string) => sidebar(page).locator(".session-item", { hasText: title });
@@ -506,343 +500,161 @@ test.describe("on touch", () => {
   });
 });
 
-// The other look a page can choose (config.yml's `sidebar_style: compact`): the tight rows older versions
-// drew. The suite's own server has no settings folder, so the attribute is set on <html> here, which is
-// exactly what App.tsx does from the setting; saving the setting from the dialog gets its own server.
+// The other look a page can choose (config.yml's `sidebar_style: compact`): one line per chat. The suite's own
+// server has no settings folder, so the attribute is set on <html> here, which is exactly what App.tsx does
+// from the setting; saving the setting from the dialog gets its own server.
 test.describe("the compact rows", () => {
-  test("compact is 28px and one line, with the project as a suffix after the title", async ({ page }) => {
+  const compactOn = (page: Page) => page.evaluate(() => document.documentElement.setAttribute("data-sidebar", "compact"));
+
+  /** A chat in a folder of its own under the workspace root, made through the API. */
+  async function chatIn(request: APIRequestContext, folder: string, text: string): Promise<void> {
+    const dir = path.join(process.env.AWUI_E2E_ROOT as string, folder);
+    mkdirSync(dir, { recursive: true });
+    const ws = (await (await request.post("/api/workspaces/open", { data: { path: dir } })).json()) as { id: string };
+    const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
+    await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text, mode: "normal" } });
+  }
+
+  test("a row is one 28px line of its title and age, and the rest stays in its name", async ({ page, request }) => {
+    await chatIn(request, "compact-line", "compact row one");
+    await chatIn(request, "compact-line", LONG_TITLE);
     await signInAndOpen(page);
-    await newChat(page);
-    await sendAndWait(page, "compact row one");
-
+    await showSidebar(page);
     const item = row(page, "compact row one").first();
-    await page.evaluate(() => document.documentElement.setAttribute("data-sidebar", "compact"));
-    await expect(page.locator("html")).toHaveAttribute("data-sidebar", "compact");
+    await expect(item).toBeVisible();
+    await compactOn(page);
+    // Both runs settle first: a settling row leaves Working for its day, 41px lower, and the hover below would
+    // then rest on whatever slid under the pointer.
+    await expect(sidebar(page).locator(".session-time.is-elapsed")).toHaveCount(0, { timeout: 15000 });
 
-    const box = (await item.boundingBox()) as { height: number } | null;
-    expect(Math.round((box as { height: number }).height), "a compact row is one 28px line").toBe(28);
+    await expect.poll(async () => Math.round((await item.boundingBox())!.height), "a compact row is one 28px line").toBe(28);
     expect((await lineOf(item.locator(".session"))).content, "compact draws no divider").toBe("none");
-    // The subline is a suffix on that line, not a second one: the title ends left of the project's name.
-    const placed = await item.evaluate((el) => {
-      const title = el.querySelector(".session-title")?.getBoundingClientRect();
-      const sub = el.querySelector(".session-sub-name")?.getBoundingClientRect();
-      return title && sub ? { titleBottom: title.bottom, subTop: sub.top, titleRight: title.right, subLeft: sub.left } : null;
-    });
-    expect(placed, "the row carries its project").not.toBeNull();
-    const suffix = placed as { titleBottom: number; subTop: number; titleRight: number; subLeft: number };
-    expect(suffix.subTop, "one line: the suffix starts on the title's own line").toBeLessThan(suffix.titleBottom);
-    expect(suffix.subLeft).toBeGreaterThanOrEqual(suffix.titleRight);
-    // The suffix is one bounded box: the project's name wears a 56px cap (a px cap, not a share of the line:
-    // a percentage cap on a content-sized track resolved to its floor, which cut "drishal-notes" and left
-    // 30px of dead column beside it).
-    const suffixBox = await item.locator(".session-sub-name").evaluate((el) => ({ width: el.getBoundingClientRect().width, max: getComputedStyle(el).maxWidth }));
-    expect(suffixBox.max, "the suffix's own cap").toBe("96px");
-    const projectCap = await item.locator(".session-sub-project").evaluate((el) => ({ max: getComputedStyle(el).maxWidth, width: el.getBoundingClientRect().width }));
-    expect(projectCap.max, "the project's name gives way at 56px").toBe("56px");
-    expect(projectCap.width).toBeLessThanOrEqual(56.5);
-    // The title keeps a sensible share of the line: at least 96px, and every spare pixel.
-    const titleWidth = await item.locator(".session-title").evaluate((el) => el.getBoundingClientRect().width);
-    expect(titleWidth, "the title's own floor").toBeGreaterThanOrEqual(95.5);
-    // A second row whose title is wider than the line: the suffix keeps one position, so the project names
-    // form a column beside the age. Hugging the title put a short row's suffix 98px left of a long one's.
-    await newChat(page);
-    await sendAndWait(page, "compact long row");
-    await send(page, `/rename ${LONG_TITLE}`);
-    // The row takes the new title when the list refreshes: measure the two once it is there.
+    // The project is not drawn as words, and is still said.
+    await expect(item.locator(".session-sub")).toHaveCount(0);
+    await expect(item.locator(".session")).toHaveAccessibleName(/compact-line/);
+
+    // Every row's age ends on one column at every rail width, and a long title stops before it.
     const long = row(page, "a session title long enough").first();
-    await expect(long).toBeVisible();
-    const rights = await page.evaluate(() =>
-      [...document.querySelectorAll(".flat-group .session-item")].flatMap((el) => {
-        const right = el.querySelector(".session-sub-name")?.getBoundingClientRect().right;
-        return right === undefined ? [] : [right];
-      }),
-    );
-    expect(rights.length, "both compact rows carry a suffix").toBeGreaterThanOrEqual(2);
-    expect(Math.max(...rights) - Math.min(...rights), "the suffix has one position").toBeLessThanOrEqual(0.5);
-    // The title gives way first, with its own ellipsis, left of the suffix.
-    const titleBox = await long.locator(".session-title").evaluate((el) => ({ client: el.clientWidth, scroll: el.scrollWidth }));
-    expect(titleBox.scroll, "the long title is cut, not wrapped").toBeGreaterThan(titleBox.client);
-    expect(await long.locator(".session-title").evaluate((el) => el.clientHeight), "one line").toBeLessThanOrEqual(19);
-    // The age at the line's end gets the same slot as ⋯ on hover, not a third column.
+    for (const width of [236, 292, 340]) {
+      await page.evaluate((w) => (document.querySelector(".app") as HTMLElement).style.setProperty("--sidebar-w", `${w}px`), width);
+      await expect.poll(() => sidebar(page).evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBe(width);
+      const edges = await sidebar(page).locator(".flat-group .session-slot").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right));
+      expect(Math.max(...edges) - Math.min(...edges), `one age column at ${width}px`).toBeLessThanOrEqual(0.5);
+      const cut = await long.evaluate((el) => {
+        const title = el.querySelector(".session-title") as HTMLElement;
+        return { over: title.scrollWidth - title.clientWidth, height: title.clientHeight, right: title.getBoundingClientRect().right, age: el.querySelector(".session-slot")!.getBoundingClientRect().left, fade: getComputedStyle(title).maskImage };
+      });
+      expect(cut.over, "the long title runs on").toBeGreaterThan(0);
+      expect(cut.height, "on one line").toBeLessThanOrEqual(19);
+      expect(cut.right, "and ends before the age").toBeLessThanOrEqual(cut.age);
+      expect(cut.fade, "fading out rather than ending in an ellipsis").toContain("gradient");
+    }
+
+    // The age and the ⋯ share one place.
     await item.locator(".session").hover();
     await expect(item.locator(".session-meta > .session-time")).toHaveCSS("opacity", "0", { timeout: 2000 });
     await expect(item.locator(".session-more")).toHaveCSS("opacity", "1");
-    // Off again is the separated look, whole: the setting only swaps rows.
+    // Off again is the separated look, whole.
     await page.evaluate(() => document.documentElement.removeAttribute("data-sidebar"));
-    const back = (await item.boundingBox()) as { height: number } | null;
-    expect(Math.round((back as { height: number }).height)).toBe(54);
+    await expect.poll(async () => Math.round((await item.boundingBox())!.height)).toBe(54);
   });
 
-  test("a long project's name is cut, and the title keeps its own 96px", async ({ page, request }) => {
-    // A folder whose name is wider than the suffix's 56px, on a 232px rail: the width where the grid this
-    // replaced gave the title exactly 96px and the suffix 44px of "drish…".
-    const root = process.env.AWUI_E2E_ROOT as string;
-    const folder = path.join(root, "drishal-notes-archive");
-    mkdirSync(folder, { recursive: true });
-    const ws = (await (await request.post("/api/workspaces/open", { data: { path: folder } })).json()) as { id: string };
-    const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
-    await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text: "a compact row out of a long project name", mode: "normal" } });
-    await page.addInitScript(() => window.localStorage.setItem("awui.sidebarWidth", JSON.stringify(232)));
+  test("a project's badge shows only where the project changes, centred on its row", async ({ page, request }) => {
+    await chatIn(request, "badge-first", "badge probe oldest");
+    await chatIn(request, "badge-second", "badge probe middle");
+    await chatIn(request, "badge-second", "badge probe newest");
     await signInAndOpen(page);
     await showSidebar(page);
-    await page.evaluate(() => document.documentElement.setAttribute("data-sidebar", "compact"));
-    const longRow = row(page, "a compact row out of a long project name").first();
-    await expect(longRow).toBeVisible();
-    const fit = await longRow.evaluate((el) => {
-      const title = el.querySelector(".session-title") as HTMLElement;
-      const project = el.querySelector(".session-sub-project") as HTMLElement;
-      return { title: title.getBoundingClientRect().width, project: project.getBoundingClientRect().width, projectScroll: project.scrollWidth };
-    });
-    // The project's name stops at 56px and ellipsises there; the title keeps its own 96px floor, so the title
-    // is never the part that gives way to fit a project name beside a full age.
-    expect(fit.project, "the project's name is cut at 56px").toBeLessThanOrEqual(56.5);
-    expect(fit.projectScroll, "a long project name ellipsises inside its box").toBeGreaterThan(fit.project);
-    expect(fit.title, "the title keeps its floor").toBeGreaterThanOrEqual(95.5);
-    await page.evaluate(() => document.documentElement.removeAttribute("data-sidebar"));
-  });
-
-  test("at the 236px floor the suffix yields, so every row's age keeps one column", async ({ page, request }) => {
-    // The narrowest rail a desktop resizer gives. A row whose project hit its 56px cap used to make the line
-    // wider than the body it sits in (189px inside 183), so its age sat 6px right of every other row's: the
-    // suffix has to give way to the age's column, not overflow past it.
-    const root = process.env.AWUI_E2E_ROOT as string;
-    const rows = [
-      { folder: "a-project-name-longer-than-the-suffix-cap", text: "a long-foldered row whose title wants the whole line at the narrowest rail" },
-      { folder: "rings", text: "a short-foldered row whose title wants the whole line at the narrowest rail" },
-    ];
-    for (const one of rows) {
-      const folder = path.join(root, one.folder);
-      mkdirSync(folder, { recursive: true });
-      const ws = (await (await request.post("/api/workspaces/open", { data: { path: folder } })).json()) as { id: string };
-      const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
-      await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text: one.text, mode: "normal" } });
-    }
-    await page.addInitScript(() => window.localStorage.setItem("awui.sidebarWidth", JSON.stringify(236)));
-    await signInAndOpen(page);
-    await showSidebar(page);
-    await page.evaluate(() => document.documentElement.setAttribute("data-sidebar", "compact"));
-    for (const one of rows) await expect(row(page, one.text.slice(0, 24)).first(), "the row is in the list").toBeVisible();
-    const measured = await page.evaluate(() =>
-      [...document.querySelectorAll(".session-item")]
-        .filter((el) => el.querySelector(".session-sub-project") !== null)
-        .map((el) => {
-          const body = el.querySelector(".session-body") as HTMLElement;
-          const slot = el.querySelector(".session-slot") as HTMLElement;
-          return { edge: Math.round(slot.getBoundingClientRect().right * 10) / 10, over: body.scrollWidth - body.clientWidth, put: el.querySelector(".session-sub-project")?.textContent ?? "" };
-        }),
+    await compactOn(page);
+    // Search narrows the list to the three, so another test's rows cannot stand between them.
+    await sidebar(page).getByRole("searchbox", { name: "Search sessions" }).fill("badge probe");
+    await expect(sidebar(page).locator(".flat-group .session-item")).toHaveCount(3);
+    const drawn = await sidebar(page).locator(".flat-group .session-item").evaluateAll((els) =>
+      els.map((el) => {
+        const badge = el.querySelector(".project-badge")?.getBoundingClientRect();
+        const line = el.getBoundingClientRect();
+        return badge ? Math.abs(badge.top + badge.height / 2 - (line.top + line.height / 2)) : null;
+      }),
     );
-    expect(measured.length, "two tagged rows at least").toBeGreaterThanOrEqual(2);
-    expect(new Set(measured.map((m) => m.put)).size, "a long project's name and a short one's").toBeGreaterThanOrEqual(2);
-    const edges = measured.map((m) => m.edge);
-    expect(Math.max(...edges) - Math.min(...edges), "one age column, at 236px").toBeLessThanOrEqual(0.5);
-    expect(Math.max(...measured.map((m) => m.over)), "no row overflows the line it is drawn in").toBeLessThanOrEqual(0.5);
-    await page.evaluate(() => document.documentElement.removeAttribute("data-sidebar"));
+    expect(drawn.map((d) => d !== null), "newest, the same project again, then another").toEqual([true, false, true]);
+    for (const off of drawn) if (off !== null) expect(off, "the badge is centred on the line").toBeLessThanOrEqual(1);
   });
 
-  test("under a 224px rail the project's name goes and the fact beside it stays", async ({ page, request }) => {
-    // Two folders and one repository on a feature branch: at 200px a project's name alone is 7-12px of
-    // ellipsis — no word at all — while a branch is what tells the row from its siblings.
-    const root = process.env.AWUI_E2E_ROOT as string;
-    const folder = path.join(root, "drishal-notes-narrow");
-    mkdirSync(folder, { recursive: true });
-    execFileSync("git", ["init", "-q", "-b", "feature/sidebar-compact"], { cwd: folder, stdio: "ignore" });
-    execFileSync("git", ["-c", "user.name=E2E", "-c", "user.email=e2e@example.com", "commit", "-q", "--allow-empty", "-m", "first"], { cwd: folder, stdio: "ignore" });
-    const ws = (await (await request.post("/api/workspaces/open", { data: { path: folder } })).json()) as { id: string };
-    const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
-    await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text: "a row on a narrow rail", mode: "normal" } });
-    // A folder with no repository: its row's suffix is the project's name and nothing else.
-    const plain = path.join(root, "drishal-notes-plain");
-    mkdirSync(plain, { recursive: true });
-    const plainWs = (await (await request.post("/api/workspaces/open", { data: { path: plain } })).json()) as { id: string };
-    const plainChat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: plainWs.id } })).json()) as { chatId: string };
-    await request.post(`/api/chats/${plainChat.chatId}/messages`, { data: { text: "a row in a plain folder", mode: "normal" } });
-
-    await signInAndOpen(page);
-    await showSidebar(page);
-    // The resizer stops at 236px, so no saved width gets a desktop rail under 224px; a very narrow phone drawer
-    // can. Set the rail's width token directly (CSSOM, not an inline style attribute) to stand in for it.
-    await page.evaluate(() => {
-      document.documentElement.setAttribute("data-sidebar", "compact");
-      (document.querySelector(".app") as HTMLElement).style.setProperty("--sidebar-w", "200px");
-    });
-    const narrowRow = row(page, "a row on a narrow rail").first();
-    await expect(narrowRow).toBeVisible();
-    // The class is the sidebar's own measurement of the rail, and it lands a frame after the token: wait for
-    // it, or the row is read in the state before it (the project still 24px wide, the title still on its floor).
-    await expect(page.locator(".sidebar"), "the rail has measured itself narrow").toHaveClass(/is-narrow/);
-    const parts = await narrowRow.evaluate((el) => {
-      const title = el.querySelector(".session-title") as HTMLElement;
-      const project = el.querySelector(".session-sub-project") as HTMLElement;
-      const branch = el.querySelector(".session-sub-branch") as HTMLElement | null;
-      const row = el.querySelector(".session") as HTMLElement;
-      return {
-        rail: document.querySelector(".sidebar")?.getBoundingClientRect().width ?? 0,
-        title: title.getBoundingClientRect().width,
-        project: { display: getComputedStyle(project).display, width: project.getBoundingClientRect().width },
-        branch: branch ? { display: getComputedStyle(branch).display, text: branch.textContent, width: branch.getBoundingClientRect().width } : null,
-        name: row.getAttribute("aria-description") ?? "",
-      };
-    });
-    expect(Math.round(parts.rail), "the rail is at the narrow width this is about").toBe(200);
-    expect(parts.project.width, "the project's name is not drawn").toBeLessThanOrEqual(1.5);
-    expect(parts.project.display, "clipped, not display:none: the name stays in the accessible name").not.toBe("none");
-    expect(parts.branch?.display, "the branch is a fact the row keeps").not.toBe("none");
-    expect(parts.branch?.text).toBe("feature/sidebar-compact");
-    expect(parts.branch?.width ?? 0, "a long branch ellipsises at 56px").toBeLessThanOrEqual(56.5);
-    expect(parts.title, "the title keeps its own floor").toBeGreaterThanOrEqual(95.5);
-    // The project is still named: the row's own title, its hover card and its accessible name carry it.
-    expect(parts.name).toContain("drishal-notes-narrow");
-    await expect(narrowRow.locator(".session")).toHaveAccessibleName(/drishal-notes-narrow/);
-
-    // The plain row: its name is gone, and the title takes the 20px it held (96 → 116 at this width).
-    const plainBits = await row(page, "a row in a plain folder")
-      .first()
-      .evaluate((el) => {
-        const title = el.querySelector(".session-title") as HTMLElement;
-        const project = el.querySelector(".session-sub-project") as HTMLElement;
-        return { title: title.getBoundingClientRect().width, project: { display: getComputedStyle(project).display, width: project.getBoundingClientRect().width } };
-      });
-    expect(plainBits.project.width, "a lone project name is not drawn under 224px").toBeLessThanOrEqual(1.5);
-    expect(plainBits.title, "the title takes the room it had").toBeGreaterThanOrEqual(110);
-    await expect(row(page, "a row in a plain folder").first().locator(".session"), "the clipped name is still in the accessible name").toHaveAccessibleName(/drishal-notes-plain/);
-    await page.evaluate(() => document.documentElement.removeAttribute("data-sidebar"));
-  });
-
-  // The agent's own sentence is a status, not a place: at the rail's floor it is longer than the suffix box
-  // that caps it at 96px. A nowrap box's min-content is the whole sentence, so with a min-content floor the
-  // fact stayed 440px wide inside the box and pushed the project's name out of the row (its left edge 585 on a
-  // 236px rail), cutting the words mid-glyph with no ellipsis and taking the age with them.
-  test("a long status ends inside its row at 236, 292 and 340px, active or not", async ({ page }) => {
-    const status = "DeepSeek research, live Pi audit, and two-model council review all finished cleanly";
-    // The listing is the one reader of an agent's status line: stand one in for the two rows below, the way
-    // the orchestration `set_status` tool would set it. Nothing else in the payload changes.
+  test("a finished chat is a dot beside its age, and only what waits on a person is a word", async ({ page, request }) => {
+    const states: Record<string, string> = { "quiet probe done": "done", "quiet probe review": "review", "quiet probe blocked": "blocked" };
+    for (const text of Object.keys(states)) await chatIn(request, "quiet-states", text);
+    // The listing is the one reader of an agent's status line: stand one in, the way `set_status` would set it.
     await page.route("**/api/sessions*", async (route) => {
       const response = await route.fetch();
       const json = (await response.json()) as { sessions?: { title?: string; agentStatus?: unknown }[] };
-      for (const s of json.sessions ?? []) {
-        if ((s.title ?? "").includes("compact status")) s.agentStatus = { state: "done", comment: status, at: Date.now() };
-      }
+      for (const s of json.sessions ?? []) if (states[s.title ?? ""]) s.agentStatus = { state: states[s.title ?? ""], comment: "all checked", at: Date.now() };
       await route.fulfill({ response, json });
     });
     await signInAndOpen(page);
-    await newChat(page);
-    await sendAndWait(page, "compact status row");
-    await newChat(page);
-    await sendAndWait(page, "compact status other");
     await showSidebar(page);
-    await row(page, "compact status row")
-      .first()
-      .click();
-    await page.evaluate(() => document.documentElement.setAttribute("data-sidebar", "compact"));
-    await expect(page.locator("html")).toHaveAttribute("data-sidebar", "compact");
+    await compactOn(page);
+    const done = row(page, "quiet probe done").first();
+    await expect(done.getByRole("img", { name: "Done" })).toBeVisible();
+    await expect(done.locator(".session-time"), "the age stays beside the dot").toBeVisible();
+    await expect(done.locator(".session-state")).toHaveCount(0);
+    await expect(done.locator(".session"), "the agent's sentence is still said").toHaveAccessibleName(/all checked/);
+    await expect(row(page, "quiet probe review").first().locator(".session-state")).toHaveText("Review");
+    await expect(row(page, "quiet probe blocked").first().locator(".session-state")).toHaveText("Blocked");
+  });
 
-    /** Every fact the row draws has to end inside the row: the line, the suffix's box and the age's slot. */
-    const overflowing = async (width: number) => {
-      return page.evaluate((w) => {
-        const list = [...document.querySelectorAll(".sidebar .session")] as HTMLElement[];
-        const over: { title: string; w: number; part: string; over: number }[] = [];
-        for (const el of list) {
-          const title = el.querySelector(".session-title")?.textContent ?? "";
-          const rect = el.getBoundingClientRect();
-          const padding = parseFloat(getComputedStyle(el).paddingRight);
-          // The row's own box bounds its ink. The active row's wash is the same box, but it is drawn by a
-          // glide that can still be settling: measuring it caught a 1.6px transform, not a word out of place.
-          const edge = rect.right - padding;
-          for (const part of [".session-title-line", ".session-sub-name", ".session-slot"]) {
-            const box = el.querySelector(part)?.getBoundingClientRect();
-            if (box && box.right > edge + 0.5) over.push({ title, w, part, over: Math.round((box.right - edge) * 10) / 10 });
-          }
-          // The suffix's own box cuts what does not fit: a piece left outside it is a piece nobody sees.
-          const suffix = el.querySelector(".session-sub-name")?.getBoundingClientRect();
-          for (const part of [".session-sub-fact", ".session-sub-project"]) {
-            const piece = el.querySelector(part)?.getBoundingClientRect();
-            if (suffix && piece && piece.right > suffix.right + 0.5) over.push({ title, w, part, over: Math.round((piece.right - suffix.right) * 10) / 10 });
-          }
-        }
-        return over;
-      }, width);
-    };
+  test("a day folds under its heading, opens again, and stays folded after a reload", async ({ page, request }) => {
+    await chatIn(request, "folding-days", "a chat under a folding day");
+    await signInAndOpen(page);
+    await showSidebar(page);
+    await compactOn(page);
+    const day = sidebar(page).getByRole("button", { name: /^Today/ });
+    const item = row(page, "a chat under a folding day").first();
+    await expect(day).toHaveAttribute("aria-expanded", "true");
+    await expect(item).toBeVisible();
+    await day.click();
+    await expect(day).toHaveAttribute("aria-expanded", "false");
+    await expect(item).toBeHidden();
 
-    const measure = async (view: string) => {
-      for (const width of [236, 292, 340]) {
-        await page.evaluate((w) => (document.querySelector(".app") as HTMLElement).style.setProperty("--sidebar-w", `${w}px`), width);
-        // The rail's own measurement lands a frame after the token: measure the row once it is that wide, and
-        // once the active row's wash (a box the list measures and writes itself) has caught up with it.
-        await expect.poll(() => page.locator(".sidebar").evaluate((el) => Math.round(el.getBoundingClientRect().width)), `the rail is ${width}px (${view})`).toBe(width);
-        await expect
-          .poll(
-            () =>
-              page.evaluate(() => {
-                // A list with no active row keeps a hidden wash of its own (0×0): the drawn one is the one to read.
-                const wash = [...document.querySelectorAll(".sidebar .session-active-bg")].map((el) => el.getBoundingClientRect()).find((r) => r.width > 0)?.right;
-                const active = document.querySelector(".sidebar .session.is-active")?.getBoundingClientRect().right;
-                return wash === undefined || active === undefined ? true : Math.abs(wash - active) <= 0.5;
-              }),
-            `the active row's wash caught up at ${width}px (${view})`,
-          )
-          .toBe(true);
-        expect(await overflowing(width), `every row's words end inside it at ${width}px (${view})`).toEqual([]);
-        // The suffix holds one fact, not two: beside the agent's own status the project is not drawn at any
-        // width (a clipped 1px box, so its words stay in the row's name) and the sentence takes the room. It
-        // kept its 24px floor before this, and the fact gave way around it: 10.7px at 236, 62.9px above it.
-        if (view === "recent") {
-          const pieces = await active.evaluate((el) => {
-            const widthOf = (sel: string) => Math.round((el.querySelector(sel)?.getBoundingClientRect().width ?? 0) * 10) / 10;
-            return { fact: widthOf(".session-sub-fact"), project: widthOf(".session-sub-project"), name: el.textContent ?? "", projectName: el.querySelector(".session-sub-project")?.textContent ?? "" };
-          });
-          if (width === 236) {
-            expect(pieces.fact, "a status fact in Recent gets the same meaningful text budget as Projects' plain agent line").toBeGreaterThan(55.5);
-            await expect(active.locator(".session-body.has-sub > .session-title-line"), "only fact-bearing rows lend the title's floor").toHaveCSS("min-width", "80px");
-          }
-          expect(pieces.project, `the project is not drawn beside a fact at ${width}px`).toBeLessThanOrEqual(1.5);
-          expect(pieces.fact, `the fact takes the suffix's room at ${width}px`).toBeGreaterThan(WAS_FACT_WIDTH[width] ?? 0);
-          await expect(active.locator(":scope > .session > .session-project-mark"), "no mark cell is left to carry the project's badge").toHaveCount(0);
-          await expect(active.locator(".project-badge:visible"), "its one project mark stays on the project's name line").toHaveCount(1);
-          expect(pieces.name, "a clipped project keeps its words in the accessible name").toContain(pieces.projectName);
-          // The row's description says what the drawn line cuts: the agent's whole sentence and the project.
-          const tooltip = (await active.locator(".session").first().getAttribute("aria-description")) ?? "";
-          expect(tooltip, "the row's title carries the agent's status").toContain(status);
-          expect(tooltip, "the row's title carries the project").toContain(pieces.projectName);
-        }
-      }
-    };
+    // A search lists its matches wherever they sit.
+    const search = sidebar(page).getByRole("searchbox", { name: "Search sessions" });
+    await search.fill("folding day");
+    await expect(item).toBeVisible();
+    await search.fill("");
+    await expect(item).toBeHidden();
 
-    // The row the listing gives the status to: its suffix is the fact, and the age is the verdict.
-    const active = sidebar(page).locator(".session-item.is-active, .session-item:has(.session.is-active)").first();
-
-    // Recent: the status is the tag line's fact, before the project's name.
-    await measure("recent");
-    // The age keeps the row's one column, and the agent's verdict is the word in it.
-    await expect(active.locator(".session-slot"), "the active row keeps its age").toBeVisible();
-    await expect(active.locator(".session-slot")).toHaveText("Done");
-    // Projects: the same status, drawn as the row's one plain suffix text.
-    await useProjectsView(page);
     await page.reload();
-    await page.evaluate(() => document.documentElement.setAttribute("data-sidebar", "compact"));
-    await row(page, "compact status row")
-      .first()
-      .click();
-    await measure("projects");
-    // Direct agent text must ellipsize inside this cap: a flex wrapper hid its overflow at a word edge.
-    // Anonymous flex text never ellipsized before. The proper block text now ellipsizes within this cap;
-    // measure that fitted box instead of a DOM range (a range can include text that is hidden by ellipsis).
-    await expect(active.locator(".session-sub.session-agent > .session-sub-name")).toHaveCSS("display", "block");
-    const fact = await active.locator(".session-sub.session-agent > .session-sub-name").evaluate((el) => ({
-      client: el.clientWidth,
-      scroll: el.scrollWidth,
-      overflow: getComputedStyle(el).textOverflow,
-      white: getComputedStyle(el).whiteSpace,
-      surplus: el.scrollWidth - el.clientWidth,
-    }));
-    expect(fact.overflow, "plain agent text actually ellipsizes rather than clipping").toBe("ellipsis");
-    expect(fact.white, "the status sentence remains one bounded line").toBe("nowrap");
-    expect(fact.surplus, "an overlong plain agent sentence is permitted inside its own ellipsis cap").toBeGreaterThan(0);
-    await page.evaluate(() => (document.querySelector(".app") as HTMLElement).style.setProperty("--sidebar-w", "236px"));
-    await expect.poll(() => page.locator(".sidebar").evaluate((el) => Math.round(el.getBoundingClientRect().width)), "the rail is at its floor").toBe(236);
-    await expect.poll(() => active.locator(".session-sub.session-agent > .session-sub-name").evaluate((el) => el.getBoundingClientRect().width), "a plain agent status borrows the title's spare floor, not the age's space").toBeGreaterThan(55.5);
-    await active.locator(".session-sub.session-agent > .session-sub-name").screenshot({ path: "/tmp/awui-sidebar-climb/r13/agent-after.png" });
-    await active.locator(".session-sub.session-agent > .session-sub-name").screenshot({ path: "/tmp/awui-sidebar-climb/r12/projects-agent-wide-after.png" });
-    await page.evaluate(() => document.documentElement.removeAttribute("data-sidebar"));
+    await showSidebar(page);
+    await compactOn(page);
+    await expect(day).toHaveAttribute("aria-expanded", "false");
+    await day.focus();
+    await page.keyboard.press("Enter");
+    await expect(item).toBeVisible();
+  });
+
+  test("the first page fills a tall panel, and stays at twelve in a short one", async ({ page }) => {
+    // Forty idle chats of one day, stood in for in the listing: only the count and the panel's height matter here.
+    await page.route("**/api/sessions*", async (route) => {
+      const response = await route.fetch();
+      const json = (await response.json()) as { workspaces: { id: string }[]; sessions: unknown[] };
+      const updatedAt = new Date().toISOString();
+      json.sessions = Array.from({ length: 40 }, (_, i) => ({ id: `fill-${i}`, harnessId: "fake", title: `fill ${i}`, updatedAt, workspaceId: json.workspaces[0]!.id }));
+      await route.fulfill({ response, json });
+    });
+    const rows = sidebar(page).locator(".flat-group .session-item");
+    await page.setViewportSize({ width: 1360, height: 480 });
+    await signInAndOpen(page);
+    await showSidebar(page);
+    await compactOn(page);
+    await expect(rows).toHaveCount(12);
+    await page.setViewportSize({ width: 1360, height: 1100 });
+    await expect.poll(() => rows.count(), "a taller panel draws more").toBeGreaterThan(20);
+    const room = await sidebar(page).evaluate((el) => {
+      const list = el.querySelector(".session-list") as HTMLElement;
+      return list.scrollHeight - list.clientHeight;
+    });
+    expect(room, "and still does not need to scroll").toBeLessThanOrEqual(1);
+    await sidebar(page).getByRole("button", { name: /^Show \d+ more$/ }).click();
+    await expect(rows).toHaveCount(40);
   });
 });
 

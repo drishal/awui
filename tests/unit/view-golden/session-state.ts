@@ -44,6 +44,8 @@ const stateOptions = [
   { working: false, showHarness: true, section: "needs" as const, now: NOW },
   { working: true, showHarness: true, section: "working" as const, now: NOW },
   { working: true, showHarness: true, section: "needs" as const, lead: "bot" as const, now: NOW },
+  { working: false, showHarness: false, quiet: true, now: NOW },
+  { working: true, showHarness: false, quiet: true, now: NOW },
 ];
 
 export const golden: GoldenModule = {

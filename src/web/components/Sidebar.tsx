@@ -22,7 +22,8 @@ import { limitResetAt } from "../../shared/limit-stop.js";
 import { coarse, rowReadiness, useRowSwipe } from "../gestures.js";
 import { focusProject, groupByProject, isWorking as statusWorking, localeWeekStart, isTrunkBranch, movedOrder, projectRows, sidebarSections, snoozeOptions, wakeLabel, type ProjectGroup } from "../session-groups.js";
 import { placementKey, placementRows } from "../sidebar-placement.js";
-import { RECENT_PAGE, SHOW_MORE, projectTag, recentRows, type ProjectTag } from "../recent-view.js";
+import { FOLDED_DAYS_KEY, RECENT_PAGE, SHOW_MORE, pageThatFits, projectTag, recentRows, type ProjectTag, type RecentRow } from "../recent-view.js";
+import { useCompactRows } from "../compact-rows.js";
 import { effectiveSidebarView, useSidebarView } from "../sidebar-view.js";
 import { applyHidden, applyQuick, asHideGroups, asQuickFilter, chipsShown, escapeClears, hideCounts, provenanceOf, quickCounts, QUICK_LABELS, type HideGroup, type QuickFilter } from "../sidebar-filter.js";
 import { botOf } from "../team.js";
@@ -43,7 +44,7 @@ import { projectSlots, type ProjectMonogram } from "../project-badge.js";
 import { enterSelection, leaveSelection, setSelectionOrder, toggleSelection, useSelectionMode } from "../selection-mode.js";
 import { SnoozeUntil } from "./SnoozeUntil.js";
 import { plainTitle } from "../plain-title.js";
-import { drawsMarkColumn, rowState, rowSubline, rowTitle, runElapsed, type TagFact } from "../session-state.js";
+import { drawsMarkColumn, rowState, rowSubline, rowTitle, runElapsed, sublineWords, type TagFact } from "../session-state.js";
 import { matchSpan } from "../sidebar-filter.js";
 import { type Box, firstLineBox, glide, handoff, land, MORPH_IN_MS, peekBox, pending } from "../morph.js";
 import { Collapse } from "./Collapse.js";
@@ -56,9 +57,6 @@ import { useUnifiedNavigation } from "../unified-navigation.js";
 /** A folder's first page: the current one gets a fuller preview than the others (each adds SHOW_MORE). */
 const VISIBLE_CURRENT = 8;
 const VISIBLE_OTHER = 4;
-/** A compact row hides its lone project suffix under this rail width: below the desktop floor, so only a
- *  viewport under 254px reaches it, through the phone drawer's 88vw width (`.is-narrow`, sidebar.css). */
-const NARROW_RAIL = 224;
 /** Under this rail the search field is too narrow for the whole placeholder (an input cannot ellipsise one),
  *  so it asks for a search in one word instead. The field's own label stays "Search sessions" at every width. */
 const TIGHT_FIELD = 256;
@@ -469,6 +467,7 @@ const SessionRow = memo(function SessionRow({
   provenance,
   harnessLogo,
   pinMark = false,
+  sameProject = false,
 }: {
   s: ProjectSession;
   now: number;
@@ -483,6 +482,8 @@ const SessionRow = memo(function SessionRow({
   harnessLogo?: HarnessStatus | string;
   /** A pinned row in a list with no Pinned heading says so with a small pin beside its age. */
   pinMark?: boolean;
+  /** The row above is out of the same project: a compact row then leaves its badge out, so a badge marks a change. */
+  sameProject?: boolean;
   /** The project a row is out of (the flat list, and the sections above the projects): its tag line. */
   tag?: ProjectTag | null;
   /** The hue that project's badge wears in this list (see projectSlots): one hue per project, once for the set. */
@@ -535,9 +536,12 @@ const SessionRow = memo(function SessionRow({
   // The line under the title names the project, the agent's own status, how the session began (a
   // delegated task, a routine), or a branch that differs from its group. Without one the row is a
   // single line; its ⋯ replaces the age on hover.
-  const sub = rowSubline(s, { tag, branch, groupBranch });
+  // A compact row has no second line: its words go to the hover card and stay in the row's accessible name.
+  const compact = useCompactRows();
+  const line = rowSubline(s, { tag, branch, groupBranch });
+  const sub = compact ? null : line;
   // Inside its own state section, the leading mark says the state; the meta line keeps the age.
-  const state = rowState(s, { working, showHarness: harnessLogo === undefined && (showHarness || bot !== null), section: stateTone, ...(bot ? { lead: "bot" as const } : {}) });
+  const state = rowState(s, { working, showHarness: harnessLogo === undefined && (showHarness || bot !== null), section: stateTone, quiet: compact, ...(bot ? { lead: "bot" as const } : {}) });
   // A harness-led row with a subline draws its harness as a 28px tile spanning both lines, and the tile carries the run (a ring
   // in the harness's hue) or the question (an amber ring). The meta keeps its own marks in the DOM: the compact sidebar style
   // has no tile and states the run there, so the avatar's CSS (not this markup) hides them when the tile is drawn.
@@ -551,6 +555,7 @@ const SessionRow = memo(function SessionRow({
         <span className="session-asking-dot" role="img" aria-label="Needs you" />
       ) : null}
       {state.glyph ? <span className={`session-mark ${state.glyph.className}`} role="img" aria-label={state.glyph.label} /> : null}
+      {state.done ? <span className="session-done-dot" role="img" aria-label="Done" /> : null}
       {pinMark && s.pinned ? <span className="session-pin" role="img" aria-label="Pinned"><IconPin size={11} /></span> : null}
       {state.word ? (
         <span className={`session-state is-${state.word.tone}`}>{state.word.text}</span>
@@ -558,7 +563,7 @@ const SessionRow = memo(function SessionRow({
         <span className="session-wake" title="Snoozed until then">
           <IconClock size={11} /> {wakeLabel(s.snoozedUntil as number)}
         </span>
-      ) : stateTone === "working" ? (
+      ) : stateTone === "working" || (compact && working && !s.asking) ? (
         <RunElapsed s={s} />
       ) : (
         // Inside its own section the mark (a run's ring, the amber dot of a question) says the state and the
@@ -600,8 +605,7 @@ const SessionRow = memo(function SessionRow({
       onDrop={draggable && dragHandlers ? (e) => dragHandlers.onDrop(s, e) : undefined}
       onDragEnd={draggable && dragHandlers ? () => dragHandlers.onEnd() : undefined}
     >
-      {/* The drawn line can clip any of its parts — a compact row does not draw a project beside a fact at
-          all — so the tooltip carries the whole of them, bounded; the accessible name stays what is drawn. */}
+      {/* The drawn line can clip any of its parts, and a compact row draws only the title, so the tooltip carries the whole of them, bounded; the accessible name stays what is drawn. */}
       <button
         ref={rowRef}
         type="button"
@@ -712,6 +716,8 @@ const SessionRow = memo(function SessionRow({
                 titleText
               )}
             </span>
+            {compact && line ? <span className="visually-hidden"> {sublineWords(line)} </span> : null}
+            {compact && tag && !sameProject ? <ProjectBadge id={tag.id} name={tag.name} size={12} slot={slot} /> : null}
             {sub ? null : <span className="session-slot">{meta}</span>}
           </span>
           {state.unread ? <span className="visually-hidden">Unread</span> : null}
@@ -812,6 +818,46 @@ function DateHeading({ label, count, shown = count, first = false }: { label: st
   );
 }
 
+/**
+ * One day of the compact list: its heading is a button that folds the rows under it. The rows a fold takes
+ * away are kept while the body shuts, since `recentRows` stops listing them the moment the day is folded.
+ */
+function DayGroup({ label, count, shown, open, onToggle, children }: { label: string; count: number; shown: number; open: boolean; onToggle: () => void; children: React.ReactNode }) {
+  const drawn = useRef(children);
+  if (open) drawn.current = children;
+  const part = open && shown < count;
+  return (
+    <li className="day-group">
+      <div className="date-divider" role="heading" aria-level={3}>
+        <button type="button" className="day-toggle" aria-expanded={open} onClick={onToggle}>
+          <span className="date-label">{label}</span>
+          <IconChevronDown size={12} className="fold-chevron group-chevron" />
+          <span className="date-count" {...(part ? { title: `${count - shown} more ${count - shown === 1 ? "session" : "sessions"}` } : {})}>
+            {part ? <span className="date-part">{`${shown} of ${count}`}</span> : count}
+            <span className="visually-hidden"> {count === 1 ? "session" : "sessions"}</span>
+          </span>
+        </button>
+      </div>
+      <Collapse open={open} unfurl>
+        <ul className="session-sublist">
+          <ActiveWash />
+          {drawn.current}
+        </ul>
+      </Collapse>
+    </li>
+  );
+}
+
+/** The flat list's rows under their headings, for the compact list's folding days. */
+function daysOf(rows: readonly RecentRow[]) {
+  const days: Array<{ head: Extract<RecentRow, { kind: "divider" }>; rows: Array<Extract<RecentRow, { kind: "session" }>> }> = [];
+  for (const row of rows) {
+    if (row.kind === "divider") days.push({ head: row, rows: [] });
+    else days.at(-1)?.rows.push(row);
+  }
+  return days;
+}
+
 /** A list above the projects (Needs you, Working, Pinned): a header, and its rows unless folded. */
 function SectionList({
   className,
@@ -835,7 +881,8 @@ function SectionList({
   onToggle?: () => void;
   /** Passed to its rows, and to the list: the rows' leading column is drawn only where it shows a harness. */
   showHarness: boolean;
-  row: (s: ProjectSession) => React.ReactNode;
+  /** `above`: the row before it in this list, which a compact row compares its project with. */
+  row: (s: ProjectSession, above: ProjectSession | null) => React.ReactNode;
   /** Optional entrance delay for an explicitly exposed group; never defers the actual row. */
   style?: React.CSSProperties;
 }) {
@@ -875,7 +922,7 @@ function SectionList({
             marks the group itself, and a second copy would count the folder twice. */}
         <ul className={`session-sublist${className === "inbox-project" ? "" : ` ${className}`}`}>
           <ActiveWash />
-          {sessions.map(row)}
+          {sessions.map((s, i) => row(s, sessions[i - 1] ?? null))}
         </ul>
       </Collapse>
     </li>
@@ -1773,13 +1820,18 @@ export const Sidebar = memo(function Sidebar(props: {
   // The classic list's own saved view decides Team; the unified inbox names it outright.
   const team = props.neutralChrome ? props.viewMode === "team" : view === "team";
   const weekStart = useMemo(localeWeekStart, []);
-  const [recentLimit, setRecentLimit] = useState(RECENT_PAGE);
   const flat = view === "recent" || !projectScoped(props.harnesses, props.harnessId ?? "");
-  // A page of the list belongs to the list it was turned on: a new view, harness, or search starts at 12 again.
-  useEffect(() => setRecentLimit(RECENT_PAGE), [view, props.harnessId, props.query]);
+  // The compact list folds its days, and its first page is as many rows as the panel has room for (`fit`).
+  const compactRows = useCompactRows();
+  const [foldedDays, setFoldedDays] = useState<string[]>(() => load<string[]>(FOLDED_DAYS_KEY, []));
+  // A page of the list belongs to the list it was turned on: a new view, harness, or search starts over.
+  const pageKey = JSON.stringify([view, props.harnessId, props.query, compactRows]);
+  const [page, setPage] = useState({ key: pageKey, fit: RECENT_PAGE, more: 0 });
+  if (page.key !== pageKey) setPage({ key: pageKey, fit: RECENT_PAGE, more: 0 });
+  const recentLimit = page.fit + page.more;
   const recent = useMemo(
-    () => recentRows(placement, { ...groupOptions, weekStartsOn: weekStart }, recentLimit),
-    [placement, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now, weekStart, recentLimit],
+    () => recentRows(placement, { ...groupOptions, weekStartsOn: weekStart }, recentLimit, compactRows ? foldedDays : []),
+    [placement, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now, weekStart, recentLimit, compactRows, foldedDays],
   );
   // The flat list's first date heading, so a search's list can tuck its first line up under "Search every
   // chat" (sidebar.css, .is-search): a search's results are that row's own, not a group after it.
@@ -1808,6 +1860,33 @@ export const Sidebar = memo(function Sidebar(props: {
   const focusId = flat || !focusable || focus === "all" ? null : focus === "auto" ? currentId : focus;
   const sessionList = useRef<HTMLUListElement>(null);
   const onListKeyDown = useListKeys(sessionList);
+  const flatGroup = useRef<HTMLLIElement>(null);
+  const daysKey = recent.days.map((d) => `${d.key}:${d.count}`).join();
+  useLayoutEffect(() => {
+    const list = sessionList.current;
+    if (!compactRows || !flat || !list) return;
+    const measure = () => {
+      const group = flatGroup.current;
+      const row = group?.querySelector<HTMLElement>(".session-item")?.offsetHeight;
+      const heading = group?.querySelector<HTMLElement>(".date-divider")?.offsetHeight;
+      if (!group || !row || !heading) return;
+      // Where the days start in the scrolled content, and what the list keeps below its last row ("Show more" is a row, and the tray's fade).
+      const top = group.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+      const tray = list.querySelector<HTMLElement>(".list-tray")?.offsetHeight ?? 0;
+      const fit = pageThatFits(recent.days, list.clientHeight - top - tray - row, { row: row + 1, heading });
+      // It only grows: a section that opens above must not take rows away from under the pointer.
+      setPage((p) => (p.key === pageKey && fit > p.fit ? { ...p, fit } : p));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [compactRows, flat, team, pageKey, daysKey]);
+  const toggleDay = (key: string) => {
+    const next = foldedDays.includes(key) ? foldedDays.filter((k) => k !== key) : [...foldedDays, key];
+    setFoldedDays(next);
+    save(FOLDED_DAYS_KEY, next);
+  };
   useViewSlide(sessionList, focusId ?? "all");
   const focused = useMemo(() => {
     if (!focusId) return null;
@@ -1842,22 +1921,15 @@ export const Sidebar = memo(function Sidebar(props: {
 
   const asideRef = useRef<HTMLElement>(null);
   const { open } = props;
-  // Whether the rail is too narrow to read a lone project's name in a compact row (sidebar.css, .is-narrow).
+  // Whether the field can show its whole placeholder (TIGHT_FIELD).
   // Measured here rather than by a container query: `container-type` is layout containment, and that would
   // make the sidebar the containing block for the row menu and the hover card drawn inside it — clipped by
   // the panel's own overflow instead of floating over the chat beside it.
-  const [narrow, setNarrow] = useState(false);
-  // Whether the field can show its whole placeholder (TIGHT_FIELD): read by the same observer, so the rail's
-  // width is one measurement, not two.
   const [tightField, setTightField] = useState(false);
   useLayoutEffect(() => {
     const el = asideRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const read = () => {
-      const width = el.getBoundingClientRect().width;
-      setNarrow(width < NARROW_RAIL);
-      setTightField(width < TIGHT_FIELD);
-    };
+    const read = () => setTightField(el.getBoundingClientRect().width < TIGHT_FIELD);
     read();
     const observer = new ResizeObserver(read);
     observer.observe(el);
@@ -1929,7 +2001,7 @@ export const Sidebar = memo(function Sidebar(props: {
   // switch menu and on the flat list's rows; the sort inside projectSlots is what makes that stable.
   const badgeSlots = useMemo(() => projectSlots(overview.workspaces.map((w) => w.name)), [overview.workspaces]);
   const tagSlot = (tag: ProjectTag | null): ProjectMonogram["slot"] | undefined => (tag === null ? undefined : badgeSlots.get(tag.name));
-  const sectionRow = (s: ProjectSession, stateTone?: "needs" | "working") => {
+  const sectionRow = (s: ProjectSession, above: ProjectSession | null, stateTone?: "needs" | "working") => {
     const tag = projectTag(overview, s);
     return (
       <SessionRow
@@ -1944,14 +2016,15 @@ export const Sidebar = memo(function Sidebar(props: {
         query={props.query}
         tag={tag}
         slot={tagSlot(tag)}
+        sameProject={above?.workspaceId === s.workspaceId}
         provenance={provenanceOf(s, hideCtx)}
         onOpen={props.onOpenSession}
         onMark={props.onMarkSession}
       />
     );
   };
-  // The flat list's rows: one line, the project it is out of as its tag.
-  const flatRow = (s: ProjectSession, tag: ProjectTag | null) => (
+  // The flat list's rows, the project each is out of as its tag.
+  const flatRow = (s: ProjectSession, tag: ProjectTag | null, above: ProjectSession | null = null) => (
     <SessionRow
       key={s.id}
       s={s}
@@ -1963,6 +2036,7 @@ export const Sidebar = memo(function Sidebar(props: {
       query={props.query}
       tag={tag}
       slot={tagSlot(tag)}
+      sameProject={above?.workspaceId === s.workspaceId}
       provenance={provenanceOf(s, hideCtx)}
       onOpen={props.onOpenSession}
       onMark={props.onMarkSession}
@@ -1987,7 +2061,7 @@ export const Sidebar = memo(function Sidebar(props: {
       <div className={`backdrop${props.open ? " is-open" : ""}`} onClick={props.onClose} aria-hidden="true" />
       <aside
         ref={asideRef}
-        className={`sidebar${props.open ? " is-open" : ""}${narrow ? " is-narrow" : ""}`}
+        className={`sidebar${props.open ? " is-open" : ""}`}
         data-narrow-field={tightField && !props.open ? "" : undefined}
         aria-label="Sessions"
         {...(props.open ? { role: "dialog", "aria-modal": true } : {})}
@@ -2204,7 +2278,7 @@ export const Sidebar = memo(function Sidebar(props: {
                 title="Needs you"
                 sessions={needs}
                 showHarness={marks}
-                row={(s) => sectionRow(s, "needs")}
+                row={(s, above) => sectionRow(s, above, "needs")}
               />
             ) : null}
             {working.length > 0 ? (
@@ -2220,29 +2294,37 @@ export const Sidebar = memo(function Sidebar(props: {
                   setWorkingOpen(!workingOpen);
                   save("workingOpen", !workingOpen);
                 }}
-                row={(s) => sectionRow(s, "working")}
+                row={(s, above) => sectionRow(s, above, "working")}
               />
             ) : null}
             {pinned.length > 0 ? (
-              <SectionList className="pinned-group" testId="pinned-group" icon={<IconPin size={14} />} title="Pinned" sessions={pinned} showHarness={marks} row={(s) => sectionRow(s)} />
+              <SectionList className="pinned-group" testId="pinned-group" icon={<IconPin size={14} />} title="Pinned" sessions={pinned} showHarness={marks} row={(s, above) => sectionRow(s, above)} />
             ) : null}
             {quickEmpty ? null : flat ? (
               // One flat list across projects (the Recent view, and every harness with no projects
               // to group): date headings, each row tagged with its project, a page at a time. One
               // group of its own, so the active row's wash keeps a scrolling box to sit in.
-              <li className={`project-group is-open flat-group${searchEverywhere ? " is-search" : ""}`} data-marks={marks ? "harness" : "none"}>
-                <ul className="session-sublist">
-                  <ActiveWash />
-                  {recentForRender.map((r) =>
-                    r.kind === "divider" ? (
-                      <DateHeading key={`d-${r.key}`} label={r.label} count={r.count} shown={r.shown} first={r === firstHeading} />
-                    ) : (
-                      flatRow(r.s, r.tag)
-                    ),
+              <li ref={flatGroup} className={`project-group is-open flat-group${searchEverywhere ? " is-search" : ""}`} data-marks={marks ? "harness" : "none"}>
+                <ul className={compactRows && !searching ? "day-list" : "session-sublist"}>
+                  {compactRows && !searching ? (
+                    daysOf(recentForRender).map(({ head, rows }) => (
+                      <DayGroup key={head.key} label={head.label} count={head.count} shown={head.shown} open={!foldedDays.includes(head.key)} onToggle={() => toggleDay(head.key)}>
+                        {rows.map((r, i) => flatRow(r.s, r.tag, rows[i - 1]?.s ?? null))}
+                      </DayGroup>
+                    ))
+                  ) : (
+                    <>
+                      <ActiveWash />
+                      {recentForRender.map((r, i) => {
+                        if (r.kind === "divider") return <DateHeading key={`d-${r.key}`} label={r.label} count={r.count} shown={r.shown} first={r === firstHeading} />;
+                        const above = recentForRender[i - 1];
+                        return flatRow(r.s, r.tag, above?.kind === "session" ? above.s : null);
+                      })}
+                    </>
                   )}
                   {recent.hidden > 0 ? (
                     <li>
-                      <button type="button" className="show-more" onClick={() => setRecentLimit((n) => n + SHOW_MORE)}>
+                      <button type="button" className="show-more" onClick={() => setPage((p) => ({ ...p, more: p.more + SHOW_MORE }))}>
                         Show {recent.hidden} more
                         <IconChevronDown size={12} />
                       </button>
@@ -2322,7 +2404,7 @@ export const Sidebar = memo(function Sidebar(props: {
               </button>
             ) : null}
             {sections.counts.archived > 0 ? (
-              <button type="button" className="show-more archived-toggle" aria-pressed={showArchived} onClick={() => setShowArchived((v) => !v)}>
+              <button type="button" className="show-more" aria-pressed={showArchived} onClick={() => setShowArchived((v) => !v)}>
                 <IconArchive size={13} /> {showArchived ? "Hide archived" : `${sections.counts.archived} archived`}
               </button>
             ) : null}

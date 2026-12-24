@@ -15,8 +15,8 @@ use crate::unified_sidebar;
 use crate::theme;
 #[path = "sidebar_view_ui.rs"]
 mod views;
-pub(crate) use views::{SESSION_ROW_INSET, session_row};
-use views::{date_head, project_head, show_more, tail};
+pub(crate) use views::{SESSION_ROW_INSET, session_row, session_row_after};
+use views::{date_head, day_head, project_head, show_more, tail};
 pub(crate) use views::harness_hue;
 use crate::ui::{SIDEBAR_W, hairline, icon, icon_button, icons};
 use crate::State;
@@ -29,7 +29,7 @@ pub(crate) fn sidebar_width(s: &State, window_w: f32) -> f32 { s.sidebar_width.m
 
 
 const ROW_H: f32 = 56.0;
-const HEAD_H: f32 = 32.0;
+pub(crate) const HEAD_H: f32 = 32.0;
 
 /// The full sidebar's resizer: pure browser-equivalent bounds, not a fixed 292 pane.
 fn sidebar_resizer(s: &State, drawn_width: f32, root_w: f32) -> El {
@@ -129,6 +129,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         let counts = model.counts;
         let tail_rows = [counts.snoozed, counts.settled, counts.archived].into_iter().filter(|count| *count > 0).count();
         let (key_items, build_items, height_items) = (items.clone(), items.clone(), items);
+        let (compact, row_h) = (crate::appearance_ui::sidebar_compact(s), crate::appearance_ui::sidebar_row_height(s));
         col().key("sessions-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(
             col()
                 .key("sessions-rows")
@@ -145,24 +146,29 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                         Some(ListItem::Session(row)) => format!("session-{row}").into(),
                         Some(ListItem::Project { id, .. }) => format!("project-{id}").into(),
                         Some(ListItem::ProjectDate(label)) => format!("project-date-{label}").into(),
-                        Some(ListItem::RecentDivider(label, ..)) => format!("date-{label}").into(),
+                        Some(ListItem::RecentDivider { key, .. }) => format!("date-{key}").into(),
                         Some(ListItem::ShowMore(_)) | Some(ListItem::ProjectMore(_)) => "recent-more".into(),
                         Some(ListItem::Tail) => "recent-tail".into(),
                         None => format!("none-{i}").into(),
                     },
                     move |s: &State, i| match build_items.get(i).cloned() {
                         Some(ListItem::Group(group, count)) => section_head(s, i, group, count),
-                        Some(ListItem::Session(row)) => session_row(s, i, row),
+                        Some(ListItem::Session(row)) => {
+                            let workspace = |row: usize| s.rows.get(row).and_then(|r| r.detail.as_ref()).map(|d| d.workspace_id.as_str());
+                            let same = i.checked_sub(1).and_then(|above| match build_items.get(above) { Some(ListItem::Session(above)) => Some(*above), _ => None })
+                                .is_some_and(|above| workspace(above).is_some() && workspace(above) == workspace(row));
+                            session_row_after(s, i, row, same)
+                        }
                         Some(ListItem::Project { id, count, current, .. }) => project_head(s, &id, count, current),
                         Some(ListItem::ProjectDate(label)) => views::project_date_head(s, label),
-                        Some(ListItem::RecentDivider(label, count, shown)) => date_head(s, label, count, shown),
+                        Some(ListItem::RecentDivider { key, label, count, shown, folded }) => if compact { day_head(s, key, label, count, shown, folded) } else { date_head(s, label, count, shown) },
                         Some(ListItem::ProjectMore(count)) | Some(ListItem::ShowMore(count)) => show_more(s, count),
                         Some(ListItem::Tail) => tail(s, &counts),
                         None => el(),
                     },
                 )
                 .virtual_row_heights(move |_: &State, i| match height_items.get(i) {
-                    Some(ListItem::Session(_)) => ROW_H,
+                    Some(ListItem::Session(_)) => row_h,
                     Some(ListItem::Tail) => tail_rows as f32 * 28.0,
                     Some(_) => HEAD_H,
                     None => 0.0,

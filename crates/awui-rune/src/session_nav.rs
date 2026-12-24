@@ -145,7 +145,7 @@ pub fn filtered_ref(s: &State) -> std::borrow::Cow<'_, SessionsOverview> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ListItem { Group(usize, usize), Session(usize), Project { id: String, count: usize, current: bool, heading: bool }, ProjectDate(String), ProjectMore(usize), RecentDivider(String, usize, usize), ShowMore(usize), Tail }
+pub enum ListItem { Group(usize, usize), Session(usize), Project { id: String, count: usize, current: bool, heading: bool }, ProjectDate(String), ProjectMore(usize), RecentDivider { key: String, label: String, count: usize, shown: usize, folded: bool }, ShowMore(usize), Tail }
 
 /// The classic sidebar's list and the tail counts it draws, from one filtered overview.
 pub struct SidebarModel {
@@ -190,9 +190,13 @@ pub fn sidebar_model(s: &State) -> SidebarModel {
                 out.extend(sessions.iter().filter_map(|session| row_index(&session.id).map(ListItem::Session)));
             }
         }
-        let page = recent_rows(&filtered, &opts, s.nav.recent_page);
+        let page = recent_page(s, &filtered, &opts);
+        let folded = folded_days(s);
         for row in page.rows {
-            match row { RecentRow::Divider { label, count, shown, .. } => out.push(ListItem::RecentDivider(label, count, shown)), RecentRow::Session { s: session, .. } => if let Some(row) = row_index(&session.id) { out.push(ListItem::Session(row)); } }
+            match row {
+                RecentRow::Divider { key, label, count, shown } => { let folded = folded.contains(&key); out.push(ListItem::RecentDivider { key, label, count, shown, folded }) }
+                RecentRow::Session { s: session, .. } => if let Some(row) = row_index(&session.id) { out.push(ListItem::Session(row)); }
+            }
         }
         let hidden = page.hidden;
         if hidden > 0 { out.push(ListItem::ShowMore(hidden)); }
@@ -784,7 +788,37 @@ pub fn group_options(s: &State) -> GroupOptions {
 }
 
 #[cfg(test)]
-pub fn recent_hidden(s: &State) -> usize { recent_rows(&filtered_ref(s), &group_options(s), s.nav.recent_page).hidden }
+pub fn recent_hidden(s: &State) -> usize { recent_page(s, &filtered_ref(s), &group_options(s)).hidden }
+
+/// The browser-storage key's twin: the compact list's folded days, kept across restarts.
+pub const FOLDED_DAYS: &str = "sidebarFoldedDays";
+
+/// The days the compact list has folded. The separated list draws every day open, as the web's does.
+pub fn folded_days(s: &State) -> Vec<String> {
+    if crate::appearance_ui::sidebar_compact(s) { s.prefs.strings(FOLDED_DAYS) } else { Vec::new() }
+}
+
+pub fn toggle_day(s: &mut State, key: &str) {
+    let mut days = s.prefs.strings(FOLDED_DAYS);
+    if let Some(at) = days.iter().position(|day| day == key) { days.remove(at); } else { days.push(key.to_string()); }
+    s.prefs.set_strings(FOLDED_DAYS, days);
+}
+
+/// Recent's dated page. A compact list's first page is as many rows as the list has room for (`page_that_fits`),
+/// measured on the list's laid-out height; each Show more still adds `SHOW_MORE` to it. The room is the whole list's,
+/// not what the sections above leave (the web measures those once and then only grows): a Needs you row arriving
+/// above never takes a row away from under the pointer, it only pushes the page's end below the fold.
+fn recent_page(s: &State, overview: &SessionsOverview, opts: &GroupOptions) -> awui_view::recent_view::RecentPage {
+    let folded = folded_days(s);
+    let page = recent_rows(overview, opts, s.nav.recent_page, &folded);
+    if !crate::appearance_ui::sidebar_compact(s) { return page; }
+    let Some(room) = rune::memo::layout_with("sessions-list", |rect| rect[3]) else { return page };
+    let row = crate::appearance_ui::sidebar_row_height(s) as f64;
+    // Room for Show more's row and the quiet tails below the last day.
+    let fit = awui_view::recent_view::page_that_fits(&page.days, room as f64 - 38.0 - 3.0 * 28.0, awui_view::recent_view::DaySizes { row, heading: crate::sidebar_ui::HEAD_H as f64 });
+    if fit <= RECENT_PAGE { return page; }
+    recent_rows(overview, opts, s.nav.recent_page - RECENT_PAGE + fit, &folded)
+}
 
 pub fn tail_counts(s: &State) -> awui_view::session_groups::PlaceCounts {
     awui_view::session_groups::sidebar_sections(&filtered_ref(s), &group_options(s)).counts
@@ -983,7 +1017,7 @@ mod tests {
             ListItem::Group(1, _) => "Needs you".into(),
             ListItem::Group(2, _) => "Working".into(),
             ListItem::Group(_, _) => "Pinned".into(),
-            ListItem::RecentDivider(label, ..) => label,
+            ListItem::RecentDivider { label, .. } => label,
             ListItem::ShowMore(count) => format!("Show {count} more"),
             ListItem::Tail => "Tail".into(),
             ListItem::Project { id, .. } => format!("Project {id}"),

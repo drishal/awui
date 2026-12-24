@@ -39,8 +39,8 @@ auth:
 # runs: comfortable (960 px), wide (1400 px), or full (the whole pane);
 # density is comfortable or compact (tighter sidebar rows, turns, tool rows,
 # composer, and tab strip; phones keep their touch sizes); sidebar_style is
-# separated (a line between sessions) or compact (the tight rows older versions
-# drew); tool_style is cards
+# separated (a title with its project under it) or compact (one line per chat:
+# its title and its age, under days that fold); tool_style is cards
 # (a run's calls grouped as one card), lines (the flat list older versions drew) or zen
 # (one quiet line per call, a chevron only under the pointer);
 # status_place is auto (the composer's status pills — git, direnv, the queue,

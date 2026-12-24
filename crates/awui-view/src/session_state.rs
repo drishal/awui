@@ -157,6 +157,8 @@ pub struct RowState {
     pub mark: Option<RowMark>,
     pub meta_mark: Option<RowMetaMark>,
     pub word: Option<RowWord>,
+    /// The compact row's small green dot, in place of the word "Done".
+    pub done: bool,
     pub glyph: Option<RowGlyph>,
     pub unread: bool,
 }
@@ -170,10 +172,12 @@ pub struct RowStateOptions {
     pub section: Option<String>,
     pub now: Option<i64>,
     pub lead: Option<String>,
+    /// The compact sidebar style's one line: words only for what waits on a person.
+    pub quiet: bool,
 }
 
 impl Default for RowStateOptions {
-    fn default() -> Self { Self { working: false, show_harness: false, section: None, now: Some(0), lead: None } }
+    fn default() -> Self { Self { working: false, show_harness: false, section: None, now: Some(0), lead: None, quiet: false } }
 }
 
 /// Choose the one state of each row slot. Asking outranks working in the same slot, never both.
@@ -183,7 +187,11 @@ pub fn row_state(session: &ProjectSession, opts: &RowStateOptions) -> RowState {
     let lead = opts.show_harness && opts.lead.as_deref() != Some("bot");
     let mark = lead.then(|| match run { Some(RowMetaMark::Working) => RowMark::Working, Some(RowMetaMark::Needs) => RowMark::Needs, None => RowMark::Harness });
     let meta_mark = if lead { None } else { run };
-    RowState { mark, meta_mark, word: row_word(session, opts.working, snoozed, opts.section.as_deref()), glyph: row_glyph(session), unread: session.unread == Some(true) }
+    let loud = row_word(session, opts.working, snoozed, opts.section.as_deref());
+    let done = opts.quiet && loud.as_ref().is_some_and(|word| word.text == "Done");
+    let blocked = opts.quiet && !snoozed && run.is_none() && session.agent_status.as_ref().is_some_and(|status| status.state == AgentStatusState::Blocked);
+    let word = if blocked { Some(RowWord { text: "Blocked".into(), tone: "warn".into() }) } else { loud.filter(|word| !opts.quiet || !matches!(word.text.as_str(), "Working" | "Done")) };
+    RowState { mark, meta_mark, word, done, glyph: row_glyph(session), unread: session.unread == Some(true) }
 }
 
 fn row_word(session: &ProjectSession, working: bool, snoozed: bool, section: Option<&str>) -> Option<RowWord> {

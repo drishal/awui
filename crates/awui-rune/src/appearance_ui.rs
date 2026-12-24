@@ -196,7 +196,7 @@ pub(crate) fn rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
         Some(ThemeChoice::Base16) => scheme_entry(s).map_or_else(|| "A base16 scheme: choose one below.".into(), |entry| if entry.id.is_some() { format!("The {} scheme.", entry.name) } else { format!("The {} scheme from theme.yml.", entry.name) }),
         _ => "Follow the system, pin light or dark, or use a base16 scheme.".into(),
     };
-    let sidebar_hint = if matches!(values.sidebar_style, Some(SidebarStyle::Compact)) { "Tight rows: the session list older versions drew, with no divider between sessions." } else { "Sessions set apart: a line between rows, and each clock against its title." };
+    let sidebar_hint = if matches!(values.sidebar_style, Some(SidebarStyle::Compact)) { "One line per chat: its title and its age. Rest on one for its project, branch and status." } else { "Sessions set apart: a line between rows, and each clock against its title." };
     let tool_hint = match values.tool_style.as_ref().unwrap_or(&ToolStyle::Cards) {
         ToolStyle::Zen => "One quiet line per call and nothing more: no card, a hairline rail, and a call's detail only when you open it.",
         ToolStyle::Lines => "Each call its own line under the run's counts, with no card around them.",

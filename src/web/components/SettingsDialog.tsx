@@ -1104,7 +1104,7 @@ export function SettingsDialog({
                   row="sidebar"
                   hidden={!shows("look", "sidebar")}
                   label="Sidebar"
-                  desc={draft.sidebarStyle === "compact" ? "Tight rows: the session list older versions drew, with no divider between sessions." : "Sessions set apart: a line between rows, and each clock against its title."}
+                  desc={draft.sidebarStyle === "compact" ? "One line per chat: its title and its age. Rest on one for its project, branch and status." : "Sessions set apart: a line between rows, and each clock against its title."}
                 >
                   <Segmented<SidebarStyle>
                     label="Sidebar"

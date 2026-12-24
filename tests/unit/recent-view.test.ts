@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectSession, SessionsOverview, WorkspaceInfo } from "../../src/shared/protocol.js";
 import { asHarnessId } from "../../src/shared/protocol.js";
-import { RECENT_PAGE, SHOW_MORE, projectTag, recentRows } from "../../src/web/recent-view.js";
+import { RECENT_PAGE, SHOW_MORE, pageThatFits, projectTag, recentRows } from "../../src/web/recent-view.js";
 
 const NOW = new Date("2026-11-26T12:00:00Z").getTime();
 const at = (daysAgo: number) => new Date(NOW - daysAgo * 86_400_000).toISOString();
@@ -109,6 +109,21 @@ describe("recentRows", () => {
     expect(heads(recentRows(overview, opts, 1).rows)).toEqual(["Today:1 of 2"]);
   });
 
+  it("draws a folded day as its heading alone, and gives its rows to the days after it", () => {
+    const list = overview([s("t1", "webui", "pi", at(0)), s("t2", "webui", "pi", at(0)), s("y1", "webui", "pi", at(1)), s("w1", "webui", "pi", at(9))]);
+    const folded = recentRows(list, opts, 1, ["today"]);
+    expect(ids(folded.rows)).toEqual(["y1"]);
+    expect(folded.rows.flatMap((r) => (r.kind === "divider" ? [`${r.label}:${r.shown} of ${r.count}`] : []))).toEqual(["Today:0 of 2", "Yesterday:1 of 1"]);
+    // The folded rows are not "more": their heading already counts them.
+    expect(folded.hidden).toBe(1);
+    expect(folded.days.map((d) => d.count)).toEqual([0, 1, 1]);
+    // Nothing is drawn past the page's end, a folded day's heading included.
+    expect(ids(recentRows(list, opts, 1, ["yesterday"]).rows)).toEqual(["t1"]);
+    expect(recentRows(list, opts, 1, ["yesterday"]).rows).toHaveLength(2);
+    // A search opens every day.
+    expect(ids(recentRows(list, { ...opts, query: "t1" }, 12, ["today"]).rows)).toEqual(["t1"]);
+  });
+
   it("scopes to the shown harness and to the text search", () => {
     const overview: SessionsOverview = {
       workspaces: [ws("webui"), ws("dotfiles")],
@@ -149,5 +164,22 @@ describe("projectTag", () => {
     const bare: SessionsOverview = { workspaces: [ws("webui", "awui")], sessions: [], errors: [] };
     expect(projectTag(bare, s("x", "webui", "pi", at(0)))?.branch).toBeNull();
     expect(projectTag(bare, s("x", "gone", "pi", at(0)))).toBeNull();
+  });
+});
+
+describe("pageThatFits", () => {
+  const size = { row: 29, heading: 34 };
+  it("fills the room it is given, each day's heading paid for", () => {
+    expect(pageThatFits([{ key: "today", count: 100 }], 34 + 29 * 20 + 10, size)).toBe(20);
+    expect(pageThatFits([{ key: "today", count: 10 }, { key: "yesterday", count: 100 }], 34 * 2 + 29 * 20, size)).toBe(20);
+    // A folded day costs its heading only.
+    expect(pageThatFits([{ key: "today", count: 0 }, { key: "yesterday", count: 100 }], 34 * 2 + 29 * 20, size)).toBe(20);
+  });
+
+  it("never goes under the ordinary page, whatever it is told", () => {
+    expect(pageThatFits([{ key: "today", count: 100 }], 50, size)).toBe(RECENT_PAGE);
+    expect(pageThatFits([{ key: "today", count: 100 }], -50, size)).toBe(RECENT_PAGE);
+    expect(pageThatFits([{ key: "today", count: 100 }], 5000, { row: 0, heading: 0 })).toBe(RECENT_PAGE);
+    expect(pageThatFits([], 5000, size)).toBe(RECENT_PAGE);
   });
 });

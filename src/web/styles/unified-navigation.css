@@ -231,12 +231,6 @@
   display: none;
 }
 
-/* Compact sidebar style: no tile. The 16px mark the avatar asks for is scaled back to the 14px the one-line row draws (a scale
-   leaves the box alone, so the title does not move). */
-:root[data-sidebar="compact"] .session.has-avatar > .session-harness .harness-mark {
-  scale: 0.875;
-}
-
 /* A settled or snoozed row is out of the way, so its logo steps back with its words. */
 .session.is-archived .session-harness {
   opacity: 0.6;

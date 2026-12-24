@@ -725,6 +725,7 @@
 }
 
 .session-list,
+.day-list,
 .session-sublist {
   position: relative;
   list-style: none;
@@ -1656,14 +1657,6 @@ body.is-resizing .session-active-bg {
   text-overflow: ellipsis;
 }
 
-/* The dot between a tagged row's pieces is its own span (with the text spaces around it kept outside), so a
-   narrow compact row can drop it together with the project it joined. Its margins are the compact line's
-   spacing; the separated line spaces it with the spaces in the text. */
-:root[data-sidebar="compact"] .session-sub-dot {
-  flex: none;
-  margin: 0 3px;
-}
-
 /* The tag's badge is the head's, one size down: 12px, its letter (or its icon) set to fit inside it. Nine
    pixels is the smallest weight-700 letter that still reads as one: at 8px a D and an A were a smudge in a
    screenshot, which is how they are met in a scrolled list. */
@@ -2123,10 +2116,6 @@ body.is-resizing .session-active-bg {
   padding-block: 6px;
   font-size: 13px;
   color: var(--text-2);
-}
-
-.archived-toggle {
-  margin-top: 6px;
 }
 
 /* One glyph for the quiet facts a row can carry (handover > herdr > parked), and never a colour:
@@ -2616,16 +2605,11 @@ body.is-resizing {
   }
 }
 
-/* The compact session rows (config.yml's `sidebar_style: compact`): tighter than the separated look and
-   one line always — the subline becomes a dim suffix after the title (Codex's rows) instead of a second
-   line. Every rule here restates one value the separated look set above, and only those: delete the block
-   and the default look returns whole. The panel around the rows (heads, chips, hover cards, the active
-   wash) keeps its own rules either way. */
-/* When the project name clips for space, its decorative badge gives way too: otherwise 12px and its gap stay
-   stranded between the title and a clipped word. The accessible name keeps the project text, not the badge. */
-:root[data-sidebar="compact"] .sidebar.is-narrow .session-sub .project-badge {
-  display: none;
-}
+/* The compact session rows (config.yml's `sidebar_style: compact`): one line always, the title and the age.
+   Sidebar.tsx draws no subline in this style (its words are in the hover card and the row's accessible name);
+   a badge stands before the age where the project differs from the row above. Every rule here restates one
+   value the separated look set above, and only those: delete the block and the default look returns whole. The
+   panel around the rows (heads, chips, hover cards, the active wash) keeps its own rules either way. */
 /* The compact inset keeps search notes on the row's own text edge, 2px left of the airy default. */
 :root[data-sidebar="compact"] .search-scope {
   padding: 0 10px 0 24px;
@@ -2658,177 +2642,80 @@ body.is-resizing {
   align-content: center;
 }
 
-/* One line always: the title, then its project's name as a dim suffix, then the age at the line's end on the
-   column every other row uses. The title takes every spare pixel (`flex: 1 1 auto`, and it may shrink to its
-   own ellipsis), and the suffix is a bounded box of at most 56px whose pieces give way in order.
-   It used to be three grid tracks with a 96px floor on the title and a 96px cap on the suffix's column: at an
-   ordinary 292px rail that cost the title 40px of what the project did not need, and at 232px the title sat on
-   its floor while the suffix still had its full name. */
-:root[data-sidebar="compact"] .session-body.has-sub {
-  display: flex;
-  column-gap: 6px;
-  align-items: baseline;
+/* The title takes the whole line and fades at its end instead of ending in "…". The fade sits in the title's own
+   end padding: a title that fits stops before it and keeps all its ink, and only one that runs on is drawn into it. */
+:root[data-sidebar="compact"] .session-title {
+  padding-inline-end: 24px;
+  text-overflow: clip;
+  mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
 }
 
+:root[data-sidebar="compact"] .session-title:dir(rtl) {
+  mask-image: linear-gradient(to left, black calc(100% - 24px), transparent);
+}
+
+/* The title's own end padding is the gap to what follows it. */
 :root[data-sidebar="compact"] .session-title-line {
   flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
 }
 
-/* The title keeps a dozen letters of its own (96px) and yields below that only on a rail too narrow for the
-   row's pieces at all: the suffix gives way first, which is the whole point of the line. Without the floor a
-   232px rail gave the project 56px and the title 86, 10px less than the grid it replaced gave the title.
-   The shrink weight is the order, not a size: the title gives up its room before the suffix gives up any of
-   its own, so a 292px rail still reads title 146px and project 56px, and only under the floor does the project
-   shrink at all (50px at 236px, where the age then keeps one column for every row). */
-:root[data-sidebar="compact"] .session-body.has-sub > .session-title-line {
-  min-width: 96px;
-  flex-shrink: 1000;
-}
-
-/* The subline's own box goes, so its name and its age become items of the title's line. */
-:root[data-sidebar="compact"] .session-sub {
-  display: contents;
-  font-size: 11.5px;
-  line-height: 16px;
-}
-
-/* The suffix: the project's name in at most 56px, or the status its agent set in up to 96px (a status is a
-   fact, not a place). Its pieces give way in the order that keeps the fact — the project before the branch
-   after it, and a state's word never. A px cap, not a percentage: a cap relative to a content-sized area is
-   indeterminate, and Chromium resolved `clamp(40px, 28%, 96px)` to its 40px floor, which ellipsised a 71px
-   "drishal-notes" and left 30px of empty column beside it. */
-:root[data-sidebar="compact"] .session-sub > .session-sub-name {
-  display: flex;
-  flex: 0 1 auto;
-  /* No gap: the dot's own 3px margins are the spacing inside the suffix, so its pieces sit as the text form
-     of them did (`awui · test`, ~10px), and the row's 6px gap still separates the title from the suffix. */
-  gap: 0;
-  /* The box gives way only after the title has given up its room (the 1000 weight above). `min-content` here
-     was the whole suffix, so at the 236px floor a row whose project hit its 56px cap made the line 189px
-     inside a 183px body and put its age 6px right of every other row's. It shrinks to 0 here and the box's
-     `overflow: hidden` does the cutting, inside the row: its pieces keep their own floors (the project
-     24px, a branch `flex: none` up to 56px), and the age is `flex: none` on `.session-slot`. */
-  min-width: 0;
-  max-width: 96px;
-  overflow: hidden;
-  color: var(--muted-text);
-  font-size: 11.5px;
-  white-space: nowrap;
-}
-
-/* A real status borrows 16px from the title's floor, not from a project or branch suffix. Projects
-   renders it directly; Recent carries the same sentence inside a tag's fact. Keep the ordinary 96px
-   title floor on tag-only, project and branch rows, where no status competes for the suffix. */
-:root[data-sidebar="compact"] .session-body.has-sub:has(> .session-sub.session-agent) > .session-title-line,
-:root[data-sidebar="compact"] .session-body.has-sub:has(> .session-sub .session-sub-fact) > .session-title-line {
-  min-width: 80px;
-}
-/* An agent's status is direct text, not a flex TagLine item: the latter truncates at its own text edge
-   but an anonymous flex child cannot ellipsis before the next token, so direct text hard-cut mid-word.
-   Keep flex box sizing/shrinking, but let the plain sentence ellipsize inside that cap instead. */
-:root[data-sidebar="compact"] .session-sub.session-agent > .session-sub-name {
-  display: block;
-  text-overflow: ellipsis;
-}
-
-/* A status is a sentence, and on a nowrap line its `min-content` is the whole sentence: that floor held the
-   box at its full 440px inside the 96px suffix, so the project's name was pushed out of the row and the
-   words were cut mid-glyph with no ellipsis. It gives way (down to nothing) with the project beside it and
-   ellipsises inside its own box instead. The sentence is not lost: the row's accessible name carries it, and
-   so does the hover card. */
-:root[data-sidebar="compact"] .session-sub-fact {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-:root[data-sidebar="compact"] .session-sub-project {
-  flex: 0 1 auto;
-  min-width: 24px;
-  max-width: 56px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* A branch never gives way to the project beside it: it keeps its own width, and a long one (a feature branch
-   can be longer than the whole line) ellipsises at 56px rather than being cut mid-glyph by the suffix's box. */
-:root[data-sidebar="compact"] .session-sub-branch {
+:root[data-sidebar="compact"] .session-title-line > .project-badge {
   flex: none;
-  max-width: 56px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  border-radius: 3px;
+  font-size: 9px;
 }
 
-/* Under a 224px rail the suffix has room for one fact, not two. A project's name alone is then not a suffix
-   but an ellipsis (7px of a 74px "drishal-notes" at 200px), and the project beside a branch or a status takes
-   the room the title needs; so the project is not drawn, while a branch and a state's word stay — those are
-   what the row is telling apart. It keeps its place in the row's accessible name (a clipped box, not
-   `display: none`, which takes the name away with the ink), and the row's `title` and hover card say it too. */
-:root[data-sidebar="compact"] .sidebar.is-narrow .session-sub-name > .session-sub-project,
-:root[data-sidebar="compact"] .sidebar.is-narrow .session-sub-name.is-plain {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  /* The compact rules cap the project at 56px and floor it at 24: a clipped box takes neither. */
+/* A finished chat: the green of the word "Done", as a dot beside the age. */
+.session-done-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--row-ok);
+}
+
+/* A day's heading is the button that folds it, on the rows' own two edges. */
+.day-group > .date-divider {
+  padding: calc(var(--section-pad-top) + 2px) 0 2px;
+}
+
+.day-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
-  max-width: none;
-  margin: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+  height: 22px;
+  padding: 0 8px 0 var(--sid-edge, 24px);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
 }
 
-/* The dot that joined the project to the branch has nothing left to join. */
-:root[data-sidebar="compact"] .sidebar.is-narrow .session-sub-name > .session-sub-dot {
-  display: none;
+.day-toggle:hover {
+  background: var(--hover);
+  color: var(--text-2);
 }
 
-/* A status is a sentence, and the suffix has room for one fact, not two. Beside the agent's own status the
-   project's name is not drawn at every rail width, not only under the 224px phone rule above: the desktop
-   resizer's 236px floor is already past that rule, and the pair printed two fragments, neither of them a
-   word — `DeepSee… · a…` at 292 and `D. · a…` at the floor, where the project kept its 24px floor and the
-   sentence gave way around it. The fact then takes the whole suffix. The project keeps its place in the
-   row's accessible name (a clipped box, not `display: none`, which takes the name away with the ink), and
-   the row's `title` and hover card say it too. */
-:root[data-sidebar="compact"] .session-sub-name:has(> .session-sub-fact) > .session-sub-project {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  /* The compact rules cap the project at 56px and floor it at 24: a clipped box takes neither. */
-  min-width: 0;
-  max-width: none;
-  margin: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+.day-toggle[aria-expanded="false"] > .fold-chevron {
+  transform: rotate(-90deg);
 }
 
-/* No dot is left with two words to join: the project is clipped, so both the dot before it and the one
-   before a branch after it have nothing to separate. */
-:root[data-sidebar="compact"] .session-sub-name:has(> .session-sub-fact) > .session-sub-dot {
-  display: none;
-}
-/* 8px before the age, not the line's 6: the age is another kind of fact, and 6px read as one sentence. */
-:root[data-sidebar="compact"] .session-sub > .session-slot {
-  margin-left: 2px;
-  padding-left: 0;
+@media (pointer: coarse) {
+  .day-toggle {
+    height: 44px;
+  }
 }
 
-/* The title never runs under the ⋯ here (the suffix and the age stand between), so it gives the control
-   no room of its own: the age at the line's end fades out for it, which the separated look's rule above
-   already does for this line's subline. */
-:root[data-sidebar="compact"] .session-item .session-body.has-sub > .session-title-line > .session-title {
-  padding-right: 0;
-}
-
-/* A compact fact owns the suffix. Its project identity moves to the empty mark court, not a second badge beside it. */
-/* The ⋯ is centred on the one 28px line, over the age it replaces: the two-line shape's rule puts it at
-   the row's bottom, where that shape keeps its age, and this one keeps the age on the title's line. */
-:root[data-sidebar="compact"] .session-item:has(.session-body.has-sub) > .session-more {
+/* The ⋯ is centred on the 28px line, over the age it replaces. */
+:root[data-sidebar="compact"] .session-item > .session-more {
   top: 2px;
-  bottom: auto;
 }
 
 /* The marks are positioned for a two-line row's first line; on the one centred line they centre too — the

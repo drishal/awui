@@ -11,6 +11,9 @@ import { dateGroup, isTrunkBranch, placeOf, recency, visibleSessions, type Group
 export const RECENT_PAGE = 12;
 export const SHOW_MORE = 20;
 
+/** The browser-storage key of the folded day headings (the compact style's), by `dateGroup` key. */
+export const FOLDED_DAYS_KEY = "sidebarFoldedDays";
+
 /** The project a flat row is tagged with: its badge and name, and a branch worth saying. */
 export interface ProjectTag {
   id: string;
@@ -80,8 +83,11 @@ function inFlatList(s: ProjectSession, opts: RecentOptions, searching: boolean):
  * Earlier this week, Last week, …, never one above the first row). `limit` stops the list after that
  * many sessions; `hidden` is how many the page left for "Show more". A heading carries its bucket's whole
  * count, wherever the page's limit fell, and how many of those rows it drew.
+ * A day in `folded` (the compact style's headings fold) draws its heading alone and spends none of the page,
+ * so the days after it move up; a search opens every day, since it lists its matches wherever they sit.
+ * `days` is the whole list's shape, for `pageThatFits`.
  */
-export function recentRows(overview: SessionsOverview, opts: RecentOptions, limit = RECENT_PAGE): { rows: RecentRow[]; hidden: number } {
+export function recentRows(overview: SessionsOverview, opts: RecentOptions, limit = RECENT_PAGE, folded: readonly string[] = []): { rows: RecentRow[]; hidden: number; days: DayCount[] } {
   const searching = opts.query.trim() !== "";
   const now = opts.now ?? Date.now();
   const weekStartsOn = opts.weekStartsOn ?? 1;
@@ -100,19 +106,50 @@ export function recentRows(overview: SessionsOverview, opts: RecentOptions, limi
   let shown = 0;
   let hidden = 0;
   let key = "";
+  const shut = new Set(searching ? [] : folded);
   for (const s of list) {
-    if (shown >= limit) {
+    const group = groupOf(s);
+    const closed = shut.has(group.key);
+    // Once a row is left out nothing after it is drawn, a folded day's heading included: the list stops in one place.
+    if (hidden > 0 || (!closed && shown >= limit)) {
       hidden += 1;
       continue;
     }
-    const group = groupOf(s);
     if (group.key !== key) {
       key = group.key;
       rows.push({ kind: "divider", key: group.key, label: group.label, count: counts.get(group.key) ?? 0, shown: 0 });
     }
+    if (closed) continue;
     drawn.set(group.key, (drawn.get(group.key) ?? 0) + 1);
     rows.push({ kind: "session", s, tag: projectTag(overview, s) });
     shown += 1;
   }
-  return { rows: rows.map((r) => (r.kind === "divider" ? { ...r, shown: drawn.get(r.key) ?? 0 } : r)), hidden };
+  return { rows: rows.map((r) => (r.kind === "divider" ? { ...r, shown: drawn.get(r.key) ?? 0 } : r)), hidden, days: [...counts].map(([key, count]) => ({ key, count: shut.has(key) ? 0 : count })) };
+}
+
+/** One day of the whole list, newest first, and how many rows it can draw (none while it is folded). */
+export interface DayCount {
+  key: string;
+  count: number;
+}
+
+/**
+ * How many rows of these days fit in `room` pixels, each day's heading paid for: the compact list's first
+ * page, which fills a tall panel instead of stopping at twelve over an empty half. Never fewer than
+ * RECENT_PAGE, so a short panel (or one whose sections above take the room) keeps the ordinary page.
+ */
+export function pageThatFits(days: readonly DayCount[], room: number, size: { row: number; heading: number }): number {
+  let left = room;
+  let rows = 0;
+  if (size.row > 0) {
+    for (const day of days) {
+      left -= size.heading;
+      if (left < 0) break;
+      const fits = Math.min(day.count, Math.floor(left / size.row));
+      rows += fits;
+      left -= fits * size.row;
+      if (fits < day.count) break;
+    }
+  }
+  return Math.max(RECENT_PAGE, rows);
 }
