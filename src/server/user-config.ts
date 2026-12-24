@@ -223,10 +223,19 @@ const voiceSchema = z.object({
  * `dir`, then ~/.pi/agent/book. Every key is read at each use, so a save needs
  * no restart and nothing is created while the feature is off.
  */
+/** Per-harness web tool choice: auto follows the harness defaults, on/off force them. */
+const memoryWebHarnessSchema = z.record(harnessRefSchema, z.enum(["auto", "on", "off"])).refine((table) => Object.keys(table).length <= 64, "at most 64 harness overrides");
+const memoryWebSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    harnesses: memoryWebHarnessSchema.optional(),
+  })
+  .strict();
 const memorySchema = z
   .object({
     enabled: z.boolean().optional(),
     dir: z.string().trim().max(2048).optional(),
+    web: memoryWebSchema.optional(),
   })
   .strict();
 

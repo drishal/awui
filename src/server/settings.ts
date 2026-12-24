@@ -174,8 +174,12 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
       };
     })(),
     // The memory book: off by default; the path follows pi-book's order when dir is blank.
+    // The memory book: off by default; the path follows pi-book's order when dir is blank.
     memoryEnabled: c.memory?.enabled ?? false,
     memoryDir: c.memory?.dir ?? "",
+    // The web tools proxied from pi-web-access: off by default; harnesses not named stay on auto.
+    memoryWebEnabled: c.memory?.web?.enabled ?? false,
+    memoryWebHarnesses: c.memory?.web?.harnesses ?? {},
   };
 }
 
@@ -499,10 +503,19 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
   const normalizerBlock = doc.getIn(["normalizer"]) as { items?: unknown[] } | undefined;
   if (normalizerBlock && Array.isArray(normalizerBlock.items) && normalizerBlock.items.length === 0) doc.deleteIn(["normalizer"]);
   // The memory book: off saves as no key; a blank dir saves as no key; an empty block goes with them.
+  // The memory book: off saves as no key; a blank dir saves as no key; an empty block goes with them.
   if (patch.memoryEnabled !== undefined) set(["memory", "enabled"], patch.memoryEnabled ? true : false);
   if (patch.memoryDir !== undefined) set(["memory", "dir"], patch.memoryDir.trim() || null);
-  const memoryBlock = doc.getIn(["memory"]) as { items?: unknown[] } | undefined;
-  if (memoryBlock && Array.isArray(memoryBlock.items) && memoryBlock.items.length === 0) doc.deleteIn(["memory"]);
+  // Web tools: off saves as no key; a harness on auto keeps no override, and an empty table removes itself.
+  if (patch.memoryWebEnabled !== undefined) set(["memory", "web", "enabled"], patch.memoryWebEnabled ? true : false);
+  if (patch.memoryWebHarnesses !== undefined) {
+    const table = Object.entries(patch.memoryWebHarnesses).filter(([, choice]) => choice !== "auto");
+    set(["memory", "web", "harnesses"], Object.fromEntries(table));
+  }
+  for (const path of [["memory", "web"], ["memory"]]) {
+    const block = doc.getIn(path) as { items?: unknown[] } | undefined;
+    if (block && Array.isArray(block.items) && block.items.length === 0) doc.deleteIn(path);
+  }
 
   const voiceFields = {
     voiceProvider: "provider",

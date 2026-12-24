@@ -2814,9 +2814,14 @@ export interface ServerSettingsValues {
   voiceShortcutMode: VoiceMode;
   hasVoiceKey: boolean;
   /** config.yml's `memory.enabled`: the memory book is off unless this is on. */
+  /** config.yml's `memory.enabled`: the memory book is off unless this is on. */
   memoryEnabled: boolean;
   /** config.yml's `memory.dir`: blank uses the pi-book order (PI_MEMORY_DIR, pi-book.json, ~/.pi/agent/book). */
   memoryDir: string;
+  /** config.yml's `memory.web.enabled`: the proxied web tools are off unless this is on. */
+  memoryWebEnabled: boolean;
+  /** config.yml's `memory.web.harnesses`: per-harness `auto`, `on`, or `off`; absent harnesses are `auto`. */
+  memoryWebHarnesses: Record<string, "auto" | "on" | "off">;
 }
 
 /**
@@ -3229,8 +3234,15 @@ export const settingsPatchSchema = z
     voiceShortcutMode: z.enum(VOICE_MODES).optional(),
     voiceApiKey: voiceKeySchema.optional(),
     // The memory book (config.yml's `memory:` block): off unless turned on; a blank dir uses pi-book's order.
+    // The memory book (config.yml's `memory:` block): off unless turned on; a blank dir uses pi-book's order.
     memoryEnabled: z.boolean().optional(),
     memoryDir: z.string().trim().max(2048).optional(),
+    // The proxied web tools (config.yml's `memory.web:`): off unless turned on; absent entries stay on auto.
+    memoryWebEnabled: z.boolean().optional(),
+    memoryWebHarnesses: z
+      .record(z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/), z.enum(["auto", "on", "off"]))
+      .refine((table) => Object.keys(table).length <= 64, "at most 64 harness overrides")
+      .optional(),
   })
   .strict();
 export type SettingsPatch = z.infer<typeof settingsPatchSchema>;

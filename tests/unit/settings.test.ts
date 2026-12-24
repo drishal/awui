@@ -98,6 +98,8 @@ describe("settings", () => {
       // The memory book's defaults: off, and a blank dir follows pi-book's own order.
       memoryEnabled: false,
       memoryDir: "",
+      memoryWebEnabled: false,
+      memoryWebHarnesses: {},
     });
   });
 
