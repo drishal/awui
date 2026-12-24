@@ -567,7 +567,8 @@ impl Reopen {
         self.adapter.spawn_reader(&chat.rpc,stdout,&chat.fold,chat.events.clone());
         negotiate(&chat.rpc);
         chat.ensure_config()?;
-        let _ = chat.events.send(HarnessEvent::Notice { level: NoticeLevel::Info, text: format!("This session's model ({gone}) is not available any more, so it continues on {model}.") });
+        // A handed-off session's seed names awui's placeholder model: nothing the person chose went away.
+        if gone != "handoff/handoff" { let _ = chat.events.send(HarnessEvent::Notice { level: NoticeLevel::Info, text: format!("This session's model ({gone}) is not available any more, so it continues on {model}.") }); }
         Ok(())
     }
 }

@@ -1050,7 +1050,8 @@ class OmpLiveChat implements LiveChat {
       const next = await this.freshModel().catch(() => null);
       if (!next) throw new Error(`this session's model (${gone}) is not available any more, and omp has no other model to use`);
       await this.start(resumeId, file, next);
-      this.hub.emit({ type: "notice", level: "info", text: `This session's model (${gone}) is not available any more, so it continues on ${next}.` });
+      // A handed-off session's seed names awui's placeholder model (session-files.ts): nothing the person chose went away.
+      if (gone !== "handoff/handoff") this.hub.emit({ type: "notice", level: "info", text: `This session's model (${gone}) is not available any more, so it continues on ${next}.` });
     }
   }
 
