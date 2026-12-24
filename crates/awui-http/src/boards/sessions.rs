@@ -263,6 +263,8 @@ impl Sessions {
         } else {
             state.chats().create_bare(adapter.as_ref(), workspace.clone(), false)
         };
+        // The pool drives this bot chat from open to settle: the idle cleanup must not close it mid-invocation.
+        let _work = chat.reserve_work();
         chat.hide();
         chat.mark_owned();
         chat.attach_bot(&bot.id, &bot.name, &bot.harness_id);

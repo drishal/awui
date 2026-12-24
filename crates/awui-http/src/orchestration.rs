@@ -40,12 +40,14 @@ pub struct ServerChatHost {
     operations: Arc<Mutex<Option<crate::operations::Operations>>>,
     waiting: Arc<Mutex<HashMap<String, watch::Receiver<Option<ChildSettled>>>>>,
     observers: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    /// Work reservations held while a watched child task runs, released when it settles.
+    claims: Arc<Mutex<HashMap<String, awui_harness::chats::WorkClaim>>>,
     pub service: std::sync::Arc<std::sync::OnceLock<OrchestrationService>>,
 }
 
 impl ServerChatHost {
     pub fn new(chats: Arc<Chats>, adapters: Vec<Arc<dyn Adapter>>) -> Self {
-        Self { chats, adapters, operations: Arc::new(Mutex::new(None)), waiting: Arc::new(Mutex::new(HashMap::new())), observers: Arc::new(Mutex::new(HashMap::new())), service:Default::default() }
+        Self { chats, adapters, operations: Arc::new(Mutex::new(None)), waiting: Arc::new(Mutex::new(HashMap::new())), observers: Arc::new(Mutex::new(HashMap::new())), claims: Arc::new(Mutex::new(HashMap::new())), service:Default::default() }
     }
     fn adapter(&self, id: &str) -> Result<Arc<dyn Adapter>, OrchestrationError> {
         self.adapters.iter().find(|adapter| adapter.id() == id).cloned().ok_or_else(|| OrchestrationError::new("unknown_harness", format!("No live harness {id}")))
@@ -60,6 +62,7 @@ impl ServerChatHost {
         let key = child.to_string();
         let handle = tokio::spawn({
             let finished = host.observers.clone();
+            let claims = host.claims.clone();
             let key = key.clone();
             async move {
             let mut settled = receiver;
@@ -71,6 +74,7 @@ impl ServerChatHost {
                 if settled.changed().await.is_err() { break; }
             }
             finished.lock().unwrap_or_else(|error| error.into_inner()).remove(&key);
+            claims.lock().unwrap_or_else(|error| error.into_inner()).remove(&key);
             }
         });
         self.observers.lock().unwrap_or_else(|error| error.into_inner()).insert(key, handle);
@@ -132,6 +136,8 @@ impl ChatHost for ServerChatHost {
             }
             let session_id = child.session_id().map(SessionId::parse).transpose().map_err(|error| OrchestrationError::new("invalid_session", error.to_string()))?;
             let chat_id = ChatId::parse(&child.chat_id).map_err(|error| OrchestrationError::new("invalid_chat", error.to_string()))?;
+            // The watcher drives the child until the task settles: the idle cleanup must not close it meanwhile.
+            self.claims.lock().unwrap_or_else(|error| error.into_inner()).insert(child.chat_id.clone(), child.reserve_work());
             let (settle_tx, settle_rx) = watch::channel(None);
             self.waiting.lock().unwrap_or_else(|error| error.into_inner()).insert(child.chat_id.clone(), settle_rx.clone());
             // Subscribe before the engine sends. An immediately-settling fake cannot lose its end.
@@ -702,7 +708,13 @@ impl OrchestrationService {
     async fn observe_children(&self, children: Vec<ChatId>) {
         for child in children {
             let receiver = self.inner.host.waiting.lock().unwrap_or_else(|error| error.into_inner()).get(child.as_str()).cloned();
-            if let Some(receiver) = receiver { self.inner.host.watch(self, child, receiver); }
+            if let Some(receiver) = receiver {
+                if let Some(chat) = self.inner.host.chats.get(child.as_str()) {
+                    let mut claims = self.inner.host.claims.lock().unwrap_or_else(|error| error.into_inner());
+                    claims.entry(child.to_string()).or_insert_with(|| chat.reserve_work());
+                }
+                self.inner.host.watch(self, child, receiver);
+            }
         }
     }
     pub async fn all_decisions(&self) -> Vec<awui_orchestrate::decisions::StoredDecision> {
@@ -827,6 +839,7 @@ impl OrchestrationService {
             for group in &mut engine.ledger.runtime.groups { if ids.iter().all(|id| group.members.contains_key(id)) { group.dispatched = false; } }
             return;
         };
+        let _delivery = chat.reserve_work();
         let busy = matches!(chat.status(), Status::Running | Status::Starting | Status::Compacting);
         let capabilities = chat.snapshot().get("capabilities").cloned().unwrap_or(Value::Null);
         let mode = if busy && capabilities["supportsSteer"] == true { "steer" } else if busy && capabilities["supportsFollowUp"] == true { "followUp" } else { "normal" };
@@ -1038,6 +1051,16 @@ impl OrchestrationService {
                 (session.to_string(),value)
             })).collect()
     }
+    /// Whether the authoritative orchestration records still hold work for this chat: a live task it
+    /// parents, a delegated child it is, or an undelivered wake group awaiting its ordinary send.
+    pub fn chat_busy(&self, chat: &Chat) -> bool {
+        let Ok(engine) = self.inner.engine.try_lock() else { return true };
+        let parent = chat.chat_id.as_str();
+        let child = chat.chat_id.as_str();
+        if engine.ledger.tasks.iter().any(|task| task.state.is_live() && (task.parent_chat_id.as_str() == parent || task.child_chat_id.as_ref().is_some_and(|id| id.as_str() == child))) { return true; }
+        engine.ledger.runtime.groups.iter().any(|group| !group.dispatched && group.parent.chat_id.as_str() == parent)
+    }
+
     pub fn owned_session(&self, session: &str) -> bool {
         let Ok(engine) = self.inner.engine.try_lock() else { return false };
         engine.ledger.tasks.iter().any(|task| task.child_session_id.as_ref().is_some_and(|owned| owned.as_str() == session))

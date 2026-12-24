@@ -41,7 +41,7 @@ fn capability_name(capability: Capability) -> &'static str {
 pub struct ChatAttachment {
     pub response: SessionAttachResponse,
     pub replay: Vec<Frame>,
-    pub live: broadcast::Receiver<Frame>,
+    pub live: awui_harness::chats::Subscription,
     pub read_only: bool,
 }
 
@@ -54,7 +54,7 @@ pub type CurrentGrant = Arc<std::sync::RwLock<Grant>>;
 pub struct ProjectedAttachment {
     pub response: SessionAttachResponse,
     pub replay: Vec<FrameValue>,
-    pub live: broadcast::Receiver<Frame>,
+    pub live: awui_harness::chats::Subscription,
     pub project: FrameProjection,
     /// A widened or narrowed viewer must be replaced by its currently permitted view.
     pub read_only: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -632,10 +632,10 @@ impl LocalComputerHost {
 
 
 
-fn new_detached_receiver() -> broadcast::Receiver<Frame> {
+fn new_detached_receiver() -> awui_harness::chats::Subscription {
     let (sender, receiver) = broadcast::channel(1);
     drop(sender);
-    receiver
+    awui_harness::chats::Subscription::detached_with(receiver)
 }
 
 fn bounded_text(text: &str, count: usize) -> String { text.chars().take(count).collect() }
