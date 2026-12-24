@@ -95,8 +95,11 @@ fn section_facts(s: &State) -> Vec<(&'static str, bool, bool)> {
         jobs.iter().any(|job| job.status == JobStatus::Running)
     } else {
         let entries = awui_view::context_panel::job_entries(&s.chat_items);
-        let turns = awui_view::context_panel::turns_of_items(&s.chat_items);
-        entries.iter().any(|job| job.status == "running" || (job.status == "failed" && awui_view::context_panel::job_in_latest_turn(job, &turns)))
+        // Read from every poll: the turns are rebuilt only for the one question that needs them, a failed job's age.
+        entries.iter().any(|job| job.status == "running") || (entries.iter().any(|job| job.status == "failed") && {
+            let turns = awui_view::context_panel::turns_of_items(&s.chat_items);
+            entries.iter().any(|job| job.status == "failed" && awui_view::context_panel::job_in_latest_turn(job, &turns))
+        })
     };
     let section_live = |id: &str| s.work.section(id).is_some_and(|section| section.attention || section.rows.iter().any(|row| row.readout.tone == StatusTone::Failed));
     CONTEXT_DEFAULTS.iter().map(|(id, _)| {
