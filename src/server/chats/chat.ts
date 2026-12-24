@@ -1984,7 +1984,6 @@ export class Chat implements CheckpointHost {
    * A line in this chat's transcript that no harness said: awui's own record of something that happened to the chat
    * (the new chat a handoff went to, which a client can open from it). Live state, like every notice.
    */
-
   note(text: string, more: { chatId?: string } = {}): void {
     this.assertOpen();
     this.reducer.notice("info", text, undefined, more);

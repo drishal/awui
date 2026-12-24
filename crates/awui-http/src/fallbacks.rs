@@ -8,7 +8,7 @@ use awui_view::{
     usage::UsageLimitsInput,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{app::AppState, security::now_ms};
 

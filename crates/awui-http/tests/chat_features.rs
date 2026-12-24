@@ -311,3 +311,19 @@ async fn fallback_ask_accepts_each_choice_once() {
         assert_eq!(request(&f, "POST", &route, Some(body)).await.0, 409);
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fallback_ask_with_no_usable_entry_leaves_the_chat_alone() {
+    let f = fixture().await;
+    set_fallbacks(&f, "ask", 0).await;
+    let source = chat(&f).await;
+    let id = source["chatId"].as_str().unwrap();
+    send(&f, id, "ratelimit").await;
+    let live = f.state.chats().get(id).unwrap();
+    eventually(|| matches!(live.status(), Status::Idle | Status::Error).then_some(())).await;
+    // The check runs after the settle, so give a wrong timer or card time to appear.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(live.snapshot()["continueAt"].is_null());
+    assert!(live.items().iter().all(|item| !item["fallback"].is_object()));
+    assert_eq!(f.state.chats().list().len(), 1);
+}
