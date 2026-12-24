@@ -10,6 +10,7 @@ import type { HarnessStatus, RaceCleanupResult, RaceMemberView, RaceSummary, Rac
 import { ago } from "../turns.js";
 import { CLEANUP_WORD, STATUS_WORD, loserState } from "../race-words.js";
 import { api, errorText } from "../api.js";
+import { startAlignedTimer } from "../aligned-clock.js";
 import { Dialog } from "./Dialog.js";
 import { CodeBreakdown } from "./CodeBreakdown.js";
 import { DiffView } from "./ToolBody.js";
@@ -66,8 +67,7 @@ export function RacePanel({
   const anyRunning = race?.members.some((member) => member.status === "running") ?? false;
   useEffect(() => {
     if (!raceId || !anyRunning || busy) return;
-    const timer = window.setInterval(() => void loadRace(raceId), 3000);
-    return () => window.clearInterval(timer);
+    return startAlignedTimer(() => void loadRace(raceId), 3000);
     // loadRace only closes over setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [raceId, anyRunning, busy]);

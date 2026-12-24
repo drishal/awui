@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatStatus, DirenvState, GitStatus } from "../shared/protocol.js";
 import { api } from "./api.js";
+import { startAlignedTimer } from "./aligned-clock.js";
 
 const WORKING_POLL_MS = 8000;
 /** How many projects' last readings are kept: a tab visits a handful, and one status is a branch and its files. */
@@ -59,19 +60,22 @@ export function useGitStatus(chatId: string | null, status: ChatStatus | null, p
 
   useEffect(() => {
     if (!working) return;
-    const timer = window.setInterval(() => void refresh(), WORKING_POLL_MS);
-    return () => window.clearInterval(timer);
+    return startAlignedTimer(() => void refresh(), WORKING_POLL_MS);
   }, [working, refresh]);
 
   useEffect(() => {
-    const onFocus = () => document.visibilityState === "visible" && void refresh();
+    const onFocus = () => void refresh();
     window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onFocus);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onFocus);
-    };
+    return () => window.removeEventListener("focus", onFocus);
   }, [refresh]);
+
+  useEffect(() => {
+    // While working, the polling timer refreshes once on return; otherwise a return still refreshes.
+    if (working) return;
+    const onVisible = () => document.visibilityState === "visible" && void refresh();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [working, refresh]);
 
   // This chat's own reading, else the project's last one (a switch shows the dock whole, not a lane late).
   const mine = git && git.chatId === chatId ? git : null;

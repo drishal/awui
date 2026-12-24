@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PageOwner, PinnedPageView } from "../shared/protocol.js";
 import { errorText } from "./api.js";
 import { fetchPins } from "./page-actions.js";
+import { startAlignedTimer } from "./aligned-clock.js";
 
 export function usePinnedPages(given: PageOwner | null) {
   const generation = useRef(0);
@@ -25,8 +26,8 @@ export function usePinnedPages(given: PageOwner | null) {
     void refresh();
     // The pinned-page list is metadata, not a transcript: a room/bot routine's
     // new version becomes visible here without keeping a live agent stream.
-    const timer = setInterval(() => void refresh(), 4000);
-    return () => { generation.current++; clearInterval(timer); };
+    const stop = startAlignedTimer(() => void refresh(), 4000);
+    return () => { generation.current++; stop(); };
   }, [refresh]);
   return { pages, error, refresh };
 }

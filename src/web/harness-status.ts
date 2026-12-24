@@ -7,6 +7,7 @@
 import { useEffect, useRef } from "react";
 import type { Bootstrap, HarnessStatus } from "../shared/protocol.js";
 import { api } from "./api.js";
+import { startAlignedTimer } from "./aligned-clock.js";
 
 /** How often a blocked harness is asked about again while the page stays open. */
 export const RECHECK_MS = 20_000;
@@ -74,12 +75,12 @@ export function useHarnessRecheck(boot: Bootstrap | null, onFresh: (rows: Harnes
       if (rows.length > 0) latest.current(rows);
     };
     void ask();
-    const timer = setInterval(() => void ask(), RECHECK_MS);
+    const stop = startAlignedTimer(() => void ask(), RECHECK_MS);
     const onFocus = () => void ask();
     window.addEventListener("focus", onFocus);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stop();
       window.removeEventListener("focus", onFocus);
     };
   }, [blocked]);

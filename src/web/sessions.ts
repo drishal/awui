@@ -6,6 +6,7 @@ import { api, errorText, invalidateReads } from "./api.js";
 import type { ChatState } from "./chat-state.js";
 import { useOverviewStream } from "./overview-stream.js";
 import { mergeSessionOverview } from "../shared/overview-events.js";
+import { startAlignedTimer } from "./aligned-clock.js";
 
 /** How often the session list refreshes while a herdr pane reports work. */
 const HERDR_POLL_MS = 3000;
@@ -68,8 +69,7 @@ export function useSessions({ boot, workspace, chat }: { boot: Bootstrap | null;
   const herdrBusy = overview.sessions.some((s) => s.herdr?.status === "working" || s.herdr?.status === "blocked");
   useEffect(() => {
     if (!herdrBusy) return;
-    const timer = window.setInterval(() => void refreshSessions(), HERDR_POLL_MS);
-    return () => window.clearInterval(timer);
+    return startAlignedTimer(() => void refreshSessions(), HERDR_POLL_MS);
   }, [herdrBusy, refreshSessions]);
 
   useOverviewStream((event) => {

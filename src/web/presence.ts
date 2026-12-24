@@ -7,6 +7,7 @@
 // is silent — a missed report only means a notification the user may also see.
 import { useEffect, useRef } from "react";
 import { api } from "./api.js";
+import { startAlignedTimer } from "./aligned-clock.js";
 
 /** The heartbeat: shorter than the server's 60 s entry expiry, so one missed beat stays alive. */
 const HEARTBEAT_MS = 25_000;
@@ -39,15 +40,21 @@ export function usePresenceReporting(enabled: boolean, chatId: string | null, ro
       }).catch(() => undefined);
     };
     send();
-    const timer = window.setInterval(send, HEARTBEAT_MS);
+    // The heartbeat only needs to run while the tab is visible: a hidden entry's flags are false,
+    // so its expiry never suppresses a note, and the aligned timer reports once on return. Hiding
+    // still reports at once so the server sees the tab is no longer looking.
+    const stop = startAlignedTimer(send, HEARTBEAT_MS);
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") send();
+    };
     window.addEventListener("focus", send);
     window.addEventListener("blur", send);
-    document.addEventListener("visibilitychange", send);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.clearInterval(timer);
+      stop();
       window.removeEventListener("focus", send);
       window.removeEventListener("blur", send);
-      document.removeEventListener("visibilitychange", send);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [enabled, chatId, roomId]);
 }

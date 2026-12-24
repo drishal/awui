@@ -7,6 +7,7 @@
 // minutes while it is. A mismatch raises the reload banner; nothing reloads on
 // its own, because a run may be going and a draft may be half typed.
 import { useSyncExternalStore } from "react";
+import { startAlignedTimer } from "./aligned-clock.js";
 
 /** How often a visible page asks, should no reconnect or visibility change come. */
 const POLL_MS = 5 * 60_000;
@@ -39,15 +40,8 @@ export async function checkForNewBuild(): Promise<void> {
 
 /** Watch for a deploy while the page stays open. Returns the cleanup. */
 export function watchForNewBuild(): () => void {
-  const onVisible = () => {
-    if (document.visibilityState === "visible") void checkForNewBuild();
-  };
-  document.addEventListener("visibilitychange", onVisible);
-  const timer = window.setInterval(onVisible, POLL_MS);
-  return () => {
-    document.removeEventListener("visibilitychange", onVisible);
-    window.clearInterval(timer);
-  };
+  // Stops scheduling while hidden, checks once on return, and aligns while visible.
+  return startAlignedTimer(() => void checkForNewBuild(), POLL_MS);
 }
 
 export function useNewBuild(): boolean {
