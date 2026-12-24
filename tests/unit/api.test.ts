@@ -1,9 +1,10 @@
 import { noteChat, overviewEvents } from "../../src/server/overview-events.js";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { approvalAnswers } from "../../src/shared/approval.js";
+import { OpenCodeAdapter } from "../../src/server/harness/opencode.js";
 import { MAX_MESSAGE_CHARS, type ChatSnapshot, type HandoffResult, type PushNote, type SessionsOverview } from "../../src/shared/protocol.js";
 import { makeTestApp, openSse, signedIn, tempDir, type TestApp } from "../helpers/app.js";
 import type { FakeAdapter } from "../../src/server/harness/fake.js";
@@ -312,6 +313,68 @@ describe("chat lifecycle over HTTP + SSE", () => {
       if (saved.FAKE_HERMES_STATE === undefined) delete process.env.FAKE_HERMES_STATE;
       else process.env.FAKE_HERMES_STATE = saved.FAKE_HERMES_STATE;
     }
+  });
+
+  describe("a handoff to OpenCode", () => {
+    async function handoffToOpenCode(env: Record<string, string>, sourceText = "first tool question") {
+      const script = path.join(import.meta.dirname, "..", "fixtures", "fake-opencode.mjs");
+      chmodSync(script, 0o755);
+      const dir = tempDir("awui-opencode-handoff-");
+      const state = path.join(dir, "state.json");
+      const opencode = new OpenCodeAdapter({ command: script, env: { ...process.env, FAKE_OPENCODE_STATE: state, ...env } });
+      t = await makeTestApp({ extraHarnesses: [opencode] });
+      const agent = await signedIn(t);
+      const ws = (await agent.post("/api/workspaces/open").send({ path: t.project })).body as { id: string };
+      const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+      const sse = openSse(t, chat.chatId, agent.cookie);
+      await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+      await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: sourceText });
+      await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "status" && e.status === "idle"));
+      const moved = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "opencode", how: "copy", whole: true, prompt: "continue there" });
+      return { agent, chat, sse, moved, state, opencode, cleanup: async () => { sse.close(); await opencode.shutdown(); rmSync(dir, { recursive: true, force: true }); } };
+    }
+
+    it("seeds natively through OpenCode's import route, then runs only the draft", async () => {
+      const { moved, state, sse, cleanup } = await handoffToOpenCode({});
+      try {
+        expect(moved.status).toBe(201);
+        const result = moved.body as HandoffResult;
+        expect(result).toMatchObject({ how: "copied", turns: 1, fallback: null });
+        const target = t!.manager.get(result.snapshot.chatId);
+        expect(target.nativeId).toMatch(/^ses_/);
+        const stateFile = JSON.parse(readFileSync(state, "utf8")) as { imports?: Array<{ messages: Array<{ type: string }> }> };
+        expect(stateFile.imports).toHaveLength(1);
+        expect(stateFile.imports?.[0]?.messages.map((m) => m.type)).toEqual(["user", "assistant", "assistant"]);
+        await sse.waitFor(() => target.status === "idle" && target.snapshot().items.some((i) => i.kind === "assistant" && i.text.startsWith("Echo: continue there")));
+        const users = target.snapshot().items.filter((i) => i.kind === "user").map((i) => (i.kind === "user" ? i.text : ""));
+        expect(users).toEqual(["first tool question", "continue there"]);
+        expect(target.snapshot().items.some((i) => i.kind === "assistant" && i.text.includes("read: README.md"))).toBe(true);
+      } finally {
+        await cleanup();
+      }
+    });
+
+    it("falls back to the numbered record when the OpenCode server lacks import", async () => {
+      const { moved, state, sse, cleanup } = await handoffToOpenCode({ FAKE_OPENCODE_NO_IMPORT: "1" }, "hello there");
+      try {
+        expect(moved.status).toBe(201);
+        const result = moved.body as HandoffResult;
+        expect(result).toMatchObject({ how: "copied", turns: 1, fallback: null });
+        const target = t!.manager.get(result.snapshot.chatId);
+        expect(target.nativeId).toMatch(/^ses_/);
+        await sse.waitFor(() => target.status === "idle" && target.snapshot().items.some((i) => i.kind === "assistant"));
+        const firstUser = target.snapshot().items.find((i) => i.kind === "user");
+        const text = firstUser?.kind === "user" ? firstUser.text : "";
+        expect(text).toMatch(/^This conversation is continuing here from Fake \(project: proj\)\./);
+        expect(text).toContain("[Turn 1]");
+        expect(text).toContain("User: hello there");
+        expect(text.endsWith("continue with this request:\n\ncontinue there")).toBe(true);
+        const stateFile = JSON.parse(readFileSync(state, "utf8")) as { imports?: unknown[] };
+        expect(stateFile.imports).toBeUndefined();
+      } finally {
+        await cleanup();
+      }
+    });
   });
 
   describe("a handoff's choices", () => {

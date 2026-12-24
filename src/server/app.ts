@@ -172,8 +172,8 @@ import { MAX_THEMES, type LibraryTheme } from "./theme-library.js";
 import { Idempotency } from "./idempotency.js";
 import type { ChatManager } from "./chats/manager.js";
 import type { HarnessRegistry } from "./harness/registry.js";
-import type { HarnessAdapter, NativeSessionSummary } from "./harness/types.js";
-import { briefFrameChars, briefPrompt, isEmptySeed, recordPrompt, wholeSeed, sideBriefPrompt, sideCut, sideCutThrough, sideDigest, toSeed, turnBrief, WRITER_RECENT_TURNS, writerPrompt, writtenBriefPrompt, writtenBriefRoom, type HandoffSeed } from "./harness/handoff.js";
+import type { HarnessAdapter, LiveChat, NativeSessionSummary } from "./harness/types.js";
+import { briefFrameChars, briefPrompt, isEmptySeed, isHandoffUnsupported, recordPrompt, wholeSeed, sideBriefPrompt, sideCut, sideCutThrough, sideDigest, toSeed, turnBrief, WRITER_RECENT_TURNS, writerPrompt, writtenBriefPrompt, writtenBriefRoom, type HandoffSeed } from "./harness/handoff.js";
 import { runWriter, writeBriefing, WRITER_TIMEOUT_MS } from "./handoff-writer.js";
 import { conversationNotes, gatherPrContext, parsePrDraft, prWriterPrompt } from "./pr-writer.js";
 import { BRIEFING_MIN_CHARS, copiesNatively, defaultWriter, handoffModelName, handoffNotice, handoffWhere, howAllowed, howFor, type HandoffDone, type HandoffHow, type WriterChoice } from "../shared/handoff.js";
@@ -3977,7 +3977,7 @@ export async function createApp(deps: AppDeps) {
     if (handingOff.has(chat.chatId)) throw new ChatError(409, "handoff_running", "This chat is already being handed off");
     // A draft that cannot fit beside the briefing's frame is refused before the source is stopped: the stop cannot be undone.
     // A copy into a harness that cannot store past turns goes as one record in the first message, like a summary.
-    const asRecord = chosen === "copy" && !copiesNatively(target);
+    let asRecord = chosen === "copy" && !copiesNatively(target);
     if ((chosen === "summary" || asRecord) && prompt?.trim() && briefFrameChars({ from: chat.adapter.displayName, project: chat.workspace.name, draft: prompt, todos: chat.snapshot().todos }) > MAX_MESSAGE_CHARS) throw tooLong();
     // Recorded before the source is stopped, so a Stop pressed while the abort settles still reaches this handoff:
     // a writer is the only phase it can cancel, and that phase starts with the request.
@@ -3990,7 +3990,7 @@ export async function createApp(deps: AppDeps) {
       const snap = chat.snapshot();
       const seedOpts = { title: snap.title, todos: snap.todos, ...(through !== undefined ? { throughTurns: through } : {}) };
       // As it is: every turn (a record in the first message counts as whole too, since it is the only way it goes).
-      const seed = chosen === "copy" && (whole || asRecord) ? wholeSeed(snap.items, seedOpts) : toSeed(snap.items, seedOpts);
+      let seed = chosen === "copy" && (whole || asRecord) ? wholeSeed(snap.items, seedOpts) : toSeed(snap.items, seedOpts);
       const draft = prompt?.trim() ? prompt : null;
       if (isEmptySeed(seed) && !draft) throw new ChatError(400, "empty_handoff", "There is nothing to hand off yet");
       const turns = seed.turnCount;
@@ -4024,6 +4024,18 @@ export async function createApp(deps: AppDeps) {
           grants.add({ key: moved.nativeId ? `${target.id}:${moved.nativeId}` : `chat:${moved.chatId}`, sourceHarness: chat.adapter.id, sourceNativeId: nativeId, cwd: chat.workspace.path, from: chat.adapter.displayName, at: Date.now() }),
         );
       };
+      let live: LiveChat | null = null;
+      if (chosen === "copy" && !asRecord) {
+        try {
+          live = await target.seedChat({ cwd: chat.workspace.path, seed });
+        } catch (error) {
+          if (!isHandoffUnsupported(error)) throw new ChatError(502, "handoff_failed", `${target.displayName} could not take this session: ${errorMessage(error)}`);
+          // Declared supportsHandoff, but this running server lacks import (an older OpenCode):
+          // fall through to the numbered prompt record, with the whole seed that record path keeps.
+          asRecord = true;
+          seed = wholeSeed(snap.items, seedOpts);
+        }
+      }
       if (chosen === "summary" || asRecord) {
         // The record goes as the new chat's first prompt, framed as context: compacted, or every turn as it is.
         const brief = asRecord ? recordPrompt(seed, { from: chat.adapter.displayName, project: chat.workspace.name, draft }) : briefPrompt(seed, { from: chat.adapter.displayName, project: chat.workspace.name, draft });
@@ -4074,12 +4086,7 @@ export async function createApp(deps: AppDeps) {
         grant(moved);
         return { moved, how: done, turns, ...(written ? { writer: written } : {}), fallback };
       }
-      let live;
-      try {
-        live = await target.seedChat({ cwd: chat.workspace.path, seed });
-      } catch (error) {
-        throw new ChatError(502, "handoff_failed", `${target.displayName} could not take this session: ${errorMessage(error)}`);
-      }
+      if (!live) throw new ChatError(502, "handoff_failed", `${target.displayName} could not take this session`);
       const moved = await manager.seedOpen(target, chat.workspace, live, asBot);
       await choose(moved);
       grant(moved);

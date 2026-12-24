@@ -23,6 +23,11 @@
 // MCP registration, as a server the runtime set will not take. The process's
 // own pid is kept in the state file, so a test can end the shared server and
 // see what its chats do when one starts again.
+// Import is mirrored from OpenCode 2.6.7 (`POST /api/experimental/session/import`
+// and `experimental.session.import` in `/openapi.json`). FAKE_OPENCODE_NO_IMPORT=1
+// omits both routes (an older server), and FAKE_OPENCODE_IMPORT_REFUSE=1 makes
+// the import answer 400. Settled messages are stored as sent; assistant messages
+// without `time.completed` are dropped, as OpenCode does.
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -39,6 +44,7 @@ if (argv[0] !== "serve") {
 const password = process.env.OPENCODE_SERVER_PASSWORD ?? "";
 const statePath = process.env.FAKE_OPENCODE_STATE;
 const delay = Number(process.env.FAKE_OPENCODE_DELAY_MS ?? 5);
+const importSupported = process.env.FAKE_OPENCODE_NO_IMPORT !== "1";
 
 const state = statePath && existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : { sessions: {}, replies: [] };
 // The shared server's pid: a test ends this process to see a chat outlive its server.
@@ -469,6 +475,13 @@ const server = http.createServer(async (req, res) => {
   const q = url.searchParams;
   const m = req.method;
   try {
+    if (p === "/openapi.json" && m === "GET") {
+      return send(res, 200, {
+        openapi: "3.1.0",
+        info: { title: "opencode", version: "2.06.7" },
+        paths: importSupported ? { "/api/experimental/session/import": { post: { operationId: "experimental.session.import" } } } : {},
+      });
+    }
     if (p === "/api/event") {
       // A slow attach: a test can hold this stream open after the server is already serving.
       const attachDelay = Number(process.env.FAKE_OPENCODE_EVENT_DELAY_MS ?? 0);
@@ -513,6 +526,48 @@ const server = http.createServer(async (req, res) => {
         save();
         return send(res, 204);
       }
+    }
+    if (p === "/api/experimental/session/import" && m === "POST") {
+      if (!importSupported) return send(res, 404, { message: "no route" });
+      if (process.env.FAKE_OPENCODE_IMPORT_REFUSE) return send(res, 400, { message: "Import refused" });
+      const body = await readBody(req);
+      const incoming = body.info && typeof body.info === "object" ? body.info : {};
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      if (typeof incoming.id !== "string" || !/^ses/.test(incoming.id)) return send(res, 400, { message: "Invalid session id" });
+      if (state.sessions[incoming.id]) return send(res, 409, { message: `Session already exists: ${incoming.id}` });
+      const settled = messages.filter((msg) => {
+        if (!msg || typeof msg !== "object") return false;
+        if (msg.type === "assistant") return msg.time?.completed !== undefined;
+        if (msg.type === "shell" || msg.type === "compaction") return msg.status !== "running";
+        return true;
+      });
+      const takenMessages = new Set(Object.values(state.sessions).flatMap((s) => (s.messages ?? []).map((msg) => msg.id)));
+      const seen = new Set();
+      for (const msg of settled) {
+        if (typeof msg.id !== "string" || !msg.id.startsWith("msg_") || seen.has(msg.id) || takenMessages.has(msg.id)) {
+          return send(res, 409, { message: `Session messages already exist: ${incoming.id}` });
+        }
+        seen.add(msg.id);
+      }
+      const now = Date.now();
+      const location = body.location ?? incoming.location ?? { directory: process.cwd() };
+      const requestedModel = incoming.model && typeof incoming.model === "object" ? incoming.model : { providerID: "opencode", id: "fast-free" };
+      const imported = {
+        id: incoming.id,
+        ...(incoming.title ? { title: incoming.title } : { title: `New session - ${new Date(now).toISOString()}` }),
+        location,
+        agent: incoming.agent ?? "build",
+        model: { variant: "default", ...requestedModel },
+        cost: incoming.cost ?? 0,
+        tokens: incoming.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: incoming.time?.created ?? now, updated: now },
+        messages: settled,
+      };
+      state.sessions[imported.id] = imported;
+      state.imports = [...(state.imports ?? []), { id: imported.id, info: incoming, messages, location: body.location }];
+      save();
+      emit("session.created", { sessionID: imported.id, title: imported.title, location: imported.location });
+      return send(res, 200, { data: info(imported) });
     }
     if (p === "/api/session" && m === "POST") {
       const body = await readBody(req);

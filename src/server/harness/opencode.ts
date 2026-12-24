@@ -11,6 +11,7 @@
 // awui's own checkpoints undo those); fork copies the session before a prompt.
 // A new chat's session is made on its first message, so an untouched chat
 // leaves nothing in OpenCode's list.
+import { randomBytes } from "node:crypto";
 import { applyPerChatToolEnv, execHarness } from "../platform-win.js";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -56,7 +57,8 @@ import {
   transcriptOf,
   usageOf,
 } from "./opencode-messages.js";
-import { locationQuery, OpenCodeServer, type OpenCodeEvent } from "./opencode-server.js";
+import { OpenCodeError, locationQuery, OpenCodeServer, type OpenCodeEvent } from "./opencode-server.js";
+import { HandoffUnsupportedError, seedTranscript, toolRecordText, type HandoffSeed } from "./handoff.js";
 import { resultDiff } from "./tool-diff.js";
 import { AWUI_DENY_RULE, deniesAwui, isAwuiRule, openCodeTools, sameRules, type OpenCodeRule, type OpenCodeTools } from "./opencode-tools.js";
 import { nodeForMcpServers, renderHtmlMcpServer } from "./render-extension.js";
@@ -917,7 +919,9 @@ export class OpenCodeAdapter implements HarnessAdapter {
     supportsModelSelection: true,
     supportsAgentSelection: true,
     supportsFork: true,
-    supportsHandoff: false,
+    // Runtime-only by server build: a server listing `experimental.session.import` takes a seed natively,
+    // and an older one makes seedChat throw HandoffUnsupportedError, which the handoff route treats as a record.
+    supportsHandoff: true,
     supportsRewind: true,
     // awui's render_html MCP server is registered on the shared server for each chat, when a Node can run it.
     supportsHtmlRender: renderHtmlMcpServer() !== null && nodeForMcpServers() !== null,
@@ -1115,8 +1119,79 @@ export class OpenCodeAdapter implements HarnessAdapter {
     return { nativeId: id };
   }
 
-  async seedChat(): Promise<LiveChat> {
-    throw new Error("OpenCode cannot take a handoff yet");
+  /**
+   * Seed a new OpenCode session through its import route, then open it like any resumed session
+   * (no turn runs). The server must list `experimental.session.import` in `/openapi.json`; when it
+   * does not, or the import answers 4xx, this throws the handoff's unsupported marker before a
+   * session exists, and the route falls back to one prompt record. Messages mirror the stored
+   * shapes opencode-messages.ts reads; tool calls flatten to assistant text as Pi's seed does.
+   */
+  async seedChat(req: { cwd: string; seed: HandoffSeed; readOnly?: boolean }): Promise<LiveChat> {
+    if (!(await this.server.supportsSessionImport())) throw new HandoffUnsupportedError("OpenCode's server has no session import route");
+    const cwd = path.resolve(req.cwd);
+    const catalog = await this.models(req.cwd).catch(() => null);
+    const agent = catalog?.agents[0]?.id ?? "build";
+    const defaultKey = catalog?.defaultModel?.model ?? null;
+    const firstModel = catalog?.models[0];
+    const model: ModelRef =
+      (defaultKey ? refOf(defaultKey, catalog?.defaultModel?.thinkingLevel ?? null) : null) ??
+      (firstModel ? { providerID: firstModel.provider, id: firstModel.id } : { providerID: "opencode", id: "default" });
+    const now = Date.now();
+    let clock = now;
+    const stamp = () => clock++;
+    const fresh = (prefix: "ses_" | "msg_") => `${prefix}${randomBytes(12).toString("hex")}`;
+    const messages: Obj[] = [];
+    for (const entry of seedTranscript(req.seed)) {
+      if (entry.role === "user") {
+        const files = (entry.images ?? []).map((image, index) => ({
+          data: image.data,
+          mime: image.mimeType,
+          source: { type: "inline" },
+          name: `image-${index + 1}.${image.mimeType.split("/")[1] ?? "png"}`,
+        }));
+        messages.push({ id: fresh("msg_"), type: "user", text: entry.text, ...(files.length > 0 ? { files } : {}), time: { created: stamp() } });
+        continue;
+      }
+      const content: Obj[] = [];
+      if (entry.role === "assistant") {
+        if (entry.thinking) content.push({ type: "reasoning", text: entry.thinking });
+        if (entry.text) content.push({ type: "text", text: entry.text });
+      } else {
+        content.push({ type: "text", text: toolRecordText(entry) });
+      }
+      if (content.length === 0) content.push({ type: "text", text: "" });
+      const created = stamp();
+      messages.push({
+        id: fresh("msg_"),
+        type: "assistant",
+        agent,
+        model,
+        content,
+        finish: "stop",
+        time: { created, completed: stamp() },
+      });
+    }
+    const sessionId = fresh("ses_");
+    const info = {
+      id: sessionId,
+      projectID: "global",
+      ...(req.seed.title ? { title: req.seed.title } : {}),
+      agent,
+      model,
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      time: { created: now, updated: clock },
+      location: { directory: cwd },
+    };
+    try {
+      await this.server.call("POST", "/api/experimental/session/import", { info, messages, location: { directory: cwd } });
+    } catch (error) {
+      if (error instanceof OpenCodeError && error.status >= 400 && error.status < 500) {
+        throw new HandoffUnsupportedError(`OpenCode refused the session import: ${error.message}`);
+      }
+      throw error;
+    }
+    return this.openChat({ cwd: req.cwd, resumeNativeId: sessionId });
   }
 
   /** A subagent's conversation: its child session, when it is this chat's own. */

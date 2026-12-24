@@ -84,6 +84,8 @@ export class OpenCodeServer {
   private idleTimer: NodeJS.Timeout | null = null;
   /** The running server's stderr; one server serves every chat, so it is kept for the server's lifetime. */
   private stderr: StderrTail | null = null;
+  /** Whether the running process lists session import, cached by the process it was read from. */
+  private importSupport: { running: Running; supported: Promise<boolean> } | null = null;
 
   constructor(
     private readonly command: string,
@@ -273,6 +275,28 @@ export class OpenCodeServer {
       const message = isObj(json) && typeof json.message === "string" ? json.message : `HTTP ${res.status}`;
       throw new OpenCodeError(res.status, `OpenCode: ${message}`);
     }
+  }
+
+  /**
+   * Whether this server process lists `experimental.session.import` in its OpenAPI document. Cached
+   * per running process: the route set is fixed for a process, and a restart is a new `Running`.
+   */
+  async supportsSessionImport(): Promise<boolean> {
+    const running = await this.ready();
+    if (this.importSupport?.running === running) return this.importSupport.supported;
+    const supported = this.readImportSupport(running).catch(() => false);
+    this.importSupport = { running, supported };
+    return supported;
+  }
+
+  private async readImportSupport(running: Running): Promise<boolean> {
+    const res = await fetch(`${running.url}/openapi.json`, { headers: { authorization: running.auth }, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
+    if (!res.ok) return false;
+    const text = await res.text();
+    if (text.length > MAX_REPLY_BYTES) return false;
+    const doc = JSON.parse(text) as unknown;
+    if (!isObj(doc) || !isObj(doc.paths)) return false;
+    return Object.values(doc.paths).some((path) => isObj(path) && Object.values(path).some((operation) => isObj(operation) && operation.operationId === "experimental.session.import"));
   }
 
   /** Whether a server is up right now: a call would start one, so a closing chat asks before it tidies up. */
