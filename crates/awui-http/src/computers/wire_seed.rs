@@ -58,8 +58,15 @@ fn clip_text(text: &mut String, limit: usize) {
 /// Fit a whole seed into one link frame's seed budget: the oldest turns fold into the one-line
 /// summary first, then the oldest pictures are dropped with a note, and only a huge last turn is cut.
 pub(crate) fn fit(seed: Seed, from: &str, project: &str) -> WholeSeed {
-    let folded = fold_seed(&seed, |candidate| from_seed(candidate, from, project).encoded_bytes() <= MAX_SEED_BYTES);
+    // The fold dropped turns word for word; the continued chat's agent reads them with handoff_read.
+    let note = "\nThe turns folded here can be read in full with the handoff_read tool, by their numbers.";
+    let folded = fold_seed(&seed, |candidate| {
+        let mut wire = from_seed(candidate, from, project);
+        if let Some(summary) = wire.summary.as_mut() { summary.push_str(note); }
+        wire.encoded_bytes() <= MAX_SEED_BYTES
+    });
     let mut wire = from_seed(&folded, from, project);
+    if let Some(summary) = wire.summary.as_mut() { summary.push_str(note); }
     for index in 0..wire.turns.len() {
         if wire.encoded_bytes() <= MAX_SEED_BYTES { break; }
         let turn = &mut wire.turns[index];
@@ -158,5 +165,6 @@ mod tests {
         fitted.validate().expect("a fitted seed passes the receiver's checks");
         assert!(fitted.count >= 2, "the first and latest turns stay word for word");
         assert!(fitted.summary.as_deref().is_some_and(|summary| summary.contains("turn 1")));
+        assert!(fitted.summary.as_deref().is_some_and(|summary| summary.contains("handoff_read")), "the fold note names handoff_read");
     }
 }

@@ -82,7 +82,11 @@ other side learns when reachable).
   isolated worktree of the target's copy, and the whole chat crosses with it: the
   target seeds it natively where its harness stores turns, or sends its numbered
   record, like a local handoff), and bringing the result back
-  (`POST /api/chats/:id/bring-back`). Delegated rows on the target carry the
+  (`POST /api/chats/:id/bring-back`). A seed too big for one link frame folds its
+  oldest turns into a one-line summary; the continued chat's agent then calls
+  `handoff_read`, which asks the source computer for those turns over the link
+  (`handoff.source`, authorized by the calling computer and the continuation id
+  the source recorded when it sent the seed). Delegated rows on the target carry the
   computer's name.
 - **SSH**: the link itself is TLS, not SSH; nothing is tunneled over a shell.
   A computer reached only over SSH is not a linked computer — pair it instead

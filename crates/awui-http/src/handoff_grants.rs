@@ -26,6 +26,11 @@ pub struct HandoffGrant {
     /// The source harness as the user knows it, for the tool's heading.
     pub from: String,
     pub at: i64,
+    /// A continued chat on another computer: that computer's fingerprint and this continuation id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_computer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation_id: Option<String>,
 }
 
 pub struct HandoffGrants {
@@ -91,7 +96,7 @@ mod tests {
     use super::*;
 
     fn grant(key: &str, at: i64) -> HandoffGrant {
-        HandoffGrant { key: key.into(), source_harness: "fake".into(), source_native_id: "source-native".into(), cwd: "/project".into(), from: "Fake".into(), at }
+        HandoffGrant { key: key.into(), source_harness: "fake".into(), source_native_id: "source-native".into(), cwd: "/project".into(), from: "Fake".into(), at, source_computer: None, continuation_id: None }
     }
 
     #[test]
@@ -121,5 +126,21 @@ mod tests {
         }
         assert!(grants.for_chat("0", "fake", None).is_none());
         assert!(grants.for_chat(&format!("{}", MAX_GRANTS + 4), "fake", None).is_some());
+    }
+
+    #[test]
+    fn a_remote_grant_keeps_the_source_computer_and_continuation_id() {
+        let directory = std::env::temp_dir().join(format!("awui-handoff-grants-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let grants = HandoffGrants::open(Some(&directory));
+        let mut remote = grant("fake:target-native", 2);
+        remote.source_computer = Some("aa".repeat(32));
+        remote.continuation_id = Some("ho_remote".into());
+        grants.add(remote);
+        let reopened = HandoffGrants::open(Some(&directory));
+        let found = reopened.for_chat("target-chat", "fake", Some("target-native")).expect("remote grant");
+        assert_eq!(found.source_computer.as_deref(), Some("aa".repeat(32).as_str()));
+        assert_eq!(found.continuation_id.as_deref(), Some("ho_remote"));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

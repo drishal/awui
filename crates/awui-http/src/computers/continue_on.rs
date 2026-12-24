@@ -88,6 +88,10 @@ impl Computers {
         let (proxy, _) = self.remotes.open(self, &super::public_id(&record), &session).await?;
         source.note(&format!("Continued on {} · work in {}", record.name, landed.worktree), Some(&super::remote_chats::RemoteChats::chat_id(&proxy)));
         let mut lineage=source.lineage().unwrap_or_else(||json!({}));lineage["continuedSessionId"]=json!(session.clone());lineage["continuationId"]=json!(landed.continuation_id.clone());source.set_lineage(lineage);
+        let source_native=source.session_id().map(|id|id.strip_prefix(&format!("{}:",source.harness_id)).unwrap_or(&id).to_string());
+        if let Some(source_native)=source_native {
+            self.state.handoff_sources().add(crate::handoff_source::SourceRecord{continuation_id:landed.continuation_id.clone(),source_chat_id:source.chat_id.clone(),source_harness:source.harness_id.clone(),source_native_id:source_native,cwd:source.workspace.path.clone(),from:source_adapter.clone(),computer:record.fingerprint.clone(),at:crate::security::now_ms()});
+        }
         self.state.chats().announce(&source);
         if git_output(&repo, &["status", "--porcelain"]).await? != before_status || git_output(&repo, &["rev-parse", "HEAD"]).await? != before_head {
             return Err(refused(StatusCode::CONFLICT, "source_changed", "The source tree changed while continuing; the transferred ref is intact, please review it"));
