@@ -109,7 +109,9 @@ impl ChatHost for ServerChatHost {
                 let (token,url)=service.mint();
                 let mut options=adapter.open_options(Path::new(&workspace.path));
                 options.read_only=launch.read_only;
-                options.tool_env=Some(vec![("AWUI_ORCH_TOKEN".into(),token),("AWUI_ORCH_URL".into(),url),("AWUI_ORCH_TOOLS_FILE".into(),service.catalogue_file().to_string_lossy().into_owned())]);
+                let mut tool_env=vec![("AWUI_ORCH_TOKEN".into(),token),("AWUI_ORCH_URL".into(),url),("AWUI_ORCH_TOOLS_FILE".into(),service.catalogue_file().to_string_lossy().into_owned())];
+                if service.memory_enabled() { tool_env.push(("PI_BOOK".into(),"off".into())); }
+                options.tool_env=Some(tool_env);
                 let child=self.chats.create_with_options(adapter.as_ref(),workspace.clone(),None,Vec::new(),Some(options));
                 service.register_chat(&child.chat_id);
                 child
@@ -209,7 +211,7 @@ struct Inner {
     /// Told after a status line changes, so a cached session listing drops its copy.
     status_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     handoff_grants: Mutex<Option<Arc<crate::handoff_grants::HandoffGrants>>>,
-    memory: Mutex<Option<crate::app::BookHook>>,
+    book_hook: Mutex<Option<crate::app::BookHook>>,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -233,7 +235,7 @@ impl OrchestrationService {
             pr: OnceLock::new(),
             proposals: OnceLock::new(),
             memory:OnceLock::new(),
-            host, router, computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), status_hook:Mutex::new(None), handoff_grants:Mutex::new(None), memory:Mutex::new(None), log,
+            host, router, computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), status_hook:Mutex::new(None), handoff_grants:Mutex::new(None), book_hook:Mutex::new(None), log,
         });
         let service = Self { inner };
         let _=service.inner.host.service.set(service.clone());
@@ -270,8 +272,8 @@ impl OrchestrationService {
     }
     pub fn configure_handoff_grants(&self, grants: Arc<crate::handoff_grants::HandoffGrants>) { *self.inner.handoff_grants.lock().unwrap_or_else(|error| error.into_inner()) = Some(grants); }
     /// The memory book service, read at each use so config.yml's `memory.enabled` applies at once.
-    pub fn configure_memory(&self, hook: crate::app::BookHook) { *self.inner.memory.lock().unwrap_or_else(|error| error.into_inner()) = Some(hook); }
-    pub fn memory(&self) -> Option<awui_core::book::service::BookService> { self.inner.memory.lock().ok().and_then(|held| held.clone()).map(|hook| hook()) }
+    pub fn configure_memory(&self, hook: crate::app::BookHook) { *self.inner.book_hook.lock().unwrap_or_else(|error| error.into_inner()) = Some(hook); }
+    pub fn memory(&self) -> Option<awui_core::book::service::BookService> { self.inner.book_hook.lock().ok().and_then(|held| held.clone()).map(|hook| hook()) }
     pub fn memory_enabled(&self) -> bool { self.memory().is_some_and(|book| book.enabled()) }
     /// `memory`: the shared book (book/tool.rs), for the project this chat is in. The book checks a
     /// secret's shape; its value only we know.

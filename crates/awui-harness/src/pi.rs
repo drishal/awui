@@ -533,7 +533,7 @@ impl PiAdapter {
         } else if let Some(dir) = self.session_override(cwd) { own.push(("PI_CODING_AGENT_SESSION_DIR".to_string(),dir.to_string_lossy().to_string())); }
         let mut env = crate::launch::child_env(&own);
         for (name,value) in options.tool_env.clone().unwrap_or_default() {
-            if !matches!(name.as_str(),"AWUI_RENDER_TOKEN"|"AWUI_RENDER_URL"|"AWUI_RENDER_TOOLS_FILE"|"AWUI_ORCH_TOKEN"|"AWUI_ORCH_URL"|"AWUI_ORCH_TOOLS_FILE") { continue }
+            if !matches!(name.as_str(),"AWUI_RENDER_TOKEN"|"AWUI_RENDER_URL"|"AWUI_RENDER_TOOLS_FILE"|"AWUI_ORCH_TOKEN"|"AWUI_ORCH_URL"|"AWUI_ORCH_TOOLS_FILE"|"PI_BOOK") { continue }
             if let Some(existing) = env.iter_mut().find(|(own,_)| own == &name) { existing.1 = value.clone(); } else { env.push((name.clone(),value.clone())); }
         }
         env

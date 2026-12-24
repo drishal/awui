@@ -357,6 +357,7 @@ impl AppState {
             });
         }
         state.install_chat_hooks();
+        state.install_memory_hook();
         if let Some(service)=state.orchestration(){
             let hook_state=state.clone();
             service.configure_memory(std::sync::Arc::new(move || crate::book_routes::book_service(&hook_state)));
@@ -468,6 +469,14 @@ impl AppState {
             Some(vec![("AWUI_ORCH_TOKEN".into(), token), ("AWUI_ORCH_URL".into(), url), ("AWUI_ORCH_TOOLS_FILE".into(), launch.catalogue_file().to_string_lossy().into_owned())])
         }));
         self.chats().set_delegate_hook(std::sync::Arc::new(move |parent, request| delegate.handle_delegate(parent, request)));
+    }
+
+    fn install_memory_hook(&self) {
+        let inner = std::sync::Arc::downgrade(&self.inner);
+        self.chats().set_memory_hook(std::sync::Arc::new(move || {
+            let Some(inner) = inner.upgrade() else { return false };
+            crate::book_routes::book_service(&AppState { inner }).enabled()
+        }));
     }
 
     pub fn build(&self) -> &str { &self.inner.build }

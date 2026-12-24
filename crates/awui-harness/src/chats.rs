@@ -3125,6 +3125,9 @@ pub struct Chats {
     self_ref: std::sync::OnceLock<std::sync::Weak<Chats>>,
     delegate_hook: std::sync::OnceLock<DelegateHook>,
     tool_env_hook: std::sync::OnceLock<ToolEnvHook>,
+    /// Whether the server serves the memory book: while on, pi's own pi-book stays off (PI_BOOK=off)
+    /// in every child, even when orchestration is disabled or the chat is opened bare.
+    memory_hook: std::sync::OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,
     render_env_hook:std::sync::OnceLock<RenderEnvHook>,
     dispose_hook: std::sync::OnceLock<ChatOpenHook>,
     chat_open_hook: std::sync::OnceLock<ChatOpenHook>,
@@ -3171,6 +3174,7 @@ impl Chats {
             self_ref: std::sync::OnceLock::new(),
             delegate_hook: std::sync::OnceLock::new(),
             tool_env_hook: std::sync::OnceLock::new(),
+            memory_hook: std::sync::OnceLock::new(),
             render_env_hook:std::sync::OnceLock::new(),
             dispose_hook: std::sync::OnceLock::new(),
             chat_open_hook: std::sync::OnceLock::new(),
@@ -3223,6 +3227,8 @@ impl Chats {
     }
     /// Mint credentials for an ordinary open; a bare internal open never invokes this hook.
     pub fn set_tool_env_hook(&self, hook: ToolEnvHook) { let _ = self.tool_env_hook.set(hook); }
+    /// Told whether the server serves the memory book (config.yml's `memory.enabled` at each open).
+    pub fn set_memory_hook(&self, hook: Arc<dyn Fn() -> bool + Send + Sync>) { let _ = self.memory_hook.set(hook); }
     pub fn set_render_env_hook(&self, hook: RenderEnvHook) { let _=self.render_env_hook.set(hook); }
     /// Relinquish per-chat server state (a live browser page) wherever the chat dies:
     /// the dispose route, the idle reaper and an orchestrated close all call `dispose`.
@@ -3344,6 +3350,12 @@ impl Chats {
         if let Some(hook)=self.render_env_hook.get().and_then(|hook|hook(&chat_id)) {
             let env=options.tool_env.get_or_insert_with(Vec::new);
             for (name,value) in hook {if let Some(existing)=env.iter_mut().find(|(own,_)|own==&name){existing.1=value}else{env.push((name,value));}}
+        }
+        // While memory is on, awui's shared book is the one recall: pi's own pi-book is turned
+        // off in every child, even a bare or side chat or a server with orchestration disabled.
+        if self.memory_hook.get().is_some_and(|hook| hook()) {
+            let env=options.tool_env.get_or_insert_with(Vec::new);
+            if let Some(existing)=env.iter_mut().find(|(own,_)|own=="PI_BOOK"){existing.1="off".into();}else{env.push(("PI_BOOK".into(),"off".into()));}
         }
         let orchestration_token = options.tool_env.as_ref().and_then(|env| env.iter().find(|(name, _)| name == "AWUI_ORCH_TOKEN").map(|(_, token)| token.clone()));
         // A harness that replays the session shows nothing until it is up, so that chat is starting too.

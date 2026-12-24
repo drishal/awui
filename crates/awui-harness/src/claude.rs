@@ -1018,7 +1018,7 @@ impl ClaudeAdapter {
             env.push(("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()));
         }
         for (name, value) in tool_env.into_iter().flatten() {
-            if !matches!(name.as_str(), "AWUI_RENDER_URL" | "AWUI_RENDER_TOKEN" | "AWUI_RENDER_TOOLS_FILE" | "AWUI_ORCH_URL" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_TOOLS_FILE") {
+            if !matches!(name.as_str(), "AWUI_RENDER_URL" | "AWUI_RENDER_TOKEN" | "AWUI_RENDER_TOOLS_FILE" | "AWUI_ORCH_URL" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_TOOLS_FILE" | "PI_BOOK") {
                 continue;
             }
             if let Some(existing) = env.iter_mut().find(|(own, _)| own == name) {
