@@ -5,6 +5,7 @@
 // opens in a tab of its own beside the chats'. It hands each region its data
 // and callbacks; the regions themselves live in components/ and draw from
 // props. docs/ui.md maps which part is where.
+import type { Bootstrap } from "../shared/protocol.js";
 import { openRoomHash, roomIdFromHash, TURN_STATUS_LABEL, useRoomStream } from "./use-room-stream.js";
 import {
   answerRoomRequest as postRoomAnswer,
@@ -769,6 +770,12 @@ export function App() {
 
   /** Background notices (a run finished, a question waiting) and mark changes' Undo, stacked. */
   const toasts = useToasts();
+  const voiceMode = boot?.grants === null || boot?.grants?.includes("chat.write") ? boot?.voiceMode : undefined;
+  const voiceProps = {
+    voiceMode,
+    voiceShortcutBlocked: settingsOpen || paletteOpen || drawerOpen,
+    onVoiceError: (text: string) => toasts.push({ key: "dictation", text, ms: 8000, kind: "warn" }),
+  };
 
   // The server's own machine (pressure.ts): one quiet toast when it runs hot for a while,
   // one when it eases. A single event each, so nothing chatters.
@@ -3082,6 +3089,11 @@ export function App() {
           notify={notify}
           onToggleNotify={toggleNotify}
           onTestNotify={testNotify}
+          onVoiceSaved={() => {
+            void api<Bootstrap>("/api/bootstrap").then(({ voiceMode }) => {
+              setBoot((b) => b ? { ...b, voiceMode } : b);
+            }).catch(fail);
+          }}
           onUiSaved={(ui) => setBoot((b) => (b ? { ...b, ui: { ...b.ui, ...ui } } : b))}
           busy={surfaceStreams()}
           onClose={() => {
@@ -3528,6 +3540,7 @@ export function App() {
                   <p className="hero-sub muted">{chat.capabilities.readOnlyHarness ? "It reads, searches, and computes — it never edits your files." : "It runs with its normal tools, as you, in this folder."}</p>
                   {chat.gone ? <div className="banner banner-info">{chat.gone}</div> : null}
                   <Composer
+                    {...voiceProps}
                     key={chat.chatId}
                     hero
                     chat={chat}
@@ -3593,6 +3606,7 @@ export function App() {
                 {chat.gone ? <div className="banner banner-info">{chat.gone}</div> : null}
                 <CrashGuard what="The composer" resetKey={chat.chatId}>
                 <Composer
+                  {...voiceProps}
                   key={chat.chatId}
                   chat={chat}
                   harnesses={offered}
@@ -3626,6 +3640,7 @@ export function App() {
             ) : (
               <CrashGuard what="The new chat screen">
               <StartScreen
+                {...voiceProps}
                 key={landing ? landing.key : `${startSeed ? "seeded" : "plain"}${restoreSerial ? `:${restoreSerial}` : ""}`}
                 landing={holding ? landing : null}
                 harnesses={offered}
@@ -3689,6 +3704,7 @@ export function App() {
             <div inert={contextVisible || crowdedKinds.has("side")} aria-hidden={contextVisible || undefined} className={`side-slot-presence${sidePane.motion}`} data-work-active={activationSerial.current - (workActivation.current.get("side") ?? 0)}>
             <CrashGuard what="The chat beside">
             <SidePane
+              voice={voiceProps}
               initial={sidePane.value.initial}
               generation={sidePane.value.n}
               motion={sidePane.motion}

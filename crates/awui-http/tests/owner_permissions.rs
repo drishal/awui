@@ -184,3 +184,27 @@ async fn a_full_password_session_still_manages_links() {
     drop(f.state);
     drop(f.temporary);
 }
+
+#[tokio::test]
+async fn dictation_checks_sign_in_and_chat_write_before_reading_audio() {
+    let f = fixture().await;
+    let limited = cookie_for(&f.router, json!({"invite": f.invite_id, "inviteSecret": f.invite_secret})).await;
+    let full = cookie_for(&f.router, json!({"username": "test", "password": "test"})).await;
+
+    for (cookie, expected) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some(limited.as_str()), StatusCode::FORBIDDEN),
+        (Some(full.as_str()), StatusCode::CONFLICT),
+    ] {
+        let mut request = Request::builder().method("POST").uri("/api/voice/transcribe?mime=audio%2Fwebm")
+            .header("host", "desk.ts.net").header("content-type", "audio/webm").header("content-length", "7");
+        if let Some(cookie) = cookie { request = request.header("cookie", cookie); }
+        let request = request.body(Body::from("fixture")).unwrap();
+        let response = f.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    let (status, body) = call(&f.router, "PUT", "/api/settings", "desk.ts.net", Some(&full),
+        Some(json!({"voiceProvider": "openai-compatible"}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "local_only");
+}

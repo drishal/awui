@@ -64,6 +64,20 @@ pub fn mcp_inventory() -> Req { Req::get("/api/mcp/inventory") }
 /// Save only the keys a draft changed. Both servers use PUT, not PATCH, for this partial document.
 pub fn settings_save(patch: &Value) -> Result<Req, ApiError> { Req::json(Method::Put, "/api/settings", patch) }
 /// Run the saved tool-card backend once on a fixed example (never a tool's output).
+pub fn transcribe_voice(query: &crate::TranscribeVoiceQuery, body: Vec<u8>) -> crate::RawReq {
+    let mut params = vec![("mime".into(), query.mime.clone())];
+    if let Some(duration) = query.duration_ms {
+        params.push(("durationMs".into(), duration.to_string()));
+    }
+    if let Some(language) = &query.language {
+        params.push(("language".into(), language.clone()));
+    }
+    crate::RawReq {
+        method: Method::Post, path: "/api/voice/transcribe".into(), query: params,
+        content_type: query.mime.clone(), body,
+    }
+}
+
 pub fn normalizer_test() -> Result<Req, ApiError> { Req::json(Method::Post, "/api/settings/normalizer/test", &json!({})) }
 /// Ask one harness again now (Settings → Agents' Check again): POST, no body.
 pub fn harness_check(harness_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/harnesses/{}/check", path_segment(harness_id)), &json!({})) }

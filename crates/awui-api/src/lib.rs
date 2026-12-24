@@ -22,6 +22,8 @@ mod stack;
 mod stream;
 mod types;
 mod work;
+mod voice;
+pub use voice::*;
 
 pub use computers::*;
 pub use pr::*;

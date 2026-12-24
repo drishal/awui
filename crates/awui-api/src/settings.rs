@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+fn voice_language_default() -> String { "auto".into() }
+
 macro_rules! open_string_enum {
     ($name:ident, $rename:literal, { $($variant:ident => $word:literal),+ $(,)? }) => {
         #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +260,20 @@ pub struct SettingsValues {
     pub has_jev_key: bool,
     pub has_command_code_key: bool,
     pub has_cloudflare_token: bool,
+    #[serde(default)]
+    pub voice_provider: Option<crate::VoiceProvider>,
+    #[serde(default)]
+    pub voice_endpoint: String,
+    #[serde(default)]
+    pub voice_model: String,
+    #[serde(default)]
+    pub voice_whisper_model: String,
+    #[serde(default = "voice_language_default")]
+    pub voice_language: String,
+    #[serde(default)]
+    pub voice_shortcut_mode: crate::VoiceMode,
+    #[serde(default)]
+    pub has_voice_key: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

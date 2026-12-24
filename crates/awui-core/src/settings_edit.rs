@@ -32,6 +32,13 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "workspaceRoots" => "workspace_roots",
         "allowedHosts" => "allowed_hosts",
         "allowedTailscaleUsers" => "allowed_tailscale_users",
+        "voiceProvider" => "voice.provider",
+        "voiceEndpoint" => "voice.endpoint",
+        "voiceModel" => "voice.model",
+        "voiceWhisperModel" => "voice.whisper_model",
+        "voiceLanguage" => "voice.language",
+        "voiceShortcutMode" => "voice.shortcut_mode",
+        "voiceApiKey" => "voice.api_key",
         "normalizerEnabled" => "normalizer.enabled",
         "normalizerBackend" => "normalizer.backend",
         "normalizerEndpoint" => "normalizer.endpoint",
@@ -816,6 +823,30 @@ pub fn write_patch(
             replace_orchestration_roles(&mut lines, &roles)?;
             continue;
         }
+        if let Some(key) = yaml_key(name).filter(|key| key.starts_with("voice.")) {
+            let field = key.trim_start_matches("voice.");
+            if field == "provider" && value.is_null() {
+                set_path(&mut lines, key, None);
+                continue;
+            }
+            let invalid = || SettingsError::schema(format!("{name}: Invalid voice setting"));
+            let text = value.as_str().ok_or_else(invalid)?;
+            let trimmed = text.trim();
+            let valid = match field {
+                "provider" => matches!(text, "openai-compatible" | "whisper-cli"),
+                "shortcut_mode" => matches!(text, "hold" | "toggle"),
+                _ => crate::user_config::valid_voice_text(field, trimmed),
+            };
+            if !valid { return Err(invalid()); }
+            if field == "api_key" && trimmed.is_empty() { continue; }
+            let rendered = if trimmed.is_empty() || (field == "api_key" && trimmed == "-") {
+                None
+            } else {
+                Some(LineValue::Scalar(serde_json::to_string(trimmed).map_err(|_| invalid())?))
+            };
+            set_path(&mut lines, key, rendered);
+            continue;
+        }
         if let Some(key) = normalizer_secret(name) {
             let Some(text) = value
                 .as_str()
@@ -1481,6 +1512,30 @@ mod tests {
         let saved = write_patch(&file, &empty).unwrap();
         assert!(saved.models.is_empty());
         assert!(!std::fs::read_to_string(&file).unwrap().contains("models:"));
+    }
+
+    #[test]
+    fn voice_fields_apply_live_and_key_can_be_kept_or_cleared() {
+        use serde_json::json;
+        let file = scratch("voice");
+        let patch = json!({
+            "voiceProvider": "openai-compatible", "voiceEndpoint": "http://127.0.0.1:4000/v1",
+            "voiceModel": "whisper-1", "voiceShortcutMode": "toggle", "voiceLanguage": "auto",
+            "voiceApiKey": "fixture-key"
+        });
+        let saved = write_patch(&file, patch.as_object().unwrap()).unwrap().voice.unwrap();
+        assert_eq!(saved.provider, Some(awui_api::VoiceProvider::OpenaiCompatible));
+        assert_eq!(saved.shortcut_mode, awui_api::VoiceMode::Toggle);
+        assert_eq!(saved.language.as_deref(), Some("auto"));
+        assert_eq!(saved.api_key, "fixture-key");
+        assert!(!format!("{saved:?}").contains("fixture-key"));
+        let blank = json!({"voiceApiKey": " "});
+        assert_eq!(write_patch(&file, blank.as_object().unwrap()).unwrap().voice.unwrap().api_key, "fixture-key");
+        let clear = json!({"voiceApiKey": "-"});
+        assert!(write_patch(&file, clear.as_object().unwrap()).unwrap().voice.unwrap().api_key.is_empty());
+        let invalid = json!({"voiceEndpoint": "http://user:password@example.test"});
+        assert!(write_patch(&file, invalid.as_object().unwrap()).is_err());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     #[test]

@@ -6,6 +6,8 @@
 // composer's names ("Message", "Send") so every shortcut and test finds them.
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { IMAGE_MIME_TYPES, MAX_IMAGES, type HarnessStatus, type ModelInfo } from "../../shared/protocol.js";
+import { insertVoice } from "../voice.js";
+import { DictateButton, DictationStrip, useDictation, type DictationProps } from "./Dictation.js";
 import type { AgentInfo, PermissionModeInfo } from "../../shared/protocol.js";
 import { useAddImagesToDraft } from "../draft-bus.js";
 import { useDismiss, useLeave } from "../hooks.js";
@@ -53,6 +55,9 @@ export function StartScreen({
   autoFocus,
   focusKey = 0,
   maxChars,
+  voiceMode,
+  voiceShortcutBlocked = false,
+  onVoiceError,
   busy,
   onSend,
   onDraft,
@@ -113,7 +118,7 @@ export function StartScreen({
   onSend: (text: string, images: PendingImage[]) => Promise<boolean>;
   /** What the box holds now, each time it changes: the app keeps it for the tab, since this screen unmounts when another tab is shown. */
   onDraft?: (text: string, images: PendingImage[]) => void;
-}) {
+} & DictationProps) {
   const [draft, setText] = useState(initialText);
   const [attached, setImages] = useState<PendingImage[]>(initialImages ?? []);
   /** Bumped by a send: every chip menu on this screen closes on it (the model, the agent, the harness). */
@@ -133,6 +138,20 @@ export function StartScreen({
   const imageHint = "Sent as a file: this model can't see images";
   const [dragging, setDragging] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
+  const voiceCaret = useRef<number | null>(null);
+  const voice = useDictation(busy || landing ? undefined : voiceMode, voiceShortcutBlocked, (transcript) => {
+    const input = area.current;
+    if (!input) return;
+    const joined = insertVoice(draft, input.selectionEnd, transcript);
+    voiceCaret.current = joined.caret;
+    setText(joined.text);
+    input.focus();
+  }, onVoiceError);
+  useLayoutEffect(() => {
+    if (voiceCaret.current === null) return;
+    area.current?.setSelectionRange(voiceCaret.current, voiceCaret.current);
+    voiceCaret.current = null;
+  }, [draft]);
   const card = useRef<HTMLDivElement>(null);
   // The focus pulse (composer-pulse.ts), shared with the chat composer: the screen's autofocus
   // box pulses like the chat's does, and Rune's start card does at boot.
@@ -255,7 +274,7 @@ export function StartScreen({
   };
 
   const submit = async () => {
-    if (busy) return;
+    if (busy || voice.view) return;
     const action = startAction(setup());
     if (action.kind === "pick-folder") {
       onPickFolder();
@@ -416,6 +435,7 @@ export function StartScreen({
                 ))}
               </ul>
             ) : null}
+            <DictationStrip voice={voice} />
             <div className="composer-bar">
               <div className="composer-controls" data-harness-accent={harnesses.find((h) => h.id === harnessId)?.accent}>
                 <button
@@ -429,6 +449,7 @@ export function StartScreen({
                   <IconImage size={16} className="attach-image" />
                   <IconPlus size={16} className="attach-plus" />
                 </button>
+                <DictateButton voice={voice} />
                 <input
                   ref={filePicker}
                   type="file"
@@ -492,7 +513,7 @@ export function StartScreen({
                   className="round-btn"
                   aria-label="Send"
                   title={blocked ?? undefined}
-                  disabled={blocked !== null || tooLong}
+                  disabled={blocked !== null || tooLong || voice.view !== null}
                   onClick={() => void submit()}
                 >
                   {busy ? <Spinner size={16} /> : <IconArrowUp size={16} />}

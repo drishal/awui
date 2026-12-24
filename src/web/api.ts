@@ -1,4 +1,4 @@
-import { IDEMPOTENCY_KEY_HEADER } from "../shared/protocol.js";
+import { IDEMPOTENCY_KEY_HEADER, type VoiceTranscript } from "../shared/protocol.js";
 
 export class ApiError extends Error {
   constructor(
@@ -63,7 +63,7 @@ export function invalidateReads(prefix: string): void {
   for (const path of [...reading.keys()]) if (path.startsWith(prefix)) reading.delete(path);
 }
 
-async function send(path: string, method: string, headers: Record<string, string>, body: string | null, signal?: AbortSignal): Promise<Answer> {
+async function send(path: string, method: string, headers: Record<string, string>, body: BodyInit | null, signal?: AbortSignal): Promise<Answer> {
   let res: Response;
   try {
     res = await fetch(path, { method, headers, body, credentials: "same-origin", cache: "no-store", signal });
@@ -104,6 +104,10 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
       if (key !== null) reading.clear();
     }
   }
+  return decodeAnswer<T>(path, answer);
+}
+
+function decodeAnswer<T>(path: string, answer: Answer): T {
   if (!answer.ok) {
     let data: { error?: string; code?: string } = {};
     try {
@@ -115,6 +119,12 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
     throw new ApiError(answer.status, data.code ?? `http_${answer.status}`, data.error ?? answer.statusText);
   }
   return JSON.parse(answer.text) as T;
+}
+
+export async function transcribeAudio(audio: Blob, durationMs: number, signal: AbortSignal): Promise<VoiceTranscript> {
+  const query = new URLSearchParams({ mime: audio.type, durationMs: String(durationMs) });
+  const path = `/api/voice/transcribe?${query}`;
+  return decodeAnswer(path, await send(path, "POST", { "content-type": audio.type }, audio, signal));
 }
 
 export function errorText(error: unknown): string {

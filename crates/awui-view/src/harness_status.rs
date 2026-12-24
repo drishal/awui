@@ -52,6 +52,7 @@ mod tests {
 
     fn boot(harnesses: Vec<HarnessStatus>) -> Bootstrap {
         Bootstrap {
+            voice_mode: None,
             version: "1".into(), build: "b".into(),
             auth: BootstrapAuth { mode: "local".into(), username: None, remote_enabled: false },
             harnesses, roots: vec![], home: "/home".into(), grants: None, start_harness: None,

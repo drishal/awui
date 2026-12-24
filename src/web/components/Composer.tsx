@@ -63,6 +63,8 @@ import { buildTurns } from "../turns.js";
 import { buildComposerRecap, type ComposeRecap } from "../work-recap.js";
 import { isModKey } from "../shortcuts.js";
 import { effectiveFollowupMode } from "../../shared/followup-mode.js";
+import { insertVoice } from "../voice.js";
+import { DictateButton, DictationStrip, useDictation, type DictationProps } from "./Dictation.js";
 import { Dot, dotted } from "./Dot.js";
 
 /** What glides when the phone's card folds or opens: the box, the + and the right-hand buttons. */
@@ -139,6 +141,9 @@ export function Composer({
   onNewChat,
   limits,
   followupMode,
+  voiceMode,
+  voiceShortcutBlocked = false,
+  onVoiceError,
   draftTransfer,
   side = false,
   onOpenTask,
@@ -180,7 +185,7 @@ export function Composer({
   onReview?: () => void;
   /** The Active work panel's actions, where the island may stand in for it (the main pane): its cards are drawn in the island then. */
   panelActions?: PanelActions;
-}) {
+} & DictationProps) {
   const draftKey = `draft.${chat.chatId}`;
   const [text, setText] = useState(() => load<string>(draftKey, ""));
   const [sending, setSending] = useState(false);
@@ -327,6 +332,16 @@ export function Composer({
     setText(next);
   };
 
+  const voice = useDictation(closed || chat.pending.length > 0 ? undefined : voiceMode, voiceShortcutBlocked, (transcript) => {
+    const editor = area.current;
+    if (!editor) return;
+    const joined = insertVoice(text, editor.selectionEnd, transcript);
+    setImageRefs(refsAfterTextEdit(imageRefs, text, joined.text));
+    setTextAt(joined.text, joined.caret);
+    setTypedAt(joined.caret);
+    editor.focus();
+  }, onVoiceError, side);
+
   // A prompt link's text: into an empty composer (else after the draft), with a note to read it first.
   const [linked, setLinked] = useState<{ hidden: number } | null>(null);
   useLinkedPrompt((prompt) => {
@@ -372,7 +387,7 @@ export function Composer({
   const submit = useCallback(
     async (mode: SendMode) => {
       const value = text.trim();
-      if (!imageOnlyText || sending || tooLong) return false;
+      if (!imageOnlyText || sending || tooLong || voice.view) return false;
       // Clear immediately so text typed while the request is in flight survives;
       // restore only if the send failed and nothing new was typed or attached.
       const attached = images;
@@ -408,7 +423,7 @@ export function Composer({
       area.current?.focus();
       return ok;
     },
-    [onSend, sending, text, images, pastes, compactFirst],
+    [onSend, sending, text, images, pastes, compactFirst, voice.view],
   );
 
   /** Park the oversized paste as a file on the server and chip it. */
@@ -872,7 +887,7 @@ export function Composer({
   // A phone's composer rests as one pill row and opens into the box and its controls when you write (Claude's
   // app): the open is a morph, the card's height springing and its parts gliding to their new places.
   const phone = useMediaQuery("(max-width: 600px)");
-  const pillRow = composerFolded({ phone, hero: Boolean(hero), closed, writing, text, images: images.length, pastes: pastes.length, menuOpen, dragging, busy });
+  const pillRow = composerFolded({ phone, hero: Boolean(hero), closed, writing: writing || voice.view !== null, text, images: images.length, pastes: pastes.length, menuOpen, dragging, busy });
   const glideResize = useMorph(cardRef, pillRow || `${text.length}:${images.length}:${pastes.length}`, MORPH_PARTS);
   useLayoutEffect(() => {
     const el = cardRef.current;
@@ -1475,6 +1490,7 @@ export function Composer({
               })}
             </ul>
           ) : null}
+          <DictationStrip voice={voice} />
           <div className={`composer-bar${busy ? " has-pill-actions" : ""}`}>
             <button
               type="button"
@@ -1498,6 +1514,7 @@ export function Composer({
                 e.target.value = "";
               }}
             />
+            <DictateButton voice={voice} />
             {canCapture ? (
               <button
                 type="button"
@@ -1606,7 +1623,7 @@ export function Composer({
                   stopping={stopping}
                   stopRef={stopRef}
                   sending={sending}
-                  disabled={empty || tooLong}
+                  disabled={empty || tooLong || voice.view !== null}
                   currentHarness={chat.harnessId}
                   lastHandoff={thenTarget}
                   harnesses={harnesses}
@@ -1615,7 +1632,7 @@ export function Composer({
                   onStop={onStop}
                 />
               ) : (
-                <button ref={sendRef} type="button" className={orbit.leaving ? "round-btn is-settling" : "round-btn"} aria-label="Send" disabled={empty || sending || closed || tooLong} onClick={() => void submit("normal")}>
+                <button ref={sendRef} type="button" className={orbit.leaving ? "round-btn is-settling" : "round-btn"} aria-label="Send" disabled={empty || sending || closed || tooLong || voice.view !== null} onClick={() => void submit("normal")}>
                 <SendStateGlyph busy={orbit.render} size={16} />
                 </button>
               )}

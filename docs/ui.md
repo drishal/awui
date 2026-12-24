@@ -719,6 +719,9 @@ intentional, and this is where they are recorded:
 - Rune has no `corner-shape: squircle`, so the dialog keeps the 14 px fallback radius (web: 18
   only through the squircle enhancement).
 
+Voice dictation is available in the web composer. Rune voice capture and its
+Settings controls are planned for a later phase.
+
 ## 3b. Rune's motion against the web's
 
 Web `SlidingIndicator` and Rune `sliding_indicator.rs` share the horizontal face for tabs and segmented controls. The leading edge eases out over 160 ms. The tail starts 80 ms later on the 380 ms spring and stops at its first crossing of the target. Both edges restart from their drawn positions. Distant keyboard selections arrive in place over 200 ms. Simple bars and reduced motion land immediately.

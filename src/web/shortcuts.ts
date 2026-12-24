@@ -44,6 +44,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
       { id: "then", keys: ["Mod+Shift+Enter"], label: "While a run goes: send this once it is over (the chain)" },
       { id: "indent", keys: ["Tab", "Shift+Tab"], label: "Indent or outdent a list item" },
       { id: "recall", keys: ["↑", "↓"], label: "Recall the prompts sent in this chat" },
+      { id: "dictate", keys: ["Mod+Shift+D"], label: "Dictate into the draft (Esc discards)" },
       { id: "stash", keys: ["Alt+S"], label: "Stash the draft for later" },
       { id: "commands", keys: ["/"], label: "The harness's commands (at the start)" },
       { id: "skills", keys: ["$"], label: "The harness's skills (at the start)" },
@@ -164,4 +165,8 @@ export function tabStep(e: Pick<KeyboardEvent, "code" | "ctrlKey" | "metaKey" | 
   if (e.code === "BracketLeft") return -1;
   if (e.code === "BracketRight") return 1;
   return 0;
+}
+
+export function isDictateKey(event: Pick<KeyboardEvent, "code" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey">, mac = onMac()): boolean {
+  return isModKey(event, mac) && event.shiftKey && !event.altKey && event.code === "KeyD";
 }

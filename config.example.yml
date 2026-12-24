@@ -283,3 +283,13 @@ herdr: true
 #     - id: goose
 #       command: goose
 #       args: [acp]
+
+# Voice dictation is off until a provider and its model are configured.
+# voice:
+#   provider: openai-compatible    # openai-compatible or whisper-cli
+#   endpoint: https://api.openai.com/v1
+#   model: whisper-1
+#   api_key: ""                   # Optional. Stored server-side in config.yml.
+#   # whisper_model: /absolute/path/to/ggml-base.bin  # whisper-cli and ffmpeg must be on PATH
+#   shortcut_mode: hold           # hold or toggle
+#   language: auto                # auto or a language tag such as en or pt-BR

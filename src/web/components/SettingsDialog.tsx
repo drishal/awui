@@ -73,11 +73,14 @@ const RESTART_LABEL: Record<RestartSetting, string> = {
 };
 
 /** The dialog's sections, in the order they are read: the rail's list and the pane's headings. */
+import type { VoiceMode, VoiceProvider } from "../../shared/protocol.js";
+
 const SECTIONS = [
   { id: "device", label: "This device" },
   { id: "look", label: "Appearance" },
   { id: "layout", label: "Layout" },
   { id: "normalizer", label: "Tool cards" },
+  { id: "voice", label: "Voice" },
   { id: "agents", label: "Agents" },
   { id: "acp", label: "ACP agents" },
   { id: "connectors", label: "Connectors" },
@@ -241,6 +244,13 @@ interface Draft {
   normalizerJevApiKey: string;
   normalizerCommandCodeApiKey: string;
   normalizerCloudflareApiToken: string;
+  voiceProvider: VoiceProvider | "";
+  voiceEndpoint: string;
+  voiceModel: string;
+  voiceWhisperModel: string;
+  voiceLanguage: string;
+  voiceShortcutMode: VoiceMode;
+  voiceApiKey: string;
 }
 
 /** The font tokens.css ships as the default (public/fonts), named where the Font setting offers it. */
@@ -285,6 +295,13 @@ function draftOf(v: ServerSettingsValues): Draft {
     harnessCheckMinutes: String(v.harnessCheckMinutes ?? 0),
     harnessLaunch: Object.fromEntries((v.harnessLaunch ?? []).map((s) => [s.id, launchDraftOf(s)])),
     harnessInstances: v.harnessInstances ?? [],
+    voiceProvider: v.voiceProvider ?? "",
+    voiceEndpoint: v.voiceEndpoint ?? "",
+    voiceModel: v.voiceModel ?? "",
+    voiceWhisperModel: v.voiceWhisperModel ?? "",
+    voiceLanguage: v.voiceLanguage ?? "auto",
+    voiceShortcutMode: v.voiceShortcutMode ?? "hold",
+    voiceApiKey: "",
     normalizerEnabled: v.normalizerEnabled,
     normalizerBackend: v.normalizerBackend,
     normalizerEndpoint: v.normalizerEndpoint,
@@ -367,6 +384,13 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
     return s && launchChanged(draft, s) ? [launchPatchOf(id, draft)] : [];
   });
   if (launches.length > 0) p.harnessLaunch = launches;
+  if (d.voiceProvider !== (v.voiceProvider ?? "")) p.voiceProvider = d.voiceProvider || null;
+  if (d.voiceEndpoint.trim() !== (v.voiceEndpoint ?? "")) p.voiceEndpoint = d.voiceEndpoint.trim();
+  if (d.voiceModel.trim() !== (v.voiceModel ?? "")) p.voiceModel = d.voiceModel.trim();
+  if (d.voiceWhisperModel.trim() !== (v.voiceWhisperModel ?? "")) p.voiceWhisperModel = d.voiceWhisperModel.trim();
+  if ((d.voiceLanguage.trim() || "auto") !== (v.voiceLanguage ?? "auto")) p.voiceLanguage = d.voiceLanguage.trim() || "auto";
+  if (d.voiceShortcutMode !== (v.voiceShortcutMode ?? "hold")) p.voiceShortcutMode = d.voiceShortcutMode;
+  if (d.voiceApiKey.trim()) p.voiceApiKey = d.voiceApiKey.trim();
   if (d.normalizerEnabled !== v.normalizerEnabled) p.normalizerEnabled = d.normalizerEnabled;
   if (d.normalizerBackend !== v.normalizerBackend) p.normalizerBackend = d.normalizerBackend;
   if (d.normalizerEndpoint.trim() !== v.normalizerEndpoint) p.normalizerEndpoint = d.normalizerEndpoint.trim();
@@ -443,6 +467,7 @@ export function SettingsDialog({
   onToggleNotify,
   onTestNotify,
   onUiSaved,
+  onVoiceSaved,
   busy,
   onClose,
 }: {
@@ -469,6 +494,7 @@ export function SettingsDialog({
   onHarnessesSaved: (harnesses: HarnessStatus[]) => void;
   /** The file's look settings changed: the open page follows without a reload. */
   onUiSaved: (ui: Partial<Bootstrap["ui"]>) => void;
+  onVoiceSaved: () => void;
   /** A surface behind this dialog streams: a section change is a swap, and a run's rows must not be photographed. */
   busy?: boolean;
   onClose: () => void;
@@ -545,6 +571,7 @@ export function SettingsDialog({
   }, [draft !== null, server !== null, awui?.rows.length, lateRows]);
 
   const editable = Boolean(server?.editable && server.writable);
+  const voiceEditable = editable && server?.launchEditable === true;
   const patch = server && draft ? patchOf(draft, server.values) : {};
   const dirty = Object.keys(patch).length > 0;
   const overridden = (key: keyof ServerSettingsValues) => server?.envOverrides.includes(key) ?? false;
@@ -581,6 +608,7 @@ export function SettingsDialog({
       setDraft(draftOf(next.values));
       setSaved(true);
       showFace("form", "saved", true);
+      if (Object.keys(patch).some((key) => key.startsWith("voice"))) onVoiceSaved();
       // The server applied the agent list already; the page's menus follow without a reload.
       if (patch.harnessOrder !== undefined || patch.harnessesOff !== undefined) {
         void api<HarnessStatus[]>("/api/harnesses").then(onHarnessesSaved).catch(() => undefined);
@@ -1202,6 +1230,48 @@ export function SettingsDialog({
                 </FormRow>
                 <FormRow row="herdr" hidden={!shows("layout", "herdr")} label="Work with herdr" desc="Mark the sessions open in its panes, and let atui in a pane report its chats." toggle>
                   <Switch label="Work with herdr" checked={draft.herdr} disabled={field("herdr")} onChange={(herdr) => update({ herdr })} />
+                </FormRow>
+              </div>
+            </section>
+
+            <section className="form-section" id="settings-panel-voice" role="tabpanel" aria-labelledby="settings-voice" hidden={current !== "voice"}>
+              <h3 id="settings-voice">Voice</h3>
+              <p className="form-note">
+                Dictation puts the transcript in your draft. Recordings go to the selected provider and awui does not save the audio.
+                {voiceEditable ? null : " Voice settings can only be edited on the machine running the server."}
+              </p>
+              <div className="form-card">
+                <FormRow row="voice-provider" hidden={!shows("voice", "voice-provider")} label="Provider" desc="Choose where awui sends microphone recordings for transcription.">
+                  <Select label="Voice provider" value={draft.voiceProvider} disabled={!voiceEditable} options={[
+                    { value: "", label: "Off" },
+                    { value: "openai-compatible", label: "OpenAI-compatible" },
+                    { value: "whisper-cli", label: "Local whisper-cli" },
+                  ]} onChange={(voiceProvider) => update({ voiceProvider: voiceProvider as Draft["voiceProvider"] })} />
+                </FormRow>
+                {draft.voiceProvider === "openai-compatible" ? <>
+                  <FormRow row="voice-endpoint" hidden={!shows("voice", "voice-endpoint")} label="Endpoint" desc="The server sends audio to this base URL followed by /audio/transcriptions.">
+                    <input className="input" aria-label="Voice endpoint" placeholder="https://api.openai.com/v1" value={draft.voiceEndpoint} maxLength={2048} disabled={!voiceEditable} onChange={(e) => update({ voiceEndpoint: e.target.value })} />
+                  </FormRow>
+                  <FormRow row="voice-model" hidden={!shows("voice", "voice-model")} label="Model" desc="The transcription model name on that endpoint.">
+                    <input className="input" aria-label="Voice model" placeholder="whisper-1" value={draft.voiceModel} maxLength={128} disabled={!voiceEditable} onChange={(e) => update({ voiceModel: e.target.value })} />
+                  </FormRow>
+                  <FormRow row="voice-api-key" hidden={!shows("voice", "voice-api-key")} label="API key" desc="Stored in config.yml on the server. Leave blank to keep the key or enter a dash to clear it.">
+                    <input className="input" type="password" aria-label="Voice API key" autoComplete="off" placeholder={server?.values.hasVoiceKey ? "Key saved" : "Optional"} value={draft.voiceApiKey} maxLength={512} disabled={!voiceEditable} onChange={(e) => update({ voiceApiKey: e.target.value })} />
+                  </FormRow>
+                </> : null}
+                {draft.voiceProvider === "whisper-cli" ? (
+                  <FormRow row="voice-whisper-model" hidden={!shows("voice", "voice-whisper-model")} label="Model file" desc="Absolute path to an installed Whisper model. The server needs whisper-cli and ffmpeg on PATH.">
+                    <input className="input" aria-label="Whisper model file" value={draft.voiceWhisperModel} maxLength={4096} disabled={!voiceEditable} onChange={(e) => update({ voiceWhisperModel: e.target.value })} />
+                  </FormRow>
+                ) : null}
+                <FormRow row="voice-mode" hidden={!shows("voice", "voice-mode")} label="Recording mode" desc="Hold the mic or shortcut to speak, or press once to start and again to stop.">
+                  <Segmented<VoiceMode> label="Recording mode" value={draft.voiceShortcutMode} disabled={!voiceEditable} options={[
+                    { value: "hold", label: "Hold" },
+                    { value: "toggle", label: "Toggle" },
+                  ]} onChange={(voiceShortcutMode) => update({ voiceShortcutMode })} />
+                </FormRow>
+                <FormRow row="voice-language" hidden={!shows("voice", "voice-language")} label="Language" desc="Use auto to detect speech or enter a language tag such as en or pt-BR.">
+                  <input className="input" aria-label="Voice language" value={draft.voiceLanguage} maxLength={16} disabled={!voiceEditable} onChange={(e) => update({ voiceLanguage: e.target.value })} />
                 </FormRow>
               </div>
             </section>

@@ -80,6 +80,21 @@ What the server does to keep a local app local, and how to expose it to other de
 - **Neither Pi nor omp sandboxes itself.** They run as you with their full tool set, and **Tailscale is network access, not a sandbox.** Anyone who can use this UI can make the agent run commands as you.
 - **The encrypted relay is a protocol, not a service.** `src/server/relay.ts` (E2's slice, not yet wired into the server) defines an outbound-only tunnel: each direction has its own AES-256-GCM key, derived from a one-time pairing secret with HKDF-SHA256 (`awui-relay-c2s` / `awui-relay-s2c`), so a reflected frame never opens. A frame is `[counter:u32][nonce:12][ciphertext][tag:16]`; the direction and the counter are the AEAD's associated data, and a receiver drops any frame whose counter is not strictly newer than the newest it accepted, so a replay or a reorder does not reach the cipher. The counter space is per direction, and the channel id is derived from the secret's own HKDF domain — the relay never sees the secret, a key, or plaintext. The reference relay (`contrib/relay/relay.mjs`, no dependencies) is a zero-knowledge in-memory postbox: it holds ciphertext frames, a relay-assigned sequence per frame, and the secret's SHA-256, which travels only in the `x-awui-relay-key` header (never a URL a proxy would log), refuses a wrong hash before any frame moves, and drops acknowledged frames: `POST /channels/:id/ack` with `{cursor}` trims everything at or below it (an older ack is clamped, never rewound), so a long-lived channel does not sit at its 512-frame cap. It sweeps idle channels after 24 h and is what a person runs on their own machine (`node contrib/relay/relay.mjs`). **No hosted relay ships with awui**; a relay someone else operates would see traffic patterns (timing, sizes) even though the frames are ciphertext. One tunnel, one channel, reconnect by re-handshake; no multiplexing, no inbound port, no key persistence.
 
+## Voice dictation
+
+The browser requests the mic only when you start dictation. The audio is
+posted to the awui server on the same origin under the existing CSP.
+Signed-in devices need the `chat.write` grant. Only the machine running
+awui can change the provider, endpoint, model or key through Settings.
+
+awui accepts at most 12 MB of audio and checks the browser's declared
+recording length against the five-minute cap. It sends audio to the
+configured endpoint or an installed local Whisper process. awui does not
+store or log the audio or transcript. An external provider handles the
+audio according to its own policies. The key stays in `config.yml` with
+mode 0600 and is sent only to the configured endpoint. awui follows no
+provider redirects.
+
 ## Linked computers
 
 Linked computers ([Linked computers](usage.md#linked-computers)) are a separate TLS channel again: mutual TLS 1.3 whose certificate key is each side's pinned Ed25519 identity (`$XDG_STATE_HOME/awui/link/identity.json`, mode 0600), never `/api/*`, and never loopback trust — a link caller is authenticated by its pinned key, not by arriving from 127.0.0.1. Nothing listens until a computer is linked or a pairing window is open, and the listener never serves the web routes. A pairing code is a 128-bit one-time secret the target's owner minted in an authenticated session; holding it within its window is the approval, and five bad attempts or expiry burn it. Discovery (Tailscale, mDNS) names computers and never grants trust: a nearby pairing still needs the target owner's explicit approve, keyed to the words both screens show.

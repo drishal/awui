@@ -3,10 +3,11 @@ import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmS
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { E2E_PORT } from "../../playwright.config.js";
+import { startFakeWhisper } from "../fixtures/fake-whisper.mjs";
 import { startFakeHerdr } from "../helpers/fake-herdr.js";
 
 /** Start a fake-harness server without changing the caller's fixture environment. */
-export async function launchFixture(port: number, shared = false) {
+export async function launchFixture(port: number, shared = false, voiceEnabled = false) {
   const base = mkdtempSync(path.join(tmpdir(), "awui-e2e-"));
   const root = path.join(base, "workspaces");
   for (const name of ["alpha", "beta", ".hidden-proj"]) mkdirSync(path.join(root, name), { recursive: true });
@@ -57,6 +58,15 @@ export async function launchFixture(port: number, shared = false) {
   // TypeScript one: the Rust port's acceptance run points it at `awui-serve`, and
   // every spec then exercises the unchanged web bundle against that server.
   const rustServer = process.env.AWUI_E2E_SERVER;
+  const voice = voiceEnabled ? await startFakeWhisper() : null;
+  const configDir = voice ? path.join(base, "config") : "";
+  if (voice) {
+    mkdirSync(configDir);
+    writeFileSync(path.join(configDir, "config.yml"), [
+      "voice:", "  provider: openai-compatible", `  endpoint: ${voice.url}/v1`,
+      "  model: fake-whisper", "  shortcut_mode: toggle", "",
+    ].join("\n"));
+  }
   const serverEnv = {
       ...process.env,
       // The terminal panel starts $SHELL; the developer's own (fish, with its prompt and completions) would make
@@ -67,7 +77,7 @@ export async function launchFixture(port: number, shared = false) {
       HERDR_SOCKET_PATH: path.join(herdrDir, "herdr.sock"),
       AWUI_HERDR: "1",
       // Never pick up the developer's own config.yml (host, login, theme).
-      AWUI_CONFIG_DIR: "",
+      AWUI_CONFIG_DIR: configDir,
       PORT: String(port),
       AWUI_HARNESSES: process.env.AWUI_OVERFLOW_FIXTURE === "1" ? "fake-overflow,fake-overflow-b,opencode" : "fake,fake-b,opencode",
       // Constellation runs need a visible steer/queue window; an explicit caller setting still wins.
@@ -93,7 +103,7 @@ export async function launchFixture(port: number, shared = false) {
       });
   let output = "";
   const cleanup = async () => {
-    await herdr.close();
+    await Promise.all([herdr.close(), voice?.close()]);
     try {
       if (server.exitCode !== null) return;
       const exited = new Promise((resolve) => server.once("exit", resolve));
@@ -128,7 +138,7 @@ export async function launchFixture(port: number, shared = false) {
     await cleanup();
     throw error;
   }
-  return { baseURL, root, herdrDir, opencodeState: path.join(base, "opencode-state.json"), cleanup };
+  return { baseURL, root, herdrDir, voice, configDir, opencodeState: path.join(base, "opencode-state.json"), cleanup };
 }
 
 /** Publish the one fixture shared by a Playwright shard and its workers. */

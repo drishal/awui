@@ -346,6 +346,8 @@ pub struct BootstrapAuth {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bootstrap {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_mode: Option<crate::VoiceMode>,
     pub version: String,
     pub build: String,
     pub auth: BootstrapAuth,

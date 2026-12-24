@@ -10,6 +10,7 @@ awui-api.workspace = true
 awui-orchestrate.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
+url = "2"
 serde_norway = { workspace = true }
 tokio = { workspace = true }
 sha2 = { workspace = true }
