@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -188,11 +188,15 @@ impl MarkChange {
 }
 
 /// Every session's mark, and the file they live in.
-#[derive(Debug)]
 pub struct SessionMarks {
     marks: Mutex<BTreeMap<String, SessionMark>>,
     file: Option<PathBuf>,
+    /// Told after any mark changes, so the session-list cache drops its copy (the
+    /// reference's `onChange`).
+    on_change: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
+
+impl std::fmt::Debug for SessionMarks { fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result { f.debug_struct("SessionMarks").field("file",&self.file).finish() } }
 
 impl SessionMarks {
     /// A store with no file, for tests.
@@ -200,7 +204,18 @@ impl SessionMarks {
         Self {
             marks: Mutex::new(BTreeMap::new()),
             file: None,
+            on_change: Mutex::new(None),
         }
+    }
+
+    /// Told after any mark changes.
+    pub fn set_on_change(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut current) = self.on_change.lock() { *current = Some(hook); }
+    }
+
+    fn changed(&self) {
+        let hook = self.on_change.lock().ok().and_then(|hook| hook.clone());
+        if let Some(hook) = hook { hook(); }
     }
 
     /// Open the store in a state folder, keeping every mark that says something.
@@ -220,6 +235,7 @@ impl SessionMarks {
         Self {
             marks: Mutex::new(marks),
             file: Some(file),
+            on_change: Mutex::new(None),
         }
     }
 
@@ -298,6 +314,7 @@ impl SessionMarks {
             self.remember(id, next);
         }
         self.save();
+        self.changed();
         Value::Object(out)
     }
 
@@ -401,6 +418,7 @@ impl SessionMarks {
     fn store(&self, session_id: &str, mark: SessionMark) -> Value {
         self.remember(session_id, mark.clone());
         self.save();
+        self.changed();
         mark.to_json()
     }
 

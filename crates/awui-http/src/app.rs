@@ -102,6 +102,8 @@ struct Inner {
     session_marks: crate::session_marks::SessionMarks,
     /// Sessions whose interrupted runs wait for a person's explicit open.
     resume_intents: std::sync::Arc<crate::resume_intents::ResumeIntents>,
+    /// Two seconds of reuse for the sidebar listing, cleared by any sidebar-visible change.
+    sessions_cache: crate::sessions_cache::SessionsCache,
     /// The adapters Settings may replace while idle; live chats hold their own Arc.
     adapters: std::sync::RwLock<Vec<std::sync::Arc<dyn awui_harness::types::Adapter>>>,
     agent_statuses: crate::agent_status::AgentStatuses,
@@ -307,6 +309,7 @@ impl AppState {
                 idempotency: Idempotency::new(),
                 session_marks,
                 resume_intents,
+                sessions_cache: crate::sessions_cache::SessionsCache::new(),
                 agent_statuses,
                 review_threads,
                 pr_tours,
@@ -353,6 +356,17 @@ impl AppState {
 
     fn install_chat_hooks(&self) {
         let credentials = self.inner.orchestration.clone();
+        // Every sidebar-visible write clears the listing cache: a chat's status, title,
+        // session or disposal (the overview hook), a mark or order write, an icon pick.
+        let invalidate = {
+            let cache = self.sessions_cache().clone();
+            std::sync::Arc::new(move || cache.invalidate())
+        };
+        self.chats().set_overview_hook(invalidate.clone());
+        self.session_marks().set_on_change(invalidate.clone());
+        self.agent_statuses().set_on_change(invalidate.clone());
+        self.inner.session_orders.set_on_change(invalidate.clone());
+        if let Some(service) = self.orchestration() { service.set_status_hook(invalidate); }
         for adapter in self.adapters() { self.chats().install_adapter(adapter); }
         let opposite = self.inner.clone();
         self.chats().set_lifecycle_hook(std::sync::Arc::new({ let inner = std::sync::Arc::downgrade(&opposite); move |chat, lifecycle| {
@@ -541,6 +555,16 @@ impl AppState {
 
     pub fn pressure(&self) -> &SharedPressure {
         &self.inner.pressure
+    }
+
+    /// The short-lived cache of `GET /api/sessions`; clear it on any change a row draws.
+    pub fn sessions_cache(&self) -> &crate::sessions_cache::SessionsCache {
+        &self.inner.sessions_cache
+    }
+
+    /// Make the next listing see a change no store hook announced (an icon pick, a handover).
+    pub fn invalidate_sessions(&self) {
+        self.inner.sessions_cache.invalidate();
     }
 
     pub fn idempotency(&self) -> &Idempotency {
@@ -2533,16 +2557,34 @@ pub(crate) async fn read_history(adapter: &Arc<dyn awui_harness::types::Adapter>
     tokio::task::spawn_blocking(move || reader.history(&cwd, &native)).await.ok()
 }
 
+/// `GET /api/sessions`: the sidebar's listing, reused for two seconds. Concurrent reads
+/// share one walk of every harness store, and a sidebar-visible change clears it before
+/// answering, so the next GET shows a rename, a mark, a new run or an icon pick.
 async fn list_sessions(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
+    let path = query_param(&req, "path").filter(|path| !path.is_empty());
+    let computers = query_param(&req, "computers").as_deref() == Some("1");
+    let key = format!("{}:{}:{}", if computers { "1" } else { "0" }, path.as_deref().unwrap_or(""), if state.herdr().is_some() { "h" } else { "-" });
+    let herdr = state.herdr().is_some();
+    let state_for_build = state.clone();
+    let value = state
+        .sessions_cache()
+        .get_or_build(&key, herdr, move || async move { build_list_sessions(&state_for_build, path.as_deref(), computers).await })
+        .await;
+    Json((*value).clone()).into_response()
+}
+
+/// The uncached listing body: live chats, every harness's saved sessions, and the marks,
+/// status lines, handovers and project badges a row draws.
+async fn build_list_sessions(state: &AppState, path: Option<&str>, computers: bool) -> Value {
     // `?path=` names the folder the page is in. It heads the project list even when the
     // folder has no session yet: a project navigation drawn only from rows would not
     // show the empty project a person just opened (atui's `n` needs that group).
-    let current = match query_param(&req, "path") {
-        Some(path) if !path.is_empty() => state.workspaces().open(&path).await.ok(),
-        _ => None,
+    let current = match path {
+        Some(path) => state.workspaces().open(path).await.ok(),
+        None => None,
     };
     let mut projects: Vec<WorkspaceInfo> = current.into_iter().collect();
     // Project membership by id set: the per-row scan below was linear in open projects.
@@ -2717,13 +2759,13 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
         "orders": state.session_orders(),
         "icons": Value::Object(icons),
     });
-    if query_param(&req,"computers").as_deref()==Some("1")
+    if computers
         && let Some(computers)=state.computers()
     {
         let (remote,workspaces,errors)=crate::computers::sessions_merge::sessions(computers).await;
         crate::computers::sessions_merge::append_sessions(&mut body,remote,workspaces,errors);
     }
-    Json(body).into_response()
+    body
 }
 
 /// `GET /api/workspaces/browse`: the configured roots, or one folder's entries.
@@ -2996,6 +3038,7 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     }
     if reclaiming {
         state.handovers().take(session_id);
+        state.invalidate_sessions();
     }
     // Reading a saved transcript is synchronous file work, and the lease probe can wait
     // on a harness subprocess: both run on a blocking worker, never an async one. A
@@ -6325,6 +6368,7 @@ async fn put_icon(
     }
     let pick = crate::project_icons::Pick::from_json(&body);
     let stored = state.project_icons().set_pick(&workspace.id, pick);
+    state.invalidate_sessions();
     let icon = state.project_icons().icon_of(&workspace);
     Json(json!({ "icon": icon, "pick": stored })).into_response()
 }
@@ -6344,6 +6388,7 @@ async fn delete_icon(
         Err(response) => return response,
     };
     state.project_icons().set_pick(&workspace.id, None);
+    state.invalidate_sessions();
     Json(json!({ "icon": state.project_icons().icon_of(&workspace) })).into_response()
 }
 
@@ -6740,9 +6785,10 @@ async fn run_pr_writer(
     let _guard = WriterGuard { chats: state.chats().clone(), writer: writer.clone() };
     writer.hide();
     if let Some(native_id) = writer.session_id().and_then(|session| session.strip_prefix(&format!("{}:", adapter.id())).map(str::to_string)) {
-        adapter.hide_session(&native_id);
+        adapter.hide_session(&native_id);state.invalidate_sessions();
         let mut runs = crate::routines::RoutineRuns::open(state.config().state_dir.as_path()).await;
         let _ = runs.hide(&format!("{}:{native_id}", adapter.id())).await;
+        state.invalidate_sessions();
     }
     let _ = writer.rename(&format!("Pull request description · {}", source.workspace.name));
     if let Some(model) = source.config_json().get("model").and_then(Value::as_str) {
@@ -7630,7 +7676,7 @@ async fn run_handoff_writer(
     if !adapter.capabilities().supports_read_only_open { return WriterOutcome::Failed(format!("{} cannot write a summary read-only",adapter.display_name())); }
     let writer = state.chats().create_read_only(adapter.as_ref(), source.workspace.clone());
     writer.hide();
-    if let Some(native)=writer.session_id().and_then(|id|id.strip_prefix(&format!("{}:",writer_harness)).map(str::to_string)){adapter.hide_session(&native);}
+    if let Some(native)=writer.session_id().and_then(|id|id.strip_prefix(&format!("{}:",writer_harness)).map(str::to_string)){adapter.hide_session(&native);state.invalidate_sessions();}
     if let Some(model) = writer_model && adapter.capabilities().supports_model_selection { let _=writer.set_config(&json!({"model":model})); }
     let writer_seed=awui_harness::handoff::to_seed(&source.items(),seed.title.clone(),seed.todos.clone(),None,Some(awui_harness::handoff::WRITER_RECENT_TURNS),false);
     let prompt = awui_harness::handoff::writer_prompt(&writer_seed,source_name,project);
@@ -7649,7 +7695,7 @@ async fn run_handoff_writer(
             let answer = writer.items().into_iter().rev().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"));
             let text = answer.as_ref().and_then(|item| item.get("text").and_then(Value::as_str)).unwrap_or("").to_string();
             let error = answer.as_ref().and_then(|item| item.get("error").and_then(Value::as_str)).unwrap_or("").to_string();
-            if let Some(native)=writer.session_id().and_then(|id|id.strip_prefix(&format!("{}:",writer_harness)).map(str::to_string)){adapter.hide_session(&native);}
+            if let Some(native)=writer.session_id().and_then(|id|id.strip_prefix(&format!("{}:",writer_harness)).map(str::to_string)){adapter.hide_session(&native);state.invalidate_sessions();}
             writer.dispose("Handoff summary written");state.chats().remove(&writer.chat_id);
             return if !error.is_empty() {
                 WriterOutcome::Failed(format!("{} failed to write it: {}",adapter.display_name(),error.lines().next().unwrap_or("").chars().take(120).collect::<String>()))
@@ -8531,6 +8577,7 @@ async fn sessions_handover(State(state): State<AppState>, req: Request) -> Respo
         state.chats().remove(&chat.chat_id);
     }
     state.handovers().set(session_id, &command);
+    state.invalidate_sessions();
     Json(json!({ "command": command, "live": false })).into_response()
 }
 
@@ -8561,7 +8608,9 @@ async fn sessions_reclaim(State(state): State<AppState>, req: Request) -> Respon
         .list()
         .into_iter()
         .any(|chat| chat.harness_id == harness_id && chat.has_session(native));
-    Json(json!({ "command": state.handovers().take(&session_id), "live": live })).into_response()
+    let command = state.handovers().take(&session_id);
+    state.invalidate_sessions();
+    Json(json!({ "command": command, "live": live })).into_response()
 }
 
 async fn list_prompts(State(state): State<AppState>, req: Request) -> Response {
@@ -9705,8 +9754,10 @@ async fn resume_side(state: &AppState, record: &crate::side_chats::SideChatRecor
         through_turn: record.through_turn,
         created_at: record.created_at,
     });
-    if let Some(session) = chat.session_id() {
-        state.side_chats().assign_session(&record.id, &session);
+    if let Some(session) = chat.session_id()
+        && state.side_chats().assign_session(&record.id, &session)
+    {
+        state.invalidate_sessions();
     }
     Ok(chat)
 }
@@ -9841,6 +9892,7 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
         id: record_id.clone(),parent_session_id:parent_session.clone(),parent_workspace_id:chat.workspace.id.clone(),session_id:child.session_id().unwrap_or_default(),harness_id:chat.harness_id.clone(),workspace_id:chat.workspace.id.clone(),title:question_text.chars().take(80).collect(),anchor_turn:turn,through_turn,context_mode:actual_mode.to_string(),read_only,tool_activity:false,last_status:"running".into(),interrupted:false,created_at,updated_at:created_at,last_opened_at:created_at,
     };
     state.side_chats().add(record.clone());
+    state.invalidate_sessions();
     let config=chat.config_json();let capabilities=adapter.capabilities();let mut patch=serde_json::Map::new();
     if capabilities.supports_model_selection && let Some(value)=config.get("model").cloned(){patch.insert("model".into(),value);}
     if capabilities.supports_thinking_level && let Some(value)=config.get("thinkingLevel").cloned(){patch.insert("thinkingLevel".into(),value);}
@@ -9866,6 +9918,7 @@ fn discard_record(state: &AppState, record: &crate::side_chats::SideChatRecord) 
         state.chats().remove(&child.chat_id);
     }
     state.side_chats().discard(&record.id);
+    state.invalidate_sessions();
     refresh_side_chats(state, &record.parent_session_id);
 }
 

@@ -62,6 +62,7 @@ pub mod settings_runtime;
 pub mod session_discovery;
 pub mod session_marks;
 pub mod session_order;
+pub mod sessions_cache;
 pub mod side_chats;
 pub mod static_web;
 pub mod terminal;

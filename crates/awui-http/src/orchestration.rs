@@ -206,6 +206,8 @@ struct Inner {
     base_url: String,
     catalogue: PathBuf,
     statuses: Arc<Mutex<std::collections::BTreeMap<awui_orchestrate::types::SessionId, awui_orchestrate::tools::AgentStatusLine>>>,
+    /// Told after a status line changes, so a cached session listing drops its copy.
+    status_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     handoff_grants: Mutex<Option<Arc<crate::handoff_grants::HandoffGrants>>>,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 }
@@ -230,7 +232,7 @@ impl OrchestrationService {
             pr: OnceLock::new(),
             proposals: OnceLock::new(),
             memory:OnceLock::new(),
-            host, router, computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), handoff_grants:Mutex::new(None), log,
+            host, router, computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), status_hook:Mutex::new(None), handoff_grants:Mutex::new(None), log,
         });
         let service = Self { inner };
         let _=service.inner.host.service.set(service.clone());
@@ -580,7 +582,13 @@ impl OrchestrationService {
         if result.is_ok() { let output=std::mem::take(&mut services.plans); *plans=output;plans.persist(&context.caller).await?; }
         drop(plans);
         if let Some(store)=services.decisions {*decisions=store;}
-        *self.inner.statuses.lock().unwrap_or_else(|error|error.into_inner())=services.statuses;
+        {
+            let mut held=self.inner.statuses.lock().unwrap_or_else(|error|error.into_inner());
+            let changed=*held!=services.statuses;
+            *held=services.statuses;
+            drop(held);
+            if changed { self.statuses_changed(); }
+        }
         drop(decisions);
         let children = engine.ledger.tasks.iter().filter(|task| task.state.is_live()).filter_map(|task| task.child_chat_id.clone()).collect::<Vec<_>>();
         drop(engine);
@@ -952,6 +960,9 @@ impl OrchestrationService {
         self.dispatch_effects(effects).await; self.announce().await;
         Ok(serde_json::to_value(task.view()).unwrap_or(Value::Null))
     }
+    /// Told after a status line changes.
+    pub fn set_status_hook(&self,hook:Arc<dyn Fn()+Send+Sync>){*self.inner.status_hook.lock().unwrap_or_else(|error|error.into_inner())=Some(hook);}
+    fn statuses_changed(&self){let hook=self.inner.status_hook.lock().ok().and_then(|hook|hook.clone());if let Some(hook)=hook{hook();}}
     pub fn status_lines(&self)->Vec<(String,Value)> {
         self.inner.statuses.lock().unwrap_or_else(|error|error.into_inner()).iter()
             .filter_map(|(session,line)|serde_json::to_value(line).ok().map(|mut value|{

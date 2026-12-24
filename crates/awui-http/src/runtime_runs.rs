@@ -81,6 +81,7 @@ pub async fn run_now(state: &AppState, routine: &Routine, prompt: &str) -> Resul
         crate::routine_runner::observe_sessions(&emitted,&records,&run_id,|session|{
             follow.session_marks().set_origin(session,"routine");
             if let Some(bot)=&bot_title{follow.session_marks().set_bot(session,&bot.0)}
+            follow.invalidate_sessions();
         }).await;
         let (outcome,detail)=crate::routine_runner::settle(&emitted,&records,&run_id).await;
         follow.routines().lock().await.mark_outcome(&routine.id,outcome,detail.as_deref(),now_ms()).await;
