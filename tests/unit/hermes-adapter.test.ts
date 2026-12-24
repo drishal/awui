@@ -3,7 +3,8 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Chat } from "../../src/server/chats/chat.js";
-import { HermesAdapter, hermesModelKey, liveHermesLinks, promptNamesThisChat, splitReasoningBlock, unwrapUntrustedToolResult } from "../../src/server/harness/hermes.js";
+import { HermesAdapter, hermesModelKey, liveHermesLinks, promptNamesThisChat, seedMessages, splitReasoningBlock, unwrapUntrustedToolResult } from "../../src/server/harness/hermes.js";
+import { toSeed } from "../../src/server/harness/handoff.js";
 import type { HarnessEvent, LiveChat } from "../../src/server/harness/types.js";
 import type { ToolItem, WorkspaceInfo } from "../../src/shared/protocol.js";
 import { toolSentence } from "../../src/shared/tool-row.js";
@@ -461,10 +462,56 @@ describe("hermes adapter (scripted gateway)", () => {
     expect(chat.snapshot().config).toMatchObject({ model: "fake/fake-fallback" });
   });
 
-  it("refuses handoffs, since recording a turn would run it", async () => {
-    expect(adapter.capabilities.supportsHandoff).toBe(false);
-    await expect(adapter.seedChat()).rejects.toThrow(/cannot take a handoff/);
-    expect(JSON.parse(readFileSync(state, "utf8")).spawns).toEqual([]);
+  it("seeds a fresh gateway session natively, without running a turn, and resumes it", async () => {
+    expect(adapter.capabilities.supportsHandoff).toBe(true);
+    const seed = toSeed(
+      [
+        { kind: "user", id: "u1", text: "first question", imageCount: 1, images: [{ id: "pic", mimeType: "image/png" }] },
+        { kind: "tool", id: "t1", name: "bash", args: "{}", status: "done", output: "out", truncated: false, category: "command", summary: "ls", paths: [] },
+        { kind: "assistant", id: "a1", text: "answer", thinking: "thought", streaming: false },
+      ],
+      { title: "Seeded chat", images: () => ({ mimeType: "image/png", data: "iVBORw0KGgo=" }) },
+    );
+    const live = await adapter.seedChat({ cwd: project, seed });
+    open.push(live);
+    expect(live.nativeId).toBe("20261002_120000_fake1");
+    expect(live.title).toBe("Seeded chat");
+    // The transcript is the fresh session's history, in Hermes's stored row shape.
+    const seeded = await live.history();
+    expect(seeded.map((i) => i.kind)).toEqual(["user", "tool", "assistant"]);
+    expect(seeded[0]).toMatchObject({ kind: "user", text: "[image: image/png]\nfirst question" });
+    expect(seeded[1]).toMatchObject({ kind: "tool", name: "bash", summary: "ls", output: "out", status: "done" });
+    expect(seeded[2]).toMatchObject({ kind: "assistant", text: "thought\n\nanswer" });
+    // Nothing was submitted to the model: the seed is only the session.create rows.
+    const saved = JSON.parse(readFileSync(state, "utf8")) as { submits?: unknown[]; seededMessages?: unknown[] };
+    expect(saved.submits ?? []).toEqual([]);
+    expect((saved.seededMessages as Array<{ role: unknown; content: unknown }>).map((row) => ({ role: row.role, content: row.content }))).toEqual([
+      { role: "user", content: "[image: image/png]\nfirst question" },
+      { role: "assistant", content: "[Handed off from another harness] bash: ls\nout" },
+      { role: "assistant", content: "thought\n\nanswer" },
+    ]);
+    // A reopened chat reads the same rows back from Hermes's store.
+    await live.dispose();
+    const reopened = await adapter.openChat({ cwd: project, resumeNativeId: "20261002_120000_fake1" });
+    open.push(reopened);
+    expect((await reopened.history()).map((i) => i.kind)).toEqual(["user", "tool", "assistant"]);
+  });
+
+  it("flattens seed entries as Hermes rows: text only, with tool records, thinking and pictures as text", () => {
+    expect(
+      seedMessages([
+        { role: "user", text: "plain", images: [{ mimeType: "image/png", data: "AA==" }] },
+        { role: "assistant", text: "", thinking: "only thought" },
+        { role: "assistant", text: "", thinking: "" },
+        { role: "tool", name: "bash", summary: "ls", output: "out", diff: "@@ -1 +1 @@\n-a\n+b" },
+        { role: "user", text: "no pictures", images: [] },
+      ]),
+    ).toEqual([
+      { role: "user", content: "[image: image/png]\nplain" },
+      { role: "assistant", content: "only thought" },
+      { role: "assistant", content: "[Handed off from another harness] bash: ls\nout\n@@ -1 +1 @@\n-a\n+b" },
+      { role: "user", content: "no pictures" },
+    ]);
   });
 
   it("lists Hermes's commands and runs them the way its TUI does", async () => {

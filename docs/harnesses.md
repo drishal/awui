@@ -464,6 +464,7 @@ agent on this machine:
   brand-new session file in the harness's own store (Pi, omp, and Claude Code
   do); every existing session file is read-only, and a running harness's own
   process stays the only writer of its session.
+- **A Hermes handoff is a seeded create, not a turn.** `session.create` takes `messages` (rows of `role` user, assistant or system with non-empty string `content`, or its `text` alias) and persists them with the new session before any prompt, so a handoff never runs a past turn. A seed row holds text only: tool records become `toolRecordText` in assistant rows (and read back as tool cards from the marker), thinking as its own paragraph, and pictures as text placeholders. The stdio `tui_gateway.entry` contract declares `messages`; a canonical gateway whose `runtime.describe` create fields omit it (Hermes 1.1.0 on this machine) refuses the field as unknown, so check the installed owner before relying on the canonical path.
 - **An ACP app may replay nothing.** DSH's ACP surface deliberately sends no
   history on resume, so `history()`, the sidebar, and usage must come from the
   app's own store — DSH writes one zstd frame per append inside a single

@@ -84,7 +84,7 @@ export async function makeTestApp(options: {
   heartbeatMs?: number;
   /** Watch the room-level notes the manager sends (in place of ordinary per-chat news). */
   onBoardNote?: (note: { kind: PushNote["kind"]; roomId: string; title: string; body: string; request?: InteractionRequest }) => void;
-  /** Fake B cannot store past turns (as Hermes and Claude Code): handoffs to it are briefings. */
+  /** Fake B cannot store past turns (as Claude Code does): handoffs to it are briefings. */
   fakeBBriefOnly?: boolean;
   /** The fake harness takes this long to stop a run (the stop-timeout test). */
   fakeStopDelayMs?: number;
