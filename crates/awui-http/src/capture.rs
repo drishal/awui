@@ -18,7 +18,6 @@ use awui_core::book::service::{BookService, BookShared};
 use awui_core::book::store::CaptureJournal;
 use awui_core::book::text::today;
 use serde_json::{json, Value};
-use tokio::sync::Notify;
 
 /// The per-call timeout; tests shorten it.
 const DEFAULT_TIMEOUT_MS: u64 = CAPTURE_TIMEOUT_MS;
@@ -180,7 +179,6 @@ pub struct CaptureQueue {
     expired: Mutex<HashSet<String>>,
     last: Mutex<Option<CaptureLast>>,
     disposed: std::sync::atomic::AtomicBool,
-    wake: Notify,
     /// Handle of the last storage write, for tests that check when it is done.
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
@@ -198,7 +196,6 @@ impl CaptureQueue {
             expired: Mutex::new(HashSet::new()),
             last: Mutex::new(None),
             disposed: std::sync::atomic::AtomicBool::new(false),
-            wake: Notify::new(),
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -455,6 +452,5 @@ impl CaptureQueue {
     /// Abort what runs and stop starting new work (server shutdown). Waits for each model POST to end.
     pub fn dispose(&self) {
         self.disposed.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.wake.notify_waiters();
     }
 }
