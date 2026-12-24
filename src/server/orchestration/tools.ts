@@ -727,7 +727,7 @@ export const ORCH_TOOLS: OrchTool[] = DEFINED_TOOLS.map((tool) => ({ ...tool, de
  */
 export const ORCH_INSTRUCTIONS = `## awui
 
-awui is the web UI running this chat. It serves the orchestration tools itself (${DEFINED_TOOLS.flatMap((tool) => (toolGroupId(tool.name) === "memory" ? [] : [tool.name])).join(", ")}), not an MCP server from your config. Ordinary coding tasks need none of them.
+awui is the web UI running this chat. It serves the orchestration tools itself (${DEFINED_TOOLS.flatMap((tool) => (["memory", "web"].includes(toolGroupId(tool.name) ?? "") ? [] : [tool.name])).join(", ")}), not an MCP server from your config. Ordinary coding tasks need none of them.
 
 Delegating
 - Use delegate_task when a self-contained piece of work should run in another awui chat: a different harness or model, a second opinion, or work that can run in parallel. The child sees none of this conversation, so write a complete brief. It shares your working tree unless you pass isolation:"worktree".

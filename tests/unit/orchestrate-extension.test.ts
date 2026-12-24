@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RegisteredTool } from "../../extensions/orchestrate.js";
-import { ORCH_INSTRUCTIONS, ORCH_TOOLS } from "../../src/server/orchestration/tools.js";
+import { ORCH_INSTRUCTIONS, ORCH_TOOLS, toolGroupId } from "../../src/server/orchestration/tools.js";
 import { DELEGATION_RULE } from "../../src/server/orchestration/guidance.js";
 import { orchestrateExtension, orchestrateExtensionArgs, orchestrateMcpServer, ORCH_MCP_SERVER } from "../../src/server/harness/render-extension.js";
 import { orchestrationMcpToolNames } from "../../src/server/harness/render-token.js";
@@ -71,7 +71,9 @@ describe("the orchestration tools' files", () => {
 describe("what awui tells a harness about its tools", () => {
   it("names every tool, says whose they are, and stays under Codex's 4,000-byte instruction limit", () => {
     expect(ORCH_INSTRUCTIONS).toContain("awui is the web UI running this chat");
-    for (const tool of ORCH_TOOLS) expect(ORCH_INSTRUCTIONS).toContain(tool.name);
+    // The web tools are off by default and named only by their own listing.
+    for (const tool of ORCH_TOOLS) if (toolGroupId(tool.name) !== "web") expect(ORCH_INSTRUCTIONS).toContain(tool.name);
+    expect(ORCH_INSTRUCTIONS).not.toContain("web_search");
     expect(Buffer.byteLength(ORCH_INSTRUCTIONS)).toBeLessThan(4000);
     expect(ORCH_INSTRUCTIONS).toContain(DELEGATION_RULE);
   });

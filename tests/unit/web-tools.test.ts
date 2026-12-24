@@ -169,8 +169,18 @@ describe("one lazy MCP child", () => {
     expect(next).toContain("Search results for alive");
   });
 
+  it("a child that never answers the handshake is replaced, not kept", async () => {
+    const home = temp();
+    const script = path.join(home, "stuck-once.mjs");
+    writeFileSync(script, `import fs from "node:fs";\nif (fs.existsSync(${JSON.stringify(`${script}.ran`)})) await import(${JSON.stringify(FIXTURE)});\nelse { fs.writeFileSync(${JSON.stringify(`${script}.ran`)}, ""); process.stdin.resume(); }\n`);
+    const web = new WebTools({ config: configWeb(true) as never, env: { AWUI_WEB_ACCESS: script }, home, initTimeoutMs: 2_000 });
+    tools.push(web);
+    await expect(web.call("chat-1", "fake", "web_search", { query: "first" })).rejects.toThrow(/did not start in time/);
+    expect(await web.call("chat-1", "fake", "web_search", { query: "second" })).toContain("Search results for second");
+  });
+
   it("times out a slow call, cancels it, drops the late answer and still serves the next call", async () => {
-    const web = new WebTools({ config: configWeb(true) as never, env: { AWUI_WEB_ACCESS: FIXTURE }, home: temp(), timeoutMs: 60 });
+    const web = new WebTools({ config: configWeb(true) as never, env: { AWUI_WEB_ACCESS: FIXTURE }, home: temp(), timeoutMs: 200 });
     tools.push(web);
     await expect(web.call("chat-1", "fake", "web_search", { query: "slow" })).rejects.toThrow(/timed out/);
     // The fake's late answer arrives after the cancelled frame; the next quick call still gets its own answer.
