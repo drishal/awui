@@ -64,6 +64,38 @@ export const residentAgentSchema = z.object({
   bot: z.string().min(1).max(128).nullable().optional(),
 }).strict();
 
+/** Web search through the pi-web-access proxy: one query or up to four, bounded results and filters. */
+export const webSearchSchema = z
+  .object({
+    query: z.string().trim().min(1).max(2000).optional(),
+    queries: z.array(z.string().trim().min(1).max(2000)).min(1).max(4).optional(),
+    numResults: z.number().int().min(1).max(20).optional(),
+    recencyFilter: z.enum(["day", "week", "month", "year"]).optional(),
+    domainFilter: z.array(z.string().trim().min(1).max(255)).max(16).optional(),
+  })
+  .strict()
+  .refine((args) => args.query !== undefined || args.queries !== undefined, "web_search needs a query or queries");
+
+/** Fetch one page or up to four; http and https only, readable text or the raw body. */
+export const fetchContentSchema = z
+  .object({
+    url: z.string().trim().min(1).max(2048).optional(),
+    urls: z.array(z.string().trim().min(1).max(2048)).min(1).max(4).optional(),
+    mode: z.enum(["readable", "raw"]).optional(),
+  })
+  .strict()
+  .refine((args) => args.url !== undefined || args.urls !== undefined, "fetch_content needs a url or urls");
+
+/** Page or search content a previous web call stored under its responseId. */
+export const getSearchContentSchema = z
+  .object({
+    responseId: z.string().trim().min(1).max(200),
+    offset: z.number().int().min(0).optional(),
+    limit: z.number().int().min(1).max(20_000).optional(),
+    findText: z.string().trim().min(1).max(500).optional(),
+  })
+  .strict();
+
 /** Propose one memory row for the calling bot's own memory (never another bot's, never a delete). */
 export const memoryProposeSchema = z
   .object({
@@ -562,13 +594,51 @@ const DEFINED_TOOLS: OrchTool[] = [
       ["action"],
     ),
   },
+  {
+    name: "web_search",
+    description:
+      "Search the web for sources or answers through the installed pi-web-access package. Full results are stored for retrieval with get_search_content by responseId. " +
+      "Prefer 2-4 varied queries; query searches one, queries searches up to 4 at once. numResults is 1-20, recencyFilter limits to day, week, month, or year, and domainFilter keeps or drops domains.",
+    parameters: object({
+      query: stringProperty("One search query."),
+      queries: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 4, description: "Preferred: up to 4 queries to run at once, varying the angle." },
+      numResults: { type: "integer", minimum: 1, maximum: 20, description: "Results per query (default 5)." },
+      recencyFilter: { type: "string", enum: ["day", "week", "month", "year"], description: "Only results from this window." },
+      domainFilter: { type: "array", items: { type: "string" }, maxItems: 16, description: "Domain prefixes to keep, or prefix a domain with '-' to exclude it." },
+    }),
+  },
+  {
+    name: "fetch_content",
+    description:
+      "Fetch web pages, PDFs, and GitHub repos through the installed pi-web-access package: one url or up to 4 urls, http and https only. " +
+      "mode readable (the default) returns the main text as Markdown; raw returns the exact text body over direct HTTP. Full content is stored for get_search_content by responseId.",
+    parameters: object({
+      url: stringProperty("One http or https URL to fetch."),
+      urls: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 4, description: "Several URLs (at most 4) to fetch at once." },
+      mode: { type: "string", enum: ["readable", "raw"], description: "readable (default): main text as Markdown; raw: exact text body, direct HTTP only." },
+    }),
+  },
+  {
+    name: "get_search_content",
+    description:
+      "Page through or search stored content from web_search or fetch_content by responseId. Use offset and limit to read a page, or findText to find passages that mention the given words.",
+    parameters: object(
+      {
+        responseId: stringProperty("The responseId web_search or fetch_content named."),
+        offset: { type: "integer", minimum: 0, description: "Character offset to start reading from (0-based)." },
+        limit: { type: "integer", minimum: 1, maximum: 20_000, description: "Characters to return; omit it for the largest page." },
+        findText: stringProperty("Find passages that contain this text instead of paging."),
+      },
+      ["responseId"],
+    ),
+  },
 ];
 
 /** A caller's actual restrictions, not the label a separately chosen agent or profile happens to carry. */
 export type OrchCallerKind = "normal" | "read-only-permission" | "read-only-harness";
 
 /** Permanently read-only harnesses keep their reviewed dispatcher tools; plan/read-only modes keep local reads and cards. */
-export type OrchToolGroup = "delegation" | "threads" | "status" | "pr-read" | "outward-write" | "proposals" | "memory";
+export type OrchToolGroup = "delegation" | "threads" | "status" | "pr-read" | "outward-write" | "proposals" | "memory" | "web";
 
 export interface OrchToolGroupInfo {
   id: OrchToolGroup;
@@ -591,6 +661,8 @@ export const ORCH_TOOL_GROUPS: readonly OrchToolGroupInfo[] = [
   { id: "proposals", tools: ["request_decision", "memory_propose", "routine_propose"], readOnlyPermission: true, dispatcher: ["request_decision", "memory_propose", "routine_propose"] },
   // Reads for every caller that has these tools; what changes the book is refused to a read-only one by its action.
   { id: "memory", tools: ["memory"], readOnlyPermission: true, dispatcher: ["memory"] },
+  // Web reads through pi-web-access; listed only while memory.web is on and the harness has the package.
+  { id: "web", tools: ["web_search", "fetch_content", "get_search_content"], readOnlyPermission: true, dispatcher: ["web_search", "fetch_content", "get_search_content"] },
 ];
 
 const GROUP_OF_TOOL = new Map(ORCH_TOOL_GROUPS.flatMap((group) => group.tools.map((name) => [name, group] as const)));
@@ -626,10 +698,15 @@ export function knownButRefusedForCaller(name: string, kind: OrchCallerKind): bo
 
 /**
  * The catalogue the caller may use now. Reserved starting tokens use the normal catalogue until their chat exists.
- * `memory` is listed only while config.yml turns it on: a tool that can only refuse costs every turn its description.
+ * `memory` and the `web` group are listed only while config.yml turns them on: a tool that can only refuse costs every turn its description.
  */
-export function toolsForCaller(readOnly: boolean, kind: OrchCallerKind = readOnly ? "read-only-harness" : "normal", memory = true): OrchTool[] {
-  return ORCH_TOOLS.filter((tool) => toolAllowedForCaller(tool.name, kind) && (memory || tool.name !== "memory"));
+export function toolsForCaller(readOnly: boolean, kind: OrchCallerKind = readOnly ? "read-only-harness" : "normal", memory = true, web = false): OrchTool[] {
+  return ORCH_TOOLS.filter((tool) => toolAllowedForCaller(tool.name, kind) && (memory || toolGroupId(tool.name) !== "memory") && (web || toolGroupId(tool.name) !== "web"));
+}
+
+/** A tool's group id, for catalogue tables that switch one group on or off. */
+export function toolGroupId(name: string): OrchToolGroup | undefined {
+  return GROUP_OF_TOOL.get(name)?.id;
 }
 
 /** What a harness is told these tools are: a model that sees `delegate_task` in a list has no way to know whose it is. */
@@ -650,7 +727,7 @@ export const ORCH_TOOLS: OrchTool[] = DEFINED_TOOLS.map((tool) => ({ ...tool, de
  */
 export const ORCH_INSTRUCTIONS = `## awui
 
-awui is the web UI running this chat. It serves the orchestration tools itself (${DEFINED_TOOLS.flatMap((tool) => (tool.name === "memory" ? [] : [tool.name])).join(", ")}), not an MCP server from your config. Ordinary coding tasks need none of them.
+awui is the web UI running this chat. It serves the orchestration tools itself (${DEFINED_TOOLS.flatMap((tool) => (toolGroupId(tool.name) === "memory" ? [] : [tool.name])).join(", ")}), not an MCP server from your config. Ordinary coding tasks need none of them.
 
 Delegating
 - Use delegate_task when a self-contained piece of work should run in another awui chat: a different harness or model, a second opinion, or work that can run in parallel. The child sees none of this conversation, so write a complete brief. It shares your working tree unless you pass isolation:"worktree".

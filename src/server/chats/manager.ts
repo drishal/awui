@@ -15,6 +15,7 @@ import { closeRenderPages } from "../render-browser.js";
 import type { NormalizerService } from "../normalizer/service.js";
 import { ORCH_INSTRUCTIONS, toolsForCaller } from "../orchestration/tools.js";
 import type { BookService } from "../book/service.js";
+import type { WebTools } from "../web-tools.js";
 import { RENDER_INSTRUCTIONS, RENDER_TOOLS } from "../../shared/render-tools.js";
 
 const IDLE_DISPOSE_MS = 30 * 60_000;
@@ -120,6 +121,8 @@ export class ChatManager {
   orchestration?: { baseUrl: string; enabled?: () => boolean; catalogueFile?: string };
   /** The memory book (book/service.ts): a chat's first prompt recalls from it. The service knows whether it is on. */
   memory?: BookService;
+  /** The pi-web-access proxy (web-tools.ts): its three web tools are listed per harness at each spawn. */
+  web?: WebTools;
   /** Any chat finished a run, failed, or asks for an answer. */
   onNews?: (chat: Chat, kind: PushNote["kind"], body: string, request?: InteractionRequest) => void;
   /** A chat's chain reached a handoff step (Chat.onChainHandoff). */
@@ -291,7 +294,7 @@ export class ChatManager {
     const surface = this.orchestration;
     if (surface && (surface.enabled?.() ?? true) && (!adapter.capabilities.readOnlyHarness || opts?.dispatcher === true)) {
       const token = randomBytes(16).toString("hex");
-      const catalogue = surface.catalogueFile && writeToolCatalogue(surface.catalogueFile, { tools: toolsForCaller(false, "normal", this.memory?.enabled() ?? false), instructions: ORCH_INSTRUCTIONS }) ? surface.catalogueFile : undefined;
+      const catalogue = surface.catalogueFile && writeToolCatalogue(surface.catalogueFile, { tools: toolsForCaller(false, "normal", this.memory?.enabled() ?? false, this.web?.listed(adapter.id) ?? false), instructions: ORCH_INSTRUCTIONS }) ? surface.catalogueFile : undefined;
       tools.orchestration = {
         token,
         env: { AWUI_ORCH_TOKEN: token, AWUI_ORCH_URL: `${surface.baseUrl}/api/orchestration`, ...(catalogue ? { AWUI_ORCH_TOOLS_FILE: catalogue } : {}) },

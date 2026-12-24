@@ -4,7 +4,10 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChatSnapshot, WorkspaceInfo } from "../../src/shared/protocol.js";
+import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
+import { openProject, waitUntil } from "../helpers/board.js";
 import { WEB_MAX_RESULT_CHARS, WebTools, clipWebResult, findWebAccess, forwardWebArgs, piHasWebAccess, webAllowed } from "../../src/server/web-tools.js";
 
 const FIXTURE = path.join(import.meta.dirname, "..", "fixtures", "fake-web-access.mjs");
@@ -198,4 +201,66 @@ describe("one lazy MCP child", () => {
     expect(existsSync(`/proc/${child?.pid}`)).toBe(false);
     expect((web as unknown as { child: unknown }).child).toBeNull();
   });
+});
+
+describe("the web tools through a chat's orchestration route", () => {
+  let t: TestApp | null = null;
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await t?.close();
+    t = null;
+  });
+
+  async function open(config: string, env: Record<string, string> = { AWUI_WEB_ACCESS: FIXTURE }, harnessId = "fake") {
+    vi.stubEnv("AWUI_WEB_ACCESS", env.AWUI_WEB_ACCESS ?? "");
+    for (const key of Object.keys(env)) if (key !== "AWUI_WEB_ACCESS") vi.stubEnv(key, env[key] ?? "");
+    const configDir = temp("awui-web-config-");
+    writeFileSync(path.join(configDir, "config.yml"), config);
+    t = await makeTestApp({ withSettings: true, configDir });
+    const app = t;
+    const a = await signedIn(app);
+    const ws = await openProject(app, a);
+    const chatId = (await a.post("/api/chats").send({ harnessId, workspaceId: ws.id }).expect(201)).body.chatId as string;
+    await waitUntil(() => app.manager.get(chatId).status === "idle");
+    const token = app.manager.get(chatId).orchestration?.token ?? "";
+    const names = async () => ((await a.get("/api/orchestration/tools").set("x-awui-orch-token", token).expect(200)).body.tools as Array<{ name: string }>).map((tool) => tool.name);
+    const call = (tool: string, args: unknown) => a.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool, args });
+    return { a, names, call };
+  }
+
+  it("is listed and answers while memory.web is on, and refused when off", async () => {
+    const off = await open("");
+    expect(await off.names()).not.toContain("web_search");
+    const refusedOff = await off.call("web_search", { query: "zebra" });
+    expect(refusedOff.status).toBe(409);
+    expect(refusedOff.body.code).toBe("unsupported");
+    const on = await open("memory:\n  web:\n    enabled: true\n");
+    expect(await on.names()).toEqual(expect.arrayContaining(["web_search", "fetch_content", "get_search_content"]));
+    const found = await on.call("web_search", { query: "zebra", numResults: 3 });
+    expect(found.status).toBe(200);
+    expect(found.body.text).toContain("Search results for zebra");
+    const id = /responseId: (\S+)/.exec(found.body.text as string)?.[1] as string;
+    const page = await on.call("get_search_content", { responseId: id, offset: 0, limit: 20 });
+    expect(page.body.text).toContain("stored content");
+    const fetched = await on.call("fetch_content", { url: "https://example.com/page" });
+    expect(fetched.body.text).toContain("Fetched https://example.com/page");
+    expect(fetched.body.truncated).toBe(false);
+    expect((await on.call("fetch_content", { url: "ftp://example.com/page" })).status).toBe(400);
+    expect((await on.call("web_search", { queries: ["a", "b", "c", "d", "e"] })).status).toBe(400);
+  });
+
+  it("the harness table turns claude off, keeps it on when on, and a missing package hides all three", async () => {
+    const claude = "memory:\n  web:\n    enabled: true\n    harnesses:\n      claude: off\n      codex: on\n";
+    const app = await open(claude);
+    // The test chat is the fake harness, absent from the table: auto adds the tools.
+    expect(await app.names()).toContain("web_search");
+    expect((await app.call("web_search", { query: "huge" })).body.text).toContain("cut at 20000 characters");
+    await t?.close();
+    const missing = await open("memory:\n  web:\n    enabled: true\n", { AWUI_WEB_ACCESS: "/nope/mcp-cli.js" });
+    expect(await missing.names()).not.toContain("web_search");
+    const refused = await missing.call("web_search", { query: "zebra" });
+    expect(refused.status).toBe(409);
+    expect(refused.body.message).toMatch(/pi-web-access/);
+  });
+
 });

@@ -48,6 +48,9 @@ import {
   threadWaitSchema,
   requestDecisionSchema,
   memoryProposeSchema,
+  webSearchSchema,
+  fetchContentSchema,
+  getSearchContentSchema,
   routineProposeSchema,
   prReadSchema,
   ciLogsSchema,
@@ -92,6 +95,7 @@ import { GATE_REQUEST_PREFIX, DecisionStore, decisionViewOf, gateRequestOf, type
 import { normalizeScope, scratchDirFor, makeGuard, judgeRequest, judgeSettled, wouldRefuse, blockedNotice, landedNotice, assignmentEnvelope, scopeNote, MAX_SCOPE_RECENT, type ScopeGuard, type ScopeViolation } from "./scope.js";
 import { escapeEnvelopeMarkers, visibleItems } from "../envelope.js";
 import type { BookService } from "../book/service.js";
+import type { WebTools } from "../web-tools.js";
 import { memorySchema, memoryWrites, type MemoryArgs } from "../book/tool.js";
 import { MAX_WAKE_ATTEMPTS, WAKE_COALESCE_MS, WAKE_RETRY_MS, wakeReport } from "./wake.js";
 import type { IntegrationReview } from "./review.js";
@@ -183,6 +187,8 @@ export interface OrchestratorDeps {
   handoffSource?: (caller: Chat) => Promise<{ from: string; items: ChatItem[] } | "gone" | null>;
   /** The memory book behind the `memory` tool (book/service.ts); absent, or off in config.yml, refuses the call. */
   memory?: BookService;
+  /** The pi-web-access proxy behind web_search, fetch_content and get_search_content (web-tools.ts); absent or off refuses the call. */
+  web?: WebTools;
   /** Where `set_status` writes (agent-status.ts); absent leaves the tool saying it is not wired. */
   statuses?: AgentStatuses;
   /**
@@ -337,6 +343,12 @@ export class Orchestrator {
         return this.memoryPropose(caller, memoryProposeSchema.parse(args));
       case "memory":
         return this.memory(caller, memorySchema.parse(args));
+      case "web_search":
+        return this.web(caller, "web_search", webSearchSchema.parse(args));
+      case "fetch_content":
+        return this.web(caller, "fetch_content", fetchContentSchema.parse(args));
+      case "get_search_content":
+        return this.web(caller, "get_search_content", getSearchContentSchema.parse(args));
       case "routine_propose":
         return this.routinePropose(caller, routineProposeSchema.parse(args));
       case "set_status":
@@ -1254,6 +1266,7 @@ export class Orchestrator {
   }
 
   /** `memory`: the shared book (book/tool.ts), for the project this chat is in. The book checks a secret's shape; its value only we know. */
+  /** `memory`: the shared book (book/tool.ts), for the project this chat is in. The book checks a secret's shape; its value only we know. */
   private memory(caller: Chat, args: MemoryArgs): ToolOutput {
     if (!this.deps.memory?.enabled()) throw denial(409, "unsupported", "Memory is off (config.yml's memory.enabled)");
     if (memoryWrites(args.action)) {
@@ -1261,6 +1274,13 @@ export class Orchestrator {
       if (this.holdsKnownSecret(Object.values(args).join("\n"), caller)) throw denial(422, "secret_refused", MEMORY_SECRET_REFUSAL);
     }
     return { text: this.deps.memory.tool(args, { cwd: caller.workspace.path, nativeId: caller.nativeId }), data: { action: args.action } };
+  }
+
+  /** The three proxied web tools (web-tools.ts), for the calling chat's harness. The proxy adds its own result bound. */
+  private async web(caller: Chat, tool: "web_search" | "fetch_content" | "get_search_content", args: Record<string, unknown>): Promise<ToolOutput> {
+    if (!this.deps.web) throw denial(409, "unsupported", "Web tools are off (config.yml's memory.web.enabled)");
+    const text = await this.deps.web.call(caller.chatId, caller.adapter.id, tool, args);
+    return { text, data: { tool }, truncated: false };
   }
 
   /**
