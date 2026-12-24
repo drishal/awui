@@ -1,8 +1,9 @@
 //! A bounded in-memory cache of parsed transcripts, keyed by file path, size and mtime.
 //!
 //! Hover preview then open, or reopening a saved session, used to parse the same file
-//! again each time. The cache holds at most sixteen transcripts and about 32 MiB of
-//! serialized items; a changed file (size or mtime) misses and re-parses. It is a
+//! again each time, and a search over a large store read each file again. The cache holds at
+//! most 512 transcripts and about 128 MiB of serialized items; a changed file (size or mtime)
+//! misses and re-parses. It is a
 //! process-local speed layer only: the harness file stays the record, and a miss is
 //! always a fresh read of it.
 use std::path::{Path, PathBuf};
@@ -11,8 +12,8 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
-const MAX_ENTRIES: usize = 16;
-const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_ENTRIES: usize = 512;
+const MAX_BYTES: usize = 128 * 1024 * 1024;
 
 struct Entry {
     path: PathBuf,
@@ -177,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cache_evicts_past_sixteen_entries() {
+    fn the_cache_evicts_past_its_entry_cap() {
         let cache = TranscriptCache::new();
         let mut files = Vec::new();
         for at in 0..(MAX_ENTRIES + 1) {
