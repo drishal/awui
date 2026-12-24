@@ -130,26 +130,23 @@ impl Recorder {
         duration_ms(self.sample_rate.load(Ordering::Relaxed), len)
     }
 
+    /// Whether the capture finished by itself: it could not start, the device failed, or a cap was reached.
+    pub fn ended(&self) -> bool { self.handle.as_ref().is_none_or(JoinHandle::is_finished) }
+
     /// Stop the capture, release the device, and return the WAV bytes (never written to disk).
     pub fn stop(mut self) -> Result<Vec<u8>, CaptureError> {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() { let _ = handle.join(); }
         if let Some(failure) = self.error.lock().ok().and_then(|mut slot| slot.take()) { return Err(failure); }
         let rate = self.sample_rate.load(Ordering::Relaxed);
-        let samples = self.samples.lock().map(|s| s.clone()).unwrap_or_default();
+        let samples = self.samples.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
         if samples.is_empty() { return Err(CaptureError::Failed("The microphone stopped recording".into())); }
         Ok(wav_pcm16(rate, &samples))
-    }
-
-    /// Stop and discard: the bytes are dropped and the device is released.
-    pub fn cancel(mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.handle.take() { let _ = handle.join(); }
     }
 }
 
 impl Drop for Recorder {
-    /// Quitting or dropping a live recorder releases the device: the thread sees `stop`, drops its
+    /// Cancelling, quitting or dropping a live recorder releases the device: the thread sees `stop`, drops its
     /// stream and device, and the join completes before the handle goes away.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
@@ -183,7 +180,11 @@ fn capture(stop: Arc<AtomicBool>, rate_out: Arc<AtomicU32>, samples: Arc<Mutex<V
     let supported = device
         .supported_input_configs()
         .ok()
-        .and_then(|configs| configs.into_iter().find(|range| range.channels() == 1 && range.min_sample_rate() <= SAMPLE_RATE && range.max_sample_rate() >= SAMPLE_RATE).and_then(|range| range.try_with_sample_rate(SAMPLE_RATE)))
+        .and_then(|configs| configs
+            .filter(|range| range.channels() == 1 && range.min_sample_rate() <= SAMPLE_RATE && range.max_sample_rate() >= SAMPLE_RATE)
+            // ALSA lists 8-bit formats first, and speech recorded at eight bits is mostly hiss.
+            .max_by_key(|range| match range.sample_format() { SampleFormat::I16 => 3, SampleFormat::F32 => 2, SampleFormat::I32 => 1, _ => 0 })
+            .and_then(|range| range.try_with_sample_rate(SAMPLE_RATE)))
         .or_else(|| device.default_input_config().ok())
         .ok_or_else(|| CaptureError::from_device("no input configuration"))?;
     let sample_rate = supported.sample_rate();
@@ -277,6 +278,18 @@ mod tests {
         assert_eq!(duration_ms(16_000, 16_000), 1_000);
     }
 
+    /// The real cpal path. Point `ALSA_CONFIG_PATH` at a file holding `pcm.!default { type null }` to run it without a microphone.
+    #[test]
+    #[ignore = "opens the default input device"]
+    fn a_real_device_records_and_lets_go() {
+        let recorder = Recorder::start();
+        std::thread::sleep(Duration::from_millis(500));
+        let ended = recorder.ended();
+        let wav = recorder.stop().expect("a recording");
+        assert!(!ended, "still running until stopped");
+        assert!(wav.len() > HEADER_BYTES);
+    }
+
     #[test]
     fn fake_capture_stops_and_releases_its_thread() {
         let recorder = Recorder::fake();
@@ -286,10 +299,6 @@ mod tests {
         assert_eq!(&wav[0..4], b"RIFF");
         assert!(wav.len() > 44, "samples came back in the WAV");
         assert!(wav.len() <= MAX_WAV_BYTES);
-        // Cancel and drop both set the flag and join; a second call on the same recorder is impossible.
-        let cancelled = Recorder::fake();
-        std::thread::sleep(Duration::from_millis(25));
-        cancelled.cancel();
         let dropped = Recorder::fake();
         std::thread::sleep(Duration::from_millis(25));
         drop(dropped);
