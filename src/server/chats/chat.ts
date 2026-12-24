@@ -1973,15 +1973,17 @@ export class Chat implements CheckpointHost {
     }
   }
 
-  /**
-   * A line in this chat's transcript that no harness said: awui's own record of something that happened to the chat
-   * (the new chat a handoff went to, which a client can open from it). Live state, like every notice.
-   */
+  /** A fallback offer or outcome in this chat's transcript, kept live like every notice. */
   fallbackNotice(id: string, text: string, fallback?: NoticeItem["fallback"], chatId?: string): void {
     if (this.status === "disposed") return;
     this.fallbackAwaitingDecision = fallback !== undefined;
     this.reducer.put({ kind: "notice", id, level: "info", text, ambient: true, ...(fallback ? { fallback } : {}), ...(chatId ? { chatId } : {}) });
   }
+
+  /**
+   * A line in this chat's transcript that no harness said: awui's own record of something that happened to the chat
+   * (the new chat a handoff went to, which a client can open from it). Live state, like every notice.
+   */
 
   note(text: string, more: { chatId?: string } = {}): void {
     this.assertOpen();

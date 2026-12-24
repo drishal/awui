@@ -150,11 +150,12 @@ export class ChatManager {
    * (S3), so ownership is durable the moment the harness names one.
    */
   onSessionOfChat?: (chat: Chat) => void;
+  /** A run settled after a prompt it took: the place to check for a usage-limit stop. */
+  onLimitSettled?: (chat: Chat) => void;
   /**
    * A live chat replaced its own native id (a harness /clear, /new, or a session-replacing
    * compaction). Records keyed by the old session follow it, or every side chat detaches.
    */
-  onLimitSettled?: (chat: Chat) => void;
   onSessionChanged?: (chat: Chat, previousSessionId: string) => void;
   /** A structural change in any chat (a run, a title, a request, a tool call): what a side record tracks. */
   onStructural?: (chat: Chat) => void;

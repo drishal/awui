@@ -169,4 +169,17 @@ describe("usage-limit fallback chains", () => {
     expect(card()).toBeUndefined();
     expect((await agent.post(`/api/chats/${chat.chatId}/fallback`).send({ id, action })).status).toBe(409);
   });
+
+  it("asks without scheduling when no fallback entry is usable", async () => {
+    const { app, chat, live, agent, sendLimit, card, moved } = await setupFallback("ask");
+    const saved = await agent.put("/api/settings").send({ fallbacks: { on_limit: "ask", chain: [{ harness: "missing" }] } });
+    expect(saved.status).toBe(200);
+    await sendLimit(chat.chatId);
+    await until(() => live.status === "idle");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(card()).toBeUndefined();
+    expect(live.continueAt).toBeNull();
+    expect(moved()).toBeUndefined();
+    expect(app.manager.list()).toHaveLength(1);
+  });
 });

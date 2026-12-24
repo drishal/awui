@@ -6,9 +6,8 @@ import { configDir, harnessInstances, launchSettings, THEME_FILE, type HarnessIn
 import { DEFAULT_ORCHESTRATION_LIMITS, type OrchestrationLimits } from "./orchestration/limits.js";
 import type { ModelPolicy } from "./orchestration/model-policy.js";
 import { expandHome as expandTilde } from "../shared/desktop.js";
-import { defaultStateDir } from "./platform-win.js";
-
 import { fallbacksSchema, type FallbackSettings } from "../shared/protocol.js";
+import { defaultStateDir } from "./platform-win.js";
 
 export const DEFAULT_PORT = 4783;
 
