@@ -4,7 +4,7 @@
  * on disk; note ops, appendices, search, chapter reads, changes and undo with
  * its conflict refusal; path confinement and input bounds.
  */
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -86,6 +86,21 @@ describe("memory disabled by default", () => {
 });
 
 describe("memory enabled", () => {
+  it("answers the git-derived id by workspace and chat id, on a scratch project outside /tmp", async () => {
+    const book = copyBookFixture();
+    vi.stubEnv("PI_MEMORY_DIR", book);
+    vi.stubEnv("TMPDIR", path.dirname(book)); // book.ts treats temp roots as no-project, intentionally.
+    const { app, agent } = await settingsApp("memory:\n  enabled: true\n");
+    execFileSync("git", ["init", "-q"], { cwd: app.project });
+    execFileSync("git", ["remote", "add", "origin", "git@github.com:person/Book-Project.git"], { cwd: app.project });
+    const ws = await agent.post("/api/workspaces/open").send({ path: app.project }).expect(200);
+    const byWorkspace = await agent.get("/api/memory-projects").expect(200);
+    expect(byWorkspace.body[ws.body.id]).toBe("github-com-person-book-project");
+    const chat = await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.body.id }).expect(201);
+    const byChat = await agent.get("/api/memory-projects").expect(200);
+    expect(byChat.body[chat.body.chatId]).toBe("github-com-person-book-project");
+    rmSync(book, { recursive: true, force: true });
+  });
   it("status reports counts, the book path and embeddings off", async () => {
     const book = copyBookFixture();
     const { agent } = await settingsApp(enabledConfig(book));

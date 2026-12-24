@@ -483,6 +483,7 @@ export function SettingsDialog({
   onTestNotify,
   onUiSaved,
   onVoiceSaved,
+  onMemorySaved,
   busy,
   onClose,
 }: {
@@ -512,6 +513,7 @@ export function SettingsDialog({
   /** The file's look settings changed: the open page follows without a reload. */
   onUiSaved: (ui: Partial<Bootstrap["ui"]>) => void;
   onVoiceSaved: () => void;
+  onMemorySaved: (enabled: boolean) => void;
   /** A surface behind this dialog streams: a section change is a swap, and a run's rows must not be photographed. */
   busy?: boolean;
   onClose: () => void;
@@ -626,6 +628,7 @@ export function SettingsDialog({
       setSaved(true);
       showFace("form", "saved", true);
       if (Object.keys(patch).some((key) => key.startsWith("voice"))) onVoiceSaved();
+      onMemorySaved(next.values.memoryEnabled);
       // The server applied the agent list already; the page's menus follow without a reload.
       if (patch.harnessOrder !== undefined || patch.harnessesOff !== undefined) {
         void api<HarnessStatus[]>("/api/harnesses").then(onHarnessesSaved).catch(() => undefined);

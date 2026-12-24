@@ -4747,6 +4747,11 @@ export async function createApp(deps: AppDeps) {
   app.get("/api/memory/status", requireGrant("chat.read"), (_req, res) => {
     res.json(book.status());
   });
+  app.get("/api/memory-projects", requireGrant("chat.read"), async (_req, res) => {
+    // The browser names only workspace or chat ids: the git-derived book id cannot be reconstructed from a folder name.
+    const rows = [...workspaces.opened().map((ws) => [ws.id, ws.path] as const), ...manager.list().map((chat) => [chat.chatId, chat.workspace.path] as const)];
+    res.json(Object.fromEntries(await Promise.all(rows.map(async ([id, cwd]) => [id, await book.projectFor(cwd)]))));
+  });
   app.get("/api/memory", requireGrant("chat.read"), (req, res) => {
     const q = (key: string): string | undefined => (typeof req.query[key] === "string" ? (req.query[key] as string) : undefined);
     const input = memoryQuerySchema.parse({ project: q("project"), scope: q("scope"), query: q("query") });

@@ -779,7 +779,9 @@ export function App() {
   const toasts = useToasts();
   // Only the status route's yes can put Memory into the palette: an unsaved switch must not open a refused reader.
   const [memoryStatus, setMemoryStatus] = useState<{ enabled: boolean } | null>(null);
+  const [memoryProjects, setMemoryProjects] = useState<Record<string, string>>({});
   useEffect(() => { if (boot) void api<{ enabled: boolean }>("/api/memory/status").then(setMemoryStatus).catch(() => setMemoryStatus({ enabled: false })); }, [boot?.build]);
+  useEffect(() => { if (memoryStatus?.enabled) void api<Record<string, string>>("/api/memory-projects").then(setMemoryProjects).catch(() => undefined); }, [memoryOpen, memoryStatus?.enabled]);
   const voiceMode = boot?.grants === null || boot?.grants?.includes("chat.write") ? boot?.voiceMode : undefined;
   const voiceProps = {
     voiceMode,
@@ -3130,6 +3132,7 @@ export function App() {
             }).catch(fail);
           }}
           onUiSaved={(ui) => setBoot((b) => (b ? { ...b, ui: { ...b.ui, ...ui } } : b))}
+          onMemorySaved={(enabled) => setMemoryStatus({ enabled })}
           busy={surfaceStreams()}
           onClose={() => {
             surfaceSwap(() => {
@@ -4009,7 +4012,7 @@ export function App() {
       {paletteOpen ? <GuardedSuspense what="Commands" fallback={<Loader label="Opening commands…" overlay />}><CommandPalette items={paletteItems()} onClose={() => setPaletteOpen(false)} onPreviewEnd={endPreview} /></GuardedSuspense> : null}
       {shortcutsOpen ? <GuardedSuspense what="Keyboard shortcuts" fallback={<Loader label="Opening keyboard shortcuts…" overlay />}><ShortcutSheet onClose={() => setShortcutsOpen(false)} /></GuardedSuspense> : null}
       {promptsOpen ? <GuardedSuspense what="Saved prompts" fallback={<Loader label="Opening saved prompts…" overlay />}><SavedPromptsDialog {...promptsOpen} onClose={() => setPromptsOpen(null)} /></GuardedSuspense> : null}
-      {memoryOpen ? <GuardedSuspense what="Memory" fallback={<Loader label="Opening memory…" overlay />}><MemoryDialog project={workspace?.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "")} onClose={() => setMemoryOpen(false)} onToast={toasts.push} /></GuardedSuspense> : null}
+      {memoryOpen ? <GuardedSuspense what="Memory" fallback={<Loader label="Opening memory…" overlay />}><MemoryDialog project={(chat ? memoryProjects[chat.chatId] : undefined) ?? (workspace ? memoryProjects[workspace.id] : undefined)} onClose={() => setMemoryOpen(false)} onToast={toasts.push} /></GuardedSuspense> : null}
       {timelineOpen && chat ? (
         <GuardedSuspense what="File timeline" fallback={<Loader label="Opening file timeline…" overlay />}>
         <TimelineDialog
