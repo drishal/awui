@@ -473,9 +473,22 @@ impl AppState {
 
     fn install_memory_hook(&self) {
         let inner = std::sync::Arc::downgrade(&self.inner);
-        self.chats().set_memory_hook(std::sync::Arc::new(move || {
-            let Some(inner) = inner.upgrade() else { return false };
-            crate::book_routes::book_service(&AppState { inner }).enabled()
+        self.chats().set_memory_hook(std::sync::Arc::new({
+            let inner = inner.clone();
+            move || {
+                let Some(inner) = inner.upgrade() else { return false };
+                crate::book_routes::book_service(&AppState { inner }).enabled()
+            }
+        }));
+        // A chat's first prompt carries the book's matching notes; the book service is read at each send.
+        self.chats().set_recall_hook(std::sync::Arc::new(move |chat, prompt| {
+            let Some(inner) = inner.upgrade() else { return String::new() };
+            let book = crate::book_routes::book_service(&AppState { inner });
+            if !book.enabled() { return String::new(); }
+            let prefix = format!("{}:", chat.harness_id);
+            let native = chat.session_id();
+            let native = native.as_deref().map(|session| session.strip_prefix(&prefix).unwrap_or(session));
+            book.recall_for(prompt, &awui_core::book::service::MemoryCaller { cwd: &chat.workspace.path, native_id: native })
         }));
     }
 
@@ -2583,7 +2596,7 @@ pub fn warm_session_listings(state: &AppState) {
 /// as an empty session.
 pub(crate) async fn read_history(adapter: &Arc<dyn awui_harness::types::Adapter>, cwd: &str, native: &str) -> Option<Vec<Value>> {
     let (reader, cwd, native) = (adapter.clone(), std::path::PathBuf::from(cwd), native.to_string());
-    tokio::task::spawn_blocking(move || reader.history(&cwd, &native)).await.ok()
+    tokio::task::spawn_blocking(move || reader.history(&cwd, &native)).await.ok().map(awui_core::envelope::visible_items)
 }
 
 /// `GET /api/sessions`: the sidebar's listing, reused for two seconds. Concurrent reads
@@ -2720,7 +2733,7 @@ async fn build_list_sessions(state: &AppState, path: Option<&str>) -> Value {
                 let mut row = json!({
                     "id": id,
                     "harnessId": adapter.id(),
-                    "title": session.title,
+                    "title": awui_core::envelope::title_without_memory(&session.title),
                     "updatedAt": session.updated_at.map(awui_harness::chats::iso_of).unwrap_or_default(),
                     "status": "idle",
                     "workspaceId": workspace.id,
@@ -3076,7 +3089,7 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
         let native_owned = native.to_string();
         match tokio::task::spawn_blocking(move || {
             if let Err(guard) = crate::resume_safety::check_lease(&probe_state, reader.as_ref(), &native_owned) { return Err(guard); }
-            let history = reader.history(&cwd, &native_owned);
+            let history = awui_core::envelope::visible_items(reader.history(&cwd, &native_owned));
             // A session nobody has said anything in is a chat with nothing in it, not a missing one: the
             // harness's own list says which.
             let known = !history.is_empty() || reader.replays_on_open()
@@ -3763,19 +3776,27 @@ async fn guest_history_route(State(state): State<AppState>, req: Request) -> Res
         Err(error) => return guest_refusal(error),
     };
     let (harness,native)=match state.guests().target(&view.id){Ok(target)=>target,Err(error)=>return guest_refusal(error)};
-    let items = state
-        .chats()
-        .live_for(
-            &harness,
-            native.as_str(),
-        )
-        .map(|chat| chat.with_items(guest_history))
-        .unwrap_or_default();
+    let live = state.chats().live_for(&harness, native.as_str());
+    let items = match &live {
+        Some(chat) => chat.with_items(guest_history),
+        None => {
+            let stored = match (state.adapter_for(&harness), state.guests().workspace_path(&view.id)) {
+                (Some(adapter), Some(cwd)) => {
+                    let reader = adapter.clone();
+                    let cwd = std::path::PathBuf::from(&cwd);
+                    let native_id = native.clone();
+                    tokio::task::spawn_blocking(move || reader.history(&cwd, &native_id)).await.ok().map(awui_core::envelope::visible_items).unwrap_or_default()
+                }
+                _ => Vec::new(),
+            };
+            guest_history(&stored)
+        }
+    };
     Json(json!({
         "title": view.title,
         "harnessId": view.harness_id,
         "workspaceName": view.workspace_name,
-        "history": guest_history(&items),
+        "history": items,
         "expiresAt": view.expires_at,
     }))
     .into_response()
@@ -6818,6 +6839,7 @@ async fn run_pr_writer(
     // future at any await below, and the guard stops and removes the hidden writer, as the TS server's close handler does.
     let _guard = WriterGuard { chats: state.chats().clone(), writer: writer.clone() };
     writer.hide();
+    writer.mark_purpose();
     if let Some(native_id) = writer.session_id().and_then(|session| session.strip_prefix(&format!("{}:", adapter.id())).map(str::to_string)) {
         adapter.hide_session(&native_id);state.invalidate_sessions();
         let mut runs = crate::routines::RoutineRuns::open(state.config().state_dir.as_path()).await;
@@ -8831,7 +8853,7 @@ async fn usage(State(state): State<AppState>, req: Request) -> Response {
         workspaces.push(json!({ "id": awui_core::workspaces::workspace_id(std::path::Path::new(&cwd)), "name": std::path::Path::new(&cwd).file_name().map(|name| name.to_string_lossy()).unwrap_or_default(), "path": cwd }));
         calls.push(awui_core::usage_report::SessionCalls {
             session_id: id.clone(),
-            session: json!({ "id": id, "harnessId": adapter.id(), "title": session.title, "updatedAt": session.updated_at, "workspaceId": awui_core::workspaces::workspace_id(std::path::Path::new(&session.cwd.unwrap_or_default())) }),
+            session: json!({ "id": id, "harnessId": adapter.id(), "title": awui_core::envelope::title_without_memory(&session.title), "updatedAt": session.updated_at, "workspaceId": awui_core::workspaces::workspace_id(std::path::Path::new(&session.cwd.unwrap_or_default())) }),
             harness_id: adapter.id().to_string(),
             entries: usage.into_iter().map(|entry| awui_core::usage_report::UsageEntry { at: entry.at, input: entry.input, cached_input: entry.cached_input, cache_write: entry.cache_write, output: entry.output, cost: entry.cost, model: entry.model }).collect(),
         });

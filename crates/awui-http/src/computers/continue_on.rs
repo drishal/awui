@@ -229,6 +229,7 @@ async fn writer_brief(state: &AppState, source: &std::sync::Arc<awui_harness::ch
     if !adapter.capabilities().supports_read_only_open { return None; }
     let writer = state.chats().create_read_only(adapter.as_ref(), source.workspace.clone());
     writer.hide();
+    writer.mark_purpose();
     if let Some(model) = choice.and_then(|value| value.get("model")).and_then(Value::as_str) { let _ = writer.set_config(&json!({"model":model})); }
     writer.send(&awui_harness::handoff::writer_prompt(seed, adapter.display_name(), &source.workspace.name));
     let deadline = std::time::Instant::now() + Duration::from_secs(120);

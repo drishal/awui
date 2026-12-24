@@ -263,6 +263,7 @@ impl Sessions {
             state.chats().create_bare(adapter.as_ref(), workspace.clone(), false)
         };
         chat.hide();
+        chat.mark_owned();
         chat.attach_bot(&bot.id, &bot.name, &bot.harness_id);
         if let Some(id) = native_id.as_deref() {
             adapter.hide_session(id);

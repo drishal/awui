@@ -297,7 +297,7 @@ async fn roster(state: &AppState) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
             let mut value = json!({
                 "id": id,
                 "harnessId": harness_id,
-                "title": session.title,
+                "title": awui_core::envelope::title_without_memory(&session.title),
                 "updatedAt": latest_iso(session.updated_at, live.as_ref().and_then(|chat| chat.talked_at())),
                 "workspaceId": workspace.id,
             });
@@ -499,6 +499,7 @@ async fn entries_of(texts: &SearchTexts, row: &SessionRowView) -> (Option<Arc<Ve
     // The cached transcript is shared; the search only borrows it and never deep-clones.
     match tokio::task::spawn_blocking(move || adapter.search_shared(&cwd, &native_id)).await {
         Ok(Some(items)) => {
+            let items = awui_core::envelope::visible_items(items.to_vec());
             let model = assistant_model(&items);
             let entries = Arc::new(search_entries(&items));
             // A read that failed looks like an empty session, so nothing is kept for one.
@@ -635,7 +636,7 @@ pub async fn harness_sessions(
         let mut row = json!({
             "id": format!("{}:{}", adapter.id(), session.native_id),
             "harnessId": adapter.id(),
-            "title": session.title,
+            "title": awui_core::envelope::title_without_memory(&session.title),
             "updatedAt": latest_iso(session.updated_at, live.as_ref().and_then(|chat| chat.talked_at())),
         });
         if let Some(chat) = &live {
@@ -863,8 +864,8 @@ pub async fn sessions_preview(State(state): State<AppState>, req: Request) -> Re
     let live = state
         .chats()
         .live_for(adapter.id(), native_id);
-    let items: Option<std::sync::Arc<Vec<Value>>> = if let Some(chat) = &live {
-        Some(std::sync::Arc::new(chat.items()))
+    let items: Option<Vec<Value>> = if let Some(chat) = &live {
+        Some(chat.items())
     } else if adapter.is_acp() {
         None
     } else {
@@ -875,6 +876,7 @@ pub async fn sessions_preview(State(state): State<AppState>, req: Request) -> Re
             .await
             .ok()
             .flatten()
+            .map(|items| awui_core::envelope::visible_items(items.to_vec()))
     };
     let Some(items) = items else {
         return error_response(StatusCode::NOT_FOUND, "no_preview", "That session cannot be read without opening it", None);
