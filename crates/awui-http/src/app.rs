@@ -120,6 +120,7 @@ struct Inner {
     /// Sessions handed to a terminal, by the namespaced session id: the resume lock.
     handovers: crate::handover::Handovers,
     /// Where each handed-off chat came from, for its agent's handoff_read.
+    fallback_offers: std::sync::Mutex<std::collections::HashMap<String, crate::fallbacks::Offer>>,
     handoff_grants: std::sync::Arc<crate::handoff_grants::HandoffGrants>,
     /// Which chat each continuation id names on this computer, for `handoff.source`.
     handoff_sources: std::sync::Arc<crate::handoff_source::HandoffSources>,
@@ -313,6 +314,7 @@ impl AppState {
                 pr_watch_stop: std::sync::Mutex::new(None),
 
                 handoff_writers: std::sync::Mutex::new(std::collections::HashMap::new()),
+                fallback_offers: std::sync::Mutex::new(std::collections::HashMap::new()),
                 handoff_grants,
                 handoff_sources,
                 session_orders: crate::session_order::SessionOrders::open(&state_dir),
@@ -390,8 +392,17 @@ impl AppState {
             if wake && let Some(session) = chat.session_id()
             { state.session_marks().wake(&session); }
         } }));
+        self.chats().set_settled_hook(Arc::new({ let inner = Arc::downgrade(&opposite); move |chat| {
+            let Some(inner) = inner.upgrade() else { return };
+            tokio::spawn(crate::fallbacks::recover(AppState { inner }, chat.clone()));
+        } }));
         self.chats().set_structural_hook(std::sync::Arc::new({ let inner = std::sync::Arc::downgrade(&opposite); move |weak| {
             let (Some(chat), Some(inner)) = (weak.upgrade(), inner.upgrade()) else { return };
+            if let Some(session) = chat.session_id()
+                && let Some((_, native)) = session.split_once(':')
+            {
+                inner.handoff_grants.for_chat(&chat.chat_id, &chat.harness_id, Some(native));
+            }
             let Some(meta) = chat.side_meta() else { return };
             let pending = chat.pending_requests().len();
             let status = if pending > 0 { "needs_attention" } else { match chat.status() { awui_harness::chats::Status::Running | awui_harness::chats::Status::Compacting => "running", awui_harness::chats::Status::Error => "error", _ => "done" } };
@@ -402,7 +413,13 @@ impl AppState {
         self.chats().set_chat_open_hook(std::sync::Arc::new(move |chat_id| credentials.register_chat(chat_id)));
         // A closed chat relinquishes its live browser pages wherever the close came from:
         // the dispose route, the idle reaper, or an orchestrated close all land here.
-        self.chats().set_dispose_hook(std::sync::Arc::new(|chat_id| crate::render_browser::close_chat_pages(chat_id)));
+        let dispose_inner = Arc::downgrade(&opposite);
+        self.chats().set_dispose_hook(Arc::new(move |chat_id| {
+            crate::render_browser::close_chat_pages(chat_id);
+            if let Some(inner) = dispose_inner.upgrade() && let Ok(mut offers) = inner.fallback_offers.lock() {
+                offers.remove(chat_id);
+            }
+        }));
         let render_tokens=self.inner.render_tokens.clone();
         let port=self.inner.options.config.port;
         let render_catalogue=self.inner.options.config.state_dir.join("render").join("tools.json");
@@ -1054,6 +1071,7 @@ pub fn build_app(
         )
         .route("/api/chats/{id}/abort", post(crate::computers::remote_chats::abort_chat))
         .route("/api/chats/{id}/continue-at", post(continue_at_chat))
+        .route("/api/chats/{id}/fallback", post(answer_fallback))
         .route("/api/chats/{id}/dispose", post(dispose_chat))
         .route("/api/guests/redeem", post(redeem_guest))
         .route(
@@ -1991,6 +2009,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "harnessInstances": awui_core::user_config::instance_settings(&c),
         "modelPrefs": model_prefs_json(&c.models),
         "agentProfiles": agent_profiles_json(&c.agent_profiles),
+        "fallbacks": c.fallbacks,
         "harnessOrder": c.harness_order,
         "harnessesOff": c.harnesses_off,
         "harnessCheckMinutes": c.harness_check_minutes.unwrap_or(0),
@@ -3261,7 +3280,9 @@ pub(crate) async fn send_message(
     }
     // The status says busy before the snapshot, as the reference's send does: the checkpoint is
     // a git operation, and a client that waits for the run to start must not see idle through it.
-    chat.mark_running();
+    if !chat.mark_running() {
+        return error_response(StatusCode::CONFLICT, "handoff_running", "This chat is being handed off", None);
+    }
     // The snapshot a prompt's restore would need is taken before the prompt goes: after it, the
     // files it changed are already the ones a restore would keep.
     chat.checkpoint_before(&text).await;
@@ -3312,7 +3333,12 @@ async fn continue_at_chat(
     };
     let chat = match chat_or_404(&state, &id) { Ok(chat) => chat, Err(response) => return response };
     match chat.schedule_continue(at) {
-        Ok(set) => Json(json!({ "ok": true, "continueAt": set.map(serde_json::Value::from).unwrap_or(Value::Null) })).into_response(),
+        Ok(set) => {
+            if set.is_some() && let Some(offer) = state.inner.fallback_offers.lock().ok().and_then(|mut offers| offers.remove(&id)) {
+                chat.fallback_notice(&offer.id(), "Waiting until the usage limit resets.", None, None);
+            }
+            Json(json!({ "ok": true, "continueAt": set })).into_response()
+        }
         Err((410, code)) => error_response(StatusCode::GONE, code, "This chat was closed", None),
         Err((_, code)) => error_response(StatusCode::BAD_REQUEST, code, "That time has passed or is further away than a month", None),
     }
@@ -7245,10 +7271,25 @@ async fn handoff_chat(
         Ok(body) => body,
         Err(response) => return response,
     };
+    let Some(_claim) = source.claim_handoff(false) else {
+        return error_response(StatusCode::CONFLICT, "handoff_running", "This chat is being handed off", None);
+    };
+    perform_handoff(&state, &source, &body, None).await
+}
+
+async fn perform_handoff(
+    state: &AppState,
+    source: &Arc<Chat>,
+    body: &Value,
+    fallback_offer: Option<&crate::fallbacks::Offer>,
+) -> Response {
     let Some(harness) = body.get("harness").and_then(|h| h.as_str()) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "harness: is required", None);
     };
-    if harness == source.harness_id {
+    if harness == source.harness_id
+        && (fallback_offer.is_none() || body.get("model").and_then(Value::as_str).is_none()
+            || body.get("model").and_then(Value::as_str) == source.config_json()["model"].as_str())
+    {
         return error_response(
             StatusCode::BAD_REQUEST,
             "same_harness",
@@ -7303,6 +7344,19 @@ async fn handoff_chat(
     let mut fallback=None;
     let source_prefix=format!("{}:",source.harness_id);
     let source_native=source.session_id().map(|session| session.strip_prefix(&source_prefix).unwrap_or(&session).to_string());
+    let lineage = fallback_offer.map(|offer| offer.lineage.clone()).or_else(|| {
+        state.handoff_grants().for_chat(&source.chat_id, &source.harness_id, source_native.as_deref()).and_then(|grant| grant.fallback)
+    });
+    let choose = |fresh: &Chat| {
+        if let Some(model) = body.get("model").and_then(Value::as_str) {
+            let selected = fresh.set_config(&json!({ "model": model }));
+            if fallback_offer.is_some() { selected?; }
+        }
+        if let Some(thinking) = fallback_offer.and_then(|offer| offer.entry.thinking.as_deref()) {
+            fresh.set_config(&json!({ "thinkingLevel": thinking }))?;
+        }
+        Ok::<(), (u16, &'static str)>(())
+    };
 
     if how=="summary"&&let Some(choice)=writer_choice{
         let cancel=Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -7333,13 +7387,16 @@ async fn handoff_chat(
     if how=="copy"&&!as_record {
         let native=match target.seed_session(std::path::Path::new(&source.workspace.path),&seed){Ok(native)=>native,Err(error)=>return error_response(StatusCode::BAD_GATEWAY,"handoff_failed",&format!("{} could not take this session: {error}",target.display_name()),None)};
         fresh=state.chats().create_seeded(target.as_ref(),source.workspace.clone(),&native,false);
-        if let Some(model)=body.get("model").and_then(Value::as_str){let _=fresh.set_config(&json!({"model":model}));}
+        if let Err((status, code)) = choose(&fresh) {
+            fresh.dispose("The fallback settings were rejected");
+            return error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), code, "The fallback settings were rejected", None);
+        }
         if target.capabilities().supports_rename&&let Some(title)=&seed.title{let _=fresh.rename(title);}
         let model_name=model_name_of(&fresh);
-        record_handoff_grant(&state,target.id(),&fresh,&source,&source_name,source_native.as_deref());
+        record_handoff_grant(state, target.id(), &fresh, source, &source_name, source_native.as_deref(), lineage.clone());
         fresh.note(&handoff_notice(&source_name,turns,"copied",model_name.as_deref(),None,None),None);
         // The draft is the target's first real turn: sent, not just recorded.
-        if let Some(draft)=&draft { fresh.send(draft); }
+        if let Some(draft)=&draft { fresh.send_as(draft, fallback_offer.map(|_| "agent")); }
         done="copied";
     } else {
         let prompt: String;
@@ -7359,22 +7416,99 @@ async fn handoff_chat(
         }
         if prompt.chars().count()>awui_harness::handoff::MAX_MESSAGE_CHARS{return error_response(StatusCode::PAYLOAD_TOO_LARGE,"message_too_long",&format!("The request leaves no room for the handoff's record ({} characters at most)",awui_harness::handoff::MAX_MESSAGE_CHARS),None);}
         fresh=state.chats().create(target.as_ref(),source.workspace.clone());
-        if let Some(model)=body.get("model").and_then(Value::as_str){let _=fresh.set_config(&json!({"model":model}));}
+        if let Err((status, code)) = choose(&fresh) {
+            fresh.dispose("The fallback settings were rejected");
+            return error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), code, "The fallback settings were rejected", None);
+        }
         if target.capabilities().supports_rename&&let Some(title)=&seed.title{let _=fresh.rename(title);}
         let model_name=model_name_of(&fresh);
         let notice_writer=if done=="written"{writer_name.as_deref().filter(|name|!name.is_empty())}else{None};
         fresh.note(&handoff_notice(&source_name,turns,done,model_name.as_deref(),notice_writer,fallback.as_deref()),None);
+        record_handoff_grant(state, target.id(), &fresh, source, &source_name, source_native.as_deref(), lineage.clone());
         fresh.send_with_images(&prompt,images);
-        record_handoff_grant(&state,target.id(),&fresh,&source,&source_name,source_native.as_deref());
+        record_handoff_grant(state, target.id(), &fresh, source, &source_name, source_native.as_deref(), lineage.clone());
     }
-    source.note(&format!("Continued in {}",target.display_name()),Some(&fresh.chat_id));
+    let continuation = format!("Continued in {}", target.display_name());
+    if let Some(offer) = fallback_offer {
+        source.fallback_notice(&offer.id(), &continuation, None, Some(&fresh.chat_id));
+    } else {
+        source.note(&continuation, Some(&fresh.chat_id));
+    }
     let writer_payload=writer_used.map(|(harness,model)|json!({"harness":harness,"model":model}));
     state.chats().announce(&fresh);state.chats().announce(&source);
+    if fallback_offer.is_some() {
+        return Json(json!({ "chatId": fresh.chat_id })).into_response();
+    }
     (StatusCode::CREATED,Json(json!({"chatId":fresh.chat_id,"snapshot":fresh.snapshot_json(),"how":done,"turns":turns,"writer":writer_payload,"fallback":fallback}))).into_response()
 }
 
+impl AppState {
+    pub(crate) fn store_fallback_offer(&self, chat: &Chat, offer: crate::fallbacks::Offer) {
+        let id = offer.id();
+        let details = json!({ "target": offer.target, "resetsAt": crate::fallbacks::reset_time(&offer.stop) });
+        if let Ok(mut offers) = self.inner.fallback_offers.lock() {
+            offers.insert(chat.chat_id.clone(), offer);
+        }
+        chat.fallback_notice(&id, "Usage limit reached", Some(details), None);
+    }
+}
+
+pub(crate) async fn move_after_limit(
+    state: &AppState, chat: &Arc<Chat>, offer: &crate::fallbacks::Offer,
+) -> Response {
+    let available = state.catalog_adapters().iter().any(|adapter| adapter.id() == offer.entry.harness);
+    if !available {
+        return error_response(StatusCode::UNPROCESSABLE_ENTITY, "harness_unavailable", "That harness is unavailable", None);
+    }
+    let mut body = serde_json::Map::from_iter([
+        ("harness".into(), json!(offer.entry.harness)),
+        ("prompt".into(), json!(crate::fallbacks::PROMPT)),
+        ("how".into(), json!(offer.how.as_str())),
+        ("whole".into(), json!(true)),
+    ]);
+    if let Some(model) = &offer.entry.model { body.insert("model".into(), json!(model)); }
+    let response = perform_handoff(state, chat, &Value::Object(body), Some(offer)).await;
+    if response.status().is_success() {
+        let _ = chat.schedule_continue(None);
+    }
+    response
+}
+
+async fn answer_fallback(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
+    let chat = match chat_or_404(&state, &id) { Ok(chat) => chat, Err(response) => return response };
+    let body = match object_body(req, 4096).await { Ok(body) => body, Err(response) => return response };
+    let Some(offer_id) = body.get("id").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 512) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "id is required", None);
+    };
+    let Some(action) = body.get("action").and_then(Value::as_str).filter(|action| matches!(*action, "handoff" | "wait") && body.as_object().is_some_and(|body| body.len() == 2)) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "action must be handoff or wait", None);
+    };
+    let expired = || error_response(StatusCode::CONFLICT, "fallback_expired", "This fallback is no longer available", None);
+    let Some(_claim) = chat.claim_handoff(true) else { return expired() };
+    let Some(offer) = state.inner.fallback_offers.lock().ok().and_then(|offers| offers.get(&id).cloned()) else { return expired() };
+    if offer.id() != offer_id || !crate::fallbacks::current(&chat, &offer.stop) { return expired(); }
+    let response = if action == "wait" {
+        let Some(at) = crate::fallbacks::wait(&chat, &offer.stop) else {
+            return error_response(StatusCode::CONFLICT, "reset_unknown", "The reset time is unknown or has passed", None);
+        };
+        chat.fallback_notice(offer_id, "Waiting until the usage limit resets.", None, None);
+        Json(json!({ "continueAt": at })).into_response()
+    } else {
+        let moved = move_after_limit(&state, &chat, &offer).await;
+        if !moved.status().is_success() { return moved; }
+        moved
+    };
+    if let Ok(mut offers) = state.inner.fallback_offers.lock() { offers.remove(&id); }
+    response
+}
+
 /// Record where a handed-off chat came from, for its agent's handoff_read.
-fn record_handoff_grant(state: &AppState, target_id: &str, moved: &awui_harness::chats::Chat, source: &awui_harness::chats::Chat, source_name: &str, source_native: Option<&str>) {
+fn record_handoff_grant(state: &AppState, target_id: &str, moved: &Chat, source: &Chat, source_name: &str, source_native: Option<&str>, fallback: Option<crate::fallbacks::Lineage>) {
     let Some(source_native) = source_native else { return };
     let prefix = format!("{target_id}:");
     let key = moved.session_id().and_then(|session| session.strip_prefix(&prefix).map(|native| format!("{target_id}:{native}"))).unwrap_or_else(|| format!("chat:{}", moved.chat_id));
@@ -7384,7 +7518,7 @@ fn record_handoff_grant(state: &AppState, target_id: &str, moved: &awui_harness:
         source_native_id: source_native.to_string(),
         cwd: source.workspace.path.clone(),
         from: source_name.to_string(),
-        at: crate::security::now_ms(), source_computer: None, continuation_id: None,
+        at: crate::security::now_ms(), source_computer: None, continuation_id: None, fallback,
     });
 }
 

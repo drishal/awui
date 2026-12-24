@@ -123,6 +123,7 @@ pub struct ServerConfig {
     pub state_dir: PathBuf,
     pub orchestration: awui_orchestrate::limits::OrchestrationLimits,
     pub roles: Vec<awui_orchestrate::roles::DelegationRole>,
+    pub fallbacks: crate::user_config::FallbackSettings,
     pub home: PathBuf,
 }
 
@@ -422,6 +423,7 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
         launch: crate::user_config::all_launch_settings(file, env, &home),
         acp_agents: crate::user_config::acp_agents_resolved(file, &home),
         instances: file.map(|config| config.instances.clone()).unwrap_or_default(),
+        fallbacks: file.map(|config| config.fallbacks.clone()).unwrap_or_default(),
         harnesses: {
             let named = list(merged.non_empty("AWUI_HARNESSES"), ',');
             let chosen: Vec<String> = if named.is_empty() {

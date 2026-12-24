@@ -804,6 +804,13 @@ pub fn write_patch(
             replace_block(&mut lines, "models", rendered);
             continue;
         }
+        if name == "fallbacks" {
+            let settings = serde_json::from_value::<crate::user_config::FallbackSettings>(value.clone())
+                .map_err(|error| SettingsError::schema(format!("fallbacks: {error}")))?
+                .checked().map_err(|message| SettingsError::schema(format!("fallbacks: {message}")))?;
+            replace_block(&mut lines, "fallbacks", Some(rendered_key("fallbacks", serde_json::json!(settings))?));
+            continue;
+        }
         if name == "agentProfiles" {
             let profiles = agent_profiles_patch(value)?;
             let rendered = if profiles.is_empty() {
@@ -1687,7 +1694,7 @@ mod tests {
             theme_file: PathBuf::from("/home/me/.config/awui/theme.yml"),
             theme_file_explicit: false,
             state_dir: PathBuf::from("/home/me/.local/state/awui"),
-            orchestration: Default::default(), roles: Vec::new(),
+            orchestration: Default::default(), roles: Vec::new(), fallbacks: Default::default(),
             home: PathBuf::from("/home/me"),
         };
         let startup = UserConfig {

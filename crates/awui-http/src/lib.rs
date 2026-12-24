@@ -15,6 +15,7 @@ mod chat_features;
 pub mod guests;
 pub mod handover;
 pub mod handoff_grants;
+mod fallbacks;
 pub mod handoff_source;
 pub mod herdr;
 pub mod html_render;

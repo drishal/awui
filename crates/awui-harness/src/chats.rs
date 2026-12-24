@@ -19,6 +19,7 @@ pub type ToolEnvHook = Arc<dyn Fn() -> Option<Vec<(String, String)>> + Send + Sy
 pub type RenderEnvHook = Arc<dyn Fn(&str) -> Option<Vec<(String, String)>> + Send + Sync>;
 pub type ChatOpenHook = Arc<dyn Fn(&str) + Send + Sync>;
 pub type ChatStructuralHook = Arc<dyn Fn(std::sync::Weak<Chat>) + Send + Sync>;
+pub type ChatSettledHook = Arc<dyn Fn(&Arc<Chat>) + Send + Sync>;
 pub type ChatLifecycleHook = Arc<dyn Fn(&Arc<Chat>, ChatLifecycle) + Send + Sync>;
 pub type DelegateHook = Arc<dyn Fn(&Arc<Chat>, DelegateRequest) + Send + Sync>;
 
@@ -253,8 +254,18 @@ pub struct Chat {
     bot: Mutex<Option<(String, String, String)>>,
     /// A late normalizer update needs this chat alive until it applies. Weak, never a cycle.
     self_ref: std::sync::OnceLock<std::sync::Weak<Chat>>,
+    fallback_handoff: Mutex<bool>,
+    seen_fallback: Mutex<Option<String>>,
     /// Registry for lifecycle callbacks; the reference itself remains a Weak link.
     registry: Option<std::sync::Weak<Chats>>,
+}
+
+pub struct HandoffClaim<'a>(&'a Chat);
+
+impl Drop for HandoffClaim<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut busy) = self.0.fallback_handoff.lock() { *busy = false; }
+    }
 }
 
 /// A side chat's attachment: what its own pane labels it with, and its durable store key.
@@ -429,11 +440,13 @@ impl Chat {
     /// snapshot first). The reference sets the status before its own checkpoint for the same
     /// reason: the chat already says busy, so nothing else starts meanwhile, and a client's
     /// "wait until idle" never sees the old state while the snapshot is taken.
-    pub fn mark_running(&self) {
+    pub fn mark_running(&self) -> bool {
+        let Ok(handoff) = self.fallback_handoff.lock() else { return false };
+        if *handoff { return false; }
         let mut started = None;
         if let Ok(mut state) = self.state.lock() {
             if state.status == Status::Disposed {
-                return;
+                return false;
             }
             if state.status != Status::Running {
                 state.status = Status::Running;
@@ -442,10 +455,12 @@ impl Chat {
                 started = Some(state.run_started_at);
             }
         }
+        drop(handoff);
         if let Some(at) = started {
             self.publish(json!({ "type": "status", "status": "running", "runStartedAt": at }));
             self.announce_row();
         }
+        true
     }
 
     /// Tell the sidebar's overview stream that this row changed: its status, its title, or the
@@ -728,6 +743,8 @@ impl Chat {
     }
 
     fn send_linked(&self, text: &str, source: Option<&'static str>, images: Vec<Value>, queue_id: Option<String>) {
+        let Ok(handoff) = self.fallback_handoff.lock() else { return };
+        if *handoff { return; }
         self.ran_here.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut state) = self.state.lock() {
             if state.status == Status::Disposed {
@@ -751,8 +768,18 @@ impl Chat {
             // The user's own prompt takes the place of a scheduled continuation.
             let had = state.continue_at.is_some();
             state.continue_at = None;
+            let mut closed_offer = false;
+            for item in state.items.iter_mut().rev().take_while(|item| item["kind"] != "user") {
+                if let Some(fields) = item.as_object_mut()
+                    && fields.remove("fallback").is_some()
+                {
+                    fields.insert("text".into(), json!("Fallback offer closed."));
+                    closed_offer = true;
+                }
+            }
             drop(state);
-            if had {
+            drop(handoff);
+            if had || closed_offer {
                 self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
             }
         }
@@ -828,7 +855,7 @@ impl Chat {
             })
         });
         if find_cut().is_none() { return Err((404, "no_turn")); }
-        self.mark_running();
+        if !self.mark_running() { return Err((409, "handoff_running")); }
         self.checkpoint_before(text).await;
         // Stopped or closed while the snapshot was taken: nothing was replaced.
         if self.status() != Status::Running { return Ok(()); }
@@ -1029,6 +1056,48 @@ impl Chat {
 
     pub fn publish_snapshot(&self) {
         self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+    }
+
+    /// Reserve a source chat while a handoff opens its target.
+    pub fn claim_handoff(&self, require_settled: bool) -> Option<HandoffClaim<'_>> {
+        let mut busy = self.fallback_handoff.lock().ok()?;
+        if *busy || (require_settled && !matches!(self.status(), Status::Idle | Status::Error)) { return None; }
+        *busy = true;
+        Some(HandoffClaim(self))
+    }
+
+    pub fn fallback_ready(&self) -> bool {
+        self.state.lock().is_ok_and(|state| state.chain.is_empty()
+            && state.queue.1.is_empty() && state.continue_at.is_none())
+    }
+
+    pub fn mark_fallback_seen(&self, id: &str) -> bool {
+        let Ok(mut seen) = self.seen_fallback.lock() else { return false };
+        if seen.as_deref() == Some(id) { return false; }
+        *seen = Some(id.to_owned());
+        true
+    }
+
+    fn keep_for_fallback(&self) -> bool {
+        self.fallback_handoff.lock().is_ok_and(|busy| *busy)
+            || self.state.lock().is_ok_and(|state| state.continue_at.is_some()
+                || state.items.iter().rev().take_while(|item| item["kind"] != "user")
+                    .any(|item| item["fallback"].is_object()))
+    }
+
+    pub fn fallback_notice(&self, id: &str, text: &str, fallback: Option<Value>, chat_id: Option<&str>) {
+        let mut item = json!({ "kind": "notice", "id": id, "level": "info", "text": text, "ambient": true });
+        if let Some(fallback) = fallback { item["fallback"] = fallback; }
+        if let Some(chat_id) = chat_id { item["chatId"] = json!(chat_id); }
+        if let Ok(mut state) = self.state.lock() {
+            if state.status == Status::Disposed { return; }
+            if let Some(held) = state.items.iter_mut().find(|old| old["id"] == id) {
+                *held = item.clone();
+            } else {
+                state.items.push(item.clone());
+            }
+        }
+        self.publish(json!({ "type": "item", "item": item }));
     }
 
     pub fn note(&self, text: &str, chat_id: Option<&str>) {
@@ -1641,11 +1710,19 @@ impl Chat {
         let stopped = self.state.lock().is_ok_and(|state| state.stopped);
         let rejected = self.state.lock().is_ok_and(|state| state.rejected);
         let started = before != Status::Running && self.status() == Status::Running;
+        let settled = matches!(event, HarnessEvent::Settled)
+            && (matches!(before, Status::Running | Status::Compacting | Status::Error) || rejected)
+            && !stopped && self.ran_here();
         let requesting = matches!(event, HarnessEvent::Request(_));
         let request = match &event { HarnessEvent::Request(request) => serde_json::to_value(request).unwrap_or(Value::Null), _ => Value::Null };
         let user_message = matches!(event, HarnessEvent::UserMessage { .. });
         self.apply_event(event);
         let after = self.status();
+        if settled && matches!(after, Status::Idle | Status::Error) && !self.is_hidden() && !self.is_quiet()
+            && let Some(registry) = self.registry.as_ref().and_then(std::sync::Weak::upgrade)
+            && let Some(callback) = registry.settled_hook.get()
+            && let Some(this) = self.self_ref.get().and_then(std::sync::Weak::upgrade)
+        { callback(&this); }
         let lifecycle = if requesting {
             Some(ChatLifecycle::Asked(request))
         } else if user_message && started {
@@ -2960,6 +3037,7 @@ pub struct Chats {
     chat_open_hook: std::sync::OnceLock<ChatOpenHook>,
     structural_hook: Mutex<Option<ChatStructuralHook>>,
     lifecycle_hook: Mutex<Option<ChatLifecycleHook>>,
+    settled_hook: std::sync::OnceLock<ChatSettledHook>,
 }
 
 /// The metadata-only overview stream and its replay window: one per server, shared by
@@ -3002,6 +3080,7 @@ impl Chats {
             chat_open_hook: std::sync::OnceLock::new(),
             structural_hook: Mutex::new(None),
             lifecycle_hook: Mutex::new(None),
+            settled_hook: std::sync::OnceLock::new(),
         }
     }
 
@@ -3056,6 +3135,10 @@ impl Chats {
         let _ = self.self_ref.set(Arc::downgrade(self));
         if let Ok(mut current) = self.lifecycle_hook.lock() { *current = Some(hook); }
     }
+    pub fn set_settled_hook(&self, hook: ChatSettledHook) {
+        let _ = self.settled_hook.set(hook);
+    }
+
     /// Bind the exact reserved token to the registry's own chat id after registration.
 
 
@@ -3182,6 +3265,8 @@ impl Chats {
             bot: Mutex::new(None),
             self_ref: std::sync::OnceLock::new(),
             registry: self.self_ref.get().cloned(),
+            fallback_handoff: Mutex::new(false),
+            seen_fallback: Mutex::new(None),
             checkpoints: checkpoints.clone(),
             refreshed: std::sync::atomic::AtomicBool::new(false),
             viewers_said: std::sync::atomic::AtomicUsize::new(0),
@@ -3347,6 +3432,7 @@ impl Chats {
                         matches!(chat.status(), Status::Idle | Status::Error)
                             && chat.viewers() == 0
                             && now - chat.last_seen() > max_idle_ms
+                            && !chat.keep_for_fallback()
                     })
                     .cloned()
                     .collect()
