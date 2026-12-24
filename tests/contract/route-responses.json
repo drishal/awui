@@ -222,6 +222,10 @@
     "status": 400,
     "code": "invalid_request"
   },
+  "GET /api/memory/project": {
+    "status": 404,
+    "code": "unknown_workspace"
+  },
   "GET /api/memory/status": {
     "status": 200
   },

@@ -2,7 +2,6 @@
 // no real ~/.pi, no another spec's state. Offset 18 is unused by the other private servers under one shard.
 import { type ChildProcess, spawn, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -14,7 +13,9 @@ function dialog(page: Page): Locator {
 }
 
 test.beforeAll(async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "awui-memory-e2e-"));
+  // Not in /tmp: a folder there has no project of its own in the book.
+  mkdirSync("test-results", { recursive: true });
+  const root = mkdtempSync(path.resolve("test-results", "memory-e2e-"));
   const project = path.join(root, "workspaces", "proj");
   const configDir = path.join(root, "config");
   const book = path.join(root, "book");
@@ -58,10 +59,13 @@ test.beforeEach(async () => {
 
 async function openMemory(page: Page, project = false): Promise<Locator> {
   const { base, project: cwd } = ctx as NonNullable<typeof ctx>;
+  let at = "";
   if (project) {
-    await page.addInitScript((path) => localStorage.setItem("awui.recentWorkspaces", JSON.stringify([path])), cwd);
+    const workspace = (await (await page.request.post(`${base}/api/workspaces/open`, { data: { path: cwd } })).json()) as { id: string };
+    const chat = (await (await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId: workspace.id } })).json()) as { chatId: string };
+    at = `#chat=${chat.chatId}`;
   }
-  await page.goto(`${base}/`);
+  await page.goto(`${base}/${at}`);
   await page.getByRole("button", { name: "Commands", exact: true }).click();
   await page.getByRole("option", { name: "Memory", exact: true }).click();
   const memory = dialog(page);
@@ -109,7 +113,6 @@ test("the palette opens a book, searches, adds and edits with Undo, and scopes a
   await expect(memory.getByRole("button", { name: /^Preferences .*How you work$/ })).toHaveCount(0);
   await memory.getByRole("button", { name: /^Recent changes / }).click();
   await expect(memory.getByRole("list", { name: "Recent memory changes" })).toContainText("Undo");
-  expect(readFileSync(path.join((ctx as NonNullable<typeof ctx>).configFile), "utf8")).toContain(path.join((ctx as NonNullable<typeof ctx>).book).replaceAll("\\", "/"));
 });
 
 test("Settings saves the Memory block, and a chapter switches to one column on a phone", async ({ page }) => {

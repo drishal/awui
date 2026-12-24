@@ -755,6 +755,12 @@ pub static ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/memory/project",
+        body: false,
+        local_only: false,
+    },
+    Route {
+        method: "GET",
         path: "/api/memory/status",
         body: false,
         local_only: false,
@@ -853,6 +859,12 @@ pub static ROUTES: &[Route] = &[
         method: "POST",
         path: "/api/memory/notes",
         body: true,
+        local_only: false,
+    },
+    Route {
+        method: "GET",
+        path: "/api/memory/project",
+        body: false,
         local_only: false,
     },
     Route {

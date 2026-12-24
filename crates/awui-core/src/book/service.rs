@@ -178,7 +178,8 @@ impl BookService {
         self.config.memory.enabled
     }
 
-    fn project_of(&self, cwd: &str) -> String {
+    /// A folder's project id in the book, cached: finding it runs git.
+    pub fn project_of(&self, cwd: &str) -> String {
         if let Some((id, at)) = self.shared.projects.lock().unwrap_or_else(|error| error.into_inner()).get(cwd)
             && at.elapsed() < Duration::from_millis(PROJECT_TTL_MS)
         {

@@ -17,7 +17,7 @@ use awui_core::book::book::Scope;
 use awui_core::book::service::{BookService, MemoryConfig, ServiceConfig};
 use awui_core::book::store::{StoreError, StoredChange};
 
-use crate::app::{AppState, error_response, object_body, require_grant, trusted_of};
+use crate::app::{AppState, chat_or_404, error_response, object_body, require_grant, trusted_of, workspace_of};
 
 /// Longest note fact stored; the route also accepts the appendix body cap.
 const NOTE_BODY_LIMIT: usize = 32 * 1024;
@@ -26,6 +26,7 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/memory", get(list))
         .route("/api/memory/status", get(status))
+        .route("/api/memory/project", get(project))
         .route("/api/memory/chapter", get(chapter))
         .route("/api/memory/notes", post(note))
         .route("/api/memory/appendix", post(save_appendix).delete(delete_appendix))
@@ -103,6 +104,23 @@ fn scope_of(text: &str) -> Option<Scope> {
         "user" => Some(Scope::User),
         "project" => Some(Scope::Project),
         _ => None,
+    }
+}
+
+/// The page knows its chat or workspace by id; the book's name for that project comes from the folder's git remote.
+async fn project(State(state): State<AppState>, req: Request) -> Response {
+    if let Err(response) = grant(&state, &req, false) { return response; }
+    let (chat, workspace) = (query_param(&req, "chatId"), query_param(&req, "workspaceId"));
+    if [&chat, &workspace].into_iter().flatten().any(|id| id.encode_utf16().count() > 200) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "An id is at most 200 characters", None);
+    }
+    let cwd = match chat.filter(|id| !id.is_empty()) {
+        Some(id) => match chat_or_404(&state, &id) { Ok(chat) => chat.workspace.path.clone(), Err(response) => return response },
+        None => match workspace_of(&state, workspace.as_deref().unwrap_or("")).await { Ok(workspace) => workspace.path, Err(response) => return response },
+    };
+    match blocking(move || service(&state).project_of(&cwd)).await {
+        Ok(project) => Json(json!({ "project": project })).into_response(),
+        Err(response) => response,
     }
 }
 

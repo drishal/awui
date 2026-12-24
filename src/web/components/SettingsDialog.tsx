@@ -504,9 +504,9 @@ export function SettingsDialog({
   harnesses: Bootstrap["harnesses"];
   /** The project whose model catalog the delegation-model picker reads (current project, else a known one). */
   workspaceId: string | null;
-  /** A custom agent's stored mark changed: selectors follow the server's small PNG. */
   /** Open the book only once the saved settings say it is on; closing Settings happens in App. */
   onOpenMemory: () => void;
+  /** A custom agent's stored mark changed: selectors follow the server's small PNG. */
   onHarnessMark: (id: string, src: string | null) => void;
   /** The agent list was saved: every harness's status as the server now has it (order, on or off). */
   onHarnessesSaved: (harnesses: HarnessStatus[]) => void;
