@@ -225,6 +225,17 @@ describe("omp adapter (scripted omp)", () => {
     expect(readState().sessions[live.nativeId ?? ""]?.modelChanges).toEqual([{ model: "fakeomp/m1", prompts: 1 }]);
   });
 
+  it("a run's second settled frame does not end the prompt sent after its first", async () => {
+    const { chat } = await openChat();
+    let ended = 0;
+    chat.onSettled = () => (ended += 1);
+    for (const text of ["lagging", "next"]) {
+      await chat.send(text, "normal");
+      await until(() => chat.status === "idle" && chat.snapshot().items.some((i) => i.kind === "assistant" && i.text === `omp says ${text}`));
+    }
+    expect(ended).toBe(2);
+  });
+
   it("carries omp's per-model thinking efforts into the model list", async () => {
     const models = await adapter.listModels(project);
     expect(models.find((m) => m.key === "fakeomp/m1")?.levels).toEqual(["low", "high", "max"]);

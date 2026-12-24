@@ -1033,6 +1033,8 @@ class OmpLiveChat implements LiveChat {
    * its `model_change` entries, so without this the next open goes back to the old model.
    */
   private unrecordedModel: string | null = null;
+  /** The last run already settled through its prompt_result, so the session_settled that follows it says nothing new. */
+  private resultSettled = false;
 
   get nativeId(): string | null {
     return this.sessionId;
@@ -1111,9 +1113,22 @@ class OmpLiveChat implements LiveChat {
         if (frame.status === "error" && isObj(frame.error) && typeof frame.error.message === "string") {
           this.hub.emit({ type: "notice", level: "error", text: frame.error.message });
         }
-        if (frame.sessionSettled === true) this.hub.emit({ type: "settled" });
+        if (frame.sessionSettled === true) {
+          this.resultSettled = true;
+          this.hub.emit({ type: "settled" });
+        }
         return;
       }
+      case "agent_start":
+        this.resultSettled = false;
+        break;
+      case "session_settled":
+        // The same end told twice: by the time it arrives the next prompt may be going, and it must not settle that one.
+        if (this.resultSettled) {
+          this.resultSettled = false;
+          return;
+        }
+        break;
       case "extension_error":
         this.hub.emit({ type: "notice", level: "error", text: `Extension error: ${String(frame.error ?? "unknown")}` });
         return;
