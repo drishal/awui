@@ -509,6 +509,12 @@ impl AppState {
             inner.side_chats.note(&meta.id, crate::side_chats::SideNote { status: Some(status), title: Some(&title), tool_activity: Some(tool), interrupted: Some(false) });
         } }));
         self.chats().set_chat_open_hook(std::sync::Arc::new(move |chat_id| credentials.register_chat(chat_id)));
+        let park_render = self.inner.render_tokens.clone();
+        let park_orch = self.inner.orchestration.clone();
+        self.chats().set_park_hook(std::sync::Arc::new(move |chat| {
+            if let Ok(mut tokens) = park_render.lock() { tokens.retain(|_, owner| owner != &chat.chat_id); }
+            if let Some(service) = park_orch.as_ref() { service.revoke_chat(&chat.chat_id); }
+        }));
         // A closed chat relinquishes its live browser pages wherever the close came from:
         // the dispose route, the idle reaper, or an orchestrated close all land here.
         let dispose_inner = Arc::downgrade(&opposite);
@@ -3144,6 +3150,9 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
         return error_response(StatusCode::NOT_FOUND, "session_not_found", "Session not found in this harness's own store", None);
     }
     if let Some(chat) = state.chats().live_for(harness_id, native) {
+        // A parked shell returns without paying for a history read or lease probe; an awake one
+        // simply attaches. Either way a wake checks held_elsewhere itself.
+        let _ = &chat;
         resume_after_explicit_open(&state, &chat);
         return Json(chat.snapshot_json()).into_response();
     }

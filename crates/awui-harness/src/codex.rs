@@ -261,6 +261,13 @@ impl CodexChat {
 }
 
 impl LiveChat for CodexChat {
+    fn can_park(&self, cwd: &Path) -> bool {
+        if self.detached || self.disposed.load(std::sync::atomic::Ordering::SeqCst) || !matches!(*self.client, Transport::Stdio(_)) { return false; }
+        let (thread, running, turn, queue_empty, steering_empty) = self.state.lock().ok().map(|state| (state.thread.clone(), state.running, state.turn.clone(), state.queue.is_empty(), state.steering.is_empty())).unwrap_or_default();
+        if thread.is_empty() || running || turn.is_some() || !queue_empty || !steering_empty { return false; }
+        let Some(file) = self.file.lock().ok().and_then(|file| file.clone()).or_else(|| crate::codex_transcript::find_rollout_file(&self.home.join("sessions"), &thread)) else { return false };
+        crate::codex_transcript::cached_rollout_items(&file, cwd).is_some()
+    }
     /// One throwaway turn over this thread's cached context (experimental `thread/sample`); older versions of
     /// Codex do not have it, and their refusal is simply no suggestion.
     fn suggest_prompt(&self) {
@@ -1156,6 +1163,7 @@ impl CodexAdapter {
 impl Drop for CodexAdapter { fn drop(&mut self) { if let Ok(probe) = self.probe.lock() { probe.as_ref().inspect(|probe| probe.client.kill()); } } }
 
 impl Adapter for CodexAdapter {
+    fn supports_idle_resume(&self) -> bool { true }
     fn id(&self) -> &str { &self.id }
     fn display_name(&self) -> &str { &self.display_name }
     fn status(&self) -> crate::types::HarnessStatus {

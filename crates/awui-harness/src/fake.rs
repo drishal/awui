@@ -77,6 +77,9 @@ pub struct FakeAdapter {
     pub permission_modes: Option<Vec<serde_json::Value>>,
     /// Stand-in render tool's private state root, set by the fixture as the extension's server does.
     pub render_root: Option<std::path::PathBuf>,
+    /// Test fault injection for idle parking: "fail" refuses the park check, "missing" hides the
+    /// saved session from a wake's store lookup, "wrong" opens a different native id.
+    pub park_failure: Option<String>,
 }
 
 impl Default for FakeAdapter {
@@ -91,6 +94,7 @@ impl Default for FakeAdapter {
             prompt_recorder: None,
             permission_modes: None,
             render_root:None,
+            park_failure: None,
         }
     }
 }
@@ -136,11 +140,14 @@ impl FakeAdapter {
             prompt_recorder: None,
             permission_modes: None,
             render_root:None,
+            park_failure: None,
         }
     }
 
     /// The stand-in's render extension stores under this server's state directory.
     pub fn with_render_root(mut self, root: impl Into<std::path::PathBuf>) -> Self { self.render_root=Some(root.into()); self }
+    /// Test-only parked-resume behaviour, as the reference fake's parkFailure.
+    pub fn with_park_failure(mut self, failure: &str) -> Self { self.park_failure = Some(failure.to_string()); self }
 
     /// The status row: always available, and the accent the registry gives the first adapter.
     pub fn status(&self) -> HarnessStatus {
@@ -395,6 +402,7 @@ pub struct FakeChat {
 /// The stand-in behind the registry's trait, so a real adapter and this one are opened the
 /// same way.
 impl Adapter for FakeAdapter {
+    fn supports_idle_resume(&self) -> bool { true }
     /// Only a test adapter, deliberately scoped to its project: opaque ids, never auth state.
     fn accounts(&self, _cwd: &std::path::Path) -> Option<Vec<serde_json::Value>> {
         // Opaque fixture only. Other harnesses default to no account-selection capability.
@@ -423,6 +431,18 @@ impl Adapter for FakeAdapter {
     }
     /// What this session has said, so a restart of it reads the conversation back instead of an
     /// empty chat. The reference's fake keeps `this.sessions` for the same reason.
+    fn held_elsewhere(&self, _native_id: &str) -> Result<bool, String> {
+        if self.park_failure.as_deref() == Some("held") { return Ok(true); }
+        if self.park_failure.as_deref() == Some("probe_error") { return Err("probe timed out".into()); }
+        Ok(false)
+    }
+    fn transcript_shared(&self, cwd: &std::path::Path, native_id: &str) -> Option<std::sync::Arc<Vec<serde_json::Value>>> {
+        if self.park_failure.as_deref() == Some("missing") { return None; }
+        // A stored session belongs to the folder it was saved in, as the reference fake checks.
+        let meta = self.meta.lock().ok();
+        if let Some((folder, _)) = meta.as_ref().and_then(|meta| meta.get(native_id)) && std::path::Path::new(folder) != cwd { return None; }
+        Some(std::sync::Arc::new(self.history(cwd, native_id)))
+    }
     fn history(&self, _cwd: &std::path::Path, native_id: &str) -> Vec<serde_json::Value> {
         let held = self.sessions.lock().ok();
         held.as_ref()
@@ -506,7 +526,11 @@ impl Adapter for FakeAdapter {
             // property in its options rather than blocking the open as an impossible launch.
             let _=&options;
         }
-        let (mut chat, rx) = FakeAdapter::open(self, resume);
+        let resume = match (resume, self.park_failure.as_deref()) {
+            (Some(id), Some("wrong")) => Some(format!("{id}-wrong")),
+            (other, _) => other.map(str::to_string),
+        };
+        let (mut chat, rx) = FakeAdapter::open(self, resume.as_deref());
         chat.render_endpoint=options.tool_env.as_ref().and_then(|env| {
             let get=|name:&str|env.iter().find(|(key,_)|key==name).map(|(_,value)|value.to_string());
             Some((get("AWUI_RENDER_URL")?,get("AWUI_RENDER_TOKEN")?))
@@ -542,6 +566,16 @@ impl FakeChat {
 }
 
 impl LiveChat for FakeChat {
+    fn can_park(&self, cwd: &std::path::Path) -> bool {
+        if self.adapter.park_failure.as_deref() == Some("fail") { return false; }
+        let meta = self.adapter.meta.lock().ok();
+        let in_folder = meta.as_ref().and_then(|meta| meta.get(&self.native_id)).is_some_and(|(folder, _)| std::path::Path::new(folder) == cwd);
+        let queued = self.adapter.sessions.lock().ok().is_some_and(|sessions| sessions.get(&self.native_id).is_some_and(|items| items.iter().any(|item| item["kind"] == "user")));
+        // The stand-in has a saved session in this folder and nothing waiting in its own queue.
+        let own_queue = self.queues.lock().is_ok_and(|queues| !queues.0.is_empty() || !queues.1.is_empty());
+        let pending = self.answers.lock().is_ok_and(|answers| !answers.is_empty());
+        in_folder && queued && !own_queue && !pending
+    }
     /// "nextup" in the last prompt: the model has a next prompt to suggest ("nextup long": one that wraps).
     fn suggest_prompt(&self) {
         let said = self.last_prompt.lock().map(|text| text.to_ascii_lowercase()).unwrap_or_default();

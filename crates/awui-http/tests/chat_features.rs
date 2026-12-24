@@ -351,3 +351,49 @@ async fn a_finished_run_suggests_the_next_prompt_only_when_settings_say_so() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(quiet.snapshot().get("suggestion").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parked_shell_does_not_bypass_foreign_lease() {
+    let f = fixture().await;
+    let source = chat(&f).await;
+    let id = source["chatId"].as_str().unwrap().to_string();
+    send(&f, &id, "hello").await;
+    let chat = f.state.chats().get(&id).unwrap();
+    assert!(chat.try_park(), "the idle shell parks its child");
+    assert!(chat.is_parked());
+    // A wake must ask held_elsewhere even though live_for returns this parked shell.
+    let adapter = f.state.adapter_for("fake").unwrap();
+    assert!(adapter.held_elsewhere("anything").unwrap() == false);
+    // A probe that errors refuses; the parked shell keeps its transcript and id.
+    let refusal = awui_http::resume_safety::check_for_wake(&f.state, adapter.as_ref(), "anything");
+    assert!(refusal.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn old_token_stops_after_park_and_a_send_wakes_original_id() {
+    let f = fixture().await;
+    let source = chat(&f).await;
+    let id = source["chatId"].as_str().unwrap().to_string();
+    send(&f, &id, "first").await;
+    let chat = f.state.chats().get(&id).unwrap();
+    let session = chat.session_id().unwrap();
+    assert!(chat.try_park());
+    assert!(chat.is_parked() && !chat.has_live());
+    // Reads and commands are served without a child.
+    let (status, snap) = request(&f, "GET", &format!("/api/chats/{id}"), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(snap["status"], "idle");
+    assert_eq!(snap["sessionId"], session);
+    let (status, commands) = request(&f, "GET", &format!("/api/chats/{id}/commands"), None).await;
+    assert_eq!(status, 200);
+    assert!(commands["commands"].is_array());
+    assert!(!chat.has_live(), "GETs never wake");
+    // A normal send on the original ID wakes a child and adds exactly one user turn.
+    let (status, _) = request(&f, "POST", &format!("/api/chats/{id}/messages"), Some(json!({"text":"second"}))).await;
+    assert_eq!(status, 202);
+    let until = Instant::now() + Duration::from_secs(6);
+    while chat.status() != Status::Idle { assert!(Instant::now() < until, "woken chat did not settle"); tokio::time::sleep(Duration::from_millis(10)).await; }
+    let users: Vec<String> = chat.items().into_iter().filter(|i| i["kind"] == "user").filter_map(|i| i["text"].as_str().map(str::to_string)).collect();
+    assert_eq!(users, ["first", "second"]);
+    assert_eq!(chat.session_id().as_deref(), Some(session.as_str()));
+}

@@ -74,6 +74,7 @@ impl LiveChat for DeferredChat {
     fn tool_kind(&self, tool_call_id: &str) -> Option<&'static str> { self.chat.tool_kind(tool_call_id) }
     fn raw_tool_names(&self) -> bool { self.chat.raw_tool_names() }
     fn dispose(&self) { self.chat.dispose(); }
+    fn can_park(&self, cwd: &std::path::Path) -> bool { self.ready.0.lock().ok().is_some_and(|ready| *ready) && self.chat.can_park(cwd) }
 }
 
 #[cfg(test)]

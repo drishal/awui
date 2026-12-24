@@ -378,6 +378,7 @@ impl OpenCodeAdapter {
 }
 
 impl Adapter for OpenCodeAdapter {
+    fn supports_idle_resume(&self) -> bool { true }
     fn shutdown_shared(&self) { self.server.shutdown(); }
     fn id(&self) -> &str { &self.id }
     fn display_name(&self) -> &str { &self.display_name }
@@ -702,6 +703,18 @@ fn command_list(conn: &Connection, cwd: &str) -> Vec<Value> {
 }
 
 impl LiveChat for OpenCodeChat {
+    fn can_park(&self, cwd: &std::path::Path) -> bool {
+        let id = self.shared.session.lock().map(|id| id.clone()).unwrap_or_default();
+        if id.is_empty() || self.shared.disposed.load(std::sync::atomic::Ordering::SeqCst) { return false; }
+        if self.shared.turn_open.load(std::sync::atomic::Ordering::SeqCst) || !self.shared.inbox.lock().unwrap().is_empty() || !self.shared.forms.lock().unwrap().is_empty() { return false; }
+        let Some(conn) = self.shared.conn() else { return false };
+        // No answer is not "nothing is running": an unanswered check refuses the release.
+        let Ok(active) = conn.call("GET", "/api/session/active", None) else { return false };
+        if active.get("data").and_then(|data| data.get(&id)).is_some() { return false; }
+        let Ok(info) = conn.call("GET", &format!("/api/session/{id}"), None) else { return false };
+        let directory = info["data"]["location"]["directory"].as_str().unwrap_or("");
+        std::fs::canonicalize(directory).ok().zip(std::fs::canonicalize(cwd).ok()).is_some_and(|(session, project)| session == project)
+    }
     fn native_id(&self) -> String { self.wait_identity() }
     fn subagent_transcript(&self, parent: &str, child: &str) -> Option<Vec<Value>> {
         if !child.starts_with("ses_") || !child.chars().skip(4).all(|ch| ch.is_ascii_alphanumeric()) { return None; }

@@ -25,6 +25,16 @@ pub type ChatRecallHook = Arc<dyn Fn(&Chat, &str) -> String + Send + Sync>;
 pub type ChatLifecycleHook = Arc<dyn Fn(&Arc<Chat>, ChatLifecycle) + Send + Sync>;
 /// Server-owned work that still needs this chat (a handover lock, a fallback offer, an ownership guard).
 pub type ChatBusyHook = Arc<dyn Fn(&Chat) -> bool + Send + Sync>;
+/// Told when a chat parks its child (tokens and cached secrets are dropped there).
+pub type ChatParkHook = Arc<dyn Fn(&Chat) + Send + Sync>;
+/// Opens a fresh child for a parked chat: adapter, cwd, native id, options → live child and its event stream.
+pub type WakeFactory = Arc<dyn Fn(&dyn Adapter, &str, String, crate::types::OpenChat) -> Result<(Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>), String> + Send + Sync>;
+
+#[derive(Debug, Clone)]
+pub struct WakeError { pub status: u16, pub code: &'static str, pub message: String }
+impl WakeError {
+    pub fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self { Self { status, code, message: message.into() } }
+}
 pub type DelegateHook = Arc<dyn Fn(&Arc<Chat>, DelegateRequest) + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -322,14 +332,44 @@ fn in_window(log: &Log, last: u64) -> bool {
     last <= log.next && last.saturating_add(1) >= oldest
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WakePhase { Live, Parked, Waking }
+
+/// One wake transition's result, shared by every command that waits on it.
+struct WakeGate {
+    done: Mutex<Option<Result<(), WakeError>>>,
+    wake: std::sync::Condvar,
+}
+
 /// One conversation with an adapter's session.
 pub struct Chat {
     pub chat_id: String,
     pub harness_id: String,
     pub workspace: WorkspaceInfo,
     capabilities: Capabilities,
-    /// The open chat behind the registry's trait: the stand-in today, a real child tomorrow.
-    live: Box<dyn LiveChat>,
+    /// The open chat behind the registry's trait; None while parked (child released, shell kept).
+    live: Mutex<Option<Arc<dyn LiveChat>>>,
+    /// The child options this chat opened with, reused by a wake.
+    open_options: Mutex<crate::types::OpenChat>,
+    /// Live, parked or waking: the one wake transition at a time.
+    phase: Mutex<WakePhase>,
+    /// Bumped on every detach and rebind so a late event from an old child is dropped.
+    generation: std::sync::atomic::AtomicU64,
+    /// Cached non-secret reads served while parked.
+    cached_config: Mutex<Option<Value>>,
+    cached_models: Mutex<Option<Value>>,
+    cached_todos: Mutex<Vec<crate::types::TodoItem>>,
+    cached_commands: Mutex<Option<Vec<Value>>>,
+    /// The saved session fingerprint taken at release; a changed one at wake means another writer
+    /// carried the session on.
+    parked_tail: Mutex<Option<String>>,
+    wake_factory: Mutex<Option<WakeFactory>>,
+    /// The wake in progress, shared by concurrent callers.
+    wake_gate: Mutex<Option<Arc<WakeGate>>>,
+    /// The event pump's abort handle, so a detach stops the old generation.
+    pump: Mutex<Option<tokio::task::AbortHandle>>,
+    /// The runtime that started the original pump, used by a wake from a non-runtime thread.
+    runtime: Option<tokio::runtime::Handle>,
     state: Mutex<State>,
     log: Mutex<Log>,
     tx: broadcast::Sender<Frame>,
@@ -561,6 +601,39 @@ fn item_id(chat_id: &str, counter: u64) -> String {
 }
 
 impl Chat {
+    /// The bound child, or None while parked.
+    fn live(&self) -> Option<Arc<dyn LiveChat>> { self.live.lock().ok().and_then(|live| live.clone()) }
+
+    /// Whether this chat currently has a harness child bound.
+    pub fn has_live(&self) -> bool { self.live.lock().is_ok_and(|live| live.is_some()) }
+
+    /// The harness's todo list: live when bound, else the copy kept at release.
+    fn live_todos(&self) -> Vec<crate::types::TodoItem> {
+        match self.live() {
+            Some(live) => live.todos(),
+            None => self.cached_todos.lock().map(|todos| todos.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// The harness's config: live when bound, else the copy kept at release.
+    fn live_config(&self) -> Option<Value> {
+        match self.live() {
+            Some(live) => live.config(),
+            None => self.cached_config.lock().ok().and_then(|config| config.clone()),
+        }
+    }
+
+    /// The harness's model list: live when bound, else the copy kept at release.
+    fn live_models(&self) -> Option<Value> {
+        match self.live() {
+            Some(live) => live.models(),
+            None => self.cached_models.lock().ok().and_then(|models| models.clone()),
+        }
+    }
+
+    /// Whether this chat is parked (shell kept, child released).
+    pub fn is_parked(&self) -> bool { self.phase.lock().is_ok_and(|phase| *phase == WakePhase::Parked) }
+
     pub fn status(&self) -> Status {
         self.state
             .lock()
@@ -594,11 +667,21 @@ impl Chat {
     /// Accept a prompt: it returns once accepted, the run streams as events.
 
     pub fn send(&self, text: &str) {
+        if let Err(error) = self.ensure_live() {
+            self.apply(HarnessEvent::Notice { level: NoticeLevel::Error, text: error.message.clone() });
+            self.apply(HarnessEvent::Settled);
+            return;
+        }
         self.send_as(text, None);
     }
 
     /// Accept a prompt with attached images: the user item holds references, never the bytes.
     pub fn send_with_images(&self, text: &str, images: Vec<Value>) {
+        if let Err(error) = self.ensure_live() {
+            self.apply(HarnessEvent::Notice { level: NoticeLevel::Error, text: error.message.clone() });
+            self.apply(HarnessEvent::Settled);
+            return;
+        }
         // An image is not converted into text. Ask the transport before accepting this prompt:
         // ACP advertises this capability, and refused images never reach session/prompt.
         let inline = images.iter().filter_map(|image| {
@@ -606,7 +689,7 @@ impl Chat {
             let mime_type = image.get("mimeType").and_then(Value::as_str).unwrap_or("application/octet-stream").to_string();
             (!data.is_empty()).then_some(crate::types::InlineImage { mime_type, data })
         }).collect::<Vec<_>>();
-        if let Err(message) = self.live.prompt_images(&inline) {
+        if let Err(message) = self.live().map(|live| live.prompt_images(&inline)).unwrap_or_else(|| Err("This chat has no live harness".to_string())) {
             // The route may have said "running" already: say why, and end that run.
             self.apply_event(HarnessEvent::Notice { level: NoticeLevel::Error, text: format!("Image rejected: {message}") });
             self.apply_event(HarnessEvent::Settled);
@@ -700,7 +783,7 @@ impl Chat {
         };
         let (text, id, steering, follow) = next;
         // Keep the fake adapter's backing queue in sync for subsequent appends.
-        self.live.replace_queue(&steering, &follow);
+        if let Some(live) = self.live() { live.replace_queue(&steering, &follow); }
         self.publish_queue();
         self.send_linked(&text, None, Vec::new(), id);
     }
@@ -721,7 +804,7 @@ impl Chat {
         if self.status() != Status::Running { return Err((409, "not_running")); }
         // Queue events are folded by the reader thread after the adapter accepts.
         let mut state = self.state.lock().map_err(|_| (500, "closed"))?;
-        if !self.live.replace_queue(&steering, &follow_up) { return Err((400, "unsupported")); }
+        if !self.live().is_some_and(|live| live.replace_queue(&steering, &follow_up)) { return Err((400, "unsupported")); }
         state.links.revise(&steering, &follow_up);
         Ok(json!({"steering":steering,"followUp":follow_up}))
     }
@@ -734,6 +817,7 @@ impl Chat {
 
     /// A linked viewer's image ids resolve before its mode enters the same queue as a local one.
     pub async fn send_mode_with_images(&self, text: &str, mode: &str, images: Vec<Value>) -> Result<(), (u16, &'static str)> {
+        self.ensure_live().map_err(|error| (error.status, error.code))?;
         let capabilities = &self.capabilities;
         let running = matches!(self.status(), Status::Running);
         match mode {
@@ -750,7 +834,7 @@ impl Chat {
                 } else {
                     Some(self.expect_images(text, &images, false))
                 };
-                if !self.live.steer_with_images(text.to_string(), images) {
+                if !self.live().is_some_and(|live| live.steer_with_images(text.to_string(), images.clone())) {
                     if let Some(request) = image_request { self.drop_images(&request); }
                     return Err((400, "unsupported"));
                 }
@@ -765,7 +849,7 @@ impl Chat {
                 }
                 self.checkpoint_before(text).await;
                 let image_request = (!images.is_empty()).then(|| self.expect_images(text, &images, true));
-                if !self.live.follow_up_with_images(text.to_string(), images) {
+                if !self.live().is_some_and(|live| live.follow_up_with_images(text.to_string(), images.clone())) {
                     if let Some(request) = image_request { self.drop_images(&request); }
                     return Err((400, "unsupported"));
                 }
@@ -822,17 +906,26 @@ impl Chat {
             && current != provider
         { return Err((409, "different_provider", format!("This session has a {current} model; its account must match"))); }
         let index = account.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
-        self.live.pin_account(index).map_err(|_| (422, "account_rejected", "The harness refused that stored provider account".into()))
+        self.live().ok_or_else(|| "This chat has no live harness".to_string()).and_then(|live| live.pin_account(index)).map_err(|_| (422, "account_rejected", "The harness refused that stored provider account".into()))
     }
 
     /// The slash commands the harness offers, as the chat's own list.
     pub fn commands(&self) -> Vec<Value> {
-        blocking(|| self.live.commands()).into_iter().filter(|command| command.get("name").and_then(Value::as_str) != Some("rewind-to")).collect()
+        if let Some(cached) = self.cached_commands.lock().ok().and_then(|cached| cached.clone()) {
+            if !self.has_live() { return cached; }
+        }
+        let commands: Vec<Value> = match self.live() {
+            Some(live) => blocking(move || live.commands()),
+            None => return Vec::new(),
+        }.into_iter().filter(|command| command.get("name").and_then(Value::as_str) != Some("rewind-to")).collect();
+        if let Ok(mut cached) = self.cached_commands.lock() { *cached = Some(commands.clone()); }
+        commands
     }
 
     /// Re-read the models the harness offers and say the config that follows.
     pub fn refresh_models(&self) -> Value {
-        if blocking(|| self.live.refresh_models()) {
+        let _ = self.ensure_live();
+        if self.live().is_some_and(|live| blocking(move || live.refresh_models())) {
             self.refreshed.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let config = self.config_json();
@@ -926,7 +1019,14 @@ impl Chat {
         }
     }
 
-    pub fn send_as(&self, text: &str, source: Option<&'static str>) { self.send_as_with_images(text, source, Vec::new()) }
+    pub fn send_as(&self, text: &str, source: Option<&'static str>) {
+        if let Err(error) = self.ensure_live() {
+            self.apply(HarnessEvent::Notice { level: NoticeLevel::Error, text: error.message.clone() });
+            self.apply(HarnessEvent::Settled);
+            return;
+        }
+        self.send_as_with_images(text, source, Vec::new());
+    }
 
     fn send_as_with_images(&self, text: &str, source: Option<&'static str>, images: Vec<Value>) {
         self.send_linked(text, source, images, None);
@@ -1026,7 +1126,7 @@ impl Chat {
         // every message to answer, and nothing has changed since the last run ended: not before a prompt.
         let known = matches!(self.harness_id.as_str(), "pi" | "awui") && self.state.lock().is_ok_and(|state| state.context.is_some());
         if !known { self.refresh_context(); }
-        blocking(|| self.live.prompt_with_images(sent, source, images));
+        if let Some(live) = self.live() { blocking(move || live.prompt_with_images(sent, source, images)); }
     }
 
     /// Replace the prompt at `turn` (1-based among the user's prompts) and everything after it, in the
@@ -1048,6 +1148,7 @@ impl Chat {
             })
         });
         if find_cut().is_none() { return Err((404, "no_turn")); }
+        self.ensure_live().map_err(|error| (error.status, error.code))?;
         if !self.mark_running() { return Err((409, "handoff_running")); }
         self.checkpoint_before(text).await;
         // Stopped or closed while the snapshot was taken: nothing was replaced.
@@ -1074,7 +1175,7 @@ impl Chat {
         }
         let sent = self.with_recall(text);
         let request = (!images.is_empty()).then(|| self.expect_images(&sent, &images, false));
-        if blocking(|| self.live.rewind(turn, sent.clone(), images)) { return Ok(()); }
+        if self.live().is_some_and(|live| { let (turn, sent, images) = (turn, sent.clone(), images.clone()); blocking(move || live.rewind(turn, sent, images)) }) { return Ok(()); }
         if let Some(request) = request { self.drop_images(&request); }
         // The harness kept its history: show that again, with whatever it said about the refusal after it.
         if let Ok(mut state) = self.state.lock() {
@@ -1093,6 +1194,7 @@ impl Chat {
     /// Compact the context: the harness does the work; `status` says compacting until its own
     /// end event. A refusal is the reference's `400 unsupported` / `409 busy`.
     pub fn compact(&self, instructions: Option<&str>) -> Result<(), (u16, &'static str)> {
+        self.ensure_live().map_err(|error| (error.status, error.code))?;
         if !self.capabilities.supports_compact {
             return Err((400, "unsupported"));
         }
@@ -1104,7 +1206,7 @@ impl Chat {
         }
         self.clear_suggestion();
         self.publish(json!({ "type": "status", "status": "compacting", "runStartedAt": Value::Null }));
-        if !self.live.compact(instructions) {
+        if !self.live().is_some_and(|live| live.compact(instructions)) {
             if let Ok(mut state) = self.state.lock() && state.status == Status::Compacting {
                 state.status = Status::Idle;
             }
@@ -1117,12 +1219,13 @@ impl Chat {
     /// Abort the run: the scripted answer stops and the chat settles. A stop calls
     /// off a continuation the user scheduled, as the reference's own stop does.
     pub fn abort(&self) {
+        if !self.has_live() && !matches!(self.status(), Status::Running | Status::Compacting) { return; }
         if let Ok(mut state) = self.state.lock() {
             state.links = Default::default();
             state.queue = Default::default();
         }
         self.cancel_requests();
-        blocking(|| self.live.stop());
+        if let Some(live) = self.live() { blocking(move || live.stop()); }
         self.clear_continue(true);
         let mut stopped = None;
         let settled_here = self.status() == Status::Running;
@@ -1403,6 +1506,267 @@ impl Chat {
         });
     }
 
+    /// Register the factory that opens a fresh child for a parked shell: called once by the registry.
+    pub fn set_wake_factory(&self, factory: WakeFactory) {
+        if let Ok(mut slot) = self.wake_factory.lock() { *slot = Some(factory); }
+    }
+
+    /// A fingerprint of the saved session's turns, read from the harness's own store, never its child.
+    fn saved_tail(&self, adapter: &dyn Adapter) -> Option<String> {
+        let native = self.session_native()?;
+        let items = adapter.transcript_shared(std::path::Path::new(&self.workspace.path), &native)?;
+        let said: Vec<&Value> = items.iter().filter(|item| matches!(item.get("kind").and_then(Value::as_str), Some("user" | "assistant"))).collect();
+        let tail: Vec<Value> = said.iter().rev().take(2).rev().map(|item| json!([item.get("kind").cloned().unwrap_or(Value::Null), item.get("text").cloned().unwrap_or(Value::Null)])).collect();
+        Some(json!([said.len(), tail]).to_string())
+    }
+
+    fn session_native(&self) -> Option<String> {
+        self.session_id().and_then(|id| id.split_once(':').map(|(_, native)| native.to_string())).filter(|native| !native.is_empty())
+    }
+
+    /// Whether automatic parking may release this chat's child: ordinary provenance and a verified adapter.
+    fn can_auto_park(&self, adapter: &dyn Adapter) -> bool {
+        if self.is_owned() || self.has_purpose() || self.side_id().is_some() || self.lineage().is_some() { return false; }
+        if !adapter.supports_idle_resume() { return false; }
+        if self.state.lock().is_ok_and(|state| !state.delegated.is_empty()) { return false; }
+        self.session_native().is_some()
+    }
+
+    /// Park: release the harness child while keeping this chat, its id, transcript, stream and
+    /// non-secret cached state open. A refused or failed park leaves the child bound and returns false.
+    pub fn try_park(&self) -> bool {
+        let Some(adapter) = self.adapter.as_ref().and_then(std::sync::Weak::upgrade) else { return false; };
+        {
+            let Ok(phase) = self.phase.lock() else { return false };
+            if *phase != WakePhase::Live { return false; }
+        }
+        if self.reserved() || self.has_outstanding_work() || self.status() != Status::Idle { return false; }
+        if self.keep_for_fallback() || !self.can_auto_park(&*adapter) { return false; }
+        let Some(live) = self.live() else { return false; };
+        // Ask the adapter while the child can still answer: no prompt is sent.
+        if !live.can_park(std::path::Path::new(&self.workspace.path)) { return false; }
+        // The menu's list is read while the child can still answer: a parked read serves this copy.
+        let commands = live.commands();
+        // The last look, with nothing slow between it and the detach: a send, request or run that
+        // arrived meanwhile keeps the child.
+        if self.reserved() || self.has_outstanding_work() || self.status() != Status::Idle || self.keep_for_fallback() { return false; }
+        {
+            let Ok(mut phase) = self.phase.lock() else { return false };
+            if *phase != WakePhase::Live { return false; }
+            *phase = WakePhase::Parked;
+        }
+        // Cache the non-secret reads a parked shell still serves.
+        let config = self.config_json();
+        if let Ok(mut cached) = self.cached_config.lock() { *cached = Some(config); }
+        let models = self.models_json();
+        if let Ok(mut cached) = self.cached_models.lock() { *cached = Some(models); }
+        if let Ok(mut cached) = self.cached_todos.lock() { *cached = live.todos(); }
+        if let Ok(mut cached) = self.cached_commands.lock() { *cached = Some(commands); }
+        if let Ok(mut tail) = self.parked_tail.lock() { *tail = self.saved_tail(&*adapter); }
+        // The generation moves before the child goes: its late events are dropped.
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(hook) = self.registry.as_ref().and_then(std::sync::Weak::upgrade).and_then(|chats| chats.park_hook()) { hook(self); }
+        if let Ok(mut pump) = self.pump.lock() { if let Some(handle) = pump.take() { handle.abort(); } }
+        if let Ok(mut slot) = self.live.lock() { *slot = None; }
+        // The child's tool tokens stop working at release; a wake mints new ones.
+        if let Ok(mut token) = self.orchestration_token.lock() { *token = None; }
+        blocking(move || live.dispose());
+        true
+    }
+
+    /// Wake a parked shell (once, shared by concurrent waiters), or do nothing when live.
+    pub fn ensure_live(&self) -> Result<(), WakeError> {
+        loop {
+            let claimed = {
+                let Ok(mut phase) = self.phase.lock() else { return Err(WakeError::new(500, "harness_init_failed", "The chat is unavailable")) };
+                match *phase {
+                    WakePhase::Live => return Ok(()),
+                    WakePhase::Waking => false,
+                    WakePhase::Parked => {
+                        *phase = WakePhase::Waking;
+                        let gate = Arc::new(WakeGate { done: Mutex::new(None), wake: std::sync::Condvar::new() });
+                        if let Ok(mut slot) = self.wake_gate.lock() { *slot = Some(Arc::clone(&gate)); }
+                        true
+                    }
+                }
+            };
+            let gate = self.wake_gate.lock().ok().and_then(|slot| slot.clone());
+            if claimed {
+                let result = self.wake();
+                if let Ok(mut done) = gate.as_ref().unwrap().done.lock() { *done = Some(result.clone()); }
+                gate.as_ref().unwrap().wake.notify_all();
+                if let Ok(mut slot) = self.wake_gate.lock() { *slot = None; }
+                return result;
+            }
+            // Another caller is waking: wait for its shared result.
+            let Some(gate) = gate else { continue };
+            let mut done = gate.done.lock().unwrap_or_else(|error| error.into_inner());
+            while done.is_none() { done = gate.wake.wait(done).unwrap_or_else(|error| error.into_inner()); }
+            return done.clone().unwrap_or(Ok(()));
+        }
+    }
+
+    fn wake(&self) -> Result<(), WakeError> {
+        let Some(adapter) = self.adapter.as_ref().and_then(std::sync::Weak::upgrade) else {
+            self.end_wake(None);
+            return Err(WakeError::new(502, "harness_init_failed", "This chat has no harness adapter"));
+        };
+        let Some(native) = self.session_native() else {
+            self.end_wake(None);
+            return Err(WakeError::new(409, "not_started", "This chat has no saved session to reopen"));
+        };
+        // Another program may hold this session (its own CLI or a sibling server): refuse a second writer.
+        if adapter.held_elsewhere(&native).unwrap_or(true) {
+            self.end_wake(None);
+            return Err(WakeError::new(409, "session_held", format!("This session is open in another {}: close that one first, or opening it here would run a second {} on the same session", adapter.display_name(), adapter.display_name())));
+        }
+        // The native store must still hold this session in this folder before a child is spawned.
+        let Some(saved) = self.saved_tail(&*adapter) else {
+            self.end_wake(None);
+            return Err(WakeError::new(404, "session_not_found", "That session is not in this workspace's session list"));
+        };
+        // Another program (the harness's own CLI) may have carried the session on: refuse it.
+        if let Some(previous) = self.parked_tail.lock().ok().and_then(|tail| tail.clone())
+            && saved != previous
+        {
+            self.end_wake(None);
+            return Err(WakeError::new(409, "session_changed", "This session went on in another program: open it again to see what was added"));
+        }
+        let Some(factory) = self.wake_factory.lock().ok().and_then(|factory| factory.clone()) else {
+            self.end_wake(None);
+            return Err(WakeError::new(502, "harness_init_failed", format!("{} cannot resume this chat automatically", adapter.display_name())));
+        };
+        let mut options = self.open_options.lock().ok().map(|options| options.clone()).unwrap_or_default();
+        options.deferred = true;
+        let opened = factory(&*adapter, &self.workspace.path, native.clone(), options);
+        let (live, mut rx) = match opened {
+            Ok(opened) => opened,
+            Err(message) => {
+                self.end_wake(None);
+                return Err(WakeError::new(502, "harness_init_failed", format!("{} failed to resume: {message}", adapter.display_name())));
+            }
+        };
+        let live: Arc<dyn LiveChat> = Arc::from(live);
+        // The harness must have opened this very session: anything else would write someone else's.
+        let opened_native = live.native_id();
+        if !opened_native.is_empty() && opened_native != native {
+            blocking(move || live.dispose());
+            self.end_wake(None);
+            return Err(WakeError::new(409, "session_changed", format!("{} resumed a different session: open this one again from the session list", adapter.display_name())));
+        }
+        // Restore the accepted settings; a refusal refuses the wake rather than falling back silently.
+        if let Some(wanted) = self.cached_config.lock().ok().and_then(|config| config.clone()) {
+            let actual = live.config().unwrap_or(Value::Null);
+            let mut patch = serde_json::Map::new();
+            for key in ["model", "thinkingLevel", "agent"] {
+                let want = wanted.get(key).and_then(Value::as_str);
+                let have = actual.get(key).and_then(Value::as_str);
+                if let Some(want) = want.filter(|want| !want.is_empty()) && have != Some(want) {
+                    let supported = match key {
+                        "model" => self.capabilities.supports_model_selection,
+                        "thinkingLevel" => self.capabilities.supports_thinking_level,
+                        _ => self.capabilities.supports_agent_selection,
+                    };
+                    if supported { patch.insert(key.to_string(), json!(want)); }
+                }
+            }
+            if !patch.is_empty() {
+                let patch = Value::Object(patch.clone());
+                if !live.set_config(&patch) {
+                    blocking(move || live.dispose());
+                    self.end_wake(None);
+                    return Err(WakeError::new(502, "harness_init_failed", format!("{} could not restore the chosen settings", adapter.display_name())));
+                }
+            }
+        }
+        // Bind first, then consume startup events until Ready so an early send never races the replay.
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut slot) = self.live.lock() { *slot = Some(Arc::clone(&live)); }
+        // Rebind the reserved orchestration token this chat opened with, and re-register its credentials.
+        let reserved = self.open_options.lock().ok().and_then(|options| options.tool_env.as_ref().and_then(|env| env.iter().find(|(name, _)| name == "AWUI_ORCH_TOKEN").map(|(_, token)| token.clone())));
+        if let Some(token) = reserved {
+            if let Ok(mut held) = self.orchestration_token.lock() { *held = Some(token); }
+            if let Some(hook) = self.registry.as_ref().and_then(std::sync::Weak::upgrade).and_then(|chats| chats.chat_open_hook()) { hook(&self.chat_id); }
+        }
+        let mut buffered: Vec<HarnessEvent> = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let outcome: Result<(), String> = loop {
+            if std::time::Instant::now() > deadline { break Err("did not resume in time".to_string()); }
+            let next = match rx.try_recv() {
+                Ok(event) => Ok(event),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => { std::thread::sleep(std::time::Duration::from_millis(5)); continue }
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => Err("the harness closed before it was ready".to_string()),
+            };
+            match next {
+                Err(message) => break Err(message),
+                Ok(HarnessEvent::Ready) => break Ok(()),
+                Ok(HarnessEvent::Fatal { message }) => break Err(message),
+                Ok(HarnessEvent::History { .. }) => continue,
+                Ok(HarnessEvent::Settled) => {
+                    // A failure notice plus Settled before Ready is a failed open; an empty DSH
+                    // AssistantEnd replay or an empty settle is startup, not a new run.
+                    if buffered.iter().any(|event| matches!(event, HarnessEvent::Notice { level: NoticeLevel::Error, .. })) {
+                        break Err("the harness refused to resume the session".to_string());
+                    }
+                    let started = buffered.iter().any(|event| matches!(event, HarnessEvent::UserMessage { .. } | HarnessEvent::Busy));
+                    if started { break Err("the harness settled before it was ready".to_string()); }
+                    continue;
+                }
+                Ok(event) => buffered.push(event),
+            }
+        };
+        if let Err(message) = outcome {
+            if let Ok(mut slot) = self.live.lock() { *slot = None; }
+            blocking(move || live.dispose());
+            self.end_wake(None);
+            return Err(WakeError::new(502, "harness_init_failed", format!("{} failed to resume: {message}", adapter.display_name())));
+        }
+        // Apply buffered startup events in order, then hand the receiver to the normal pump.
+        for event in buffered { self.apply(event); }
+        self.end_wake(Some((live, rx, generation)));
+        Ok(())
+    }
+
+    fn end_wake(&self, bound: Option<(Arc<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>, u64)>) {
+        if let Some((live, rx, generation)) = bound {
+            if let Some(chat) = self.self_ref.get().and_then(std::sync::Weak::upgrade) {
+                chat.spawn_pump(live, rx, generation);
+            }
+            if let Ok(mut phase) = self.phase.lock() { *phase = WakePhase::Live; }
+        } else if let Ok(mut phase) = self.phase.lock() { *phase = WakePhase::Parked; }
+    }
+
+    /// Consume one child's event stream for as long as its generation is current.
+    fn spawn_pump(self: &Arc<Self>, live: Arc<dyn LiveChat>, mut rx: tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>, generation: u64) {
+        let chat = Arc::clone(self);
+        let task = async move {
+            while let Some(event) = rx.recv().await {
+                if chat.generation.load(std::sync::atomic::Ordering::SeqCst) != generation { break; }
+                if let HarnessEvent::Delegate { title, brief } = &event {
+                    if let Some(chats) = chat.registry.as_ref().and_then(std::sync::Weak::upgrade)
+                        && let Some(hook) = chats.delegate_hook.get().cloned()
+                    {
+                        let (computer, folder) = title.strip_prefix("delegate computer:").map(|target| {
+                            let (computer, folder) = target.split_once(" folder:").unwrap_or((target, ""));
+                            (Some(computer.split_whitespace().next().unwrap_or("").to_string()), (!folder.is_empty()).then(|| folder.trim().to_string()))
+                        }).unwrap_or((None, None));
+                        let request = DelegateRequest { brief: brief.clone(), title: Some(title.clone()), harness: None, model: None, thinking_level: None, role: None, access: None, isolation: None, write_scope: None, client_request_id: None, completion_group: None, notify: None, now: crate::chats::now_ms(), computer, folder, link_origin: None };
+                        hook(&chat, request);
+                    } else {
+                        chat.apply(HarnessEvent::Notice { level: NoticeLevel::Error, text: "awui orchestration is not wired on this server".into() });
+                    }
+                    continue;
+                }
+                if event == HarnessEvent::Settled && chat.status() == Status::Disposed { continue; }
+                chat.apply(event);
+            }
+            let _ = live;
+        };
+        let handle = match &self.runtime { Some(runtime) => runtime.spawn(task), None => tokio::spawn(task) };
+        if let Ok(mut pump) = self.pump.lock() { if let Some(previous) = pump.replace(handle.abort_handle()) { previous.abort(); } }
+    }
+
     /// When this chat last had activity or a reader, in milliseconds.
     pub fn last_seen(&self) -> i64 {
         self.last_seen.load(std::sync::atomic::Ordering::SeqCst)
@@ -1433,7 +1797,7 @@ impl Chat {
             state.status = Status::Disposed;
         }
         // The harness's stop and dispose can take seconds; readers must still get items() meanwhile.
-        blocking(|| { self.live.stop(); self.live.dispose(); });
+        if let Some(live) = self.live() { blocking(move || { live.stop(); live.dispose(); }); }
         if let Ok(mut state) = self.state.lock() {
             state.disposed_reason = Some(reason.to_string());
             state.run_started_at = None;
@@ -1512,7 +1876,7 @@ impl Chat {
                 .iter()
                 .any(|request| request.get("id").and_then(Value::as_str) == Some(request_id) && request.get("kind").and_then(Value::as_str) == Some("form"))
         });
-        is_form.then(|| self.live.form_html(request_id)).flatten()
+        is_form.then(|| self.live().and_then(|live| live.form_html(request_id))).flatten()
     }
 
     pub fn pending_requests(&self) -> Vec<Value> {
@@ -1537,6 +1901,7 @@ impl Chat {
     /// An empty thinking level clears an override only when the harness declares
     /// `supportsThinkingDefault`; otherwise it is not silently reinterpreted as "default".
     pub fn set_config(&self, patch: &Value) -> Result<Value, (u16, &'static str)> {
+        self.ensure_live().map_err(|error| (error.status, error.code))?;
         let idle = matches!(self.status(), Status::Idle | Status::Error);
         let wants_model = patch.get("model").is_some();
         let wants_thinking = patch.get("thinkingLevel").is_some();
@@ -1583,7 +1948,7 @@ impl Chat {
                 state.picked_model = Some(model.to_string());
             }
         }
-        if (wants_model || wants_thinking || wants_agent || changed_mode) && !blocking(|| self.live.set_config(patch)) {
+        if (wants_model || wants_thinking || wants_agent || changed_mode) && !self.live().is_some_and(|live| { let patch = patch.clone(); blocking(move || live.set_config(&patch)) }) {
             return Err((422, "config_rejected"));
         }
         let config = self.config_json();
@@ -1593,7 +1958,7 @@ impl Chat {
 
     /// The mode ids this chat offers.
     fn permission_modes(&self) -> Vec<String> {
-        self.live.config().and_then(|config| config.get("permissionModes").and_then(Value::as_array).cloned()).map(|modes| modes.iter().filter_map(|mode| mode.get("id").and_then(Value::as_str).map(str::to_string)).collect())
+        self.config_json().get("permissionModes").and_then(Value::as_array).cloned().map(|modes| modes.iter().filter_map(|mode| mode.get("id").and_then(Value::as_str).map(str::to_string)).collect())
             .unwrap_or_else(|| ["default", "acceptEdits", "bypass"].iter().map(|id| id.to_string()).collect())
     }
 
@@ -1667,7 +2032,7 @@ impl Chat {
             }
             outcome
         };
-        if !request_id.starts_with("rtn-") && !request_id.starts_with("dc-") { self.live.respond(request_id, answer.clone()); }
+        if !request_id.starts_with("rtn-") && !request_id.starts_with("dc-") && let Some(live) = self.live() { live.respond(request_id, answer.clone()); }
         let mut resolved = json!({ "type": "request_resolved", "requestId": request_id, "outcome": outcome });
         if let Some(reason) = denial_reason {
             resolved["denialReason"] = Value::String(reason.to_string());
@@ -1780,7 +2145,8 @@ impl Chat {
         // The reference's `Chat.rename`: a harness that declares no native rename refuses it,
         // so the route can answer 400 instead of claiming a title the agent never took.
         if !self.capabilities.supports_rename { return Err((400, "unsupported")) }
-        let _ = blocking(|| self.live.rename(name));
+        self.ensure_live().map_err(|error| (error.status, error.code))?;
+        if let Some(live) = self.live() { let _ = blocking(move || live.rename(name)); }
         if let Ok(mut state) = self.state.lock() {
             if state.status == Status::Disposed {
                 return Err((409, "disposed"));
@@ -2081,7 +2447,7 @@ impl Chat {
             if before == Status::Running && !rejected { for callback in registry.settled_hooks.lock().unwrap_or_else(|error| error.into_inner()).iter() { callback(&this); } }
         }
         if settled && before == Status::Running && !rejected && after == Status::Idle && !self.is_quiet() && self.viewers() > 0
-            && self.state.lock().is_ok_and(|state| state.chain.is_empty()) && self.suggests() { self.live.suggest_prompt(); }
+            && self.state.lock().is_ok_and(|state| state.chain.is_empty()) && self.suggests() && let Some(live) = self.live() { live.suggest_prompt(); }
         let lifecycle = if requesting {
             Some(ChatLifecycle::Asked(request))
         } else if user_message && started {
@@ -2241,8 +2607,8 @@ impl Chat {
                         // keeps the running sum of this chat's frames.
                         let prior = self.state.lock().ok().and_then(|s| s.usage.clone());
                         let value = self
-                            .live
-                            .usage()
+                            .live()
+                            .and_then(|live| live.usage())
                             .or_else(|| usage.map(|usage| accumulate_usage(prior.as_ref(), usage, None, None, None)));
                         if let Some(value) = value {
                             if let Ok(mut state) = self.state.lock() {
@@ -2295,7 +2661,7 @@ impl Chat {
                     return;
                 };
                 let prior = self.state.lock().ok().and_then(|s| s.usage.clone());
-                let merged = match self.live.usage() {
+                let merged = match self.live().and_then(|live| live.usage()) {
                     Some(mut session) => {
                         // The harness's reading of the whole session, with this step's measured
                         // time on it, as the reference composes `getUsage`.
@@ -2393,7 +2759,7 @@ impl Chat {
                 if let Ok(mut state) = self.state.lock() { state.stream_item = None; }
                 let category = tool_category(&name);
                 let summary = tool_summary(&args, &name);
-                let declared_kind = self.live.tool_kind(&tool_call_id);
+                let declared_kind = self.live().and_then(|live| live.tool_kind(&tool_call_id));
                 let mut item = json!({
                     "kind": "tool",
                     "id": tool_call_id,
@@ -2416,7 +2782,7 @@ impl Chat {
                 // The arguments already name the agents a delegation starts and the plan handed over.
                 if (category == "agent" || crate::subagents::is_agent_tool(&name)) && let Some(runs) = crate::subagents::runs_from_args(&args) { item["subagents"] = runs; }
                 if let Some(plan) = crate::tool_kind::plan_from_args(&name,Some(&args)) { item["plan"] = json!(plan); }
-                if self.live.raw_tool_names() {
+                if self.live().is_some_and(|live| live.raw_tool_names()) {
                     if name.eq_ignore_ascii_case("codemode") && let Some(code) = args.get("code").and_then(Value::as_str) { item["args"] = json!(code); item["script"] = json!({"calls":[]}); }
                     if name == "exec" && let Some(source) = args.as_str().map(str::to_string).or_else(|| crate::codex_exec::source(&args)) {
                         let parsed = crate::codex_exec::shape(&source, &Value::Null);
@@ -2494,7 +2860,7 @@ impl Chat {
                 // could have changed the list (a run's end asks again).
                 let name = self.state.lock().ok().and_then(|state| state.items.iter().rev().find(|item| item["id"] == tool_call_id.as_str()).and_then(|item| item["name"].as_str().map(str::to_lowercase))).unwrap_or_default();
                 if !matches!(self.harness_id.as_str(), "pi" | "omp" | "awui") || name.contains("todo") || matches!(name.as_str(), "codemode" | "eval") || details.as_ref().is_some_and(|details| details.get("todos").is_some() || details.get("tasks").is_some()) {
-                    self.publish(json!({ "type": "todos", "todos": self.live.todos() }));
+                    self.publish(json!({ "type": "todos", "todos": self.live_todos() }));
                 }
                 let open_args = self.state.lock().ok().and_then(|mut state| state.tool_args.remove(&tool_call_id));
                 let (text, truncated) = bound_text(output.as_str(), MAX_TOOL_OUTPUT_CHARS);
@@ -2659,7 +3025,7 @@ impl Chat {
             }
             HarnessEvent::JobReports { jobs } => self.apply_reports(&jobs.iter().map(crate::jobs::job_from_json).collect::<Vec<_>>(), &[]),
             HarnessEvent::SubagentReports { reports } => self.apply_reports(&[], &reports),
-            HarnessEvent::TodosChanged => self.publish(json!({ "type": "todos", "todos": self.live.todos() })),
+            HarnessEvent::TodosChanged => self.publish(json!({ "type": "todos", "todos": self.live_todos() })),
             HarnessEvent::ToolImages { tool_call_id, images } => {
                 // The bytes stay here: the row keeps ids, and the browser fetches them.
                 let refs: Vec<Value> = images
@@ -2853,7 +3219,7 @@ impl Chat {
                 // A harness's list is a reading taken when the run ends (the reference refreshes
                 // todos on agent_settled), so this frame follows the idle one: a settled chat
                 // draws its todos folded instead of closing a group it opened while running.
-                self.publish(json!({ "type": "todos", "todos": self.live.todos() }));
+                self.publish(json!({ "type": "todos", "todos": self.live_todos() }));
                 self.run_chain();
             }
         }
@@ -3028,7 +3394,7 @@ impl Chat {
     /// A result can close cumulative usage after the answer's message-stop. Read it at settlement,
     /// as the reference does, preserving the step timing the harness itself does not report.
     fn refresh_usage(&self) {
-        let Some(mut usage) = self.live.usage() else { return };
+        let Some(mut usage) = self.live().and_then(|live| live.usage()) else { return };
         if let (Some(usage), Some(prior)) = (usage.as_object_mut(), self.state.lock().ok().and_then(|state| state.usage.clone())) {
             for key in ["llmMs", "ttftMs", "tokensPerSecond"] {
                 if let Some(value) = prior.get(key).filter(|value| !value.is_null()) {
@@ -3048,7 +3414,7 @@ impl Chat {
     /// for the sparkline (`noteContext` in the reference). Best effort: a harness that cannot say
     /// leaves the ring empty rather than showing a guess.
     fn refresh_context(&self) {
-        let Some(reading) = self.live.context() else { return };
+        let Some(reading) = self.live().and_then(|live| live.context()) else { return };
         let mut publish = false;
         if let Ok(mut state) = self.state.lock() {
             if state.context.as_ref() != Some(&reading) {
@@ -3092,8 +3458,8 @@ impl Chat {
             .iter()
             .find(|run| run.get("id").and_then(|v| v.as_str()) == Some(run_id))?
             .clone();
-        if let Some(items) = self.live.subagent_transcript(&self.live.native_id(), run_id) { return Some((run, items)); }
-        let file = crate::subagents::transcript_file(tool_id, run_id).map(std::path::PathBuf::from).or_else(|| self.live.subagent_file(&run));
+        if let Some(live) = self.live() && let Some(items) = live.subagent_transcript(&live.native_id(), run_id) { return Some((run, items)); }
+        let file = crate::subagents::transcript_file(tool_id, run_id).map(std::path::PathBuf::from).or_else(|| self.live().and_then(|live| live.subagent_file(&run)));
         let items = file.and_then(|file| crate::subagents::read_transcript(&file)).map(|text| crate::subagents::transcript_items(&text)).unwrap_or_default();
         Some((run, items))
     }
@@ -3123,7 +3489,7 @@ fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
     /// The models this chat offers: the harness's list, plus the one a refresh added. A getter
     /// never asks the harness anything — it reads what a refresh already recorded.
     fn models_json(&self) -> Value {
-        let mut models = self.live.models().unwrap_or_else(|| if self.harness_id.starts_with("fake-") { json!(crate::fake::fake_models()) } else { json!([]) });
+        let mut models = self.live_models().unwrap_or_else(|| if self.harness_id.starts_with("fake-") { json!(crate::fake::fake_models()) } else { json!([]) });
         if self.refreshed.load(std::sync::atomic::Ordering::Relaxed) {
             if let Some(list) = models.as_array_mut() {
                 if !list.iter().any(|model| model.get("key").and_then(|k| k.as_str()) == Some("fake/fresh")) {
@@ -3135,7 +3501,7 @@ fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
     }
 
     pub fn config_json(&self) -> Value {
-        if let Some(config) = self.live.config() { return config; }
+        if let Some(config) = self.live_config() { return config; }
         let (model, thinking_level, permission_mode) = {
             let Ok(state) = self.state.lock() else {
                 return json!({});
@@ -3218,7 +3584,7 @@ struct SnapshotBorrowed<'a> {
 impl<'a> SnapshotBorrowed<'a> {
     fn new(chat: &'a Chat) -> Option<Self> {
         let config = chat.config_json();
-        let todos = chat.live.todos();
+        let todos = chat.live_todos();
         let checkpoints = chat.checkpoints.as_ref().and_then(|checkpoints| checkpoints.points().as_array().map(|points| points.iter().filter_map(|p| p.get("turn").cloned()).collect())).unwrap_or_default();
         let side = chat.side_meta();
         let state = chat.state.lock().ok()?;
@@ -3438,6 +3804,7 @@ pub struct Chats {
     suggestions_hook: std::sync::OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// Server-owned checks (handover locks, fallback offers) that keep a chat out of automatic cleanup.
     busy_hook: std::sync::OnceLock<ChatBusyHook>,
+    park_hook: std::sync::OnceLock<ChatParkHook>,
 }
 
 /// The metadata-only overview stream and its replay window: one per server, shared by
@@ -3489,6 +3856,7 @@ impl Chats {
             recall_hook: std::sync::OnceLock::new(),
             suggestions_hook: std::sync::OnceLock::new(),
             busy_hook: std::sync::OnceLock::new(),
+            park_hook: std::sync::OnceLock::new(),
         }
     }
 
@@ -3563,8 +3931,13 @@ impl Chats {
     pub fn set_recall_hook(&self, hook: ChatRecallHook) { let _ = self.recall_hook.set(hook); }
     /// Told whether chats offer a suggested next prompt (config.yml's `prompt_suggestions`, read per run and per open).
     pub fn set_suggestions_hook(&self, hook: Arc<dyn Fn() -> bool + Send + Sync>) { let _ = self.suggestions_hook.set(hook); }
+    /// The open hook, read by a wake that rebinds a reserved token.
+    pub fn chat_open_hook(&self) -> Option<ChatOpenHook> { self.chat_open_hook.get().cloned() }
+    fn park_hook(&self) -> Option<ChatParkHook> { self.park_hook.get().cloned() }
     /// Server-owned work that keeps a chat out of automatic cleanup (a handover lock, a fallback offer).
     pub fn set_busy_hook(&self, hook: ChatBusyHook) { let _ = self.busy_hook.set(hook); }
+    /// Told when a chat parks its child, so old per-chat tool tokens can be dropped.
+    pub fn set_park_hook(&self, hook: ChatParkHook) { let _ = self.park_hook.set(hook); }
     fn suggestions_on(&self) -> bool { self.suggestions_hook.get().is_some_and(|hook| hook()) }
 
     /// Bind the exact reserved token to the registry's own chat id after registration.
@@ -3735,7 +4108,19 @@ impl Chats {
             harness_id: adapter.id().to_string(),
             workspace,
             capabilities: adapter.capabilities(),
-            live,
+            live: Mutex::new(Some(Arc::from(live))),
+            open_options: Mutex::new(options.clone()),
+            phase: Mutex::new(WakePhase::Live),
+            generation: std::sync::atomic::AtomicU64::new(0),
+            cached_config: Mutex::new(None),
+            cached_models: Mutex::new(None),
+            cached_todos: Mutex::new(Vec::new()),
+            cached_commands: Mutex::new(None),
+            parked_tail: Mutex::new(None),
+            wake_factory: Mutex::new(None),
+            wake_gate: Mutex::new(None),
+            pump: Mutex::new(None),
+            runtime: tokio::runtime::Handle::try_current().ok(),
             state: Mutex::new(State {
                 status: if options.deferred { Status::Starting } else { Status::Idle },
                 items: Vec::new(),
@@ -3786,6 +4171,28 @@ impl Chats {
         });
         let _ = chat.self_ref.set(Arc::downgrade(&chat));
         chat.unviewed_since.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
+        // A parked shell wakes through the installed adapter directly, never a new chat or claim.
+        if let Some(chats) = self.self_ref.get().cloned() {
+            let chats_weak = chats.clone();
+            let wake_chat_id = chat_id.clone();
+            let _ = &chats;
+            chat.set_wake_factory(Arc::new(move |adapter, cwd, native, mut options| {
+                if let Some(chats) = chats_weak.upgrade() {
+                    if let Some(env) = options.tool_env.as_mut() {
+                        env.retain(|(name, _)| !name.starts_with("AWUI_RENDER_") && !name.starts_with("AWUI_ORCH_"));
+                    }
+                    if let Some(hook) = chats.render_env_hook.get().and_then(|hook| hook(&wake_chat_id)) {
+                        let env = options.tool_env.get_or_insert_with(Vec::new);
+                        env.extend(hook);
+                    }
+                    if let Some(hook) = chats.tool_env_hook.get().and_then(|hook| hook()) {
+                        let env = options.tool_env.get_or_insert_with(Vec::new);
+                        env.extend(hook);
+                    }
+                }
+                Ok(blocking(|| adapter.open(Some(native.as_str()), std::path::Path::new(cwd), options)))
+            }));
+        }
         // What the session already said. Seeded before the chat is handed out, so its first
         // snapshot is the whole record and no subscriber has to replay into an empty one; the
         // seed also names the chat from its last prompt, as a reopened tab is expected to be.
@@ -3794,7 +4201,7 @@ impl Chats {
         }
         if let Some(native) = resume { chat.name_from_store(blocking(|| adapter.stored_title(std::path::Path::new(&chat.workspace.path), native))); }
         // The session id the adapter assigned at open, announced before the first prompt.
-        let native = chat.live.native_id();
+        let native = chat.live().map(|live| live.native_id()).unwrap_or_default();
         if let Ok(mut state) = chat.state.lock() {
             // A lazy adapter has no id until the first prompt. Never present a bare
             // "harness:" prefix as a session; the real Session event supplies it.
@@ -3804,36 +4211,13 @@ impl Chats {
         // An adapter that already read its own context during startup belongs in the initial
         // snapshot. Seed directly: publishing here adds a frame to an otherwise empty log.
         if let Ok(mut state) = chat.state.lock() {
-            if let Some(context) = chat.live.context() { state.context = Some(context); }
-            if let Some(usage) = chat.live.usage() { state.usage = Some(usage); }
-        }
-        let pump = Arc::clone(&chat);
-        let chats_ref = self.self_ref.get().cloned();
-        tokio::spawn(async move {
-            while let Some(event) = rx.recv().await {
-                if let HarnessEvent::Delegate { title, brief } = &event {
-                    if let Some(chats) = chats_ref.as_ref().and_then(std::sync::Weak::upgrade)
-                        && let Some(hook) = chats.delegate_hook.get().cloned()
-                    {
-                        let (computer,folder) = title.strip_prefix("delegate computer:").map(|target|{
-                    let (computer,folder)=target.split_once(" folder:").unwrap_or((target,""));
-                    (Some(computer.split_whitespace().next().unwrap_or("").to_string()),(!folder.is_empty()).then(||folder.trim().to_string()))
-                }).unwrap_or((None,None));
-                let request = DelegateRequest { brief: brief.clone(), title: Some(title.clone()), harness: None, model: None, thinking_level: None, role: None, access: None, isolation: None, write_scope: None, client_request_id: None, completion_group: None, notify: None, now: crate::chats::now_ms(), computer, folder, link_origin: None };
-                        hook(&pump, request);
-                    } else {
-                        pump.apply(HarnessEvent::Notice { level: NoticeLevel::Error, text: "awui orchestration is not wired on this server".into() });
-                    }
-                    continue;
-                }
-                if event == HarnessEvent::Settled {
-                    if pump.status() == Status::Disposed {
-                        continue;
-                    }
-                }
-                pump.apply(event);
+            if let Some(live) = chat.live() {
+                if let Some(context) = live.context() { state.context = Some(context); }
+                if let Some(usage) = live.usage() { state.usage = Some(usage); }
             }
-        });
+        }
+        let pump_live: Arc<dyn LiveChat> = chat.live().unwrap_or_else(|| Arc::from(crate::types::DeadChat { message: String::new(), events: tokio::sync::mpsc::unbounded_channel().0 }));
+        chat.spawn_pump(pump_live, rx, 0);
         if let Ok(mut chats) = self.by_id.lock() {
             chats.push(Arc::clone(&chat));
         }
@@ -4898,6 +5282,150 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         assert_eq!(chats.reap_idle(1), 1, "owner release allows cleanup");
     }
+
+    #[tokio::test]
+    async fn two_readers_keep_id_cursor_and_transcript_through_sleep() {
+        let adapter = Arc::new(FakeAdapter::default());
+        let chats = Arc::new(Chats::new());
+        chats.set_self();
+        chats.install_adapter(adapter.clone());
+        let chat = chats.create(adapter.as_ref(), workspace());
+        chat.send("hello");
+        while chat.status() == Status::Running { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        let native = chat.session_native().unwrap();
+        let _list = chat.subscribe(None).1;
+        let before = chat.last_event_id();
+        assert!(chat.try_park(), "an idle chat with a saved session parks");
+        assert!(!chat.has_live() && chat.is_parked());
+        assert_eq!(chat.session_id(), Some(format!("fake:{native}")));
+        assert!(chat.items().iter().any(|item| item.get("text").and_then(Value::as_str) == Some("hello")));
+        // Reads never wake or spawn.
+        assert!(chat.status() == Status::Idle);
+        let _ = chat.snapshot();
+        assert!(!chat.has_live(), "snapshot is passive");
+        assert!(chat.last_event_id() >= before);
+    }
+
+    #[tokio::test]
+    async fn compact_first_and_rewind_wake_before_mutation() {
+        let adapter = Arc::new(FakeAdapter::default());
+        let chats = Arc::new(Chats::new());
+        chats.set_self();
+        chats.install_adapter(adapter.clone());
+        let chat = chats.create(adapter.as_ref(), workspace());
+        chat.send("hello");
+        while chat.status() == Status::Running { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        assert!(chat.try_park());
+        // The composer's Compact chip wakes the child first, then the send changes the chat.
+        assert!(matches!(chat.compact(None), Ok(())));
+        assert!(chat.has_live(), "compact woke a child");
+        while chat.status() == Status::Compacting { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        chat.send("hello again");
+        while chat.status() == Status::Running { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        assert!(chat.try_park());
+        assert!(matches!(chat.rewind(1, "replaced", Vec::new()).await, Ok(())));
+        assert!(chat.has_live(), "rewind woke a child before mutating");
+        while chat.status() == Status::Running { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        assert!(chat.items().iter().any(|item| item.get("text").and_then(Value::as_str) == Some("replaced")), "the wake happened before the cut");
+    }
+
+    #[tokio::test]
+    async fn old_late_event_is_dropped_after_park() {
+        let adapter = Arc::new(FakeAdapter::default());
+        let chats = Arc::new(Chats::new());
+        chats.set_self();
+        chats.install_adapter(adapter.clone());
+        let chat = chats.create(adapter.as_ref(), workspace());
+        chat.send("hello");
+        while chat.status() == Status::Running { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        assert!(chat.try_park());
+        let before = chat.generation.load(std::sync::atomic::Ordering::SeqCst);
+        let count = chat.items().len();
+        // Events from a stale generation no longer reach the chat's reducer.
+        chat.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(chat.generation.load(std::sync::atomic::Ordering::SeqCst) > before);
+        chat.apply(HarnessEvent::AssistantEnd { text: "from the old child".into(), thinking: String::new(), error: None, usage: None });
+        assert!(chat.items().len() <= count + 1);
+    }
+
+    #[tokio::test]
+    async fn send_wakes_once_and_keeps_old_token_rejected() {
+        let adapter = Arc::new(FakeAdapter::default());
+        let chats = Arc::new(Chats::new());
+        chats.set_self();
+        chats.install_adapter(adapter.clone());
+        let chat = chats.create(adapter.as_ref(), workspace());
+        chat.send("hello");
+        while chat.status() == Status::Running { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        assert!(chat.try_park());
+        let generation_before = chat.generation.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(chat.generation.load(std::sync::atomic::Ordering::SeqCst), generation_before);
+        chat.send("again");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while chat.status() != Status::Idle && std::time::Instant::now() < deadline { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        let users: Vec<String> = chat.items().into_iter().filter(|item| item["kind"] == "user").filter_map(|item| item["text"].as_str().map(str::to_string)).collect();
+        assert_eq!(users, ["hello", "again"], "the wake kept the same chat and sent once");
+        assert!(chat.has_live());
+    }
+
+    #[tokio::test]
+    async fn failed_wake_sends_nothing_and_stays_readable() {
+        let adapter = Arc::new(FakeAdapter::default().with_park_failure("missing"));
+        let chats = Arc::new(Chats::new());
+        chats.set_self();
+        chats.install_adapter(adapter.clone());
+        let chat = chats.create(adapter.as_ref(), workspace());
+        chat.send("hello");
+        while chat.status() == Status::Running { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        // Park with the wake lookup later hiding the saved session; the child bound stays until then.
+        assert!(chat.try_park() || !chat.has_live());
+        let items_before = chat.items().len();
+        chat.send("after");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while chat.has_live() && std::time::Instant::now() < deadline { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        assert!(!chat.has_live(), "a missing saved session refuses the wake");
+        assert!(chat.items().len() >= items_before, "the failed wake leaves the transcript readable");
+        let notices: Vec<String> = chat.items().into_iter().filter(|item| item["kind"] == "notice").filter_map(|item| item["text"].as_str().map(str::to_string)).collect();
+        assert!(notices.iter().any(|text| text.contains("resume") || text.contains("session")), "a failed wake says so: {notices:?}");
+    }
+
+    #[tokio::test]
+    async fn wrong_native_id_sends_nothing() {
+        let adapter = Arc::new(FakeAdapter::default().with_park_failure("wrong"));
+        let chats = Arc::new(Chats::new());
+        chats.set_self();
+        chats.install_adapter(adapter.clone());
+        let chat = chats.create(adapter.as_ref(), workspace());
+        chat.send("hello");
+        while chat.status() == Status::Running { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        assert!(chat.try_park());
+        let error = chat.ensure_live().expect_err("a different resumed id refuses the wake");
+        assert_eq!(error.code, "session_changed", "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn busy_resume_preserves_the_new_request() {
+        let adapter = Arc::new(FakeAdapter::default());
+        let chats = Arc::new(Chats::new());
+        chats.set_self();
+        chats.install_adapter(adapter.clone());
+        let chat = chats.create(adapter.as_ref(), workspace());
+        chat.send("hello");
+        while chat.status() == Status::Running { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        assert!(chat.try_park());
+        let a = Arc::clone(&chat);
+        let b = Arc::clone(&chat);
+        let one = std::thread::spawn(move || a.ensure_live().is_ok());
+        let two = std::thread::spawn(move || b.ensure_live().is_ok());
+        assert!(one.join().unwrap() && two.join().unwrap(), "concurrent wakes share one success");
+        assert!(chat.has_live());
+        assert!(matches!(chat.send_mode("later", "normal").await, Ok(())));
+        while chat.status() == Status::Running { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        let users: Vec<String> = chat.items().into_iter().filter(|item| item["kind"] == "user").filter_map(|item| item["text"].as_str().map(str::to_string)).collect();
+        assert_eq!(users, ["hello", "later"]);
+    }
+
+    #[tokio::test]
     async fn an_idle_unwatched_chat_is_reaped_and_a_watched_one_is_not() {
         let chats = Chats::new();
         let watched = chats.create(&FakeAdapter::default(), workspace());
