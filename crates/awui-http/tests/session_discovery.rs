@@ -671,3 +671,70 @@ async fn concurrent_list_reads_share_one_store_walk_and_a_change_is_seen_next() 
     assert_eq!(row["pinned"], true, "a mark change shows on the very next GET");
     assert!(app.probe.walks.load(std::sync::atomic::Ordering::SeqCst) >= 2, "a change forces a fresh walk");
 }
+
+/// A real harness file: the search and preview cache a transcript keyed on its size and mtime,
+/// so an edited session is read again and shows its new words on the next request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edited_harness_session_file_is_read_again() {
+    let root = Temporary::new("awui-edit-re-read");
+    for dir in ["project", "home", "state"] {
+        std::fs::create_dir_all(root.0.join(dir)).unwrap();
+    }
+    let env = Env::from_pairs(&[
+        ("HOME", root.0.join("home").to_str().unwrap()),
+        ("AWUI_CONFIG_DIR", ""),
+        ("AWUI_STATE_DIR", root.0.join("state").to_str().unwrap()),
+        ("WORKSPACE_ROOTS", root.0.to_str().unwrap()),
+        ("AWUI_HERDR", "0"),
+    ]);
+    let config = load_config(&env, None).unwrap();
+    let (workspaces, _) = Workspaces::create(std::slice::from_ref(&root.0), root.0.join("home")).await;
+    let project = root.0.join("project");
+    let adapter = Arc::new(awui_harness::pi::PiAdapter::with_launch("pi", Some(&awui_core::user_config::LaunchSetting {
+        command: None,
+        args: Vec::new(),
+        env: awui_core::user_config::EnvMap(vec![("PI_CODING_AGENT_DIR".into(), root.0.join("home/agent").to_string_lossy().to_string())]),
+    })));
+    let bucket = root.0.join("home/agent/sessions").join(awui_harness::pi_sessions::sessions_dir_name(&project.to_string_lossy()));
+    std::fs::create_dir_all(&bucket).unwrap();
+    let file = bucket.join("2026-12-06T10-00-00-000Z_native-edit.jsonl");
+    let write = |prompt: &str| std::fs::write(&file, [
+        json!({"type":"session","id":"native-edit","cwd":project.to_string_lossy(),"timestamp":"2026-12-06T10:00:00.000Z"}).to_string(),
+        json!({"type":"message","id":"u","parentId":null,"timestamp":"2026-12-06T10:00:01.000Z","message":{"role":"user","content":prompt}}).to_string(),
+        json!({"type":"message","id":"a","parentId":"u","timestamp":"2026-12-06T10:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}).to_string(),
+    ].join("\n")).unwrap();
+    write("firstword prompt");
+    let chats = Arc::new(Chats::new()); chats.set_self();
+    let runner = || awui_core::github::Runner::new("gh", "git");
+    let options = AppOptions {
+        config: config.clone(), web: WebAssets::default(), secret: vec![7; 32], password: None, user_config: None, env, version: "test".into(),
+        terminals: Arc::new(Terminals::new()), workspaces: Arc::new(workspaces), chats,
+        harnesses: vec![adapter.status()], adapters: vec![adapter.clone()],
+        orchestration: None, trees: Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),
+        stacks: Arc::new(awui_core::stacks::PrStacks::open(runner(), &config.state_dir.join("pr-stacks.json"))),
+        github: runner(), normalizer_transport: Arc::new(awui_http::normalizer::UreqTransport), log: Arc::new(|_| {}),
+    };
+    let (router, _state) = build_app(options, InviteStore::open(None), Board::open(None), SavedPrompts::open(None));
+    let request = |uri: &str| {
+        let mut req = Request::builder().header(axum::http::header::HOST, "127.0.0.1:4783").uri(uri).body(Body::empty()).unwrap();
+        req.extensions_mut().insert(Trusted { trust: Trust { kind: HostKind::Loopback, authority: "127.0.0.1:4783".into(), local: true }, headers: axum::http::HeaderMap::new() });
+        req.extensions_mut().insert(axum::extract::ConnectInfo("127.0.0.1:4783".parse::<std::net::SocketAddr>().unwrap()));
+        req
+    };
+    use tower::ServiceExt;
+    let (status, found) = body(router.clone().oneshot(request("/api/sessions/search?q=firstword")).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["results"].as_array().unwrap().len(), 1, "{found}");
+    // The file changes: its old words are gone and new words appear. The stamp (size+mtime) differs.
+    write("secondword prompt with a longer line so the size also differs");
+    let (status, old) = body(router.clone().oneshot(request("/api/sessions/search?q=firstword")).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{old}");
+    assert!(old["results"].as_array().unwrap().is_empty(), "an edited file is read again: {old}");
+    let (status, fresh) = body(router.clone().oneshot(request("/api/sessions/search?q=secondword")).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{fresh}");
+    assert_eq!(fresh["results"].as_array().unwrap().len(), 1, "{fresh}");
+    let workspace = found["workspaces"][0]["id"].as_str().unwrap();
+    let (status, preview) = body(router.clone().oneshot(request(&format!("/api/sessions/preview?harnessId=pi&workspaceId={workspace}&sessionId=pi:native-edit"))).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["prompt"], "secondword prompt with a longer line so the size also differs");
+}

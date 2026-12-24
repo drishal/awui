@@ -119,12 +119,37 @@ fn read_log(log: &SessionFile) -> Option<Vec<Value>> {
     Some(dsh_transcript::events_from_text(&text))
 }
 
-fn read_session(agent: &Path, cwd: &Path, id: &str) -> Option<(Option<String>, Vec<Value>, HarnessUsage, Vec<Value>)> {
+/// One DSH log parse shared by transcript and usage reads: the title, items (shared),
+/// overall usage and per-call usage entries.
+struct DshParsed {
+    title: Option<String>,
+    items: std::sync::Arc<Vec<Value>>,
+    usage: HarnessUsage,
+    entries: std::sync::Arc<Vec<Value>>,
+}
+
+fn dsh_cache() -> &'static crate::file_cache::VersionedCache<DshParsed> {
+    static CACHE: std::sync::OnceLock<crate::file_cache::VersionedCache<DshParsed>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(32, 32 * 1024 * 1024))
+}
+
+fn parsed_session(agent: &Path, cwd: &Path, id: &str) -> Option<std::sync::Arc<DshParsed>> {
     let log = find_session(agent, cwd, id)?;
-    let events = read_log(&log)?;
-    let title = dsh_transcript::title_from_events(&events).or(log.head.title);
-    let usage = dsh_transcript::usage_from_events(&events);
-    Some((title, dsh_transcript::items_from_events(&events), usage.usage, usage.entries))
+    let file = log.file.clone();
+    let tag = realpath(cwd).to_string_lossy().to_string();
+    crate::file_cache::cached(dsh_cache(), &file, &tag, || {
+        let events = read_log(&log)?;
+        let title = dsh_transcript::title_from_events(&events).or(log.head.title.clone());
+        let usage = dsh_transcript::usage_from_events(&events);
+        let items = dsh_transcript::items_from_events(&events);
+        let bytes = crate::file_cache::approx_items_bytes(&items) + crate::file_cache::approx_items_bytes(&usage.entries) + 64;
+        Some((DshParsed { title, items: std::sync::Arc::new(items), usage: usage.usage, entries: std::sync::Arc::new(usage.entries) }, bytes))
+    })
+}
+
+fn read_session(agent: &Path, cwd: &Path, id: &str) -> Option<(Option<String>, Vec<Value>, HarnessUsage, Vec<Value>)> {
+    let parsed = parsed_session(agent, cwd, id)?;
+    Some((parsed.title.clone(), (*parsed.items).clone(), parsed.usage.clone(), (*parsed.entries).clone()))
 }
 
 // ---- the acp-flow overlay -------------------------------------------------------
@@ -622,11 +647,12 @@ impl Adapter for DshAdapter {
         Some(json!({"models":models,"agents":[],"thinkingLevels":[],"defaultModel":null}))
     }
     fn default_model(&self, _cwd: &Path) -> Option<Value> { None }
-    fn history(&self, cwd: &Path, id: &str) -> Vec<Value> { read_session(&self.agent(), cwd, id).map(|(_, items, _, _)| items).unwrap_or_default() }
+    fn history(&self, cwd: &Path, id: &str) -> Vec<Value> { self.transcript_shared(cwd, id).map(|items| (*items).clone()).unwrap_or_default() }
+    fn transcript_shared(&self, cwd: &Path, id: &str) -> Option<std::sync::Arc<Vec<Value>>> { parsed_session(&self.agent(), cwd, id).map(|parsed| parsed.items.clone()) }
     fn stored_title(&self, cwd: &Path, id: &str) -> Option<String> { read_session(&self.agent(), cwd, id)?.0 }
     fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent_sessions(roots,limit) }
     fn native_usage(&self, cwd: &Path, id: &str) -> Vec<UsageEntry> {
-        self.usage_entries(cwd,id).unwrap_or_default().into_iter().map(|entry|UsageEntry {
+        parsed_session(&self.agent(), cwd, id).map(|parsed| (*parsed.entries).clone()).unwrap_or_default().into_iter().map(|entry|UsageEntry {
             at:entry.get("at").and_then(Value::as_i64).unwrap_or(0),
             model:entry.get("model").and_then(Value::as_str).map(str::to_string),
             input:entry.get("input").and_then(Value::as_i64).unwrap_or(0),

@@ -1102,28 +1102,32 @@ impl Adapter for ClaudeAdapter {
     }
     /// The session's own file, folded into items; a file that says it ran elsewhere is not this folder's.
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
-        let Some(file) = session_file(cwd, native_id, &self.env) else { return Vec::new() };
+        self.transcript_shared(cwd, native_id).map(|items| (*items).clone()).unwrap_or_default()
+    }
+    fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> {
+        let file = session_file(cwd, native_id, &self.env)?;
         // A preview just before this open already parsed the file: reuse it while the
         // file stamp holds, and keep the ran-elsewhere check on the cached metadata.
         if let Some(cached) = crate::transcript_cache::get(&file) {
             if let Some(ran) = &cached.meta_cwd
                 && std::path::absolute(ran).ok() != std::path::absolute(cwd).ok()
             {
-                return Vec::new();
+                return None;
             }
-            return cached.items;
+            return Some(cached.items);
         }
         let stamp = crate::transcript_cache::stamp(&file);
         let (meta, items) = crate::claude_sessions::transcript_and_meta_file(&file, native_id);
-        let Some(meta) = meta else { return Vec::new() };
+        let meta = meta?;
         if let Some(ran) = &meta.cwd
             && std::path::absolute(ran).ok() != std::path::absolute(cwd).ok()
         {
-            return Vec::new();
+            return None;
         }
         let meta_cwd = meta.cwd.clone();
-        if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, items.clone(), meta_cwd); }
-        items
+        let items = std::sync::Arc::new(items);
+        if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, (*items).clone(), meta_cwd); }
+        Some(items)
     }
     fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> {
         // Claude Code's own title lines only; what a listing cuts from the first prompt is not one.
@@ -1135,6 +1139,9 @@ impl Adapter for ClaudeAdapter {
     }
     fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
         let Some(file) = session_file(cwd, native_id, &self.env) else { return Vec::new() };
+        let tag = cwd.to_string_lossy().to_string();
+        if let Some(hit) = crate::file_cache::usage_get(&file, &tag) { return (*hit).clone(); }
+        let before = crate::transcript_cache::stamp(&file);
         let entries = crate::claude_sessions::read_entries(&file);
         let Some(meta) = crate::claude_sessions::entries_meta(&entries, native_id) else { return Vec::new() };
         if let Some(ran) = meta.cwd
@@ -1142,7 +1149,12 @@ impl Adapter for ClaudeAdapter {
         {
             return Vec::new();
         }
-        crate::claude_sessions::usage_of_entries(&entries)
+        let usage = crate::claude_sessions::usage_of_entries(&entries);
+        if let Some(before) = before {
+            let bytes = usage.len() * 128;
+            crate::file_cache::usage_put(&file, &tag, before, bytes, std::sync::Arc::new(usage.clone()));
+        }
+        usage
     }
     fn branches(&self, cwd: &Path, native_id: &str) -> Option<Vec<Value>> {
         let file = session_file(cwd, native_id, &self.env)?;

@@ -456,11 +456,13 @@ async fn entries_of(row: &SessionRowView) -> (Option<Vec<awui_core::chat_search:
     };
     let cwd = PathBuf::from(&row.cwd);
     let native_id = row.native_id.clone();
-    match tokio::task::spawn_blocking(move || adapter.search_history(&cwd, &native_id)).await {
-        Ok(items) => {
+    // The cached transcript is shared; the search only borrows it and never deep-clones.
+    match tokio::task::spawn_blocking(move || adapter.search_shared(&cwd, &native_id)).await {
+        Ok(Some(items)) => {
             let model = assistant_model(&items);
             (Some(search_entries(&items)), model, false)
         }
+        Ok(None) => (Some(Vec::new()), None, false),
         Err(_) => (None, None, true),
     }
 }
@@ -817,22 +819,25 @@ pub async fn sessions_preview(State(state): State<AppState>, req: Request) -> Re
     let live = state
         .chats()
         .live_for(adapter.id(), native_id);
-    let items = if let Some(chat) = &live {
-        Some(chat.items())
+    let items: Option<std::sync::Arc<Vec<Value>>> = if let Some(chat) = &live {
+        Some(std::sync::Arc::new(chat.items()))
     } else if adapter.is_acp() {
         None
     } else {
         let reader = adapter.clone();
         let cwd = PathBuf::from(&workspace.path);
         let native = native_id.to_string();
-        tokio::task::spawn_blocking(move || reader.history(&cwd, &native))
+        tokio::task::spawn_blocking(move || reader.transcript_shared(&cwd, &native))
             .await
             .ok()
-            .filter(|items| !items.is_empty())
+            .flatten()
     };
     let Some(items) = items else {
         return error_response(StatusCode::NOT_FOUND, "no_preview", "That session cannot be read without opening it", None);
     };
+    if items.is_empty() {
+        return error_response(StatusCode::NOT_FOUND, "no_preview", "That session cannot be read without opening it", None);
+    }
     Json(session_preview(&items, &workspace.path)).into_response()
 }
 

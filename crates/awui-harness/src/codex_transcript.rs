@@ -513,6 +513,44 @@ pub fn read_rollout_metadata(file: &Path) -> Option<RolloutMeta> {
     (!meta.id.is_empty() && meta.id.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-')).then_some(meta)
 }
 
+/// One cached rollout parse: its metadata, items and usage, parsed once per file stamp and
+/// project folder. The item list is shared so a usage and a history read of the same rollout
+/// do not each re-read and re-clone it.
+struct CachedRollout {
+    meta: RolloutMeta,
+    items: std::sync::Arc<Vec<Value>>,
+    usage: std::sync::Arc<Vec<UsageEntry>>,
+}
+
+fn rollout_cache() -> &'static crate::file_cache::VersionedCache<CachedRollout> {
+    static CACHE: std::sync::OnceLock<crate::file_cache::VersionedCache<CachedRollout>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(32, 32 * 1024 * 1024))
+}
+
+fn cached_rollout(file: &Path, cwd: &Path) -> Option<std::sync::Arc<CachedRollout>> {
+    let tag = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().to_string();
+    crate::file_cache::cached(rollout_cache(), file, &tag, || {
+        let (meta, items, usage) = read_rollout(file, cwd)?;
+        let bytes = crate::file_cache::approx_items_bytes(&items) + usage.len() * 128;
+        Some((CachedRollout { meta, items: std::sync::Arc::new(items), usage: std::sync::Arc::new(usage) }, bytes))
+    })
+}
+
+/// The rollout's items from the shared bounded cache, keyed on its stamp and project folder.
+pub fn cached_rollout_items(file: &Path, cwd: &Path) -> Option<std::sync::Arc<Vec<Value>>> {
+    cached_rollout(file, cwd).map(|cached| cached.items.clone())
+}
+
+/// The rollout's usage calls from the shared bounded cache.
+pub fn cached_rollout_usage(file: &Path, cwd: &Path) -> Option<std::sync::Arc<Vec<UsageEntry>>> {
+    cached_rollout(file, cwd).map(|cached| cached.usage.clone())
+}
+
+/// The rollout's metadata from the shared bounded cache (checks the project folder like a read).
+pub fn cached_rollout_meta(file: &Path, cwd: &Path) -> Option<RolloutMeta> {
+    cached_rollout(file, cwd).map(|cached| cached.meta.clone())
+}
+
 /// History or usage, restricted to the rollout whose own cwd is this project's.
 pub fn read_rollout(file: &Path, cwd: &Path) -> Option<(RolloutMeta, Vec<Value>, Vec<UsageEntry>)> {
     let source = read_rollout_text(file)?;

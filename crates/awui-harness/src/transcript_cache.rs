@@ -25,10 +25,11 @@ struct Entry {
     meta_cwd: Option<String>,
 }
 
-/// One cached transcript: its items, and the folder its file says it ran in (the Claude
-/// reader check; other readers pass None).
+/// One cached transcript: its shared items, and the folder its file says it ran in (the Claude
+/// reader check; other readers pass None). Sharing the items avoids deep-cloning the whole tree
+/// on every cache hit.
 pub struct CachedTranscript {
-    pub items: Vec<Value>,
+    pub items: Arc<Vec<Value>>,
     pub meta_cwd: Option<String>,
 }
 
@@ -76,7 +77,7 @@ impl TranscriptCache {
         if !awui_core::image_store::still_stored(&held[at].images) { held.remove(at); return None; }
         // A hit is the newest use: move it to the back so eviction takes the coldest first.
         let entry = held.remove(at);
-        let out = CachedTranscript { items: (*entry.items).clone(), meta_cwd: entry.meta_cwd.clone() };
+        let out = CachedTranscript { items: entry.items.clone(), meta_cwd: entry.meta_cwd.clone() };
         held.push(entry);
         Some(out)
     }
@@ -84,7 +85,9 @@ impl TranscriptCache {
     /// Store a transcript under the stamp taken before it was read. An item set over the byte
     /// cap is never stored; storing past either cap evicts the coldest entries first.
     pub fn put(&self, file: &Path, (size, mtime_ns): Stamp, items: Vec<Value>, meta_cwd: Option<String>) {
-        let bytes = serde_json::to_string(&items).map(|text| text.len()).unwrap_or(usize::MAX);
+        // Approximate the serialized size without serializing the whole tree: a hit must not pay
+        // a full JSON encode just to keep the byte bound.
+        let bytes = 2 + items.iter().map(crate::file_cache::approx_bytes).sum::<usize>();
         if bytes > MAX_BYTES { return; }
         let mut images = Vec::new();
         for item in &items { image_ids(item, &mut images); }
@@ -137,6 +140,18 @@ mod tests {
         assert_eq!(hit.meta_cwd.as_deref(), Some("/w"));
         std::fs::write(&file, "one, but longer").unwrap();
         assert!(cache.get(&file).is_none(), "a grown file misses");
+    }
+
+    #[test]
+    fn a_hit_shares_the_cached_items_and_an_edited_file_is_parsed_again() {
+        let cache = TranscriptCache::new();
+        let file = scratch("shared.jsonl", "one");
+        cache.put(&file, stamp(&file).unwrap(), vec![json!({"kind": "user", "text": "one"})], None);
+        let first = cache.get(&file).expect("stored stamp hits");
+        let second = cache.get(&file).expect("second hit");
+        assert!(Arc::ptr_eq(&first.items, &second.items), "a hit shares the item list, never deep-clones it");
+        std::fs::write(&file, "one and more").unwrap();
+        assert!(cache.get(&file).is_none(), "an edited file misses and is parsed again");
     }
 
     #[test]
