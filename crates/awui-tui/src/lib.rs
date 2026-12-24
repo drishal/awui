@@ -13,6 +13,7 @@ pub mod diff_words;
 pub mod dock;
 pub mod endpoint;
 pub mod find;
+pub mod fallback;
 pub mod frame;
 pub mod git_pane;
 pub mod github_pane;

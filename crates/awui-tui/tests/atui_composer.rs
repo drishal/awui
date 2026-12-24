@@ -68,6 +68,30 @@ fn picker_shortcuts_and_permission_backtab_choose_real_modes() {
 }
 
 #[test]
+#[test]
+fn usage_limit_choices_post_the_fallback_route_and_expire_wait() {
+    let mut app = App::recorded_snapshot(json!({"status":"idle","items":[
+        {"kind":"user","id":"u1","text":"go"},
+        {"kind":"notice","id":"fallback:1","level":"info","text":"Usage limit reached","ambient":true,"fallback":{"target":"Claude · acme/sonnet","resetsAt":4102444800000u64}}
+    ]}));
+    app.focus = Focus::Composer;
+    let (write, base) = mutation_transport(false);
+    app.set_recorded_transport(&base);
+    let mut ui = mount(app, 120, 34);
+    ui.show("Usage limit reached");
+    ui.press(KeyCode::Char('y'));
+    ui.press(KeyCode::Char('n'));
+    let text = write.lock().expect("requests").join("\n");
+    assert!(text.contains("POST /api/chats/recorded/fallback"), "{text}");
+    assert!(text.contains(r#"{"id":"fallback:1","action":"handoff"}"#), "{text}");
+    assert!(text.contains(r#"{"id":"fallback:1","action":"wait"}"#), "{text}");
+    ui.app.session.as_mut().unwrap().value["items"][1].as_object_mut().unwrap().remove("fallback");
+    ui.app.folded = Some(awui_view::fold::fold(&ui.app.session.as_ref().unwrap().value));
+    let count = write.lock().expect("requests").len();
+    ui.press(KeyCode::Char('y'));
+    assert_eq!(write.lock().expect("requests").len(), count, "a cleared notice is ordinary, not another fallback POST");
+}
+
 fn denial_sends_confirmed_false_and_never_a_question_value() {
     let mut app = App::recorded_snapshot(serde_json::from_str(include_str!("../../../tests/fixtures/chats/ask.json")).expect("ask fixture"));
     app.focus = Focus::Composer;
