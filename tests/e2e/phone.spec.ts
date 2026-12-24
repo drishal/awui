@@ -247,8 +247,8 @@ test("a phone composer folds its pickers into one settings chip", async ({ page 
   await chip.click();
   const sheet = page.getByRole("dialog", { name: "Chat settings" });
   await expect(sheet).toBeVisible();
-  // The harness is inline (changing it is a handoff); the chat's own one is checked.
-  await expect(sheet.getByRole("button", { name: /^Fake This chat/ })).toBeDisabled();
+  // The harness is inline (changing it is a handoff); the chat's own one is checked, and leads to another computer.
+  await expect(sheet.getByRole("button", { name: /^Fake Continue on another computer/ })).toHaveAttribute("aria-current", "true");
   await expect(sheet.getByRole("button", { name: /Fake B/ })).toContainText("Sends it as it is");
   // A row opens that picker's own sheet over this one; picking closes both.
   await sheet.getByRole("button", { name: /Fake Echo/ }).click();
