@@ -30,7 +30,7 @@ async function note(body: MemoryNoteBody): Promise<MemoryNoteResult> {
 
 function ChapterButton({ chapter, active, onOpen }: { chapter: MemoryChapterGroup; active: boolean; onOpen: (chapter: MemoryChapterGroup) => void }) {
   return (
-    <button type="button" className={`memory-chapter${active ? " is-active" : ""}`} aria-current={active ? "page" : undefined} onClick={() => onOpen(chapter)}>
+    <button type="button" className={`memory-chapter${active ? " is-active" : ""}`} aria-current={active ? "page" : undefined} title={`${chapter.appendix ? "Appendix · " : ""}${chapter.title}`} onClick={() => onOpen(chapter)}>
       <span className="memory-chapter-name">{chapter.appendix ? "Appendix · " : ""}{chapter.title}</span>
       <span className="memory-chapter-meta">{chapter.appendix ? chapter.summary : `${countWords(chapter.notes, "note")}${chapter.summary ? ` · ${chapter.summary}` : ""}`}</span>
     </button>
@@ -225,7 +225,7 @@ export function MemoryDialog({ project, onClose, onToast }: { /** The book's pro
           {!loading && !error && !searching ? (
             <>
               {projectGroup("you", "You", groups.you)}
-              {groups.projects.map((group) => projectGroup(`project-${group.id}`, group.title, group.chapters))}
+              {groups.projects.map((group) => projectGroup(`project-${group.id}`, group.id.split("-").at(-1) ?? group.id, group.chapters))}
               {!groups.you.length && !groups.projects.length ? <p className="memory-state">Nothing here yet. Add a note to start the book.</p> : null}
             </>
           ) : null}
@@ -240,7 +240,7 @@ export function MemoryDialog({ project, onClose, onToast }: { /** The book's pro
             {documentError ? <p className="memory-state memory-error" role="alert">{documentError}</p> : !document && !adding ? <p className="memory-state" role="status">Loading chapter…</p> : null}
             {document ? memoryDocumentRows(document.text).map((section) => <section className="memory-note-section" data-memory-section={section.heading} key={section.heading}>
               <button type="button" className="memory-section-head" aria-expanded={openSections.has(section.heading)} onClick={() => setOpenSections((current) => { const next = new Set(current); if (next.has(section.heading)) next.delete(section.heading); else next.add(section.heading); return next; })}>
-                <IconChevronDown size={13} className={`fold-chevron${!openSections.has(section.heading) ? " is-folded" : ""}`} /><span>{section.heading}</span><span className="memory-group-count">{countWords(section.rows.length, "note")}</span>
+                <IconChevronDown size={13} className={`fold-chevron${!openSections.has(section.heading) ? " is-folded" : ""}`} /><span>{section.heading}</span><span className="memory-group-count">{section.rows.length ? countWords(section.rows.length, "note") : ""}</span>
               </button>
               <Collapse open={openSections.has(section.heading)} unfurl>
                 <div className="memory-section-body">
@@ -265,7 +265,7 @@ export function MemoryDialog({ project, onClose, onToast }: { /** The book's pro
         </section>
       </div>
       <footer className="memory-changes">
-        <button type="button" className="memory-changes-head" aria-expanded={changesOpen} onClick={() => setChangesOpen((open) => !open)}><IconChevronRight size={13} className="fold-chevron" /><span>Recent changes</span><span className="memory-group-count">{countWords(changes.length, "hit")}</span></button>
+        <button type="button" className="memory-changes-head" aria-expanded={changesOpen} onClick={() => setChangesOpen((open) => !open)}><IconChevronRight size={13} className="fold-chevron" /><span>Recent changes</span><span className="memory-group-count">{countWords(changes.length, "change")}</span></button>
         <Collapse open={changesOpen}><ul className="memory-change-list" aria-label="Recent memory changes">{changes.length === 0 ? <li className="muted">No changes yet.</li> : changes.map((change) => <li className="memory-change-row" key={change.id}><span>{memoryChangeWords(change)}</span>{!change.undone ? <button type="button" className="btn btn-small btn-ghost" disabled={busy} aria-label={`Undo ${memoryChangeWords(change)}`} onClick={() => void undo(change)}>Undo</button> : <span className="muted">Undone</span>}</li>)}</ul></Collapse>
       </footer>
     </Dialog>

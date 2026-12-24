@@ -248,8 +248,10 @@ export class BookService {
     if (!fs.existsSync(dir)) return { chapters: [], appendices: [], ...(input.query ? { hits: [] } : {}) };
     const projects = this.scopeProjects(input.scope, project);
     const chapters = store.chapters(projects);
+    // The browser's project scope is that project's own book: no You chapters in its tree or searches.
+    const scopedChapters = input.scope === "project" ? chapters.filter((chapter) => chapter.scope === "project" && (!project || chapter.project === project)) : chapters;
     const appendices = store.appendices(projects);
-    const chapterRows: MemoryChapterRow[] = chapters.slice(0, MAX_MEMORY_CHAPTERS).map((c) => ({
+    const chapterRows: MemoryChapterRow[] = scopedChapters.slice(0, MAX_MEMORY_CHAPTERS).map((c) => ({
       rel: c.rel,
       scope: c.scope,
       ...(c.project ? { project: c.project } : {}),
@@ -268,7 +270,7 @@ export class BookService {
     }));
     let hits: MemoryHitRow[] | undefined;
     if (input.query !== undefined && input.query !== "") {
-      const sections = chapters.flatMap((c) => c.sections);
+      const sections = scopedChapters.flatMap((c) => c.sections);
       const chunks = [...chunkSections(sections), ...bulletUnits(sections)];
       const result = this.index.search(chunks, input.query, MAX_MEMORY_HITS);
       hits = result.hits.map((h) => ({
