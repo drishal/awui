@@ -311,7 +311,9 @@ describe("hibernation", () => {
 		const itemsBefore = chat.snapshot().items.length;
 		await expect(chat.send("never", "normal")).rejects.toMatchObject({ code: "session_changed" });
 		expect(chat.snapshot().items.length).toBe(itemsBefore);
-		expect(chat.status).toBe("idle");
+		// The shell can never wake again, so it closes and the session can be reopened as it is.
+		await until(() => manager.list().length === 0);
+		expect(chat.status).toBe("disposed");
 		await manager.shutdown();
 	});
 
@@ -354,6 +356,102 @@ describe("hibernation", () => {
 		await manager.shutdown();
 	});
 
+	const settled = async (options: ConstructorParameters<typeof FakeAdapter>[0] = {}) => {
+		const adapter = new FakeAdapter({ chunkDelayMs: 1, ...options });
+		const manager = new ChatManager(60 * 60_000);
+		const chat = await manager.create(adapter, WORKSPACE);
+		await chat.send("hello", "normal");
+		await until(() => chat.status === "idle");
+		const live = () => (chat as unknown as { binding: { canPark: (cwd: string) => Promise<boolean>; listCommands: () => Promise<unknown[]> } }).binding;
+		return { adapter, manager, chat, live };
+	};
+
+	it("a send that arrives while the harness is asked keeps its child", async () => {
+		const { adapter, manager, chat, live } = await settled();
+		const asked = Promise.withResolvers<boolean>();
+		live().canPark = () => asked.promise;
+		const parking = chat.tryPark();
+		const sending = chat.send("wait for me", "normal");
+		asked.resolve(true);
+		expect(await parking).toBe(false);
+		await sending;
+		await until(() => chat.status === "idle");
+		expect(adapter.resumed).toHaveLength(0);
+		expect(chat.userTurns()).toContain("wait for me");
+		await manager.shutdown();
+	});
+
+	it("work that begins while the command list is read keeps the child", async () => {
+		const { manager, chat, live } = await settled();
+		const listed = Promise.withResolvers<unknown[]>();
+		live().listCommands = () => listed.promise;
+		const parking = chat.tryPark();
+		chat.addPendingDecision({ id: "dc-1", kind: "confirm", title: "Go on?" } as never);
+		listed.resolve([]);
+		expect(await parking).toBe(false);
+		expect(chat.hasLive).toBe(true);
+		expect(chat.pendingCount).toBe(1);
+		await manager.shutdown();
+	});
+
+	it("a session another program carried on is not written: the chat closes for a fresh open", async () => {
+		const { adapter, manager, chat } = await settled();
+		expect(await chat.tryPark()).toBe(true);
+		const nativeId = chat.nativeId as string;
+		const session = adapter.sessions.get(nativeId);
+		session?.messages.push(...session.messages.map((m) => ({ ...(m as object) })));
+		await expect(chat.send("stale", "normal")).rejects.toMatchObject({ status: 409, code: "session_changed" });
+		expect(adapter.resumed).toHaveLength(0);
+		await until(() => manager.list().length === 0);
+		const again = await manager.resume(adapter, WORKSPACE, nativeId);
+		expect(again.userTurns()).toEqual(["hello", "hello"]);
+		await manager.shutdown();
+	});
+
+	it("a wake that ran out of time is gone before the next one opens", async () => {
+		const { manager, chat } = await settled();
+		expect(await chat.tryPark()).toBe(true);
+		const open = chat.wakeFactory as NonNullable<typeof chat.wakeFactory>;
+		const slow = Promise.withResolvers<void>();
+		const order: string[] = [];
+		let calls = 0;
+		chat.wakeFactory = async () => {
+			calls += 1;
+			const opened = await open();
+			if (calls === 1) {
+				await slow.promise;
+				const dispose = opened.live.dispose.bind(opened.live);
+				opened.live.dispose = async () => {
+					order.push("late child closed");
+					await dispose();
+				};
+			} else order.push("second child opened");
+			return opened;
+		};
+		chat.wakeTimeoutMs = 30;
+		await expect(chat.send("first try", "normal")).rejects.toMatchObject({ status: 502 });
+		expect(chat.parked).toBe(true);
+		chat.wakeTimeoutMs = 5_000;
+		const retry = chat.send("second try", "normal");
+		slow.resolve();
+		await retry;
+		expect(order).toEqual(["late child closed", "second child opened"]);
+		await until(() => chat.status === "idle");
+		expect(chat.userTurns()).toEqual(["hello", "second try"]);
+		await manager.shutdown();
+	});
+
+	it("a warm chat asks its harness for commands every time, and a parked one answers with the last list", async () => {
+		const { manager, chat, live } = await settled();
+		live().listCommands = async () => [{ name: "one" }];
+		expect((await chat.commands()).map((c) => c.name)).toEqual(["one"]);
+		live().listCommands = async () => [{ name: "one" }, { name: "two" }];
+		expect(await chat.commands()).toHaveLength(2);
+		expect(await chat.tryPark()).toBe(true);
+		expect(await chat.commands()).toHaveLength(2);
+		await manager.shutdown();
+	});
+
 	it("busy resume preserves the new request", async () => {
 		const adapter = new FakeAdapter({ chunkDelayMs: 1 });
 		const manager = new ChatManager(60 * 60_000);
@@ -387,7 +485,6 @@ describe("hibernation", () => {
 			await chat.send("hello", "normal");
 			await waitIdle(chat);
 			// The harness must say it can park this session, and parking releases the child.
-			expect(await chat.canParkNow()).toBe(true);
 			expect(await chat.tryPark()).toBe(true);
 			await chat.send("after park", "normal");
 			await waitIdle(chat);
