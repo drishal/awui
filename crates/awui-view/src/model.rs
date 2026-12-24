@@ -259,6 +259,8 @@ pub struct Notice {
     pub budget_bot: Option<String>,
     /// The room whose spend cap a `Raise budget` opens, when it names one.
     pub budget_room: Option<String>,
+    /// A continued-on source chat's line offers "Bring back" (`action.kind == "bring-back"`).
+    pub bring_back: bool,
 }
 
 /// The run's card: "Worked for 1s · Used 8 tools".

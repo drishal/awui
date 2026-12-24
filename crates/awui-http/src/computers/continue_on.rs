@@ -86,7 +86,8 @@ impl Computers {
         let opened = self.call_long::<_, SessionOpenResponse>(&record.fingerprint, LinkMethod::SessionOpen, &open, BUNDLE_TIMEOUT).await?;
         let session = opened.session_id.ok_or_else(|| refused(StatusCode::BAD_GATEWAY, "no_session", "The target could not identify the continued session"))?;
         let (proxy, _) = self.remotes.open(self, &super::public_id(&record), &session).await?;
-        source.note(&format!("Continued on {} · work in {}", record.name, landed.worktree), Some(&super::remote_chats::RemoteChats::chat_id(&proxy)));
+        // The source chat says where it went; its notice carries the bring-back action so the web and Rune can offer it inline.
+        source.note_with(&format!("Continued on {} · work in {}", record.name, landed.worktree), Some(&super::remote_chats::RemoteChats::chat_id(&proxy)), Some(json!({"kind": "bring-back"})));
         let mut lineage=source.lineage().unwrap_or_else(||json!({}));lineage["continuedSessionId"]=json!(session.clone());lineage["continuationId"]=json!(landed.continuation_id.clone());source.set_lineage(lineage);
         let source_native=source.session_id().map(|id|id.strip_prefix(&format!("{}:",source.harness_id)).unwrap_or(&id).to_string());
         if let Some(source_native)=source_native {

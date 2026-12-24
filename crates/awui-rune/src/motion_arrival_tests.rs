@@ -134,7 +134,7 @@ fn a_notice_that_arrives_mid_run_slides_in_as_the_webs_slide_in() {
     let mut rt = runtime(false);
     let notice = Notice {
         id: "n9".into(), level: "info".into(), text: "Budget at half".into(), title: None, detail: None, detail_markdown: false,
-        chat_id: None, budget_bot: None, budget_room: None,
+        chat_id: None, budget_bot: None, budget_room: None, bring_back: false,
     };
     let got = arrive(&mut rt, vec![Step::Notice(notice)], "notice-n9", 32);
     assert_entrance("notice", &got, -3.0, 0.22);

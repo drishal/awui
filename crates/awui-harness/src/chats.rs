@@ -1032,6 +1032,11 @@ impl Chat {
     }
 
     pub fn note(&self, text: &str, chat_id: Option<&str>) {
+        self.note_with(text, chat_id, None);
+    }
+
+    /// The same line with a client-side action (the web's `NoticeAction`): a continued-on notice carries "bring-back".
+    pub fn note_with(&self, text: &str, chat_id: Option<&str>, action: Option<Value>) {
         let id = {
             let Ok(mut state) = self.state.lock() else {
                 return;
@@ -1048,6 +1053,9 @@ impl Chat {
         });
         if let Some(chat_id) = chat_id {
             item["chatId"] = json!(chat_id);
+        }
+        if let Some(action) = action {
+            item["action"] = action;
         }
         self.push_item(item.clone());
         self.publish(json!({ "type": "item", "item": item }));
