@@ -3679,6 +3679,21 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     performance::poll(s, tx, changed)
 }
 
+/// What a worker has answered so far, asking for another look while it may still answer. The receiver goes when the
+/// worker has ended: kept, it would wake the window sixty times a second for as long as it is open.
+fn answers<T>(slot: &mut Option<std::sync::mpsc::Receiver<T>>, tx: &mut Tx) -> Vec<T> {
+    use std::sync::mpsc::TryRecvError;
+    let mut out = Vec::new();
+    while let Some(rx) = slot {
+        match rx.try_recv() {
+            Ok(answer) => out.push(answer),
+            Err(TryRecvError::Empty) => { tx.wake_after(Duration::from_millis(16)); break; }
+            Err(TryRecvError::Disconnected) => *slot = None,
+        }
+    }
+    out
+}
+
 fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The web compares draft text identity rather than observing its own height animation: when text gets shorter,
     // the next measured dock/card change takes the quick exit, not an arrival spring.
@@ -3870,22 +3885,9 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.scale_hint = tx.scale();
     // A pressed fold's bounce moves on to its next phase (`fold_give`).
     changed |= fold_give::tick(s, t, tx);
-    if let Some(rx) = &s.bot_rx {
-        let replies: Vec<team_ui::BotReply> = rx.try_iter().collect();
-        for reply in replies { team_ui::apply_bot_reply(s, reply); changed = true; }
-        tx.wake_after(Duration::from_millis(16));
-    }
-    if let Some(rx) = &s.routine_rx {
-        let replies: Vec<routines_ui::Reply> = rx.try_iter().collect();
-        for reply in replies { routines_ui::apply(s, reply); changed = true; }
-        tx.wake_after(Duration::from_millis(16));
-    }
-    let mut room_replies = Vec::new();
-    if let Some(rx) = &s.room_rx {
-        while let Ok(reply) = rx.try_recv() { room_replies.push(reply); }
-        if s.room_ui.busy.is_some() || room_replies.is_empty() { tx.wake_after(Duration::from_millis(16)); }
-    }
-    for reply in room_replies { changed |= crate::room_ui::apply(s, reply); }
+    for reply in answers(&mut s.bot_rx, tx) { team_ui::apply_bot_reply(s, reply); changed = true; }
+    for reply in answers(&mut s.routine_rx, tx) { routines_ui::apply(s, reply); changed = true; }
+    for reply in answers(&mut s.room_rx, tx) { changed |= crate::room_ui::apply(s, reply); }
     if s.tray_acts.is_none() && DESKTOP.load(Ordering::Relaxed) {
         s.tray_acts = desktop::TRAY_ACTS.lock().ok().and_then(|mut slot| slot.take());
     }
