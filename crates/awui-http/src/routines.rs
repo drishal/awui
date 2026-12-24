@@ -367,6 +367,15 @@ impl From<RoutineInput> for Routine {
 pub struct Routines {
     records: Vec<Routine>,
     file: PathBuf,
+    /// Serializes this file's writes, taken while the caller still holds the data lock so an older
+    /// write can never land after a newer one.
+    disk: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// A file write kept outside the data lock, with the write lock held until it completes.
+pub struct PendingWrite { file: PathBuf, stored: Value, _disk: tokio::sync::OwnedMutexGuard<()> }
+impl PendingWrite {
+    pub async fn land(self) { let _ = awui_core::state::write_json(&self.file, &self.stored).await; }
 }
 
 impl Routines {
@@ -384,7 +393,7 @@ impl Routines {
                 }
             }
         }
-        Self { records, file: state_dir.join("routines.json") }
+        Self { records, file: state_dir.join("routines.json"), disk: Arc::new(tokio::sync::Mutex::new(())) }
     }
 
     /// Soonest first, with routines having no further run at the end as in the reference.
@@ -471,22 +480,33 @@ impl Routines {
     /// Spend this slot now so an overlapping tick cannot take it. The next slot
     /// (or a halt) is stored before work starts; the settled outcome is separate.
     pub async fn mark_ran(&mut self,id:&str,slot:Option<i64>,at:i64)->Option<Routine>{
-        let record=self.records.iter_mut().find(|record|record.id==id&&record.enabled&&record.halted.is_none()&&record.next_run_at==slot&&slot.is_some_and(|slot|slot<=at))?;
-        record.runs+=1;
-        record.last_run_at=Some(at);
-        if record.max_runs.is_some_and(|cap|record.runs>=cap){
-            record.next_run_at=None;
-            record.halted=Some(format!("stopped after {} run{} (its maxRuns)",record.runs,if record.runs==1{""}else{"s"}));
-        }else{
-            let next=next_run_at(&record.cadence,at,&record.timezone);
-            let expired=record.until.is_some_and(|until| next.is_some_and(|next|next>until));
-            if next.is_none(){record.halted=Some(if matches!(record.cadence,Cadence::Once{..}){"ran its one time".to_string()}else{"has no further run".to_string()});}
-            else if expired{record.halted=Some(format!("stopped at its expiry ({})",utc_stamp(record.until.unwrap_or_default())));}
-            record.next_run_at=if record.halted.is_some(){None}else{next};
-        }
-        let next=record.clone();
-        let _=awui_core::state::write_json(&self.file,&self.stored()).await;
+        let (next, write) = self.claim_ran(id,slot,at).await?;
+        write.land().await;
         Some(next)
+    }
+
+    /// Mutate under the data lock and take the write lock while it is still held, so the caller
+    /// can drop the data lock before the disk write and readers never wait for disk.
+    pub async fn claim_ran(&mut self,id:&str,slot:Option<i64>,at:i64)->Option<(Routine, PendingWrite)>{
+        let next = {
+            let record=self.records.iter_mut().find(|record|record.id==id&&record.enabled&&record.halted.is_none()&&record.next_run_at==slot&&slot.is_some_and(|slot|slot<=at))?;
+            record.runs+=1;
+            record.last_run_at=Some(at);
+            if record.max_runs.is_some_and(|cap|record.runs>=cap){
+                record.next_run_at=None;
+                record.halted=Some(format!("stopped after {} run{} (its maxRuns)",record.runs,if record.runs==1{""}else{"s"}));
+            }else{
+                let next=next_run_at(&record.cadence,at,&record.timezone);
+                let expired=record.until.is_some_and(|until| next.is_some_and(|next|next>until));
+                if next.is_none(){record.halted=Some(if matches!(record.cadence,Cadence::Once{..}){"ran its one time".to_string()}else{"has no further run".to_string()});}
+                else if expired{record.halted=Some(format!("stopped at its expiry ({})",utc_stamp(record.until.unwrap_or_default())));}
+                record.next_run_at=if record.halted.is_some(){None}else{next};
+            }
+            record.clone()
+        };
+        let disk = self.disk.clone().lock_owned().await;
+        let write = PendingWrite { file: self.file.clone(), stored: self.stored(), _disk: disk };
+        Some((next, write))
     }
 
 
@@ -819,6 +839,7 @@ fn heartbeat_view(beat: &Heartbeat) -> Value {
 pub struct Heartbeats {
     records: Vec<Heartbeat>,
     file: PathBuf,
+    disk: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Heartbeats {
@@ -837,7 +858,7 @@ impl Heartbeats {
                 }
             }
         }
-        Self { records, file: state_dir.join("heartbeats.json") }
+        Self { records, file: state_dir.join("heartbeats.json"), disk: Arc::new(tokio::sync::Mutex::new(())) }
     }
 
     pub fn all(&self) -> Vec<Heartbeat> {
@@ -924,13 +945,24 @@ impl Heartbeats {
     /// Claim this heartbeat before resolving its owner. Its next interval is
     /// persisted whether the target is live, known-but-closed, busy, or missing.
     pub async fn mark_ran(&mut self,id:&str,slot:Option<i64>,at:i64)->Option<Heartbeat>{
-        let beat=self.records.iter_mut().find(|beat|beat.id==id&&beat.cancelled_at.is_none()&&beat.halted.is_none()&&beat.next_run_at==slot&&slot.is_some_and(|due|due<=at))?;
-        beat.runs+=1;beat.last_run_at=Some(at);
-        if beat.runs>=beat.max_runs{
-            beat.next_run_at=None;
-            beat.halted=Some(format!("stopped after {} run{} (its maxRuns)",beat.runs,if beat.runs==1{""}else{"s"}));
-        }else{beat.next_run_at=Some(at+beat.interval_ms)}
-        let next=beat.clone();let _=awui_core::state::write_json(&self.file,&self.stored()).await;Some(next)
+        let (next, write)=self.claim_ran(id,slot,at).await?;
+        write.land().await;
+        Some(next)
+    }
+
+    pub async fn claim_ran(&mut self,id:&str,slot:Option<i64>,at:i64)->Option<(Heartbeat, PendingWrite)>{
+        let next = {
+            let beat=self.records.iter_mut().find(|beat|beat.id==id&&beat.cancelled_at.is_none()&&beat.halted.is_none()&&beat.next_run_at==slot&&slot.is_some_and(|due|due<=at))?;
+            beat.runs+=1;beat.last_run_at=Some(at);
+            if beat.runs>=beat.max_runs{
+                beat.next_run_at=None;
+                beat.halted=Some(format!("stopped after {} run{} (its maxRuns)",beat.runs,if beat.runs==1{""}else{"s"}));
+            }else{beat.next_run_at=Some(at+beat.interval_ms)}
+            beat.clone()
+        };
+        let disk = self.disk.clone().lock_owned().await;
+        let write = PendingWrite { file: self.file.clone(), stored: self.stored(), _disk: disk };
+        Some((next, write))
     }
 
     pub async fn outcome(&mut self,id:&str,outcome:Outcome,detail:Option<&str>)->Option<Heartbeat>{

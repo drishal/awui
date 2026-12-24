@@ -108,8 +108,9 @@ async fn fail_with_history(state:&AppState,routine:&Routine,run_id:&str,reason:S
 
 /// fast second timer tick while the first precheck has not yet sent its prompt.
 pub async fn claim_routine(state:&AppState,routine_id:&str,slot:Option<i64>,now:i64)->Option<Routine>{
-    let mut store=state.routines().lock().await;
-    store.mark_ran(routine_id,slot,now).await
+    let (routine, write) = { let mut store=state.routines().lock().await; store.claim_ran(routine_id,slot,now).await? };
+    write.land().await;
+    Some(routine)
 }
 
 /// One heartbeat owner lookup and prompt send. A live owner is used as-is.
@@ -124,7 +125,9 @@ pub async fn start_due(state:&AppState,now:i64)->Vec<String>{
     let due=state.routines().lock().await.due(now);
     let mut started=Vec::new();
     for routine in due {
-        if state.routines().lock().await.mark_ran(&routine.id,routine.next_run_at,now).await.is_none(){continue}
+        let claimed = { let mut store=state.routines().lock().await; store.claim_ran(&routine.id,routine.next_run_at,now).await };
+        let Some((_, write)) = claimed else { continue };
+        write.land().await;
         let late=routine.next_run_at.map(|slot|now-slot).unwrap_or(0);
         if routine.grace_minutes>0&&late>routine.grace_minutes*60_000 {
             let reason=format!("missed its slot by {} (grace {} min)",crate::routine_runner::late_words(late),routine.grace_minutes);
@@ -143,7 +146,9 @@ pub async fn start_due_heartbeats(state:&AppState,now:i64)->Vec<String>{
     let due=state.heartbeats().lock().await.due(now);
     let mut started=Vec::new();
     for beat in due {
-        let Some(claimed)=state.heartbeats().lock().await.mark_ran(&beat.id,beat.next_run_at,now).await else {continue};
+        let claimed = { let mut store=state.heartbeats().lock().await; store.claim_ran(&beat.id,beat.next_run_at,now).await };
+        let Some((claimed, write)) = claimed else { continue };
+        write.land().await;
         if run_heartbeat(state,&beat).await==Outcome::Launched{started.push(claimed.id);}
     }
     started
