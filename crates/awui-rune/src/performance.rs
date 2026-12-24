@@ -184,7 +184,7 @@ pub fn poll(s: &mut State, tx: &mut Tx, app_changed: bool) -> bool {
             false
         };
         capture.hud_only = hud_changed && !app_changed;
-        tx.wake_after(REFRESH.saturating_sub(now.duration_since(capture.last_refresh)));
+        crate::wake_again(tx, REFRESH.saturating_sub(now.duration_since(capture.last_refresh)));
         app_changed || hud_changed
     })
 }

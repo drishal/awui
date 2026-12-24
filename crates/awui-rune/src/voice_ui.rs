@@ -226,7 +226,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             stop(s);
             changed = true;
         } else {
-            tx.wake_after(Duration::from_millis(200));
+            crate::wake_again(tx, Duration::from_millis(200));
         }
     }
     let Some(active) = s.voice.active.as_ref() else { return changed };
@@ -249,7 +249,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 Err(error) => s.toasts.push("dictation", &error, crate::toasts::Kind::Warn, s.now),
             }
         }
-        Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(50)),
+        Err(std::sync::mpsc::TryRecvError::Empty) => crate::wake_again(tx, Duration::from_millis(50)),
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
             end(s, Way::Home);
             changed = true;
@@ -301,7 +301,7 @@ fn tick(s: &mut State, tx: &mut Tx) -> bool {
         s.voice.due = (s.voice.due + beat).max(now);
         changed = listening || !still;
     }
-    tx.wake_after(Duration::from_secs_f64((s.voice.due - now).max(0.001)));
+    crate::wake_again(tx, Duration::from_secs_f64((s.voice.due - now).max(0.001)));
     changed
 }
 

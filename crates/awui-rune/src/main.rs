@@ -12,6 +12,8 @@ pub(crate) mod appearance_state;
 mod request_ui;
 mod fallback_ui;
 #[cfg(test)]
+mod idle_tests;
+#[cfg(test)]
 mod fallback_tests;
 mod composer_images;
 mod composer_keys;
@@ -3702,7 +3704,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.draft_text_seen = s.draft.text.len();
     // Kept on every change, as the web does; the disk gets it within half a second, or as the window goes (`on_quit`).
     crate::composer_ui::save_draft_now(s);
-    if let Some(left) = s.prefs.settle() { tx.wake_after(left); }
+    if let Some(left) = s.prefs.settle() { wake_again(tx, left); }
     crate::context_ui::sync_autopen(s);
     s.take_operations(tx);
     if let Some(rx) = &s.worker_plan.models_rx {
@@ -3786,14 +3788,14 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = splash_ui::poll(s, t, tx);
     changed |= fallback_ui::poll(s, tx);
     if s.turns.iter().flat_map(|turn| turn.after.iter().chain(&turn.errors)).any(|notice| notice.fallback.as_ref().and_then(|offer| offer.resets_at).is_some_and(|reset| reset as f64 > s.wall_now())) {
-        tx.wake_after(Duration::from_secs(1));
+        wake_again(tx, Duration::from_secs(1));
     }
     // On fixtures with no server this is a no-op; on live sessions it hits the cache or reads once, off this thread.
     changed |= mention_ui::poll(s, tx);
     if s.opening.is_some() && start_ui::opening_finished(s, t) {
         s.opening = None;
         changed = true;
-    } else if s.opening.is_some() { tx.wake_after(Duration::from_millis(50)); }
+    } else if s.opening.is_some() { wake_again(tx, Duration::from_millis(50)); }
     let had_opening = s.opening.is_some();
     let starts: Vec<start_ui::StartReply> = s.start_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
     if !starts.is_empty() {
@@ -3835,12 +3837,12 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // Request cards own typed state: forms arrive from their worker, a folded answer sinks on its timer.
     changed |= s.request_data(t);
     request_ui::focus_front(s, tx);
-    if !s.form_rx.is_empty() { tx.wake_after(Duration::from_millis(50)); }
+    if !s.form_rx.is_empty() { wake_again(tx, Duration::from_millis(50)); }
     if let Some((_, at)) = &s.request_drafts.folded {
         let age = t - at;
         if s.reduced_motion() || age < 2.3 {
             let next = if s.reduced_motion() { 2.6 } else { 2.3 };
-            tx.wake_after(Duration::from_secs_f64(next - age));
+            wake_again(tx, Duration::from_secs_f64(next - age));
         } else {
             tx.wake_after(Duration::from_millis(16));
             changed = true;
@@ -3901,7 +3903,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::from_millis(16));
         } else {
             let left = (s.player.next_turn_at - t).max(0.016);
-            tx.wake_after(Duration::from_secs_f64(left));
+            wake_again(tx, Duration::from_secs_f64(left));
         }
     }
 
@@ -3918,7 +3920,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
 
     if s.rows_rx.is_some() {
-        tx.wake_after(Duration::from_millis(500));
+        wake_again(tx, Duration::from_millis(500));
     }
     if let Some(rx) = &s.team_rx {
         match rx.try_recv() {
@@ -3936,7 +3938,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             desktop::bring_forward();
             tx.focus_window("main");
         }
-        tx.wake_after(Duration::from_millis(500));
+        wake_again(tx, Duration::from_millis(500));
     }
 
     // The tray asked for a new chat (it has already brought the window back).
@@ -4266,7 +4268,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if t - s.races.read_at > 3.0 {
             s.race_refresh();
         } else {
-            tx.wake_after(Duration::from_millis(500));
+            wake_again(tx, Duration::from_millis(500));
         }
     }
     if let Some(rx) = &s.compare_rx {
@@ -4585,11 +4587,11 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(16));
     } else if s.session.is_some() {
         // The SSE reader has no cross-thread waker: an idle chat polls slowly for remote changes.
-        tx.wake_after(Duration::from_millis(500));
+        wake_again(tx, Duration::from_millis(500));
     }
     // Foreground live labels tick on the second; the reader's wake while hidden is not a redraw request.
     if s.window_focused && s.session.is_some() {
-        tx.wake_after(clocks::next_second_after(wall_ms()));
+        wake_again(tx, clocks::next_second_after(wall_ms()));
     }
     // The ring is measured state, never a clock-driven approximation. Context events update it through the fold.
     if let Some(context) = crate::context_details::data(s) {
@@ -4600,7 +4602,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 
     // Notices: a card whose time is up leaves; the loop wakes at the next deadline.
     // Remote banners: timed arrival/exit asks for the next frame; link changes must redraw in this pass.
-    if s.remote.chat.is_some() { tx.wake_after(Duration::from_millis(250)); }
+    if s.remote.chat.is_some() { wake_again(tx, Duration::from_millis(250)); }
     let reduced = s.reduced_motion();
     if s.ctx_motion.tick(dt, reduced) | s.toasts.motion.tick(dt, reduced) {
         changed = true;
@@ -4608,7 +4610,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.toasts.sweep(t);
     if let Some(d) = s.toasts.next_deadline() {
-        tx.wake_after(Duration::from_secs_f64((d - t).max(0.016)));
+        wake_again(tx, Duration::from_secs_f64((d - t).max(0.016)));
     }
 
     // The effort sim: fixed 1/120 s steps while the bead is moving.
@@ -4639,7 +4641,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     changed = true;
                 }
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(50)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => wake_again(tx, Duration::from_millis(50)),
             Err(_) => s.work_rx = None,
         }
     }
@@ -8422,6 +8424,16 @@ fn demo_approvals() -> Vec<Approval> {
     ]
 }
 
+
+/// A poll's own timer: the same line asking again moves its wake instead of adding one. `Tx::wake_after` adds one each time,
+/// and a poll that repeats a request on every run then keeps a chain going per run, so an idle window ends up waking every frame.
+#[track_caller]
+pub(crate) fn wake_again(tx: &mut Tx, after: Duration) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut key = DefaultHasher::new();
+    std::panic::Location::caller().hash(&mut key);
+    tx.wake_after_key(rune::WakeKey::new(key.finish()), after);
+}
 
 /// awui's working pulse on a status dot (`--dur-pulse` 2.6 s, opacity 1 -> 0.55 -> 1).
 pub(crate) fn pulse() -> LoopSpec {

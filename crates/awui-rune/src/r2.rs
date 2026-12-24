@@ -270,7 +270,7 @@ impl State {
             let reply = match self.ops.rx.try_recv() { Ok(reply) => reply, Err(_) => break };
             self.handle_operation(reply);
         }
-        if self.handoff.busy { tx.wake_after(std::time::Duration::from_millis(100)); }
+        if self.handoff.busy { crate::wake_again(tx, std::time::Duration::from_millis(100)); }
         if self.timeline.restore.hold_at.is_some() { tx.wake_after(std::time::Duration::from_millis(16)); self.tick_restore_hold(); }
     }
     fn handle_operation(&mut self, reply: Reply) {

@@ -71,7 +71,7 @@ pub(crate) fn tick(now: f64, tx: &mut rune::Tx) {
     FRAME.with_borrow_mut(|state| {
         state.start.retain(|_, at| now - *at < STRIKE_SECONDS);
         let next = state.start.values().min_by(|a, b| a.total_cmp(b)).copied();
-        if let Some(at) = next { tx.wake_after(std::time::Duration::from_secs_f64((at + STRIKE_SECONDS - now).max(0.001))); }
+        if let Some(at) = next { crate::wake_again(tx, std::time::Duration::from_secs_f64((at + STRIKE_SECONDS - now).max(0.001))); }
     });
 }
 
