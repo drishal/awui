@@ -227,7 +227,7 @@ import { readMedia, viewFile } from "./file-view.js";
 import { writeProjectFile } from "./project-upload.js";
 import { UsageReader, type UsageTarget } from "./usage-report.js";
 import { Checkpoints } from "./checkpoints.js";
-import { gitFileDiff, gitStatus } from "./git-status.js";
+import { cachedGitStatus, gitFileDiff, gitStatus, invalidateGitStatus } from "./git-status.js";
 import { git } from "./git.js";
 import { commitStaged, GitActionError, stageFiles, unstageFiles } from "./git-actions.js";
 import { runCommand, runShellCommand } from "./run-command.js";
@@ -572,6 +572,8 @@ export async function createApp(deps: AppDeps) {
     };
   };
   manager.onStructural = (chat) => {
+    // A tool call may have changed the work tree: the git row's cached status is refreshed on its next look.
+    if (!chat.owner && !chat.side && !chat.purpose) invalidateGitStatus(chat.workspace.path);
     const side = chat.side;
     const facts = sideFacts(chat);
     if (!side || !facts) return;
@@ -694,6 +696,8 @@ export async function createApp(deps: AppDeps) {
   const usageReader = new UsageReader();
   if (deps.checkpointsDir) manager.checkpoints = { service: new Checkpoints(deps.checkpointsDir), sessionsDir: path.join(deps.checkpointsDir, "sessions") };
   manager.onNews = (chat, kind, text, request) => {
+    // A finished run's edits settle the work tree: the git row must not keep the status cached mid-run.
+    invalidateGitStatus(chat.workspace.path);
     // A board-owned chat's runs are the room's business: the room sends its own notes. A side
     // thread's too: it is a question asked beside its parent, not a run that needs a phone.
     // A side chat's finished or failed run is nobody's phone news, and its own transcript says so.
@@ -3830,7 +3834,7 @@ export async function createApp(deps: AppDeps) {
   // The project's git status (the composer's git row) and a listed file's diff.
   app.get("/api/chats/:id/git", requireGrant("chat.read"), async (req, res) => {
     const chat = manager.get(req.params.id);
-    res.json({ status: await gitStatus(chat.workspace.path).catch(() => null), direnv: direnvState(chat.workspace.path) });
+    res.json({ status: await cachedGitStatus(chat.workspace.path).catch(() => null), direnv: direnvState(chat.workspace.path) });
   });
   app.get("/api/chats/:id/git/diff", requireGrant("chat.read"), async (req, res) => {
     const chat = manager.get(req.params.id);

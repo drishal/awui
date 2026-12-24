@@ -5,7 +5,7 @@
 // both names). Nothing here reads a credential or writes a config.
 import type { GitStatus } from "../shared/protocol.js";
 import { git } from "./git.js";
-import { gitStatus } from "./git-status.js";
+import { gitStatus, invalidateGitStatus } from "./git-status.js";
 
 const MAX_PATHS = 200;
 const WRITE = { timeoutMs: 30_000 };
@@ -56,6 +56,7 @@ export async function stageFiles(cwd: string, paths: string[]): Promise<GitStatu
   const status = await statusOf(cwd);
   const list = checked(status, paths);
   await git(["--literal-pathspecs", "add", "-A", "--", ...list], { cwd, ...WRITE });
+  invalidateGitStatus(cwd);
   return statusOf(cwd);
 }
 
@@ -74,6 +75,7 @@ export async function unstageFiles(cwd: string, paths: string[]): Promise<GitSta
   const list = checked(status, paths);
   if (await hasHead(cwd)) await git(["--literal-pathspecs", "restore", "--staged", "--", ...list], { cwd, ...WRITE });
   else await git(["--literal-pathspecs", "rm", "--cached", "-r", "--quiet", "--", ...list], { cwd, ...WRITE });
+  invalidateGitStatus(cwd);
   return statusOf(cwd);
 }
 
@@ -88,5 +90,6 @@ export async function commitStaged(cwd: string, message: string): Promise<GitSta
   } catch (error) {
     throw new GitActionError(422, "commit_failed", error instanceof Error ? error.message : String(error));
   }
+  invalidateGitStatus(cwd);
   return statusOf(cwd);
 }
