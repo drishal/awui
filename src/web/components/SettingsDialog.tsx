@@ -49,6 +49,7 @@ import { acpRowToPatch, settingsToAcpRow, patchToAcpRow, type AcpAgentRow } from
 import { ThemeLibrary } from "./ThemeLibrary.js";
 import { schemeKey } from "../themes.js";
 import { removeHarnessIcon, uploadHarnessIcon } from "../harness-icon-upload.js";
+import { MemorySettings } from "./MemorySettings.js";
 
 /** How long the Save button keeps a successful save on its face before settling back to the idle button. */
 const SAVE_FACE_MS = 1000;
@@ -81,6 +82,7 @@ const SECTIONS = [
   { id: "look", label: "Appearance" },
   { id: "layout", label: "Layout" },
   { id: "normalizer", label: "Tool cards" },
+  { id: "memory", label: "Memory" },
   { id: "voice", label: "Voice" },
   { id: "agents", label: "Agents" },
   { id: "fallbacks", label: "Fallbacks" },
@@ -254,6 +256,8 @@ interface Draft {
   voiceLanguage: string;
   voiceShortcutMode: VoiceMode;
   voiceApiKey: string;
+  memoryEnabled: boolean;
+  memoryDir: string;
 }
 
 /** The font tokens.css ships as the default (public/fonts), named where the Font setting offers it. */
@@ -289,6 +293,8 @@ function draftOf(v: ServerSettingsValues): Draft {
     orchestrationEnabled: v.orchestrationEnabled,
     orchestrationAllowedModels: [...v.orchestrationAllowedModels],
     orchestrationDeniedModels: [...v.orchestrationDeniedModels],
+    memoryEnabled: v.memoryEnabled,
+    memoryDir: v.memoryDir,
     orchestrationRoles: v.orchestrationRoles.map(roleDraftOf),
     desktopBackground: v.desktopBackground,
     acpAgents: v.acpAgents.map(settingsToAcpRow),
@@ -416,6 +422,8 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (d.normalizerJevApiKey) p.normalizerJevApiKey = d.normalizerJevApiKey;
   if (d.normalizerCommandCodeApiKey) p.normalizerCommandCodeApiKey = d.normalizerCommandCodeApiKey;
   if (d.normalizerCloudflareApiToken) p.normalizerCloudflareApiToken = d.normalizerCloudflareApiToken;
+  if (d.memoryEnabled !== v.memoryEnabled) p.memoryEnabled = d.memoryEnabled;
+  if (d.memoryDir.trim() !== v.memoryDir) p.memoryDir = d.memoryDir.trim();
   return p;
 }
 
@@ -464,6 +472,7 @@ export function SettingsDialog({
   harnesses,
   workspaceId,
   onHarnessMark,
+  onOpenMemory,
   onHarnessesSaved,
   onPair,
   signedInAs,
@@ -495,6 +504,8 @@ export function SettingsDialog({
   /** The project whose model catalog the delegation-model picker reads (current project, else a known one). */
   workspaceId: string | null;
   /** A custom agent's stored mark changed: selectors follow the server's small PNG. */
+  /** Open the book only once the saved settings say it is on; closing Settings happens in App. */
+  onOpenMemory: () => void;
   onHarnessMark: (id: string, src: string | null) => void;
   /** The agent list was saved: every harness's status as the server now has it (order, on or off). */
   onHarnessesSaved: (harnesses: HarnessStatus[]) => void;
@@ -1443,6 +1454,7 @@ export function SettingsDialog({
               </div>
             </section>
 
+            <MemorySettings enabled={draft.memoryEnabled} dir={draft.memoryDir} editable={editable} onChange={(change) => update(change)} onOpen={onOpenMemory} />
             <section className="form-section" id="settings-panel-agents" role="tabpanel" aria-labelledby="settings-agents" hidden={current !== "agents"}>
               <h3 id="settings-agents">Agents</h3>
               <p className="form-note">The limits behind it — tasks per chat, how deep delegation goes, the wall clock, the call and wake budgets — live in config.yml under orchestration.</p>

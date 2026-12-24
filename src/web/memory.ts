@@ -6,6 +6,7 @@ import type { MemoryChangeView, MemoryChapterRow, MemoryHitRow, MemoryList } fro
 export type MemoryViewScope = "all" | "user" | "project" | "appendices";
 
 
+
 export interface MemoryViewerRow {
   key: string;
   label: string;
