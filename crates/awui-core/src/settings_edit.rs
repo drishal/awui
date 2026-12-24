@@ -50,6 +50,8 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "normalizerCache" => "normalizer.cache",
         "normalizerTimeoutMs" => "normalizer.timeout_ms",
         "normalizerAllowFreeText" => "normalizer.allow_free_text",
+        "memoryEnabled" => "memory.enabled",
+        "memoryDir" => "memory.dir",
         "linkName" => "link.name",
         "linkReachableOn" => "link.reachable_on",
         "linkEnabled" => "link.enabled",
@@ -686,6 +688,12 @@ fn check_normalizer_patch(name: &str, value: &serde_json::Value) -> Result<(), S
                 return Err(schema());
             }
         }
+        "memoryEnabled" => {
+            if !value.is_boolean() { return Err(schema()); }
+        }
+        "memoryDir" => {
+            if !value.as_str().is_some_and(|text| text.trim().chars().count() <= 2048) { return Err(schema()); }
+        }
         "linkName" => {
             if !value.as_str().is_some_and(|text| !text.trim().is_empty() && text.chars().count()<=128) { return Err(schema()); }
         }
@@ -941,6 +949,7 @@ pub fn write_patch(
         }
     }
     if let Some((from,to))=block_range(&lines,"harnesses") && !lines[from+1..to].iter().any(|line|!line.trim().is_empty()){lines.drain(from..to);}
+    if let Some((from,to))=block_range(&lines,"memory") && !lines[from+1..to].iter().any(|line|!line.trim().is_empty()){lines.drain(from..to);}
     let mut body = lines.join("\n");
     body.push('\n');
     // Checked in memory first, the way startup checks it, so a save the schema would refuse

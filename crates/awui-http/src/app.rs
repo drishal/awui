@@ -456,6 +456,11 @@ impl AppState {
         &self.inner.security
     }
 
+    /// The environment the server started with (PI_MEMORY_DIR and other overrides).
+    pub fn inner_env(&self) -> &awui_core::config::Env {
+        &self.inner.options.env
+    }
+
     pub fn config(&self) -> &ServerConfig {
         &self.inner.options.config
     }
@@ -837,6 +842,7 @@ pub fn build_app(
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/bots", get(list_bots).post(create_bot))
         .merge(crate::memory_routes::routes())
+        .merge(crate::book_routes::routes())
         .route(
             "/api/bots/{id}",
             axum::routing::patch(patch_bot).delete(delete_bot),
@@ -1969,6 +1975,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
     let voice = c.voice.as_ref().unwrap_or(&voice_default);
     let normalizer = awui_harness::normalizer::config::normalizer_config_of(c.normalizer.as_ref(), &state.inner.options.env);
     let normalizer = awui_harness::normalizer::config::normalizer_public_values(&normalizer);
+    let memory = crate::book_routes::settings_memory_values(Some(&c));
     json!({
         "port": ports,
         "host": host,
@@ -2027,6 +2034,8 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "hasJevKey": normalizer["hasJevKey"],
         "hasCommandCodeKey": normalizer["hasCommandCodeKey"],
         "hasCloudflareToken": normalizer["hasCloudflareToken"],
+        "memoryEnabled": memory["memoryEnabled"],
+        "memoryDir": memory["memoryDir"],
     })
 }
 

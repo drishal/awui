@@ -227,6 +227,14 @@ impl NormalizerFileConfig {
     }
 }
 
+/// config.yml's `memory:` block: the memory book is off unless `enabled: true`.
+/// `dir` is optional; blank follows PI_MEMORY_DIR, pi-book.json, then the pi agent dir's book.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryFileConfig {
+    pub enabled: Option<bool>,
+    pub dir: Option<String>,
+}
+
 /// config.yml's `link:` block. Identity, pins and grants never live in this file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -478,6 +486,8 @@ pub struct UserConfig {
     /// `normalizer:`: the optional tool-card normalizer's block, unresolved.
     pub normalizer: Option<NormalizerFileConfig>,
     pub voice: Option<VoiceFileConfig>,
+    /// `memory:`: the long-term memory book, off unless enabled.
+    pub memory: Option<MemoryFileConfig>,
     /// `orchestration:`: delegation on or off, and its model globs.
     pub orchestration: Option<OrchestrationBlock>,
     /// `link:`: reachability for linked computers. Their trust records stay in the state folder.
@@ -646,6 +656,7 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.agent_profiles = agent_profiles(file, doc)?;
     config.normalizer = normalizer(file, doc)?;
     config.voice = voice_config(file, doc)?;
+    config.memory = memory(file, doc)?;
     config.orchestration = orchestration(file, doc)?;
     config.link = link(file, doc)?;
     config.mesh = doc.get("mesh").cloned().filter(|mesh| !mesh.is_null());
@@ -1419,6 +1430,30 @@ fn normalizer(file: &Path, doc: &Value) -> Result<Option<NormalizerFileConfig>, 
         Some(_) => return Err(type_error(file, "normalizer", "timeout_ms: Expected number")),
     };
     out.allow_free_text = flag("allow_free_text")?;
+    Ok(Some(out))
+}
+
+/// `memory:`: the memory book's block, off unless `enabled: true`.
+fn memory(file: &Path, doc: &Value) -> Result<Option<MemoryFileConfig>, UserConfigError> {
+    let Some(value) = doc.get("memory") else { return Ok(None) };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(block) = value.as_mapping() else {
+        return Err(type_error(file, "memory", "Expected object"));
+    };
+    let mut out = MemoryFileConfig::default();
+    match block.get(Value::String("enabled".to_string())) {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(flag)) => out.enabled = Some(*flag),
+        Some(_) => return Err(type_error(file, "memory", "enabled: Expected boolean")),
+    }
+    match block.get(Value::String("dir".to_string())) {
+        None | Some(Value::Null) => {}
+        Some(Value::String(text)) if text.chars().count() <= 2048 => out.dir = Some(text.trim().to_string()),
+        Some(Value::String(_)) => return Err(type_error(file, "memory", "dir: Expected string (at most 2048 characters)")),
+        Some(_) => return Err(type_error(file, "memory", "dir: Expected string")),
+    }
     Ok(Some(out))
 }
 

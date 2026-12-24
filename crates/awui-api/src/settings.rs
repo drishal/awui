@@ -274,6 +274,12 @@ pub struct SettingsValues {
     pub voice_shortcut_mode: crate::VoiceMode,
     #[serde(default)]
     pub has_voice_key: bool,
+    /// config.yml's `memory.enabled`: the memory book is off unless this is on.
+    #[serde(default)]
+    pub memory_enabled: bool,
+    /// config.yml's `memory.dir`: blank follows pi-book's own book-root order.
+    #[serde(default)]
+    pub memory_dir: String,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
