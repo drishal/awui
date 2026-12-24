@@ -113,6 +113,17 @@ impl TabLifecycle {
         self.state = tabs::place_tab(&self.state, &Tab { key, ..incoming }, new_tab, 0, &mut self.used);
     }
 
+    /// Change the kept draft of a tab that is not on screen, by the key its composer saves under
+    /// (`composer_ui::draft_key`). `false` when no open tab has that key.
+    pub fn edit_draft(&mut self, key: &str, prefs: &mut crate::prefs::Prefs, edit: impl FnOnce(&str) -> String) -> bool {
+        let Some(tab) = self.state.tabs.iter().find(|tab| id(tab).unwrap_or(&tab.key) == key) else { return false };
+        let chat = id(tab).is_some();
+        let text = edit(&self.pending_drafts.get(key).cloned().or_else(|| prefs.tab_draft(key)).unwrap_or_default());
+        prefs.set_tab_draft(key, Some(&text));
+        if chat { self.pending_drafts.insert(key.to_string(), text); }
+        true
+    }
+
     pub fn capture(&mut self, session: Session, draft: &str) {
             self.rekey_readers();
             let native = canonical(&session);

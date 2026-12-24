@@ -35,7 +35,7 @@ pub(crate) fn text_kit(s: &State) -> rune_kit::Kit {
 
 /// The key a composer's text draft saves under: the session's stable native id while a chat is
 /// open, else the active start tab's own key (the keys capture and restore already use).
-fn draft_key(s: &State) -> Option<String> {
+pub(crate) fn draft_key(s: &State) -> Option<String> {
     if let Some(session) = &s.session {
         return Some(crate::tab_state::canonical(session));
     }
