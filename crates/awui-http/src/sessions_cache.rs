@@ -34,6 +34,22 @@ struct Inner {
     generation: AtomicU64,
 }
 
+/// One running build. Dropping it, finished or with its request, takes it out of the map, so nobody waits on it.
+struct Building {
+    inner: Arc<Inner>,
+    key: String,
+    sender: watch::Sender<Option<Arc<Value>>>,
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        let mut in_flight = self.inner.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if in_flight.get(&self.key).is_some_and(|current| current.same_channel(&self.sender)) {
+            in_flight.remove(&self.key);
+        }
+    }
+}
+
 impl Default for SessionsCache {
     fn default() -> Self {
         Self::new()
@@ -80,35 +96,40 @@ impl SessionsCache {
                 return value;
             }
         }
-        // Join a build already running for this key, or start one.
-        let (sender, waiting) = {
-            let mut in_flight = self.inner.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(sender) = in_flight.get(key) {
-                (sender.clone(), Some(sender.subscribe()))
-            } else {
-                let (sender, _) = watch::channel(None);
-                in_flight.insert(key.to_string(), sender.clone());
-                (sender, None)
+        // Join a build already running for this key, or start one. A reader whose build was dropped with its
+        // request (the page reloaded) sees the channel close, and the next one through builds.
+        let mut build = Some(build);
+        let (building, value, generation) = loop {
+            let joined = {
+                let mut in_flight = self.inner.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                match in_flight.get(key) {
+                    Some(sender) => Err(sender.subscribe()),
+                    None => {
+                        let (sender, _) = watch::channel(None);
+                        in_flight.insert(key.to_string(), sender.clone());
+                        Ok(Building { inner: self.inner.clone(), key: key.to_string(), sender })
+                    }
+                }
+            };
+            match joined {
+                Err(mut waiting) => {
+                    if let Ok(value) = waiting.wait_for(Option::is_some).await
+                        && let Some(value) = value.clone()
+                    {
+                        return value;
+                    }
+                }
+                Ok(building) => {
+                    let generation = self.inner.generation.load(Ordering::SeqCst);
+                    let build = build.take().expect("a request builds once and then returns");
+                    break (building, Arc::new(build().await), generation);
+                }
             }
         };
-        if let Some(mut waiting) = waiting {
-            if waiting.wait_for(|value| value.is_some()).await.is_ok()
-                && let Some(value) = waiting.borrow().clone()
-            {
-                return value;
-            }
-        }
-        let generation = self.inner.generation.load(Ordering::SeqCst);
-        let value = Arc::new(build().await);
-        {
-            let mut in_flight = self.inner.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if in_flight.get(key).is_some_and(|current| current.same_channel(&sender)) {
-                in_flight.remove(key);
-            }
-        }
-        let _ = sender.send(Some(value.clone()));
-        if generation == self.inner.generation.load(Ordering::SeqCst)
-            && let Ok(mut entries) = self.inner.entries.lock()
+        let _ = building.sender.send(Some(value.clone()));
+        // Checked under the lock `invalidate` clears under, so a change cannot land between the check and the push.
+        if let Ok(mut entries) = self.inner.entries.lock()
+            && generation == self.inner.generation.load(Ordering::SeqCst)
         {
             entries.retain(|(name, _)| name != key);
             entries.push((key.to_string(), Cached { at: Instant::now(), value: value.clone() }));
@@ -150,5 +171,17 @@ mod tests {
         let fresh = cache.get_or_build("path", false, || async { builds.fetch_add(1, Ordering::SeqCst); json!({"ok": "new"}) }).await;
         assert_eq!(fresh["ok"], "new");
         assert_eq!(builds.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_reader_who_leaves_mid_build_strands_nobody() {
+        let cache = SessionsCache::new();
+        let leaver = { let cache = cache.clone(); tokio::spawn(async move { cache.get_or_build("path", false, std::future::pending::<Value>).await }) };
+        tokio::task::yield_now().await;
+        let waiter = { let cache = cache.clone(); tokio::spawn(async move { cache.get_or_build("path", false, || async { json!("built") }).await }) };
+        tokio::task::yield_now().await;
+        leaver.abort();
+        let value = tokio::time::timeout(Duration::from_secs(5), waiter).await.expect("the waiter builds its own").unwrap();
+        assert_eq!(*value, json!("built"));
     }
 }
