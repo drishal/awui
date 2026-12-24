@@ -349,6 +349,8 @@ pub struct BootstrapAuth {
 pub struct Bootstrap {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_mode: Option<crate::VoiceMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_speak: Option<bool>,
     pub version: String,
     pub build: String,
     pub auth: BootstrapAuth,

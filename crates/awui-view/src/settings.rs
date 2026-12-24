@@ -198,7 +198,7 @@ impl SettingsDraft {
                 "normalizerTimeoutMs" if self.normalizer_timeout_ms.trim().is_empty() => Value::Null,
                 "normalizerTimeoutMs" => number(self.normalizer_timeout_ms.trim()),
                 "username" => json!(self.values.username.trim()),
-                "voiceEndpoint" | "voiceModel" | "voiceWhisperModel" => {
+                "voiceEndpoint" | "voiceModel" | "voiceSpeakModel" | "voiceSpeakVoice" | "voiceWhisperModel" => {
                     json!(current.get(*key).and_then(Value::as_str).map(str::trim).unwrap_or_default())
                 }
                 "voiceLanguage" => {
@@ -484,7 +484,7 @@ const SCALAR_PATCH_FIELDS: &[&str] = &[
     "harnessOrder", "harnessesOff", "harnessCheckMinutes",
     "normalizerEnabled", "normalizerBackend", "normalizerEndpoint", "normalizerJevBaseUrl", "normalizerJevModel", "normalizerCloudflareAccountId",
     "normalizerMinChoiceProbability", "normalizerMinNoul", "normalizerCache", "normalizerTimeoutMs", "normalizerAllowFreeText",
-    "voiceProvider", "voiceEndpoint", "voiceModel", "voiceWhisperModel", "voiceLanguage", "voiceShortcutMode",
+    "voiceProvider", "voiceEndpoint", "voiceModel", "voiceSpeakModel", "voiceSpeakVoice", "voiceWhisperModel", "voiceLanguage", "voiceShortcutMode",
     "fallbacks",
 ];
 
@@ -643,7 +643,9 @@ mod tests {
         draft.discard();
         draft.values.voice_provider = Some(awui_client::VoiceProvider::WhisperCli);
         draft.values.voice_whisper_model = "  /models/ggml-base.bin  ".into();
-        assert_eq!(draft.patch(), json!({"voiceProvider": "whisper-cli", "voiceWhisperModel": "/models/ggml-base.bin"}));
+        draft.values.voice_speak_model = " tts-1 ".into();
+        draft.values.voice_speak_voice = " nova ".into();
+        assert_eq!(draft.patch(), json!({"voiceProvider": "whisper-cli", "voiceWhisperModel": "/models/ggml-base.bin", "voiceSpeakModel": "tts-1", "voiceSpeakVoice": "nova"}));
     }
 
     #[test]

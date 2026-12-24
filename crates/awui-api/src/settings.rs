@@ -315,6 +315,10 @@ pub struct SettingsValues {
     #[serde(default)]
     pub voice_model: String,
     #[serde(default)]
+    pub voice_speak_model: String,
+    #[serde(default)]
+    pub voice_speak_voice: String,
+    #[serde(default)]
     pub voice_whisper_model: String,
     #[serde(default = "voice_language_default")]
     pub voice_language: String,

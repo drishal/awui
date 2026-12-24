@@ -1343,6 +1343,8 @@ pub struct VoiceFileConfig {
     pub provider: Option<awui_api::VoiceProvider>,
     pub endpoint: String,
     pub model: String,
+    pub speak_model: String,
+    pub speak_voice: Option<String>,
     pub whisper_model: String,
     pub language: Option<String>,
     pub shortcut_mode: awui_api::VoiceMode,
@@ -1371,7 +1373,7 @@ pub fn valid_voice_text(field: &str, text: &str) -> bool {
                 && url.username().is_empty() && url.password().is_none()
                 && url.query().is_none() && url.fragment().is_none()
         })),
-        "model" => units <= 128,
+        "model" | "speak_model" | "speak_voice" => units <= 128,
         "whisper_model" => units <= 4096,
         "language" => valid_voice_language(text),
         "api_key" => units <= 512 && text.bytes().all(|byte| byte.is_ascii_graphic()),
@@ -1386,9 +1388,12 @@ fn voice_config(file: &Path, doc: &Value) -> Result<Option<VoiceFileConfig>, Use
     for (field, value) in [
         ("endpoint", &mut voice.endpoint),
         ("model", &mut voice.model),
+        ("speak_model", &mut voice.speak_model),
+
         ("whisper_model", &mut voice.whisper_model),
         ("api_key", &mut voice.api_key),
-    ].into_iter().chain(voice.language.as_mut().map(|language| ("language", language))) {
+    ].into_iter().chain(voice.language.as_mut().map(|language| ("language", language)))
+        .chain(voice.speak_voice.as_mut().map(|speak_voice| ("speak_voice", speak_voice))) {
         *value = value.trim().to_string();
         if !valid_voice_text(field, value) {
             return Err(type_error(file, "voice", &format!("{field}: Invalid voice setting")));

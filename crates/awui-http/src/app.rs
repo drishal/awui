@@ -968,6 +968,7 @@ pub fn build_app(
         .route("/api/logout", post(logout))
         .route("/api/bootstrap", get(bootstrap))
         .route("/api/voice/transcribe", post(crate::voice::transcribe))
+        .route("/api/voice/speak", post(crate::voice::speak))
         .route("/api/invites", get(list_invites).post(create_invite))
         .route(
             "/api/invites/{id}",
@@ -1366,7 +1367,7 @@ async fn helmet(req: Request, next: Next) -> Response {
     const FIXED: [(&str, &str); 11] = [
         (
             "content-security-policy",
-            "default-src 'self';script-src 'self';style-src 'self';img-src 'self' data:;font-src 'self';connect-src 'self';object-src 'none';base-uri 'none';form-action 'self';frame-ancestors 'none'",
+            "default-src 'self';script-src 'self';style-src 'self';img-src 'self' data:;font-src 'self';connect-src 'self';media-src 'self' blob:;object-src 'none';base-uri 'none';form-action 'self';frame-ancestors 'none'",
         ),
         ("cross-origin-opener-policy", "same-origin"),
         ("cross-origin-resource-policy", "same-origin"),
@@ -1852,6 +1853,9 @@ async fn bootstrap(State(state): State<AppState>, req: Request) -> Response {
     if let Some(mode) = crate::voice::voice_mode(crate::voice::config(&state).as_ref()) {
         body["voiceMode"] = json!(mode);
     }
+    if crate::voice::speaks(crate::voice::config(&state).as_ref()) {
+        body["voiceSpeak"] = json!(true);
+    }
     // Where a save can land, the pickers get the saved prefs; nowhere else do they offer a star.
     if state.config().config_dir.is_some() {
         body["modelPrefs"] = model_prefs_json(&profile_config.models);
@@ -2120,6 +2124,8 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "voiceProvider": voice.provider,
         "voiceEndpoint": voice.endpoint,
         "voiceModel": voice.model,
+        "voiceSpeakModel": voice.speak_model,
+        "voiceSpeakVoice": voice.speak_voice.as_deref().unwrap_or("alloy"),
         "voiceWhisperModel": voice.whisper_model,
         "voiceLanguage": voice.language.as_deref().unwrap_or("auto"),
         "voiceShortcutMode": voice.shortcut_mode,
@@ -4964,7 +4970,7 @@ async fn idempotent_run(
     if req.uri().path().strip_prefix("/api/chats/").and_then(|rest|rest.split('/').next()).is_some_and(|id|state.computers().is_some_and(|computers|computers.remotes.contains(id))) {
         return Ok(next.run(req).await);
     }
-    if req.uri().path() == "/api/voice/transcribe" {
+    if req.uri().path() == "/api/voice/transcribe" || req.uri().path() == "/api/voice/speak" {
         return Ok(next.run(req).await);
     }
     let Some(key) = req

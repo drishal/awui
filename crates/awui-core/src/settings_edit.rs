@@ -36,6 +36,8 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "voiceProvider" => "voice.provider",
         "voiceEndpoint" => "voice.endpoint",
         "voiceModel" => "voice.model",
+        "voiceSpeakModel" => "voice.speak_model",
+        "voiceSpeakVoice" => "voice.speak_voice",
         "voiceWhisperModel" => "voice.whisper_model",
         "voiceLanguage" => "voice.language",
         "voiceShortcutMode" => "voice.shortcut_mode",
@@ -1754,13 +1756,20 @@ mod tests {
         let file = scratch("voice");
         let patch = json!({
             "voiceProvider": "openai-compatible", "voiceEndpoint": "http://127.0.0.1:4000/v1",
-            "voiceModel": "whisper-1", "voiceShortcutMode": "toggle", "voiceLanguage": "auto",
+            "voiceModel": "whisper-1", "voiceSpeakModel": "tts-1", "voiceSpeakVoice": "nova",
+            "voiceShortcutMode": "toggle", "voiceLanguage": "auto",
             "voiceApiKey": "fixture-key"
         });
         let saved = write_patch(&file, patch.as_object().unwrap()).unwrap().voice.unwrap();
         assert_eq!(saved.provider, Some(awui_api::VoiceProvider::OpenaiCompatible));
         assert_eq!(saved.shortcut_mode, awui_api::VoiceMode::Toggle);
         assert_eq!(saved.language.as_deref(), Some("auto"));
+        assert_eq!(saved.speak_model, "tts-1");
+        assert_eq!(saved.speak_voice.as_deref(), Some("nova"));
+        let cleared = json!({"voiceSpeakModel": ""});
+        assert!(write_patch(&file, cleared.as_object().unwrap()).unwrap().voice.unwrap().speak_model.is_empty());
+        let overlong = json!({"voiceSpeakVoice": "x".repeat(129)});
+        assert!(write_patch(&file, overlong.as_object().unwrap()).is_err());
         assert_eq!(saved.api_key, "fixture-key");
         assert!(!format!("{saved:?}").contains("fixture-key"));
         let blank = json!({"voiceApiKey": " "});

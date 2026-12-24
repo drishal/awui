@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const VOICE_MAX_BYTES: usize = 12 * 1024 * 1024;
 pub const VOICE_MAX_SECONDS: u32 = 300;
+pub const VOICE_SPEAK_MAX_CHARS: usize = 4000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -30,4 +31,11 @@ pub struct TranscribeVoiceQuery {
 pub struct VoiceTranscript {
     pub text: String,
     pub provider: VoiceProvider,
+}
+
+/// The spoken text a reply sends to `POST /api/voice/speak`; the schema also refuses unknown fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeakVoiceRequest {
+    pub text: String,
 }

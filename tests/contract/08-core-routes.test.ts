@@ -116,6 +116,15 @@ describe("happy paths", () => {
     cover("POST", "/api/voice/transcribe");
   });
 
+  it("refuses to read a reply aloud before a speak model is configured", async () => {
+    const refused = await api().post("/api/voice/speak", { text: "hello" });
+    expect(refused.status).toBe(409);
+    expect(refused.json<{ code: string }>().code).toBe("voice_off");
+    const empty = await api().post("/api/voice/speak", { text: "   " });
+    expect(empty.status).toBe(400);
+    cover("POST", "/api/voice/speak");
+  });
+
   it("adds and deletes a saved prompt", async () => {
     const made = await api().post("/api/prompts", { name: "contract", text: "hello" });
     expect(made.status).toBe(200);
