@@ -70,7 +70,6 @@ import { chatIdFromHash, CONN_BANNER, setHash, STATUS_LABEL, useChatStream } fro
 import { chatLink, chatLinkKey, linkedSnapshot, resolveChatKey } from "./chat-link.js";
 import { appCommand, sideCommand } from "./commands.js";
 import { mergeHarnesses, useHarnessRecheck } from "./harness-status.js";
-import { CommandPalette } from "./components/CommandPalette.js";
 import { Dialog } from "./components/Dialog.js";
 import { Composer, releasePastes, type PanelActions } from "./components/Composer.js";
 import { Conversation } from "./components/Conversation.js";
@@ -89,10 +88,7 @@ import { SidebarResizer } from "./components/SidebarResizer.js";
 import { StatusBar } from "./components/StatusBar.js";
 import { TabStrip } from "./components/TabStrip.js";
 import { SwitchSplash, type SplashTarget } from "./components/SwitchSplash.js";
-import { ProjectSearch } from "./components/ProjectSearch.js";
-import { ShortcutSheet } from "./components/ShortcutSheet.js";
 import { useDocumentRequests } from "./document-bus.js";
-import { SidePane } from "./components/SidePane.js";
 import { LineageChip } from "./components/LineageChip.js";
 import { BotGlyph } from "./components/BotGlyph.js";
 import { botOf, memoryChipWords } from "./team.js";
@@ -104,7 +100,6 @@ import { useEdgeSwipe } from "./gestures.js";
 import { launchStartsFresh, useLaunchActions } from "./launch.js";
 import { useOverviewStream } from "./overview-stream.js";
 import { ToastStack, useToasts } from "./components/ToastStack.js";
-import { WorkspacePicker } from "./components/WorkspacePicker.js";
 import { PairDialog, RenameDialog } from "./dialogs.js";
 import { collectChanges } from "./review.js";
 import { copyResumeCommand, useResumeCommand } from "./resume-command.js";
@@ -143,6 +138,7 @@ import { setStatusPlace, useDockContents, useDockSlot, useLiveIsland, useStatusI
 import { contextSummary, summaryBadge, tokenCount } from "./context-panel.js";
 import { ContextRing } from "./components/ContextRing.js";
 import { FileViewer } from "./components/lazy-file-viewer.js";
+import { CommandPalette, ProjectSearch, ShortcutSheet, SidePane, WorkspacePicker, warmCommandPalette, warmProjectSearch, warmShortcutSheet, warmSidePane, warmWorkspacePicker } from "./components/lazy-panels.js";
 
 // Heavy auxiliary panels load on first use, keeping the chat/streaming hot path small.
 const SettingsDialog = lazy(() => import("./components/SettingsDialog.js").then((m) => ({ default: m.SettingsDialog })));
@@ -3292,13 +3288,14 @@ export function App() {
                     aria-label={side ? "Close the chat beside" : "Open a chat beside"}
                     aria-pressed={side !== null}
                     title={side ? "Close the chat beside" : "Open a chat beside this one"}
+                    onPointerEnter={warmSidePane}
                     onClick={() => (side ? setSide(null) : void openBeside())}
                   >
                     <IconSplit size={16} />
                   </button>
                 ) : undefined,
                 commands: (
-                  <button type="button" className="icon-btn palette-open" aria-label="Commands" title={`Commands (${shortcutHint("palette")})`} onClick={() => setPaletteOpen(true)}>
+                  <button type="button" className="icon-btn palette-open" aria-label="Commands" title={`Commands (${shortcutHint("palette")})`} onPointerEnter={warmCommandPalette} onClick={() => setPaletteOpen(true)}>
                     <IconSearch size={16} />
                   </button>
                 ),
@@ -3737,6 +3734,7 @@ export function App() {
           {sidePane.value ? (
             <div inert={contextVisible || crowdedKinds.has("side")} aria-hidden={contextVisible || undefined} className={`side-slot-presence${sidePane.motion}`} data-work-active={activationSerial.current - (workActivation.current.get("side") ?? 0)}>
             <CrashGuard what="The chat beside">
+            <GuardedSuspense what="The chat beside" fallback={<Loader label="Opening the chat beside…" />}>
             <SidePane
               voice={voiceProps}
               initial={sidePane.value.initial}
@@ -3762,6 +3760,7 @@ export function App() {
               onClose={() => setSide(null)}
               onSignedOut={() => setSignedOut(true)}
             />
+            </GuardedSuspense>
             </CrashGuard>
             </div>
           ) : null}
@@ -3792,7 +3791,7 @@ export function App() {
         version={boot.version}
       />
 
-      {pickerOpen ? <WorkspacePicker worktrees={workspace && !room.roomId ? () => setWorktreeOpen(true) : undefined} recent={recent} onOpen={async (p) => { await openWorkspace(p); }} onClose={() => setPickerOpen(false)} error={pickerError} /> : null}
+      {pickerOpen ? <GuardedSuspense what="Project picker" fallback={<Loader label="Opening the project picker…" overlay />}><WorkspacePicker worktrees={workspace && !room.roomId ? () => setWorktreeOpen(true) : undefined} recent={recent} onOpen={async (p) => { await openWorkspace(p); }} onClose={() => setPickerOpen(false)} error={pickerError} /></GuardedSuspense> : null}
       {workerPlanOpen && chat ? <LazyPanel overlay><WorkerPlanEditor chatId={chat.chatId} plan={chat.plan ?? null} harnesses={offered} leadHarness={chat.harnessId} models={chat.config.models} workspaceId={chat.workspace.id} onClose={() => setWorkerPlanOpen(false)} onPlan={(plan) => {
         setChat((current) => current && current.chatId === chat.chatId ? { ...current, plan: plan ?? undefined } : current);
       }} /></LazyPanel> : null}
@@ -3994,8 +3993,8 @@ export function App() {
         />
         </GuardedSuspense>
       ) : null}
-      {paletteOpen ? <CommandPalette items={paletteItems()} onClose={() => setPaletteOpen(false)} onPreviewEnd={endPreview} /> : null}
-      {shortcutsOpen ? <ShortcutSheet onClose={() => setShortcutsOpen(false)} /> : null}
+      {paletteOpen ? <GuardedSuspense what="Commands" fallback={<Loader label="Opening commands…" overlay />}><CommandPalette items={paletteItems()} onClose={() => setPaletteOpen(false)} onPreviewEnd={endPreview} /></GuardedSuspense> : null}
+      {shortcutsOpen ? <GuardedSuspense what="Keyboard shortcuts" fallback={<Loader label="Opening keyboard shortcuts…" overlay />}><ShortcutSheet onClose={() => setShortcutsOpen(false)} /></GuardedSuspense> : null}
       {promptsOpen ? <GuardedSuspense what="Saved prompts" fallback={<Loader label="Opening saved prompts…" overlay />}><SavedPromptsDialog {...promptsOpen} onClose={() => setPromptsOpen(null)} /></GuardedSuspense> : null}
       {timelineOpen && chat ? (
         <GuardedSuspense what="File timeline" fallback={<Loader label="Opening file timeline…" overlay />}>
@@ -4051,7 +4050,7 @@ export function App() {
         />
         </GuardedSuspense>
       ) : null}
-      {searchOpen && searchWorkspace ? <ProjectSearch workspace={searchWorkspace} onClose={() => setSearchOpen(false)} /> : null}
+      {searchOpen && searchWorkspace ? <GuardedSuspense what="Project search" fallback={<Loader label="Opening project search…" overlay />}><ProjectSearch workspace={searchWorkspace} onClose={() => setSearchOpen(false)} /></GuardedSuspense> : null}
       {pairOpen ? <PairDialog urls={boot.pairing.urls} username={boot.auth.username} onClose={() => setPairOpen(false)} /> : null}
     </div>
     </ToolStyleContext.Provider>
