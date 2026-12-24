@@ -1,7 +1,7 @@
 // An answered request folds into one line, a queued message glides into the
 // conversation, and the model picker grows out of its chip (type to search).
 import { expect, test } from "@playwright/test";
-import { newChat, openChat, openIsland, send, signInAndOpen } from "./helpers.js";
+import { newChat, openChat, openIsland, send, signInAndOpen, slowMotion } from "./helpers.js";
 
 test("an answered request folds into one line naming the answer", async ({ page }) => {
   await signInAndOpen(page);
@@ -264,6 +264,7 @@ test("typing on the focused model chip opens the picker with that text searched"
 test("the context ring's usage panel takes the composers' one morph, and closes again", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
+  await slowMotion(page); // the glide must still be running when it is looked for
   await page.getByTestId("context-ring").click();
   const panel = page.getByTestId("usage-panel");
   await expect(panel).toBeVisible();
