@@ -414,6 +414,8 @@ pub trait Adapter: Send + Sync {
     fn display_name(&self) -> &str;
     /// What it offers, declared honestly so clients hide what is absent.
     fn capabilities(&self) -> Capabilities;
+    /// Stop any owned shared process this adapter keeps (a shared server), if it has one.
+    fn shutdown_shared(&self) {}
     /// An ACP adapter checks a saved agent without exposing its transport or child list.
     fn is_acp(&self) -> bool { false }
     fn same_acp_agent(&self, _agent: &awui_core::user_config::AcpAgentDef) -> Option<bool> { None }

@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -59,7 +59,7 @@ pub struct Client {
     stdin: Mutex<Option<ChildStdin>>,
     /// What the child says beside its protocol, for why it died.
     stderr: StderrTail,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<Arc<awui_core::process::OwnedChild>>>,
     pending: Arc<Pending>,
     next_id: AtomicU64,
 }
@@ -104,11 +104,11 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = awui_core::process::spawn_kept(command)?;
-        let stdout = child.stdout.take();
-        let stdin = child.stdin.take();
+        let child = Arc::new(awui_core::process::OwnedChild::spawn(command)?);
+        let stdout = child.take_stdout();
+        let stdin = child.take_stdin();
         let id_seed = rand::random::<u32>();
-        let stderr = child.stderr.take().map(|stderr| StderrTail::watch(stderr, on_stderr)).unwrap_or_default();
+        let stderr = child.take_stderr().map(|stderr| StderrTail::watch(stderr, on_stderr)).unwrap_or_default();
         let (frames, incoming) = tokio::sync::mpsc::unbounded_channel();
         let pending = Arc::new(Pending::default());
         let client = Arc::new(Client {
@@ -229,11 +229,8 @@ impl Client {
     /// The wait runs on its own thread: after SIGKILL it returns at once, but a caller here is often an async worker.
     pub fn kill(&self) {
         let taken = self.child.lock().ok().and_then(|mut guard| guard.take());
-        if let Some(mut child) = taken {
-            let _ = child.kill();
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
+        if let Some(child) = taken {
+            std::thread::spawn(move || child.terminate());
         }
     }
 }
@@ -244,7 +241,7 @@ impl Client {
     fn reap_after_exit(&self) {
         for _ in 0..100 {
             match self.child.lock() {
-                Ok(mut held) => match held.as_mut().map(Child::try_wait) {
+                Ok(mut held) => match held.as_mut().map(|child| child.try_wait()) {
                     Some(Ok(None)) => {}
                     _ => { *held = None; return }
                 },
@@ -258,10 +255,7 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.child.lock() {
-            if let Some(child) = guard.as_mut() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+            if let Some(child) = guard.take() { child.terminate(); }
         }
     }
 }

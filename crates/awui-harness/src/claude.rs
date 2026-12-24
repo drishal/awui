@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -338,7 +338,7 @@ impl State {
 
 /// One child's stdio, guarded: prompts and answers write, a reader thread owns stdout.
 struct Io {
-    child: Option<Child>,
+    child: Option<std::sync::Arc<awui_core::process::OwnedChild>>,
     stdin: Option<ChildStdin>,
 }
 impl Io {
@@ -350,10 +350,7 @@ impl Io {
 }
 impl Drop for Io {
     fn drop(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        if let Some(child) = self.child.take() { child.terminate(); }
     }
 }
 
@@ -445,10 +442,7 @@ impl Rpc {
 
     fn kill(&self) {
         if let Ok(mut io) = self.io.lock() {
-            if let Some(child) = io.as_mut().and_then(|io| io.child.as_mut()) {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+            if let Some(child) = io.as_mut().and_then(|io| io.child.take()) { child.terminate(); }
         }
     }
 }
@@ -1316,7 +1310,7 @@ fn write_session(target: &Path, body: &str) -> Result<(), String> {
     std::fs::rename(&tmp, target).map_err(|error| error.to_string())
 }
 
-type Spawned = (Child, ChildStdin, std::process::ChildStdout);
+type Spawned = (std::sync::Arc<awui_core::process::OwnedChild>, ChildStdin, std::process::ChildStdout);
 
 fn spawn_child(program: &str, args: &[String], cwd: &Path, env: &[(String, String)]) -> std::io::Result<Spawned> {
     let mut command = Command::new(program);
@@ -1328,9 +1322,9 @@ fn spawn_child(program: &str, args: &[String], cwd: &Path, env: &[(String, Strin
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = awui_core::process::spawn_kept(command)?;
-    let stdout = child.stdout.take().expect("stdout is piped");
-    let stdin = child.stdin.take().expect("stdin is piped");
+    let child = std::sync::Arc::new(awui_core::process::OwnedChild::spawn(command)?);
+    let stdout = child.take_stdout().expect("stdout is piped");
+    let stdin = child.take_stdin().expect("stdin is piped");
     Ok((child, stdin, stdout))
 }
 
@@ -1400,7 +1394,7 @@ fn spawn_reader(rpc: Arc<Rpc>, stdout: std::process::ChildStdout, fold: Arc<Fold
 fn spawn_exit_watcher(rpc: Arc<Rpc>) {
     // Stderr drains on its own thread: a descendant that inherited the pipe must not hide the
     // child's exit (the watcher reaps `try_wait` without waiting for this pipe to close).
-    let stderr = rpc.io.lock().ok().and_then(|mut io| io.as_mut().and_then(|io| io.child.as_mut().and_then(|child| child.stderr.take())));
+    let stderr = rpc.io.lock().ok().and_then(|mut io| io.as_mut().and_then(|io| io.child.as_mut().and_then(|child| child.take_stderr())));
     if let (Some(stderr), Ok(mut held)) = (stderr, rpc.stderr.lock()) { *held = StderrTail::follow(stderr); }
     std::thread::spawn(move || {
         loop {
@@ -1637,8 +1631,7 @@ impl ClaudeAdapter {
         let env = self.child_env(None);
         let (mut child, mut stdin, stdout) = spawn_child(&self.program, &args, cwd, &env).ok()?;
         let probe = self.probe_read(&mut stdin, stdout);
-        let _ = child.kill();
-        let _ = child.wait();
+        child.terminate();
         let probe = probe?;
         if let Ok(mut held) = self.models.lock() {
             *held = Some(probe.clone());

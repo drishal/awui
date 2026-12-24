@@ -123,6 +123,118 @@ pub fn spawn_kept(mut command: std::process::Command) -> std::io::Result<std::pr
     on_spawner(move || command.spawn())
 }
 
+/// How long a terminated owned group gets to leave after SIGTERM before SIGKILL.
+const GROUP_GRACE: Duration = Duration::from_secs(3);
+
+/// A harness child in its own process group (POSIX), so disposal reaches the MCP and shell
+/// descendants it started. The guard owns the group through kills, exits and Drop.
+#[derive(Debug)]
+pub struct OwnedChild {
+    child: std::sync::Mutex<Option<std::process::Child>>,
+    /// The group id (the leader's pid), when POSIX gave the child a private group.
+    group: Option<i32>,
+}
+
+impl OwnedChild {
+    /// Spawn `command` in a private process group on Unix, from the permanent spawner thread.
+    pub fn spawn(mut command: std::process::Command) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = spawn_kept(command)?;
+        #[cfg(unix)]
+        let group = i32::try_from(child.id()).ok().filter(|pid| *pid > 1);
+        #[cfg(not(unix))]
+        let group = None;
+        Ok(Self { child: std::sync::Mutex::new(Some(child)), group })
+    }
+
+    pub fn id(&self) -> Option<u32> {
+        self.child.lock().ok().and_then(|held| held.as_ref().map(|child| child.id()))
+    }
+
+    /// Borrow the leader to take its pipes or read its status.
+    pub fn with<R>(&self, read: impl FnOnce(&std::process::Child) -> R) -> Option<R> {
+        self.child.lock().ok().and_then(|held| held.as_ref().map(read))
+    }
+    pub fn take_stdin(&self) -> Option<std::process::ChildStdin> {
+        self.child.lock().ok().and_then(|mut held| held.as_mut().and_then(|child| child.stdin.take()))
+    }
+    pub fn take_stdout(&self) -> Option<std::process::ChildStdout> {
+        self.child.lock().ok().and_then(|mut held| held.as_mut().and_then(|child| child.stdout.take()))
+    }
+    pub fn take_stderr(&self) -> Option<std::process::ChildStderr> {
+        self.child.lock().ok().and_then(|mut held| held.as_mut().and_then(|child| child.stderr.take()))
+    }
+
+    pub fn try_wait(&self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let mut held = self.child.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(child) = held.as_mut() else { return Ok(None) };
+        let status = child.try_wait()?;
+        if status.is_some() {
+            // The leader went on its own; inherited pipes held by its group must not survive it.
+            self.signal_group(libc_term());
+        }
+        Ok(status)
+    }
+
+    /// Close stdin, TERM the group, wait up to the grace for it to go, then KILL survivors and reap the leader.
+    pub fn terminate(&self) {
+        if let Ok(mut held) = self.child.lock() {
+            if let Some(child) = held.as_mut() { let _ = child.stdin.take(); }
+            self.signal_group(libc_term());
+            let deadline = Instant::now() + GROUP_GRACE;
+            while self.group_alive() && Instant::now() < deadline {
+                if let Some(child) = held.as_mut() { let _ = child.try_wait(); }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if self.group_alive() { self.signal_group(libc_kill()); }
+            if let Some(mut child) = held.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            // A group member that outlived the leader is gone after the kill above; confirm it.
+            if self.group_alive() { self.signal_group(libc_kill()); }
+        }
+    }
+
+    fn signal_group(&self, signal: i32) {
+        #[cfg(unix)]
+        if let Some(group) = self.group {
+            if group > 1 && group != current_pgid() {
+                unsafe { libc::kill(-group, signal); }
+            }
+        }
+        #[cfg(not(unix))]
+        { let _ = signal; }
+    }
+
+    fn group_alive(&self) -> bool {
+        #[cfg(unix)]
+        if let Some(group) = self.group {
+            return group > 1 && group != current_pgid() && unsafe { libc::kill(-group, 0) } == 0;
+        }
+        false
+    }
+}
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) { self.terminate(); }
+}
+
+fn libc_term() -> i32 {
+    #[cfg(unix)] { libc::SIGTERM }
+    #[cfg(not(unix))] { 15 }
+}
+fn libc_kill() -> i32 {
+    #[cfg(unix)] { libc::SIGKILL }
+    #[cfg(not(unix))] { 9 }
+}
+#[cfg(unix)]
+fn current_pgid() -> i32 { unsafe { libc::getpgrp() } }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +249,38 @@ mod tests {
     }
 
     /// What Grok does: a child that asks to be told when the thread that started it ends.
+    #[cfg(unix)]
+    #[test]
+    fn owned_group_outlives_leader_and_is_drained() {
+        use std::process::Command;
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 30 & exit 0"]);
+        let owned = OwnedChild::spawn(command).unwrap();
+        // Wait for the leader to exit while its background child stays in the group.
+        for _ in 0..100 {
+            if owned.try_wait().ok().flatten().is_some() { break; }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let group = owned.group.unwrap();
+        assert!(unsafe { libc::kill(-group, 0) } == 0, "the background child holds the group");
+        owned.terminate();
+        assert!(unsafe { libc::kill(-group, 0) } != 0, "the group is gone after terminate");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unrelated_group_survives_owned_terminate() {
+        use std::process::Command;
+        use std::os::unix::process::CommandExt;
+        let mut other = Command::new("sleep");
+        other.arg("30").process_group(0);
+        let mut other = other.spawn().unwrap();
+        let owned = OwnedChild::spawn({ let mut c = Command::new("sleep"); c.arg("30"); c }).unwrap();
+        owned.terminate();
+        assert!(other.try_wait().unwrap().is_none(), "a sibling group is untouched");
+        let _ = other.kill(); let _ = other.wait();
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_child_with_a_parent_death_signal_survives_the_thread_that_asked_for_it() {
