@@ -65,7 +65,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         ("ctrl+r", Action::ShowHistory, "Search all sessions"),
         ("ctrl+t / ctrl+x o", Action::ToggleThoughts, "Show or fold all reasoning"),
         ("ctrl+x v / SPC v", Action::Composer(crate::composer::EditAction::ToggleStyle), "Toggle Emacs / vim mode (NORMAL, INSERT, counts, gg/G, turns, jumplist)"),
-        ("alt+h", Action::Leader('h'), "Harness"),
+        ("alt+h", Action::Leader('h'), "Hand off to another harness"),
         ("alt+m", Action::OpenPicker(crate::picker::PickerKind::Model), "Model"),
         ("alt+t", Action::OpenPicker(crate::picker::PickerKind::Effort), "Thinking"),
     ].into_iter().map(|(key, action, help)| KeyBinding { key, help, action }).collect::<Vec<_>>();

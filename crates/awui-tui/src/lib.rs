@@ -16,6 +16,7 @@ pub mod find;
 pub mod frame;
 pub mod git_pane;
 pub mod github_pane;
+pub mod handoff;
 pub mod header;
 pub mod icons;
 pub mod images;
@@ -107,7 +108,8 @@ pub fn handle_key(app: &mut App, event: &crossterm::event::KeyEvent, viewport: u
             let action = palette::leader_bindings().into_iter().find(|binding| binding.key == key.sequence).map(|binding| binding.action).unwrap_or(input::Action::Leader(character));
             app.action(action, viewport);
         }
-        app.action(input::Action::CloseOverlay, viewport);
+        // A leader command that opens a picker keeps it open; otherwise the leader surface closes.
+        if !app.overlay() { app.action(input::Action::CloseOverlay, viewport); }
         app.vim.pending.clear();
         return true;
     }

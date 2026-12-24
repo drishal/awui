@@ -93,6 +93,7 @@ pub struct App {
     pub request_selection: usize,
     pub notice: String,
     pub picker: Option<Picker>,
+    pub handoff: Option<crate::handoff::State>,
     pub show_help: bool,
     /// The lowest visible help row when the table is taller than its popup.
     pub help_scroll: u16,
@@ -161,7 +162,7 @@ impl App {
         let rows = crate::sidebar_nav::rows(&overview, &awui_view::session_groups::GroupOptions { current_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), harness_id: overview.sessions.first().map(|session| session.harness_id.clone()), ..Default::default() }, &HashSet::new());
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
         let chat_width = None;
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new() }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new() }
     }
 
     pub fn open_work_pane(&mut self, kind: WorkPaneKind) {
@@ -241,6 +242,7 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        crate::handoff::tick(self);
         self.recompute(false);
         match self.work_pane.take() {
             Some(WorkPane::Review(mut state)) => {
@@ -337,6 +339,10 @@ impl App {
     pub fn action(&mut self, action: Action, _viewport_height: usize) {
         let edit = matches!(&action, Action::Character(_) | Action::Paste(_) | Action::Backspace | Action::Delete | Action::Left | Action::Right | Action::Composer(_));
         if matches!(action, Action::CloseOverlay) && self.leader { self.leader = false; self.vim.pending.clear(); return; }
+        if self.handoff.is_some() {
+            crate::handoff::action(self, action);
+            return;
+        }
         if self.palette.is_some() {
             let mut accepted = false;
             if let Some(active) = self.palette.as_mut() {
@@ -482,9 +488,9 @@ impl App {
             Err(error) => self.notice = format!("Could not change that: {error}"),
         }
     }
-    pub fn overlay(&self) -> bool { self.picker.is_some() || self.show_help || self.palette.is_some() || self.leader || self.work_pane.is_some() || self.find.as_ref().is_some_and(|find| find.editing) }
+    pub fn overlay(&self) -> bool { self.picker.is_some() || self.handoff.is_some() || self.show_help || self.palette.is_some() || self.leader || self.work_pane.is_some() || self.find.as_ref().is_some_and(|find| find.editing) }
     pub fn key_state(&self) -> KeyState {
-        KeyState { focus: self.focus, leader: self.leader, finding: self.find.as_ref().is_some_and(|find| find.editing), insert_mode: self.vim.style == crate::vim::KeybindStyle::Vim && self.vim.mode == crate::vim::Mode::Insert, has_chat: self.session.is_some(), draft_empty: self.draft().text.is_empty(), overlay: if self.palette.is_some() { crate::input::Overlay::Palette } else if self.picker.is_some() { crate::input::Overlay::Picker } else if self.show_help { crate::input::Overlay::Help } else { crate::input::Overlay::None },
+        KeyState { focus: self.focus, leader: self.leader, finding: self.find.as_ref().is_some_and(|find| find.editing), insert_mode: self.vim.style == crate::vim::KeybindStyle::Vim && self.vim.mode == crate::vim::Mode::Insert, has_chat: self.session.is_some(), draft_empty: self.draft().text.is_empty(), overlay: if self.palette.is_some() { crate::input::Overlay::Palette } else if self.picker.is_some() || self.handoff.is_some() { crate::input::Overlay::Picker } else if self.show_help { crate::input::Overlay::Help } else { crate::input::Overlay::None },
         has_models: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/models").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
         has_permission_modes: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/permissionModes").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
         has_effort: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/thinkingLevels").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
@@ -658,6 +664,7 @@ impl App {
         self.find = live.find.take();
         self.show_help = false;
         self.picker = None;
+        self.handoff = None;
         self.palette = None;
         self.leader = false;
         self.vim.pending.clear();
