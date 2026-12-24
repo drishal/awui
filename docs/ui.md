@@ -702,6 +702,13 @@ intentional, and this is where they are recorded:
   report `prefers-reduced-motion`. The OS signal is honoured on its own in both clients; the two
   switches never change each other. Simple bars drops the wash, meniscus and neck from the effort
   slider and the liquid progress bar while keeping their lit stops, bead and numbers.
+- **Performance HUD** under **This device** is a Rune-only device preference, off by default. **F12**
+  and the **Performance HUD** command in the palette toggle the same saved switch. The card
+  fades in on the shared spring and out on the quick exit, with instant changes under reduced
+  motion. Frame and fold/view percentiles cover the last two seconds. CPU shows process usage
+  as a percentage of one core, and RSS shows resident memory. Both read as `n/a` outside Linux.
+  Chat SSE counts payloads per second and accumulates reconnect attempts while the HUD is open.
+  Idle redraws count frames when the visible chats are idle, excluding HUD-only refreshes.
 - **The font choice is named Inter and System**, exactly the web's `BUNDLED_FONT` labels; the
   underlying config.yml value is unchanged (`font: bundled`/`system`), so no migration exists.
 - The web's warn dot on a rail row whose section holds an invalid field is not drawn: Rune's

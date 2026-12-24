@@ -769,6 +769,12 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
             }
             notify_control = notify_control.child(switch(s, "notify", "Notifications"));
             rows.push(toggle_row(t, "notify".into(), "Notifications", notify_status(notify_on), notify_control, false));
+            rows.push(toggle_row(
+                t, "performance-hud-setting".into(), crate::performance::LABEL,
+                "Show frame timings, process load, and chat stream activity. You can also press F12.",
+                crate::controls::switch(s, "switch-performance-hud".into(), s.overlay, crate::performance::LABEL, crate::performance::toggle),
+                false,
+            ));
             rows.extend(
                 DEVICE
                     .iter()

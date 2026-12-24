@@ -6,11 +6,23 @@
 
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::TextInput;
+use awui_view::shortcuts::{Shortcut, ShortcutGroup};
 
 use crate::palette_ui::keycap;
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icon_button, icons};
 use crate::State;
+
+const RUNE_SHORTCUTS: &[ShortcutGroup] = &[ShortcutGroup {
+    title: "Rune",
+    items: &[Shortcut { id: "performance-hud", keys: &[crate::performance::KEY], label: "Toggle the Performance HUD" }],
+}];
+
+fn groups(query: &str) -> Vec<awui_view::shortcuts::ShortcutGroupView> {
+    let mut groups = awui_view::shortcuts::filter_shortcuts(query, mac());
+    groups.extend(awui_view::shortcuts::filter_shortcut_groups(RUNE_SHORTCUTS, query, mac()));
+    groups
+}
 
 /// Whether this build targets a Mac, for the keycap glyphs (`keyCaps` in `shortcuts.ts`).
 fn mac() -> bool {
@@ -96,7 +108,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
     // The web's `.keys-dialog`: min(860px, 100vw - 32px).
     let w = (window.0 - 32.0).clamp(280.0, 860.0);
-    let groups = awui_view::shortcuts::filter_shortcuts(&s.shortcuts_query.text, mac());
+    let groups = groups(&s.shortcuts_query.text);
     // Two stacks of groups side by side where there is room (the web's auto-fit minmax(300px, 1fr) grid with a
     // 28 px gap), one under the other on a phone.
     let two_columns = w - 36.0 >= 628.0;
@@ -263,7 +275,7 @@ mod tests {
     fn every_row_of_the_shared_table_is_drawn_by_its_label() {
         let rt = runtime_at(1280.0, 900.0);
         let drawn = texts(&rt);
-        for group in awui_view::shortcuts::SHORTCUTS {
+        for group in awui_view::shortcuts::SHORTCUTS.iter().chain(RUNE_SHORTCUTS) {
             assert!(drawn.iter().any(|text| *text == group.title.to_uppercase()), "the {} head draws", group.title);
             for item in group.items {
                 assert!(drawn.iter().any(|text| text == item.label), "the row {:?} draws", item.label);
@@ -317,7 +329,7 @@ mod tests {
         let _ = first_group;
         // Both columns start their labels on the same inset from their own column edge.
         let left_label = rect("keys-label-palette")[0] - left_col[0];
-        let right_first = awui_view::shortcuts::balance_columns(&awui_view::shortcuts::shortcuts()).1[0]
+        let right_first = awui_view::shortcuts::balance_columns(&groups("")).1[0]
             .items[0]
             .id
             .clone();
@@ -329,7 +341,7 @@ mod tests {
         assert!(!caps.is_empty());
         assert!(caps.iter().all(|r| r[3] == 20.0), "keycap heights: {:?}", caps.iter().map(|r| r[3]).collect::<Vec<_>>());
         let rows: Vec<[f32; 4]> = els.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("keys-row-") && !k.contains("caps") && !k.contains("content") && !k.contains("rule"))).map(|e| e.rect).collect();
-        assert_eq!(rows.len(), awui_view::shortcuts::SHORTCUTS.iter().map(|g| g.items.len()).sum::<usize>());
+        assert_eq!(rows.len(), groups("").iter().map(|g| g.items.len()).sum::<usize>());
         // One-line rows share one height; a label that wraps (the web's `dt` wraps too) stands taller whole.
         assert!(rows.iter().all(|r| r[3] >= 32.0), "row heights: {:?}", rows.iter().map(|r| r[3]).collect::<Vec<_>>());
         // The labels are one text apiece, and none is cut: wrapping keeps every word.

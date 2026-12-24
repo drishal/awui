@@ -261,6 +261,7 @@ mod inbox;
 mod prefs;
 mod feed;
 mod frames;
+mod performance;
 mod icons;
 mod theme;
 mod theme_menu;
@@ -899,13 +900,11 @@ struct State {
     perm_options: Vec<(String, String, String)>,
     levels: Vec<String>,
     /// The frame overlay is visible.
-
     overlay: bool,
     /// Reduced motion, toggled with F11 (the system setting is ORed in).
     reduced: bool,
-    /// The last frame-time summary copied for drawing.
-    stats: frames::Snapshot,
-    stats_at: f64,
+    performance: performance::Snapshot,
+    performance_fixture: bool,
     now: f64,
     /// The device scale the window reports, copied from `Tx::scale` in `poll`.
     scale_hint: f32,
@@ -986,6 +985,7 @@ impl State {
     fn new() -> State {
         let prefs = prefs::Prefs::load();
         let context_open = prefs.flag("context.open");
+        let overlay = prefs.flag(performance::PREF);
         let device_light = std::env::args().any(|a| a == "--light") || prefs::Prefs::load().flag("lightTheme");
         let mut appearance = appearance_state::Appearance { text_scale: 1.0, ..Default::default() };
         let server_theme = LIVE.get().and_then(|base| base.as_ref()).and_then(|base| match awui_client::Client::new(base.as_str()).and_then(|client| client.theme()) {
@@ -1220,10 +1220,10 @@ impl State {
             model_options: Vec::new(),
             perm_options: Vec::new(),
             levels: Vec::new(),
-            overlay: false,
+            overlay,
             reduced: false,
-            stats: frames::Snapshot::default(),
-            stats_at: -1.0,
+            performance: performance::Snapshot::default(),
+            performance_fixture: false,
             now: 0.0,
             scale_hint: 1.0,
             team: team_ui::TeamState::default(),
@@ -2968,7 +2968,7 @@ impl State {
             self.images_chat = Some(session.chat_id.clone());
             self.images_sync_at = 0.0;
         }
-        let folded = fold::fold(&session.value);
+        let folded = performance::fold(self.overlay, || fold::fold(&session.value));
         let queued = queue_ui::rows(&folded.queue);
         self.queue_arrivals = if same_chat {
             queue_ui::arrivals(&session.value, &queued)
@@ -3635,6 +3635,12 @@ fn open_beside(s: &mut State) {
 }
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    performance::begin(s);
+    let changed = poll_app(s, t, tx);
+    performance::poll(s, tx, changed)
+}
+
+fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The web compares draft text identity rather than observing its own height animation: when text gets shorter,
     // the next measured dock/card change takes the quick exit, not an arrival spring.
     if s.draft.text.len() < s.draft_text_seen { s.dock_shrink_seen = true; }
@@ -3902,8 +3908,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
 
     // The second Session folds from its own server snapshot and arrives in its own work-pane fold.
-    if s.side.session.as_mut().is_some_and(|session| session.drain()) {
-        s.side.fold();
+    if s.side.session.as_mut().is_some_and(performance::drain) {
+        performance::fold(s.overlay, || s.side.fold());
         changed = true;
     }
     let mut applied_native_offset = false;
@@ -3917,7 +3923,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.tab_lifecycle.drain(s.session.as_ref().map(|session| tab_state::canonical(session)).as_deref());
     if let Some(session) = &mut s.session {
-        if session.drain() {
+        if performance::drain(session) {
             changed = true;
             s.tab_lifecycle.sync_current(session);
             s.sync_tab_projection();
@@ -4506,8 +4512,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.files_rx = None; changed = true; }
         }
     }
-    // The liquid bar steps 0 -> 100 % and back every 2.4 s; the fill springs to each step.
-    if t - s.progress_at > 2.4 {
+    // The spike panel’s demo bar steps every 2.4 s while the panel is visible.
+    if s.spike_open && t - s.progress_at > 2.4 {
         s.progress_at = t;
         s.progress = if s.progress_up { 1.0 } else { 0.0 };
         s.progress_up = !s.progress_up;
@@ -4621,14 +4627,6 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     if unified_sidebar::enabled(s) { unified_sidebar::refresh_places(s, t); }
 
-    if s.overlay && t - s.stats_at > 0.2 {
-        s.stats = frames::snapshot();
-        s.stats_at = t;
-        changed = true;
-    }
-    if s.overlay && !s.streaming() {
-        tx.wake_after(Duration::from_millis(200));
-    }
     // Last, once the frame's data has landed: what a run brought while the chat is on screen slides in (`arrivals`).
     // The completion paint owns a short bounded clock; history and settled rows request nothing.
     completion::tick(t, tx);
@@ -4665,7 +4663,7 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Function(12) => {
-            s.overlay = !s.overlay;
+            performance::toggle(s);
             true
         }
         Key::Function(11) => {
@@ -6288,6 +6286,10 @@ fn main() {
             ("appearance-lower-light", |s| { appearance_scene::scene(s, true, false); s.scene_scroll = Some("status-1".into()); }),
             ("appearance-lower-phone", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("status-1".into()); }),
             ("appearance-light", |s| appearance_scene::scene(s, true, false)),
+            ("performance-hud", |s| performance::scene(s, false)),
+            ("performance-hud-light", |s| performance::scene(s, true)),
+            ("performance-settings", |s| performance::settings_scene(s, false)),
+            ("performance-settings-light", |s| performance::settings_scene(s, true)),
             ("theme-menu", |s| theme_menu::scene_menu(s, false, false)),
             ("theme-menu-light", |s| theme_menu::scene_menu(s, true, false)),
             ("theme-menu-base16", |s| theme_menu::scene_menu(s, false, true)),
@@ -8073,10 +8075,7 @@ fn main() {
         ..AppSpec::new("awui spike (rune)", (1280.0, 800.0), start_state, view)
     })
     .args(rune_args)
-    .on_frame_encoded(|f| {
-        let at = f.at().duration_since(process_start()).as_secs_f64();
-        frames::record(at, f.refresh_hz());
-    });
+    .on_frame_observation_when(performance::FRAME_GATE.clone(), performance::frame_observation);
     // A desktop launch lives in the tray: the close button hides the window (or quits, with desktop_background off).
     if shell.is_some() {
         app = app.keep_running().on_close_request(desktop::close_request);
@@ -8211,11 +8210,6 @@ fn start_state() -> State {
     s
 }
 
-fn process_start() -> std::time::Instant {
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    *START.get_or_init(std::time::Instant::now)
-}
-
 /// `--bench <seconds>`: run the demo headless on a fixed 60 Hz virtual clock, then print JSON.
 ///
 /// This measures the app's own build/layout/paint-instance work on the CPU with the same runtime
@@ -8225,7 +8219,6 @@ fn bench(secs: f64, reduced: bool) {
     let mut state = State::new();
     state.reduced = reduced;
     state.overlay = false;
-    frames::reset();
     let mut rt = rune::Runtime::new(state, view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     rt.poll = Some(poll);
     let dt = 1.0 / 60.0;

@@ -48,6 +48,7 @@ pub enum Act {
     OpenTeam,
     ToggleContext,
     Usage,
+    PerformanceHud,
     HeaderReset,
     Settings,
     Shortcuts,
@@ -115,6 +116,7 @@ pub const ITEMS: &[Item] = &[
     Item { label: "Pin tab", glyph: icons::PIN, detail: "Pin this tab", keys: &[], section: "App", act: Act::PinTab },
     Item { label: "Pair a phone", glyph: icons::SCREEN, detail: "Pair another device", keys: &[], section: "App", act: Act::Pair },
     Item { label: "Themes", glyph: icons::PALETTE, detail: "Switch between the light and dark scheme", keys: &[], section: "App", act: Act::Scheme },
+    Item { label: crate::performance::LABEL, glyph: icons::GAUGE, detail: "Toggle frame timings, process load, and chat stream activity", keys: &[crate::performance::KEY], section: "App", act: Act::PerformanceHud },
     Item { label: "Manage themes…", glyph: icons::PALETTE, detail: "upload, make, edit", keys: &[], section: "App", act: Act::ManageThemes },
 ];
 
@@ -235,6 +237,7 @@ fn run_command(s: &mut State, index: usize) {
             Act::OpenTeam => crate::team_ui::open_sidebar(s),
             Act::ToggleContext => s.open_context(),
             Act::Usage => s.open_usage(),
+            Act::PerformanceHud => crate::performance::toggle(s),
             Act::HeaderReset => s.prefs.remove("headerOrder"),
             Act::Settings => s.open_settings(),
             Act::Shortcuts => crate::shortcuts_ui::open(s),
