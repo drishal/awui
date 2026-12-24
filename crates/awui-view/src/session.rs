@@ -120,9 +120,8 @@ impl Session {
             match event {
                 StreamEvent::Snapshot { id, snapshot } => {
                     self.live = true;
-                    // The snapshot is the server's coherent cursor: resume after it.
-                    self.cursor = Some(snapshot.last_event_id);
-                    let _ = id;
+                    // The snapshot is the server's coherent cursor: resume after its frame (a logged one names the cursor before it).
+                    self.cursor = Some(id.unwrap_or(snapshot.last_event_id));
                     changed |= apply_snapshot(&mut self.value, &snapshot);
                 }
                 StreamEvent::Event { id, event } if matches!(&*event, ChatEvent::Other(other) if other.get("type").and_then(Value::as_str) == Some("computer_status")) => {

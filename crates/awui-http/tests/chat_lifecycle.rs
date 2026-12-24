@@ -247,3 +247,38 @@ async fn a_replay_past_the_transport_buffer_arrives_whole_without_closing() {
     assert!(frames>=80,"the whole replay must arrive, got {frames} frames: {raw:.400}");
     assert!(raw.contains(&format!("id: {head}\nevent: chat\n")),"the replay reaches its newest frame");
 }
+
+/// A phone that stops reading mid-answer falls behind the live channel and is sent the whole chat again. The live
+/// frames still queued for it are already in that chat, so text must not be added a second time.
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn a_reader_that_fell_behind_mid_answer_never_sees_text_twice() {
+    use awui_harness::types::{DeltaField, HarnessEvent};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let t=Temporary::new();let (router,state)=fixture(&t).await;let server=serve(router.clone()).await;
+    let created=chat(&server,&t).await;let id=created["chatId"].as_str().unwrap().to_string();
+    let live=state.chats().get(&id).unwrap();
+    let mut request=axum::http::Request::builder().uri(format!("/api/chats/{id}/events")).header("host","127.0.0.1:5099").body(axum::body::Body::empty()).unwrap();
+    request.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::from(([127,0,0,1],40000))));
+    let response=router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(),200);
+    let mut body=response.into_body();
+    // Nothing reads the body while an answer longer than the live channel streams.
+    live.publish_orchestration_event(HarnessEvent::Busy);
+    live.publish_orchestration_event(HarnessEvent::AssistantStart{model:None});
+    for n in 0..3000 {live.publish_orchestration_event(HarnessEvent::AssistantDelta{field:DeltaField::Text,delta:format!("{n} ")});}
+    let whole=live.items().last().unwrap()["text"].as_str().unwrap().to_string();
+    let mut raw=Vec::new();
+    // Read what was waiting, until nothing more comes.
+    while let Ok(Some(frame))=tokio::time::timeout(Duration::from_millis(700),body.frame()).await {raw.extend_from_slice(frame.unwrap().data_ref().unwrap());}
+    let (mut text,mut snapshots)=(String::new(),0);
+    for event in String::from_utf8(raw).unwrap().lines().filter_map(|line|line.strip_prefix("data: ")).map(|data|serde_json::from_str::<Value>(data).unwrap()) {
+        match event["type"].as_str() {
+            Some("snapshot")=>{snapshots+=1;text=event["snapshot"]["items"].as_array().unwrap().iter().rev().find(|item|item["kind"]=="assistant").and_then(|item|item["text"].as_str()).unwrap_or("").to_string();}
+            Some("delta")=>text.push_str(event["append"].as_str().unwrap()),
+            _=>{}
+        }
+    }
+    assert_eq!(snapshots,2,"the opening and the recovery");
+    assert!(text==whole,"the reader's text is the chat's: {} letters against {}",text.len(),whole.len());
+}

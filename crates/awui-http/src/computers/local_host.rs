@@ -455,27 +455,25 @@ impl LocalComputerHost {
             None => { let (_, live, _) = chat.subscribe(None); (chat.buffered_frames(), live, false) }
             Some(_) => chat.subscribe(request.after_seq),
         };
-        let live_head = chat.last_event_id();
         let resumed = request.after_seq.is_some() && resumable;
-        // Replay is complete on its own. It may begin mid-turn, so it must not be folded into a
-        // fabricated transcript snapshot; `items` stays empty until the first snapshot resets it.
-        let items = if resumed { Vec::new() } else { chat.items() };
         let mut raw = if resumed {
             Self::read_snapshot(chat.chat_id.clone(), &record.workspace, &request.session_id, chat.status().as_str())
         } else {
+            // Its items and `lastEventId` are read together, after the subscription: the viewer drops the live
+            // frames up to that id, so nothing is missed and no streamed text is added twice.
             let mut raw = chat.snapshot();
             raw["chatId"] = json!(chat.chat_id);
-            // Fresh attaches use the snapshot's coherent event cursor, acquired before its item
-            // serialization. Replay never shares this snapshot with a subsequently appended event.
-            raw["lastEventId"] = json!(live_head);
             raw
         };
+        let seq = if resumed { chat.last_event_id() } else { raw["lastEventId"].as_u64().unwrap_or_default() };
+        // Replay is complete on its own. It may begin mid-turn, so it must not be folded into a
+        // fabricated transcript snapshot; `items` stays empty until the first snapshot resets it.
+        let items = if resumed { Vec::new() } else { raw["items"].as_array().cloned().unwrap_or_default() };
         raw["title"] = items_title(&items);
         if !chat.title().is_empty() { raw["title"] = json!(chat.title()); }
         raw["capabilities"] = serde_json::to_value(record.adapter.capabilities()).map_err(|_|internal())?;
         raw["items"] = json!(items);
         let snapshot = self.bounded_snapshot(&mut raw, self.grant.allows(Capability::SessionsWrite), handed)?;
-        let seq = live_head;
 
         Ok(ChatAttachment { response: SessionAttachResponse { remote_chat_id: chat.chat_id.clone(), snapshot, seq, reset: !resumed }, replay, live, read_only: handed || !self.grant.allows(Capability::SessionsWrite) })
     }

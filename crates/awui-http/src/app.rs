@@ -2746,7 +2746,7 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
     let herdr = state.herdr().is_some();
     let state_for_build = state.clone();
     let local = state.sessions_cache().get_or_build(&key, herdr, move || async move { build_list_sessions(&state_for_build, path.as_deref()).await });
-    let Some(linked) = state.computers().filter(|_| computers) else { return Json((*local.await).clone()).into_response() };
+    let Some(linked) = state.computers().filter(|_| computers) else { return Json(&*local.await).into_response() };
     // Linked computers' rows are asked for each time, never cached here: an unlink, a pause, a grant or
     // a change over there does not pass through this server's own invalidation.
     let (local, (remote, workspaces, errors)) = tokio::join!(local, crate::computers::sessions_merge::sessions(linked));
@@ -3665,7 +3665,7 @@ async fn chat_events(
     let opening = if resumable {
         None
     } else {
-        Some(chat.snapshot_sse())
+        Some(chat.snapshot_frame())
     };
     // A chat's first frame is its whole snapshot, the largest thing a phone loads:
     // a client that asks for compression (`?z=1`) gets the frames as gzip, flushed
@@ -3688,10 +3688,13 @@ async fn chat_events(
         if !send_sse_frame(&tx, &mut encoder, bytes::Bytes::from_static(b"retry: 2000\n\n")).await {
             return;
         }
-        if let Some(opening) = opening
-            && !send_sse_frame(&tx, &mut encoder, bytes::Bytes::from(opening)).await
-        {
-            return;
+        // The stream joined before the snapshot was written, so events up to its id are in both: they are not sent twice.
+        let mut covered = 0;
+        if let Some(opening) = opening {
+            covered = opening.id;
+            if !send_sse_frame(&tx, &mut encoder, opening.bytes()).await {
+                return;
+            }
         }
         for frame in replay {
             if !send_sse_frame(&tx, &mut encoder, frame.bytes()).await {
@@ -3703,6 +3706,7 @@ async fn chat_events(
         loop {
             tokio::select! {
                 frame = live.recv() => match frame {
+                    Ok(frame) if frame.id <= covered => {}
                     Ok(frame) => {
                         if !send_sse_frame(&tx, &mut encoder, frame.bytes()).await {
                             return;
@@ -3713,8 +3717,9 @@ async fn chat_events(
                         // replay cannot rebuild its transcript, so send a fresh snapshot at the
                         // current log cursor. The client replaces its state rather than guessing
                         // which item deltas disappeared while this socket was backpressured.
-                        let opening = chat.snapshot_sse();
-                        if !send_sse_frame(&tx, &mut encoder, opening).await {
+                        let opening = chat.snapshot_frame();
+                        covered = opening.id;
+                        if !send_sse_frame(&tx, &mut encoder, opening.bytes()).await {
                             return;
                         }
                         continue;

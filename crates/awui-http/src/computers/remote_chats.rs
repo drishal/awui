@@ -176,7 +176,8 @@ impl RemoteChats {
             let history=service.call::<_,SessionHistoryResponse>(&chat.computer,LinkMethod::SessionHistory,&SessionHistoryRequest{session_id:chat.session.clone(),tail:false,head_chars:None,tail_chars:None}).await;
             match history {
                 Ok(history)=>{
-                    let cursor=if response.reset { response.seq } else { chat.seq.load(Ordering::Acquire) };
+                    // The history is read after the attach, so it can hold events the attach's own cursor does not.
+                    let cursor=if response.reset { response.seq.max(history.history.seq) } else { chat.seq.load(Ordering::Acquire) };
                     self.reset(&service,&chat,history.snapshot,cursor).await;
                 },
                 Err(error)=>{drop(guard); return Err(error); }
@@ -238,7 +239,7 @@ impl RemoteChats {
         *chat.last_update.lock().await=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|time|time.as_millis() as u64).to_string();
         let event=if event.get("disposed").and_then(Value::as_bool)==Some(true) {
             match service.call::<_,SessionHistoryResponse>(&chat.computer,LinkMethod::SessionHistory,&SessionHistoryRequest{session_id:chat.session.clone(),tail:false,head_chars:None,tail_chars:None}).await {
-                Ok(history)=>{self.reset(service,chat,history.snapshot,seq).await;return;},
+                Ok(history)=>{let seq=chat.seq.load(Ordering::Acquire).max(history.history.seq);self.reset(service,chat,history.snapshot,seq).await;return;},
                 Err(_)=>event,
             }
         } else { event };
