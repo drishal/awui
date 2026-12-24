@@ -299,6 +299,15 @@ impl Client {
         self.decode(self.execute_raw(request))
     }
 
+    /// Send a recording to the server's configured transcription provider; the audio stays in memory.
+    /// A rate-limited or invalid query is the caller's error and keeps the server's words.
+    pub fn transcribe_voice(&self, bytes: &[u8], mime: &str, duration_ms: Option<u32>, language: Option<&str>) -> Result<api::VoiceTranscript, ClientError> {
+        let query = api::TranscribeVoiceQuery { mime: mime.to_string(), duration_ms, language: language.map(str::to_string) };
+        if bytes.is_empty() { return Err(ClientError::Decode("The recording is empty".into())); }
+        if bytes.len() > api::VOICE_MAX_BYTES { return Err(ClientError::Decode(format!("Recordings can be up to {} MB", api::VOICE_MAX_BYTES / 1024 / 1024))); }
+        self.decode(self.execute_raw(api::endpoints::transcribe_voice(&query, bytes.to_vec())))
+    }
+
     /// The project's managed Git checkouts; only folders that still exist are listed.
     pub fn worktrees(&self, workspace_id: &str) -> Result<Vec<api::worktree::WorktreeInfo>, ClientError> {
         Ok(self.decode::<api::worktree::WorktreeList>(self.execute(api::worktree::worktrees(workspace_id), None))?.worktrees)
@@ -1951,5 +1960,53 @@ mod tests {
         assert!(valid_base("http://127.0.0.1:4783/api").is_err());
         assert!(valid_base("http://127.0.0.1:4783/?x=1").is_err());
         assert!(valid_base("http://127.0.0.1:4783/#other").is_err());
+    }
+
+    #[test]
+    fn transcribe_voice_sends_the_audio_bytes_and_query_to_the_voice_route() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let audio = b"RIFF\x24\x00\x00\x00WAVE".to_vec();
+        let sent = audio.clone();
+        let server = std::thread::spawn(move || {
+            for expected in [None, Some(r#""code":"voice_not_configured","message":"Configure a transcription provider in Settings → Voice""#)] {
+                let (mut socket, _) = listener.accept().expect("connection");
+                let mut data = Vec::new();
+                let mut chunk = [0; 4096];
+                let header_end = loop {
+                    let n = socket.read(&mut chunk).expect("request");
+                    assert!(n > 0, "headers ended early");
+                    data.extend_from_slice(&chunk[..n]);
+                    if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") { break at + 4; }
+                };
+                let headers = String::from_utf8_lossy(&data[..header_end]).to_string();
+                assert!(headers.starts_with("POST /api/voice/transcribe?mime=audio%2Fwav&durationMs=7800&language=pt-BR "), "route and query: {headers}");
+                assert!(headers.contains("\r\ncontent-type: audio/wav\r\n") || headers.contains("\r\nContent-Type: audio/wav\r\n"), "audio type: {headers}");
+                let length = headers.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().expect("length"))
+                }).expect("content length");
+                while data.len() < header_end + length {
+                    let n = socket.read(&mut chunk).expect("body");
+                    assert!(n > 0);
+                    data.extend_from_slice(&chunk[..n]);
+                }
+                assert_eq!(&data[header_end..header_end + length], sent.as_slice(), "the WAV bytes reach the server unchanged");
+                let (status, body) = match expected {
+                    None => ("200 OK", r#"{"text":"make the header sticky","provider":"openai-compatible"}"#),
+                    Some(error) => ("409 Conflict", Box::leak(format!(r#"{{"error":{{{error}}}}}"#).into_boxed_str()) as &str),
+                };
+                socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).expect("response");
+            }
+        });
+        let client = Client::new(format!("http://{address}")).expect("client");
+        let transcript = client.transcribe_voice(&audio, "audio/wav", Some(7_800), Some("pt-BR")).expect("transcript");
+        assert_eq!(transcript.text, "make the header sticky");
+        assert_eq!(transcript.provider, api::VoiceProvider::OpenaiCompatible);
+        let refused = client.transcribe_voice(&audio, "audio/wav", Some(7_800), Some("pt-BR")).expect_err("missing provider");
+        assert!(refused.to_string().contains("Configure a transcription provider in Settings → Voice"), "{refused}");
+        assert!(client.transcribe_voice(b"", "audio/wav", None, None).is_err(), "empty audio is refused before a request");
+        server.join().expect("request thread");
     }
 }
