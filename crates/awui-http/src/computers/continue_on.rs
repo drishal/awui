@@ -45,29 +45,43 @@ impl Computers {
         let cleanup = Scratch(scratch.clone());
         let snapshot = git::snapshot(&repo, &scratch).await.map_err(|error| refused(StatusCode::UNPROCESSABLE_ENTITY, "workspace_unsupported", error.to_string()))?;
         let bundle = git::create(&repo, &snapshot, &scratch, git::MAX_BUNDLE_BYTES).await.map_err(|error| refused(StatusCode::PAYLOAD_TOO_LARGE, "bundle_too_large", error.to_string()))?;
-        // The ordinary brief has its own 32 KiB prompt bound. Prefer an ordinary handoff writer when
-        // explicitly selected, then fall back to this bounded record rather than losing the transfer.
-        let seed = awui_harness::handoff::to_seed(&source.items(), Some(source.title()), source.snapshot().get("todos").and_then(Value::as_array).cloned().unwrap_or_default(), None, None, matches!(source.status(), awui_harness::chats::Status::Running));
         let draft = body.get("prompt").or_else(|| body.get("brief")).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty());
-        let briefing = if body.get("writer").is_some() {
-            writer_brief(&self.state, &source, &seed, body.get("writer")).await
-        } else { None };
         let source_adapter = self.state.adapter_for(&source.harness_id).map(|adapter| adapter.display_name().to_string()).unwrap_or_else(||"the linked computer".into());
-        let prompt = match briefing {
-            Some((brief, harness)) => awui_harness::handoff::written_brief(&seed, &brief, &source_adapter, &harness, None, &source.workspace.name, draft),
-            None => awui_harness::handoff::code_brief(&seed, &source_adapter, &source.workspace.name, draft).0,
+        let info = self.call::<_, LinkInfo>(&record.fingerprint, LinkMethod::LinkInfo, &EmptyRequest {}).await.ok();
+        let seed_feature = info.as_ref().is_some_and(|info| info.features.iter().any(|feature| feature == SEED_FEATURE));
+        let how = body.get("how").and_then(Value::as_str).unwrap_or(if seed_feature { "copy" } else { "summary" });
+        if !matches!(how, "copy" | "summary") { return Err(refused(StatusCode::BAD_REQUEST, "invalid_request", "how: must be copy or summary")); }
+        if body.get("whole").is_some_and(|whole| !whole.is_boolean()) { return Err(refused(StatusCode::BAD_REQUEST, "invalid_request", "whole: must be a boolean")); }
+        let whole_requested = body.get("whole").and_then(Value::as_bool) == Some(true);
+        let writer_selected = body.get("writer").is_some();
+        let copy = (how == "copy" || whole_requested) && !writer_selected && seed_feature;
+        let todos = source.snapshot().get("todos").and_then(Value::as_array).cloned().unwrap_or_default();
+        let running = matches!(source.status(), awui_harness::chats::Status::Running);
+        let (prompt, seed) = if copy {
+            // A copy carries every turn as it is; the target seeds it natively or sends its numbered record.
+            let whole = awui_harness::handoff::whole_seed(&source.items(), Some(source.title()), todos, None, running, awui_harness::handoff::WHOLE_SEED_CHARS);
+            if whole.is_empty() && draft.is_none() { return Err(refused(StatusCode::BAD_REQUEST, "empty_handoff", "There is nothing to hand off yet")); }
+            (draft.map(str::to_string), Some(super::wire_seed::fit(whole, &source_adapter, &source.workspace.name)))
+        } else {
+            let seed = awui_harness::handoff::to_seed(&source.items(), Some(source.title()), todos, None, None, running);
+            let briefing = if writer_selected { writer_brief(&self.state, &source, &seed, body.get("writer")).await } else { None };
+            let prompt = match briefing {
+                Some((brief, harness)) => awui_harness::handoff::written_brief(&seed, &brief, &source_adapter, &harness, None, &source.workspace.name, draft),
+                None => awui_harness::handoff::code_brief(&seed, &source_adapter, &source.workspace.name, draft).0,
+            };
+            if prompt.chars().count() > BRIEF_MAX { return Err(refused(StatusCode::PAYLOAD_TOO_LARGE, "brief_too_large", "The transfer's briefing exceeds its 32,000 character bound")); }
+            (Some(prompt), None)
         };
-        if prompt.chars().count() > BRIEF_MAX { return Err(refused(StatusCode::PAYLOAD_TOO_LARGE, "brief_too_large", "The transfer's briefing exceeds its 32,000 character bound")); }
         let landed = self.upload_bundle(&record.fingerprint, &target_repo, &bundle).await?;
         drop(cleanup);
         let adapter_id = body.get("harness").or_else(|| body.get("harnessId")).and_then(Value::as_str).unwrap_or(&source.harness_id);
         let workspace_id = awui_core::workspaces::workspace_id(Path::new(&landed.worktree));
         let open = SessionOpenRequest {
-            harness_id: adapter_id.into(), workspace_id, workspace_path: landed.worktree.clone(), prompt: Some(prompt),
+            harness_id: adapter_id.into(), workspace_id, workspace_path: landed.worktree.clone(), prompt,
             model: body.get("model").and_then(Value::as_str).map(str::to_string),
             thinking_level: body.get("thinkingLevel").and_then(Value::as_str).map(str::to_string),
             permission_mode: body.get("permissionMode").and_then(Value::as_str).map(str::to_string), read_only: false,
-            client_request_id: Some(format!("continue-{}", snapshot.id)), continued_upload_id: Some(landed.upload_id.clone()), continuation_id: Some(landed.continuation_id.clone()),
+            client_request_id: Some(format!("continue-{}", snapshot.id)), continued_upload_id: Some(landed.upload_id.clone()), continuation_id: Some(landed.continuation_id.clone()), seed,
         };
         let opened = self.call_long::<_, SessionOpenResponse>(&record.fingerprint, LinkMethod::SessionOpen, &open, BUNDLE_TIMEOUT).await?;
         let session = opened.session_id.ok_or_else(|| refused(StatusCode::BAD_GATEWAY, "no_session", "The target could not identify the continued session"))?;

@@ -901,9 +901,16 @@ async fn continue_on_carries_untracked_work_and_return_is_ref_only(){
     let a_repo=computers.root.join("a/workspace");let b_repo=computers.root.join("b/allowed");let outside_repo=computers.root.join("outside/private");repo(&a_repo).await;repo(&b_repo).await;repo(&outside_repo).await;
     std::fs::write(a_repo.join("base.txt"),"uncommitted\n").unwrap();std::fs::write(a_repo.join("untracked.txt"),"new work\n").unwrap();
     let source=computers.a_client.async_create_chat_with_message(&a_repo.to_string_lossy(),&json!({"harnessId":"fake"}),"Continue the linked work").await.unwrap();
+    let source_chat=computers.a.app_state().chats().get(&source.chat_id).unwrap();
+    let long="the earlier answer carries more than the 32,000-character briefing ever did ".repeat(900);
+    source_chat.seed(vec![json!({"kind":"user","id":"u-1","text":"the first prompt"}),json!({"kind":"assistant","id":"a-1","text":long})]);
     let before_head=git_text(&a_repo,&["rev-parse","HEAD"]).await;let before_status=git_text(&a_repo,&["status","--porcelain"]).await;
     let response=http(&computers.a,"POST",&format!("/api/chats/{}/computers/{computer_id}/continue",source.chat_id),Some(json!({"targetRepo":b_repo.to_string_lossy(),"harness":"fake"}))).await;
     assert_eq!(response.0,201,"{response:?}");
+    let continued_b=computers.b.app_state().chats().list().into_iter().find(|chat|chat.session_id()==response.1["snapshot"]["sessionId"].as_str().map(str::to_string)).expect("target chat is live before the response is returned");
+    let items=continued_b.items();
+    assert!(items.iter().any(|item|item["kind"]=="user"&&item["text"]=="the first prompt"),"the whole chat's first turn reached the target: {}",serde_json::to_string(&items).unwrap().chars().take(500).collect::<String>());
+    assert!(items.iter().any(|item|item["kind"]=="assistant"&&item["text"].as_str().is_some_and(|text|text.contains(&long))),"the target received the whole chat, not the 32,000-character briefing");
     let worktree=PathBuf::from(response.1["worktree"].as_str().unwrap());
     assert!(worktree.starts_with(b_repo.join(".awui/worktrees")));
     assert_eq!(std::fs::read_to_string(worktree.join("untracked.txt")).unwrap(),"new work\n");

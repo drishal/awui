@@ -79,7 +79,9 @@ other side learns when reachable).
 - **Agents and delegation**: starting a chat there, continuing this chat's work
   on that computer (`POST /api/chats/:id/computers/:computer/continue` — a
   snapshot of the working tree is uploaded as a git bundle, the work lands in an
-  isolated worktree of the target's copy), and bringing the result back
+  isolated worktree of the target's copy, and the whole chat crosses with it: the
+  target seeds it natively where its harness stores turns, or sends its numbered
+  record, like a local handoff), and bringing the result back
   (`POST /api/chats/:id/bring-back`). Delegated rows on the target carry the
   computer's name.
 - **SSH**: the link itself is TLS, not SSH; nothing is tunneled over a shell.

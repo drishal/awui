@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Arc, time::{Duration, Instant}};
 
 use awui_core::{config::{Env, load_config}, workspaces::Workspaces};
 use awui_harness::{chats::{Chat, Chats, Status}, fake::FakeAdapter, types::Adapter};
-use awui_http::{app::{AppOptions, AppState, build_app}, boards::Board, computers::local_host::LocalComputerHost, invites::InviteStore, orchestration::OrchestrationService, terminal::Terminals};
+use awui_http::{app::{AppOptions, AppState, build_app}, boards::Board, computers::{Computers, LinkSettings, local_host::LocalComputerHost}, invites::InviteStore, orchestration::OrchestrationService, terminal::Terminals};
 use awui_link::{grants::Grant, protocol::*};
 use serde_json::json;
 
@@ -22,8 +22,10 @@ async fn fixture() -> Fixture {
     let chats=Arc::new(Chats::new());chats.set_self();
     let runner=||awui_core::github::Runner::new("gh","git");
     let orchestration=OrchestrationService::open(chats.clone(),vec![adapter.clone()],&config.state_dir,4783,Arc::new(||(Default::default(),Vec::new())),Arc::new(|_|{})).await.unwrap();
-    let options=AppOptions {config:config.clone(),web:Default::default(),secret:vec![7;32],password:None,user_config:None,env,version:"test".into(),terminals:Arc::new(Terminals::new()),workspaces:Arc::new(workspaces),chats,harnesses:vec![adapter.status()],adapters:vec![adapter.clone()],orchestration:Some(orchestration),trees:Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),stacks:Arc::new(awui_core::stacks::PrStacks::open(runner(),&config.state_dir.join("stacks.json"))),github:runner(),normalizer_transport:Arc::new(awui_http::normalizer::UreqTransport),log:Arc::new(|_|{})};
+    let options=AppOptions {config:config.clone(),web:Default::default(),secret:vec![7;32],password:None,user_config:None,env,version:"test".into(),terminals:Arc::new(Terminals::new()),workspaces:Arc::new(workspaces),chats,harnesses:vec![adapter.status(),FakeAdapter::new(Some("fake-no-seed"),Some("Fake No Seed")).status()],adapters:vec![adapter.clone(),Arc::new(FakeAdapter::new(Some("fake-no-seed"),Some("Fake No Seed"))) as Arc<dyn Adapter>],orchestration:Some(orchestration),trees:Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),stacks:Arc::new(awui_core::stacks::PrStacks::open(runner(),&config.state_dir.join("stacks.json"))),github:runner(),normalizer_transport:Arc::new(awui_http::normalizer::UreqTransport),log:Arc::new(|_|{})};
     let state=build_app(options,InviteStore::open(None),Board::open(None),awui_core::saved_prompts::SavedPrompts::open(None)).1;
+    let computers=Computers::open(state.clone(),LinkSettings{enabled:true,name:"Desk".into(),reachable_on:Some("127.0.0.1:0".into()),socket:"127.0.0.1:0".parse().unwrap()}).unwrap();
+    state.set_computers(computers).unwrap();
     Fixture{root,state,adapter}
 }
 
@@ -310,4 +312,53 @@ async fn read_only_replay_and_live_frames_share_redaction_masking_and_frame_boun
     let narrowed=LocalComputerHost::named(app.state.clone(),Grant::new(Level::NotAllowed),"Desk");
     assert_eq!(narrowed.session_list(list(None)).await.unwrap_err().code,ErrorCode::Forbidden);
     drop(attachment.live);
+}
+
+fn whole_seed_request(folder:&std::path::Path, harness:&str, payload:Option<WholeSeed>)->SessionOpenRequest {
+    let folder=folder.canonicalize().unwrap();
+    SessionOpenRequest { harness_id:harness.into(), workspace_id:awui_core::workspaces::workspace_id(&folder), workspace_path:folder.to_string_lossy().into_owned(), prompt:Some("carry on".into()), model:None, thinking_level:None, permission_mode:None, read_only:false, client_request_id:None, continued_upload_id:None, continuation_id:None, seed:payload }
+}
+
+fn plain_seed() -> WholeSeed {
+    WholeSeed { from:"Fake".into(), project:"one".into(), title:Some("The source".into()), todos:Vec::new(), summary:None, count:1, turns:vec![SeedTurn { prompt:"first question".into(), images:Vec::new(), steps:vec![SeedStep::Text { text:"first answer".into(), thinking:String::new() }] }] }
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn session_open_seeds_a_native_handoff_and_sends_a_record_elsewhere(){
+    let app=fixture().await;
+    let mut grant=Grant::new(Level::RunAgents);grant.folders=vec![app.root.join("one")];
+    let host=LocalComputerHost::named(app.state.clone(),grant,"Desk").with_caller("com-1".into());
+    let native=host.session_open(whole_seed_request(&app.root.join("one"),"fake",Some(plain_seed()))).await.unwrap();
+    let chat=app.state.chats().get(&native.chat_id).unwrap();
+    assert_eq!(chat.session_id(),native.session_id);assert_eq!(chat.title(),"The source");
+    let items=chat.items();
+    assert!(items.iter().any(|item|item["kind"]=="user"&&item["text"]=="first question"),"{items:?}");
+    assert!(items.iter().any(|item|item["kind"]=="assistant"&&item["text"]=="first answer"),"{items:?}");
+    assert!(items.iter().any(|item|item["kind"]=="user"&&item["text"]=="carry on"),"the draft prompt still runs as the first new turn");
+
+    // A target harness that cannot store turns takes the numbered record in the first prompt.
+    let mut record=whole_seed_request(&app.root.join("one"),"fake-no-seed",Some(plain_seed()));
+    record.client_request_id=Some("record-open-1".into());
+    let opened=host.session_open(record).await.unwrap();
+    let target=app.state.chats().get(&opened.chat_id).unwrap();assert_eq!(target.title(),"The source");
+    let first=target.items().into_iter().find(|item|item["kind"]=="user").expect("record prompt");
+    let text=first["text"].as_str().unwrap_or("");
+    assert!(text.contains("[Turn 1]")&&text.contains("first question")&&text.contains("first answer")&&text.contains("carry on"),"{text}");
+    let before=app.state.chats().live_for("fake",&native.session_id.unwrap().strip_prefix("fake:").unwrap().to_string()).unwrap().chat_id.clone();
+    assert_eq!(before,native.chat_id,"the source session keeps its one live writer");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn session_open_refuses_an_oversized_or_malformed_seed(){
+    let app=fixture().await;
+    let mut grant=Grant::new(Level::RunAgents);grant.folders=vec![app.root.join("one")];
+    let host=LocalComputerHost::named(app.state.clone(),grant,"Desk").with_caller("com-1".into());
+    let mut huge=plain_seed();huge.turns[0].prompt="x".repeat(MAX_SEED_BYTES+10);huge.count=1;
+    assert_eq!(host.session_open(whole_seed_request(&app.root.join("one"),"fake",Some(huge))).await.unwrap_err().code,ErrorCode::Limit);
+    let mut wrong=plain_seed();wrong.count=2;
+    assert_eq!(host.session_open(whole_seed_request(&app.root.join("one"),"fake",Some(wrong))).await.unwrap_err().code,ErrorCode::InvalidParams);
+    let missing=SessionOpenRequest { seed:None, ..whole_seed_request(&app.root.join("one"),"fake",None) };
+    let old=host.session_open(missing).await.unwrap();
+    assert!(app.state.chats().get(&old.chat_id).unwrap().items().iter().any(|item|item["text"]=="carry on"),"old peers without a seed keep the briefing path");
+    assert_eq!(app.state.chats().list().len(),1,"refusals created no chat");
 }
