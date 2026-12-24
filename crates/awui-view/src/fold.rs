@@ -133,7 +133,7 @@ pub fn fold(snapshot: &Value) -> Folded {
 /// Says too whether every item was read, and hands back the typed items.
 fn web_turns(snapshot: &Value, items: &[Value]) -> (Vec<turns::Turn>, bool, Vec<ChatItem>) {
     let window = &items[..items.len().min(MAX_ITEMS)];
-    let typed: Vec<ChatItem> = window.iter().filter_map(|item| serde_json::from_value(item.clone()).ok()).collect();
+    let typed: Vec<ChatItem> = window.iter().filter_map(|item| ChatItem::from_ref(item).ok()).collect();
     let whole = typed.len() == window.len();
     let status = snapshot.get("status").cloned().and_then(|status| serde_json::from_value::<ChatStatus>(status).ok()).unwrap_or(ChatStatus::Idle);
     (turns::build_turns(typed.clone(), status, snapshot.get("runStartedAt").and_then(Value::as_f64)), whole, typed)
@@ -170,14 +170,15 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
     let mut shared = BTreeSet::new();
     let mut totals = HashMap::new();
     let mut plan = None;
-    let latest_plan_item = rest.iter().filter(|item| kind_of(item) == "tool" && status_of(item) != Status::Failed).rev().find(|item| tool_plan(item).is_some()).cloned();
+    // The plan step comes from the newest successful plan call; keep its index so no item is cloned to compare against.
+    let latest_plan_at = rest.iter().enumerate().rev().find(|(_, item)| kind_of(item) == "tool" && status_of(item) != Status::Failed && tool_plan(item).is_some()).map(|(at, _)| at);
 
     for (at, item) in rest.iter().enumerate() {
         let after_answer = answer_at.is_some_and(|answer| at > answer);
         let list = if after_answer { &mut after_steps } else { &mut steps };
         match kind_of(item) {
             "tool" => {
-                if Some(item.clone()) == latest_plan_item {
+                if Some(at) == latest_plan_at {
                     plan = tool_plan(item);
                 }
                 if let Some(subagents) = item.get("subagents").filter(|value| value.get("runs").is_some()) {
@@ -546,7 +547,7 @@ fn tool_call(item: &Value, workspace: &str) -> ToolCall {
     // The web's own sentence (shared/tool-row.ts, ported) words the row when the item reads as one; the wording above is the fallback.
     let (mut verb, mut target) = (verb, target);
     let mut error = error;
-    if let Ok(typed) = serde_json::from_value::<crate::turns::ToolItem>(item.clone()) {
+    if let Ok(typed) = <crate::turns::ToolItem as serde::Deserialize>::deserialize(item) {
         let sentence = crate::tool_row::tool_sentence(&typed, workspace);
         verb = sentence.verb;
         target = sentence.target;
@@ -1238,6 +1239,23 @@ mod tests {
         manycalls => "manycalls", plain => "plain", planned => "planned", quiz => "quiz",
         showcase => "showcase", subagents => "subagents", testrun => "testrun", todo => "todo",
         tool => "tool", toolfail => "toolfail", unfinished => "unfinished",
+    }
+
+    #[test]
+    fn the_plan_is_the_last_successful_plan_call_even_when_calls_repeat() {
+        let repeated = fold(&json!({"status":"idle","items":[
+            {"kind":"user","id":"u","text":"go","at":1},
+            {"kind":"tool","id":"p1","name":"plan","category":"plan","status":"done","args":"{}","output":"","paths":[],"truncated":false,"summary":"","plan":"## First\n\n1. a"},
+            {"kind":"tool","id":"p2","name":"plan","category":"plan","status":"done","args":"{}","output":"","paths":[],"truncated":false,"summary":"","plan":"## Second\n\n1. b"},
+            {"kind":"tool","id":"p3","name":"plan","category":"plan","status":"error","args":"{}","output":"","paths":[],"truncated":false,"summary":"","plan":"## Failed\n\n1. c"}
+        ]}));
+        let plan = repeated.turns[0].plan.as_ref().expect("the newest successful plan");
+        assert_eq!(plan.title, "Second");
+        assert_eq!(plan.items, ["b"]);
+        let recorded = planned();
+        let recorded_plan = recorded.turns[0].plan.as_ref().expect("the recorded plan fixture keeps its plan");
+        assert_eq!(recorded_plan.title, "Plan");
+        assert_eq!(recorded_plan.items.len(), 10);
     }
 
     #[test]

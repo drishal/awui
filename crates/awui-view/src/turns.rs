@@ -182,15 +182,7 @@ pub enum ChatItem {
 impl<'de> Deserialize<'de> for ChatItem {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(deserializer)?;
-        let kind = value.get("kind").and_then(Value::as_str).unwrap_or("");
-        match kind {
-            "user" => serde_json::from_value(value).map(Self::User).map_err(serde::de::Error::custom),
-            "assistant" => serde_json::from_value(value).map(Self::Assistant).map_err(serde::de::Error::custom),
-            "tool" => serde_json::from_value(value).map(Self::Tool).map_err(serde::de::Error::custom),
-            "request" => serde_json::from_value(value).map(Self::Request).map_err(serde::de::Error::custom),
-            "notice" => serde_json::from_value(value).map(Self::Notice).map_err(serde::de::Error::custom),
-            _ => Err(serde::de::Error::custom(format!("unknown chat item kind {kind}"))),
-        }
+        Self::from_ref(&value).map_err(serde::de::Error::custom)
     }
 }
 
@@ -209,6 +201,19 @@ impl Serialize for ChatItem {
 }
 
 impl ChatItem {
+    /// Read one wire item borrowed from the record, so no item is cloned as a whole Value first.
+    pub fn from_ref(value: &Value) -> Result<Self, serde_json::Error> {
+        let kind = value.get("kind").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "user" => UserItem::deserialize(value).map(Self::User),
+            "assistant" => AssistantItem::deserialize(value).map(Self::Assistant),
+            "tool" => ToolItem::deserialize(value).map(Self::Tool),
+            "request" => RequestItem::deserialize(value).map(Self::Request),
+            "notice" => NoticeItem::deserialize(value).map(Self::Notice),
+            _ => Err(<serde_json::Error as serde::de::Error>::custom(format!("unknown chat item kind {kind}"))),
+        }
+    }
+
     /// The stable identity of an item within its turn.
     pub fn id(&self) -> &str {
         match self {
