@@ -47,7 +47,7 @@ impl Fixture {
 /// Idle, and the run's last frame out: a chat reads idle a moment before it publishes that and its todos.
 async fn settled(chat:&Arc<Chat>) {
     let start=Instant::now();
-    while chat.status()!=Status::Idle||chat.subscribe(None).0.last().is_none_or(|frame|frame.event()["type"]!="todos") {assert!(start.elapsed()<Duration::from_secs(8),"fake chat did not settle");tokio::time::sleep(Duration::from_millis(10)).await;}
+    while chat.status()!=Status::Idle||chat.subscribe(Some(chat.last_event_id().saturating_sub(1))).0.last().is_none_or(|frame|frame.event()["type"]!="todos") {assert!(start.elapsed()<Duration::from_secs(8),"fake chat did not settle");tokio::time::sleep(Duration::from_millis(10)).await;}
 }
 async fn task_settled(app:&Fixture,id:&str) {
     let child=app.state.chats().get(id).unwrap();
@@ -107,7 +107,7 @@ async fn an_expired_replay_cursor_forces_a_fresh_snapshot() {
     let app=fixture().await;let host=app.host(vec![app.root.join("one")]);let chat=app.session("one","ring start").await;
     let sid=chat.session_id().unwrap();chat.abort();
     for _ in 0..80 {chat.send("manycalls");settled(&chat).await;}
-    let head=chat.subscribe(None).0.last().unwrap().id;
+    let head=chat.last_event_id();
     assert!(head>4_096,"manycalls must truly cross the ring: {head}");
     let expired=host.attach_stream(attach(&sid,Some(1))).await.unwrap();
     assert!(expired.response.reset);assert!(expired.replay.is_empty());assert!(!expired.response.snapshot.items.is_empty());

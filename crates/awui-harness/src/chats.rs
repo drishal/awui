@@ -1264,11 +1264,25 @@ impl Chat {
                         .collect(),
                     true,
                 ),
+                // No cursor: the caller opens with its own snapshot, so that snapshot stands for
+                // every frame before it (the web's EventLog.subscribe replays nothing too).
+                None => (Vec::new(), false),
                 Some(_) => (Vec::new(), false),
-                None => (log.frames.iter().cloned().collect(), false),
             }
         };
         (replay, self.tx.subscribe(), resumable)
+    }
+
+    /// The newest event id in this chat's log (the snapshot's `lastEventId`).
+    pub fn last_event_id(&self) -> u64 {
+        self.log.lock().map(|log| log.next).unwrap_or(0)
+    }
+
+    /// Every buffered frame in order. A live attach with no cursor (a new external viewer)
+    /// needs the transcript events beside its reset snapshot, while the SSE contract for
+    /// `subscribe(None)` is snapshot only, no replay.
+    pub fn buffered_frames(&self) -> Vec<Frame> {
+        self.log.lock().map(|log| log.frames.iter().cloned().collect()).unwrap_or_default()
     }
 
     /// A chat's items as they are now (a fork seeds a new session with them).
@@ -4645,11 +4659,8 @@ mod tests {
 
         let (replay, _live, resumable) = chat.subscribe(None);
         assert!(!resumable);
-        assert_eq!(
-            replay.last().map(|frame| frame.id),
-            Some(next),
-            "no cursor keeps the whole buffer"
-        );
+        assert!(replay.is_empty(), "a cursor-less subscribe replays nothing; the caller's snapshot stands for every frame before it");
+        assert_eq!(chat.last_event_id(), next, "the snapshot's cursor is the newest event id");
     }
 
     #[test]
