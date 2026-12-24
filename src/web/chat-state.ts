@@ -3,11 +3,25 @@ import { type ChatEvent, type ChatItem, type ChatSnapshot, type ContextPoint, ty
 
 export type ChatState = ChatSnapshot & { gone?: string };
 
+/**
+ * Folds one batch of events into the state. The batch copies the items list once, not once per
+ * item or delta: a streamed answer's many deltas change the same item in one copy, and each
+ * step's returned state shares that copy until a snapshot replaces it.
+ */
 export function applyEvents(state: ChatState | null, events: ChatEvent[]): ChatState | null {
   const index = new Map<string, number>();
   if (state) indexItems(index, state.items);
+  let copy: ChatItem[] | null = null;
+  let copiedFrom: ChatItem[] | null = null;
+  const itemsOf = (current: ChatItem[]): ChatItem[] => {
+    if (copy === null || copiedFrom !== current) {
+      copy = current.slice();
+      copiedFrom = current;
+    }
+    return copy;
+  };
   let next = state;
-  for (const event of events) next = apply(next, event, index);
+  for (const event of events) next = apply(next, event, index, itemsOf);
   return next;
 }
 
@@ -19,15 +33,15 @@ function indexItems(index: Map<string, number>, items: ChatItem[]): void {
   });
 }
 
-function replaceItem(items: ChatItem[], item: ChatItem, index: Map<string, number>): ChatItem[] {
+/** Places an item in the batch's shared copy; an id not seen before is appended. */
+function replaceItem(items: ChatItem[], item: ChatItem, index: Map<string, number>): void {
   const at = index.get(item.id);
   if (at === undefined) {
     index.set(item.id, items.length);
-    return [...items, item];
+    items.push(item);
+    return;
   }
-  const copy = items.slice();
-  copy[at] = item;
-  return copy;
+  items[at] = item;
 }
 
 /** The same rule as the server's: a reading with a number in it is kept, the newest MAX_CONTEXT_HISTORY. */
@@ -36,15 +50,18 @@ function pushContextPoint(history: ContextPoint[], context: ContextUsage | null)
   return [...history, { percent: context.percent, tokens: context.tokens }].slice(-MAX_CONTEXT_HISTORY);
 }
 
-function apply(state: ChatState | null, event: ChatEvent, index: Map<string, number>): ChatState | null {
+function apply(state: ChatState | null, event: ChatEvent, index: Map<string, number>, itemsOf: (current: ChatItem[]) => ChatItem[]): ChatState | null {
   if (event.type === "snapshot") {
     indexItems(index, event.snapshot.items);
     return { ...event.snapshot };
   }
   if (!state) return state;
   switch (event.type) {
-    case "item":
-      return { ...state, items: replaceItem(state.items, event.item, index) };
+    case "item": {
+      const items = itemsOf(state.items);
+      replaceItem(items, event.item, index);
+      return { ...state, items };
+    }
     case "delta": {
       const at = index.get(event.itemId);
       if (at === undefined) return state;
@@ -54,8 +71,10 @@ function apply(state: ChatState | null, event: ChatEvent, index: Map<string, num
         updated = { ...item, [event.field]: item[event.field] + event.append };
       } else if (item.kind === "tool" && event.field === "output") {
         updated = { ...item, output: item.output + event.append };
+      } else {
+        return state;
       }
-      const items = state.items.slice();
+      const items = itemsOf(state.items);
       items[at] = updated;
       return { ...state, items };
     }

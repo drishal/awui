@@ -40,6 +40,56 @@ export const CONN_BANNER: Record<ConnectionState, string> = {
  * animation frame. `onSignedOut` fires when the server reports 401 (the flag
  * itself lives in useBootstrap).
  */
+/**
+ * How the stream's events become one state update: one animation frame while the page is visible,
+ * and one bounded timer while it is hidden, so a background tab applies one batch a second (the
+ * title's and favicon's counts still update) and its queue stays bounded. The page becoming visible
+ * applies what waited at once.
+ */
+export const HIDDEN_FLUSH_MS = 1000;
+
+export interface ChatBatcher {
+  push(event: ChatEvent): void;
+  /** The page became visible: apply waiting events now instead of on the timer. */
+  shown(): void;
+  /** Cancels the pending timer or frame and drops waiting events. */
+  stop(): void;
+}
+
+export function createBatcher(apply: (events: ChatEvent[]) => void): ChatBatcher {
+  let queue: ChatEvent[] = [];
+  let frame: number | null = null;
+  let timer: number | null = null;
+  const clear = () => {
+    if (frame !== null) window.cancelAnimationFrame(frame);
+    if (timer !== null) window.clearTimeout(timer);
+    frame = null;
+    timer = null;
+  };
+  const flush = () => {
+    clear();
+    if (queue.length === 0) return;
+    const events = queue;
+    queue = [];
+    apply(events);
+  };
+  return {
+    push(event) {
+      queue.push(event);
+      if (frame !== null || timer !== null) return;
+      if (document.hidden) timer = window.setTimeout(flush, HIDDEN_FLUSH_MS);
+      else frame = window.requestAnimationFrame(flush);
+    },
+    shown() {
+      if (timer !== null) flush();
+    },
+    stop() {
+      clear();
+      queue = [];
+    },
+  };
+}
+
 /** `hash`: the chat names the page's URL (the main chat does; the one beside it does not). */
 export function useChatStream({ onSignedOut, hash = true }: { onSignedOut: () => void; hash?: boolean }) {
   const [chat, setChat] = useState<ChatState | null>(null);
@@ -62,19 +112,11 @@ export function useChatStream({ onSignedOut, hash = true }: { onSignedOut: () =>
       return;
     }
     if (hash) setHash(chatId);
-    let queue: ChatEvent[] = [];
-    let frame: number | null = null;
-    const flush = () => {
-      frame = null;
-      const events = queue;
-      queue = [];
-      setChat((prev) => (prev && prev.chatId === chatId ? applyEvents(prev, events) : prev));
-    };
+    const batcher = createBatcher((events) => setChat((prev) => (prev && prev.chatId === chatId ? applyEvents(prev, events) : prev)));
+    const onVisible = () => batcher.shown();
+    document.addEventListener("visibilitychange", onVisible);
     const handlers = {
-      onEvent: (event: ChatEvent) => {
-        queue.push(event);
-        if (frame === null) frame = window.requestAnimationFrame(flush);
-      },
+      onEvent: (event: ChatEvent) => batcher.push(event),
       onState: (state: ConnectionState) => setReport({ chatId, state }),
       onGone: (status: number) => {
         if (status === 401) signedOutRef.current();
@@ -87,7 +129,8 @@ export function useChatStream({ onSignedOut, hash = true }: { onSignedOut: () =>
     stream.start();
     return () => {
       stream.stop();
-      if (frame !== null) window.cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", onVisible);
+      batcher.stop();
     };
   }, [chatId]);
 
