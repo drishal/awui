@@ -117,6 +117,7 @@ pub struct App {
     last_list: Instant,
     pub quit: bool,
     pub composer: crate::composer::Composer,
+    pub declined: awui_view::suggestion::Declined,
     pub vim: Vim,
     pub boot: Option<awui_client::Bootstrap>,
     /// A full-pane owned feature never replaces the chat's own streaming state.
@@ -189,7 +190,7 @@ impl App {
         let rows = crate::sidebar_nav::rows(&overview, &awui_view::session_groups::GroupOptions { current_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), harness_id: overview.sessions.first().map(|session| session.harness_id.clone()), ..Default::default() }, &HashSet::new());
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
         let chat_width = None;
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), git_rx: None, rows_rx: None }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), git_rx: None, rows_rx: None, declined: Default::default() }
     }
 
     pub fn open_work_pane(&mut self, kind: WorkPaneKind) {
@@ -465,6 +466,12 @@ impl App {
     /// One draft and caret: view code reads this especially for its ghost text and scroll calculation.
     pub fn draft(&self) -> &Draft { &self.composer.draft }
 
+    /// The next prompt the chat's model suggests, while the empty box can take it.
+    pub fn suggestion(&self) -> Option<&str> {
+        if !self.composer.draft.text.is_empty() || crate::voice::status(self).is_some() { return None; }
+        self.declined.offered(&self.session.as_ref()?.value)
+    }
+
     fn edit(&mut self, edit: crate::composer::EditAction) {
         use crate::composer::EditAction::*;
         match edit {
@@ -485,6 +492,8 @@ impl App {
                 else if self.vim.style == crate::vim::KeybindStyle::Vim { self.vim.to_normal(); self.notice = crate::vim::VIM_HELP.into(); }
             }
             ToggleStyle => self.toggle_style(),
+            TakeSuggestion => if let Some(words) = self.suggestion().map(String::from) { self.composer.set_text(words); },
+            DeclineSuggestion => if let Some(session) = &self.session { self.declined.put_away(&session.value); },
         }
     }
 
