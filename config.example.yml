@@ -68,6 +68,10 @@ tui_icons: nerd
 # Continue an interrupted run when you reopen its chat after a server restart.
 # auto_resume: false
 #
+# After a run, show a likely next prompt as grey text in the empty prompt box (Tab takes it). One more
+# request to the chat's own harness per run; Claude Code and Codex only. Off by default.
+# prompt_suggestions: true
+#
 # Settings → Fallbacks. An empty chain leaves usage-limit recovery manual.
 # fallbacks:
 #   chain:

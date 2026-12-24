@@ -54,6 +54,7 @@ describe("settings", () => {
       statusPlace: null,
       followupMode: null,
       autoResume: true,
+      promptSuggestions: false,
       font: null,
       autocollapseSidebar: true,
       showStatusBar: false,
@@ -150,6 +151,10 @@ describe("settings", () => {
     expect(settingsPatchSchema.safeParse({ font: "comic" }).success).toBe(false);
     expect(settingsPatchSchema.safeParse({ toolStyle: "tiles" }).success).toBe(false);
     // Where the status pills sit: auto is the default and saved as nothing; panel and composer are written.
+    expect(writeSettings(ctx, { promptSuggestions: true }).values.promptSuggestions).toBe(true);
+    expect(readFileSync(file, "utf8")).toContain("prompt_suggestions: true");
+    expect(writeSettings(ctx, { promptSuggestions: false }).values.promptSuggestions).toBe(false);
+    expect(readFileSync(file, "utf8")).not.toContain("prompt_suggestions");
     expect(writeSettings(ctx, { statusPlace: "panel" }).values.statusPlace).toBe("panel");
     expect(readFileSync(file, "utf8")).toContain("status_place: panel");
     expect(writeSettings(ctx, { statusPlace: null }).values.statusPlace).toBeNull();

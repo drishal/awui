@@ -42,6 +42,7 @@ import {
   rolloutUsage,
 } from "./codex-transcript.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
+import { SUGGEST_INSTRUCTION } from "../suggestion.js";
 import { codexExecShape, codexExecSource } from "./codex-exec.js";
 import { seedTranscript, toolRecordText, type HandoffSeed } from "./handoff.js";
 import { HTML_RENDER_MCP_SERVER, splitRenderMarker } from "./render-token.js";
@@ -64,6 +65,7 @@ import type {
 
 /** How long the initialize handshake may take (the app-server loads config, auth, and MCP servers first). */
 const READY_TIMEOUT_MS = 60_000;
+const SUGGEST_TIMEOUT_MS = 60_000;
 /** A metadata probe answers within this, or it is killed. */
 const PROBE_TIMEOUT_MS = 20_000;
 /** How long the metadata child (about 140 MB) stays up with nothing to answer; the next probe starts it again in about a second. */
@@ -371,6 +373,8 @@ class CodexLiveChat implements LiveChat {
   private permissionMode: string;
   private running = false;
   private turnId: string | null = null;
+  /** The turn that settled last: what a suggestion is sampled after. */
+  private lastTurn: string | null = null;
   /** A late start belongs to a turn that already completed: it must not make the chat busy again. */
   private settledTurns = new Set<string>();
   private queue: Array<{ id: string; text: string }> = [];
@@ -534,6 +538,7 @@ class CodexLiveChat implements LiveChat {
         const error = isObj(turn.error) ? turn.error : null;
         const turnId = str(turn.id) || this.turnId;
         if (turnId) this.settledTurns.add(turnId);
+        this.lastTurn = turnId;
         this.turnId = null;
         this.running = false;
         this.drafts.clear();
@@ -1160,6 +1165,13 @@ class CodexLiveChat implements LiveChat {
   async rename(name: string): Promise<void> {
     await this.live.request("thread/name/set", { threadId: this.threadId, name });
     this.sessionTitle = name;
+  }
+
+  /** One throwaway turn over this thread's cached context (experimental `thread/sample`); older versions of Codex do not have it. */
+  async suggestPrompt(): Promise<string | null> {
+    if (!this.lastTurn || this.running) return null;
+    const answer = await this.live.request<Obj>("thread/sample", { threadId: this.threadId, expectedTurnId: this.lastTurn, turnTrigger: "automation", prompt: SUGGEST_INSTRUCTION, effort: "low" }, SUGGEST_TIMEOUT_MS);
+    return str(answer.text) || null;
   }
 
   async compact(): Promise<void> {

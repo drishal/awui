@@ -1541,6 +1541,8 @@ export interface ChatSnapshot {
   config: ChatConfig;
   capabilities: HarnessCapabilities;
   extensionStatus: Record<string, string>;
+  /** What the model thinks you will ask next, for the empty composer; absent or null when there is nothing to offer. */
+  suggestion?: string | null;
   context: ContextUsage | null;
   usage: SessionUsage | null;
   todos: TodoItem[];
@@ -1599,6 +1601,7 @@ export type ChatEvent =
   | { type: "request"; request: InteractionRequest }
   | { type: "request_resolved"; requestId: string; outcome: string; denialReason?: string }
   | { type: "extension_status"; key: string; text: string | null }
+  | { type: "suggestion"; text: string | null }
   | { type: "context"; context: ContextUsage | null }
   | { type: "viewers"; viewers: number }
   | { type: "usage"; usage: SessionUsage | null }
@@ -2750,6 +2753,8 @@ export interface ServerSettingsValues {
   followupMode: FollowupMode | null;
   /** Continue interrupted runs when their sessions are reopened after a server restart. */
   autoResume: boolean;
+  /** Suggest the next prompt in the empty composer after a run (config.yml's `prompt_suggestions`). */
+  promptSuggestions: boolean;
   /** null is the bundled font. */
   font: UiFont | null;
   autocollapseSidebar: boolean;
@@ -3194,6 +3199,7 @@ export const settingsPatchSchema = z
     statusPlace: statusPlaceSchema.nullable().optional(),
     followupMode: followupModeSchema.nullable().optional(),
     autoResume: z.boolean().optional(),
+    promptSuggestions: z.boolean().optional(),
     font: uiFontSchema.nullable().optional(),
     autocollapseSidebar: z.boolean().optional(),
     showStatusBar: z.boolean().optional(),

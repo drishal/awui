@@ -217,7 +217,7 @@ export async function runRoutine(routine: Routine, workspace: WorkspaceInfo, ada
   const run = await runs.start(routine);
   // The initial attach claims a harness-assigned session; the callback below handles a late one.
   const memory = bot ? (await hooks.memoryText?.(bot.id).catch(() => "") ?? "") : "";
-  const chat = await manager.create(adapter, workspace, undefined, bot ? { bot: { id: bot.id, contract: botChatContract(bot, memory), dispatcher: bot.dispatcher } } : undefined);
+  const chat = await manager.create(adapter, workspace, undefined, { unattended: true, ...(bot ? { bot: { id: bot.id, contract: botChatContract(bot, memory), dispatcher: bot.dispatcher } } : {}) });
   await runs.attach(run.id, chat.chatId, chat.sessionId);
   // A harness can assign its session on the first prompt. Persist the ownership then,
   // not only at settle: a restart must still hide it and close this run as failed.

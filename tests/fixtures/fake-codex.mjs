@@ -652,6 +652,12 @@ const HANDLERS = {
     void runTurn(thread, params.input ?? [], { turn });
     return { turn };
   },
+  // 0.180.0's experimental sampling call: it answers off the thread, and only for its last settled turn.
+  "thread/sample": (params) => {
+    const last = (state.thread ?? loadThread(params.threadId))?.turns.at(-1);
+    if (last?.id !== params.expectedTurnId) throw new Error("turn is no longer current");
+    return { sourceTurnId: last.id, responseId: "resp-1", text: "run the tests", inputTokens: 10, cachedInputTokens: 9, outputTokens: 3 };
+  },
   "turn/steer": (params) => {
     const thread = state.thread ?? loadThread(params.threadId);
     if (!thread) throw { code: -32602, message: "no such thread" };

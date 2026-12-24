@@ -191,6 +191,7 @@ src/server/
                               orchestrator's, the transcript item and the answer route are Chat's.
   project-config.ts           A project's checked-in `awui.yml` (base ref, shared symlinks, one setup command) as
                               untrusted input: its hash, the trust recorded in the state folder, and its status.
+  suggestion.ts               The suggested next prompt: the setting, the instruction a harness without its own feature is asked, and which answers may be offered.
   resume-intent.ts            Sessions that were running when the process stopped: one "Resume working." on their next open, never a harness started by a restart.
   idempotency.ts             An `Idempotency-Key` on a mutating request: one answer per key, ten minutes, in memory.
   review-threads.ts           Review threads per chat in the state folder (pins, notes, resolve, line moves), bounded and pruned.
@@ -575,7 +576,8 @@ if every test passes.
   consultant), `roomtwice` (distinguishable output per member), `roomwork` (a thought, a rendered page, a read and a command before the reply), `priced`
   (every call priced, so a turn's spend can be told from the running total), `usagevary`
   (different token counts, one call unpriced), and `coldcache` (a 260k-token session whose
-  prompt cache expired half an hour ago, for the composer's cold-resume hint). Add a word there when a
+  prompt cache expired half an hour ago, for the composer's cold-resume hint), and `nextup` (the run suggests the
+  next prompt; `nextup long` a long one). Add a word there when a
   feature needs a new scenario,
   rather than mocking deeper.
 - **herdr** is a stand-in socket (`tests/helpers/fake-herdr.ts`): unit tests give

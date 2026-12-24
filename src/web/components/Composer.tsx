@@ -14,7 +14,7 @@ import type { ChatState } from "../chat-state.js";
 import { APP_COMMANDS, isSkill, mergeCommands, skillMenu, skillName, slashMenu } from "../commands.js";
 import { blanks, matchPrompts, nextBlank, promptGist } from "../prompt-blanks.js";
 import { managePrompts, useSavedPrompts } from "../saved-prompts.js";
-import { IconArrowUp, IconFile, IconImage, IconLink, IconPlan, IconPlus, IconSpark, IconScreen, IconStash, IconTerminal, IconX } from "../icons.js";
+import { IconArrowRight, IconArrowUp, IconFile, IconImage, IconLink, IconPlan, IconPlus, IconSpark, IconScreen, IconStash, IconTerminal, IconX } from "../icons.js";
 import { draftImages, saveDraftImages } from "../draft-images.js";
 import { dataUrl, imageFiles, type PendingImage, pendingImage, prepareImage } from "../images.js";
 import { imageRef, type ImageRefRange } from "../draft-chips.js";
@@ -102,6 +102,9 @@ export function releasePastes(chatId: string): PasteAttachment[] {
   draftPastes.delete(chatId);
   return pastes;
 }
+
+/** Suggestions put away with Escape, by chat: a remount (another tab and back) must not offer the same one again. */
+const declinedSuggestions = new Map<string, string>();
 
 /** Needed before the position changes; only a real exchange asks for it. */
 /**
@@ -824,6 +827,26 @@ export function Composer({
     return true;
   };
 
+  // The model's guess at the next prompt, in the empty box: offered while the chat rests, put away by Escape until another comes.
+  const [declined, setDeclined] = useState<string | null>(() => declinedSuggestions.get(chat.chatId) ?? null);
+  const suggestion = chat.suggestion ?? null;
+  const suggested =
+    suggestion !== null && suggestion !== declined && chat.status === "idle" && chat.pending.length === 0 && !sending && !answering && !dragging && !menuOpen &&
+    voice.view === null && text === "" && images.length === 0 && pastes.length === 0;
+  const ghost = useLeave(suggested);
+  const ghostText = useRef("");
+  if (suggested) ghostText.current = suggestion;
+  const takeSuggestion = () => {
+    if (!suggested) return;
+    setTextAt(suggestion, suggestion.length);
+    area.current?.focus();
+  };
+  useEffect(() => {
+    if (suggestion !== null) return;
+    declinedSuggestions.delete(chat.chatId);
+    setDeclined(null);
+  }, [suggestion, chat.chatId]);
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (menuKey(e)) {
       e.preventDefault();
@@ -844,6 +867,17 @@ export function Composer({
         recall.current = step.recall;
         setTextAt(step.text, step.text.length);
       }
+      return;
+    }
+    if (suggested && plain && !e.shiftKey && (e.key === "Tab" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      takeSuggestion();
+      return;
+    }
+    if (suggested && plain && e.key === "Escape") {
+      e.preventDefault();
+      declinedSuggestions.set(chat.chatId, suggestion);
+      setDeclined(suggestion);
       return;
     }
     if (e.key === "Tab" && plain) {
@@ -1423,6 +1457,7 @@ export function Composer({
               ) : null}
             </div>
           ) : null}
+          <div className={ghost.render && text === "" ? `composer-write has-ghost${ghost.leaving ? " is-leaving" : ""}` : "composer-write"}>
           <ChipEditor
             ref={area}
             className="composer-input"
@@ -1430,7 +1465,9 @@ export function Composer({
             value={text}
             disabled={closed}
             placeholder={
-              closed
+              suggested
+                ? ""
+                : closed
                 ? "This chat is closed"
                 : busy
                   ? `${chat.status === "stopping" ? "Stopping" : chat.status === "compacting" ? "Compacting" : "Working"} · ${caps.supportsSteer ? "Steer the agent, or queue a follow-up…" : "The agent is working…"}`
@@ -1452,7 +1489,17 @@ export function Composer({
             aria-controls={menuOpen ? menuId : undefined}
             aria-activedescendant={menuOpen && menuItems.length > 0 ? `${menuId}-${menuIndex}` : undefined}
             enterKeyHint={coarsePointer() ? "enter" : "send"}
+            aria-description={suggested ? `Suggested: ${suggestion}. Press Tab to use it.` : undefined}
           />
+          {ghost.render && text === "" ? (
+            <div className="composer-ghost">
+              <span className="ghost-words" aria-hidden="true">{ghostText.current}</span>{" "}
+              <button type="button" className="keycap ghost-take" tabIndex={-1} aria-label="Use suggested prompt" onMouseDown={(e) => e.preventDefault()} onClick={takeSuggestion}>
+                {coarsePointer() ? <IconArrowRight size={14} /> : <><span aria-hidden="true">⇥</span> Tab</>}
+              </button>
+            </div>
+          ) : null}
+          </div>
           {images.length > 0 ? (
             <ul className="composer-images" aria-label="Attached images">
               {images.map((image, i) => {

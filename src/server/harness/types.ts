@@ -135,6 +135,8 @@ export interface OpenChatRequest {
    * honours it only if it says `supportsReadOnlyOpen`; one that does not must never be opened with it.
    */
   readOnly?: boolean;
+  /** Ask a harness that writes its own next-prompt suggestions (Claude Code) for them: a person's chat, with the setting on. */
+  suggest?: boolean;
 }
 
 /** Normalized events every adapter emits. */
@@ -171,6 +173,8 @@ export type HarnessEvent =
     }
   | { type: "busy" }
   | { type: "settled" }
+  /** The harness's own guess at the person's next prompt, sent after the run settled (Claude Code). */
+  | { type: "prompt_suggestion"; text: string }
   | { type: "compacting"; active: boolean }
   | { type: "queue"; queue: QueueState }
   | { type: "notice"; level: "info" | "warning" | "error"; text: string; title?: string; detail?: string; /** The detail is Markdown (Hermes's MoA reference advice). */ detailFormat?: "markdown"; /** Awui's own line with one action (a hit budget): a harness never sends this. */ action?: NoticeAction; /** Say where it belongs instead of guessing from the status (a one-shot command's notice lands before its turn starts). */ ambient?: boolean }
@@ -204,6 +208,11 @@ export interface LiveChat {
   getUsage(): Promise<HarnessUsage | null>;
   /** The harness's own todo list, if it keeps one. */
   getTodos(): Promise<TodoItem[]>;
+  /**
+   * The model's guess at the person's next prompt, read off this session without adding to it; null for none.
+   * Only a harness that can sample its own thread has it, and it costs one (cached) request.
+   */
+  suggestPrompt?(): Promise<string | null>;
   /** The "/" commands this session understands; sending "/name args" as a prompt runs one. */
   listCommands(): Promise<SlashCommand[]>;
   /** Resolves once the harness accepted the prompt; the run streams as events. */
@@ -301,7 +310,7 @@ export interface HarnessAdapter {
    * chat directly (unlike forkSession, the session is already open). Callers
    * gate on capabilities.supportsHandoff.
    */
-  seedChat(req: { cwd: string; seed: HandoffSeed; /** Open the seeded chat so it cannot change anything (a side chat that must not touch the shared tree); said only to an adapter that declares supportsReadOnlyOpen. */ readOnly?: boolean }): Promise<LiveChat>;
+  seedChat(req: { cwd: string; seed: HandoffSeed; /** Open the seeded chat so it cannot change anything (a side chat that must not touch the shared tree); said only to an adapter that declares supportsReadOnlyOpen. */ readOnly?: boolean; suggest?: boolean }): Promise<LiveChat>;
   openChat(req: OpenChatRequest): Promise<LiveChat>;
   /**
    * The session's transcript read straight from its file, without starting

@@ -146,6 +146,12 @@ export const IconArrowUp = (p: IconProps) => (
   </Svg>
 );
 
+export const IconArrowRight = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 8h10M8.75 3.75L13 8l-4.25 4.25" />
+  </Svg>
+);
+
 export const IconArrowLeft = (p: IconProps) => (
   <Svg {...p}>
     <path d="M8 3v10M8 3L3.75 7.25M8 3l4.25 4.25" transform="rotate(-90 8 8)" />

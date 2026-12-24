@@ -113,6 +113,7 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
     statusPlace: c.status_place ?? null,
     followupMode: c.followup_mode ?? null,
     autoResume: c.auto_resume ?? true,
+    promptSuggestions: c.prompt_suggestions ?? false,
     font: c.font ?? null,
     autocollapseSidebar: c.autocollapse_sidebar ?? true,
     showStatusBar: c.show_status_bar ?? false,
@@ -352,6 +353,7 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
   if (patch.statusPlace !== undefined) set(["status_place"], patch.statusPlace);
   if (patch.followupMode !== undefined) set(["followup_mode"], patch.followupMode);
   if (patch.autoResume !== undefined) set(["auto_resume"], patch.autoResume);
+  if (patch.promptSuggestions !== undefined) set(["prompt_suggestions"], patch.promptSuggestions ? true : null);
   if (patch.font !== undefined) set(["font"], patch.font);
   if (patch.autocollapseSidebar !== undefined) set(["autocollapse_sidebar"], patch.autocollapseSidebar);
   if (patch.showStatusBar !== undefined) set(["show_status_bar"], patch.showStatusBar);

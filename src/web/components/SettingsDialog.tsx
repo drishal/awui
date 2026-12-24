@@ -212,6 +212,7 @@ interface Draft {
   statusPlace: StatusPlace;
   followupMode: FollowupMode;
   autoResume: boolean;
+  promptSuggestions: boolean;
   font: UiFont;
   autocollapseSidebar: boolean;
   showStatusBar: boolean;
@@ -286,6 +287,7 @@ function draftOf(v: ServerSettingsValues): Draft {
     statusPlace: v.statusPlace ?? "auto",
     followupMode: v.followupMode ?? "steer",
     autoResume: v.autoResume ?? true,
+    promptSuggestions: v.promptSuggestions ?? false,
     font: v.font ?? "bundled",
     autocollapseSidebar: v.autocollapseSidebar,
     showStatusBar: v.showStatusBar,
@@ -361,6 +363,7 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (statusPlace !== v.statusPlace) p.statusPlace = statusPlace;
   if (d.followupMode !== (v.followupMode ?? "steer")) p.followupMode = d.followupMode;
   if (d.autoResume !== (v.autoResume ?? true)) p.autoResume = d.autoResume;
+  if (d.promptSuggestions !== (v.promptSuggestions ?? false)) p.promptSuggestions = d.promptSuggestions;
   // The bundled font is the default: saved as no setting at all.
   const font = d.font === "bundled" ? null : d.font;
   if (font !== v.font) p.font = font;
@@ -1554,6 +1557,9 @@ export function SettingsDialog({
               <div className="form-card">
                 <FormRow row="auto-resume" hidden={!shows("agents", "auto-resume")} label="Auto-resume interrupted runs" desc="Continue an interrupted run when you reopen its chat after a server restart. Turn this off to open the chat without sending a message." toggle>
                   <Switch label="Auto-resume interrupted runs" checked={draft.autoResume} disabled={!editable} onChange={(autoResume) => update({ autoResume })} />
+                </FormRow>
+                <FormRow row="suggest" hidden={!shows("agents", "suggest")} label="Suggest the next prompt" desc="After a run, the empty composer offers what you might ask next: Tab takes it, Escape puts it away. Each one is an extra request on your plan. Works with Claude Code and Codex; a Claude Code chat that is already open picks a change up when it is reopened." toggle>
+                  <Switch label="Suggest the next prompt" checked={draft.promptSuggestions} disabled={!editable} onChange={(promptSuggestions) => update({ promptSuggestions })} />
                 </FormRow>
                 <FormRow row="delegate" hidden={!shows("agents", "delegate")} label="Agents delegate to other agents" desc="A chat's agent can hand a task to another agent chat, watch it, stop it, and read the result back. Off: no chat is given the tools." toggle>
                   <Switch label="Agents delegate to other agents" checked={draft.orchestrationEnabled} disabled={!editable} onChange={(orchestrationEnabled) => update({ orchestrationEnabled })} />
