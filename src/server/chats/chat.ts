@@ -40,7 +40,7 @@ import type {
 } from "../../shared/protocol.js";
 import { MAX_CONTEXT_HISTORY } from "../../shared/protocol.js";
 import { promises as fs } from "node:fs";
-import { boundText, categoryOf, editShape, exitCodeOf, historyToItems, isObj, MAX_TOOL_ARGS_CHARS, NO_RESULT_TEXT, stringifyArgs, toolCategory, toolKindOf, toolPaths, toolSummary } from "../harness/agent-events.js";
+import { boundText, categoryOf, editShape, exitCodeOf, extensionMessage, historyToItems, isObj, MAX_TOOL_ARGS_CHARS, NO_RESULT_TEXT, stringifyArgs, toolCategory, toolKindOf, toolPaths, toolSummary } from "../harness/agent-events.js";
 import { argsDiff, resultDiff } from "../harness/tool-diff.js";
 import { applyReports, detailReports, hasAgentCells, runsFromArgs, runsFromDetails, settleRuns, transcriptFile, transcriptRecords, type AgentReport } from "../harness/subagents.js";
 import { applyJobReports, jobsFromCall, mergeCallJobs, mergeJob } from "../harness/jobs.js";
@@ -57,7 +57,7 @@ import type { ChatCheckpoints, CheckpointHost } from "../checkpoints.js";
 import { REWIND_COMMAND } from "../harness/rewind-extension.js";
 import { SIDE_READ_ONLY_LINE } from "../harness/handoff.js";
 import { CONTINUE_TEXT } from "../../shared/limit-stop.js";
-import { ENVELOPE_BEGIN, visibleOfEnvelope } from "../envelope.js";
+import { ENVELOPE_BEGIN, memoryBlockOf, titleWithoutMemory, visibleOfEnvelope, visibleOfPrompt } from "../envelope.js";
 import { approvalTimeoutReason, isDenial } from "../../shared/approval.js";
 import { GATE_REQUEST_PREFIX } from "../orchestration/decisions.js";
 import { MEM_REQUEST_PREFIX } from "../boards/bot-memory.js";
@@ -414,8 +414,22 @@ class EventReducer {
     if (cut < 0) return;
     this.items = this.items.slice(0, cut);
     this.index = new Map(this.items.map((item, i) => [item.id, i]));
+    if (this.recalledIn && !this.index.has(this.recalledIn)) this.recalledIn = null;
     this.currentAssistant = null;
     this.dirtyTools.clear();
+  }
+
+  /** The user item whose prompt carried the recalled notes the agent still has in context; null asks the next prompt for them. */
+  recalledIn: string | null = null;
+
+  /** Show what a prompt brought from the memory book, as pi-book's own recall row is shown (agent-events.ts). */
+  private noteRecall(userId: string, sent: string, at?: number): void {
+    const block = memoryBlockOf(sent);
+    const row = block === null ? null : extensionMessage(undefined, block);
+    if (!row) return;
+    this.recalledIn = userId;
+    // Named by its prompt: a reload draws the same row, and no counted id is taken from the harness's own.
+    this.put({ kind: "notice", id: `${userId}-memory`, level: "info", ...row, ...(at !== undefined ? { at } : {}) });
   }
 
   /** Seed from the harness's stored history: its items and the title it knows. */
@@ -423,8 +437,9 @@ class EventReducer {
     for (const item of items) {
       // The harness keeps what was sent, contract and all: a reload shows the user's own words,
       // exactly as the live echo did (envelope.ts).
-      this.upsert(item.kind === "user" ? { ...item, text: visibleOfEnvelope(item.text) } : item);
+      this.upsert(item.kind === "user" ? { ...item, text: visibleOfPrompt(item.text) } : item);
       this.noteLoadedId(item.id);
+      if (item.kind === "user") this.noteRecall(item.id, item.text, item.at);
     }
     const stored = this.titleOf(title);
     this.title = stored !== null && stored.trim().length > 0 ? stored : (this.firstUserText() ?? "");
@@ -436,7 +451,7 @@ class EventReducer {
    */
   private titleOf(text: string | null): string | null {
     if (text === null) return null;
-    const visible = visibleOfEnvelope(text);
+    const visible = titleWithoutMemory(visibleOfEnvelope(text));
     return visible.includes(ENVELOPE_BEGIN) ? null : visible;
   }
 
@@ -470,12 +485,13 @@ class EventReducer {
         // A prompt that carried a hidden contract (a bot chat's profile, a delegation's assignment)
         // shows the words after it and nothing else: the contract is the agent's business, never the
         // transcript's, and an ordinary prompt is unchanged (envelope.ts).
-        const visible = visibleOfEnvelope(event.text);
+        const visible = visibleOfPrompt(event.text);
         const queueId = event.command || (expected?.mode === "normal" && expected.text === event.text)
           ? undefined : this.queueLinks.userMessage(event.text, interjected ? "steering" : "followUp");
+        const id = this.nextId("u");
         this.put({
           kind: "user",
-          id: this.nextId("u"),
+          id,
           text: visible,
           ...(queueId ? { queueId } : {}),
           ...(event.imageCount ? { imageCount: event.imageCount } : {}),
@@ -485,6 +501,7 @@ class EventReducer {
           ...(source ? { source } : {}),
           at: Date.now(),
         });
+        this.noteRecall(id, event.text, Date.now());
         if (!this.title && !event.command && visible.trim().length > 0) this.setTitle(visible.slice(0, 80));
         break;
       }
@@ -713,6 +730,8 @@ class EventReducer {
         } else {
           if (this.fx.status() === "compacting") this.fx.setStatus(this.ranBeforeCompact ? "running" : "idle");
           this.ranBeforeCompact = false;
+          // The summary may have dropped the notes: the next prompt brings them again.
+          this.recalledIn = null;
           this.fx.refreshContext();
         }
         break;
@@ -1624,6 +1643,21 @@ export class Chat implements CheckpointHost {
     if (this.status === "disposed") throw new ChatError(410, "chat_closed", "This chat was closed");
   }
 
+  /** Earlier notes for a prompt (the memory book's `recallFor`), stamped by the manager; "" when there are none. */
+  recall?: (prompt: string) => string;
+
+  /**
+   * The prompt with the earlier notes it should carry: once, then again after a compaction or a cut took them away.
+   * Never for a slash command, for work the server does itself, or beside another chat that has them already.
+   */
+  private withRecall(text: string): string {
+    if (!this.recall || this.reducer.recalledIn !== null || this.owner || this.side || this.purpose) return text;
+    const words = visibleOfEnvelope(text).trim();
+    if (!words || /^\/[\w:-]+(?:\s|$)/.test(words)) return text;
+    const block = this.recall(words);
+    return block ? `${text}\n\n${block}` : text;
+  }
+
   // ---- commands -------------------------------------------------------------
 
   async send(text: string, mode: SendMode, images: ImageAttachment[] = [], options: { compactFirst?: boolean; /** The message is another agent's, the server's, or a guest's release (a delegation brief, a wake), so the item reads as one. */ origin?: "agent" | "guest" } = {}): Promise<void> {
@@ -1695,6 +1729,7 @@ export class Chat implements CheckpointHost {
     // The files as they are before this prompt; the status already says busy, so nothing else starts meanwhile.
     await this.checkpoints?.beforePrompt(text);
     if (this.status !== "running") return;
+    text = this.withRecall(text);
     this.timing.markHandoff();
     this.reducer.expectedMessage = { text, mode: "normal" };
     const busyBefore = this.reducer.busyCount();
@@ -1869,7 +1904,7 @@ export class Chat implements CheckpointHost {
     this.reducer.emit({ type: "snapshot", snapshot: this.snapshot() });
     this.timing.markHandoff();
     try {
-      await this.live.rewind(turn, text, images);
+      await this.live.rewind(turn, this.withRecall(text), images);
     } catch (error) {
       // The harness kept its history: show that again.
       const items = await this.live.history().catch(() => null);

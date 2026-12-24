@@ -87,7 +87,7 @@ describe.each([{ kind: "normal" as const }, { kind: "read-only-harness" as const
   it("matches caller access on Pi/omp, Claude/Codex/DSH HTTP MCP, Grok/OpenCode stdio, and omits Hermes", async () => {
     const { token, url } = await caller(kind);
     const agent = (await signedIn(app!));
-    const expected = toolsForCaller(kind === "read-only-harness").map((tool) => tool.name);
+    const expected = toolsForCaller(kind === "read-only-harness", undefined, false).map((tool) => tool.name);
 
     // Pi and omp's shared extension registers exactly this fetch's entries, without re-listing any tools.
     expect((await extensionNames(url, token)).sort()).toEqual([...expected].sort());

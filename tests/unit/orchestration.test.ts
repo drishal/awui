@@ -68,7 +68,8 @@ describe("orchestration surface", () => {
     const file = opened?.toolEnv?.AWUI_ORCH_TOOLS_FILE;
     expect(file).toBe(path.join(app.stateDir, "orchestration", "tools.json"));
     const document = JSON.parse(readFileSync(file as string, "utf8")) as { tools: Array<{ name: string; description: string; parameters: unknown }>; instructions: string };
-    expect(document.tools).toEqual(ORCH_TOOLS);
+    // Memory is off here, so its tool is left out of the file.
+    expect(document.tools).toEqual(ORCH_TOOLS.filter((tool) => tool.name !== "memory"));
     expect(document.instructions).toBe(ORCH_INSTRUCTIONS);
   });
 

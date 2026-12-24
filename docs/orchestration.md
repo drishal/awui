@@ -198,6 +198,7 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 | `set_status` | `status` (`working`/`blocked`/`review`/`done`), `comment` (≤200 chars, optional) | yes |
 | `request_decision` | `question` (1–200 chars), `decisionId` (≤128 chars), `message` (≤2 000 chars, optional), `kind` (`confirm`/`select`), `options` (≤6, for select), `waitMs` (≤110 000, optional) | yes |
 | `memory_propose` | `kind` (`rule`/`preference`/`worklog`), `text` (≤500 chars), `waitMs` (≤110 000, optional) | yes |
+| `memory` | `action` (`search`/`read`/`write`/`update`/`delete`/`appendix`/`history`/`move`) and that action's fields; listed only while `memory.enabled` is on | yes; the actions that change the book are refused to a read-only permission mode |
 | `routine_propose` | `name` (≤80 chars), `prompt` (1–4 000 chars), `schedule` (`{interval, minutes}` 5 to 10 080, or `{cron, expr}`), `botId` (only the caller's own bot), `roomId`, `waitMs` (≤110 000, optional) | yes |
 | `schedule_heartbeat` | `name` (≤80 chars), `prompt` (1–32 000 chars), `intervalMs` (5 minutes to a day), `maxRuns` (≤10 000, optional), `cancelId` (optional) | yes |
 | `pr_read` | `pr` (number; omitted: the current branch's PR) | yes |

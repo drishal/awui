@@ -48,7 +48,7 @@ describe("orchestration over HTTP MCP", () => {
     await agent.patch(`/api/chats/${chat.chatId}/config`).send({ permissionMode: "plan" }).expect(200);
     const token = app.manager.get(chat.chatId).orchestration?.token;
     if (!token) throw new Error("the plan chat has no token");
-    const expected = toolsForCaller(false, "read-only-permission").map((tool) => tool.name);
+    const expected = toolsForCaller(false, "read-only-permission", false).map((tool) => tool.name);
     const mcp = await post(agent, token, { jsonrpc: "2.0", id: 1, method: "tools/list" });
     expect(mcp.body.result.tools.map((tool: { name: string }) => tool.name)).toEqual(expected);
     const rest = await agent.get("/api/orchestration/tools").set("x-awui-orch-token", token);

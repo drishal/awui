@@ -164,6 +164,8 @@ export function applyPerChatToolEnv(env: NodeJS.ProcessEnv, toolEnv?: NodeJS.Pro
     if (value === undefined) delete env[key];
     else env[key] = value;
   }
+  // Only ever set, never cleared: a person may turn pi-book off themselves.
+  if (toolEnv?.PI_BOOK !== undefined) env.PI_BOOK = toolEnv.PI_BOOK;
   return env;
 }
 

@@ -12,7 +12,10 @@ import { BOOK_REL, MAX_BOOK_REL, MAX_MEMORY_CHAPTERS, MAX_MEMORY_HITS, expandHom
 import type { UserConfig } from "../user-config.js";
 import { BookStore, BookStoreError } from "./store.js";
 import { bulletUnits, chunkSections, KeywordIndex } from "./search.js";
-import { JOURNAL } from "./book.js";
+import { JOURNAL, projectId } from "./book.js";
+import { Archive } from "./archive.js";
+import { recall } from "./recall.js";
+import { runMemoryTool, type MemoryArgs } from "./tool.js";
 
 export interface BookServiceOptions {
   /** config.yml as it is now (re-read per request); undefined when no settings folder. */
@@ -82,8 +85,19 @@ export function resolveBookDir(config: UserConfig | undefined, env: NodeJS.Proce
   return path.join(agentDir, "book");
 }
 
+/** How long a folder's project id is trusted: finding it runs git, and every first prompt and memory call asks. */
+const PROJECT_TTL_MS = 60_000;
+
+/** The chat a tool call or a recall is for, as far as memory cares. */
+export interface MemoryCaller {
+  cwd: string;
+  nativeId: string | null;
+}
+
 export class BookService {
   private stores = new Map<string, BookStore>();
+  private projects = new Map<string, { id: string; at: number }>();
+  private archive: Archive | null = null;
   private index = new KeywordIndex();
 
   constructor(private options: BookServiceOptions) {}
@@ -114,6 +128,41 @@ export class BookService {
     if (!this.enabled()) throw new ChatError(409, "memory_off", "Memory is off. Turn it on in config.yml (memory.enabled: true).");
     const dir = this.resolve().dir;
     return { dir, store: this.storeFor(dir) };
+  }
+
+  private projectOf(cwd: string): string {
+    const known = this.projects.get(cwd);
+    if (known && Date.now() - known.at < PROJECT_TTL_MS) return known.id;
+    const id = projectId(cwd);
+    if (this.projects.size > 500) this.projects.clear();
+    this.projects.set(cwd, { id, at: Date.now() });
+    return id;
+  }
+
+  /** The `memory` tool, for one chat. What the book refuses comes back as a sentence the model can act on. */
+  tool(args: MemoryArgs, caller: MemoryCaller): string {
+    const { store } = this.active();
+    this.archive ??= new Archive(path.join(this.options.env.PI_CODING_AGENT_DIR || path.join(this.options.home, ".pi", "agent"), "sessions"));
+    try {
+      return runMemoryTool(args, { store, archive: this.archive, project: this.projectOf(caller.cwd), nativeId: caller.nativeId });
+    } catch (error) {
+      const known = BookService.wire(error);
+      if (known) return `Not done — ${known.message}`;
+      throw error;
+    }
+  }
+
+  /** The hidden block of earlier notes for a prompt, or "" (memory off, an empty book, nothing to say). Never throws: a prompt goes out either way. */
+  recallFor(prompt: string, caller: MemoryCaller): string {
+    try {
+      if (!this.enabled()) return "";
+      const { dir, store } = this.active();
+      if (!fs.existsSync(dir)) return "";
+      return recall(store.book, prompt, this.projectOf(caller.cwd), caller.nativeId ? { sid: caller.nativeId } : {});
+    } catch (error) {
+      this.options.log?.(`memory: recall failed: ${(error as Error).message}`);
+      return "";
+    }
   }
 
   /** A store error as the wire's ChatError; a lock timeout/missing flock is 503 memory_busy. */
