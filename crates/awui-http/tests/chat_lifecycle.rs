@@ -214,3 +214,36 @@ async fn a_mark_change_is_on_disk_before_the_route_answers_and_an_unchanged_one_
     let saved:Value=serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(saved[&session]["archived"],json!(true),"{saved}");
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn a_replay_past_the_transport_buffer_arrives_whole_without_closing() {
+    let t=Temporary::new();let (router,state)=fixture(&t).await;let server=serve(router).await;
+    let created=chat(&server,&t).await;let id=created["chatId"].as_str().unwrap().to_string();
+    // Many small published frames: more than the 64-frame transport channel, well inside the replay window.
+    for _ in 0..80 {state.chats().get(&id).unwrap().note("padded replay frame",None);}
+    let head=state.chats().get(&id).unwrap().last_event_id();
+    assert!(head>64);
+    let start=Instant::now();
+    let status=state.chats().get(&id).unwrap().status();
+    assert_eq!(status,Status::Idle);
+    let (base,route)=(server.base.clone(),format!("/api/chats/{id}/events?lastEventId=0"));
+    let raw=tokio::task::spawn_blocking(move || {
+        let mut tcp=TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(tcp,"GET {route} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",base.trim_start_matches("http://")).unwrap();
+        let mut buf=Vec::new();let mut chunk=[0u8;16*1024];
+        // Read until the replay's last frame and a heartbeat have arrived, or the socket closes early.
+        loop {
+            match tcp.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => { buf.extend_from_slice(&chunk[..n]); let text=String::from_utf8_lossy(&buf); if text.contains(&format!("id: {head}\n")) || Instant::now()-start>Duration::from_secs(4) { break; } }
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }).await.unwrap();
+    let frames=raw.matches("\nevent: chat\n").count();
+    assert!(raw.starts_with("HTTP/1.1 200"),"{raw:.200}");
+    assert!(frames>=80,"the whole replay must arrive, got {frames} frames: {raw:.400}");
+    assert!(raw.contains(&format!("id: {head}\nevent: chat\n")),"the replay reaches its newest frame");
+}
