@@ -1,12 +1,13 @@
 // The agent's one-line status per native session, kept in awui's state folder.
 // Stored comments are one bounded line and at most 200 characters, as the TS store's are.
-use std::{collections::{HashMap, VecDeque}, path::{Path, PathBuf}, sync::Mutex};
+use std::{collections::{HashMap, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 use serde_json::{Value, json};
 const MAX_ENTRIES: usize=500;
 const MAX_COMMENT_CHARS: usize=200;
 
-#[derive(Debug,Default)]
-pub struct AgentStatuses { lines:Mutex<(HashMap<String,Value>,VecDeque<String>)>, file:Option<PathBuf>, write:Mutex<()> }
+#[derive(Default)]
+pub struct AgentStatuses { lines:Mutex<(HashMap<String,Value>,VecDeque<String>)>, file:Option<PathBuf>, write:Mutex<()>, on_change:Mutex<Option<Arc<dyn Fn()+Send+Sync>>> }
+impl std::fmt::Debug for AgentStatuses { fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result { f.debug_struct("AgentStatuses").field("file",&self.file).finish() } }
 impl AgentStatuses {
     pub fn open(dir:&Path)->Self {
         let file=dir.join("agent-status.json");let mut lines=HashMap::new();let mut order=VecDeque::new();
@@ -17,13 +18,17 @@ impl AgentStatuses {
                 if let Some(valid)=cleaned(&line) {lines.insert(session.clone(),valid);order.push_back(session);}
             }
         }
-        Self{lines:Mutex::new((lines,order)),file:Some(file),write:Mutex::new(())}
+        Self{lines:Mutex::new((lines,order)),file:Some(file),write:Mutex::new(()),on_change:Mutex::new(None)}
     }
+    /// Told after any stored line changes, so the session-list cache drops its copy.
+    pub fn set_on_change(&self,hook:Arc<dyn Fn()+Send+Sync>){if let Ok(mut current)=self.on_change.lock(){*current=Some(hook);}}
+    fn changed(&self){let hook=self.on_change.lock().ok().and_then(|hook|hook.clone());if let Some(hook)=hook{hook();}}
     pub fn get(&self,session:&str)->Option<Value>{self.lines.lock().ok()?.0.get(session).cloned()}
     /// Set one line and persist it. An unchanged line makes no file write.
     pub fn set(&self,session:&str,line:Value){
         if !self.put(session,&line) {return}
         self.persist();
+        self.changed();
     }
     /// Update many lines in memory and say whether any value changed, so a read path can
     /// write the file once instead of once per row. Unchanged values do not mark it dirty.
@@ -50,6 +55,7 @@ impl AgentStatuses {
     /// released before the file I/O; the write lock keeps concurrent snapshots in order.
     pub fn persist(&self){
         let Some(file)=&self.file else{return};
+        // Only a file write; callers that reach it from a read path invalidate separately.
         let Ok(_writing)=self.write.lock() else{return};
         let Ok(state)=self.lines.lock() else{return};
         let mut rows=serde_json::Map::new();for(session,line)in &state.0{rows.insert(session.clone(),line.clone());}

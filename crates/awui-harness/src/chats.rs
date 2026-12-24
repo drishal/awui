@@ -472,7 +472,15 @@ impl Chat {
             && let Some(overview) = &self.overview
         {
             overview.emit(self);
+        } else if let Some(overview) = &self.overview {
+            overview.changed();
         }
+    }
+
+    /// A sidebar-visible change the overview frame does not carry (a title, a session id, a
+    /// disposal, a hidden delegated child's run): let a cached listing know.
+    fn changed(&self) {
+        if let Some(overview) = &self.overview { overview.changed(); }
     }
 
     /// When someone last talked in this chat here, in milliseconds; `None` for one only opened.
@@ -1025,6 +1033,7 @@ impl Chat {
             row.clone()
         };
         self.publish(json!({ "type": "task", "task": row }));
+        self.changed();
         Some(row)
     }
 
@@ -1033,6 +1042,7 @@ impl Chat {
     pub fn replace_delegated(&self, tasks: Vec<Value>, publish: bool) {
         if let Ok(mut state) = self.state.lock() { state.delegated = tasks; }
         if publish { self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() })); }
+        self.changed();
     }
 
     /// The delegated row a task id names.
@@ -1051,6 +1061,7 @@ impl Chat {
         if let Ok(mut state) = self.state.lock() {
             state.lineage = Some(lineage);
         }
+        self.changed();
     }
 
     /// A delegated child keeps its parent-task fact on the session row, never its transcript there.
@@ -1174,6 +1185,7 @@ impl Chat {
             state.run_started_at = None;
         }
         self.publish(json!({ "type": "disposed", "reason": reason }));
+        self.changed();
     }
 
     /// The frames a stream resumes from, the live stream, and whether `last` was a cursor
@@ -1381,7 +1393,7 @@ impl Chat {
     }
 
     /// Bind only a server-chosen bot identity; it is never accepted from a tool argument.
-    pub fn attach_bot(&self,id:&str,name:&str,harness:&str){if let Ok(mut bot)=self.bot.lock(){*bot=Some((id.into(),name.into(),harness.into()));}}
+    pub fn attach_bot(&self,id:&str,name:&str,harness:&str){if let Ok(mut bot)=self.bot.lock(){*bot=Some((id.into(),name.into(),harness.into()));}self.changed();}
     pub fn bot_identity(&self)->Option<(String,String,String)>{self.bot.lock().ok()?.clone()}
     /// A memory editor can refuse an exact secret the person typed into a form.
     /// Values never leave the server through this accessor's public callers.
@@ -1415,6 +1427,7 @@ impl Chat {
     /// Keep this chat out of the person's session list: the server made it for itself.
     pub fn hide(&self) {
         self.hidden.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.changed();
     }
 
     pub fn is_hidden(&self) -> bool {
@@ -1475,6 +1488,7 @@ impl Chat {
         }
         let session_id = self.session_id();
         self.publish(serde_json::json!({ "type": "title", "title": name, "sessionId": session_id }));
+        self.changed();
         Ok(())
     }
 
@@ -1750,11 +1764,14 @@ impl Chat {
         // A sidebar draws the row by its status, and its Needs you mark by the requests waiting:
         // a run that settled must say so, and so must a harness that starts (or stops) asking,
         // which leaves the status running. Without the second the dot only appeared on a reload.
-        if (self.status() != before || self.pending_requests().len() != pending_before)
-            && !self.hidden.load(std::sync::atomic::Ordering::Relaxed)
-            && let Some(overview) = &self.overview
-        {
-            overview.emit(self);
+        if self.status() != before || self.pending_requests().len() != pending_before {
+            if !self.hidden.load(std::sync::atomic::Ordering::Relaxed)
+                && let Some(overview) = &self.overview
+            {
+                overview.emit(self);
+            } else {
+                self.changed();
+            }
         }
     }
 
@@ -2368,6 +2385,7 @@ impl Chat {
                 }
                 let session_id = self.session_id();
                 self.publish(json!({ "type": "title", "title": title, "sessionId": session_id }));
+                self.changed();
             }
             HarnessEvent::Session { native_id } => {
                 let session_id = format!("{}:{native_id}", self.harness_id);
@@ -2378,6 +2396,7 @@ impl Chat {
                     checkpoints.set_native_id(&native_id);
                 }
                 self.publish(json!({ "type": "title", "title": self.title(), "sessionId": session_id }));
+                self.changed();
             }
             HarnessEvent::Rejected { message } => {
                 // The harness refused the prompt before running it: take back the row `send_as`
@@ -3046,11 +3065,13 @@ pub struct Chats {
 
 /// The metadata-only overview stream and its replay window: one per server, shared by
 /// every chat so a chat can announce its own status change without a handle to `Chats`.
-#[derive(Debug)]
 struct OverviewSink {
     tx: broadcast::Sender<Frame>,
     log: Mutex<Vec<Frame>>,
     next: Mutex<u64>,
+    /// Called after any sidebar-visible change, so a cached listing drops its copy even
+    /// when the change was a hidden chat's status or a title the frame does not carry.
+    hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl Default for Chats {
@@ -3075,6 +3096,7 @@ impl Chats {
                 tx: overview,
                 log: Mutex::new(Vec::new()),
                 next: Mutex::new(0),
+                hook: Mutex::new(None),
             }),
             self_ref: std::sync::OnceLock::new(),
             delegate_hook: std::sync::OnceLock::new(),
@@ -3091,6 +3113,13 @@ impl Chats {
     /// One metadata row on the overview stream: a chat's status, title or last activity.
     fn emit_overview(&self, chat: &Chat) {
         self.overview.emit(chat);
+    }
+
+    /// Told after any change a sidebar's session list draws: a chat's status, title, session
+    /// or disposal, a registration, a room, or a hidden chat's run changing. The server uses
+    /// it to invalidate its short session-list cache.
+    pub fn set_overview_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut current) = self.overview.hook.lock() { *current = Some(hook); }
     }
 
     /// The overview stream: a snapshot marker when there is no replay point, the
@@ -3507,6 +3536,12 @@ impl Chats {
 
 
 impl OverviewSink {
+    /// Tell the registry's listener a row may have changed, without publishing a frame.
+    fn changed(&self) {
+        let hook = self.hook.lock().ok().and_then(|hook| hook.clone());
+        if let Some(hook) = hook { hook(); }
+    }
+
     /// One metadata row: a chat's status, title or last activity, with the marks a
     /// sidebar places it by.
     fn emit(&self, chat: &Chat) {
@@ -3530,6 +3565,7 @@ impl OverviewSink {
             frame
         };
         let _ = self.tx.send(frame);
+        self.changed();
     }
 
     /// One chat leaving the registry: a sidebar drops its row rather than drawing it for ever.
@@ -3549,6 +3585,7 @@ impl OverviewSink {
             frame
         };
         let _ = self.tx.send(frame);
+        self.changed();
     }
 
     /// One room row on the overview stream: metadata a sidebar lists.
@@ -3568,6 +3605,7 @@ impl OverviewSink {
             frame
         };
         let _ = self.tx.send(frame);
+        self.changed();
     }
 
     /// Subscribe before reading the log. Reading first leaves a window where a frame

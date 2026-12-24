@@ -1,11 +1,12 @@
 // Per-project/harness session order, shared by every device and server process.
 // At most 500 ids per key and 300 projects. Files use a private temp write + rename.
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::Mutex};
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 use serde_json::{Map, Value};
 
-#[derive(Debug)]
-pub struct SessionOrders { rows:Mutex<HashMap<String,Vec<String>>>, file:Option<PathBuf> }
+pub struct SessionOrders { rows:Mutex<HashMap<String,Vec<String>>>, file:Option<PathBuf>, on_change:Mutex<Option<Arc<dyn Fn()+Send+Sync>>> }
+impl std::fmt::Debug for SessionOrders { fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result { f.debug_struct("SessionOrders").field("file",&self.file).finish() } }
 impl SessionOrders {
+    pub fn set_on_change(&self,hook:Arc<dyn Fn()+Send+Sync>){if let Ok(mut current)=self.on_change.lock(){*current=Some(hook);}}
     pub fn open(dir:&Path)->Self {
         let file=dir.join("session-order.json");
         let mut rows=HashMap::new();
@@ -16,7 +17,7 @@ impl SessionOrders {
                 if let Some(ids)=clean_ids(&value).filter(|ids|!ids.is_empty()){rows.insert(key,ids);}
             }
         }
-        Self{rows:Mutex::new(rows),file:Some(file)}
+        Self{rows:Mutex::new(rows),file:Some(file),on_change:Mutex::new(None)}
     }
     pub fn all(&self)->Value {
         let mut rows=Map::new();
@@ -35,6 +36,7 @@ impl SessionOrders {
             }
         }
         self.save();
+        if let Some(hook)=self.on_change.lock().ok().and_then(|hook|hook.clone()){hook();}
     }
     fn save(&self){
         let Some(file)=&self.file else{return};

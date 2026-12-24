@@ -53,6 +53,8 @@ struct ProbeAdapter {
     acp: bool,
     /// The native id a fresh open gets; a resumed open keeps the requested id.
     live_native: &'static str,
+    /// How many times `recent_sessions` was called, so a test can count store walks.
+    walks: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Adapter for ProbeAdapter {
@@ -69,6 +71,7 @@ impl Adapter for ProbeAdapter {
         self.acp
     }
     fn recent_sessions(&self, _roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
+        self.walks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.rows.iter().take(limit).cloned().collect()
     }
     fn hidden_session_ids(&self) -> BTreeSet<String> {
@@ -197,6 +200,7 @@ async fn fixture_with(unopened: bool) -> Fixture {
         hidden: ["probe-hidden".to_string()].into_iter().collect(),
         acp: false,
         live_native: "probe-live",
+        walks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     });
     let mut acp_transcripts = HashMap::new();
     acp_transcripts.insert("acp-s1".to_string(), vec![user("u1", "secret acp word"), answer("a1", "acp answer", "acp/model")]);
@@ -208,6 +212,7 @@ async fn fixture_with(unopened: bool) -> Fixture {
         hidden: BTreeSet::new(),
         acp: true,
         live_native: "acp-live",
+        walks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     });
 
     let chats = Arc::new(Chats::new());
@@ -604,4 +609,65 @@ async fn a_listed_session_in_a_folder_not_yet_opened_resumes_by_its_listed_works
     assert_eq!(status, StatusCode::CREATED, "{opened}");
     assert_eq!(opened["sessionId"], "probe:probe-s3");
     assert_eq!(opened["workspace"]["id"], workspace.as_str());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_list_reads_share_one_store_walk_and_a_change_is_seen_next() {
+    let app = fixture().await;
+    // Eight concurrent reads of the same listing share one walk of the adapter's store.
+    let mut readers = Vec::new();
+    for _ in 0..8 {
+        let router = app.router.clone();
+        readers.push(tokio::spawn(async move { body(router.oneshot(request("/api/sessions")).await.unwrap()).await }));
+    }
+    for reader in readers {
+        let (status, listed) = reader.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{listed}");
+    }
+    assert_eq!(app.probe.walks.load(std::sync::atomic::Ordering::SeqCst), 1, "one walk serves every concurrent listing");
+    // A repeated read within the cache window is served from the cache too.
+    let (status, _) = body(app.router.clone().oneshot(request("/api/sessions")).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(app.probe.walks.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Creating a chat, renaming it, and marking it each invalidate the cache: the very next GET sees them.
+    let mut open = request("/api/chats");
+    *open.method_mut() = axum::http::Method::POST;
+    open.headers_mut().insert(axum::http::header::CONTENT_TYPE, "application/json".parse().unwrap());
+    let payload = serde_json::to_vec(&json!({"harnessId":"probe","workspaceId":app.ws1.id})).unwrap();
+    open.headers_mut().insert(axum::http::header::CONTENT_LENGTH, payload.len().into());
+    let (head, _) = open.into_parts();
+    let (status, created) = body(app.router.clone().oneshot(Request::from_parts(head, Body::from(payload))).await.unwrap()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let chat_id = created["chatId"].as_str().unwrap().to_string();
+    let (status, listed) = body(app.router.clone().oneshot(request("/api/sessions")).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(listed["sessions"].as_array().unwrap().iter().any(|row| row["liveChatId"] == chat_id.as_str()), "a new chat is listed on the next GET: {listed}");
+
+    let mut rename = request(&format!("/api/chats/{chat_id}/rename"));
+    *rename.method_mut() = axum::http::Method::POST;
+    rename.headers_mut().insert(axum::http::header::CONTENT_TYPE, "application/json".parse().unwrap());
+    let payload = serde_json::to_vec(&json!({"name":"Renamed right away"})).unwrap();
+    rename.headers_mut().insert(axum::http::header::CONTENT_LENGTH, payload.len().into());
+    let (head, _) = rename.into_parts();
+    let (status, renamed) = body(app.router.clone().oneshot(Request::from_parts(head, Body::from(payload))).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    let (_, listed) = body(app.router.clone().oneshot(request("/api/sessions")).await.unwrap()).await;
+    let row = listed["sessions"].as_array().unwrap().iter().find(|row| row["liveChatId"] == chat_id.as_str()).unwrap_or_else(|| panic!("chat row missing: {listed}"));
+    assert_eq!(row["title"], "Renamed right away", "a rename shows on the very next GET");
+
+    let (_, pin) = {
+        let mut mark = request("/api/sessions/marks");
+        *mark.method_mut() = axum::http::Method::POST;
+        mark.headers_mut().insert(axum::http::header::CONTENT_TYPE, "application/json".parse().unwrap());
+        let payload = serde_json::to_vec(&json!({"sessionId": row["id"], "pinned": true})).unwrap();
+        mark.headers_mut().insert(axum::http::header::CONTENT_LENGTH, payload.len().into());
+        let (head, _) = mark.into_parts();
+        body(app.router.clone().oneshot(Request::from_parts(head, Body::from(payload))).await.unwrap()).await
+    };
+    assert_eq!(pin["pinned"], true, "{pin}");
+    let (_, listed) = body(app.router.clone().oneshot(request("/api/sessions")).await.unwrap()).await;
+    let row = listed["sessions"].as_array().unwrap().iter().find(|row| row["liveChatId"] == chat_id.as_str()).unwrap();
+    assert_eq!(row["pinned"], true, "a mark change shows on the very next GET");
+    assert!(app.probe.walks.load(std::sync::atomic::Ordering::SeqCst) >= 2, "a change forces a fresh walk");
 }
