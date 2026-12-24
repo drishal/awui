@@ -144,9 +144,10 @@ impl App {
         if !overview.workspaces.iter().any(|workspace| workspace.id == opened.id) { overview.workspaces.push(opened); }
         // Theme failure is not a chat failure: every colour role has a default.
         let theme = Theme::from_server(client.theme().ok().as_ref());
-        let chat_width = client.settings().ok().and_then(|settings| match settings.values.chat_width { Some(awui_client::ChatWidth::Wide) => Some(awui_view::chat_width::ChatWidth::Wide), Some(awui_client::ChatWidth::Full) => Some(awui_view::chat_width::ChatWidth::Full), _ => None });
+        let settings = client.settings().ok();
+        let chat_width = settings.as_ref().and_then(|settings| match settings.values.chat_width { Some(awui_client::ChatWidth::Wide) => Some(awui_view::chat_width::ChatWidth::Wide), Some(awui_client::ChatWidth::Full) => Some(awui_view::chat_width::ChatWidth::Full), _ => None });
         let boot = client.bootstrap().ok();
-        let voice_language = client.settings().ok().map(|settings| settings.values.voice_language);
+        let voice_language = settings.map(|settings| settings.values.voice_language);
         let mut app = Self::new(base.into(), client, overview, theme, String::new());
         app.chat_width = chat_width;
         app.boot = boot;
