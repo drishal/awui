@@ -86,7 +86,7 @@ fn fixture_listener() -> (std::net::TcpListener, String) {
 #[test]
 fn the_agent_list_moves_rows_names_its_default_and_keeps_one_agent_on() {
     let mut rt = runtime(settings_state("http://127.0.0.1:1"));
-    rt.update(|s, _| s.settings.section = 5);
+    rt.update(|s, _| s.settings.section = crate::settings_ui::section_at("agents"));
     rt.frame(0.0);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("agent-pi-default")), "the first harness on and available says it is where awui starts");
 
@@ -142,7 +142,7 @@ fn the_agent_list_moves_rows_names_its_default_and_keeps_one_agent_on() {
 #[test]
 fn harness_rows_are_inset_wells_with_keyboard_grips_and_a_cancellable_drag() {
     let mut rt = runtime(settings_state("http://127.0.0.1:1"));
-    rt.update(|s, _| s.settings.section = 5);
+    rt.update(|s, _| s.settings.section = crate::settings_ui::section_at("agents"));
     rt.frame(0.0);
     rt.frame(0.0);
     let by_key = |key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is drawn")).rect;
@@ -206,7 +206,7 @@ fn check_now_posts_the_harness_route_and_applies_its_answer() {
         })
     });
     let mut rt = runtime(settings_state(&base));
-    rt.update(|s, _| s.settings.section = 5);
+    rt.update(|s, _| s.settings.section = crate::settings_ui::section_at("agents"));
     rt.frame(0.0);
     rt.click("agent-claude-check");
     rt.frame(0.0);
@@ -236,7 +236,7 @@ fn save_sends_the_order_the_switch_and_the_check_minutes_as_the_web_does() {
     s.settings.draft = Some(settings_ui::sample_draft_with(3));
     s.settings.reseed();
     let mut rt = runtime(s);
-    rt.update(|s, _| s.settings.section = 5);
+    rt.update(|s, _| s.settings.section = crate::settings_ui::section_at("agents"));
     rt.frame(0.0);
     rt.click("agent-omp-grip");
     rt.key(rune::KeyEvent { key: rune::Key::Up, mods: rune::Mods::default() });
@@ -269,7 +269,7 @@ fn the_add_form_reads_the_registry_and_a_registry_entry_saves_as_an_acp_patch() 
                     "launch": {"kind": "uvx", "command": "uvx", "args": ["fast-agent-acp"], "env": {"MODEL": "codex"}}}]
     }));
     let mut rt = runtime(settings_state(&base));
-    rt.update(|s, _| s.settings.section = 6);
+    rt.update(|s, _| s.settings.section = crate::settings_ui::section_at("acp"));
     rt.frame(0.0);
     rt.click("acp-add");
     rt.frame(0.0);
@@ -323,7 +323,7 @@ fn the_add_form_reads_the_registry_and_a_registry_entry_saves_as_an_acp_patch() 
 fn the_custom_command_line_never_expands_a_shell_and_blocks_save_when_it_cannot_parse() {
     let mut rt = runtime(settings_state("http://127.0.0.1:1"));
     rt.update(|s, _| {
-        s.settings.section = 6;
+        s.settings.section = crate::settings_ui::section_at("acp");
         s.settings.acp.add_open = true;
         s.settings.acp.add.name = rune::TextEdit::new("Antigravity");
         s.settings.acp.add.id = rune::TextEdit::new("agy");
@@ -413,13 +413,13 @@ fn a_read_only_environment_field_is_disabled_with_the_web_reason() {
     response.env_overrides = vec!["host".into()];
     let mut s = State::new();
     s.settings.open = true;
-    s.settings.section = 10;
+    s.settings.section = crate::settings_ui::section_at("access");
     s.settings.draft = Some(awui_view::settings::SettingsDraft::from_responses(response, &[]));
     s.settings.reseed();
     let mut rt = runtime(s);
     rt.frame(0.0);
     assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|text| text.contains("Set by the environment, so config.yml cannot change: host"))));
-    rt.update(|s, _| s.settings.section = 8);
+    rt.update(|s, _| s.settings.section = crate::settings_ui::section_at("network"));
     rt.frame(0.0);
     // The host pills take no press once the environment owns the value.
     rt.click("host-pick-1");
@@ -438,7 +438,7 @@ fn an_acp_record_edits_and_removes_as_a_whole_list_patch() {
     }
     s.settings.reseed();
     let mut rt = runtime(s);
-    rt.update(|s, _| s.settings.section = 6);
+    rt.update(|s, _| s.settings.section = crate::settings_ui::section_at("acp"));
     rt.frame(0.0);
     assert!(crate::acp_ui::patch(&rt.state.settings.acp).is_none(), "an untouched record is not a save");
     rt.click("acp-0-name");

@@ -309,7 +309,7 @@ pub fn presence_menu(s: &State, layer: &mut Vec<El>) {
     menu = menu.child(presence_action(s, "settings", "Computer settings", move |s| {
         s.remote.presence = None;
         s.open_settings();
-        s.settings.section = 9;
+        s.settings.section = crate::settings_ui::section_at("computers");
     }));
     layer.push(menu);
 }

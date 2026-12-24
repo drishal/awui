@@ -36,7 +36,7 @@ pub fn cards(app: &App, now: f64) -> Vec<Card> {
     }
     let limits = value.get("limits").cloned().and_then(|value| serde_json::from_value(value).ok());
     let harness = value.get("harnessId").and_then(serde_json::Value::as_str).unwrap_or("");
-    if !app.status().working && value.get("pending").and_then(serde_json::Value::as_array).is_none_or(|pending| pending.is_empty()) && let Some(stop) = limit_stop::limit_stop(items, status, limits.as_ref(), harness, now, 0.0, 0.0) {
+    if !app.status().working && value.get("pending").and_then(serde_json::Value::as_array).is_none_or(|pending| pending.is_empty()) && let Some(stop) = limit_stop::limit_stop(items, status, limits.as_ref(), harness, now, 0.0, 0.0).filter(|stop| !stop.handled_in(items)) {
         let reset = stop.resets_at.map(|at| format!("resets {}", clock(at))).unwrap_or_else(|| "reset time unknown".into());
         cards.push(Card { title: format!("! Usage limit reached · {reset}"), meta: "Continue now".into(), role: Role::Warn });
     }
