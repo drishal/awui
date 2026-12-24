@@ -111,7 +111,8 @@ fn one_press_creates_one_fresh_tab_and_retains_the_original_reader() {
         rt.update(|s,tx| { crate::poll(s,0.016,tx); });
         rt.frame(0.016);
         requests.extend(requests_rx.try_iter());
-        if rt.state.session.as_ref().is_some_and(|session| session.chat_id == "fresh") { break; }
+        // The stream is asked for on its own thread, so its request can land after the chat has switched.
+        if rt.state.session.as_ref().is_some_and(|session| session.chat_id == "fresh") && requests.iter().any(|request| request.starts_with("GET /api/chats/fresh/events ")) { break; }
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     requests.extend(requests_rx.try_iter());
