@@ -21,7 +21,7 @@ import type { UsageLimits } from "../../shared/protocol.js";
 import { limitResetAt } from "../../shared/limit-stop.js";
 import { coarse, rowReadiness, useRowSwipe } from "../gestures.js";
 import { focusProject, groupByProject, isWorking as statusWorking, localeWeekStart, isTrunkBranch, movedOrder, projectRows, sidebarSections, snoozeOptions, wakeLabel, type ProjectGroup } from "../session-groups.js";
-import { placementKey, placementRows } from "../sidebar-placement.js";
+import { placementKey, placementNow, placementRows } from "../sidebar-placement.js";
 import { FOLDED_DAYS_KEY, RECENT_PAGE, SHOW_MORE, pageThatFits, projectTag, recentRows, type ProjectTag, type RecentRow } from "../recent-view.js";
 import { useCompactRows } from "../compact-rows.js";
 import { effectiveSidebarView, useSidebarView } from "../sidebar-view.js";
@@ -1741,6 +1741,9 @@ export const Sidebar = memo(function Sidebar(props: {
   const [workingOpen, setWorkingOpen] = useState(() => load<boolean>("workingOpen", true));
   // Snoozes end on the minute.
   const now = useNow(true, 60_000);
+  // The same instant held still until a time rule (snooze, sleeping, midnight) can change its answer:
+  // the placement memos key on this, so an ordinary minute tick rebuilds nothing.
+  const placeNow = placementNow(props.overview.sessions, now);
   const isActiveSession = (s: ProjectSession) =>
     (props.activeSessionId !== null && s.id === props.activeSessionId) || (s.liveChatId !== undefined && s.liveChatId === props.activeChatId);
   // What each session is doing now: the open chat's live status beats the listing's.
@@ -1766,21 +1769,21 @@ export const Sidebar = memo(function Sidebar(props: {
     setHide(next);
     save("sidebarHide", next);
   };
-  const hideCtx = { now, keep: isActiveSession, bots: props.bots, ...(props.overview.checkouts ? { checkouts: props.overview.checkouts } : {}) };
-  const hideCount = useMemo(() => hideCounts(props.overview, hideCtx), [props.overview, now, props.activeSessionId, props.activeChatId]);
+  const hideCtx = { now: placeNow, keep: isActiveSession, bots: props.bots, ...(props.overview.checkouts ? { checkouts: props.overview.checkouts } : {}) };
+  const hideCount = useMemo(() => hideCounts(props.overview, hideCtx), [props.overview, placeNow, props.activeSessionId, props.activeChatId]);
   // What the list shows before the chip narrows it: the hidden kinds are already out, so
   // the chip's counts agree with the rows.
   const unhidden = useMemo(
     () => applyHidden(props.overview, hide, hideCtx),
-    [props.overview.sessions, props.overview.orders, hide, now, props.activeSessionId, props.activeChatId],
+    [props.overview.sessions, props.overview.orders, hide, placeNow, props.activeSessionId, props.activeChatId],
   );
   // Every badge reads the projects' icons from one store (project-icons.ts); the session list is where they arrive.
   useLayoutEffect(() => feedProjectIcons(props.overview.icons), [props.overview.icons]);
-  const filteredKey = placementKey(unhidden.sessions, quick, props.activeStatus, now);
+  const filteredKey = placementKey(unhidden.sessions, quick, props.activeStatus, placeNow);
   const filtered = useMemo(() => {
-    const selected = applyQuick(unhidden, quick, now, isWorking);
+    const selected = applyQuick(unhidden, quick, placeNow, isWorking);
     return { ...selected, sessions: placementRows(selected.sessions) };
-  }, [filteredKey, unhidden.workspaces, unhidden.checkouts, unhidden.orders, props.workspace?.id, props.harnessId, props.overview.orders, now]);
+  }, [filteredKey, unhidden.workspaces, unhidden.checkouts, unhidden.orders, props.workspace?.id, props.harnessId, props.overview.orders, placeNow]);
   // Cached placement drives only order and membership. Restore the live row for content, marks and hover.
   const placement = filtered;
   const overview = useMemo(() => {
@@ -1795,21 +1798,21 @@ export const Sidebar = memo(function Sidebar(props: {
     showSettled,
     showSnoozed,
     isActive: isActiveSession,
-    now,
+    now: placeNow,
   };
   const groups = useMemo(
     () => groupByProject(placement, groupOptions),
-    [placement, props.workspace, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now],
+    [placement, props.workspace, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, placeNow],
   );
   const sections = useMemo(
     () => sidebarSections(placement, groupOptions),
-    [placement, props.query, props.harnessId, props.activeSessionId, props.activeChatId, now],
+    [placement, props.query, props.harnessId, props.activeSessionId, props.activeChatId, placeNow],
   );
   // Focus mode's section scoping happens below, next to `focused`; `sections` stays the global one for
   // its counts (the snoozed/settled/archived toggles) and the empty-state checks.
   const quickCount = useMemo(
     () => quickCounts(unhidden, groupOptions, isWorking),
-    [unhidden, props.harnessId, props.activeStatus, props.activeSessionId, props.activeChatId, now],
+    [unhidden, props.harnessId, props.activeStatus, props.activeSessionId, props.activeChatId, placeNow],
   );
   // The Recent view (sidebar-view.ts, whose switch is beside search) is one flat list across the
   // projects; the Projects view is the grouped list below. A harness with no projects has no grouping
@@ -1831,7 +1834,7 @@ export const Sidebar = memo(function Sidebar(props: {
   const recentLimit = page.fit + page.more;
   const recent = useMemo(
     () => recentRows(placement, { ...groupOptions, weekStartsOn: weekStart }, recentLimit, compactRows ? foldedDays : []),
-    [placement, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now, weekStart, recentLimit, compactRows, foldedDays],
+    [placement, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, placeNow, weekStart, recentLimit, compactRows, foldedDays],
   );
   // The flat list's first date heading, so a search's list can tuck its first line up under "Search every
   // chat" (sidebar.css, .is-search): a search's results are that row's own, not a group after it.
@@ -1892,7 +1895,7 @@ export const Sidebar = memo(function Sidebar(props: {
     if (!focusId) return null;
     const order = props.harnessId ? overview.orders?.[`${props.harnessId}:${focusId}`] : undefined;
     return focusProject(placement, focusId, { ...groupOptions, ...(order ? { order } : {}) });
-  }, [placement, focusId, props.query, props.harnessId, overview.orders, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now]);
+  }, [placement, focusId, props.query, props.harnessId, overview.orders, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, placeNow]);
   // Cached placement drives only order and membership. Restore the live row for content, marks and hover.
   const rowsById = useMemo(() => new Map(overview.sessions.map((session) => [session.id, session])), [overview.sessions]);
   const currentRows = (rows: readonly ProjectSession[]) => rows.map((row) => rowsById.get(row.id) ?? row);
@@ -1974,7 +1977,7 @@ export const Sidebar = memo(function Sidebar(props: {
   }, [flat, focusId, searching, placement]);
   const sectionShape = useMemo(
     () => (scopedOverview === placement ? sections : sidebarSections(scopedOverview, groupOptions)),
-    [scopedOverview, placement, sections, props.query, props.harnessId, props.activeSessionId, props.activeChatId, now],
+    [scopedOverview, placement, sections, props.query, props.harnessId, props.activeSessionId, props.activeChatId, placeNow],
   );
   const pinned = currentRows(sectionShape.pinned);
   const needs = currentRows(sectionShape.needs);
