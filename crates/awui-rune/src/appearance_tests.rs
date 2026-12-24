@@ -117,7 +117,7 @@ fn appearance_controls_edit_and_save_the_exact_web_patch_and_apply_live() {
     });
     let mut s = state(&base);
     s.open_settings();
-    s.settings.section = 1;
+    s.settings.section = crate::settings_ui::section_at("look");
     let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     for step in 0..1000 {
         rt.update(|s, tx| { poll(s, step as f64 / 60.0, tx); });

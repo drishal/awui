@@ -148,13 +148,13 @@ fn last_settings_section_is_per_device_and_rejects_a_stale_name() {
     s.prefs = crate::prefs::Prefs::at(dir.join("prefs.json"));
     settings_ui::choose_section(&mut s, settings_ui::section_at("acp"));
     assert_eq!(s.prefs.value("settingsSection").as_str(), Some("acp"));
-    s.settings.section = 0;
+    s.settings.section = settings_ui::section_at("device");
     settings_ui::restore_section(&mut s);
     assert_eq!(s.settings.section, settings_ui::section_at("acp"));
     s.prefs = crate::prefs::Prefs::at(dir.join("prefs.json"));
     s.prefs.set_value("settingsSection", "not-a-section".into());
     settings_ui::restore_section(&mut s);
-    assert_eq!(s.settings.section, 0, "an unknown saved section never opens an empty pane");
+    assert_eq!(s.settings.section, settings_ui::section_at("device"), "an unknown saved section never opens an empty pane");
     let _ = std::fs::remove_dir_all(dir);
 }
 

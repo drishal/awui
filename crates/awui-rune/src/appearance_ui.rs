@@ -164,7 +164,7 @@ fn theme_row(s: &State, layer: &mut Vec<El>) -> El {
 
 /// Publish the select's listbox to the real window layer. A temporary vector would close it.
 pub fn overlay(s: &State, layer: &mut Vec<El>) {
-    if s.settings.open && s.settings.section == 1 && s.settings.draft.is_some() { theme_row(s, layer); }
+    if s.settings.open && s.settings.section == crate::settings_ui::section_at("look") && s.settings.draft.is_some() { theme_row(s, layer); }
 }
 
 fn scale_control(s: &State) -> El {

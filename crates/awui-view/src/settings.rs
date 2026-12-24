@@ -205,7 +205,7 @@ impl SettingsDraft {
                     let language = current.get(*key).and_then(Value::as_str).map(str::trim).unwrap_or_default();
                     json!(if language.is_empty() { "auto" } else { language })
                 }
-                "normalizerEndpoint" | "normalizerJevBaseUrl" | "normalizerJevModel" | "normalizerCloudflareAccountId" => {
+                "normalizerEndpoint" | "normalizerJevBaseUrl" | "normalizerJevModel" | "normalizerCloudflareAccountId" | "memoryDir" => {
                     json!(current.get(*key).and_then(Value::as_str).map(str::trim).unwrap_or_default())
                 }
                 _ => current.get(*key).cloned().unwrap_or(Value::Null),
@@ -478,7 +478,7 @@ fn restart_label(setting: &RestartSetting) -> &str {
 /// so a generic diff must never turn those redacted names into a command or credential write.
 const SCALAR_PATCH_FIELDS: &[&str] = &[
     "port", "host", "username", "workspaceRoots", "allowedHosts", "allowedTailscaleUsers",
-    "theme", "themeScheme", "textScale", "chatWidth", "density", "sidebarStyle", "toolStyle", "statusPlace", "followupMode", "autoResume", "promptSuggestions", "font", "tuiIcons",
+    "theme", "themeScheme", "textScale", "chatWidth", "density", "sidebarStyle", "toolStyle", "statusPlace", "followupMode", "autoResume", "promptSuggestions", "memoryEnabled", "memoryDir", "font", "tuiIcons",
     "autocollapseSidebar", "showStatusBar", "herdr", "desktopBackground",
     "orchestrationEnabled", "orchestrationAllowedModels", "orchestrationDeniedModels", "orchestrationRoles", "agentProfiles",
     "harnessOrder", "harnessesOff", "harnessCheckMinutes",

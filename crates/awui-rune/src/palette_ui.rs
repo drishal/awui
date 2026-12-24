@@ -43,6 +43,7 @@ pub enum Act {
     ChooseFolder,
     SavedPrompts,
     Routines,
+    Memory,
     NewRoom,
     Dashboard,
     OpenTeam,
@@ -101,6 +102,7 @@ pub const ITEMS: &[Item] = &[
     Item { label: "Choose project folder…", glyph: icons::FOLDER, detail: "Start a chat in another folder", keys: &[], section: "Work", act: Act::ChooseFolder },
     Item { label: "Saved prompts…", glyph: icons::STASH, detail: "Browse saved prompts", keys: &["#"], section: "Work", act: Act::SavedPrompts },
     Item { label: "Routines…", glyph: icons::CLOCK, detail: "Schedule recurring prompts", keys: &[], section: "Work", act: Act::Routines },
+    Item { label: "Memory", glyph: icons::STASH, detail: "Your shared note book", keys: &[], section: "Work", act: Act::Memory },
     Item { label: "New room", glyph: icons::AGENTS, detail: "Create a room of bots", keys: &[], section: "Work", act: Act::NewRoom },
     Item { label: "All work…", glyph: icons::AGENTS, detail: "needs you · working · done", keys: &[], section: "Work", act: Act::Dashboard },
     Item { label: "Open Team", glyph: icons::AGENTS, detail: "bots, their threads, rooms", keys: &[], section: "Work", act: Act::OpenTeam },
@@ -145,6 +147,7 @@ fn visible(s: &State, act: Act) -> bool {
         Act::PrevTab => s.has_tab_step(-1),
         Act::NextTab => s.has_tab_step(1),
         Act::Reopen => s.tab_lifecycle.has_closed_tab(),
+        Act::Memory => s.memory_enabled,
         _ => true,
     }
 }
@@ -232,6 +235,7 @@ fn run_command(s: &mut State, index: usize) {
             Act::ChooseFolder => s.show_start(),
             Act::SavedPrompts => crate::prompt_ui::open(s, None),
             Act::Routines => crate::routines_ui::open(s),
+            Act::Memory => crate::memory_ui::open(s),
             Act::NewRoom => crate::room_ui::new_room(s),
             Act::Dashboard => crate::dashboard_ui::open(s),
             Act::OpenTeam => crate::team_ui::open_sidebar(s),

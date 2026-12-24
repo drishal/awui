@@ -317,7 +317,7 @@ pub fn menu(s: &State) -> El {
                 .hover(t.hover())
                 .on_press(|s: &mut State| {
                     close_menu(s);
-                    s.settings.section = 1;
+                    s.settings.section = crate::settings_ui::section_at("look");
                     s.open_settings();
                 })
                 .child(text("Manage themes…").font(theme::body_medium_13()).color(t.text_2)), "theme-manage", 8.0, t.text, 0.16),

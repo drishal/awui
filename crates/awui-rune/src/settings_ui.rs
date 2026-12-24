@@ -30,6 +30,7 @@ const SECTIONS: &[(&str, &str, Glyph)] = &[
     ("look", "Appearance", icons::PALETTE),
     ("layout", "Layout", icons::SIDEBAR),
     ("tools", "Tool cards", icons::TOOL),
+    ("memory", "Memory", icons::STASH),
     ("voice", "Voice", icons::MIC),
     ("fallbacks", "Fallbacks", icons::REFRESH),
     ("agents", "Agents", icons::AGENTS),
@@ -147,6 +148,8 @@ pub struct Fields {
     pub voice_whisper_model: TextEdit,
     pub voice_language: TextEdit,
     pub voice_key: TextEdit,
+    /// Settings → Memory's book folder.
+    pub memory_dir: TextEdit,
 }
 
 impl Fields {
@@ -177,6 +180,7 @@ impl Fields {
             voice_whisper_model: TextEdit::new(v.voice_whisper_model.clone()),
             voice_language: TextEdit::new(v.voice_language.clone()),
             voice_key: TextEdit::default(),
+            memory_dir: TextEdit::new(v.memory_dir.clone()),
         }
     }
 
@@ -204,6 +208,7 @@ impl Fields {
         v.voice_model = self.voice_model.text.clone();
         v.voice_whisper_model = self.voice_whisper_model.text.clone();
         v.voice_language = self.voice_language.text.clone();
+        v.memory_dir = self.memory_dir.text.clone();
     }
 }
 
@@ -750,7 +755,7 @@ pub(crate) fn card(t: &Theme, rows: Vec<El>) -> El {
 }
 
 /// A switch bound to the draft: `get` reads it off the view's values, `set` writes the new state.
-fn draft_switch(s: &State, on: bool, label: &str, set: impl Fn(&mut SettingsDraft, bool) + 'static) -> El {
+pub(crate) fn draft_switch(s: &State, on: bool, label: &str, set: impl Fn(&mut SettingsDraft, bool) + 'static) -> El {
     draft_switch_enabled(s, on, label, true, set)
 }
 
@@ -1029,6 +1034,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
             rows
         }
         "voice" => crate::voice_ui::settings_rows(s),
+        "memory" => crate::memory_ui::settings_rows(s),
         "fallbacks" => crate::fallback_settings_ui::settings_rows(s),
         "network" => {
             let everywhere = values.host.as_str() == "0.0.0.0";
@@ -1169,12 +1175,20 @@ fn section(s: &State) -> El {
             let editable = view.editable && view.writable && view.server.launch_editable.unwrap_or(view.editable);
             body = body.child(note(t, &format!("Dictation puts the transcript in your draft. Recordings go to the selected provider and awui does not save the audio.{}", if editable { "" } else { " Voice settings can only be edited on the machine running the server." })));
         }
+        "memory" => body = body.child(note(t, crate::memory_ui::SETTINGS_NOTE)),
         _ => {}
     }
     if let Some(error) = &s.settings.load_error {
         body = body.child(text(format!("Could not read the server's settings: {error}")).font(theme::small()).color(t.danger).wrap());
     }
     body = body.child(card(t, rows.into_iter().map(|row| row.el).collect()));
+    if key == "memory" {
+        if let Some(status) = &s.memory.status {
+            if status.oversized > 0 {
+                body = body.child(note(t, &format!("Skipped oversized chapters: {}.", awui_view::memory_view::count_words(status.oversized as usize, "chapter"))));
+            }
+        }
+    }
     if key == "access" && !view.env_overrides.is_empty() {
         body = body.child(note(t, &format!("Set by the environment, so config.yml cannot change: {}.", view.env_overrides.join(", "))));
     }
@@ -1187,7 +1201,7 @@ fn section(s: &State) -> El {
 }
 
 /// A section's note under its name (`form-note`).
-fn note(t: &Theme, words: &str) -> El {
+pub(crate) fn note(t: &Theme, words: &str) -> El {
     text(words.to_string()).font(theme::small()).color(t.muted).wrap()
 }
 
@@ -1262,6 +1276,7 @@ pub(crate) fn section_opened(s: &mut State) {
             s.settings.role_models_pending.extend(ids);
             read_pending_models(s);
         }
+        Some("memory") => crate::memory_ui::read_status(s),
         Some("awui") if s.settings.awui.snapshot.is_none() && !s.settings.awui.busy => s.load_awui_settings(),
         _ => {}
     }

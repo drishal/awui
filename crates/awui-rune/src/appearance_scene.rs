@@ -8,7 +8,7 @@ pub fn scene(s: &mut State, light: bool, base16: bool) {
     crate::scene_session_nav(s, "sidebar-filters");
     s.nav.filters_open = false;
     s.settings.open = true;
-    s.settings.section = 1;
+    s.settings.section = crate::settings_ui::section_at("look");
     s.settings.light = light;
     s.settings.draft = Some(crate::settings_ui::sample_draft());
     s.settings.reseed();
