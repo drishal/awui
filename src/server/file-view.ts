@@ -92,6 +92,14 @@ export async function readMedia(root: string, input: string): Promise<{ bytes: B
   }
 }
 
+/** Lines a text holds: newlines, plus a last line that has no newline; an empty text has none. */
+function countLines(text: string): number {
+  if (text === "") return 0;
+  let lines = 0;
+  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines += 1;
+  return text.endsWith("\n") ? lines : lines + 1;
+}
+
 /** `input` in the project at `root` (a real path): relative to it, or absolute inside it. */
 export async function viewFile(root: string, input: string): Promise<FileView> {
   const { real, stat, shown } = await listed(root, input);
@@ -109,6 +117,6 @@ export async function viewFile(root: string, input: string): Promise<FileView> {
   let text = binary ? null : bytes.toString("utf8");
   // A cut file ends at its last whole line, not in the middle of one (or of a character).
   if (text !== null && truncated) text = text.slice(0, Math.max(0, text.lastIndexOf("\n") + 1));
-  const lines = text === null ? 0 : text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+  const lines = text === null ? 0 : countLines(text);
   return { path: shown, size: stat.size, text, binary, truncated, lines };
 }
