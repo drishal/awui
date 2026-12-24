@@ -234,6 +234,8 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   turn-time.ts                A turn's time and speed as hover text: the prompt's clock time, the answer row's "24s · first token 1.2s" (pure; nothing unknown is shown).
   waterfall.ts                A turn's time as rows on a nice axis (steps, calls, subagent runs, the slowest call), for the Timing dialog (pure).
   sticky-prompt.ts            The sticky prompt bar: which turn's prompt has scrolled out above the view (pure; StickyPrompt.tsx measures and draws).
+  memory.ts                    The Memory dialog's pure view: chapter groups under You/project, scoped searches, hit groups, and bullet rows (pure).
+  components/MemoryDialog.tsx, MemorySettings.tsx  The shared memory browser (chapters/appendices, search, add/edit/delete with Undo) and Settings → Memory's switch, folder and status; styles/memory.css.
   toast-stack.ts              The notice stack: order, the cap of three plus "+N", merging a chat's repeats, timers that hold while hovered (pure; ToastStack.tsx draws it).
   unified-navigation.ts       The unified sidebar's per-browser choices (on, grouped by project), the inbox rule (sessions worked in
                               here: the server's `inbox` mark, or pinned, asking, running; settled and snoozed into folds), stable
