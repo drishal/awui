@@ -78,6 +78,9 @@ impl LiveChat for PiChat {
         // the adapter's event channel, without echoing secret input or inventing a successful turn.
         let command = self.omp && text.trim_start().starts_with('/');
         if command && let Ok(mut fold) = self.fold.lock() { fold.command_outputs.clear(); }
+        // Here and not at the open: looking at an old chat must not write to its session.
+        let unrecorded = if command { None } else { self.fold.lock().ok().and_then(|mut fold| fold.unrecorded_model.take()) };
+        if let Some(model) = unrecorded { let _ = self.set_config(&json!({"model":model})); }
         let Ok(fields) = image_fields(text.clone(),&images) else { let _ = self.events.send(HarnessEvent::Rejected { message:"an attached image is missing".into() }); let _ = self.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:"an attached image is missing".into() }); return };
         match self.method("prompt",fields) {
             Ok(answer) if self.omp && answer.get("agentInvoked").and_then(Value::as_bool) == Some(false) => {
@@ -143,6 +146,7 @@ impl LiveChat for PiChat {
         if let Some(model) = patch.get("model").and_then(Value::as_str) {
             let Some(slash) = model.find('/').filter(|slash| *slash > 0) else { return false };
             if self.method("set_model",json!({"provider":&model[..slash],"modelId":&model[slash + 1..]})).is_err() { return false }
+            if let Ok(mut fold) = self.fold.lock() { fold.unrecorded_model = None; }
         }
         if let Some(level) = patch.get("thinkingLevel").and_then(Value::as_str) {
             if self.method("set_thinking_level",json!({"level":level})).is_err() { return false }
@@ -232,6 +236,10 @@ impl LiveChat for PiChat {
         let history = self.method("get_messages",json!({})).ok().and_then(|data| data.get("messages").and_then(Value::as_array).cloned()).unwrap_or_default();
         let count = history.iter().filter(|message| message.get("role").and_then(Value::as_str) == Some("user")).count() as u64;
         if count != turn.saturating_sub(1) { return false }
+        if self.omp {
+            let model = self.method("get_state",json!({})).ok().and_then(|state| crate::pi_events::model_info(state.get("model")?,true)).and_then(|model| model.get("key").and_then(Value::as_str).map(str::to_string));
+            if let Ok(mut fold) = self.fold.lock() { fold.unrecorded_model = model.or(fold.unrecorded_model.take()); }
+        }
         self.prompt_with_images(text,None,images);
         true
     }
@@ -567,6 +575,7 @@ impl Reopen {
         self.adapter.spawn_reader(&chat.rpc,stdout,&chat.fold,chat.events.clone());
         negotiate(&chat.rpc);
         chat.ensure_config()?;
+        if let Ok(mut fold) = chat.fold.lock() { fold.unrecorded_model = Some(model.clone()); }
         // A handed-off session's seed names awui's placeholder model: nothing the person chose went away.
         if gone != "handoff/handoff" { let _ = chat.events.send(HarnessEvent::Notice { level: NoticeLevel::Info, text: format!("This session's model ({gone}) is not available any more, so it continues on {model}.") }); }
         Ok(())
@@ -1100,6 +1109,9 @@ mod tests {
         idle(chat.clone(), 2).await;
         let users = chat.items().into_iter().filter(|item| item["kind"] == "user").collect::<Vec<_>>();
         assert_eq!(users.iter().map(|item| item["text"].as_str().unwrap()).collect::<Vec<_>>(), ["one", "two again"], "sent once");
+        // The branch a rewind starts names the model it runs on, or the next open loses it.
+        let saved = serde_json::from_str::<Value>(&std::fs::read_to_string(&state).unwrap()).unwrap();
+        assert_eq!(saved["sessions"][chat.session_id().unwrap().trim_start_matches("omp:")]["modelChanges"], json!([{"model":"fakeomp/m1","prompts":1}]));
         assert_eq!((&users[1]["imageCount"], &users[1]["images"]), (&json!(1), &json!([stored])));
         chat.dispose("done");
         // This stand-in offers no /rewind-to: nothing may be lost from the page.
@@ -1328,6 +1340,9 @@ mod tests {
             let spawns = serde_json::from_str::<Value>(&std::fs::read_to_string(&state).unwrap()).unwrap()["spawns"].as_array().unwrap().clone();
             let last = spawns.last().unwrap()["args"].as_array().unwrap().clone();
             assert_eq!(last[last.iter().position(|arg| arg == "--model").unwrap() + 1],"fakeomp/m1");
+            // Written with the first message, not by being opened, and then the next open keeps it.
+            let saved = serde_json::from_str::<Value>(&std::fs::read_to_string(&state).unwrap()).unwrap();
+            assert_eq!(saved["sessions"]["s1"]["modelChanges"],json!([{"model":"fakeomp/m1","prompts":0}]));
             chat.dispose();
         }
     }

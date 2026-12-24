@@ -41,7 +41,7 @@ afterEach(async () => {
 });
 
 const readState = () => JSON.parse(readFileSync(state, "utf8")) as {
-  sessions: Record<string, { messages: unknown[] }>;
+  sessions: Record<string, { messages: unknown[]; modelChanges?: unknown }>;
   spawns: Array<{ args: string[]; envPiDir: string | null }>;
   lastModel?: string;
   pinned?: string;
@@ -111,6 +111,16 @@ describe("omp adapter (scripted omp)", () => {
       // It still takes a message, on the new model.
       await chat.send("again", "normal");
       await until(() => chat.status === "idle" && chat.snapshot().items.some((i) => i.kind === "user" && i.text === "again"));
+    });
+
+    it("writes the new model into the session with the first message, not by being opened", async () => {
+      const id = await retired();
+      const { chat } = await openChat(id);
+      await until(() => chat.snapshot().items.some((i) => i.kind === "notice" && i.text.includes("fakeomp/retired")));
+      expect(readState().sessions[id]?.modelChanges).toBeUndefined();
+      await chat.send("again", "normal");
+      await until(() => chat.status === "idle");
+      expect(readState().sessions[id]?.modelChanges).toEqual([{ model: "fakeomp/m1", prompts: 1 }]);
     });
 
     it("says why when omp has no model left at all, and leaves no process behind", async () => {
@@ -211,6 +221,8 @@ describe("omp adapter (scripted omp)", () => {
     const users = (items: Awaited<ReturnType<typeof live.history>>) => items.flatMap((i) => (i.kind === "user" ? [i.text] : []));
     expect(users(chat.snapshot().items)).toEqual(["one", "two, again"]);
     expect(users(await live.history())).toEqual(["one", "two, again"]);
+    // The branch a rewind starts names the model it runs on, set before the new prompt, or the next open loses it.
+    expect(readState().sessions[live.nativeId ?? ""]?.modelChanges).toEqual([{ model: "fakeomp/m1", prompts: 1 }]);
   });
 
   it("carries omp's per-model thinking efforts into the model list", async () => {

@@ -348,6 +348,9 @@ if (args[0] === "acp") {
       case "set_model": {
         const s = load();
         s.lastModel = `${cmd.provider}|${cmd.modelId}`;
+        // omp appends a model_change at the session's current leaf: say how many prompts it follows.
+        const here = s.sessions[sessionId];
+        (here.modelChanges ??= []).push({ model: `${cmd.provider}/${cmd.modelId}`, prompts: here.messages.filter((m) => m.role === "user").length });
         save(s);
         return ok(cmd.id, cmd.type);
       }
