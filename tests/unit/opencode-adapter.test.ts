@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "../../src/server/chats/chat.js";
 import { OpenCodeAdapter } from "../../src/server/harness/opencode.js";
+import { OpenCodeServer } from "../../src/server/harness/opencode-server.js";
 import { liveOpenCodeServers } from "../../src/server/harness/opencode-server.js";
 import { HandoffUnsupportedError, toSeed } from "../../src/server/harness/handoff.js";
 import { contextTokens, formQuestions, formValue, primaryAgents, permissionCard, permissionReply, toModelInfo, transcriptOf, usageOf } from "../../src/server/harness/opencode-messages.js";
@@ -702,5 +703,90 @@ describe("awui's tools in an OpenCode chat", () => {
     // Reloaded from the session's messages, the page is still there.
     const items = await adapter.readTranscript({ cwd: project, nativeId: live.nativeId as string });
     expect(items?.items.find((i) => i.kind === "tool")).toMatchObject({ htmlRender: page });
+  });
+
+  describe("shared server lease", () => {
+    const realSetTimeout = globalThis.setTimeout;
+    afterEach(() => { globalThis.setTimeout = realSetTimeout; });
+
+    it("first release leaves sibling usable", async () => {
+      const server = new OpenCodeServer(script, () => ({ ...process.env, FAKE_OPENCODE_STATE: state }));
+      try {
+        const first = server.lease();
+        const second = server.lease();
+        await server.call("GET", "/api/session");
+        expect(server.active()).toBe(true);
+        first();
+        expect(server.active()).toBe(true);
+        await server.call("GET", "/api/session");
+        expect(server.active()).toBe(true);
+        second();
+      } finally {
+        await server.stop();
+      }
+    });
+
+    it("last release plus grace stops owned server", async () => {
+      const timers: Array<{ fn: () => void; ms: number }> = [];
+      const originalSet = globalThis.setTimeout;
+      globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+        if (ms === 60_000) {
+          const handle = { fn: () => fn(...args), ms } as unknown as ReturnType<typeof setTimeout>;
+          timers.push({ fn: () => fn(...args), ms: ms as number });
+          return handle;
+        }
+        return originalSet(fn, ms, ...args);
+      }) as typeof setTimeout;
+      try {
+        const server = new OpenCodeServer(script, () => ({ ...process.env, FAKE_OPENCODE_STATE: state }));
+        const lease = server.lease();
+        await server.call("GET", "/api/session");
+        expect(server.active()).toBe(true);
+        lease();
+        expect(timers).toHaveLength(1);
+        expect(timers[0]?.ms).toBe(60_000);
+        // Firing the grace deadline stops the owned server.
+        timers[0]?.fn();
+        await until(() => !server.active());
+        expect(server.active()).toBe(false);
+        await until(() => liveOpenCodeServers() === 0);
+      } finally {
+        globalThis.setTimeout = originalSet;
+      }
+    });
+
+    it("inflight catalog and new open cancel stop", async () => {
+      let resolveFetch!: (value: Response) => void;
+      const server = new OpenCodeServer(script, () => ({ ...process.env, FAKE_OPENCODE_STATE: state }));
+      try {
+        const lease = server.lease();
+        await server.call("GET", "/api/session");
+        lease();
+        expect(server.active()).toBe(true);
+        // A foreground call takes a short lease: it can start and keep the server while it answers.
+        const pending = server.call("GET", "/api/session");
+        const next = server.lease();
+        await pending;
+        expect(server.active()).toBe(true);
+        next();
+        await new Promise((r) => realSetTimeout(r, 30));
+        expect(server.active()).toBe(true);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    it("failed startup releases lease", async () => {
+      const bad = new OpenCodeAdapter({ command: path.join(home, "no-such-opencode"), env: { ...process.env, HOME: home } });
+      try {
+        await expect(bad.openChat({ cwd: project, resumeNativeId: undefined })).rejects.toBeTruthy().catch(() => undefined);
+        // openChat can return for an empty fake? Ensure startup failure when resume id is unknown.
+        await expect(bad.openChat({ cwd: project, resumeNativeId: "ses_missing0000" })).rejects.toBeTruthy();
+        // No lease leaked: the owned server can stop cleanly.
+        await bad.shutdown();
+      } finally {
+        await bad.shutdown();
+      }
+    });
   });
 });

@@ -22,8 +22,8 @@ const CALL_TIMEOUT_MS = 30_000;
 const WARMUP_MS = 25_000;
 /** A reply past this is no API answer awui reads (message pages are asked for in pieces). */
 const MAX_REPLY_BYTES = 32 * 1024 * 1024;
-/** With no chat open and no request, the server stops after this. */
-const IDLE_STOP_MS = 10 * 60_000;
+/** After the last OpenCode chat and request release their lease, the owned server stops after this grace. */
+const IDLE_STOP_MS = 60_000;
 
 export class OpenCodeError extends Error {
   constructor(
@@ -82,6 +82,10 @@ export class OpenCodeServer {
   /** Told of every session the server creates, whether or not a chat of ours opened it. */
   private sessionListeners = new Set<(sessionId: string, parentId: string) => void>();
   private idleTimer: NodeJS.Timeout | null = null;
+  /** Open chats and foreground calls holding the shared server alive; last release starts the grace deadline. */
+  private leases = 0;
+  /** Set while an owned server is stopping; an arriving call waits for it and starts once. */
+  private stopping: Promise<void> | null = null;
   /** The running server's stderr; one server serves every chat, so it is kept for the server's lifetime. */
   private stderr: StderrTail | null = null;
   /** Whether the running process lists session import, cached by the process it was read from. */
@@ -92,14 +96,42 @@ export class OpenCodeServer {
     private readonly env: () => NodeJS.ProcessEnv,
   ) {}
 
-  /** The running server, started if need be. */
+  /** The running server, started if need be. Never starts during disposal: first wait for a stop to finish. */
   private async ready(): Promise<Running> {
-    this.touch();
+    if (this.stopping) await this.stopping.catch(() => undefined);
     if (this.running && this.running.child.exitCode === null) return this.running;
     this.starting ??= this.start().finally(() => {
       this.starting = null;
     });
     return this.starting;
+  }
+
+  /** Hold a lease on the shared server (a chat's open life, or one foreground call). An arriving lease cancels retirement. */
+  lease(): () => void {
+    this.leases += 1;
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.leases = Math.max(0, this.leases - 1);
+      if (this.leases === 0) this.scheduleStop();
+    };
+  }
+
+  /** Start the grace deadline after the last lease; a recheck avoids stopping a server a new lease is using. */
+  private scheduleStop(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.leases > 0 || this.starting || this.listeners.size > 0 || this.stopping) return;
+      if (!this.running) return;
+      void this.stop();
+    }, IDLE_STOP_MS);
+    this.idleTimer.unref?.();
   }
 
   private async start(): Promise<Running> {
@@ -111,7 +143,10 @@ export class OpenCodeServer {
       stdio: ["pipe", "pipe", "pipe"],
     });
     servers.add(child);
-    child.once("exit", () => servers.delete(child));
+    const untrack = () => servers.delete(child);
+    child.once("exit", untrack);
+    child.once("error", untrack);
+    child.once("close", untrack);
     if (!exitHookInstalled) {
       exitHookInstalled = true;
       process.once("exit", () => {
@@ -209,11 +244,9 @@ export class OpenCodeServer {
       this.listeners.set(sessionId, set);
     }
     set.add(listener);
-    this.touch();
     return () => {
       set.delete(listener);
       if (set.size === 0) this.listeners.delete(sessionId);
-      this.touch();
     };
   }
 
@@ -233,47 +266,42 @@ export class OpenCodeServer {
     return () => this.exitListeners.delete(listener);
   }
 
-  /** Keep the server while chats are open; stop it once nothing has used it for a while. */
-  private touch(): void {
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => {
-      if (this.listeners.size === 0) void this.stop();
-      else this.touch();
-    }, IDLE_STOP_MS);
-    this.idleTimer.unref?.();
-  }
-
   /** An API call: its JSON reply (null for an empty one), or an OpenCodeError with OpenCode's message. */
   async call<T = unknown>(method: string, path: string, body?: unknown, timeoutMs = CALL_TIMEOUT_MS): Promise<T> {
-    const deadline = Date.now() + WARMUP_MS;
-    for (;;) {
-      const running = await this.ready();
-      const res = await fetch(`${running.url}${path}`, {
-        method,
-        headers: { authorization: running.auth, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(timeoutMs),
-      }).catch((error: unknown) => {
-        throw new OpenCodeError(0, `OpenCode did not answer: ${error instanceof Error ? error.message : String(error)}`);
-      });
-      const length = Number(res.headers.get("content-length") ?? 0);
-      if (length > MAX_REPLY_BYTES) throw new OpenCodeError(res.status, "OpenCode's reply is too large");
-      const text = await res.text();
-      if (text.length > MAX_REPLY_BYTES) throw new OpenCodeError(res.status, "OpenCode's reply is too large");
-      let json: unknown = null;
-      try {
-        json = text ? (JSON.parse(text) as unknown) : null;
-      } catch {
-        json = null;
+    const release = this.lease();
+    try {
+      const deadline = Date.now() + WARMUP_MS;
+      for (;;) {
+        const running = await this.ready();
+        const res = await fetch(`${running.url}${path}`, {
+          method,
+          headers: { authorization: running.auth, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          signal: AbortSignal.timeout(timeoutMs),
+        }).catch((error: unknown) => {
+          throw new OpenCodeError(0, `OpenCode did not answer: ${error instanceof Error ? error.message : String(error)}`);
+        });
+        const length = Number(res.headers.get("content-length") ?? 0);
+        if (length > MAX_REPLY_BYTES) throw new OpenCodeError(res.status, "OpenCode's reply is too large");
+        const text = await res.text();
+        if (text.length > MAX_REPLY_BYTES) throw new OpenCodeError(res.status, "OpenCode's reply is too large");
+        let json: unknown = null;
+        try {
+          json = text ? (JSON.parse(text) as unknown) : null;
+        } catch {
+          json = null;
+        }
+        if (res.ok) return json as T;
+        // The project's plugins are still activating: the same call works shortly.
+        if (res.status === 503 && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 500));
+          continue;
+        }
+        const message = isObj(json) && typeof json.message === "string" ? json.message : `HTTP ${res.status}`;
+        throw new OpenCodeError(res.status, `OpenCode: ${message}`);
       }
-      if (res.ok) return json as T;
-      // The project's plugins are still activating: the same call works shortly.
-      if (res.status === 503 && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 500));
-        continue;
-      }
-      const message = isObj(json) && typeof json.message === "string" ? json.message : `HTTP ${res.status}`;
-      throw new OpenCodeError(res.status, `OpenCode: ${message}`);
+    } finally {
+      release();
     }
   }
 
@@ -305,13 +333,19 @@ export class OpenCodeServer {
   }
 
   async stop(): Promise<void> {
+    if (this.stopping) return this.stopping;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
-    const running = this.running ?? (this.starting ? await this.starting.catch(() => null) : null);
-    this.running = null;
-    if (!running) return;
-    running.events.abort();
-    await terminateChild(running.child);
+    this.stopping = (async () => {
+      const running = this.running ?? (this.starting ? await this.starting.catch(() => null) : null);
+      if (!running) return;
+      this.running = null;
+      running.events.abort();
+      await terminateChild(running.child);
+    })().finally(() => {
+      this.stopping = null;
+    });
+    return this.stopping;
   }
 }
 
