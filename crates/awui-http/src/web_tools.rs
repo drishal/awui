@@ -227,8 +227,23 @@ pub fn forward_web_args(tool: &str, raw: &Map<String, Value>) -> Result<(Map<Str
     Err(WebError::new(400, "unknown_tool", format!("No such web tool: {tool}")))
 }
 
+/// Every string in an argument tree, joined by newlines, so a known secret is looked for in the words themselves.
+pub(crate) fn values_text(value: &Value) -> String {
+    fn walk(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(text) => out.push(text.clone()),
+            Value::Array(items) => for item in items { walk(item, out) },
+            Value::Object(map) => for item in map.values() { walk(item, out) },
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(value, &mut out);
+    out.join("\n")
+}
+
 /// The package's own reason for a failure: one short line, and none when it carries what looks like a key.
-fn reason_of(text: &str) -> String {
+pub(crate) fn reason_of(text: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let reason: String = collapsed.chars().take(500).collect();
     if reason.is_empty() || awui_core::book::privacy::looks_secret(&reason) { "no reason given".into() } else { reason }

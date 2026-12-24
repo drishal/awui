@@ -303,3 +303,197 @@ fn concurrency_is_capped_at_four_and_waiters_time_out() {
         web.dispose();
     });
 }
+
+/// The same fake server, driven through a chat's orchestration route: listed and answered
+/// while memory.web is on, refused when off or missing, and the harness table applies.
+mod through_the_route {
+    use super::*;
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+    use awui_core::config::load_config;
+    use awui_core::saved_prompts::SavedPrompts;
+    use awui_core::user_config::read_user_config;
+    use awui_core::workspaces::Workspaces;
+    use awui_harness::chats::Chats;
+    use awui_harness::fake::FakeAdapter;
+    use awui_harness::types::Adapter;
+    use awui_http::app::{AppOptions, AppState, build_app};
+    use awui_http::boards::Board;
+    use awui_http::invites::InviteStore;
+    use awui_http::orchestration::OrchestrationService;
+    use awui_http::security::PasswordAuth;
+    use awui_http::terminal::Terminals;
+
+    struct App {
+        root: PathBuf,
+        base: String,
+        state: AppState,
+        serve: tokio::task::JoinHandle<()>,
+    }
+    impl Drop for App { fn drop(&mut self) { self.serve.abort(); let _ = std::fs::remove_dir_all(&self.root); } }
+
+    async fn open(config: &str, env: &[(&str, &str)]) -> App {
+        let root = std::env::temp_dir().join(format!("awui-web-route-{}-{}", std::process::id(), rand::random::<u64>()));
+        for dir in ["home", "state", "project", "config"] { std::fs::create_dir_all(root.join(dir)).unwrap(); }
+        std::fs::write(root.join("config/config.yml"), config).unwrap();
+        let home = root.join("home").to_string_lossy().to_string();
+        let state_dir = root.join("state").to_string_lossy().to_string();
+        let project = root.join("project").to_string_lossy().to_string();
+        let config_dir = root.join("config").to_string_lossy().to_string();
+        let mut pairs: Vec<(&str, &str)> = vec![
+            ("HOME", &home), ("AWUI_CONFIG_DIR", &config_dir), ("AWUI_STATE_DIR", &state_dir),
+            ("WORKSPACE_ROOTS", &project), ("AWUI_HERDR", "0"), ("AWUI_FAKE_DELAY_MS", "0"),
+            ("AWUI_HARNESSES", "fake"), ("PI_MEMORY_DIR", ""),
+        ];
+        pairs.extend_from_slice(env);
+        let env = Env::from_pairs(&pairs);
+        let user_config = read_user_config(Some(&root.join("config"))).unwrap();
+        let config = load_config(&env, user_config.as_ref().map(|read| &read.config)).unwrap();
+        let fake_adapter: Arc<dyn Adapter> = Arc::new(FakeAdapter::new(Some("fake"), Some("Fake")));
+        let chats = Arc::new(Chats::new());
+        chats.set_self();
+        let adapters = vec![fake_adapter.clone()];
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let orchestration = tokio::task::block_in_place(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(OrchestrationService::open(chats.clone(), adapters.clone(), &config.state_dir, port, Arc::new(|| (Default::default(), Vec::new())), Arc::new(|_| {})))
+        }).unwrap();
+        let workspaces = tokio::task::block_in_place(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async { Workspaces::create(&[root.join("project")], root.join("home")).await.0 })
+        });
+        let runner = || awui_core::github::Runner::new("gh", "git");
+        let options = AppOptions {
+            config: config.clone(), web: Default::default(), secret: vec![9; 32],
+            password: Some(Arc::new(PasswordAuth::from_password_with_salt("alice", "correct horse battery", [2; 16]))),
+            user_config, env, version: "test".into(), terminals: Arc::new(Terminals::new()),
+            workspaces: Arc::new(workspaces), chats, harnesses: vec![fake_adapter.status()], adapters,
+            orchestration: Some(orchestration),
+            trees: Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),
+            stacks: Arc::new(awui_core::stacks::PrStacks::open(runner(), &config.state_dir.join("stacks.json"))),
+            github: runner(), normalizer_transport: Arc::new(awui_http::normalizer::UreqTransport), log: Arc::new(|_| {}),
+        };
+        let (router, state) = build_app(options, InviteStore::open(None), Board::open(None), SavedPrompts::open(None));
+        let listener = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() }));
+        let address: SocketAddr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move { let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await; });
+        App { root, base: format!("http://{address}"), state, serve }
+    }
+
+    async fn request(base: &str, method: &str, path: &str, body: Option<Value>, token: Option<&str>, cookie: Option<&str>) -> (u16, Value) {
+        let (address, method, path) = (base.trim_start_matches("http://").to_string(), method.to_string(), path.to_string());
+        let (token, cookie) = (token.map(str::to_string), cookie.map(str::to_string));
+        tokio::task::spawn_blocking(move || {
+            use std::io::{Read, Write};
+            let mut tcp = std::net::TcpStream::connect(address).unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+            let data = body.map_or(String::new(), |body| body.to_string());
+            let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", data.len());
+            if let Some(token) = token { head.push_str(&format!("x-awui-orch-token: {token}\r\n")); }
+            if let Some(cookie) = cookie { head.push_str(&format!("cookie: {cookie}\r\n")); }
+            tcp.write_all(format!("{head}\r\n{data}").as_bytes()).unwrap();
+            let mut text = String::new();
+            tcp.read_to_string(&mut text).unwrap();
+            let status = text.lines().next().and_then(|line| line.split(' ').nth(1)).and_then(|code| code.parse().ok()).unwrap_or(0);
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("{}");
+            (status, serde_json::from_str(body).unwrap_or(json!({"transport": body})))
+        }).await.unwrap()
+    }
+
+    async fn sign_in(base: &str) -> String {
+        let (address, body) = (base.trim_start_matches("http://").to_string(), json!({"username":"alice","password":"correct horse battery"}).to_string());
+        tokio::task::spawn_blocking(move || {
+            use std::io::{Read, Write};
+            let mut tcp = std::net::TcpStream::connect(address).unwrap();
+            write!(tcp, "POST /api/login HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let mut text = String::new();
+            tcp.read_to_string(&mut text).unwrap();
+            let cookie = text.lines().find(|line| line.to_ascii_lowercase().starts_with("set-cookie:")).and_then(|line| line.split(':').nth(1)).and_then(|value| value.split(';').next()).map(|value| value.trim().to_string());
+            assert!(cookie.is_some(), "sign-in failed: {text}");
+            cookie.unwrap()
+        }).await.unwrap()
+    }
+
+    async fn chat_token(app: &App) -> String {
+        let cookie = sign_in(&app.base).await;
+        let (status, workspace) = request(&app.base, "POST", "/api/workspaces/open", Some(json!({"path": app.root.join("project").to_string_lossy()})), None, Some(&cookie)).await;
+        assert_eq!(status, 200, "{workspace}");
+        let (status, created) = request(&app.base, "POST", "/api/chats", Some(json!({"harnessId":"fake","workspaceId":workspace["id"]})), None, Some(&cookie)).await;
+        assert_eq!(status, 201, "{created}");
+        let chat_id = created["chatId"].as_str().unwrap().to_string();
+        let until = Instant::now() + Duration::from_secs(8);
+        while app.state.chats().get(&chat_id).is_none_or(|chat| chat.status() != awui_harness::chats::Status::Idle) {
+            assert!(Instant::now() < until, "chat never went idle");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        app.state.chats().get(&chat_id).and_then(|chat| chat.orchestration_token()).unwrap_or_default()
+    }
+
+    async fn names(app: &App, token: &str) -> Vec<String> {
+        let (status, body) = request(&app.base, "GET", "/api/orchestration/tools", None, Some(token), None).await;
+        assert_eq!(status, 200, "{body}");
+        body["tools"].as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str().map(str::to_string)).collect()
+    }
+
+    async fn call(app: &App, token: &str, tool: &str, args: Value) -> (u16, Value) {
+        request(&app.base, "POST", "/api/orchestration/call", Some(json!({"tool": tool, "args": args})), Some(token), None).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn listed_and_answered_while_memory_web_is_on_and_refused_when_off() {
+        let fixture = fixture().to_string_lossy().to_string();
+        let app = open("", &[("AWUI_WEB_ACCESS", &fixture)]).await;
+        let token = chat_token(&app).await;
+        assert!(!names(&app, &token).await.contains(&"web_search".to_string()));
+        let (status, refused) = call(&app, &token, "web_search", json!({"query":"zebra"})).await;
+        assert_eq!(status, 409, "{refused}");
+        assert_eq!(refused["code"], "unsupported");
+        assert_eq!(app.state.web_tools().listed("fake"), false);
+        drop(app);
+        let app = open("memory:\n  web:\n    enabled: true\n", &[("AWUI_WEB_ACCESS", &fixture)]).await;
+        let token = chat_token(&app).await;
+        let listed = names(&app, &token).await;
+        for name in ["web_search", "fetch_content", "get_search_content"] { assert!(listed.contains(&name.to_string()), "{listed:?}"); }
+        let (status, found) = call(&app, &token, "web_search", json!({"query":"zebra","numResults":3})).await;
+        assert_eq!(status, 200, "{found}");
+        assert!(found["text"].as_str().unwrap().contains("Search results for zebra"), "{found}");
+        let id = found["text"].as_str().unwrap().split("responseId: ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+        let (status, page) = call(&app, &token, "get_search_content", json!({"responseId":id,"offset":0,"limit":20})).await;
+        assert_eq!(status, 200, "{page}");
+        assert!(page["text"].as_str().unwrap().contains("stored content"), "{page}");
+        let (status, fetched) = call(&app, &token, "fetch_content", json!({"url":"https://example.com/page"})).await;
+        assert_eq!(status, 200, "{fetched}");
+        assert!(fetched["text"].as_str().unwrap().contains("Fetched https://example.com/page"), "{fetched}");
+        assert_eq!(fetched["truncated"], false);
+        let (status, _) = call(&app, &token, "fetch_content", json!({"url":"ftp://example.com/page"})).await;
+        assert_eq!(status, 400);
+        let (status, _) = call(&app, &token, "web_search", json!({"queries":["a","b","c","d","e"]})).await;
+        assert_eq!(status, 400);
+        app.state.web_tools().dispose();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn harness_table_and_a_missing_package_hide_the_tools_and_a_known_secret_is_refused() {
+        let fixture = fixture().to_string_lossy().to_string();
+        // The server sees its own environment; a credential-named variable from the test runner is the known secret.
+        let secret = std::env::var("AWUI_TEST_SECRET_TOKEN").unwrap_or_else(|_| { unsafe { std::env::set_var("AWUI_TEST_SECRET_TOKEN", "known-secret-value-1234"); } "known-secret-value-1234".into() });
+        let app = open("memory:\n  web:\n    enabled: true\n    harnesses:\n      claude: off\n      codex: on\n", &[("AWUI_WEB_ACCESS", &fixture)]).await;
+        let token = chat_token(&app).await;
+        assert!(names(&app, &token).await.contains(&"web_search".to_string()));
+        let (_, huge) = call(&app, &token, "web_search", json!({"query":"huge"})).await;
+        assert!(huge["text"].as_str().unwrap().contains("cut at 20000 characters"), "{huge}");
+        // A query holding a value awui knows is refused before it leaves the machine.
+        let (status, refused) = call(&app, &token, "web_search", json!({"query":format!("here is {secret}")})).await;
+        assert_eq!(status, 422, "{refused}");
+        assert_eq!(refused["code"], "secret_refused");
+        app.state.web_tools().dispose();
+        drop(app);
+        let missing = "/nope/mcp-cli.js";
+        let app = open("memory:\n  web:\n    enabled: true\n", &[("AWUI_WEB_ACCESS", missing)]).await;
+        let token = chat_token(&app).await;
+        assert!(!names(&app, &token).await.contains(&"web_search".to_string()));
+        let (status, refused) = call(&app, &token, "web_search", json!({"query":"zebra"})).await;
+        assert_eq!(status, 409, "{refused}");
+        assert!(refused["message"].as_str().unwrap().contains("pi-web-access"), "{refused}");
+    }
+}
