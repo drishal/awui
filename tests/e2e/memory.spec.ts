@@ -127,6 +127,8 @@ test("Settings saves the Memory block, and a chapter switches to one column on a
   await settings.getByRole("button", { name: "Save", exact: true }).click();
   await expect(settings.getByRole("status").filter({ hasText: "Saved." }).last()).toContainText("Saved.");
   expect(readFileSync((ctx as NonNullable<typeof ctx>).configFile, "utf8")).toContain("-moved");
+  // The folder the server reads now follows the save, without the dialog being opened again.
+  await expect(section.getByText(`${(ctx as NonNullable<typeof ctx>).book}-moved`, { exact: true })).toBeVisible();
   await page.request.put(`${base}/api/settings`, { data: { memoryDir: (ctx as NonNullable<typeof ctx>).book } });
   await settings.getByRole("button", { name: "Open memory", exact: true }).click();
   const memory = dialog(page);

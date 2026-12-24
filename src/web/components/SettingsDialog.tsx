@@ -1472,7 +1472,7 @@ export function SettingsDialog({
               </div>
             </section>
 
-            <MemorySettings enabled={draft.memoryEnabled} dir={draft.memoryDir} editable={editable} onChange={(change) => update(change)} onOpen={onOpenMemory} />
+            <MemorySettings enabled={draft.memoryEnabled} dir={draft.memoryDir} saved={server} editable={editable} onChange={(change) => update(change)} onOpen={onOpenMemory} />
             <section className="form-section" id="settings-panel-agents" role="tabpanel" aria-labelledby="settings-agents" hidden={current !== "agents"}>
               <h3 id="settings-agents">Agents</h3>
               <p className="form-note">The limits behind it — tasks per chat, how deep delegation goes, the wall clock, the call and wake budgets — live in config.yml under orchestration.</p>
