@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeTestApp, signedIn, tempDir, type TestApp } from "../helpers/app.js";
 import type { ChatItem } from "../../src/shared/protocol.js";
-import type { PrWatches } from "../../src/server/pr-watches.js";
+import { PrWatches } from "../../src/server/pr-watches.js";
 import { clipRepairLog, checkRunId, repairPrompt } from "../../src/server/pr-watches.js";
 
 const URL = "https://github.com/example/repo/pull/42";
@@ -130,5 +130,21 @@ describe("PR watches", () => {
     const clipped = repairPrompt("t", URL, [{ name: "x", state: "failure", link: null }], "z".repeat(40_000));
     expect(clipped).toContain("[awui: earlier log lines omitted]");
     expect(clipped.length).toBeLessThan(34_000);
+  });
+
+  it("starts no poll timer while nothing is watched, and stops the timer when the last watch goes", async () => {
+    const deliver = vi.fn(async () => undefined);
+    const snapshot = {
+      url: URL, title: "A watch", state: "OPEN", isDraft: false,
+      checks: [{ name: "tests", state: "pass", link: "https://github.com/example/repo/actions/runs/1" }],
+      failingRuns: [], reviewExcerpts: [],
+    };
+    const store = await PrWatches.open(null, deliver, async () => { throw new Error("no workspace should be read"); });
+    const timers = () => (store as unknown as { timer: ReturnType<typeof setInterval> | null }).timer;
+    expect(timers()).toBeNull();
+    await store.add({ workspace: { id: "w" } as never, harnessId: "fake", sessionId: "fake:s1" }, snapshot);
+    expect(timers()).not.toBeNull();
+    expect(await store.remove("fake:s1", URL)).toBe(true);
+    expect(timers()).toBeNull();
   });
 });

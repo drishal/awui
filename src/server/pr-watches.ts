@@ -140,6 +140,7 @@ export class PrWatches {
   async remove(nativeId: string, url: string): Promise<boolean> {
     const removed = this.rows.delete(`${nativeId}\0${url}`);
     await this.persist();
+    if (this.rows.size === 0) this.stopTimer();
     return removed;
   }
 
@@ -154,6 +155,7 @@ export class PrWatches {
 
   tick(): Promise<void> {
     if (this.stopped) return Promise.resolve();
+    if (this.rows.size === 0) return Promise.resolve();
     this.polling = this.polling.then(async () => {
       for (const watch of this.rows.values()) {
         try {
@@ -171,10 +173,7 @@ export class PrWatches {
           }
         }
       }
-      if (this.rows.size === 0) {
-        if (this.timer !== null) clearInterval(this.timer);
-        this.timer = null;
-      }
+      if (this.rows.size === 0) this.stopTimer();
     });
     return this.polling;
   }
@@ -207,6 +206,12 @@ export class PrWatches {
     if (this.rows.size === 0 || this.timer !== null) return;
     this.timer = setInterval(() => void this.tick().catch(() => undefined), PR_WATCH_INTERVAL_MS);
     this.timer.unref?.();
+  }
+
+  private stopTimer(): void {
+    if (this.timer === null) return;
+    clearInterval(this.timer);
+    this.timer = null;
   }
 
   private async persist(): Promise<void> {
