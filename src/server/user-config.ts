@@ -218,6 +218,21 @@ const voiceSchema = z.object({
 }).strict();
 
 /**
+ * The memory book's block (server/book/): off unless `enabled: true`. `dir` is
+ * optional; when unset the book root follows PI_MEMORY_DIR, pi-book.json's
+ * `dir`, then ~/.pi/agent/book. Every key is read at each use, so a save needs
+ * no restart and nothing is created while the feature is off.
+ */
+const memorySchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    dir: z.string().trim().max(2048).optional(),
+  })
+  .strict();
+
+export type MemoryFileConfig = z.infer<typeof memorySchema>;
+
+/**
  * The labels Claude Code itself uses for `CLAUDE_CODE_ENTRYPOINT`. Claiming one would pass awui off as that
  * client, so config.yml may not; an honest name of its own (`awui`) is the only thing it accepts.
  */
@@ -430,6 +445,7 @@ const schema = z
      */
     normalizer: normalizerSchema.optional(),
     voice: voiceSchema.optional(),
+    memory: memorySchema.optional(),
   })
   .strict();
 

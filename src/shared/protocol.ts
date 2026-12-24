@@ -2813,6 +2813,10 @@ export interface ServerSettingsValues {
   voiceLanguage: string;
   voiceShortcutMode: VoiceMode;
   hasVoiceKey: boolean;
+  /** config.yml's `memory.enabled`: the memory book is off unless this is on. */
+  memoryEnabled: boolean;
+  /** config.yml's `memory.dir`: blank uses the pi-book order (PI_MEMORY_DIR, pi-book.json, ~/.pi/agent/book). */
+  memoryDir: string;
 }
 
 /**
@@ -3224,6 +3228,9 @@ export const settingsPatchSchema = z
     voiceLanguage: voiceLanguageSchema.optional(),
     voiceShortcutMode: z.enum(VOICE_MODES).optional(),
     voiceApiKey: voiceKeySchema.optional(),
+    // The memory book (config.yml's `memory:` block): off unless turned on; a blank dir uses pi-book's order.
+    memoryEnabled: z.boolean().optional(),
+    memoryDir: z.string().trim().max(2048).optional(),
   })
   .strict();
 export type SettingsPatch = z.infer<typeof settingsPatchSchema>;
@@ -3709,3 +3716,44 @@ export const roomMessageSchema = z.object({
   clientId: z.string().min(1).max(128).optional(),
 }).strict();
 export const roomHistoryQuery = z.object({ before: z.coerce.number().int().min(1).optional(), limit: z.coerce.number().int().min(1).max(BOARD_HISTORY_PAGE).optional() });
+
+// ---- Memory book (server/book/) ----------------------------------------------
+// Memoized rules sit in shared/memory.ts; the request schemas live here so both
+// servers validate the same bodies and the web dialog can read its own envelopes.
+
+export const memoryNoteSchema = z
+  .object({
+    op: z.enum(["add", "update", "delete"]),
+    rel: z.string().max(200).optional(),
+    scope: z.enum(["user", "project"]).optional(),
+    project: z.string().max(48).regex(/^[a-z0-9-]*$/).optional(),
+    chapter: z.string().max(64).optional(),
+    section: z.string().max(120).optional(),
+    old: z.string().max(600).optional(),
+    text: z.string().max(600).optional(),
+  })
+  .strict();
+export type MemoryNoteBody = z.infer<typeof memoryNoteSchema>;
+
+export const memoryAppendixBodySchema = z
+  .object({
+    scope: z.enum(["user", "project"]),
+    project: z.string().max(48).regex(/^[a-z0-9-]*$/).optional(),
+    title: z.string().max(160).optional(),
+    summary: z.string().max(600),
+    text: z.string().max(12000),
+  })
+  .strict();
+export type MemoryAppendixBody = z.infer<typeof memoryAppendixBodySchema>;
+
+export const memoryAppendixDeleteSchema = z.object({ rel: z.string().max(200) }).strict();
+
+export const memoryQuerySchema = z
+  .object({
+    project: z.string().max(48).regex(/^[a-z0-9-]*$/).optional(),
+    scope: z.enum(["user", "project", "all"]).optional(),
+    query: z.string().max(500).optional(),
+  })
+  .strict();
+
+export const memoryChapterQuerySchema = z.object({ rel: z.string().max(200) }).strict();

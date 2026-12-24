@@ -95,6 +95,9 @@ describe("settings", () => {
       voiceLanguage: "auto",
       voiceShortcutMode: "hold",
       hasVoiceKey: false,
+      // The memory book's defaults: off, and a blank dir follows pi-book's own order.
+      memoryEnabled: false,
+      memoryDir: "",
     });
   });
 
