@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { gitFileDiff, gitStatus, parseNumstat, parsePorcelain } from "../../src/server/git-status.js";
+import { cachedGitStatus, gitFileDiff, gitStatus, invalidateGitStatus, parseNumstat, parsePorcelain } from "../../src/server/git-status.js";
 import { clearDirenvCache } from "../../src/server/direnv.js";
 import { groupFiles } from "../../src/shared/git-words.js";
 import { tempDir } from "../helpers/app.js";
@@ -173,5 +173,24 @@ describe("git status over HTTP", () => {
     } finally {
       await t.close();
     }
+  });
+
+  it("serves a repeated status from the short single-flight cache, and a write or invalidation is seen at once", async () => {
+    const dir = tempDir("awui-git-cache-");
+    git(dir, "init", "-q");
+    writeFileSync(path.join(dir, "a.txt"), "one\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "first");
+    writeFileSync(path.join(dir, "a.txt"), "two\n");
+    const first = await cachedGitStatus(dir, 1_000);
+    // While the window holds, the cache returns the same answer even after the file changes.
+    writeFileSync(path.join(dir, "a.txt"), "three\nfour\n");
+    const cached = await cachedGitStatus(dir, 1_500);
+    expect(cached).toBe(first);
+    expect((await cachedGitStatus(dir, 2_600))?.added).toBe(2);
+    // A git panel write (or a run's structural change) invalidates the project's entry at once.
+    writeFileSync(path.join(dir, "a.txt"), "five\n");
+    invalidateGitStatus(dir);
+    expect((await cachedGitStatus(dir, 2_700))?.added).toBe(1);
   });
 });

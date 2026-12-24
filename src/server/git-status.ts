@@ -2,7 +2,9 @@
 // row): branch, upstream and ahead/behind, an operation under way, the last
 // commit, stashes, and every changed file with its lines against HEAD. Read
 // with --no-optional-locks, so it never takes the index lock from under the
-// agent's own git commands.
+// agent's own git commands. The web polls the route while a run works, so a
+// short single-flight cache answers repeated looks at the same project, and a
+// git panel write invalidates it at once.
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { GitDiffSide, GitFile, GitFileDiff, GitFileState, GitStatus } from "../shared/protocol.js";
@@ -12,6 +14,8 @@ import { parseUnified } from "../shared/unified-diff.js";
 const MAX_FILES = 500;
 const MAX_UNTRACKED_BYTES = 512 * 1024;
 const READ = { timeoutMs: 15_000 };
+/** How long one project's status is reused; the git panel's own writes invalidate it sooner. */
+const CACHE_MS = 1500;
 
 const STATE: Record<string, GitFileState> = { M: "modified", T: "typechange", A: "added", D: "deleted", R: "renamed", C: "copied", U: "conflict" };
 const side = (c: string | undefined): GitFileState | null => (c && c !== "." ? (STATE[c] ?? "modified") : null);
@@ -81,10 +85,28 @@ async function exists(file: string): Promise<boolean> {
   );
 }
 
-async function operation(cwd: string): Promise<GitStatus["operation"]> {
+/**
+ * The repository root and the paths of the six operation markers, in one git call:
+ * `--path-format=absolute --show-toplevel --git-path …` answers every path in order.
+ * Null outside a repository.
+ */
+async function locate(cwd: string): Promise<{ root: string; marks: string[] } | null> {
   const names = ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
-  const out = (await read(cwd, ["rev-parse", "--path-format=absolute", ...names.flatMap((n) => ["--git-path", n])]).catch(() => "")).split("\n");
-  const has = await Promise.all(names.map((_, i) => (out[i] ? exists(out[i] as string) : Promise.resolve(false))));
+  let out: string[];
+  try {
+    const text = await read(cwd, ["rev-parse", "--path-format=absolute", "--show-toplevel", ...names.flatMap((n) => ["--git-path", n])]);
+    out = text.split("\n").map((line) => line.trim());
+  } catch {
+    return null;
+  }
+  const root = out[0] ?? "";
+  if (!root) return null;
+  const marks = names.map((_, i) => out[i + 1] ?? "");
+  return { root, marks };
+}
+
+async function operation(marks: string[]): Promise<GitStatus["operation"]> {
+  const has = await Promise.all(marks.map((mark) => (mark ? exists(mark) : Promise.resolve(false))));
   if (has[0]) return "merge";
   if (has[1] || has[2]) return "rebase";
   if (has[3]) return "cherry-pick";
@@ -95,20 +117,21 @@ async function operation(cwd: string): Promise<GitStatus["operation"]> {
 
 /** The status of the repository holding `cwd`, or null outside one. */
 export async function gitStatus(cwd: string): Promise<GitStatus | null> {
-  let root: string;
-  try {
-    root = (await read(cwd, ["rev-parse", "--show-toplevel"])).trim();
-  } catch {
-    return null;
-  }
-  if (!root) return null;
+  const located = await locate(cwd);
+  if (!located) return null;
+  const { root, marks } = located;
   const porcelain = parsePorcelain(await read(root, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]));
+  const files = porcelain.files;
+  const hasStaged = files.some((f) => f.staged !== null && f.staged !== "conflict");
+  const hasUnstaged = files.some((f) => f.unstaged !== null && f.unstaged !== "untracked" && f.unstaged !== "conflict");
   const numstat = (args: string[]) => read(root, ["diff", ...args, "--numstat", "-z", "-M", "--no-ext-diff"]).catch(() => "");
+  // Each numstat only runs when its side has files; an untracked file has no HEAD diff either.
+  const needsHead = porcelain.head !== null && files.some((f) => f.unstaged !== "untracked" && f.staged !== "conflict");
   const [total, cached, worktree, op, log, stashes] = await Promise.all([
-    porcelain.head ? numstat(["HEAD"]) : Promise.resolve(""),
-    numstat(["--cached"]),
-    numstat([]),
-    operation(root),
+    needsHead ? numstat(["HEAD"]) : Promise.resolve(""),
+    hasStaged ? numstat(["--cached"]) : Promise.resolve(""),
+    hasUnstaged ? numstat([]) : Promise.resolve(""),
+    operation(marks),
     porcelain.head ? read(root, ["log", "-1", "--format=%h%x00%s%x00%an%x00%ct"]).catch(() => "") : Promise.resolve(""),
     read(root, ["rev-list", "--walk-reflogs", "--count", "refs/stash"]).catch(() => "0"),
   ]);
@@ -120,7 +143,7 @@ export async function gitStatus(cwd: string): Promise<GitStatus | null> {
   let removed = 0;
   // Conflicts first, then staged, changed, and untracked files, each by path.
   const rank = (f: GitFile) => (f.staged === "conflict" ? 0 : f.unstaged === "untracked" ? 3 : f.staged ? 1 : 2);
-  const files = porcelain.files
+  const sorted = files
     .map((f) => {
       const s = stats.get(f.path);
       if (f.staged === "conflict") counts.conflicts += 1;
@@ -147,12 +170,44 @@ export async function gitStatus(cwd: string): Promise<GitStatus | null> {
     operation: op,
     lastCommit: hash ? { hash, subject, author, at: Number(at) * 1000 } : null,
     stashes: Number(stashes.trim()) || 0,
-    files: files.slice(0, MAX_FILES),
-    more: Math.max(0, files.length - MAX_FILES),
+    files: sorted.slice(0, MAX_FILES),
+    more: Math.max(0, sorted.length - MAX_FILES),
     counts,
     added,
     removed,
   };
+}
+
+interface Cached {
+  at: number;
+  status: Promise<GitStatus | null>;
+}
+
+const cache = new Map<string, Cached>();
+
+/**
+ * `gitStatus` with a short single-flight cache per requested folder: the web polls
+ * the git row's route every 8 s and on focus, and a panel write calls
+ * `invalidateGitStatus` so the next read is fresh.
+ */
+export function cachedGitStatus(cwd: string, now = Date.now()): Promise<GitStatus | null> {
+  const hit = cache.get(cwd);
+  if (hit && now - hit.at < CACHE_MS) return hit.status;
+  const status = gitStatus(cwd);
+  cache.set(cwd, { at: now, status });
+  status.catch(() => {
+    if (cache.get(cwd)?.status === status) cache.delete(cwd);
+  });
+  return status;
+}
+
+/** Forget a project's cached status (its folder, or every folder whose root is inside it). */
+export function invalidateGitStatus(cwd: string): void {
+  cache.delete(cwd);
+  const resolved = path.resolve(cwd);
+  for (const key of cache.keys()) {
+    if (key === resolved || key.startsWith(`${resolved}${path.sep}`)) cache.delete(key);
+  }
 }
 
 /**
@@ -162,7 +217,7 @@ export async function gitStatus(cwd: string): Promise<GitStatus | null> {
  * opens anything else.
  */
 export async function gitFileDiff(cwd: string, file: string, side: GitDiffSide): Promise<GitFileDiff | null> {
-  const status = await gitStatus(cwd);
+  const status = await cachedGitStatus(cwd);
   const entry = status?.files.find((f) => f.path === file);
   if (!status || !entry) return null;
   const base = ["diff", "--no-color", "--no-ext-diff", "-M"];
