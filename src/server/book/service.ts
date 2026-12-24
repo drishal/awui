@@ -74,12 +74,17 @@ function countOversized(dir: string): number {
   return count;
 }
 
+/** Pi's agent folder: PI_CODING_AGENT_DIR, else ~/.pi/agent (the same rule pi and pi-book use). */
+export function piAgentDir(env: NodeJS.ProcessEnv, home: string): string {
+  return env.PI_CODING_AGENT_DIR || path.join(home, ".pi", "agent");
+}
+
 /** The book root, by pi-book's loadConfig order (read-only; never creates anything). */
 export function resolveBookDir(config: UserConfig | undefined, env: NodeJS.ProcessEnv, home: string): string {
   if (env.PI_MEMORY_DIR) return expandHomePath(env.PI_MEMORY_DIR, home);
   const configured = config?.memory?.dir?.trim();
   if (configured) return expandHomePath(configured, home);
-  const agentDir = env.PI_CODING_AGENT_DIR || path.join(home, ".pi", "agent");
+  const agentDir = piAgentDir(env, home);
   const fromBook = readPiBookDir(agentDir);
   if (fromBook) return expandHomePath(fromBook, home);
   return path.join(agentDir, "book");
@@ -142,7 +147,7 @@ export class BookService {
   /** The `memory` tool, for one chat. What the book refuses comes back as a sentence the model can act on. */
   tool(args: MemoryArgs, caller: MemoryCaller): string {
     const { store } = this.active();
-    this.archive ??= new Archive(path.join(this.options.env.PI_CODING_AGENT_DIR || path.join(this.options.home, ".pi", "agent"), "sessions"));
+    this.archive ??= new Archive(path.join(piAgentDir(this.options.env, this.options.home), "sessions"));
     try {
       return runMemoryTool(args, { store, archive: this.archive, project: this.projectOf(caller.cwd), nativeId: caller.nativeId });
     } catch (error) {
