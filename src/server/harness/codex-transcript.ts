@@ -151,9 +151,12 @@ function normalizedFromResponseItem(payload: Obj): Obj | null {
 export function rolloutItems(lines: Obj[]): Obj[] {
   const items: Obj[] = [];
   const byCall = new Map<string, Obj>();
+  let model = "";
   for (const line of lines) {
     const payload = isObj(line.payload) ? line.payload : null;
     if (!payload) continue;
+    // Each turn names its model first; its replies carry it, so a reopened chat still marks where the model changed.
+    if (line.type === "turn_context") model = str(payload.model) || model;
     if (line.type === "event_msg") {
       switch (payload.type) {
         case "user_message": {
@@ -207,6 +210,7 @@ export function rolloutItems(lines: Obj[]): Obj[] {
       const item = normalizedFromResponseItem(payload);
       if (!item) continue;
       if (typeof item.id === "string" && item.id) byCall.set(item.id, item);
+      if (model && item.type === "agentMessage") item.model = model;
       items.push(item);
     }
   }
@@ -260,7 +264,7 @@ export function itemsToChatItems(items: Obj[]): ChatItem[] {
           out.push({ kind: "tool", id: `t:h${n++}`, name: record.name, args: "{}", status: "done", output: record.output, truncated: false, category: toolCategory(record.name), summary: record.summary, paths: [], ...stamp });
           break;
         }
-        out.push({ kind: "assistant", id: `ha${n++}`, text, thinking: "", streaming: false, ...stamp });
+        out.push({ kind: "assistant", id: `ha${n++}`, text, thinking: "", streaming: false, ...(str(item.model) ? { model: str(item.model) } : {}), ...stamp });
         break;
       }
       case "reasoning": {
