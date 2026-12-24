@@ -366,9 +366,4 @@ export class BookStore {
     const capped = text.length > 64 * 1024 ? text.slice(0, 64 * 1024) : text;
     return { text: capped, hash: sha256(text) };
   }
-
-  /** One stored note as findable: resolve a hit line back to the whole text. */
-  static factOf(line: string): string {
-    return cleanFact(line);
-  }
 }

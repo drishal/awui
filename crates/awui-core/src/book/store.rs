@@ -4,7 +4,6 @@
 //! the previous file text under the same lock; undo restores it only while the
 //! file still holds the exact post-edit bytes.
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -132,20 +131,7 @@ fn now_ms() -> i64 {
 }
 
 fn uuid_v4() -> String {
-    let mut bytes = [0u8; 16];
-    #[cfg(unix)]
-    {
-        if let Ok(mut file) = fs::File::open("/dev/urandom") {
-            let _ = std::io::Read::read_exact(&mut file, &mut bytes);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let seed = now_ms();
-        for (i, b) in bytes.iter_mut().enumerate() {
-            *b = seed.wrapping_shr((i % 8 * 8) as u32) as u8 ^ (i as u8).wrapping_mul(31);
-        }
-    }
+    let mut bytes: [u8; 16] = rand::random();
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -177,27 +163,7 @@ impl Log {
         let Some(file) = &self.changes_file else { return };
         let keep_from = self.changes.len().saturating_sub(MAX_CHANGES);
         let snapshot = ChangeFile { changes: self.changes[keep_from..].to_vec() };
-        let text = match serde_json::to_string(&snapshot) {
-            Ok(text) => text,
-            Err(error) => {
-                eprintln!("awui: could not encode the memory change log: {error}");
-                return;
-            }
-        };
-        let result = (|| -> std::io::Result<()> {
-            if let Some(parent) = file.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let tmp = file.with_extension(format!("json.{}.{}.tmp", std::process::id(), rand::random::<u64>()));
-            let mut out = fs::OpenOptions::new().create(true).truncate(true).write(true).open(&tmp)?;
-            out.write_all(text.as_bytes())?;
-            if let Err(error) = fs::rename(&tmp, file) {
-                let _ = fs::remove_file(&tmp);
-                return Err(error);
-            }
-            Ok(())
-        })();
-        if let Err(error) = result {
+        if let Err(error) = crate::state::write_json_sync(file, &snapshot) {
             eprintln!("awui: could not save the memory change log: {error}");
         }
     }

@@ -1442,6 +1442,9 @@ fn memory(file: &Path, doc: &Value) -> Result<Option<MemoryFileConfig>, UserConf
     let Some(block) = value.as_mapping() else {
         return Err(type_error(file, "memory", "Expected object"));
     };
+    if block.keys().any(|key| !matches!(key.as_str(), Some("enabled" | "dir"))) {
+        return Err(type_error(file, "memory", "Unrecognized key: use enabled and dir"));
+    }
     let mut out = MemoryFileConfig::default();
     match block.get(Value::String("enabled".to_string())) {
         None | Some(Value::Null) => {}
