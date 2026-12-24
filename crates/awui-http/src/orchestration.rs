@@ -413,10 +413,10 @@ impl OrchestrationService {
     }
     pub fn tools_for(&self, token: &str) -> Vec<awui_orchestrate::tools::OrchTool> {
         let memory_on = || self.memory_enabled();
-        self.caller(token).map_or_else(|| tools::tools_for_caller(OrchCallerKind::Normal, memory_on()), |chat| {
+        self.caller(token).map_or_else(|| tools::tools_for_caller(OrchCallerKind::Normal, memory_on(), false), |chat| {
             let link_origin=chat.lineage().unwrap_or_else(||json!({})).get("linkOrigin").and_then(Value::as_str).is_some();
             let linked=self.inner.profiles.lock().unwrap_or_else(|error|error.into_inner()).iter().map(|profile|format!("{} ({}; harnesses {}; roles {})",profile.name,if profile.online{"online"}else{"offline"},profile.harnesses.join("/"),profile.roles.join("·"))).collect::<Vec<_>>().join(", ");
-            tools::tools_for_caller(self.caller_kind(&chat), memory_on()).into_iter().map(|mut tool|{
+            tools::tools_for_caller(self.caller_kind(&chat), memory_on(), false).into_iter().map(|mut tool|{
                 if tool.name=="delegate_task"
                     && let Some(properties)=tool.parameters.get_mut("properties").and_then(Value::as_object_mut){
                     if link_origin {properties.remove("computer");properties.remove("folder");tool.description.push_str(" Only this computer's local delegation is available to a link-origin child.");}

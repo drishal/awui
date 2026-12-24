@@ -412,6 +412,6 @@ async fn instructions_stay_under_codexs_cut_and_do_not_mention_memory() {
     let mut words = instructions.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
     assert!(!words.any(|word| word == "memory"), "{instructions}");
     assert!(instructions.len() < 4_000, "{}", instructions.len());
-    let names: Vec<String> = awui_orchestrate::tools::tools_for_caller(awui_orchestrate::tools::OrchCallerKind::Normal, false).into_iter().map(|tool| tool.name).collect();
+    let names: Vec<String> = awui_orchestrate::tools::tools_for_caller(awui_orchestrate::tools::OrchCallerKind::Normal, false, false).into_iter().map(|tool| tool.name).collect();
     assert!(!names.contains(&"memory".into()));
 }
