@@ -5,6 +5,7 @@ import { Chat } from "../../src/server/chats/chat.js";
 import { ChatManager } from "../../src/server/chats/manager.js";
 import { ClaudeAdapter, liveClaudeChildren } from "../../src/server/harness/claude.js";
 import type { HarnessEvent, LiveChat } from "../../src/server/harness/types.js";
+import type { HandoffSeed } from "../../src/server/harness/handoff.js";
 import type { WorkspaceInfo } from "../../src/shared/protocol.js";
 import { tempDir } from "../helpers/app.js";
 
@@ -374,6 +375,63 @@ describe("claude adapter (scripted CLI)", () => {
       ],
     });
     expect((await live.listCommands())[0]).toEqual({ name: "review", description: "Review the change", hint: "[focus]", source: "command" });
+  });
+
+  it("seeds a new session from a handoff transcript and resumes it without running a turn", async () => {
+    expect(adapter.capabilities.supportsHandoff).toBe(true);
+    const seed: HandoffSeed = {
+      title: "Seeded chat",
+      todos: [],
+      turnCount: 2,
+      summary: null,
+      turns: [
+        {
+          prompt: { text: "first question", images: [] },
+          steps: [
+            { kind: "text", text: "first answer", thinking: "a thought" },
+            { kind: "text", text: "second part" },
+          ],
+        },
+        {
+          prompt: { text: "second question", images: [] },
+          steps: [{ kind: "tool", name: "bash", summary: "ls", output: "README.md", diff: "" }],
+        },
+      ],
+    };
+    const live = await adapter.seedChat({ cwd: project, seed });
+    open.push(live);
+    // No user message was sent: the CLI only took the resume, so no turn ran.
+    expect(recorded("prompts")).toEqual([]);
+    const nativeId = live.nativeId as string;
+    expect(nativeId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(live.title).toBe("Seeded chat");
+    const file = path.join(home, ".claude", "projects", project.replace(/[^A-Za-z0-9]/g, "-"), `${nativeId}.jsonl`);
+    const entries = readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((e) => e.type === "user" || e.type === "assistant");
+    expect(entries.map((e) => e.type)).toEqual(["user", "assistant", "user", "assistant"]);
+    expect(entries.every((e) => e.sessionId === nativeId && e.cwd === project && e.parentUuid !== undefined)).toBe(true);
+    const items = await live.history();
+    expect(items.map((i) => i.kind)).toEqual(["user", "assistant", "user", "tool"]);
+    expect(items[1]).toMatchObject({ kind: "assistant", text: "[Thinking]\na thought\n\nfirst answer\n\nsecond part" });
+    expect(items[3]).toMatchObject({ kind: "tool", name: "bash", output: "README.md" });
+  });
+
+  it("opens a read-only handoff seed in plan mode", async () => {
+    const seed: HandoffSeed = {
+      title: null,
+      todos: [],
+      turnCount: 1,
+      summary: null,
+      turns: [{ prompt: { text: "only question", images: [] }, steps: [{ kind: "text", text: "only answer" }] }],
+    };
+    const live = await adapter.seedChat({ cwd: project, seed, readOnly: true });
+    open.push(live);
+    const args = recorded("args").at(-1) as string[];
+    expect(args[args.indexOf("--permission-mode") + 1]).toBe("plan");
+    expect(args[args.indexOf("--resume") + 1]).toBe(live.nativeId);
   });
 
   it("renames, lists, resumes from the file, and forks through a turn", async () => {

@@ -6,6 +6,7 @@ import {
   parseEntries,
   projectDirName,
   sessionMeta,
+  seedSessionText,
   transcriptMessages,
   usageBaseline,
 } from "../../src/server/harness/claude-sessions.js";
@@ -132,5 +133,55 @@ describe("claude session files", () => {
     expect(fork.map((e) => e.uuid)).toEqual([boundary.uuid, summary.uuid, after[0]?.uuid, after[1]?.uuid, after[2]?.uuid, after[3]?.uuid]);
     expect(fork[2]?.parentUuid).toBe(summary.uuid);
     expect(historyToItems(transcriptMessages(fork)).map((i) => i.kind)).toEqual(["notice", "user", "assistant", "user", "assistant"]);
+  });
+});
+
+describe("seedSessionText", () => {
+  it("writes one parentUuid chain, merges same-role entries, and flattens tools, thinking and images to text", () => {
+    const text = seedSessionText({
+      id: "seed-1",
+      cwd: "/tmp/project",
+      now: new Date("2026-01-01T00:00:00.000Z"),
+      entries: [
+        { role: "user", text: "look", images: [{ mimeType: "image/png", data: "AAAA" }] },
+        { role: "tool", name: "bash", summary: "ls", output: "README.md", diff: "" },
+        { role: "assistant", text: "answer" },
+        { role: "assistant", text: "more", thinking: "hmm" },
+        { role: "user", text: "next" },
+      ],
+    });
+    const entries = parseEntries(text);
+    expect(entries.map((e) => e.type)).toEqual(["user", "assistant", "user"]);
+    expect(entries.map((e) => e.parentUuid)).toEqual([null, entries[0]?.uuid, entries[1]?.uuid]);
+    expect(entries.every((e) => e.sessionId === "seed-1" && e.cwd === "/tmp/project" && e.isSidechain === false)).toBe(true);
+    expect(entries.map((e) => e.timestamp)).toEqual(["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.001Z", "2026-01-01T00:00:00.002Z"]);
+    const user = entries[0] as { message: { role: string; content: string } };
+    expect(user.message).toEqual({ role: "user", content: "look\n[image: image/png]" });
+    const assistant = entries[1] as { message: { role: string; model: string; content: Array<{ type: string; text: string }> } };
+    expect(assistant.message).toMatchObject({ role: "assistant", model: "handoff" });
+    expect(assistant.message.content).toHaveLength(1);
+    expect(assistant.message.content[0]?.type).toBe("text");
+    const body = assistant.message.content[0]?.text ?? "";
+    expect(body).toContain("[Handed off from another harness] bash: ls\nREADME.md");
+    expect(body).toContain("[Thinking]\nhmm");
+  });
+
+  it("reads back as alternating messages, with a lone tool record drawn as a tool row", () => {
+    const text = seedSessionText({
+      id: "seed-2",
+      cwd: "/tmp/project",
+      now: new Date("2026-01-01T00:00:00.000Z"),
+      entries: [
+        { role: "user", text: "check" },
+        { role: "tool", name: "bash", summary: "ls", output: "out", diff: "" },
+        { role: "user", text: "next" },
+        { role: "assistant", text: "done" },
+      ],
+    });
+    const entries = parseEntries(text);
+    expect(entries.map((e) => e.type)).toEqual(["user", "assistant", "user", "assistant"]);
+    const items = historyToItems(transcriptMessages(entries));
+    expect(items.map((i) => i.kind)).toEqual(["user", "tool", "user", "assistant"]);
+    expect(items[1]).toMatchObject({ kind: "tool", name: "bash", summary: "ls", output: "out" });
   });
 });

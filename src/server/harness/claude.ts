@@ -3,7 +3,7 @@
 // Anthropic's Agent SDK drives. The installed CLI stays the source of truth for
 // models, login, settings, hooks, MCP servers, skills, permissions, and session
 // files; this module translates its stream and control requests and reads its
-// session files (never writing one, except a fork's new copy).
+// session files (never writing one, except a new copy a fork or handoff makes).
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { applyPerChatToolEnv, execHarness, spawnHarness } from "../platform-win.js";
 import { randomUUID } from "node:crypto";
@@ -44,6 +44,7 @@ import {
   foldUsageEntry,
   newMetaFold,
   projectDirName,
+  seedSessionText,
   sessionMeta,
   type MetaFold,
   transcriptMessages,
@@ -53,6 +54,7 @@ import {
   type UsageBaseline,
 } from "./claude-sessions.js";
 import { claudeTaskReport } from "./jobs.js";
+import { seedTranscript, type HandoffSeed } from "./handoff.js";
 import { claudeLimits, claudeUsageLimits } from "./limits.js";
 import { promptCacheExpiresAt, promptCacheTtlMs } from "./prompt-cache.js";
 import { ORCH_MCP_SERVER, renderHtmlMcpServer } from "./render-extension.js";
@@ -1079,7 +1081,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     supportsRename: true,
     supportsModelSelection: true,
     supportsFork: true,
-    supportsHandoff: false,
+    supportsHandoff: true,
     supportsRewind: false,
     // Through awui's MCP server (extensions/render-html-mcp.mjs), which the CLI is given per chat.
     supportsHtmlRender: renderHtmlMcpServer() !== null,
@@ -1316,8 +1318,24 @@ export class ClaudeAdapter implements HarnessAdapter {
     return { nativeId: id };
   }
 
-  async seedChat(): Promise<LiveChat> {
-    throw new Error("Claude Code cannot take a handoff yet");
+  /**
+   * Fresh session file holding the seed's transcript in Claude Code's own entry
+   * shape (see seedSessionText), then opened like any resumed session; the title
+   * goes through the CLI's rename_session. No turn runs until the caller sends.
+   */
+  async seedChat(req: { cwd: string; seed: HandoffSeed; readOnly?: boolean }): Promise<LiveChat> {
+    const dir = await this.resolveSessionDir(req.cwd);
+    await fs.mkdir(dir, { recursive: true });
+    const id = randomUUID();
+    const target = path.join(dir, `${id}.jsonl`);
+    const tmp = `${target}.${process.pid}.tmp`;
+    const body = seedSessionText({ id, cwd: path.resolve(req.cwd), now: new Date(), entries: seedTranscript(req.seed) });
+    await fs.writeFile(tmp, body, { mode: 0o600 });
+    await fs.rename(tmp, target);
+    // Read-only rides on the open that follows, so the seeded chat starts in Claude Code's plan mode.
+    const chat = await this.openChat({ cwd: req.cwd, resumeNativeId: id, ...(req.readOnly ? { readOnly: true } : {}) });
+    if (req.seed.title) await chat.rename(req.seed.title).catch(() => undefined);
+    return chat;
   }
 
   async readUsage(req: { cwd: string; nativeId: string }): Promise<UsageEntry[] | null> {
