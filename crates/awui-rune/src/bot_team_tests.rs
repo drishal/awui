@@ -391,14 +391,13 @@ fn start_a_task_with_a_bot_creates_its_chat_in_the_known_project() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (seen_tx, seen_rx) = mpsc::channel::<String>();
     let snapshot = r#"{"chatId":"chat-9","harnessId":"pi","sessionId":"pi:native-9","title":"bot task","status":"idle","workspace":{"id":"ws1","path":"/workspace/demo","name":"demo"},"config":{},"capabilities":{},"items":[],"pending":[]}"#;
-    let server = std::thread::spawn(move || {
-        let mut counted = 0;
+    // It answers for as long as the test runs: other reads of the window share it, in any number and order.
+    std::thread::spawn(move || {
         loop {
             let (mut socket, _) = listener.accept().unwrap();
             let got = read_request(&mut socket);
             let head = got.lines().next().unwrap_or_default().to_string();
             if head.starts_with("POST /api/chats ") {
-                counted += 1;
                 seen_tx.send(got).unwrap();
                 respond(&mut socket, 201, snapshot);
             } else if head.starts_with("GET /api/chats/chat-9/events") {
@@ -407,18 +406,6 @@ fn start_a_task_with_a_bot_creates_its_chat_in_the_known_project() {
                 respond(&mut socket, 200, snapshot);
             } else {
                 respond(&mut socket, 200, r#"{"version":"0","build":"test","auth":{"mode":"local","username":null,"remoteEnabled":false},"harnesses":[],"roots":[],"home":"/tmp"}"#);
-            }
-            if counted >= 1 {
-                // Drain the open/read that follows, then stop listening.
-                for _ in 0..2 {
-                    if let Ok((mut socket, _)) = listener.accept() {
-                        let got = read_request(&mut socket);
-                        let head = got.lines().next().unwrap_or_default().to_string();
-                        seen_tx.send(got).unwrap();
-                        respond(&mut socket, 200, if head.contains("/events") { "" } else { snapshot });
-                    }
-                }
-                return;
             }
         }
     });
@@ -430,7 +417,6 @@ fn start_a_task_with_a_bot_creates_its_chat_in_the_known_project() {
     assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Start a task with Atlas")), "its accessible name is the web's");
     rt.click("team-bot-start-atlas");
     settle(&mut rt, "bot chat adopted", |s| s.session.as_ref().is_some_and(|session| session.chat_id == "chat-9"));
-    server.join().unwrap();
     let seen: Vec<String> = seen_rx.try_iter().collect();
     let created = seen.iter().find(|r| r.starts_with("POST /api/chats ")).expect("chat created");
     let body: serde_json::Value = serde_json::from_str(created.split("\r\n\r\n").nth(1).unwrap()).unwrap();
