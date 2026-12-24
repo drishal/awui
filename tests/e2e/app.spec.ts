@@ -2089,6 +2089,13 @@ test("a limited chat hands the writing to the target, and says so", async ({ pag
 });
 
 test("a harness that cannot keep past turns defaults to the compacted summary and still takes the whole chat", async ({ page }) => {
+  // Every harness of this server can import turns, so the page is told that OpenCode cannot, as Grok and ACP agents declare.
+  await page.route("**/api/bootstrap", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.harnesses.find((h: { id: string }) => h.id === "opencode").capabilities.supportsHandoff = false;
+    await route.fulfill({ response, json: body });
+  });
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "first tool question");
