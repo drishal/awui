@@ -195,7 +195,10 @@ export class ChatStream extends ReconnectingStream<ChatEvent> {
         eventName: "chat",
         // z=1: the server may send this stream gzipped (a long chat's snapshot is its largest frame).
         url: (id, lastId) => `/api/chats/${encodeURIComponent(id)}/events?z=1${lastId !== null ? `&lastEventId=${lastId}` : ""}`,
-        probe: (id) => `/api/chats/${encodeURIComponent(id)}`,
+        // A cheap GET that still answers 404 for a closed chat and 401 when signed out; the full
+        // snapshot comes back on the reconnect itself, which carries the cursor and replays from it.
+        // A linked computer's chat (`r-…`) has no tasks route here: its 404 would read as a closed chat.
+        probe: (id) => `/api/chats/${encodeURIComponent(id)}${id.startsWith("r-") ? "" : "/tasks"}`,
         terminal: (event) => event.type === "disposed",
       },
       chatId,
