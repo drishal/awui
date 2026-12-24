@@ -264,7 +264,7 @@ impl LocalComputerHost {
             let Some(items) = read.filter(|items| !items.is_empty()) else {
                 return Err(refusal(ErrorCode::NotFound, "The conversation this chat came from can no longer be read"));
             };
-            items
+            awui_core::envelope::visible_items(items)
         };
         let turn = request.turn.map(|turn| usize::try_from(turn).unwrap_or(usize::MAX));
         let before = request.page.map(|page| usize::try_from(page).unwrap_or(usize::MAX));

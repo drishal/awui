@@ -728,6 +728,11 @@ impl FakeChat {
                 items.push(serde_json::json!({ "kind": "user", "id": format!("fake-user-{}", items.len()), "text": text, "at": 0 }));
             }
         }
+        // Recalled notes are context, not the request: a word in one must not pick a script.
+        // The harness's echo still carries them, as the real harness stores the sent prompt.
+        let echoed = text.clone();
+        let text = text.replace(&awui_core::envelope::memory_block_of(&text).unwrap_or_default(), "");
+        let text = text.trim_end().to_string();
         // A harness command is no user turn: the session's own count follows the reference's
         // user messages, which a `/command` answered by the harness never adds.
         let turn_index = if text.trim_start().starts_with('/') {
@@ -828,7 +833,7 @@ impl FakeChat {
                 let _ = tx.send(event);
             };
             send(HarnessEvent::UserMessage {
-                text: text.clone(),
+                text: echoed.clone(),
                 image_count: None,
                 images: Vec::new(),
                 source,

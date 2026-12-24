@@ -318,6 +318,12 @@ impl GuestStore {
     }
 
     /// The chat a guest's link opens (its harness and native id).
+    /// The project folder a chat guest's session runs in, for a reader that opens no chat.
+    pub fn workspace_path(&self, guest_id: &str) -> Option<String> {
+        let records = self.records.lock().ok()?;
+        records.iter().find(|record| record.id == guest_id && record.page.is_none()).map(|record| record.workspace.path.clone())
+    }
+
     pub fn target(&self, guest_id: &str) -> Result<(String, String), GuestError> {
         let records = self
             .records

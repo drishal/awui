@@ -354,7 +354,7 @@ impl LocalComputerHost {
     }
 
     fn session_summary(&self, mut row: Value) -> SessionSummary {
-        let title = bounded_text(row.get("title").and_then(Value::as_str).unwrap_or("New chat"), MAX_TITLE_CHARS);
+        let title = bounded_text(&awui_core::envelope::title_without_memory(row.get("title").and_then(Value::as_str).unwrap_or("New chat")), MAX_TITLE_CHARS);
         let id = row.get("id").and_then(Value::as_str).unwrap_or("").into();
         let harness_id = row.get("harnessId").and_then(Value::as_str).unwrap_or("").into();
         let workspace_id = row.get("workspaceId").and_then(Value::as_str).unwrap_or("").into();
@@ -382,7 +382,7 @@ impl LocalComputerHost {
         let workspace = self.adapter_workspace(real);
         self.folder_granted(&workspace).then_some(())?;
         let id = format!("{}:{}",adapter.id(),row.native_id);
-        let row = json!({"id":id,"harnessId":adapter.id(),"title":row.title,"updatedAt":row.updated_at.map(awui_harness::chats::iso_of),"status":"idle","workspaceId":workspace.id,"handover":self.state.handovers().has(&id)});
+        let row = json!({"id":id,"harnessId":adapter.id(),"title":awui_core::envelope::title_without_memory(&row.title),"updatedAt":row.updated_at.map(awui_harness::chats::iso_of),"status":"idle","workspaceId":workspace.id,"handover":self.state.handovers().has(&id)});
         Some((self.session_summary(row), workspace))
     }
 
@@ -407,6 +407,7 @@ impl LocalComputerHost {
             let folder = record.workspace.path.clone();
             move || adapter.history(Path::new(&folder), &native_id)
         }).await.map_err(|_|internal())?;
+        let history = awui_core::envelope::visible_items(history);
         if history.is_empty() && !record.adapter.replays_on_open() {
             return Err(refusal(ErrorCode::NotFound, "Session not found in this harness's own store"));
         }
@@ -439,7 +440,7 @@ impl LocalComputerHost {
         let items = tokio::task::spawn_blocking({
             let adapter=record.adapter.clone();let native_id=record.native_id.clone();
             move || adapter.history(Path::new(&folder), &native_id)
-        }).await.map_err(|_|internal())?;
+        }).await.map_err(|_|internal()).map(awui_core::envelope::visible_items)?;
         let mut raw = Self::read_snapshot(format!("read-only:{}",request.session_id), &record.workspace, &request.session_id, "idle");
         raw["title"] = items_title(&items);
         raw["items"] = json!(items);
@@ -729,7 +730,7 @@ fn page_items(value: Value, budget: usize, tail: bool) -> (Vec<Value>,bool) {
 
 
 fn items_title(items: &[Value]) -> Value {
-    items.iter().find(|item|item.get("kind").and_then(Value::as_str)==Some("user")).and_then(|item|item.get("text").and_then(Value::as_str)).map(|text|json!(bounded_text(text,MAX_TITLE_CHARS))).unwrap_or_else(||json!("New chat"))
+    items.iter().find(|item|item.get("kind").and_then(Value::as_str)==Some("user")).and_then(|item|item.get("text").and_then(Value::as_str)).map(|text|json!(bounded_text(&awui_core::envelope::visible_of_prompt(text),MAX_TITLE_CHARS))).unwrap_or_else(||json!("New chat"))
 }
 
 fn overview_event(event: &Value, host: &LocalComputerHost) -> Option<OverviewEvent> {
@@ -1151,7 +1152,7 @@ impl LocalHost for LocalComputerHost {
                 let adapter = record.adapter.clone();
                 let native_id = record.native_id.clone();
                 let folder = record.workspace.path.clone();
-                let items = tokio::task::spawn_blocking(move ||adapter.history(Path::new(&folder),&native_id)).await.map_err(|_|internal())?;
+                let items = tokio::task::spawn_blocking(move ||adapter.history(Path::new(&folder),&native_id)).await.map_err(|_|internal()).map(awui_core::envelope::visible_items)?;
                 if items.is_empty() && !record.adapter.replays_on_open() { return Err(refusal(ErrorCode::NotFound,"Session not found in this harness's own store")); }
                 let mut raw = Self::read_snapshot(format!("history:{session_id}"),&record.workspace,&session_id,"idle");
                 raw["title"]=items_title(&items);raw["items"]=json!(items);

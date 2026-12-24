@@ -20,6 +20,8 @@ pub type RenderEnvHook = Arc<dyn Fn(&str) -> Option<Vec<(String, String)>> + Sen
 pub type ChatOpenHook = Arc<dyn Fn(&str) + Send + Sync>;
 pub type ChatStructuralHook = Arc<dyn Fn(std::sync::Weak<Chat>) + Send + Sync>;
 pub type ChatSettledHook = Arc<dyn Fn(&Arc<Chat>) + Send + Sync>;
+/// Earlier notes for a prompt (the memory book's recallFor), never failing; "" when there are none.
+pub type ChatRecallHook = Arc<dyn Fn(&Chat, &str) -> String + Send + Sync>;
 pub type ChatLifecycleHook = Arc<dyn Fn(&Arc<Chat>, ChatLifecycle) + Send + Sync>;
 pub type DelegateHook = Arc<dyn Fn(&Arc<Chat>, DelegateRequest) + Send + Sync>;
 
@@ -235,6 +237,9 @@ struct State {
     /// The notice row a rejection wrote (its id and the harness's message), until the
     /// adapter's own error notice for it arrives and words it instead of adding a second row.
     rejection_notice: Option<(String, String)>,
+    /// The user item whose prompt carried recalled notes the agent still has in context;
+    /// None asks the next prompt for them. Cleared by a finished compaction or a cut that takes it.
+    recalled_in: Option<String>,
 }
 
 #[derive(Debug)]
@@ -302,6 +307,12 @@ pub struct Chat {
     seen_fallback: Mutex<Option<String>>,
     /// Registry for lifecycle callbacks; the reference itself remains a Weak link.
     registry: Option<std::sync::Weak<Chats>>,
+    /// Earlier notes for a prompt, installed by the server when memory is wired.
+    recall: Option<ChatRecallHook>,
+    /// True when a Board room owns this chat (hidden from ordinary routes, never recalls).
+    owned: std::sync::atomic::AtomicBool,
+    /// True when the server opened this chat for its own work (a briefing or PR writer).
+    purpose: std::sync::atomic::AtomicBool,
 }
 
 pub struct HandoffClaim<'a>(&'a Chat);
@@ -404,10 +415,20 @@ fn is_denial(request: &Value, answer: &Value) -> bool {
     }
 }
 
-/// What a chat is called until its harness names it: the opening of its first prompt.
+/// What a chat is called until its harness names it: the opening of its first prompt, without recalled notes.
 fn first_user_text(items: &[Value]) -> String {
     items.iter().find(|item| item["kind"] == "user").and_then(|item| item["text"].as_str())
-        .map(|text| crate::history::cut_utf16(text, 80)).unwrap_or_default()
+        .map(|text| crate::history::cut_utf16(awui_core::envelope::visible_of_prompt(text).as_str(), 80)).unwrap_or_default()
+}
+
+/// `/^\/[\w:-]+(?:\s|$)/`: a slash command opens the line and never recalls.
+fn is_slash_command(words: &str) -> bool {
+    let Some(rest) = words.strip_prefix('/') else { return false };
+    let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
+    if end == 0 { return false; }
+    let name = &rest[..end];
+    if !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == ':') { return false; }
+    rest[end..].is_empty() || rest[end..].starts_with(|c: char| c.is_whitespace())
 }
 
 /// A stored call can still say its job is running, but the job died with the harness process that ran it.
@@ -803,7 +824,8 @@ impl Chat {
                 return;
             }
             if state.title.is_empty() {
-                state.title = text
+                let visible = awui_core::envelope::visible_of_prompt(text);
+                state.title = visible
                     .lines()
                     .next()
                     .unwrap_or("")
@@ -839,6 +861,7 @@ impl Chat {
         // now, not on the next reload (the reference notes the chat on every user message).
         self.announce_row();
         // The prompt is recorded here. The harness may replay it later into the turn it opens.
+        let sent = self.with_recall(text);
         let user_item = {
             let Ok(mut state) = self.state.lock() else {
                 return;
@@ -851,7 +874,7 @@ impl Chat {
             // send() owns this prompt's arrival. The harness's echo is its own user item and is
             // not filtered: the first prompt may arrive only this way, and a same-text later
             // turn must still appear. When images arrived, the echo keeps them on that item.
-            state.expected_echo = Some((id.clone(), text.to_string()));
+            state.expected_echo = Some((id.clone(), sent.clone()));
             let mut item = serde_json::json!({
                 "kind": "user",
                 "id": id,
@@ -869,9 +892,17 @@ impl Chat {
             item
         };
         self.push_item(user_item.clone());
-        self.publish(serde_json::json!({ "type": "item", "item": user_item }));
+        self.publish(serde_json::json!({ "type": "item", "item": user_item.clone() }));
+        if let Some(id) = user_item.get("id").and_then(Value::as_str) {
+            let at = user_item.get("at").and_then(Value::as_i64);
+            let notice = {
+                let Ok(mut state) = self.state.lock() else { return };
+                self.note_recall_into(&mut state, id, &sent, at)
+            };
+            if let Some(row) = notice { self.publish(json!({ "type": "item", "item": row })); }
+        }
         // A slash command is a turn of the chat's own, not work the harness ran.
-        let command = text.trim_start().starts_with('/');
+        let command = sent.trim_start().starts_with('/');
         self.tie_checkpoint(text, command);
         let title = self.title();
         let session_id = self.session_id();
@@ -885,7 +916,7 @@ impl Chat {
         // every message to answer, and nothing has changed since the last run ended: not before a prompt.
         let known = matches!(self.harness_id.as_str(), "pi" | "awui") && self.state.lock().is_ok_and(|state| state.context.is_some());
         if !known { self.refresh_context(); }
-        blocking(|| self.live.prompt_with_images(text.to_string(), source, images));
+        blocking(|| self.live.prompt_with_images(sent, source, images));
     }
 
     /// Replace the prompt at `turn` (1-based among the user's prompts) and everything after it, in the
@@ -915,6 +946,11 @@ impl Chat {
         let mut kept = Vec::new();
         if let Ok(mut state) = self.state.lock() {
             kept = state.items.split_off(cut);
+            if let Some(recalled) = &state.recalled_in
+                && !state.items.iter().any(|item| item["id"].as_str() == Some(recalled.as_str()))
+            {
+                state.recalled_in = None;
+            }
             state.stream_item = None;
             state.expected_echo = None;
             state.disposed_reason = None;
@@ -926,8 +962,9 @@ impl Chat {
             self.send_with_images(text, images);
             return Ok(());
         }
-        let request = (!images.is_empty()).then(|| self.expect_images(text, &images, false));
-        if blocking(|| self.live.rewind(turn, text.to_string(), images)) { return Ok(()); }
+        let sent = self.with_recall(text);
+        let request = (!images.is_empty()).then(|| self.expect_images(&sent, &images, false));
+        if blocking(|| self.live.rewind(turn, sent.clone(), images)) { return Ok(()); }
         if let Some(request) = request { self.drop_images(&request); }
         // The harness kept its history: show that again, with whatever it said about the refusal after it.
         if let Ok(mut state) = self.state.lock() {
@@ -1503,6 +1540,12 @@ impl Chat {
     pub fn is_hidden(&self) -> bool {
         self.hidden.load(std::sync::atomic::Ordering::Relaxed)
     }
+    /// Mark this chat as a Board room's own (never recalls from the shared book).
+    pub fn mark_owned(&self) { self.owned.store(true, std::sync::atomic::Ordering::Relaxed); }
+    pub fn is_owned(&self) -> bool { self.owned.load(std::sync::atomic::Ordering::Relaxed) }
+    /// Mark this chat as the server's own writer (a briefing or PR writer; never recalls).
+    pub fn mark_purpose(&self) { self.purpose.store(true, std::sync::atomic::Ordering::Relaxed); }
+    pub fn has_purpose(&self) -> bool { self.purpose.load(std::sync::atomic::Ordering::Relaxed) }
 
 
     /// Mark this chat as a side question asked beside another: hidden from every list, and
@@ -1562,18 +1605,72 @@ impl Chat {
         Ok(())
     }
 
+    /// Show what a prompt brought from the memory book, as pi-book's own recall row is shown:
+    /// sets the chat's recalled marker to the prompt's item and appends the notice row.
+    fn note_recall_into(&self, state: &mut State, user_id: &str, sent: &str, at: Option<i64>) -> Option<Value> {
+        let block = awui_core::envelope::memory_block_of(sent)?;
+        let (title, text, detail, markdown) = crate::history::extension_message(None, Some(&Value::String(block)))?;
+        state.recalled_in = Some(user_id.to_string());
+        // Named by its prompt: a reload draws the same row, and no counted id is taken from the harness's own.
+        let mut row = json!({ "kind": "notice", "id": format!("{user_id}-memory"), "level": "info", "title": title, "text": text, "detail": detail });
+        if markdown { row["detailFormat"] = json!("markdown"); }
+        if let Some(at) = at { row["at"] = json!(at); }
+        state.items.push(row.clone());
+        Some(row)
+    }
+
+    /// The prompt with the earlier notes it should carry: once, then again after a compaction or
+    /// a cut took them away. Never for a slash command, for work the server does itself, or
+    /// beside another chat that has them already.
+    fn with_recall(&self, text: &str) -> String {
+        let Some(recall) = &self.recall else { return text.to_string() };
+        if self.state.lock().ok().and_then(|state| state.recalled_in.clone()).is_some() { return text.to_string(); }
+        if self.is_owned() || self.side_id().is_some() || self.has_purpose() || self.is_hidden() { return text.to_string(); }
+        let visible = awui_core::envelope::visible_of_envelope(text);
+        let words = visible.trim();
+        if words.is_empty() || is_slash_command(words) { return text.to_string(); }
+        let block = recall(self, words);
+        if block.is_empty() { text.to_string() } else { format!("{text}\n\n{block}") }
+    }
+
     /// Fill a new chat with a previous transcript: the fork's session starts where
     /// the old one was at that turn, never with its abandoned branch.
     pub fn seed(&self, mut items: Vec<Value>) {
         if !self.capabilities.jobs_survive_restart { stop_loaded_jobs(&mut items); }
         if let Ok(mut state) = self.state.lock() {
-            state.next_item = items.len() as u64;
-            state.title = first_user_text(&items);
-            let newest = items.iter().filter_map(|item| {
+            let mut loaded: Vec<Value> = Vec::new();
+            state.recalled_in = None;
+            for mut item in items.drain(..) {
+                let mut notice = None;
+                if item["kind"] == "user" {
+                    let raw = item["text"].as_str().unwrap_or("").to_string();
+                    let visible = awui_core::envelope::visible_of_prompt(&raw);
+                    if let Some(fields) = item.as_object_mut() { fields.insert("text".into(), Value::String(visible)); }
+                    if let Some(id) = item["id"].as_str().map(str::to_string) {
+                        // note_recall pushes into state.items; collect first, then assemble.
+                        if let Some(block) = awui_core::envelope::memory_block_of(&raw) {
+                            let at = item["at"].as_i64();
+                            if let Some((title, text, detail, markdown)) = crate::history::extension_message(None, Some(&Value::String(block))) {
+                                state.recalled_in = Some(id.clone());
+                                let mut row = json!({ "kind": "notice", "id": format!("{id}-memory"), "level": "info", "title": title, "text": text, "detail": detail });
+                                if markdown { row["detailFormat"] = json!("markdown"); }
+                                if let Some(at) = at { row["at"] = json!(at); }
+                                notice = Some(row);
+                            }
+                        }
+                    }
+                }
+                loaded.push(item);
+                if let Some(row) = notice { loaded.push(row); }
+            }
+            state.next_item = loaded.len() as u64;
+            let fallback = first_user_text(&loaded);
+            state.title = fallback;
+            let newest = loaded.iter().filter_map(|item| {
                 item.get("at").and_then(Value::as_i64).or_else(|| item.get("endedAt").and_then(Value::as_i64))
             }).max().filter(|at| *at > 0);
             if let Some(at) = newest { state.last_activity = at; }
-            state.items = items;
+            state.items = loaded;
         }
         self.sync_checkpoint_turns();
     }
@@ -1581,7 +1678,8 @@ impl Chat {
     /// The name the harness keeps for a reopened session, over the first prompt `seed` fell back to.
     fn name_from_store(&self, title: Option<String>) {
         let Some(title) = title.filter(|title| !title.trim().is_empty()) else { return };
-        if let Ok(mut state) = self.state.lock() { state.title = title; }
+        let visible = awui_core::envelope::title_without_memory(&awui_core::envelope::visible_of_envelope(&title));
+        if let Ok(mut state) = self.state.lock() { state.title = visible; }
     }
 
     /// The transcript a harness replayed while it opened, put above whatever was said since.
@@ -1592,11 +1690,32 @@ impl Chat {
             // Only a chat opened without a stored transcript takes a replay; a second one is the same record.
             if !std::mem::take(&mut state.awaiting_replay) { return; }
             let fallback = first_user_text(&state.items);
-            state.next_item += items.len() as u64;
-            if state.title.is_empty() || state.title == fallback { state.title = first_user_text(&items); }
-            let shift = items.len();
-            items.append(&mut state.items);
-            state.items = items;
+            let mut loaded: Vec<Value> = Vec::new();
+            for mut item in items.drain(..) {
+                let mut notice = None;
+                if item["kind"] == "user" {
+                    let raw = item["text"].as_str().unwrap_or("").to_string();
+                    let visible = awui_core::envelope::visible_of_prompt(&raw);
+                    if let Some(fields) = item.as_object_mut() { fields.insert("text".into(), Value::String(visible)); }
+                    if let Some(id) = item["id"].as_str().map(str::to_string)
+                        && let Some(block) = awui_core::envelope::memory_block_of(&raw)
+                        && let Some((title, text, detail, markdown)) = crate::history::extension_message(None, Some(&Value::String(block)))
+                    {
+                        state.recalled_in = Some(id.clone());
+                        let mut row = json!({ "kind": "notice", "id": format!("{id}-memory"), "level": "info", "title": title, "text": text, "detail": detail });
+                        if markdown { row["detailFormat"] = json!("markdown"); }
+                        if let Some(at) = item["at"].as_i64() { row["at"] = json!(at); }
+                        notice = Some(row);
+                    }
+                }
+                loaded.push(item);
+                if let Some(row) = notice { loaded.push(row); }
+            }
+            state.next_item += loaded.len() as u64;
+            if state.title.is_empty() || state.title == fallback { state.title = first_user_text(&loaded); }
+            let shift = loaded.len();
+            loaded.append(&mut state.items);
+            state.items = loaded;
             if let Some(at) = state.stream_item.as_mut() { *at += shift; }
         }
         self.sync_checkpoint_turns();
@@ -1853,7 +1972,7 @@ impl Chat {
                 mut images,
                 interjected,
             } => {
-                let (item, finished, tied) = {
+                let (item, finished, tied, notice) = {
                     let Ok(mut state) = self.state.lock() else { return };
                     // The opening echo can arrive after a tool or assistant frame. Merge it
                     // into the original row without interrupting the answer now on screen.
@@ -1886,12 +2005,14 @@ impl Chat {
                         let entry = state.steer_images.remove(at);
                         if images.is_empty() { images = entry.images; }
                     }
+                    let visible = awui_core::envelope::visible_of_prompt(&text);
                     let mut item = if let Some(at) = existing {
                         state.items[at].clone()
                     } else {
                         state.next_item += 1;
-                        json!({ "kind": "user", "id": item_id(&chat_id, state.next_item), "text": text, "at": now_ms() })
+                        json!({ "kind": "user", "id": item_id(&chat_id, state.next_item), "text": visible, "at": now_ms() })
                     };
+                    item["text"] = json!(visible);
                     if existing.is_none() && let Some(id) = state.links.take(&text, interjected) {
                         item["queueId"] = json!(id);
                     }
@@ -1901,7 +2022,8 @@ impl Chat {
                     if let Some(source) = source { item["source"] = json!(source); }
                     if let Some(at) = existing { state.items[at] = item.clone(); }
                     else { state.items.push(item.clone()); }
-                    (item, finished, existing.is_some())
+                    let notice = item["id"].as_str().and_then(|id| self.note_recall_into(&mut state, id, &text, item["at"].as_i64()));
+                    (item, finished, existing.is_some(), notice)
                 };
                 if let Some(finished) = finished {
                     self.publish(json!({ "type": "item", "item": finished }));
@@ -1909,6 +2031,7 @@ impl Chat {
                 let arrived = !tied;
                 let text = item["text"].as_str().unwrap_or_default().to_string();
                 self.publish(json!({ "type": "item", "item": item }));
+                if let Some(row) = notice { self.publish(json!({ "type": "item", "item": row })); }
                 // A steered, queued or replacing prompt becomes a turn only now: its snapshot belongs to it.
                 if arrived { self.tie_checkpoint(&text, text.trim_start().starts_with('/')); }
             }
@@ -2450,11 +2573,13 @@ impl Chat {
             }
             HarnessEvent::History { items } => self.load_replay(items),
             HarnessEvent::Title { title } => {
+                let visible = awui_core::envelope::title_without_memory(&awui_core::envelope::visible_of_envelope(&title));
+                if visible.contains(awui_core::envelope::ENVELOPE_BEGIN) { return; }
                 if let Ok(mut state) = self.state.lock() {
-                    state.title = title.clone();
+                    state.title = visible.clone();
                 }
                 let session_id = self.session_id();
-                self.publish(json!({ "type": "title", "title": title, "sessionId": session_id }));
+                self.publish(json!({ "type": "title", "title": visible, "sessionId": session_id }));
                 self.changed();
             }
             HarnessEvent::Session { native_id } => {
@@ -2509,6 +2634,8 @@ impl Chat {
                     } else if state.status == Status::Compacting {
                         state.status = if state.ran_before_compact { Status::Running } else { Status::Idle };
                         state.ran_before_compact = false;
+                        // The summary may have dropped the notes: the next prompt brings them again.
+                        state.recalled_in = None;
                         restored = Some(state.status);
                     }
                 }
@@ -3134,6 +3261,7 @@ pub struct Chats {
     structural_hook: Mutex<Option<ChatStructuralHook>>,
     lifecycle_hook: Mutex<Option<ChatLifecycleHook>>,
     settled_hook: std::sync::OnceLock<ChatSettledHook>,
+    recall_hook: std::sync::OnceLock<ChatRecallHook>,
 }
 
 /// The metadata-only overview stream and its replay window: one per server, shared by
@@ -3181,6 +3309,7 @@ impl Chats {
             structural_hook: Mutex::new(None),
             lifecycle_hook: Mutex::new(None),
             settled_hook: std::sync::OnceLock::new(),
+            recall_hook: std::sync::OnceLock::new(),
         }
     }
 
@@ -3247,6 +3376,8 @@ impl Chats {
     pub fn set_settled_hook(&self, hook: ChatSettledHook) {
         let _ = self.settled_hook.set(hook);
     }
+    /// Earlier notes for a prompt; installed once by the server when memory is wired.
+    pub fn set_recall_hook(&self, hook: ChatRecallHook) { let _ = self.recall_hook.set(hook); }
 
     /// Bind the exact reserved token to the registry's own chat id after registration.
 
@@ -3382,6 +3513,9 @@ impl Chats {
             registry: self.self_ref.get().cloned(),
             fallback_handoff: Mutex::new(false),
             seen_fallback: Mutex::new(None),
+            recall: self.recall_hook.get().cloned(),
+            owned: std::sync::atomic::AtomicBool::new(false),
+            purpose: std::sync::atomic::AtomicBool::new(false),
             checkpoints: checkpoints.clone(),
             refreshed: std::sync::atomic::AtomicBool::new(false),
             viewers_said: std::sync::atomic::AtomicUsize::new(0),
@@ -3436,6 +3570,7 @@ impl Chats {
                 stopped: false,
                 rejected: false,
                 rejection_notice: None,
+                recalled_in: None,
             }),
             log: Mutex::new(Log {
                 frames: std::collections::VecDeque::new(),
