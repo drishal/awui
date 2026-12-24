@@ -371,6 +371,11 @@ fn reason_line(text: &str) -> String {
     if bounded.is_empty() { "The run failed".into() } else { bounded }
 }
 
+/// A successful compaction's wording: a lasting boundary in the thread, not a disposable notice (`turns.ts` `isCompactionNotice`).
+pub(crate) fn is_compaction(level: &str, text: &str) -> bool {
+    level == "info" && matches!(text, "Compacted conversation" | "Compacted conversation automatically" | "Earlier conversation was compacted")
+}
+
 fn turn_ending(rest: &[ChatItem], last: bool, status: ChatStatus) -> Option<TurnEnding> {
     for item in rest.iter().rev() {
         match item {
@@ -441,6 +446,16 @@ pub fn build_turns(items: Vec<ChatItem>, status: ChatStatus, run_started_at: Opt
         current.push(item);
     }
     if !current.is_empty() { groups.push(current); }
+    // A compaction in the middle of a turn keeps that turn's calls without their prompt. Its divider is a group of its
+    // own, so the calls under it fold like any turn's and the divider stays in sight.
+    if let Some(first) = groups.first_mut()
+        && let Some(kept) = first.iter().position(|item| !matches!(item, ChatItem::Notice(_)))
+        && !matches!(first[kept], ChatItem::User(_))
+        && first[..kept].iter().any(|item| matches!(item, ChatItem::Notice(notice) if is_compaction(&notice.level, &notice.text)))
+    {
+        let work = first.split_off(kept);
+        groups.insert(1, work);
+    }
 
     let busy = matches!(status, ChatStatus::Running | ChatStatus::Stopping | ChatStatus::Compacting);
     let group_count = groups.len();

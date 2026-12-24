@@ -16,7 +16,9 @@ import {
   countParts,
   countSummary,
   formatDuration,
+  isCompactionNotice,
   isEmojiOnly,
+  isPreamble,
   latestThought,
   modelName,
   modelSwitches,
@@ -380,18 +382,13 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
   );
 });
 
-/** A successful compaction is a lasting boundary in the thread, not a disposable notice. */
-function isCompactionNotice(item: NoticeItem): boolean {
-  return item.level === "info" && /^(?:Compacted conversation(?: automatically)?|Earlier conversation was compacted)$/.test(item.text);
-}
-
 function CompactionDivider({ item }: { item: NoticeItem }) {
   const title = item.text.startsWith("Earlier") ? "Earlier conversation compacted" : item.text;
   return (
     <div className="compaction-marker" role="separator" aria-label={title} data-testid="compaction-marker">
       <IconArchive size={14} />
       <span className="compaction-title">{title}</span>
-      <span className="compaction-detail">A summary continues below</span>
+      <span className="compaction-detail">The agent continued from a summary</span>
     </div>
   );
 }
@@ -1186,7 +1183,7 @@ function ProcessFold({
   const duration =
     turn.startedAt !== undefined ? formatDuration((turn.live ? now : (turn.endedAt ?? turn.startedAt)) - turn.startedAt) : null;
   const leading = place === undefined || place === "first";
-  const compacted = items.some((item) => item.kind === "notice" && isCompactionNotice(item));
+  const compacted = items.some((item) => isCompactionNotice(item));
   const label = live ? <PhaseLabel phase={phase} /> : leading ? (duration ? `Worked for ${duration}` : "Worked") : null;
   const answerThinking = answerAt >= 0 && turn.answer?.thinking ? turn.answer : null;
   // The pill is for a folded fold: a one-call card is open, and its own thought row is in the body.
@@ -1577,8 +1574,8 @@ const TurnView = memo(function TurnView({
   const [timingOpen, setTimingOpen] = useState(false);
   const openTiming = () => setTimingOpen(true);
   const timingDialog = timingOpen ? <TurnTiming turn={turn} workspace={workspace} onClose={() => setTimingOpen(false)} /> : null;
-  if (!turn.prompt) {
-    // What comes before any prompt (startup notices, or what a compaction kept): plain rows, no fold, and the
+  if (isPreamble(turn)) {
+    // What comes before any prompt (startup notices, a compaction's divider): plain rows, no fold, and the
     // reply among them in its place (buildTurns takes it out of the process, so it is drawn here or not at all).
     return (
       <section className="turn turn-preamble">
@@ -1595,7 +1592,7 @@ const TurnView = memo(function TurnView({
   }
   return (
     <section className="turn" id={`turn-${turn.id}`} data-turn-id={turn.id} data-testid="turn">
-      <UserPrompt item={turn.prompt} through={turn.through} canBranch={canBranch} hasCheckpoint={hasCheckpoint} actions={promptActions} />
+      {turn.prompt ? <UserPrompt item={turn.prompt} through={turn.through} canBranch={canBranch} hasCheckpoint={hasCheckpoint} actions={promptActions} /> : null}
       <TurnBody turn={turn} open={open} onToggle={onToggle} workspace={workspace} canFork={canFork} onFork={onFork} canRestore={canRestore} onRestore={onRestore} onImplement={onImplement} onTiming={openTiming} canRetryTurn={canRetryTurn} onRetryTurn={onRetryTurn} {...(opinions ? { opinions } : {})} {...(nameOfHarness ? { nameOfHarness } : {})} {...(onOpinion ? { onOpinion } : {})} {...(onSideThread ? { onSideThread } : {})} {...(onOpenOpinion ? { onOpenOpinion } : {})} {...(onReview ? { onReview } : {})} />
       {timingDialog}
     </section>

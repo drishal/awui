@@ -135,7 +135,7 @@ import { ThemeSwatch } from "./components/ThemeSwatch.js";
 import { CONTINUE_TEXT, limitStop } from "../shared/limit-stop.js";
 import { plainTitle } from "./plain-title.js";
 import { agentStatusText } from "./agent-status.js";
-import { ago } from "./turns.js";
+import { ago, hasConversation } from "./turns.js";
 import { noticeText } from "./notice-name.js";
 import { ContextPanel } from "./components/lazy-context-panel.js";
 import { setStatusPlace, useDockContents, useDockSlot, useLiveIsland, useStatusInPanel } from "./status-place.js";
@@ -2516,8 +2516,8 @@ export function App() {
         run: () => setTimelineOpen(true),
       });
       // The chat on screen has a find of its own, and its key was the one binding no palette row named.
-      items.push({ id: "find", section: "Chat", label: "Find in this chat", hint: shortcutHint("find"), keys: true, keywords: "search conversation transcript", disabled: hasPrompt ? undefined : "Nothing to find yet", run: () => setFindAsk({ query: "", nonce: Date.now(), sessionId: chat.sessionId ?? "", chatId: chat.chatId }) });
-      items.push({ id: "export", section: "Chat", label: "Export as Markdown", disabled: hasPrompt ? undefined : "Nothing to export yet", run: exportChat });
+      items.push({ id: "find", section: "Chat", label: "Find in this chat", hint: shortcutHint("find"), keys: true, keywords: "search conversation transcript", disabled: hasTurns ? undefined : "Nothing to find yet", run: () => setFindAsk({ query: "", nonce: Date.now(), sessionId: chat.sessionId ?? "", chatId: chat.chatId }) });
+      items.push({ id: "export", section: "Chat", label: "Export as Markdown", disabled: hasTurns ? undefined : "Nothing to export yet", run: exportChat });
       items.push({ id: "close", section: "Chat", label: isBusy(chat.status) ? "Stop and close chat" : "Close chat", run: () => void closeChat() });
     }
     items.push({
@@ -2927,7 +2927,7 @@ export function App() {
   const chatStatusLine = chat
     ? overview.sessions.find((x) => (chat.sessionId !== null && x.id === chat.sessionId) || x.liveChatId === chat.chatId)?.agentStatus
     : undefined;
-  const hasPrompt = chat ? chat.items.some((i) => i.kind === "user") : false;
+  const hasTurns = chat ? hasConversation(chat.items) : false;
   /** The chat being opened names the header until it is shown. */
   const heading = splash && !splash.leaving ? splash.target : null;
   // The app's name is the sidebar's. The header names the open chat, a chosen folder, or the new chat
@@ -3388,7 +3388,7 @@ export function App() {
                             </li>
                           ) : null}
                           <li role="none">
-                            <button type="button" role="menuitem" disabled={!hasPrompt} onClick={exportChat}>
+                            <button type="button" role="menuitem" disabled={!hasTurns} onClick={exportChat}>
                               Export as Markdown
                             </button>
                           </li>
@@ -3515,7 +3515,7 @@ export function App() {
                 }}
               />
               </GuardedSuspense>
-            ) : chat && !hasPrompt && !holding ? (
+            ) : chat && !hasTurns && !holding ? (
               <div className="hero">
                 <div className="hero-inner">
                   {chat.items.length > 0 ? (

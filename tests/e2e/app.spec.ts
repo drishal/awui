@@ -884,13 +884,34 @@ test("compaction has a live row and a lasting boundary after it finishes", async
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
   const marker = page.getByTestId("compaction-marker");
   await expect(marker).toContainText("Compacted conversation");
-  await expect(marker).toContainText("A summary continues below");
+  await expect(marker).toContainText("The agent continued from a summary");
   await expect(marker.getByRole("button", { name: "Dismiss notice" })).toHaveCount(0);
   await expect(panel.getByTestId("compacting-context")).toHaveCount(0);
   await page.getByTestId("context-ring").click();
   await page.reload();
-  await expect(page.getByTestId("compaction-marker")).toContainText("A summary continues below");
+  await expect(page.getByTestId("compaction-marker")).toContainText("The agent continued from a summary");
   await expect(page.getByTestId("compaction-live")).toHaveCount(0);
+});
+
+test("a chat reopened after a mid-run compaction folds the calls it kept", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "midcompact toolchain");
+  await expect(page.getByTestId("answer").last()).toContainText("Echo: midcompact toolchain");
+  await page.getByRole("button", { name: "Chat actions" }).click();
+  await page.getByRole("menuitem", { name: "Close chat" }).click();
+  await page.locator(".session", { hasText: "midcompact toolchain" }).click();
+  const marker = page.getByTestId("compaction-marker");
+  await expect(marker).toContainText("Earlier conversation compacted");
+  const fold = page.getByTestId("process-toggle");
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(".process-body").getByRole("button")).toHaveCount(0);
+  await expect(page.getByTestId("answer")).toBeVisible();
+  const [above, below] = await Promise.all([marker.boundingBox(), fold.boundingBox()]);
+  expect(above!.y + above!.height).toBeLessThanOrEqual(below!.y);
+  await fold.click();
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(".process-body").getByRole("button").first()).toBeVisible();
 });
 
 test("a folded run keeps a mid-run compaction visible", async ({ page }) => {
@@ -905,7 +926,7 @@ test("a folded run keeps a mid-run compaction visible", async ({ page }) => {
   await fold.click();
   const marker = page.getByTestId("compaction-marker");
   await expect(marker).toContainText("Compacted conversation automatically");
-  await expect(marker).toContainText("A summary continues below");
+  await expect(marker).toContainText("The agent continued from a summary");
   await fold.click();
   await expect(fold.getByTestId("compact-fold")).toHaveText("Compacted");
   await expect(page.getByTestId("answer").last()).toContainText("Echo: midcompact please");

@@ -18,7 +18,7 @@ import { harnessColor } from "../harness-colors.js";
 import { IconSearch, IconSwap, IconX, Spinner } from "../icons.js";
 import { sentAttachments } from "../images.js";
 import { isWorking } from "../session-groups.js";
-import { ago } from "../turns.js";
+import { ago, hasConversation } from "../turns.js";
 import type { DictationProps } from "./Dictation.js";
 import { Composer } from "./Composer.js";
 import { Conversation } from "./Conversation.js";
@@ -177,7 +177,7 @@ export function SidePane({
   };
 
   const harness = chat ? harnesses.find((h) => h.id === chat.harnessId) : undefined;
-  const hasPrompt = chat ? chat.items.some((i) => i.kind === "user") : false;
+  const hasTurns = chat ? hasConversation(chat.items) : false;
   // In place (Hermes, Pi and omp through /rewind-to): Edit and Retry work here. Otherwise the main pane branches.
   const inPlace = chat?.capabilities.supportsRewind ?? false;
   const rewind = async (through: number, images: Awaited<ReturnType<typeof sentAttachments>>, text: string): Promise<boolean> => {
@@ -258,7 +258,7 @@ export function SidePane({
           <Picker overview={overview} harnesses={harnesses} taken={main} onPick={(s) => void pick(s)} />
         ) : (
           <>
-            {hasPrompt ? (
+            {hasTurns ? (
               <Conversation
                 chatId={chat.chatId}
                 items={chat.items}

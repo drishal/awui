@@ -31,8 +31,9 @@ fn level_icon(notice: &Notice) -> crate::icons::Glyph {
 
 /// A settled compaction: the lasting boundary with its archive mark, title and quiet detail
 /// (`.compaction-marker`), drawn where the notice stands — in the fold's body, or plain in a
-/// preamble. Never dismissible: it is history, not a notice.
-pub(super) fn compaction_divider(s: &State, notice: &Notice) -> El {
+/// preamble. Never dismissible: it is history, not a notice. In a card (`in_card`) it takes the rows' 10/12
+/// gutter and leaves the rules to the card, which already draws one between rows.
+pub(super) fn compaction_divider(s: &State, notice: &Notice, in_card: bool) -> El {
     let th = &s.theme;
     let small = appearance_ui::scale_text(theme::small(), s.appearance.text_scale);
     let title = text(awui_view::fold::compaction_title(notice)).key("title").font(appearance_ui::scale_text(rune::TextStyle::new(13.0, 600.0).lh(19.5), s.appearance.text_scale)).color(th.text_2);
@@ -53,17 +54,17 @@ pub(super) fn compaction_divider(s: &State, notice: &Notice) -> El {
             .key("marker")
             .w_full()
             .py(8.0)
-            .gap(8.0)
+            .gap(if in_card { 10.0 } else { 8.0 }) // in a card the words stand in the rows' column
             .center_y()
             .child(mark)
             .child(title)
             .child(detail.wrap().min_w(0.0).grow(1.0))
     };
-    col()
-        .key(format!("compaction-{}", notice.id))
-        .w_full()
-        .role("separator")
-        .label(awui_view::fold::compaction_title(notice))
+    let divider = col().key(format!("compaction-{}", notice.id)).w_full().role("separator").label(awui_view::fold::compaction_title(notice));
+    if in_card {
+        return divider.child(marker.pl(10.0).pr(12.0));
+    }
+    divider
         .child(el().key("rule-top").w_full().h(1.0).fill(th.hairline_strong()))
         .child(marker)
         .child(el().key("rule-bottom").w_full().h(1.0).fill(th.hairline()))
@@ -136,7 +137,7 @@ fn link_word(s: &State, key: &str, word: &str, label: &str, on_press: impl Fn(&m
 /// row runs the chat column's width like the web's.
 pub(super) fn notice_row(s: &State, notice: &Notice, in_fold: bool) -> El {
     if awui_view::fold::is_compaction_notice(notice) {
-        return compaction_divider(s, notice);
+        return compaction_divider(s, notice, in_fold);
     }
     if dismissed(s, notice) {
         return el().key(format!("notice-off-{}", notice.id)).w_full().h(0.0);

@@ -14,12 +14,18 @@ use super::request::{settled_row, waiting_row};
 use super::thought::thought_row;
 use super::tool::tool_row;
 
+/// What stands before any prompt without a call of its own (`turns.ts` `isPreamble`).
+fn is_preamble(t: &Turn) -> bool {
+    t.prompt.is_empty() && !t.process.iter().chain(&t.work_after).any(|work| work.steps.iter().any(|step| matches!(step, Step::Tool(_) | Step::Agents { .. })))
+}
+
 /// The run's card: one head ("Worked for 1s · Used 8 tools"), a chevron that turns with the body's
 /// spring, and when open one row per call, edge to edge, divided by hairlines.
 pub(super) fn process_card(s: &State, t: &Turn, p: &Process) -> El {
-    if t.prompt.is_empty() {
-        // A preamble (what stands before any prompt: startup notices, or what a compaction kept)
-        // draws its items plain, no fold and no head (`Conversation.tsx` `turn-preamble`).
+    if is_preamble(t) {
+        // A preamble (what stands before any prompt: startup notices, or a compaction's divider)
+        // draws its items plain, no fold and no head. Calls a compaction
+        // kept without their prompt fold like any turn's.
         let mut plain = col().key(format!("proc-{}", p.id)).w_full().growth(crate::fold_give::growth(s));
         for (i, step) in p.steps.iter().enumerate() {
             plain = plain.child(crate::fold_give::riding(s, step_row(s, t, p, i, step, false)));
@@ -679,6 +685,8 @@ fn step_body(s: &State, t: &Turn, p: &Process, step: &Step, single: bool) -> El 
         // fold (it cannot today) still reads as a reply, never as a thought.
         Step::Reply { id, text, streaming } => interim_reply(s, id, text, *streaming),
         Step::Text { id, text } => process_text(s, id, text),
+        // A divider alone above the thread keeps the column's edge; in a card it takes the rows' gutter.
+        Step::Notice(notice) if awui_view::fold::is_compaction_notice(notice) => super::notice::compaction_divider(s, notice, !is_preamble(t)),
         Step::Notice(notice) => notice_row(s, notice, true),
     }
 }

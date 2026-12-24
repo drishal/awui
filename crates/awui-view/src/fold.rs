@@ -67,6 +67,14 @@ pub fn fold(snapshot: &Value) -> Folded {
     if start < items.len().min(MAX_ITEMS) {
         groups.push(&items[start..items.len().min(MAX_ITEMS)]);
     }
+    // A compaction's divider is a group of its own above the calls it kept, as `turns::build_turns` splits them.
+    if let Some(&first) = groups.first()
+        && let Some(kept) = first.iter().position(|item| kind_of(item) != "notice")
+        && kind_of(&first[kept]) != "user"
+        && first[..kept].iter().any(|item| is_compaction_notice(&notice_of(item)))
+    {
+        groups.splice(..1, [&first[..kept], &first[kept..]]);
+    }
 
     let (source, whole, typed) = web_turns(snapshot, items);
     let switches: HashMap<String, String> = turns::model_switches(&source).0.into_iter().collect();
@@ -320,15 +328,12 @@ fn notice_of(item: &Value) -> Notice {
 }
 
 /// What the divider's second span says (`Conversation.tsx` `CompactionDivider`).
-pub const COMPACTION_DETAIL: &str = "A summary continues below";
+pub const COMPACTION_DETAIL: &str = "The agent continued from a summary";
 
 /// A successful compaction is a lasting boundary in the thread, not a disposable notice
 /// (`Conversation.tsx` `isCompactionNotice`): an info notice in the compaction wording.
 pub fn is_compaction_notice(notice: &Notice) -> bool {
-    notice.level == "info"
-        && (notice.text == "Compacted conversation"
-            || notice.text == "Compacted conversation automatically"
-            || notice.text == "Earlier conversation was compacted")
+    crate::turns::is_compaction(&notice.level, &notice.text)
 }
 
 /// The divider's title: a kept summary's marker reads as the boundary it is.

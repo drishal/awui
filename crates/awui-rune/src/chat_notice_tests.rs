@@ -64,13 +64,31 @@ fn the_preamble_compaction_is_the_divider_and_never_a_dismissible_row() {
     let divider = rect(&rt, "compaction-n-pre").expect("the preamble compaction draws as the divider, no fold to open");
     assert!(divider[3] > 20.0, "the marker has its bound and hairlines: {}", divider[3]);
     assert!(has_text(&rt, "Earlier conversation compacted"), "its title is the boundary's, not the kept marker's text");
-    assert!(has_text(&rt, "A summary continues below"));
+    assert!(has_text(&rt, "The agent continued from a summary"));
     let answer = rect(&rt, "ans-u1").expect("the answer draws below");
     assert!(divider[1] + divider[3] <= answer[1] + 1.0, "the divider stands over the turn it bounds");
     assert!(
         rt.elements().iter().filter(|e| e.label.as_deref() == Some("Dismiss notice")).count() == 2,
         "dismiss belongs to the plain foot notices only (error + ambient), never the divider or a disclosure"
     );
+}
+
+#[test]
+fn calls_a_compaction_kept_without_their_prompt_fold_under_the_divider() {
+    let mut rt = runtime_with_snapshot(json!({"items":[
+        {"id":"n-pre","kind":"notice","level":"info","text":"Earlier conversation was compacted","at":100u64},
+        {"id":"t1","kind":"tool","name":"read","category":"read","status":"done","args":"{}","paths":["a.ts"],"at":1000u64,"endedAt":1500u64},
+        {"id":"t2","kind":"tool","name":"read","category":"read","status":"done","args":"{}","paths":["b.ts"],"at":1500u64,"endedAt":2000u64},
+        {"id":"a1","kind":"assistant","text":"Read both.","thinking":"","streaming":false,"at":2000u64,"endedAt":3000u64}
+    ],"status":"idle","title":"kept","workspace":{"path":"/workspace/demo"}}));
+    settle(&mut rt, 12);
+    let divider = rect(&rt, "compaction-n-pre").expect("the divider stands on its own, outside the fold");
+    let fold = rect(&rt, "proc-process-pre-1-1").expect("the kept calls draw as one fold");
+    assert!(divider[1] + divider[3] <= fold[1] + 1.0, "the divider bounds the work it kept");
+    assert!(fold[3] < 60.0, "the fold starts shut: {}", fold[3]);
+    rt.click_by_role("button", "Worked for 2s, used 2 tools");
+    settle(&mut rt, 40);
+    assert!(rect(&rt, "ans-pre-1").expect("the reply stands under the fold")[1] > fold[1] + 80.0, "opening it unfolds the rows");
 }
 
 #[test]

@@ -127,6 +127,21 @@ function turnEnding(rest: readonly ChatItem[], last: boolean, status: ChatStatus
   return last && status === "error" ? { kind: "error", reason: "The run failed" } : null;
 }
 
+/** A successful compaction is a lasting boundary in the thread, not a disposable notice. */
+export function isCompactionNotice(item: ChatItem): boolean {
+  return item.kind === "notice" && item.level === "info" && /^(?:Compacted conversation(?: automatically)?|Earlier conversation was compacted)$/.test(item.text);
+}
+
+/** Whether a chat has anything to read: a prompt, or work a compaction kept after dropping its prompt. Notices alone leave the start screen. */
+export function hasConversation(items: readonly ChatItem[]): boolean {
+  return items.some((item) => item.kind !== "notice");
+}
+
+/** Startup notices, or a compaction's divider: a group with no prompt and no calls, drawn as plain rows with no fold. */
+export function isPreamble(turn: Turn): boolean {
+  return turn.prompt === null && ![...turn.process, ...turn.workAfter].some((item) => item.kind === "tool");
+}
+
 /**
  * The turns a chat's items make. `runStartedAt` is the server's clock reading for when the run the
  * chat is busy with was accepted: a run's events come after its prompt, so only a group whose prompt
@@ -144,6 +159,10 @@ export function buildTurns(items: ChatItem[], status: ChatStatus, runStartedAt: 
     current.push(item);
   }
   if (current.length > 0) groups.push(current);
+  // A compaction in the middle of a turn keeps that turn's calls without their prompt. Its divider is a group of its
+  // own, so the calls under it fold like any turn's and the divider stays in sight.
+  const kept = groups[0]?.findIndex((item) => item.kind !== "notice") ?? -1;
+  if (kept > 0 && groups[0]?.[kept]?.kind !== "user" && groups[0]?.slice(0, kept).some(isCompactionNotice)) groups.unshift(groups[0].splice(0, kept));
 
   // A run of plan/todo calls is one progressively updated checklist, not a log
   // of every intermediate state. Keep the last call and its id so references

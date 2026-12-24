@@ -1082,6 +1082,8 @@ class FakeLiveChat implements LiveChat {
         await this.pause(signal, 60);
         this.emit({ type: "compacting", active: false });
         this.emit({ type: "notice", level: "info", text: "Compacted conversation automatically" });
+        // Reopened, the session holds the summary and the rest of this run: calls whose prompt is gone.
+        this.session.messages = [{ role: "compactionSummary", summary: "fake", tokensBefore: 0 }];
         await this.pause(signal, 60);
       }
       if (/\bunfinished\b/i.test(text)) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem } from "../../src/shared/protocol.js";
-import { buildTurns, changeStatLabel, turnOfTool, countParts, countSummary, formatDuration, isEmojiOnly, modelName, modelSwitches, relativePath, saysSomething, latestThought, readsAsReply, segmentStartsOpen, workAfterSegment, workSegments, toolLabel, type WorkSegment } from "../../src/web/turns.js";
+import { buildTurns, changeStatLabel, turnOfTool, countParts, countSummary, formatDuration, hasConversation, isEmojiOnly, isPreamble, modelName, modelSwitches, relativePath, saysSomething, latestThought, readsAsReply, segmentStartsOpen, workAfterSegment, workSegments, toolLabel, type WorkSegment } from "../../src/web/turns.js";
 
 const tool = (id: string, category: "read" | "edit" | "command", extra: Record<string, unknown> = {}): ChatItem => ({
   kind: "tool",
@@ -14,6 +14,31 @@ const tool = (id: string, category: "read" | "edit" | "command", extra: Record<s
   summary: "",
   paths: [],
   ...extra,
+});
+
+describe("a chat compacted in the middle of a turn", () => {
+  const divider: ChatItem = { kind: "notice", id: "n1", level: "info", text: "Earlier conversation was compacted" };
+  const reply = (id: string, text: string): ChatItem => ({ kind: "assistant", id, text, thinking: "", streaming: false });
+
+  it("has something to read without a prompt, unlike a chat with only notices", () => {
+    expect(hasConversation([divider])).toBe(false);
+    expect(hasConversation([divider, tool("t1", "read")])).toBe(true);
+  });
+
+  it("sets the divider apart, and folds the calls it kept", () => {
+    const turns = buildTurns([divider, tool("t1", "read"), tool("t2", "edit"), reply("a1", "Done."), { kind: "user", id: "u1", text: "next" }], "idle");
+    expect(turns.map((turn) => [turn.id, isPreamble(turn), turn.process.map((item) => item.id), turn.answer?.id])).toEqual([
+      ["pre-n1", true, ["n1"], undefined],
+      ["pre-t1", false, ["t1", "t2"], "a1"],
+      ["u1", false, [], undefined],
+    ]);
+    expect(turns.map((turn) => turn.through)).toEqual([0, 0, 1]);
+  });
+
+  it("leaves a compaction before a prompt, and plain startup notices, as they were", () => {
+    expect(buildTurns([divider, { kind: "user", id: "u1", text: "next" }], "idle").map((turn) => turn.id)).toEqual(["pre-n1", "u1"]);
+    expect(buildTurns([{ kind: "notice", id: "n0", level: "info", text: "started" }, tool("t1", "read")], "idle")).toHaveLength(1);
+  });
 });
 
 describe("a turn's change stat", () => {
