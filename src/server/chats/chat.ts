@@ -1164,6 +1164,8 @@ export class Chat implements CheckpointHost {
   private limitedAccounts: string[] = [];
   private unsubscribe: (() => void) | null = null;
   private readonly live: LiveChat;
+  /** Short-lived owner operations (a send, a close, a handoff): work the reaper must not take away. */
+  private reservations = 0;
 
   private constructor(
     readonly chatId: string,
@@ -1287,6 +1289,59 @@ export class Chat implements CheckpointHost {
 
   get subscriberCount(): number {
     return this.log.subscriberCount;
+  }
+
+  private get workOutstanding(): boolean {
+    if (this.status === "running" || this.status === "stopping" || this.status === "compacting" || this.status === "starting") return true;
+    if (this.runStartedAt !== null || this.awaitingSettle) return true;
+    if (this.pendingCount > 0 || this.hasDeferredWork) return true;
+    if (this.continueAt !== null || this.chainLength > 0) return true;
+    if (this.fallbackAwaitingDecision || this.fallbackInProgress) return true;
+    const tasks = this.delegated?.() ?? [];
+    return tasks.some((t) => t.state === "working" || t.state === "waiting_for_user" || t.state === "waiting_for_children");
+  }
+
+  /** Whether an owner operation or close is in flight here: the reaper leaves the chat alone until it ends. */
+  get hasReservation(): boolean {
+    return this.reservations > 0;
+  }
+
+  /**
+   * Side-effect-free: whether the chat still holds work that closing or parking it would lose.
+   * Covers what the reducer's pending list and deferred getters miss: a run not yet settled (a
+   * prompt between status change and settle), queued instructions, background jobs and subagents,
+   * an unanswered request, a chain step, a scheduled continuation, a fallback decision and
+   * delegated tasks still in flight.
+   */
+  get hasOutstandingWork(): boolean {
+    if (this.reservations > 0) return true;
+    if (this.status === "running" || this.status === "stopping" || this.status === "compacting" || this.status === "starting") return true;
+    if (this.runStartedAt !== null || this.awaitingSettle) return true;
+    if (this.pendingCount > 0 || this.hasDeferredWork) return true;
+    if (this.continueAt !== null || this.chainLength > 0) return true;
+    if (this.fallbackAwaitingDecision || this.fallbackInProgress) return true;
+    const tasks = this.delegated?.() ?? [];
+    if (tasks.some((t) => t.state === "working" || t.state === "waiting_for_user" || t.state === "waiting_for_children")) return true;
+    return false;
+  }
+
+  /** Hold the chat from the reaper for the duration of one owner operation. Returns the idempotent release. */
+  reserveWork(): () => void {
+    this.reservations += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.reservations = Math.max(0, this.reservations - 1);
+    };
+  }
+
+  /** Set while an explicit close is in progress, so a second path does not start another teardown. */
+  private closing: Promise<void> | null = null;
+
+  /** The close promise while one is running or after it has run; null when never closed. */
+  get closingPromise(): Promise<void> | null {
+    return this.closing;
   }
 
   /** Bind to the LiveChat; events from a previous binding are dropped. */
@@ -2292,8 +2347,15 @@ export class Chat implements CheckpointHost {
     return request?.kind === "form" ? this.live.formHtml?.(requestId) : undefined;
   }
 
-  async dispose(reason: string): Promise<void> {
-    if (this.status === "disposed") return;
+  /** Close the chat once: concurrent and repeated calls share the one close and await its checkpoint flush. */
+  dispose(reason: string): Promise<void> {
+    if (this.closing) return this.closing;
+    if (this.status === "disposed") return Promise.resolve();
+    this.closing = this.close(reason);
+    return this.closing;
+  }
+
+  private async close(reason: string): Promise<void> {
     // A closed chat keeps no timer.
     this.clearContinue(false);
     if (this.viewersTimer) clearTimeout(this.viewersTimer);

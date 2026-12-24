@@ -2676,7 +2676,15 @@ export async function createApp(deps: AppDeps) {
     const command = shellLine(ws.path, withResumeEnv(adapter.id, (await adapter.resumeCommand({ cwd: ws.path, nativeId })) ?? []));
     const live = manager.liveChatFor(adapter.id, nativeId);
     if (live && live.status !== "idle" && live.status !== "error") throw new ChatError(409, "busy", "Stop the run before handing this session to the terminal");
-    if (live) await live.dispose("Handed to the harness CLI");
+    if (live) {
+      // The handover keeps the chat alive through its disposal: the reaper must not close it alongside.
+      const release = live.reserveWork();
+      try {
+        await live.dispose("Handed to the harness CLI");
+      } finally {
+        release();
+      }
+    }
     await handovers.set(input.sessionId, command);
     invalidateSessions();
     res.json({ command, live: false });
@@ -4164,6 +4172,8 @@ export async function createApp(deps: AppDeps) {
     // a writer is the only phase it can cancel, and that phase starts with the request.
     const running = { stop: new AbortController(), cancellable: writer !== undefined };
     handingOff.set(chat.chatId, running);
+    // The handoff drives the source from here until it ends: the reaper must not close it mid-handoff.
+    const release = chat.reserveWork();
     try {
       // Busy chats stop first (stop-here-continue-there); the source stays open
       // in aborted state so nothing is lost if seeding fails.
@@ -4297,6 +4307,7 @@ export async function createApp(deps: AppDeps) {
       return { moved, how: "copied", turns, fallback: null };
     } finally {
       handingOff.delete(chat.chatId);
+      release();
     }
   };
   const currentLimit = (chat: Chat) => {

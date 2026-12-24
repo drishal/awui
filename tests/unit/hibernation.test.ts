@@ -156,4 +156,23 @@ describe("hibernation", () => {
 		expect(chat.status).toBe("idle");
 		await manager.shutdown();
 	});
+
+	it("idle request survives until answered", async () => {
+		const adapter = new FakeAdapter({ chunkDelayMs: 1 });
+		const manager = new ChatManager();
+		const parkedIds: string[] = [];
+		manager.hibernate = { afterMs: 60_000, onParked: (chat) => parkedIds.push(chat.chatId) };
+		const { reap } = asReaper(manager);
+		const chat = await manager.create(adapter, WORKSPACE);
+		await chat.send("hello", "normal");
+		await until(() => chat.status === "idle");
+		// An approval arriving on an idle status: the child that can take the answer must stay.
+		chat.apply({ type: "request", request: { id: "req-1", kind: "confirm", title: "Approve this?" } as never });
+		expect(chat.status).toBe("idle");
+		chat.lastSeen = Date.now() - 10 * 60_000;
+		await reap();
+		expect(chat.status).toBe("idle");
+		expect(parkedIds).toEqual([]);
+		await manager.shutdown();
+	});
 });

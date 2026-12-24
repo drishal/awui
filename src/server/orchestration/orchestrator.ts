@@ -244,6 +244,8 @@ export class Orchestrator {
   readonly plans: PlanStore;
   /** One unsubscribe per running task, taken at settle so the child can be reaped. */
   private readonly watchers = new Map<string, () => void>();
+  /** Release of each watched child's work reservation, run when the task finishes. */
+  private finishHooks = new Map<string, () => void>();
   /** Callers parked in thread_wait, by task id. */
   private readonly waiters = new Map<string, Set<() => void>>();
 
@@ -2195,6 +2197,9 @@ export class Orchestrator {
   }
 
   private watch(task: StoredTask, child: Chat): void {
+    // The watcher drives the child until the task finishes: the reaper must not close it meanwhile.
+    this.finishHooks.get(task.id)?.();
+    this.finishHooks.set(task.id, child.reserveWork());
     // The wall clock starts with the watch and restarts with a revived task: the child is at work.
     this.clearWallClock(task.id);
     this.armWallClock(task);
@@ -2422,6 +2427,8 @@ export class Orchestrator {
       usage: child?.snapshot().usage ?? null,
     };
     this.stopWatching(task.id);
+    this.finishHooks.get(task.id)?.();
+    this.finishHooks.delete(task.id);
     // Queued before the write, so the record says a report is owed even if this process dies now.
     this.queueWake(task);
     await this.persist().catch((problem: unknown) => this.deps.log(`orchestration: could not record task ${task.id}: ${errorMessage(problem)}`));
