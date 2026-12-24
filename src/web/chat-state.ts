@@ -12,14 +12,8 @@ export function applyEvents(state: ChatState | null, events: ChatEvent[]): ChatS
   const index = new Map<string, number>();
   if (state) indexItems(index, state.items);
   let copy: ChatItem[] | null = null;
-  let copiedFrom: ChatItem[] | null = null;
-  const itemsOf = (current: ChatItem[]): ChatItem[] => {
-    if (copy === null || copiedFrom !== current) {
-      copy = current.slice();
-      copiedFrom = current;
-    }
-    return copy;
-  };
+  // The list this batch already copied is its own to change; any other one (the page's, a snapshot's) is copied first.
+  const itemsOf = (current: ChatItem[]): ChatItem[] => (copy = copy === current ? copy : current.slice());
   let next = state;
   for (const event of events) next = apply(next, event, index, itemsOf);
   return next;
