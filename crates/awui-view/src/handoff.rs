@@ -1,5 +1,5 @@
 //! A handoff's targets, defaults, notices, and failure text, ported from `src/web/handoff.ts` and
-//! the shared handoff contract it re-exports. Copy is allowed only when the target declares it.
+//! the shared handoff contract it re-exports. Every target takes a copy; one that cannot store past turns reads one record.
 //! Writer selection is availability- and limit-driven. Clock values are explicit arguments.
 
 use serde::{Deserialize, Serialize};
@@ -19,23 +19,29 @@ pub fn handoff_choice(harness: &Value) -> HandoffChoice {
     if !harness["available"].as_bool().unwrap_or(false) {
         return HandoffChoice { harness: harness.clone(), blocked: Some(harness["reason"].as_str().unwrap_or("Not available").into()), note: None };
     }
-    HandoffChoice { harness: harness.clone(), blocked: None, note: Some(if harness["capabilities"]["supportsHandoff"].as_bool().unwrap_or(false) { "Copies the turns".into() } else { "Sends a summary".into() }) }
+    HandoffChoice { harness: harness.clone(), blocked: None, note: Some(if copies_natively(harness) { "Sends it as it is".into() } else { "Sends it compacted".into() }) }
 }
 
 /// A handoff request body. A writer is asked only for a summary, and an empty option stays absent.
 pub fn handoff_request_body(harness: &str, options: &Value, prompt: Option<&str>) -> Value {
-    let mut body = json!({"harness":harness,"how":if options.get("writer").is_some_and(|writer| !writer.is_null()) { "summary" } else { options["how"].as_str().unwrap_or_default() }});
+    let writer = options.get("writer").filter(|writer| !writer.is_null());
+    let how = if writer.is_some() { "summary" } else { options["how"].as_str().unwrap_or_default() };
+    let mut body = json!({"harness":harness,"how":how});
+    // "As it is" means every turn: a client never asks for the older compact copy.
+    if writer.is_none() && how == "copy" { body["whole"] = Value::Bool(true); }
     if let Some(model) = options.get("model").filter(|model| model.as_str().is_some_and(|model| !model.is_empty())) { body["model"] = model.clone(); }
-    if let Some(writer) = options.get("writer").filter(|writer| !writer.is_null()) { body["writer"] = writer.clone(); }
+    if let Some(writer) = writer { body["writer"] = writer.clone(); }
     if let Some(prompt) = prompt.filter(|prompt| !prompt.is_empty()) { body["prompt"] = Value::String(prompt.into()); }
     body
 }
 
-/// A target can take past turns only when it declares `supportsHandoff`.
-pub fn can_copy(harness: &Value) -> bool { harness["capabilities"]["supportsHandoff"].as_bool().unwrap_or(false) }
-/// The default continuation: copy if allowed, else a summary.
-pub fn how_for(harness: &Value) -> &'static str { if can_copy(harness) { "copy" } else { "summary" } }
-/// A summary is always legal; copying needs that capability.
+/// A target that takes past turns into its own store (`supportsHandoff`); every other one reads a copy as one record.
+pub fn copies_natively(harness: &Value) -> bool { harness["capabilities"]["supportsHandoff"].as_bool().unwrap_or(false) }
+/// Every target can take a copy: natively where it stores past turns, else as a full record in its first message.
+pub fn can_copy(_harness: &Value) -> bool { true }
+/// The default continuation: copy where the target copies natively, else a summary.
+pub fn how_for(harness: &Value) -> &'static str { if copies_natively(harness) { "copy" } else { "summary" } }
+/// Whether `how` is allowed for this target: both always are.
 pub fn how_allowed(how: &str, harness: &Value) -> bool { how == "summary" || can_copy(harness) }
 /// Why the copy option is unavailable.
 pub fn cannot_copy_reason(display_name: &str) -> String { format!("{display_name} cannot take past turns.") }
@@ -203,13 +209,13 @@ pub fn handoff_blocked(has_session: bool, turns: usize, has_draft: bool) -> Opti
 }
 
 /// The shared choice words and status strings.
-pub const HANDOFF_LABELS: [(&str, &str); 3] = [("copy", "Copy the turns"), ("summary", "Send a summary"), ("written", "Have a model write it")];
+pub const HANDOFF_LABELS: [(&str, &str); 3] = [("copy", "Send it as it is"), ("summary", "Send it compacted"), ("written", "Have a model write it")];
 /// The full hints beside each choice.
-pub const HANDOFF_HINTS: [(&str, &str); 3] = [("copy", "The new session holds this conversation. Pi and omp only."), ("summary", "The new chat starts with a summary as its first message."), ("written", "Slower. Uses tokens. The writer reads this chat.")];
+pub const HANDOFF_HINTS: [(&str, &str); 3] = [("copy", "Every turn goes over. Harnesses that cannot store past turns read it as one record."), ("summary", "The first and latest turns go over, the rest one line each."), ("written", "Slower. Uses tokens. The writer reads this chat.")];
 /// Target menu notes.
-pub const HANDOFF_NOTES: [(&str, &str); 2] = [("copy", "Copies the turns"), ("summary", "Sends a summary")];
+pub const HANDOFF_NOTES: [(&str, &str); 2] = [("copy", "Sends it as it is"), ("summary", "Sends it compacted")];
 /// Terminal-client hint column.
-pub const HANDOFF_SHORT_HINTS: [(&str, &str); 2] = [("copy", "copies turns"), ("summary", "sends summary")];
+pub const HANDOFF_SHORT_HINTS: [(&str, &str); 2] = [("copy", "as it is"), ("summary", "compacted")];
 /// Maximum model-written briefing size.
 pub const BRIEFING_MAX_CHARS: usize = 32_000;
 /// A summary shorter than this is a refusal, not a briefing.
@@ -233,25 +239,30 @@ mod tests {
     #[test]
     fn copies_only_when_declared() {
         assert!(can_copy(&harness("pi", true)));
-        assert!(!can_copy(&harness("other", false)));
+        assert!(can_copy(&harness("other", false)));
+        assert!(copies_natively(&harness("pi", true)));
+        assert!(!copies_natively(&harness("other", false)));
         assert_eq!(how_for(&harness("pi", true)), "copy");
         assert_eq!(how_for(&harness("other", false)), "summary");
         assert!(how_allowed("summary", &harness("other", false)));
-        assert!(!how_allowed("copy", &harness("other", false)));
+        assert!(how_allowed("copy", &harness("other", false)));
         assert_eq!(cannot_copy_reason("Claude Code"), "Claude Code cannot take past turns.");
         let choice = handoff_choice(&harness("pi", true));
-        assert_eq!(choice.note.as_deref(), Some("Copies the turns"));
+        assert_eq!(choice.note.as_deref(), Some("Sends it as it is"));
         assert!(choice.blocked.is_none());
+        let other = handoff_choice(&harness("other", false));
+        assert_eq!(other.note.as_deref(), Some("Sends it compacted"));
         let blocked = handoff_choice(&json!({"available":false}));
         assert_eq!(blocked.blocked.as_deref(), Some("Not available"));
     }
 
     #[test]
     fn request_body_writer_always_means_summary() {
-        assert_eq!(handoff_request_body("claude", &json!({"how":"copy"}), None), json!({"harness":"claude","how":"copy"}));
+        assert_eq!(handoff_request_body("claude", &json!({"how":"copy"}), None), json!({"harness":"claude","how":"copy","whole":true}));
         assert_eq!(handoff_request_body("claude", &json!({"how":"summary","model":"m"}), Some("go")), json!({"harness":"claude","how":"summary","model":"m","prompt":"go"}));
         assert_eq!(handoff_request_body("claude", &json!({"how":"copy","writer":{}}), None), json!({"harness":"claude","how":"summary","writer":{}}));
         assert_eq!(handoff_request_body("claude", &json!({"how":"summary","writer":{"harness":"pi","model":"x"}}), None), json!({"harness":"claude","how":"summary","writer":{"harness":"pi","model":"x"}}));
+        assert_eq!(handoff_request_body("claude", &json!({"how":"copy","model":""}), Some("")), json!({"harness":"claude","how":"copy","whole":true}));
     }
 
     #[test]

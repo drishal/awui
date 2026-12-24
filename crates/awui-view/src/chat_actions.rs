@@ -110,12 +110,12 @@ pub fn resolve_answer_conflict(chat: &Value, request_id: &str) -> Value {
 
 /// A handoff body, with an empty draft omitted after trimming whitespace-only drafts.
 pub fn handoff_body(harness: &str, draft: &str, options: &Value) -> Value {
-    let mut body = json!({
-        "harness": harness,
-        "how": if options.get("writer").is_some_and(|writer| !writer.is_null()) { "summary" } else { options["how"].as_str().unwrap_or_default() },
-    });
+    let writer = options.get("writer").filter(|writer| !writer.is_null());
+    let how = if writer.is_some() { "summary" } else { options["how"].as_str().unwrap_or_default() };
+    let mut body = json!({ "harness": harness, "how": how });
+    if writer.is_none() && how == "copy" { body["whole"] = Value::Bool(true); }
     if options["model"].as_str().is_some_and(|model| !model.is_empty()) { body["model"] = options["model"].clone(); }
-    if let Some(writer) = options.get("writer").filter(|writer| !writer.is_null()) { body["writer"] = writer.clone(); }
+    if let Some(writer) = writer { body["writer"] = writer.clone(); }
     if !draft.trim().is_empty() { body["prompt"] = Value::String(draft.into()); }
     body
 }
@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn handoff_body_trims_only_empty_drafts_and_writer_implies_summary() {
         let options = json!({"how":"copy","model":"m"});
-        assert_eq!(handoff_body("claude", " ", &options), json!({"harness":"claude","how":"copy","model":"m"}));
+        assert_eq!(handoff_body("claude", " ", &options), json!({"harness":"claude","how":"copy","whole":true,"model":"m"}));
         assert_eq!(handoff_body("claude", "continue", &json!({"how":"copy","writer":{}})), json!({"harness":"claude","how":"summary","writer":{},"prompt":"continue"}));
     }
 }

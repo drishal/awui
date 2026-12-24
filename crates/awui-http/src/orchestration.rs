@@ -206,6 +206,7 @@ struct Inner {
     base_url: String,
     catalogue: PathBuf,
     statuses: Arc<Mutex<std::collections::BTreeMap<awui_orchestrate::types::SessionId, awui_orchestrate::tools::AgentStatusLine>>>,
+    handoff_grants: Mutex<Option<Arc<crate::handoff_grants::HandoffGrants>>>,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -229,7 +230,7 @@ impl OrchestrationService {
             pr: OnceLock::new(),
             proposals: OnceLock::new(),
             memory:OnceLock::new(),
-            host, router, computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), log,
+            host, router, computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), handoff_grants:Mutex::new(None), log,
         });
         let service = Self { inner };
         let _=service.inner.host.service.set(service.clone());
@@ -263,6 +264,35 @@ impl OrchestrationService {
         }
         let text=if pending {format!("Decision \"{}\" is waiting for the person (decisionId \"{}\").",request.decision.question,request.decision.decision_id)} else {"The person answered the decision.".into()};
         Ok(ToolOutput{text,data:json!({"decision":answer,"state":if pending{"pending"}else{"answered"}}),truncated:false})
+    }
+    pub fn configure_handoff_grants(&self, grants: Arc<crate::handoff_grants::HandoffGrants>) { *self.inner.handoff_grants.lock().unwrap_or_else(|error| error.into_inner()) = Some(grants); }
+    /// handoff_read: the source conversation of a handed-off chat, one turn or a page at a time.
+    async fn handoff_read(&self, chat: Arc<Chat>, arguments: Value) -> Result<ToolOutput, OrchestrationError> {
+        let grants = self.inner.handoff_grants.lock().ok().and_then(|held| held.clone());
+        let Some(grants) = grants else { return Err(OrchestrationError::new("unknown_tool", "handoff_read is not wired on this server yet")); };
+        let args = tools::handoff_read_args(arguments)?;
+        let prefix = format!("{}:", chat.harness_id);
+        let native = chat.session_id().map(|session| session.strip_prefix(&prefix).unwrap_or(&session).to_string());
+        let grant = grants.for_chat(&chat.chat_id, &chat.harness_id, native.as_deref()).ok_or_else(|| OrchestrationError::new("not_handed_off", "This chat was not handed off from another one"))?;
+        let items = if let Some(live) = self.local_chats().live_for(&grant.source_harness, &grant.source_native_id) {
+            live.items()
+        } else {
+            let Some(adapter) = self.local_adapters().iter().find(|adapter| adapter.id() == grant.source_harness).cloned() else {
+                return Err(OrchestrationError::new("source_gone", "The conversation this chat came from can no longer be read"));
+            };
+            let cwd = std::path::PathBuf::from(&grant.cwd);
+            let source_native = grant.source_native_id.clone();
+            let read = tokio::task::spawn_blocking(move || adapter.history(&cwd, &source_native)).await.ok();
+            let Some(items) = read.filter(|items| !items.is_empty()) else { return Err(OrchestrationError::new("source_gone", "The conversation this chat came from can no longer be read")); };
+            items
+        };
+        let items = match args.turn { Some(turn) => awui_harness::handoff::turn_items(&items, turn), None => items };
+        if let Some(turn) = args.turn && items.is_empty() {
+            return Err(OrchestrationError::new("no_such_turn", format!("The conversation has no turn {turn}")));
+        }
+        let page = awui_orchestrate::read::read_page(&items, awui_orchestrate::read::ReadArgs { before: args.before, limit: args.limit });
+        let head = match args.turn { Some(turn) => format!("From {} · turn {turn}", grant.from), None => format!("From {}", grant.from) };
+        Ok(ToolOutput { text: format!("{head}\n\n{}", page.text), data: json!({ "items": page.items, "truncated": page.truncated }), truncated: page.truncated })
     }
     pub fn configure_operations(&self,operations:crate::operations::Operations){*self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner())=Some(operations);}
     pub fn settings(&self) -> (OrchestrationLimits, Vec<DelegationRole>) { (self.inner.settings)() }
@@ -479,6 +509,7 @@ impl OrchestrationService {
         if tools::OrchTool::find_tool(&name,&tools::orch_tools()).is_none(){return Err(OrchestrationError::new("unknown_tool",format!("No such tool: {name}")))}
         if name=="delegate_task" && self.context(chat.clone()).await.caller.link_origin && (arguments.get("computer").is_some()||arguments.get("peer").is_some()){return Err(OrchestrationError::new("no_second_hop","A task received over a computer link cannot delegate to another computer"));}
         if tools::known_but_refused_for_caller(&name,caller_kind){return Err(OrchestrationError::new("caller_read_only",format!("{name} is not available to a read-only caller")))}
+        if name=="handoff_read" { return self.handoff_read(chat, arguments).await; }
         // Keep the large debug-mode PR future off the worker's poll stack, especially after a card resumes into git.
         if matches!(name.as_str(),"pr_read"|"ci_logs"|"pr_watch"|"pr_unwatch"|"pr_create"|"ci_rerun"){return Box::pin(self.pr_call(chat,&name,arguments)).await;}
         if name=="routine_propose"{return self.proposals()?.propose(chat,arguments).await;}
