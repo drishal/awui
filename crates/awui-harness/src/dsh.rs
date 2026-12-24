@@ -355,6 +355,7 @@ struct DshState {
     permissions: Mutex<HashMap<String, Permission>>, context: Mutex<Option<(f64, f64)>>,
     flow: AtomicBool, assistant_open: AtomicBool, streamed: Mutex<Streamed>, committed: Mutex<Option<Streamed>>, commit_at: Mutex<Option<Instant>>,
     turn_open: AtomicBool, turn_error: Mutex<Option<String>>, usage_cache: Mutex<Option<UsageCache>>,
+    resume_capable: AtomicBool,
 }
 impl DshState {
     fn client(&self) -> Arc<Client> { self.connection.lock().unwrap().client.clone() }
@@ -527,6 +528,12 @@ fn apply_options(state: &DshState, raw: &Value) {
 
 pub struct DshChat { state: Arc<DshState> }
 impl LiveChat for DshChat {
+    fn can_park(&self, cwd: &std::path::Path) -> bool {
+        let id = self.native_id();
+        if id.is_empty() || self.state.disposed.load(Ordering::SeqCst) || !self.state.resume_capable.load(Ordering::SeqCst) { return false; }
+        if self.state.turn_open.load(Ordering::SeqCst) || !self.state.open_tools.lock().unwrap().is_empty() || !self.state.permissions.lock().unwrap().is_empty() { return false; }
+        read_session(&self.state.agent, cwd, &id).is_some()
+    }
     fn native_id(&self) -> String { self.state.native_id.lock().unwrap().clone() }
     fn history(&self) -> Vec<Value> {
         let id = self.native_id();
@@ -638,6 +645,7 @@ impl LiveChat for DshChat {
 }
 
 impl Adapter for DshAdapter {
+    fn supports_idle_resume(&self) -> bool { true }
     fn id(&self) -> &str { "dsh" }
     fn display_name(&self) -> &str { "DeepSeek Harness" }
     fn capabilities(&self) -> Capabilities { Capabilities { supports_steer:false, supports_follow_up:false, supports_thinking_level:true, supports_compact:false, supports_extensions:false, supports_interactive_requests:true, supports_rename:false, supports_model_selection:true, supports_fork:false, supports_branches:false, supports_read_only_open:false, read_only_harness:false, supports_account_selection:false, supports_handoff:false, supports_rewind:false, supports_html_render:true, supports_queue_edit:false, read_only_steering:false, supports_permission_mode:false, supports_thinking_default:false, supports_agent_selection:false, supports_resume_command:false, jobs_survive_restart:false, supports_project_folders:true, web_only:false } }
@@ -701,7 +709,7 @@ impl Adapter for DshAdapter {
             native_id:Mutex::new(resume.unwrap_or_default().into()), connection:Mutex::new(connection.clone()), accepting:AtomicBool::new(false), ready:Notify::new(), ready_done:AtomicBool::new(false), ready_signal:Mutex::new(None), failed:Mutex::new(None), disposed:AtomicBool::new(false),
             events, cwd:cwd.to_path_buf(), agent:self.agent(), config:Mutex::new(json!({"model":null,"thinkingLevel":null,"models":[],"thinkingLevels":[]})), models:Mutex::new(ModelCatalog::default()), images:AtomicBool::new(false),
             tools:Mutex::new(HashMap::new()), kinds:Mutex::new(HashMap::new()), open_tools:Mutex::new(HashSet::new()), permissions:Mutex::new(HashMap::new()), context:Mutex::new(None),
-            flow:AtomicBool::new(false), assistant_open:AtomicBool::new(false), streamed:Mutex::new(Streamed::default()), committed:Mutex::new(None), commit_at:Mutex::new(None), turn_open:AtomicBool::new(false), turn_error:Mutex::new(None), usage_cache:Mutex::new(None),
+            flow:AtomicBool::new(false), assistant_open:AtomicBool::new(false), streamed:Mutex::new(Streamed::default()), committed:Mutex::new(None), commit_at:Mutex::new(None), turn_open:AtomicBool::new(false), turn_error:Mutex::new(None), usage_cache:Mutex::new(None), resume_capable:AtomicBool::new(false),
         });
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         *state.ready_signal.lock().unwrap() = Some(ready_tx);
@@ -770,6 +778,7 @@ async fn drive(adapter: DshAdapter, state: Arc<DshState>, mut connection: Arc<Co
         let probe = crate::acp::probe_from(&init);
         state.images.store(probe.image, Ordering::SeqCst);
         state.flow.store(init.get("agentCapabilities").and_then(|caps| caps.get("_meta")).and_then(|meta| meta.get("acp-flow")).is_some_and(Value::is_object), Ordering::SeqCst);
+        if probe.resume_session { state.resume_capable.store(true, Ordering::SeqCst); }
         if resume.is_some() && !probe.resume_session { state.ready_now(Some("This DeepSeek Harness build cannot resume ACP sessions".into())); return }
         let mut servers = crate::tool_launch::generic_acp_servers(&tool_env, probe.mcp_http);
         // DSH launches its bridges through a real absolute executable, not the agent's PATH.

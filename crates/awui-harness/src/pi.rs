@@ -66,6 +66,27 @@ impl PiChat {
 }
 
 impl LiveChat for PiChat {
+    fn can_park(&self, cwd: &Path) -> bool {
+        if self.rpc.is_closed() || !self.omp && self.sessions.is_none() { return false; }
+        let native = self.native_id();
+        if native.is_empty() { return false; }
+        // Fresh state: no streaming, compaction, or queued message while the child can still take it.
+        let Some(state) = self.method("get_state", json!({})).ok() else { return false };
+        if state.get("isStreaming").and_then(Value::as_bool) == Some(true) || state.get("isCompacting").and_then(Value::as_bool) == Some(true) { return false; }
+        let folded = self.fold.lock().ok().map(|fold| fold.queue.clone()).unwrap_or_default();
+        if !folded.0.is_empty() || !folded.1.is_empty() { return false; }
+        if state.get("queueSteering").and_then(Value::as_array).is_some_and(|steering| !steering.is_empty()) { return false; }
+        if let Some(queue) = state.get("queue") {
+            if queue.get("steering").and_then(Value::as_array).is_some_and(|steering| !steering.is_empty()) { return false; }
+            if queue.get("followUp").and_then(Value::as_array).is_some_and(|queue| !queue.is_empty()) { return false; }
+        }
+        // An actual saved session file in this folder (not only the transcript reader's default).
+        // A saved session file in this store whose cwd matches (the referenced pi_sessions check).
+        let Some(root) = self.sessions.as_ref() else { return false };
+        let Some(file) = crate::pi_sessions::session_file(root, &native) else { return false };
+        let cwd_text = cwd.to_string_lossy();
+        crate::session_files::read_entries(&file).map(|entries| entries.iter().any(|entry| entry.get("cwd").and_then(Value::as_str).is_none_or(|saved| saved == cwd_text.as_ref() || saved.is_empty()))).unwrap_or(false)
+    }
     fn subagent_file(&self, run: &Value) -> Option<PathBuf> {
         let root = self.sessions.as_deref()?;
         let session = crate::pi_sessions::session_file(root, &self.native_id())?;
@@ -657,6 +678,7 @@ impl PiAdapter {
 }
 
 impl Adapter for PiAdapter {
+    fn supports_idle_resume(&self) -> bool { !self.is_awui() }
     fn id(&self) -> &str { &self.id }
     fn display_name(&self) -> &str { &self.display_name }
     fn capabilities(&self) -> Capabilities {

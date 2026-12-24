@@ -432,6 +432,12 @@ impl OrchestrationService {
         let chat_id = credential.chat.as_ref()?;
         self.inner.host.chats.get(chat_id).filter(|chat| !chat.is_hidden()||chat.lineage().is_some())
     }
+    /// Drop every credential that names this chat (a parked or closed chat's old token stops working;
+    /// a wake rebinds its reserved token through `register_chat`).
+    pub fn revoke_chat(&self, chat_id: &str) {
+        let mut credentials = self.inner.credentials.lock().unwrap_or_else(|error| error.into_inner());
+        credentials.retain(|_, credential| credential.chat.as_deref() != Some(chat_id));
+    }
     pub fn register_chat(&self, chat_id: &str) {
         let Some(chat) = self.inner.host.chats.get(chat_id)else{return};
         let Some(token) = chat.orchestration_token() else{return};

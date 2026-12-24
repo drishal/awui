@@ -416,6 +416,8 @@ pub trait Adapter: Send + Sync {
     fn capabilities(&self) -> Capabilities;
     /// Stop any owned shared process this adapter keeps (a shared server), if it has one.
     fn shutdown_shared(&self) {}
+    /// Adapters whose saved session resumes durably (Pi, omp, DSH, stdio Codex, owned OpenCode, the test adapter) opt in.
+    fn supports_idle_resume(&self) -> bool { false }
     /// An ACP adapter checks a saved agent without exposing its transport or child list.
     fn is_acp(&self) -> bool { false }
     fn same_acp_agent(&self, _agent: &awui_core::user_config::AcpAgentDef) -> Option<bool> { None }
@@ -668,6 +670,9 @@ pub trait LiveChat: Send + Sync {
     fn raw_tool_names(&self) -> bool { false }
     /// An ACP declared coarse category. Kept inside the adapter because not every harness states one.
     fn tool_kind(&self, _tool_call_id: &str) -> Option<&'static str> { None }
+    /// Idle-resume check: a folder-valid saved session, no active turn, queue, dialog, compaction or child.
+    /// Absent means false: only a harness with verified durable resume opts in.
+    fn can_park(&self, _cwd: &std::path::Path) -> bool { false }
 }
 
 /// One picture a harness's result carried, still base64 as its wire sent it.
