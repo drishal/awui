@@ -73,7 +73,7 @@ describe("codex rollout files", () => {
 
   it("does not take an injected AGENTS.md for the prompt", () => {
     const user = (text: string) => line("response_item", { type: "message", role: "user", content: [{ type: "input_text", text }] });
-    const items = itemsToChatItems(rolloutItems(parseRollout([user("# AGENTS.md instructions for /w/proj\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>"), user("acp")].join("\n"))));
+    const items = itemsToChatItems(rolloutItems(parseRollout([user("# AGENTS.md instructions for /w/proj\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>"), user("# AGENTS.md instructions\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>"), user("acp")].join("\n"))));
     expect(items).toMatchObject([{ kind: "user", text: "acp" }]);
   });
 
