@@ -38,6 +38,7 @@ export class AwuiAdapter extends PiAdapter {
   override readonly displayName = "Awui";
   // Its providers live in its own agent dir (awui-settings.ts), not in what `pi` logs in to.
   override readonly setupCommand = undefined;
+  override readonly parkCapable = false;
   // Not only render_html: eval_python lets the chat compute without touching
   // the project (its Python runs in a throwaway tmp dir, output-bounded).
   // Both extensions write only outside the workspace.

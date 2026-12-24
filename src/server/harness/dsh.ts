@@ -400,6 +400,8 @@ class DshLiveChat implements LiveChat {
   private contextUsage: { used: number; size: number } | null = null;
   private turnOpen = false;
   private promptRpc: Promise<unknown> | null = null;
+  /** initialize reported sessionCapabilities.resume; checked on the resume handshake, not during it. */
+  private resumeCapable = false;
   private assistantOpen = false;
   /** The acp-flow plugin marked the handshake: text streams live, and committed chunks repeat it. */
   private flowing = false;
@@ -504,6 +506,7 @@ class DshLiveChat implements LiveChat {
     const prompt = isObj(capabilities.promptCapabilities) ? capabilities.promptCapabilities : {};
     this.imageCapable = prompt.image === true;
     const sessions = isObj(capabilities.sessionCapabilities) ? capabilities.sessionCapabilities : {};
+    this.resumeCapable = sessions.resume !== undefined;
     if (this.resumeId && sessions.resume === undefined) throw new Error("This DeepSeek Harness build cannot resume ACP sessions");
     const meta = isObj(capabilities._meta) ? capabilities._meta : {};
     this.flowing = isObj(meta[FLOW_META]);
@@ -768,6 +771,18 @@ class DshLiveChat implements LiveChat {
 
   async listCommands(): Promise<SlashCommand[]> {
     return [];
+  }
+
+  /**
+   * Idle-resume check: initialize has not reported a build without resume, the current child was
+   * opened with resume support, no turn is open, no dialogs are pending, and the saved log exists
+   * for this folder (a fresh CWD check through the adapter's session lookup; no prompt is sent).
+   */
+  async canPark(cwd: string): Promise<boolean> {
+    if (this.disposed || !this.rpc || this.rpc.exited || !this.sessionId) return false;
+    if (!this.resumeCapable || this.turnOpen || this.promptRpc || this.dialogs.size > 0) return false;
+    const read = await this.adapter.readTranscript({ cwd, nativeId: this.sessionId }).catch(() => null);
+    return read !== null;
   }
 
   async prompt(text: string, images?: ImageAttachment[]): Promise<void> {

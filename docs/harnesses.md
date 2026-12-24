@@ -167,6 +167,20 @@ secrets in `reason`), `workspaceProblem(cwd)`, `resolveAgentDir()`,
 `compact`, `answer`, `dispose`; `rewind` and `replaceQueue` only with their
 capabilities.
 
+**LiveChat `canPark(cwd)` (optional idle-resume opt-in):** when the server
+releases an idle chat's child while the chat, its id and transcript stay open,
+the chat asks the bound LiveChat this check first. Absent means false: an
+adapter opts in, never a CLI resume capability or a name check. Return true only
+when a prompt-free durable resume exists: the saved session is this folder's,
+no turn/compaction/queue/request/job/subagent is in the child, and a wake can
+reopen it and restore accepted settings. Default opt-ins in this server: Pi,
+omp, DSH, stdio Codex, owned OpenCode, the test FakeAdapter; Claude stays warm
+(its permission mode is process-scoped) and Hermes, Grok, ACP and Awui stay out.
+A failed check refuses parking. `DeferredLiveChat` forwards the check once its
+real harness is ready. A parked shell keeps its id, cursor, stream, suggestions
+and cached commands/config; wake rechecks the workspace and external lease,
+restores unsent settings, rotates tool tokens and refuses a changed session.
+
 **Events** (`HarnessEvent`): translate the agent's frames into these and
 nothing else. The order the reducer (`chats/chat.ts`) expects:
 

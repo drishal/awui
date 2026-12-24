@@ -779,6 +779,23 @@ class OpenCodeChat implements LiveChat {
     await this.server.call("POST", `/api/session/${id}/prompt`, { text, ...(files.length ? { files } : {}), ...(delivery ? { delivery } : {}) });
   }
 
+  /**
+   * Idle-resume check: the session exists in this project, no turn, compaction, queued message,
+   * subagent or pending request is active, and OpenCode lists no active run for it (no prompt).
+   */
+  async canPark(cwd: string): Promise<boolean> {
+    if (this.disposed || !this.sessionId) return false;
+    if (this.running || this.step || this.compactWaiter || this.inbox.size > 0 || this.children.size > 0) return false;
+    const active = await this.adapter.activeSessions().catch(() => null);
+    if (!active || active.has(this.sessionId)) return false;
+    const permissions = await this.server.call<{ data?: unknown[] }>("GET", `/api/session/${this.sessionId}/permission`).catch(() => null);
+    if ((permissions?.data?.length ?? 0) > 0) return false;
+    const forms = await this.server.call<{ data?: unknown[] }>("GET", `/api/session/${this.sessionId}/form`).catch(() => null);
+    if ((forms?.data?.length ?? 0) > 0) return false;
+    const info = await this.adapter.sessionInfo(this.sessionId);
+    return Boolean(info && path.resolve(str(isObj(info.location) ? info.location.directory : "")) === path.resolve(cwd));
+  }
+
   async prompt(text: string, images?: ImageAttachment[]): Promise<void> {
     await this.send(text, images, null);
   }
@@ -979,6 +996,14 @@ export class OpenCodeAdapter implements HarnessAdapter {
     if (!/^ses_[A-Za-z0-9]+$/.test(id)) return null;
     const found = await this.server.call<{ data?: Obj }>("GET", `/api/session/${id}`).catch(() => null);
     return isObj(found?.data) ? found.data : null;
+  }
+
+  /** Session ids OpenCode reports as having an active run right now. */
+  async activeSessions(): Promise<Set<string>> {
+    const active = await this.server.call<{ data?: unknown[] }>("GET", "/api/session/active").catch(() => null);
+    const ids = new Set<string>();
+    for (const row of active?.data ?? []) if (isObj(row) && typeof row.sessionID === "string") ids.add(row.sessionID);
+    return ids;
   }
 
   /** The session's messages, oldest first, a page at a time. */

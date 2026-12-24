@@ -767,7 +767,7 @@ export class OmpAdapter implements HarnessAdapter {
    * mtime changes. A miss looks once more without the index: a file written in
    * the clock tick the folder was indexed in leaves the same mtime behind.
    */
-  private async sessionFile(nativeId: string): Promise<string | null> {
+  async sessionFile(nativeId: string): Promise<string | null> {
     const root = await this.resolveSessionDir();
     const hit = await this.indexedSessionFile(root, nativeId);
     if (hit) return hit;
@@ -856,6 +856,31 @@ export class OmpAdapter implements HarnessAdapter {
     if (read === null) return null;
     if (read.head && typeof read.head.cwd === "string" && path.resolve(read.head.cwd) !== path.resolve(req.cwd)) return null;
     return usageEntries(read.messages);
+  }
+
+  /** Whether the saved session file exists in this folder (metadata check only). */
+  async sessionFileExists(cwd: string, nativeId: string, knownFile?: string | null): Promise<boolean> {
+    const file = knownFile === undefined ? await this.sessionFile(nativeId) : knownFile;
+    if (!file) return false;
+    const stat = await fs.stat(file).catch(() => null);
+    if (!stat?.isFile()) return false;
+    // Header cwd check from the file's first lines (cached read would be heavy; read head bounded).
+    const handle = await fs.open(file, "r").catch(() => null);
+    if (!handle) return false;
+    try {
+      const buf = Buffer.alloc(1024);
+      const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+      const firstLine = buf.subarray(0, bytesRead).toString("utf8").split("\n")[0] ?? "";
+      try {
+        const header = JSON.parse(firstLine) as Obj;
+        if (typeof header.cwd === "string" && header.cwd && path.resolve(header.cwd) !== path.resolve(cwd)) return false;
+      } catch {
+        // No parseable header line in the head: the file read by readTranscript will verify it.
+      }
+    } finally {
+      await handle.close();
+    }
+    return true;
   }
 
   async readTranscript(req: { cwd: string; nativeId: string }): Promise<{ items: ChatItem[]; title: string | null } | null> {
@@ -970,7 +995,8 @@ export class OmpAdapter implements HarnessAdapter {
     if (problem) throw new Error(problem);
     const chat = new OmpLiveChat(this.cliCommand, () => this.env(), req.cwd, req.toolEnv, this.options.args, req.readOnly === true,
       // Asked afresh: a kept answer may name the very model that is gone.
-      async () => (await this.fetchProbe(req.cwd)).defaultModel?.model ?? null);
+      async () => (await this.fetchProbe(req.cwd)).defaultModel?.model ?? null,
+      this);
     const resumeId = req.resumeNativeId ?? null;
     await chat.start(resumeId, resumeId ? await this.sessionFile(resumeId) : null);
     return chat;
@@ -1025,6 +1051,7 @@ class OmpLiveChat implements LiveChat {
     private readonly readOnly = false,
     /** The model a new session would start on now, which omp picks from what is available. */
     private readonly freshModel: () => Promise<string | null> = async () => null,
+    private readonly adapter?: OmpAdapter,
   ) {}
 
   /**
@@ -1369,6 +1396,23 @@ class OmpLiveChat implements LiveChat {
         },
       ];
     });
+  }
+
+  /**
+   * Idle-resume check: fresh get_state shows no streaming/compaction and no queued messages, and
+   * the saved session file for this cwd exists (omp resumes it by file path).
+   */
+  async canPark(cwd: string): Promise<boolean> {
+    if (this.disposed || !this.rpc || this.rpc.exited || !this.sessionId) return false;
+    const state = await this.live.command<Obj>("get_state").catch(() => null);
+    if (!state || state.isStreaming === true || state.isCompacting === true) return false;
+    const q = isObj(state.queue) ? state.queue : null;
+    if (this.queue.steering.length > 0 || this.queue.followUp.length > 0) return false;
+    if (Array.isArray(q?.steering) ? q.steering.length > 0 : false) return false;
+    if (Array.isArray(q?.followUp) ? q.followUp.length > 0 : false) return false;
+    if (!this.adapter) return false;
+    const file = await this.adapter.sessionFile(this.sessionId);
+    return this.adapter.sessionFileExists(cwd, this.sessionId, file);
   }
 
   /** omp's todo phases (`get_state.todoPhases`), flattened. */

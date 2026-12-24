@@ -62,6 +62,10 @@ export class DialogTracker {
     });
   }
 
+  get size(): number {
+    return this.pending.size;
+  }
+
   answer(requestId: string, answer: InteractionAnswer): boolean {
     const dialog = this.pending.get(requestId);
     if (!dialog) return false;
