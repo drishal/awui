@@ -122,6 +122,11 @@ describe("memory enabled", () => {
     const { agent } = await settingsApp("memory:\n  enabled: true\n");
     const listed = await agent.get("/api/memory?scope=all").expect(200);
     expect(listed.body.chapters.map((c: { rel: string }) => c.rel)).toContain("user/preferences.md");
+    const project = listed.body.chapters.find((c: { scope: string; project?: string }) => c.scope === "project");
+    const projectOnly = await agent.get(`/api/memory?scope=project&project=${encodeURIComponent(project?.project ?? "")}`).expect(200);
+    expect(projectOnly.body.chapters.every((c: { scope: string }) => c.scope === "project")).toBe(true);
+    expect(projectOnly.body.chapters.some((c: { rel: string }) => c.rel === project?.rel)).toBe(true);
+    expect(projectOnly.body.chapters.every((c: { project?: string }) => c.project === project?.project)).toBe(true);
     expect(listed.body.appendices.map((a: { rel: string }) => a.rel)).toContain("user/appendix/debug-session.md");
     const searched = await agent.get("/api/memory?scope=all&query=Neovim").expect(200);
     expect(searched.body.hits.some((h: { rel: string; section: string }) => h.rel === "user/preferences.md" && h.section === "Editor")).toBe(true);

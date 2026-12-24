@@ -33,6 +33,8 @@ describe("memory view", () => {
     expect(filterMemory(list, "appendices").appendices).toHaveLength(2);
     expect(filterMemory(list, "user").appendices).toEqual([]);
     expect(filterMemory(list, "project").appendices.map((a) => a.scope)).toEqual(["user", "project"]);
+    expect(filterMemory(list, "user").chapters.map((c) => c.scope)).toEqual(["user"]);
+    expect(filterMemory(list, "all")).toEqual(list);
     expect(memoryQuery("project", "github-com-drishal-awui", "  compact  ")).toEqual({ scope: "project", project: "github-com-drishal-awui", query: "compact" });
     expect(memoryQuery("all", undefined, "x")).toEqual({});
   });
@@ -51,13 +53,14 @@ describe("memory view", () => {
     expect(sections.map((s) => s.heading)).toEqual(["Style", "Environment"]);
     expect(sections[0]?.rows[1]).toMatchObject({ label: "no filler", note: "no filler", edit: true });
     expect(memoryDocumentRows("# Evidence\nplain markdown")).toEqual([{ heading: "Document", text: "# Evidence\nplain markdown", rows: [] }]);
+    expect(memoryDocumentRows("---\nsummary: Evidence\n---\n# Evidence\nplain markdown")[0]?.text).toBe("# Evidence\nplain markdown");
     expect(bulletsOf("- date · note\nnot a bullet")).toEqual(["date · note"]);
   });
 
   it("words counts and change rows", () => {
     expect(countWords(1, "chapter")).toBe("1 chapter");
     expect(countWords(2, "appendix")).toBe("2 appendices");
-    expect(memoryChangeWords({ id: "c", at: 1, kind: "edit", rel: "user/preferences.md", note: "Added: concise", undone: false })).toBe("Edited: Added: concise");
-    expect(memoryChangeWords({ id: "c", at: 1, kind: "edit", rel: "user/preferences.md", note: "Deleted: concise", undone: false })).toBe("Deleted: Deleted: concise");
+    expect(memoryChangeWords({ id: "c", at: 1, kind: "edit", rel: "user/preferences.md", note: "Added: concise", undone: false })).toBe("Note added: Added: concise");
+    expect(memoryChangeWords({ id: "c", at: 1, kind: "edit", rel: "user/preferences.md", note: "Deleted: concise", undone: false })).toBe("Note deleted: Deleted: concise");
   });
 });

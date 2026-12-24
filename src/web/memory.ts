@@ -29,11 +29,10 @@ export function memoryQuery(scope: MemoryViewScope, project: string | undefined,
 }
 
 export function filterMemory(list: MemoryList, scope: MemoryViewScope): MemoryList {
-  return {
-    ...list,
-    chapters: scope === "appendices" || scope === "project" ? [] : list.chapters,
-    appendices: scope === "user" || scope === "project" ? [] : list.appendices,
-  };
+  if (scope === "user") return { chapters: list.chapters.filter((c) => c.scope === "user"), appendices: [] };
+  // The book returns You appendices in every listing; only You hides those too.
+  if (scope === "appendices") return { ...list, chapters: [] };
+  return list;
 }
 
 export interface MemoryChapterGroup {
@@ -91,14 +90,13 @@ export function memoryHitGroups(list: MemoryList): MemoryHitGroup[] {
   return [...groups.values()];
 }
 
-export function countWords(count: number, noun: "chapter" | "note" | "appendix" | "hit" | "section"): string {
+export function countWords(count: number, noun: "chapter" | "note" | "appendix" | "hit" | "section" | "change"): string {
   return `${count} ${count === 1 ? noun : noun === "appendix" ? "appendices" : `${noun}s`}`;
 }
 
 export function memoryChangeWords(change: MemoryChangeView): string {
-
-  // The server records every applyNote as "edit"; its verb and the cited note are the change's wording.
-  const kind = change.kind === "appendix-save" ? "Appendix saved" : change.kind === "appendix-delete" ? "Appendix deleted" : /^(?:added|updated|edited)\b/i.test(change.note) ? "Edited" : "Deleted";
+  // The server records every applyNote as "edit"; its sentence distinguishes add, edit and delete.
+  const kind = change.kind === "appendix-save" ? "Appendix saved" : change.kind === "appendix-delete" ? "Appendix deleted" : /^added\b/i.test(change.note) ? "Note added" : /^deleted\b/i.test(change.note) ? "Note deleted" : "Note edited";
   return `${kind}: ${change.note.length > 90 ? `${change.note.slice(0, 89)}…` : change.note}`;
 }
 /** One bullet as the server edits it: its full line, without the bullet marker. */
@@ -112,7 +110,11 @@ export function memorySections(text: string): MemorySectionView[] {
   const starts: Array<{ at: number; heading: string }> = [];
   const re = /^## .+$/gm;
   for (let match = re.exec(text); match; match = re.exec(text)) starts.push({ at: match.index, heading: (match[0].match(/^## (.+)$/)?.[1] ?? "Notes").trim() });
-  if (starts.length === 0) return [{ heading: "Document", text, rows: [] }];
+  // Frontmatter is the book's metadata, not a section's prose.
+  if (starts.length === 0) {
+    const body = text.replace(/^---\n[\s\S]*?\n---\n?/, "");
+    return [{ heading: "Document", text: body, rows: [] }];
+  }
   return starts.map((start, i) => {
     const sectionText = text.slice(start.at, starts[i + 1]?.at ?? text.length).trim();
     const rows = bulletsOf(sectionText).map((note) => ({ key: note, label: note.replace(/^(?:\d{4}-\d{2}-\d{2})\s+·\s+/, ""), note, edit: true }));
