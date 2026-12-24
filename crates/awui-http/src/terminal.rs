@@ -34,6 +34,8 @@ pub const WRITE_MAX: usize = 16_384;
 /// long an exited terminal's replay is kept for a late viewer (`terminal.ts`).
 pub const DEFAULT_KILL_GRACE: Duration = Duration::from_secs(3);
 pub const DEFAULT_REPLAY_KEEP: Duration = Duration::from_secs(60);
+/// The longest an exit waits for the shell's last output to be read.
+const EXIT_DRAIN: Duration = Duration::from_secs(1);
 
 /// What a terminal's stream carries.
 #[derive(Debug, Clone)]
@@ -924,11 +926,18 @@ impl Terminals {
             .name("awui-terminal-wait".to_string())
             .spawn(move || {
                 let status = child.wait().ok().map(|status| status.exit_code() as i32);
+                let ended_at = now_ms();
+                // The exit is the last event: what the shell printed can still sit in the PTY, so let the reader
+                // drain it first. A background job can hold the slave open for ever, hence the bound.
+                let drained_by = std::time::Instant::now() + EXIT_DRAIN;
+                while !exit_terminal.reader_stop.done.load(Ordering::SeqCst) && std::time::Instant::now() < drained_by {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 if let Ok(mut code) = exit_terminal.exit_code.lock() {
                     *code = Some(status);
                 }
                 if let Ok(mut at) = exit_terminal.exited_at.lock() {
-                    *at = Some(now_ms());
+                    *at = Some(ended_at);
                 }
                 exit_terminal.exited.store(true, Ordering::SeqCst);
                 let _ = exit_terminal.tx.send(TerminalEvent::Exit(status));
