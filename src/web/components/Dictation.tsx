@@ -3,6 +3,7 @@ import { VOICE_MAX_BYTES, VOICE_MAX_SECONDS, type VoiceMode } from "../../shared
 import { transcribeAudio, errorText } from "../api.js";
 import { useLatestCallback } from "../hooks.js";
 import { IconMic, Spinner } from "../icons.js";
+import { stopReading } from "../read-aloud.js";
 import { isDictateKey, onMac, shortcutHint } from "../shortcuts.js";
 import { microphoneError, soundLevel } from "../voice.js";
 
@@ -99,6 +100,8 @@ export function useDictation(mode: VoiceMode | undefined, blocked: boolean, onTe
     if (!type || current.current) return;
     const recording: Recording = { controller: new AbortController(), phase: "permission", started: 0, duration: 0 };
     activeMic?.();
+    // The microphone would hear it.
+    stopReading();
     recording.discard = () => end(recording);
     activeMic = recording.discard;
     current.current = recording;

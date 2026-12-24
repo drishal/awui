@@ -448,21 +448,18 @@ fn palette_offers_read_aloud_only_when_the_server_can_speak() {
     assert_eq!(entry.disabled.as_deref(), Some("Install pw-play, paplay, aplay or afplay"));
 }
 
+/// A reading that waits for its first piece for as long as the test runs.
+fn reading(chat_id: &str) -> awui_tui::voice::Reading {
+    let (pieces, receiver) = std::sync::mpsc::channel();
+    std::mem::forget(pieces);
+    awui_tui::voice::Reading { chat_id: chat_id.into(), pieces: receiver, piece: None }
+}
+
 #[test]
 fn sending_a_prompt_and_changing_chat_stop_the_reading() {
     let mut ui = mount_scene(Scene::Plain);
     read_enabled(&mut ui.app);
-    ui.app.voice.reading = Some(awui_tui::voice::Reading {
-        serial: 1,
-        chat_id: "recorded".into(),
-        stopped: Default::default(),
-        receiver: None,
-        queued: Default::default(),
-        piece: None,
-        done: false,
-        fake_ms: None,
-        piece_started: None,
-    });
+    ui.app.voice.reading = Some(reading("recorded"));
     ui.paste("next");
     ui.enter();
     assert!(ui.app.voice.reading.is_none(), "a send stops the reading");
@@ -477,17 +474,7 @@ fn sending_a_prompt_and_changing_chat_stop_the_reading() {
     let other_tab = ui.app.tabs.tabs.iter().position(|tab| tab.chat_id.as_deref() == Some("other-chat")).expect("other chat tab");
     assert_eq!(ui.app.tabs.active as usize, other_tab, "the other chat is shown");
     let original_tab = ui.app.tabs.tabs.iter().position(|tab| tab.chat_id.as_deref() == Some("recorded")).expect("recorded tab");
-    ui.app.voice.reading = Some(awui_tui::voice::Reading {
-        serial: 2,
-        chat_id: "other-chat".into(),
-        stopped: Default::default(),
-        receiver: None,
-        queued: Default::default(),
-        piece: None,
-        done: false,
-        fake_ms: None,
-        piece_started: None,
-    });
+    ui.app.voice.reading = Some(reading("other-chat"));
     ui.app.switch_tab(original_tab);
     assert_eq!(ui.app.session.as_ref().map(|session| session.chat_id.as_str()), Some("recorded"));
     assert!(ui.app.voice.reading.is_none(), "switching chat stops the reading");

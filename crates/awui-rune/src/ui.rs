@@ -1900,8 +1900,6 @@ pub(crate) fn send(s: &mut State, tx: &mut rune::Tx) {
         }
         return;
     }
-    // A prompt being sent stops any reading aloud (web App.tsx send).
-    crate::voice_ui::stop_reading(s);
     if draft.is_empty() {
         return;
     }
@@ -1920,6 +1918,7 @@ pub(crate) fn send(s: &mut State, tx: &mut rune::Tx) {
         }
         return;
     }
+    // A prompt being sent stops any reading aloud (web App.tsx send).
     crate::voice_ui::stop_reading(s);
     feed::push_capped(&mut s.messages, Message::prompt(&draft));
     s.draft = TextEdit::new("");

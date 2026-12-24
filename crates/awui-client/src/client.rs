@@ -320,6 +320,25 @@ impl Client {
         let (status, body) = read_response(self.execute(request, None)?)?;
         if (200..300).contains(&status) { Ok(body) } else { Err(api::server_error(status, &body)) }
     }
+
+    /// Read pieces of a reply in order on a worker thread. It keeps one piece ahead: a piece is asked for while the one
+    /// before it plays, and nothing more is spoken (or paid for) until that piece is taken. An error ends the reading;
+    /// dropping the receiver ends the worker.
+    pub fn read_aloud(&self, pieces: Vec<String>) -> std::sync::mpsc::Receiver<Result<Vec<u8>, String>> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        // The server gives its speech provider 60 seconds, longer than this client waits for anything else.
+        let patient = ClientBuilder { base: self.inner.base.clone(), header: self.inner.header.clone(), timeout: Duration::from_secs(65) }.build();
+        std::thread::spawn(move || {
+            let client = match patient { Ok(client) => client, Err(error) => { let _ = tx.send(Err(error.to_string())); return } };
+            for piece in pieces {
+                let audio = client.speak(&piece).map_err(|error| match error { ClientError::Http { message, .. } => message, other => other.to_string() });
+                let failed = audio.is_err();
+                if tx.send(audio).is_err() || failed { break; }
+            }
+        });
+        rx
+    }
+
     /// The project's managed Git checkouts; only folders that still exist are listed.
     pub fn worktrees(&self, workspace_id: &str) -> Result<Vec<api::worktree::WorktreeInfo>, ClientError> {
         Ok(self.decode::<api::worktree::WorktreeList>(self.execute(api::worktree::worktrees(workspace_id), None))?.worktrees)

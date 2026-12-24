@@ -886,7 +886,6 @@ impl App {
     fn restore_tab(&mut self) {
         let Some(tab) = (self.tabs.active >= 0).then(|| self.tabs.tabs.get(self.tabs.active as usize)).flatten().cloned() else { self.session = None; self.folded = None; self.tab_id.clear(); self.find = None; self.focus = Focus::Composer; crate::voice::stop_reading_for_chat(self); return; };
         self.tab_id = tab.key.clone();
-
         // Replacing a tab's chat must not discard an open work pane.
         let Some(mut live) = self.live.remove(&tab.key) else { self.session = None; self.folded = None; crate::voice::stop_reading_for_chat(self); return };
         self.folded = Some(fold(&live.session.value));

@@ -5278,18 +5278,23 @@ fn scene_continued_source(s: &mut State, light: bool) {
     s.session = Some(session::Session::recorded("http://127.0.0.1:9", "chat-source", snapshot));
     s.set_scheme(light);
 }
-/// Classic harness marker plus the native inline filter, server-fed Fake B identity.
-/// CHAT-03's still: one chat holding every message-action form at once — a quoted prompt with a
-/// link and the agent source badge, an emoji reaction, a stopped answer, and a final errored
-/// turn with its error line, its Retry, and a second-opinion card under its answer.
+
 /// `answer-reading`: a finished reply with its action row, the speaker button in its pressed look
 /// (Stop reading) while this reply is being read aloud. The sibling row's controls set the sizes.
 fn scene_answer_reading(s: &mut State, light: bool) {
     scene_chat_actions(s, light);
     s.voice.speak = true;
     // The last finished reply ("a4") is the one in view at the bottom of the transcript.
-    s.voice.reading = Some(crate::voice_ui::Reading::staged("u4", s.session.as_ref().map(|session| session.chat_id.clone())));
+    let (reading, pieces) = crate::voice_ui::Reading::staged("u4", s.session.as_ref().map(|session| session.chat_id.clone()));
+    // No piece ever comes, so the picture keeps reading.
+    std::mem::forget(pieces);
+    s.voice.reading = Some(reading);
 }
+
+/// Classic harness marker plus the native inline filter, server-fed Fake B identity.
+/// CHAT-03's still: one chat holding every message-action form at once — a quoted prompt with a
+/// link and the agent source badge, an emoji reaction, a stopped answer, and a final errored
+/// turn with its error line, its Retry, and a second-opinion card under its answer.
 fn scene_chat_actions(s: &mut State, light: bool) {
     s.player.no_stream = true;
     let snapshot = r#"{
