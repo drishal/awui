@@ -199,7 +199,8 @@ test("send and stop morph in place without resizing the button", async ({ page }
   const opacity = await outgoing.evaluate((node) => Number(getComputedStyle(node).opacity));
   expect(opacity).toBeGreaterThan(0);
   expect(opacity).toBeLessThan(1);
-  await outgoing.evaluate((node) => { for (const run of node.getAnimations()) run.finish(); });
+  // On a busy machine it may have finished and left by now, so this never waits for it.
+  await outgoing.evaluateAll((nodes) => { for (const node of nodes) for (const run of node.getAnimations()) run.finish(); });
   await expect(outgoing).toHaveCount(0);
   expect((await sendButton.boundingBox())!.width).toBe(running!.width);
   expect((await sendButton.boundingBox())!.height).toBe(running!.height);
