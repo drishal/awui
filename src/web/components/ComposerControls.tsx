@@ -12,13 +12,13 @@ import { useMediaQuery } from "../hooks.js";
 import { harnessColor } from "../harness-colors.js";
 import { IconChevronDown } from "../icons.js";
 import { ConfigSheet } from "./ConfigSheet.js";
+import { CONTINUE_ELSEWHERE } from "../../shared/continue-on.js";
 import { HandoffDialog, type OpenContinuedChat, type RunHandoff } from "./HandoffDialog.js";
 import { HarnessMenu } from "./HarnessMenu.js";
 import { HarnessMark } from "./HarnessMark.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { ThinkingPicker } from "./ThinkingPicker.js";
-
 
 /**
  * The composer's harness chip: the chat's harness, and a menu of the others to
@@ -29,8 +29,10 @@ import { ThinkingPicker } from "./ThinkingPicker.js";
 function HandoffChip({ chat, harnesses, draft, onHandoff, onError, openContinued }: { chat: ChatState; harnesses: HarnessStatus[]; draft: string; onHandoff: RunHandoff; onError: (error: unknown) => void; openContinued?: OpenContinuedChat }) {
   const [target, setTarget] = useState<HarnessStatus | null>(null);
   const [pending, setPending] = useState(false);
-  const choices = harnesses.filter((h) => h.id !== chat.harnessId).map(handoffChoice);
   const current = harnesses.find((h) => h.id === chat.harnessId);
+  // The chat's own harness can only take it on another computer, so without a way to open that chat it is refused.
+  const here = current ? [openContinued ? { harness: current, blocked: null, note: CONTINUE_ELSEWHERE } : { harness: current, blocked: "This chat's harness" }] : [];
+  const choices = [...here, ...harnesses.filter((h) => h.id !== chat.harnessId).map(handoffChoice)];
   const running = chat.status === "running" || chat.status === "compacting" || chat.status === "stopping";
   return (
     <>
@@ -40,14 +42,11 @@ function HandoffChip({ chat, harnesses, draft, onHandoff, onError, openContinued
         handoff
         menuLabel="Hand off to"
         currentId={chat.harnessId}
-        choices={current ? [{ harness: current, blocked: "This chat's harness" }, ...choices] : choices}
+        choices={choices}
         triggerText={pending ? "Handing off…" : undefined}
         hint={`Hand this chat off from ${current?.displayName ?? chat.harnessId}; it starts a fresh native session without a second writer.`}
         disabled={pending || chat.status === "disposed" || choices.every((c) => c.blocked !== null)}
-        onPick={(id) => {
-          if (id === chat.harnessId) return;
-          setTarget(harnesses.find((h) => h.id === id) ?? null);
-        }}
+        onPick={(id) => setTarget(harnesses.find((h) => h.id === id) ?? null)}
       />
       {target ? (
         <HandoffDialog

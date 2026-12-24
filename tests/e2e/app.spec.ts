@@ -1812,8 +1812,8 @@ test("composer harness chip hands the chat off to another harness", async ({ pag
   // The chip shows the current harness; its menu lists the others.
   await page.getByRole("button", { name: "Hand off from Fake to another harness", exact: true }).click();
   const targets = page.getByRole("listbox", { name: "Hand off to" });
-  // The chat's own harness is listed but cannot be picked; a target says how it continues.
-  await expect(targets.getByRole("option", { name: "Fake", exact: true })).toHaveAttribute("aria-disabled", "true");
+  // The chat's own harness is offered only for a linked computer; a target says how it continues.
+  await expect(targets.getByRole("option", { name: "Fake", exact: true })).toContainText("Continue on another computer");
   await expect(targets.getByRole("option", { name: "Fake B", exact: true })).toContainText("Sends it as it is");
   await targets.getByRole("option", { name: "Fake B", exact: true }).click();
   // Picking only opens the dialog: the chat has not moved, and Hand off has the focus, so Enter is the fast path.
@@ -2154,15 +2154,23 @@ test("the handoff dialog offers a linked computer, and a continue opens its remo
       }),
     }),
   );
+  let harnesses = [{ id: "fake", available: true }, { id: "fake-b", available: false }];
   await page.route("**/api/computers/desk1234/catalog", (route) =>
-    route.fulfill({ contentType: "application/json", body: JSON.stringify({ harnesses: [{ id: "fake", available: true }], folders: [{ id: "w1", name: "demo", path: "/home/desk/demo" }] }) }),
+    route.fulfill({ contentType: "application/json", body: JSON.stringify({ harnesses, folders: [{ id: "w1", name: "demo", path: "/home/desk/demo" }] }) }),
   );
   let continued: Record<string, unknown> | null = null;
   await page.route("**/api/chats/*/computers/*/continue", async (route) => {
     continued = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
     return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ chatId: "r-desk1234-remote", snapshot: { chatId: "r-desk1234-remote", harnessId: "fake", sessionId: null, workspace: { id: "w1", path: "/home/desk/demo", name: "demo" }, title: "first tool question", status: "idle", items: [], queue: { steering: [], followUp: [] }, pending: [], config: { models: [] }, capabilities: {}, extensionStatus: {}, context: null, usage: null, todos: [], checkpoints: [], chain: [], chainPaused: null, continueAt: null, viewers: 0, contextHistory: [], generation: 0, lastEventId: 0, limitedAccounts: [], computer: { id: "desk1234", name: "Desk", state: "online" } } }) });
   });
-  const dialog = await openHandoffToFakeB(page);
+  // Fake B cannot start there: said, and the chat is never sent to another harness instead.
+  let dialog = await openHandoffToFakeB(page);
+  await dialog.getByRole("radio", { name: /Continue on…/ }).check();
+  await expect(dialog.getByText("Fake B is not available on Desk.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Continue on…", exact: true })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  harnesses = [{ id: "fake", available: true }, { id: "fake-b", available: true }];
+  dialog = await openHandoffToFakeB(page);
   // The destination list sits beside the harness choice; a computer the other side refused is disabled with its reason.
   const destination = dialog.getByRole("group", { name: "Destination" });
   await expect(destination.getByRole("radio", { name: /Continue on…/ })).toBeVisible();
@@ -2178,10 +2186,36 @@ test("the handoff dialog offers a linked computer, and a continue opens its remo
   await expect(dialog.getByRole("button", { name: "Continue on…", exact: true })).toBeEnabled();
   await dialog.getByRole("button", { name: "Continue on…", exact: true }).click();
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
-  expect(continued).toMatchObject({ how: "copy", whole: true, targetRepo: "/home/desk/demo" });
-  expect(continued).toMatchObject({ how: "copy", whole: true, targetRepo: "/home/desk/demo", harness: "fake" });
+  expect(continued).toMatchObject({ how: "copy", whole: true, targetRepo: "/home/desk/demo", harness: "fake-b" });
   await expect(page.getByRole("heading", { name: "first tool question" })).toBeVisible();
 });
+
+test("the chat's own harness continues it on another computer", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  await page.route("**/api/computers", (route) =>
+    route.fulfill({ contentType: "application/json", body: JSON.stringify({ self: null, computers: [{ id: "desk1234", name: "Desk", nickname: null, state: "online", paused: false, grant: { level: "see_sessions" }, outboundGrant: { level: "full_control" }, createdAt: 0, lastSeen: null }], pairing: null, pending: [], approvals: [] }) }),
+  );
+  await page.route("**/api/computers/desk1234/catalog", (route) =>
+    route.fulfill({ contentType: "application/json", body: JSON.stringify({ harnesses: [{ id: "fake", available: true }], folders: [{ id: "w1", name: "demo", path: "/home/desk/demo" }] }) }),
+  );
+  let continued: Record<string, unknown> | null = null;
+  await page.route("**/api/chats/*/computers/desk1234/continue", (route) => {
+    continued = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
+    return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "Desk is busy", code: "busy" }) });
+  });
+  await page.getByRole("button", { name: "Hand off from Fake to another harness", exact: true }).click();
+  await page.getByRole("listbox", { name: "Hand off to" }).getByRole("option", { name: "Fake", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Continue on another computer" });
+  // This computer already runs it, so the linked one is the only destination and is chosen already.
+  await expect(dialog.getByRole("group", { name: "Destination" }).getByRole("radio")).toHaveCount(1);
+  await expect(dialog.getByRole("combobox", { name: "Repository" })).toHaveValue("/home/desk/demo");
+  await dialog.getByRole("button", { name: "Continue on…", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Desk is busy");
+  expect(continued).toMatchObject({ how: "copy", whole: true, targetRepo: "/home/desk/demo", harness: "fake" });
+});
+
 test("a remote chat's menu offers Bring back, and its toast says what landed", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
