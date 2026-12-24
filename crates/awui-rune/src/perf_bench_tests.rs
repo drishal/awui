@@ -1,15 +1,15 @@
 //! Headless frame-time benchmark for the heavy case: 700 sidebar rows and a 40-turn transcript.
-//! Run with: cargo test --profile fast --lib perf_bench -- --ignored --nocapture
+//! Run with: cargo test --profile fast perf_heavy -- --ignored --nocapture (`AWUI_BENCH_TURNS=1500` for a very long chat).
 
 use super::*;
 
-const TURNS: usize = 40;
+fn turns() -> usize { std::env::var("AWUI_BENCH_TURNS").ok().and_then(|turns| turns.parse().ok()).unwrap_or(40) }
 const SESSIONS: usize = 700;
 const FRAMES: usize = 240;
 
 fn bench_record() -> String {
     let mut items = Vec::new();
-    for i in 0..TURNS {
+    for i in 0..turns() {
         let (prompt, answer) = feed::turn_source(i);
         let at = 1_700_000_000_000u64 + (i as u64) * 10_000;
         items.push(serde_json::json!({

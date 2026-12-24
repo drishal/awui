@@ -13,7 +13,6 @@ use crate::turns::{self, ChatItem, ChatStatus};
 use crate::model::{AgentRun, BackgroundJob, DiffKind, DiffRow, FileChange, JobKind, JobStatus, Kind, Notice, Plan, Process, Request, RequestKind, Status, Step, Todo, ToolCall, Turn};
 use awui_client::QueueState;
 
-const MAX_ITEMS: usize = 400;
 const MAX_OUTPUT: usize = 16 * 1024;
 const MAX_ARGS: usize = 4 * 1024;
 const MAX_DIFF_ROWS: usize = 800;
@@ -51,8 +50,8 @@ pub struct Folded {
     pub revision: u64,
 }
 
-/// Fold one chat record. The server's item cap is repeated here so a direct caller gets the same
-/// bound as the live reader, and text is cut on UTF-8 character boundaries rather than bytes.
+/// Fold one chat record, whole: its newest turns are at the end of a list no server cuts short.
+/// Text is cut on UTF-8 character boundaries rather than bytes.
 pub fn fold(snapshot: &Value) -> Folded {
     let status = string_at(snapshot, "status");
     let working = matches!(status, "starting" | "running" | "stopping" | "compacting");
@@ -62,14 +61,14 @@ pub fn fold(snapshot: &Value) -> Folded {
     let items = snapshot.get("items").and_then(Value::as_array).unwrap_or(&empty);
     let mut groups: Vec<&[Value]> = Vec::new();
     let mut start = 0;
-    for (at, item) in items.iter().take(MAX_ITEMS).enumerate() {
+    for (at, item) in items.iter().enumerate() {
         if kind_of(item) == "user" && at > start {
             groups.push(&items[start..at]);
             start = at;
         }
     }
-    if start < items.len().min(MAX_ITEMS) {
-        groups.push(&items[start..items.len().min(MAX_ITEMS)]);
+    if start < items.len() {
+        groups.push(&items[start..]);
     }
     // A compaction's divider is a group of its own above the calls it kept, as `turns::build_turns` splits them.
     if let Some(&first) = groups.first()
@@ -109,11 +108,12 @@ pub fn fold(snapshot: &Value) -> Folded {
             fold_turn(id, group, at, running, web, model_switch, &mut todos, &mut jobs, workspace)
         })
         .collect::<Vec<_>>();
+    forget_old_rows();
 
     // The snapshot's own list wins; a result's list fills it only for records that omit that field.
     if todos_at(snapshot, "todos").is_empty() {
         todos.clear();
-        for item in items.iter().take(MAX_ITEMS) {
+        for item in items {
             for key in ["todos", "facts"] {
                 let found = if key == "todos" { item.get("todos") } else { item.get("facts").and_then(|facts| facts.get("todos")) };
                 if let Some(found) = found {
@@ -140,9 +140,8 @@ pub fn fold(snapshot: &Value) -> Folded {
 /// (an old record's `thinking` row) is left out rather than costing the whole chat its turns.
 /// Says too whether every item was read, and hands back the typed items.
 fn web_turns(snapshot: &Value, items: &[Value], status: ChatStatus) -> (Vec<turns::Turn>, bool, Vec<ChatItem>) {
-    let window = &items[..items.len().min(MAX_ITEMS)];
-    let typed: Vec<ChatItem> = window.iter().filter_map(|item| ChatItem::from_ref(item).ok()).collect();
-    let whole = typed.len() == window.len();
+    let typed: Vec<ChatItem> = items.iter().filter_map(|item| ChatItem::from_ref(item).ok()).collect();
+    let whole = typed.len() == items.len();
     (turns::build_turns(typed.clone(), status, snapshot.get("runStartedAt").and_then(Value::as_f64)), whole, typed)
 }
 
@@ -431,7 +430,42 @@ pub fn thought_summary(text: &str) -> Vec<crate::model::SummaryPart> {
     parts.into_iter().filter(|part| !matches!(part, SummaryPart::Text(run) if run.is_empty())).collect()
 }
 
+/// One call's row. The whole chat is folded again on every streamed word, and reading a call's output for what it says is
+/// most of that work, so the rows are kept by what they were read from (without their output, which the item still holds).
 fn tool_call(item: &Value, workspace: &str) -> ToolCall {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    (item, workspace).hash(&mut hasher);
+    let key = hasher.finish();
+    let kept = ROWS.with_borrow_mut(|rows| rows.get_mut(&key).map(|(row, used)| { *used = true; row.clone() }));
+    if let Some(mut row) = kept {
+        row.output = bounded(string_at(item, "output"), MAX_OUTPUT);
+        return row;
+    }
+    let mut row = read_tool_call(item, workspace);
+    let output = std::mem::take(&mut row.output);
+    ROWS.with_borrow_mut(|rows| rows.insert(key, (row.clone(), true)));
+    row.output = output;
+    row
+}
+
+thread_local! {
+    /// Rows `tool_call` read, and whether the fold going on now used them.
+    static ROWS: std::cell::RefCell<HashMap<u64, (ToolCall, bool)>> = std::cell::RefCell::default();
+}
+/// Rows of other chats kept beside the open one's.
+const SPARE_ROWS: usize = 2_000;
+
+/// After a fold: once the rows it did not use outnumber the ones it did, only its own are kept.
+fn forget_old_rows() {
+    ROWS.with_borrow_mut(|rows| {
+        let used = rows.values().filter(|(_, used)| *used).count();
+        if rows.len() > 2 * used + SPARE_ROWS { rows.retain(|_, (_, used)| *used); }
+        for (_, used) in rows.values_mut() { *used = false; }
+    });
+}
+
+fn read_tool_call(item: &Value, workspace: &str) -> ToolCall {
     let (declared, server) = tool_kind(item);
     let category = string_at(item, "category");
     let args = args_of(item);
@@ -1715,5 +1749,38 @@ mod tests {
         // No span matches (one stray backtick): the line stands as it is, as the web's one-part split.
         assert_eq!(thought_summary("a ` lone tick"), vec![SummaryPart::Text("a ` lone tick".to_string())]);
         assert_eq!(thought_summary("   \n  "), vec![SummaryPart::Text(String::new())]);
+    }
+}
+
+#[cfg(test)]
+mod long_chat_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_long_chat_still_shows_its_newest_turn() {
+        let mut items = Vec::new();
+        for turn in 0..700 {
+            items.push(json!({"id":format!("u{turn}"),"kind":"user","text":format!("prompt {turn}"),"at":turn}));
+            items.push(json!({"id":format!("a{turn}"),"kind":"assistant","text":format!("answer {turn}"),"thinking":"","streaming":false,"at":turn}));
+        }
+        let folded = fold(&json!({"chatId":"c","status":"idle","items":items}));
+        assert_eq!((folded.turns.len(), folded.source.len(), folded.items.len()), (700, 700, 1400));
+        assert_eq!(folded.turns.last().unwrap().prompt, "prompt 699");
+    }
+
+    #[test]
+    fn a_kept_row_follows_its_call_and_old_rows_are_let_go() {
+        let chat = |id: &str, status: &str, output: &str, calls: usize| json!({"chatId":"c","status":"running","items":(0..calls).map(|n| json!({"id":format!("{id}{n}"),"kind":"tool","name":"bash","category":"command","status":status,"args":"{\"command\":\"cargo test\"}","output":output,"paths":[],"truncated":false,"summary":"cargo test","at":1})).collect::<Vec<_>>()});
+        let row = |snapshot: &Value| match &fold(snapshot).turns[0].process.as_ref().unwrap().steps[0] { Step::Tool(call) => format!("{call:?}"), other => panic!("{other:?}") };
+        let done = chat("t", "done", "test result: ok. 4 passed; 0 failed; 0 ignored;", 1);
+        let first = row(&done);
+        assert!(first.contains("4 passed"), "{first}");
+        assert_eq!(row(&done), first, "the kept row is the row, output and all");
+        assert!(row(&chat("t", "running", "", 1)).contains("Running"));
+        assert!(row(&chat("t", "error", "test result: FAILED. 1 passed; 3 failed; 0 ignored;", 1)).contains("3 failed"));
+        fold(&chat("other", "done", "x", SPARE_ROWS + 10));
+        fold(&done);
+        assert_eq!(ROWS.with_borrow(HashMap::len), 1, "another chat's rows do not pile up");
     }
 }
