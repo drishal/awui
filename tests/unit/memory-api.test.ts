@@ -96,7 +96,8 @@ describe("memory enabled", () => {
     expect(status.body.appendices).toBe(1);
     expect(status.body.journalDigests).toBe(2);
     expect(status.body.embeddings.enabled).toBe(false);
-    expect(status.body.capture.enabled).toBe(false);
+    expect(status.body.capture.available).toBe(false);
+    expect(String(status.body.capture.reason)).toContain("capture");
     rmSync(book, { recursive: true, force: true });
   });
 

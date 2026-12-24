@@ -10,6 +10,7 @@ import { ChatError } from "./chats/chat.js";
 import { acpAgents, agentProfiles, ConfigError, fallbacksOf, harnessPrefs, type HarnessPrefs, DEFAULT_PORT, expandHome, loadConfig, normalizeAuthority, USERNAME_PATTERN, voiceConfigOf, type AcpAgentConfig } from "./config.js";
 import { binEnvOf, checkUserConfig, CONFIG_FILE, configEnv, harnessInstances, modelPrefsOf, LAUNCH_HARNESS_IDS, launchSettings, UserConfigError, type LaunchHarnessId, type UserConfig } from "./user-config.js";
 import { normalizerConfigOf, type NormalizerConfig } from "./normalizer/config.js";
+import { captureConfigOf } from "./book/model.js";
 
 /** The settings the running server started with, as config.yml would state them. */
 export interface RunningSettings {
@@ -179,6 +180,18 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
     // The web tools proxied from pi-web-access: off by default; harnesses not named stay on auto.
     memoryWebEnabled: c.memory?.web?.enabled ?? false,
     memoryWebHarnesses: c.memory?.web?.harnesses ?? {},
+    // Automatic capture: off by default, and its key is only ever a flag here.
+    ...(() => {
+      const cap = captureConfigOf(c.memory?.capture, environmentOf(ctx));
+      return {
+        memoryCaptureEnabled: cap.enabled,
+        memoryCaptureModel: cap.model,
+        memoryCaptureBaseUrl: cap.baseUrl,
+        memoryCaptureHasKey: cap.apiKey !== null,
+        memoryCaptureMaxPerHour: cap.maxPerHour,
+        memoryCaptureTtlDays: cap.ttlDays,
+      };
+    })(),
   };
 }
 
@@ -510,7 +523,18 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
     const table = Object.entries(patch.memoryWebHarnesses).filter(([, choice]) => choice !== "auto");
     set(["memory", "web", "harnesses"], Object.fromEntries(table));
   }
-  for (const path of [["memory", "web"], ["memory"]]) {
+  // Automatic capture: the key follows the normalizer's rule (blank keeps, "-" clears).
+  if (patch.memoryCaptureEnabled !== undefined) set(["memory", "capture", "enabled"], patch.memoryCaptureEnabled ? true : false);
+  if (patch.memoryCaptureModel !== undefined) set(["memory", "capture", "model"], patch.memoryCaptureModel.trim() || null);
+  if (patch.memoryCaptureBaseUrl !== undefined) set(["memory", "capture", "base_url"], patch.memoryCaptureBaseUrl.trim() || null);
+  if (patch.memoryCaptureMaxPerHour !== undefined) set(["memory", "capture", "max_per_hour"], patch.memoryCaptureMaxPerHour);
+  if (patch.memoryCaptureTtlDays !== undefined) set(["memory", "capture", "ttl_days"], patch.memoryCaptureTtlDays);
+  if (typeof patch.memoryCaptureApiKey === "string") {
+    const trimmed = patch.memoryCaptureApiKey.trim();
+    if (trimmed === "-") set(["memory", "capture", "api_key"], null);
+    else if (trimmed) set(["memory", "capture", "api_key"], trimmed);
+  }
+  for (const path of [["memory", "web"], ["memory", "capture"], ["memory"]]) {
     const block = doc.getIn(path) as { items?: unknown[] } | undefined;
     if (block && Array.isArray(block.items) && block.items.length === 0) doc.deleteIn(path);
   }
