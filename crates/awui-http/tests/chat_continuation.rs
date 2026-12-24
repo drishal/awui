@@ -35,6 +35,20 @@ async fn call(base:&str,method:&str,path:&str,body:Option<Value>)->(u16,Value){
         (status,serde_json::from_str(raw.split("\r\n\r\n").last().unwrap_or("")).unwrap_or_else(|_|json!({"raw":raw})))
     }).await.unwrap()
 }
+
+async fn orch_call(app:&App,token:&str,tool:&str,args:Value)->(u16,Value){
+    let(base,token,tool)=(app.base.clone(),token.to_string(),tool.to_string());
+    tokio::task::spawn_blocking(move||{
+        let mut tcp=TcpStream::connect(base.trim_start_matches("http://")).unwrap();tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();tcp.set_nonblocking(true).unwrap();
+        let payload=json!({"tool":tool,"args":args}).to_string();
+        let request=format!("POST /api/orchestration/call HTTP/1.1\r\nHost: {}\r\nX-Awui-Orch-Token: {token}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",base.trim_start_matches("http://"),payload.len());
+        let deadline=Instant::now()+Duration::from_secs(60);let mut raw=String::new();
+        let mut bytes=request.as_bytes();while !bytes.is_empty(){match tcp.write(bytes){Ok(0)=>panic!("HTTP write closed"),Ok(count)=>bytes=&bytes[count..],Err(error)if error.kind()==std::io::ErrorKind::WouldBlock=>{assert!(Instant::now()<deadline,"HTTP write blocked");std::thread::sleep(Duration::from_millis(5));},Err(error)=>panic!("HTTP write: {error}")}}
+        tcp.flush().unwrap();let mut buffer=[0u8;16*1024];loop{match tcp.read(&mut buffer){Ok(0)=>break,Ok(count)=>raw.push_str(&String::from_utf8_lossy(&buffer[..count])),Err(error)if error.kind()==std::io::ErrorKind::WouldBlock=>{assert!(Instant::now()<deadline,"HTTP response timed out; received {} bytes",raw.len());std::thread::sleep(Duration::from_millis(5));},Err(error)=>panic!("HTTP read: {error}")}}
+        let status=raw.lines().next().and_then(|line|line.split_whitespace().nth(1)).and_then(|status|status.parse().ok()).unwrap_or(0);
+        (status,serde_json::from_str(raw.split("\r\n\r\n").last().unwrap_or("")).unwrap_or_else(|_|json!({"raw":raw})))
+    }).await.unwrap()
+}
 async fn chat(app:&App,harness:&str)->Value{let(_,workspace)=call(&app.base,"POST","/api/workspaces/open",Some(json!({"path":app.root.join("project")}))).await;let(status,chat)=call(&app.base,"POST","/api/chats",Some(json!({"harnessId":harness,"workspaceId":workspace["id"]}))).await;assert_eq!(status,201,"{chat}");chat}
 async fn send(app:&App,id:&str,text:&str){let(status,_)=call(&app.base,"POST",&format!("/api/chats/{id}/messages"),Some(json!({"text":text}))).await;assert_eq!(status,202);settle(app,id).await;}
 async fn settle(app:&App,id:&str){let deadline=Instant::now()+Duration::from_secs(8);loop{if app.state.chats().get(id).is_some_and(|chat|matches!(chat.status(),Status::Idle|Status::Error)){return;}assert!(Instant::now()<deadline,"chat {id} did not settle: {:?}",app.state.chats().get(id).map(|chat|chat.status()));tokio::time::sleep(Duration::from_millis(10)).await;}}
@@ -71,10 +85,34 @@ fn spawn_handoff(app:&App,id:&str)->tokio::task::JoinHandle<(u16,Value)>{let(bas
 
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
-async fn a_harness_that_cannot_seed_receives_summary_and_rejects_copy(){
+async fn a_harness_that_cannot_seed_receives_record_copy_and_still_summarises(){
     let app=fixture(false).await;let source=chat(&app,"fake").await;let id=source["chatId"].as_str().unwrap();send(&app,id,"record for prompt-only target").await;
-    let(status,refusal)=call(&app.base,"POST",&format!("/api/chats/{id}/handoff"),Some(json!({"harness":"fake-no-seed","how":"copy"}))).await;assert_eq!(status,400,"{refusal}");assert_eq!(refusal["code"],"cannot_copy");
+    let(status,copied)=call(&app.base,"POST",&format!("/api/chats/{id}/handoff"),Some(json!({"harness":"fake-no-seed","how":"copy","whole":true}))).await;assert_eq!(status,201,"{copied}");assert_eq!(copied["how"],"copied");
+    let target=copied["chatId"].as_str().unwrap();settle(&app,target).await;
+    let items=app.state.chats().get(target).unwrap().items();
+    let text=items.iter().find(|item|item["kind"]=="user").and_then(|item|item["text"].as_str()).unwrap_or("");
+    assert!(text.contains("[Turn 1]")&&text.contains("handoff_read"),"{text}");
     let(status,summary)=call(&app.base,"POST",&format!("/api/chats/{id}/handoff"),Some(json!({"harness":"fake-no-seed"}))).await;assert_eq!(status,201,"{summary}");assert_eq!(summary["how"],"summary");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn handoff_read_reads_a_source_turn_and_refuses_other_chats(){
+    let app=fixture(true).await;let source=chat(&app,"fake").await;let id=source["chatId"].as_str().unwrap();send(&app,id,"first tool question").await;
+    let(status,moved)=call(&app.base,"POST",&format!("/api/chats/{id}/handoff"),Some(json!({"harness":"fake-no-seed","how":"copy","whole":true}))).await;assert_eq!(status,201,"{moved}");
+    let target_id=moved["chatId"].as_str().unwrap();
+    let target_token=app.state.chats().get(target_id).unwrap().orchestration_token().expect("target token");
+    let(status,turn)=orch_call(&app,&target_token,"handoff_read",json!({"turn":1})).await;
+    assert_eq!(status,200,"{turn}");assert!(turn["text"].as_str().unwrap().starts_with("From Fake · turn 1"),"{turn}");
+    assert_eq!(turn["data"]["items"][0]["kind"],"user");assert_eq!(turn["data"]["items"][0]["text"],"first tool question");
+    let(status,missing)=orch_call(&app,&target_token,"handoff_read",json!({"turn":9})).await;
+    assert_eq!(status,404,"{missing}");assert!(missing.to_string().contains("no_such_turn"),"{missing}");
+    let target_session=app.state.chats().get(target_id).unwrap().session_id().expect("target session");
+    app.state.handoff_grants().add(awui_http::handoff_grants::HandoffGrant{key:target_session,source_harness:"fake".into(),source_native_id:"missing-native".into(),cwd:app.root.join("project").to_string_lossy().into_owned(),from:"Fake".into(),at:0});
+    let(status,gone)=orch_call(&app,&target_token,"handoff_read",json!({})).await;
+    assert_eq!(status,410,"{gone}");assert!(gone.to_string().contains("source_gone"),"{gone}");
+    let source_token=app.state.chats().get(id).unwrap().orchestration_token().expect("source token");
+    let(status,refused)=orch_call(&app,&source_token,"handoff_read",json!({})).await;
+    assert_eq!(status,404,"{refused}");assert!(refused.to_string().contains("not_handed_off"),"{refused}");
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]

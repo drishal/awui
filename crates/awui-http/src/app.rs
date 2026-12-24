@@ -119,6 +119,8 @@ struct Inner {
     session_orders: crate::session_order::SessionOrders,
     /// Sessions handed to a terminal, by the namespaced session id: the resume lock.
     handovers: crate::handover::Handovers,
+    /// Where each handed-off chat came from, for its agent's handoff_read.
+    handoff_grants: std::sync::Arc<crate::handoff_grants::HandoffGrants>,
     /// Projects' icon picks, and what each folder holds (project_icons.rs).
     project_icons: crate::project_icons::ProjectIcons,
     /// The start screen's models per harness and project, kept across restarts (model_catalog.rs).
@@ -198,6 +200,7 @@ impl AppState {
         if !crate::resume_intents::enabled(options.config.config_dir.as_deref()) { resume_intents.clear(); }
         let agent_statuses = crate::agent_status::AgentStatuses::open(&options.config.state_dir);
         let handovers = crate::handover::Handovers::open(&options.config.state_dir);
+        let handoff_grants = std::sync::Arc::new(crate::handoff_grants::HandoffGrants::open(Some(&options.config.state_dir)));
         let project_icons = crate::project_icons::ProjectIcons::open(&options.config.state_dir, &options.config.home);
         let side_chats = crate::side_chats::SideChats::open(&options.config.state_dir);
         let project_config_trust = std::sync::Arc::new(awui_core::project_config::Trust::open(&options.config.state_dir));
@@ -307,6 +310,7 @@ impl AppState {
                 pr_watch_stop: std::sync::Mutex::new(None),
 
                 handoff_writers: std::sync::Mutex::new(std::collections::HashMap::new()),
+                handoff_grants,
                 session_orders: crate::session_order::SessionOrders::open(&state_dir),
                 model_catalog: crate::model_catalog::ModelCatalog::open(Some(state_dir.join("start-catalog.json"))),
                 handovers,
@@ -336,7 +340,7 @@ impl AppState {
             });
         }
         state.install_chat_hooks();
-        if let Some(service)=state.orchestration(){service.configure_operations(crate::operations::Operations{runner:state.github().clone(),trees:state.inner.options.trees.clone(),board:state.inner.boards.clone(),pr_watches:state.inner.pr_watches.clone(),wake_pr_watches:Arc::new({let inner=std::sync::Arc::downgrade(&state.inner);move||{if let Some(inner)=inner.upgrade(){AppState{inner}.pr_watch_signal();}}})});}
+        if let Some(service)=state.orchestration(){service.configure_handoff_grants(state.inner.handoff_grants.clone());service.configure_operations(crate::operations::Operations{runner:state.github().clone(),trees:state.inner.options.trees.clone(),board:state.inner.boards.clone(),pr_watches:state.inner.pr_watches.clone(),wake_pr_watches:Arc::new({let inner=std::sync::Arc::downgrade(&state.inner);move||{if let Some(inner)=inner.upgrade(){AppState{inner}.pr_watch_signal();}}})});}
         state
     }
 
@@ -612,6 +616,10 @@ impl AppState {
     /// Sessions handed to a terminal, by the namespaced session id.
     pub fn handovers(&self) -> &crate::handover::Handovers {
         &self.inner.handovers
+    }
+    /// Where each handed-off chat came from, for its agent's handoff_read.
+    pub fn handoff_grants(&self) -> &crate::handoff_grants::HandoffGrants {
+        &self.inner.handoff_grants
     }
 
     /// Projects' icon picks and their detection cache.
@@ -7222,26 +7230,48 @@ async fn handoff_chat(
     };
     let how = body.get("how").and_then(Value::as_str).map_or_else(||if target.capabilities().supports_handoff{"copy"}else{"summary"},|how|how);
     if !matches!(how,"copy"|"summary") { return error_response(StatusCode::BAD_REQUEST,"invalid_request","how: must be copy or summary",None); }
-    if how=="copy"&&!target.capabilities().supports_handoff{return error_response(StatusCode::BAD_REQUEST,"cannot_copy",&format!("{} cannot keep past turns: send a summary instead",target.display_name()),None);}
+    let whole = match body.get("whole") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return error_response(StatusCode::BAD_REQUEST,"invalid_request","whole: must be a boolean",None),
+    };
+    // A copy into a harness that cannot store past turns goes as one record in the first message, like a summary.
+    let as_record = how=="copy" && !target.capabilities().supports_handoff;
     if body.get("writer").is_some()&&how!="summary"{return error_response(StatusCode::BAD_REQUEST,"writer_needs_summary","A writer goes only with a summary",None);}
     if body.get("model").and_then(Value::as_str).is_some()&&!target.capabilities().supports_model_selection{return error_response(StatusCode::BAD_REQUEST,"model_unsupported",&format!("{} does not let a model be chosen",target.display_name()),None);}
     if source.side_id().is_some(){return error_response(StatusCode::CONFLICT,"side_chat_action","Not available in a side chat.",None);}
     if source.session_id().is_none(){return error_response(StatusCode::CONFLICT,"not_started","This chat has no session to hand off yet",None);}
     if let Ok(writers)=state.inner.handoff_writers.lock()&&writers.contains_key(&source.chat_id){return error_response(StatusCode::CONFLICT,"handoff_running","This chat is already being handed off",None);}
     let draft=body.get("prompt").and_then(Value::as_str).map(str::trim).filter(|text|!text.is_empty()).map(str::to_string);
+    let source_name=target_display(&state,&source.harness_id);
+    let project=source.workspace.name.clone();
+    // A draft that cannot fit beside the briefing's frame is refused before the source is stopped: the stop cannot be undone.
+    if (how=="summary"||as_record) && draft.is_some() {
+        let todos=source.snapshot().get("todos").and_then(Value::as_array).cloned().unwrap_or_default();
+        if awui_harness::handoff::brief_frame_chars(&source_name,&project,draft.as_deref(),&todos)>awui_harness::handoff::MAX_MESSAGE_CHARS {
+            return error_response(StatusCode::PAYLOAD_TOO_LARGE,"message_too_long",&format!("The request leaves no room for the handoff's record ({} characters at most)",awui_harness::handoff::MAX_MESSAGE_CHARS),None);
+        }
+    }
     if matches!(source.status(),awui_harness::chats::Status::Running|awui_harness::chats::Status::Compacting|awui_harness::chats::Status::Starting){source.abort();}
     let snapshot=source.snapshot();
     let through=body.get("through").and_then(Value::as_u64).map(|at|at as usize);
-    let seed=awui_harness::handoff::to_seed(&source.items(),Some(source.title()),snapshot.get("todos").and_then(Value::as_array).cloned().unwrap_or_default(),through,None,matches!(source.status(),awui_harness::chats::Status::Running));
+    let running=matches!(source.status(),awui_harness::chats::Status::Running);
+    let todos=snapshot.get("todos").and_then(Value::as_array).cloned().unwrap_or_default();
+    // As it is: every turn (a record in the first message counts as whole too, since it is the only way it goes).
+    let seed=if how=="copy"&&(whole||as_record){
+        awui_harness::handoff::whole_seed(&source.items(),Some(source.title()),todos,through,running,awui_harness::handoff::WHOLE_SEED_CHARS)
+    }else{
+        awui_harness::handoff::to_seed(&source.items(),Some(source.title()),todos,through,None,running)
+    };
     let turns=seed.count;
     if seed.is_empty()&&draft.is_none(){return error_response(StatusCode::BAD_REQUEST,"empty_handoff","There is nothing to hand off yet",None);}
-    let source_name=target_display(&state,&source.harness_id);
-    let project=source.workspace.name.clone();
     if body.get("writer").is_some_and(|writer|!writer.is_object()){return error_response(StatusCode::BAD_REQUEST,"invalid_request","writer: must be an object",None);}
     let writer_choice=body.get("writer").and_then(Value::as_object);
     let mut writer_used=None;
     let mut written=None;
     let mut fallback=None;
+    let source_prefix=format!("{}:",source.harness_id);
+    let source_native=source.session_id().map(|session| session.strip_prefix(&source_prefix).unwrap_or(&session).to_string());
 
     if how=="summary"&&let Some(choice)=writer_choice{
         let cancel=Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -7267,36 +7297,64 @@ async fn handoff_chat(
             WriterOutcome::Failed(reason)=>fallback=Some(reason),
         }
     }
-    let fresh=if how=="copy"{
+    let fresh: Arc<awui_harness::chats::Chat>;
+    let done: &'static str;
+    if how=="copy"&&!as_record {
         let native=match target.seed_session(std::path::Path::new(&source.workspace.path),&seed){Ok(native)=>native,Err(error)=>return error_response(StatusCode::BAD_GATEWAY,"handoff_failed",&format!("{} could not take this session: {error}",target.display_name()),None)};
-        state.chats().create_seeded(target.as_ref(),source.workspace.clone(),&native,false)
-    }else{state.chats().create(target.as_ref(),source.workspace.clone())};
-    if let Some(model)=body.get("model").and_then(Value::as_str){let _=fresh.set_config(&json!({"model":model}));}
-    if target.capabilities().supports_rename&&let Some(title)=&seed.title{let _=fresh.rename(title);}
-    let model_name=model_name_of(&fresh);
-    let done=if how=="copy"{"copied"}else if let Some(text)=written{
-        let writer_name=writer_used.as_ref().map(|(harness,_)|target_display(&state,harness)).unwrap_or_else(||target_display(&state,""));
-        let model=writer_used.as_ref().and_then(|(_,model)|model.clone());
-
-        let prompt=awui_harness::handoff::written_brief(&seed,&text,&source_name,&writer_name,model.as_deref(),&project,draft.as_deref());
-        // The notice belongs to the brief, not its run: attach it before sending so the handoff snapshot carries it.
-        fresh.note(&handoff_notice(&source_name,turns,"written",model_name.as_deref(),Some(writer_name.as_str()).filter(|name|!name.is_empty()),fallback.as_deref()),None);
-        fresh.send(&prompt);
-        "written"
-    }else{
-        let(prompt,images)=awui_harness::handoff::code_brief(&seed,&source_name,&project,draft.as_deref());
+        fresh=state.chats().create_seeded(target.as_ref(),source.workspace.clone(),&native,false);
+        if let Some(model)=body.get("model").and_then(Value::as_str){let _=fresh.set_config(&json!({"model":model}));}
+        if target.capabilities().supports_rename&&let Some(title)=&seed.title{let _=fresh.rename(title);}
+        let model_name=model_name_of(&fresh);
+        record_handoff_grant(&state,target.id(),&fresh,&source,&source_name,source_native.as_deref());
+        fresh.note(&handoff_notice(&source_name,turns,"copied",model_name.as_deref(),None,None),None);
+        // The draft is the target's first real turn: sent, not just recorded.
+        if let Some(draft)=&draft { fresh.send(draft); }
+        done="copied";
+    } else {
+        let prompt: String;
+        let images: Vec<Value>;
+        let writer_name: Option<String>;
+        if as_record {
+            let (text, attachments)=awui_harness::handoff::record_prompt(&seed,&source_name,&project,draft.as_deref());
+            prompt=text;images=attachments;done="copied";writer_name=None;
+        } else if let Some(text)=written {
+            let name=writer_used.as_ref().map(|(harness,_)|target_display(&state,harness)).unwrap_or_else(||target_display(&state,""));
+            let model=writer_used.as_ref().and_then(|(_,model)|model.clone());
+            prompt=awui_harness::handoff::written_brief(&seed,&text,&source_name,&name,model.as_deref(),&project,draft.as_deref());
+            images=Vec::new();done="written";writer_name=Some(name);
+        } else {
+            let (text, attachments)=awui_harness::handoff::code_brief(&seed,&source_name,&project,draft.as_deref());
+            prompt=text;images=attachments;done="summary";writer_name=None;
+        }
         if prompt.chars().count()>awui_harness::handoff::MAX_MESSAGE_CHARS{return error_response(StatusCode::PAYLOAD_TOO_LARGE,"message_too_long",&format!("The request leaves no room for the handoff's record ({} characters at most)",awui_harness::handoff::MAX_MESSAGE_CHARS),None);}
-        fresh.note(&handoff_notice(&source_name,turns,"summary",model_name.as_deref(),None,fallback.as_deref()),None);
+        fresh=state.chats().create(target.as_ref(),source.workspace.clone());
+        if let Some(model)=body.get("model").and_then(Value::as_str){let _=fresh.set_config(&json!({"model":model}));}
+        if target.capabilities().supports_rename&&let Some(title)=&seed.title{let _=fresh.rename(title);}
+        let model_name=model_name_of(&fresh);
+        let notice_writer=if done=="written"{writer_name.as_deref().filter(|name|!name.is_empty())}else{None};
+        fresh.note(&handoff_notice(&source_name,turns,done,model_name.as_deref(),notice_writer,fallback.as_deref()),None);
         fresh.send_with_images(&prompt,images);
-        "summary"
-    };
-    if done=="copied" {
-        fresh.note(&handoff_notice(&source_name,turns,done,model_name.as_deref(),None,fallback.as_deref()),None);
+        record_handoff_grant(&state,target.id(),&fresh,&source,&source_name,source_native.as_deref());
     }
     source.note(&format!("Continued in {}",target.display_name()),Some(&fresh.chat_id));
     let writer_payload=writer_used.map(|(harness,model)|json!({"harness":harness,"model":model}));
     state.chats().announce(&fresh);state.chats().announce(&source);
     (StatusCode::CREATED,Json(json!({"chatId":fresh.chat_id,"snapshot":fresh.snapshot_json(),"how":done,"turns":turns,"writer":writer_payload,"fallback":fallback}))).into_response()
+}
+
+/// Record where a handed-off chat came from, for its agent's handoff_read.
+fn record_handoff_grant(state: &AppState, target_id: &str, moved: &awui_harness::chats::Chat, source: &awui_harness::chats::Chat, source_name: &str, source_native: Option<&str>) {
+    let Some(source_native) = source_native else { return };
+    let prefix = format!("{target_id}:");
+    let key = moved.session_id().and_then(|session| session.strip_prefix(&prefix).map(|native| format!("{target_id}:{native}"))).unwrap_or_else(|| format!("chat:{}", moved.chat_id));
+    state.handoff_grants().add(crate::handoff_grants::HandoffGrant {
+        key,
+        source_harness: source.harness_id.clone(),
+        source_native_id: source_native.to_string(),
+        cwd: source.workspace.path.clone(),
+        from: source_name.to_string(),
+        at: crate::security::now_ms(),
+    });
 }
 
 /// A harness's name as a person reads it: the stand-ins carry the reference's own names.

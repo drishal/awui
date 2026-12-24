@@ -14,6 +14,7 @@ pub mod computers;
 mod chat_features;
 pub mod guests;
 pub mod handover;
+pub mod handoff_grants;
 pub mod herdr;
 pub mod html_render;
 pub mod harness_marks;

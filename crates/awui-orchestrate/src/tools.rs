@@ -79,7 +79,7 @@ pub enum OrchToolGroup { Delegation, Threads, Status, PrRead, OutwardWrite, Prop
 pub struct OrchToolGroupInfo { pub id: OrchToolGroup, pub tools: &'static [&'static str], pub dispatcher: &'static [&'static str], pub outward_writes: &'static [&'static str] }
 pub const ORCH_TOOL_GROUPS: &[OrchToolGroupInfo] = &[
     OrchToolGroupInfo { id: OrchToolGroup::Delegation, tools: &["delegate_task", "plan_workers"], dispatcher: &["delegate_task", "plan_workers"], outward_writes: &[] },
-    OrchToolGroupInfo { id: OrchToolGroup::Threads, tools: &["resident_agent", "task_review", "task_status", "task_cancel", "thread_send", "thread_read", "thread_wait"], dispatcher: &["task_status", "task_review", "task_cancel", "thread_send", "thread_read", "thread_wait"], outward_writes: &[] },
+    OrchToolGroupInfo { id: OrchToolGroup::Threads, tools: &["resident_agent", "task_review", "task_status", "task_cancel", "thread_send", "thread_read", "thread_wait", "handoff_read"], dispatcher: &["task_status", "task_review", "task_cancel", "thread_send", "thread_read", "thread_wait", "handoff_read"], outward_writes: &[] },
     OrchToolGroupInfo { id: OrchToolGroup::Status, tools: &["list_profiles", "set_status", "schedule_heartbeat"], dispatcher: &["list_profiles", "set_status"], outward_writes: &[] },
     OrchToolGroupInfo { id: OrchToolGroup::PrRead, tools: &["pr_read", "ci_logs", "pr_watch", "pr_unwatch"], dispatcher: &["pr_read", "ci_logs", "pr_watch", "pr_unwatch"], outward_writes: &[] },
     OrchToolGroupInfo { id: OrchToolGroup::OutwardWrite, tools: &["pr_create", "ci_rerun"], dispatcher: &[], outward_writes: &["pr_create", "ci_rerun"] },
@@ -120,6 +120,23 @@ pub struct ThreadReadArgs {
     #[serde(default)] pub offset: Option<usize>,
     #[serde(default)] pub before: Option<usize>,
     #[serde(default)] pub limit: Option<usize>,
+}
+
+/// `handoff_read` accepts one turn in full by its number, or pages through the whole conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoffReadArgs {
+    #[serde(default)] pub turn: Option<usize>,
+    #[serde(default)] pub before: Option<usize>,
+    #[serde(default)] pub limit: Option<usize>,
+}
+/// Decode and bound `handoff_read`'s arguments as the catalogue states them.
+pub fn handoff_read_args(args: Value) -> Result<HandoffReadArgs, OrchestrationError> {
+    let parsed: HandoffReadArgs = decode(args)?;
+    if parsed.turn.is_some_and(|turn| !(1..=100_000).contains(&turn)) { return Err(OrchestrationError::new("invalid_request", "turn: must be between 1 and 100000")); }
+    if parsed.before.is_some_and(|before| before > 100_000) { return Err(OrchestrationError::new("invalid_request", "before: must be between 0 and 100000")); }
+    if parsed.limit.is_some_and(|limit| !(1..=200).contains(&limit)) { return Err(OrchestrationError::new("invalid_request", "limit: must be between 1 and 200")); }
+    Ok(parsed)
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -652,7 +669,7 @@ mod tests {
         let golden_registrations = expected["tools"].as_array().unwrap().iter().map(|tool| serde_json::json!({"name": tool["name"], "description": tool["description"], "parameters": tool["parameters"], "exposure": "direct"})).collect::<Vec<_>>();
         assert_eq!(serde_json::to_value(golden_registrations).unwrap(), serde_json::to_value(orch_tools().iter().map(OrchTool::registration).collect::<Vec<_>>()).unwrap());
         let tools = orch_tools();
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
         assert!(tools.iter().all(|tool| tool.exposure == EXPOSURE_DIRECT));
         for tool in tools.iter().skip(3) { assert_eq!(tool.exposure, "direct"); assert!(tool.description.starts_with("awui: ")); }
         assert!(tools[0].description.starts_with(&format!("awui: {}", AWUI_FIRST_RULE)));
@@ -722,7 +739,7 @@ mod tests {
             let body = answer.body.unwrap();
             assert_eq!(answer.status, 200);
             let listed = body["result"]["tools"].as_array().unwrap();
-            assert_eq!(listed.len(), 21);
+            assert_eq!(listed.len(), 22);
             assert!(listed[0].get("inputSchema").is_some());
             assert!(listed[0].get("parameters").is_none());
             assert_eq!(answer_mcp(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}), &deps).await.status, 202);

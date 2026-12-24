@@ -15,6 +15,7 @@ pub mod residents;
 pub mod propose;
 pub mod review;
 pub mod results;
+pub mod read;
 pub mod roles;
 pub mod scope;
 pub mod store;

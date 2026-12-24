@@ -1085,9 +1085,12 @@ impl Client {
     /// One receipt belongs to one target and way of continuing, including the writer choice.
     pub fn handoff(&self, chat_id: &str, target: &str, options: &Value, draft: &str) -> Result<HandoffResult, ClientError> {
         let body = {
-    let mut body = serde_json::json!({"harness":target,"how":if options.get("writer").is_some_and(|writer| !writer.is_null()) { "summary" } else { options["how"].as_str().unwrap_or_default() }});
+    let writer = options.get("writer").filter(|writer| !writer.is_null());
+    let how = if writer.is_some() { "summary" } else { options["how"].as_str().unwrap_or_default() };
+    let mut body = serde_json::json!({"harness":target,"how":how});
+    if writer.is_none() && how == "copy" { body["whole"] = serde_json::Value::Bool(true); }
     if options["model"].as_str().is_some_and(|model| !model.is_empty()) { body["model"] = options["model"].clone(); }
-    if let Some(writer) = options.get("writer").filter(|writer| !writer.is_null()) { body["writer"] = writer.clone(); }
+    if let Some(writer) = writer { body["writer"] = writer.clone(); }
     if !draft.trim().is_empty() { body["prompt"] = serde_json::Value::String(draft.into()); }
     body
 };

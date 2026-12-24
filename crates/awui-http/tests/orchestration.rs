@@ -54,7 +54,7 @@ async fn a_live_token_delegates_settles_and_wakes_the_parent_once() {
     let (status,wrong)=call(&app,"wrong","delegate_task",json!({"brief":"child"})).await;
     assert_eq!(status,401);assert_eq!(wrong["code"],"bad_orch_token");assert!(!wrong.to_string().contains(&token));
     let (status,tools)=request(&app,"GET","/api/orchestration/tools",None,false,Some(&token)).await;
-    assert_eq!(status,200,"{tools}");assert_eq!(tools["tools"].as_array().unwrap().len(),21);assert!(tools["tools"].as_array().unwrap().iter().any(|tool|tool["name"]=="delegate_task"&&tool["parameters"]["type"]=="object"));
+    assert_eq!(status,200,"{tools}");assert_eq!(tools["tools"].as_array().unwrap().len(),22);assert!(tools["tools"].as_array().unwrap().iter().any(|tool|tool["name"]=="delegate_task"&&tool["parameters"]["type"]=="object"));
     let (status,begin)=call(&app,&token,"delegate_task",json!({"brief":"child"})).await;
     assert_eq!(status,200,"{begin}");let task=begin["data"]["id"].as_str().unwrap().to_string();
     task_done(&app).await;
@@ -70,7 +70,7 @@ async fn a_live_token_delegates_settles_and_wakes_the_parent_once() {
 async fn streamable_mcp_uses_bearer_auth_and_returns_its_catalogue() {
     let app=start().await;let token=token(&app);
     let (status,out)=request(&app,"POST","/api/orchestration/mcp",Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})),true,Some(&token)).await;
-    assert_eq!(status,200,"{out}");assert_eq!(out["result"]["tools"].as_array().unwrap().len(),21);
+    assert_eq!(status,200,"{out}");assert_eq!(out["result"]["tools"].as_array().unwrap().len(),22);
     let (status,_notification)=request(&app,"POST","/api/orchestration/mcp",Some(json!({"jsonrpc":"2.0","method":"notifications/initialized"})),true,Some(&token)).await;assert_eq!(status,202);
     let (status,wrong)=request(&app,"POST","/api/orchestration/mcp",Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})),true,Some("bad")).await;assert_eq!(status,401);assert_eq!(wrong["code"],"bad_orch_token");
 }
