@@ -105,6 +105,8 @@ struct ChatState {
     disposed: std::sync::atomic::AtomicBool,
     tool_env: Vec<(String,String)>,
     tool_servers: Mutex<Option<Vec<OwnedToolServer>>>,
+    /// This open chat's claim on the shared server, released after its tools unregister.
+    lease: Mutex<Option<Lease>>,
 }
 pub struct OpenCodeChat { shared: Arc<ChatState> }
 
@@ -118,7 +120,9 @@ pub struct OpenCodeAdapter {
 impl OpenCodeAdapter {
     pub fn new() -> Self {
         let program = std::env::var("OPENCODE_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "opencode".to_string());
-        let adapter = Self { id:"opencode".to_string(), display_name:"OpenCode".to_string(), program, server: Arc::new(Server::default()), env: Default::default() };
+        let server = Arc::new(Server::default());
+        let _ = server.me.set(Arc::downgrade(&server));
+        let adapter = Self { id:"opencode".to_string(), display_name:"OpenCode".to_string(), program, server, env: Default::default() };
         adapter.server.set_program(adapter.program.clone());
         adapter
     }
@@ -152,6 +156,8 @@ impl OpenCodeAdapter {
 /// stale session finds it again in the restarted server's own store.
 #[derive(Default)]
 struct Server {
+    /// The server's own weak handle, for the lease timer that must not keep it alive.
+    me: std::sync::OnceLock<std::sync::Weak<Server>>,
     /// The last start and how long a background retry waits after it.
     starts: Mutex<Option<(std::time::Instant,std::time::Duration)>>,
     /// What the last start that failed said on its way out, for the chat that asked for it.
@@ -167,6 +173,12 @@ struct Server {
     /// Whether the one created-session observer has been started. With no tools on the server there
     /// is nothing to refuse, so it starts with the first tooled chat.
     watching: std::sync::atomic::AtomicBool,
+    /// Open chats holding this shared server alive: the last release starts a 60 s retirement deadline.
+    leases: std::sync::atomic::AtomicUsize,
+    /// Bumped when a lease or a start cancels a pending retirement timer.
+    generation: std::sync::atomic::AtomicU64,
+    /// Whether an owned server is stopping (an arriving call waits for it, then starts once).
+    stopping: std::sync::atomic::AtomicBool,
     /// Whether that observer's stream is attached now. A prompt waits for it: OpenCode replays nothing,
     /// so a child created before it listens would keep no rule and could call any chat's tools.
     observing: Attached,
@@ -194,7 +206,41 @@ const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 const RESTART_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 /// A start this long ago says nothing about the next one.
 const RESTART_FORGET: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// One open chat's claim on the shared OpenCode server; the last release arms its retirement.
+struct Lease { server: Arc<Server> }
+impl Drop for Lease {
+    fn drop(&mut self) { self.server.release(); }
+}
+
 impl Server {
+    fn acquire(self: &Arc<Self>) -> Lease {
+        self.leases.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Lease { server: Arc::clone(self) }
+    }
+    fn release(&self) {
+        let previous = self.leases.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        if previous <= 1 {
+            self.leases.store(0, std::sync::atomic::Ordering::SeqCst);
+            self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let armed = self.generation.load(std::sync::atomic::Ordering::SeqCst);
+            if let Some(weak) = self.me.get().cloned() {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    let Some(server) = weak.upgrade() else { return };
+                    // Recheck: a new lease or start since the timer was armed cancels retirement.
+                    if server.generation.load(std::sync::atomic::Ordering::SeqCst) != armed { return; }
+                    if server.leases.load(std::sync::atomic::Ordering::SeqCst) > 0 { return; }
+                    if server.stopping.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+                    let sessions_empty = server.sessions.lock().is_ok_and(|sessions| sessions.is_empty());
+                    let owned = server.connection.lock().ok().and_then(|slot| slot.as_ref().map(|c| c.child.lock().ok().map(|child| child.is_some()).unwrap_or(false))).unwrap_or(false);
+                    if sessions_empty && owned { server.shutdown(); if let Ok(mut slot) = server.connection.lock() { *slot = None; } }
+                    server.stopping.store(false, std::sync::atomic::Ordering::SeqCst);
+                });
+            }
+        }
+    }
+    fn self_ref(&self) -> Option<Arc<Server>> { self.me.get().and_then(std::sync::Weak::upgrade) }
     /// The connection for a watcher in the background. It starts a server too, so an open chat outlives a crash, but at a
     /// growing pace: a missing or broken `opencode` was spawned again every 200 ms for as long as a chat was open. A person's
     /// own action goes through `current`, which never waits, and the watcher finds what it started at its next look.
@@ -338,6 +384,7 @@ impl Server {
             child.terminate();
             return None;
         };
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let connection = Connection { child: Arc::new(Mutex::new(Some(child))), base, password };
         *slot = Some(connection.clone());
         Some(connection)
@@ -494,6 +541,7 @@ impl Adapter for OpenCodeAdapter {
             let _ = events.send(HarnessEvent::Settled);
             return (Box::new(crate::types::DeadChat { message, events }),rx);
         };
+        let lease = self.server.acquire();
         let directory = cwd.to_string_lossy().to_string();
         let catalog = retry_catalog(&conn,&directory,events.clone());
         let record = resume.and_then(|id| conn.call("GET",&format!("/api/session/{id}"),None).ok()?.get("data").cloned()).unwrap_or_else(|| fresh_record(&catalog));
@@ -511,6 +559,7 @@ impl Adapter for OpenCodeAdapter {
             streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream:Attached::default(),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(answered),disposed:std::sync::atomic::AtomicBool::new(false),
             tool_env: options.tool_env.unwrap_or_default(),
             tool_servers: Mutex::new(None),
+            lease: Mutex::new(Some(lease)),
         });
         if resume.is_some() {
             let id=state.session.lock().map(|id|id.clone()).unwrap_or_default();
@@ -778,6 +827,7 @@ impl LiveChat for OpenCodeChat {
     fn dispose(&self) {
         let _ = self.stop();
         self.remove_tools();
+        if let Ok(mut lease) = self.shared.lease.lock() { lease.take(); }
         self.shared.disposed.store(true,std::sync::atomic::Ordering::Relaxed);
         // The rules stay on the session (an "always" answer does too); only our note of it goes.
         let id = self.wait_identity();
@@ -1513,6 +1563,37 @@ mod tests {
     fn answered(chat:&crate::chats::Chat,text:&str)->bool { chat.items().iter().any(|item|item.get("text").and_then(Value::as_str)==Some(text)) }
     fn done_with(chat:&crate::chats::Chat,text:&str)->bool { chat.status()==crate::chats::Status::Idle && answered(chat,text) }
 
+    #[tokio::test]
+    async fn last_lease_stops_owned_server_and_sibling_keeps_it() {
+        let scene = Scene::spawned("opencode-lease");
+        let one = scene.chat(None);
+        let two = scene.chat(None);
+        let server = Arc::clone(&scene.adapter.server);
+        assert_eq!(server.leases.load(std::sync::atomic::Ordering::SeqCst), 2, "both open chats hold a lease");
+        // Release the first chat's lease: the sibling keeps the owned server alive.
+        one.dispose("done");
+        assert_eq!(server.leases.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(server.connection.lock().unwrap().as_ref().is_some_and(|c| c.child.lock().unwrap().is_some()), "first release keeps the sibling usable");
+        // The last release arms the 60 s retirement deadline; no child is killed immediately.
+        two.dispose("done");
+        assert_eq!(server.leases.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(server.connection.lock().unwrap().as_ref().is_some_and(|c| c.child.lock().unwrap().is_some()));
+        server.shutdown();
+        assert!(server.connection.lock().unwrap().as_ref().is_some_and(|c| c.child.lock().unwrap().is_none()));
+    }
+
+    #[tokio::test]
+    async fn attached_server_is_never_killed_and_lease_is_held_by_each_open() {
+        let scene = Scene::new("opencode-attached");
+        let chat = scene.chat(None);
+        assert_eq!(scene.adapter.server.leases.load(std::sync::atomic::Ordering::SeqCst), 1);
+        chat.dispose("done");
+        assert_eq!(scene.adapter.server.leases.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // The attached server is an external child (None): shutdown never kills it.
+        scene.adapter.server.shutdown();
+        assert!(scene.adapter.server.connection.lock().unwrap().as_ref().is_some_and(|c| c.child.lock().unwrap().is_none()));
+    }
+
     #[test]
     fn reconcile_turn_keeps_a_turn_open_while_the_server_reports_it_running() {
         use std::io::{Read as _, Write as _};
@@ -1532,7 +1613,7 @@ mod tests {
         let (events, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let shared = Arc::new(ChatState {
             server:Arc::new(Server::default()),
-            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_running".into()),creating:Mutex::new(false),ready:Notify::new(),events:events.clone(),tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(Vec::new()),tokens:Mutex::new(0),usage:Default::default(),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream:Attached::default(),turn_open:std::sync::atomic::AtomicBool::new(true),answered:Mutex::new(String::new()),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
+            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_running".into()),creating:Mutex::new(false),ready:Notify::new(),events:events.clone(),tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(Vec::new()),tokens:Mutex::new(0),usage:Default::default(),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream:Attached::default(),turn_open:std::sync::atomic::AtomicBool::new(true),answered:Mutex::new(String::new()),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),lease:Mutex::new(None),
         });
         reconcile_turn(&shared, &connection);
         worker.join().unwrap();
@@ -1543,7 +1624,7 @@ mod tests {
     #[test] fn parent_and_child_sessions_have_distinct_events() {
         let source=Arc::new(ChatState {
             server:Arc::new(Server::default()),
-            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(Vec::new()),tokens:Mutex::new(0),usage:Default::default(),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream:Attached::default(),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(String::new()),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
+            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(Vec::new()),tokens:Mutex::new(0),usage:Default::default(),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream:Attached::default(),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(String::new()),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),lease:Mutex::new(None),
         });
         assert!(!belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_other"}})));
         assert!(belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_a"}})));
