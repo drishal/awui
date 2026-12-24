@@ -7,6 +7,7 @@ pub mod assist;
 pub mod vim;
 pub mod app_update;
 pub mod attention;
+pub mod fallback;
 pub mod harness_status;
 pub mod sidebar_layout;
 pub mod status_place;

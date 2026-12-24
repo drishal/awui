@@ -22,6 +22,12 @@ pub struct HandoffResult {
     pub fallback: Option<String>,
 }
 
+/// The usage-limit route's handoff result; waiting answers without a new chat.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FallbackAnswer {
+    pub chat_id: Option<String>,
+}
 /// What a continue-on transfer made on the linked computer: the proxy chat here, the target's
 /// snapshot, and the ref and worktree the bundle landed as (for the panel's line).
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -1053,6 +1059,11 @@ impl Client {
     /// The same with the optional denial note, bounded and trimmed by the server (`answerSchema`'s `denialReason`).
     pub fn answer_request_with(&self, chat_id: &str, request_id: &str, answer: &InteractionAnswer, denial_reason: Option<&str>) -> Result<(), ClientError> {
         self.discard(self.execute(api::endpoints::answer_request_with(chat_id, request_id, answer, denial_reason)?, None))
+    }
+
+    /// Answer a usage-limit offer. A handoff can name the new chat; the snapshot follows streaming.
+    pub fn fallback(&self, chat_id: &str, item_id: &str, action: &str) -> Result<FallbackAnswer, ClientError> {
+        self.decode(self.execute(api::endpoints::fallback(chat_id, item_id, action)?, None))
     }
 
     /// Change model and optional thinking level, returning the server's complete config.

@@ -474,6 +474,7 @@ const SCALAR_PATCH_FIELDS: &[&str] = &[
     "normalizerEnabled", "normalizerBackend", "normalizerEndpoint", "normalizerJevBaseUrl", "normalizerJevModel", "normalizerCloudflareAccountId",
     "normalizerMinChoiceProbability", "normalizerMinNoul", "normalizerCache", "normalizerTimeoutMs", "normalizerAllowFreeText",
     "voiceProvider", "voiceEndpoint", "voiceModel", "voiceWhisperModel", "voiceLanguage", "voiceShortcutMode",
+    "fallbacks",
 ];
 
 #[cfg(test)]
@@ -594,6 +595,18 @@ mod tests {
         assert_eq!(reset.patch(), json!({"textScale":1.0}));
         reset.values.text_scale = None;
         assert_eq!(reset.patch(), json!({"textScale":null}));
+    }
+
+    #[test]
+    fn fallbacks_use_the_wire_defaults_and_only_a_changed_section_patches() {
+        let mut draft = SettingsDraft::from_responses(settings(4783), &harnesses());
+        assert_eq!(draft.values.fallbacks, awui_client::FallbackSettings::default());
+        assert_eq!(draft.patch(), json!({}));
+        draft.values.fallbacks.chain.push(awui_client::FallbackEntry { harness: "pi".into(), model: Some("acme/model".into()), thinking: Some("high".into()), ..Default::default() });
+        draft.values.fallbacks.how = awui_client::FallbackHow::Copy;
+        draft.values.fallbacks.on_limit = awui_client::FallbackOnLimit::Handoff;
+        draft.values.fallbacks.max_hops = 16;
+        assert_eq!(draft.patch(), json!({"fallbacks":{"chain":[{"harness":"pi","model":"acme/model","thinking":"high"}],"how":"copy","on_limit":"handoff","max_hops":16}}));
     }
 
     #[test]

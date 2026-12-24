@@ -324,6 +324,7 @@ fn notice_of(item: &Value) -> Notice {
     let action = item.get("action");
     Notice {
         id: text_at(item, "id").to_string(),
+        fallback: item.get("fallback").cloned().and_then(|value| serde_json::from_value(value).ok()),
         level: string_at(item, "level").to_string(),
         text: bounded(string_at(item, "text"), MAX_THOUGHT),
         title: item.get("title").and_then(Value::as_str).filter(|title| !title.is_empty()).map(|title| cut(title, MAX_TITLE).to_string()),
@@ -1495,6 +1496,18 @@ mod tests {
         let demoted = turn.process.as_ref().is_some_and(|process| process.steps.iter().any(|step| matches!(step, Step::Thought { text, .. } if text.contains("Delete the :hook line."))));
         assert!(!demoted, "the answer must not be demoted into the process card");
     }
+    #[test]
+    fn a_usage_limit_notice_keeps_its_offer_through_both_item_models() {
+        let offer = json!({"target":"Claude · acme/sonnet","resetsAt":123456});
+        let folded = fold(&json!({"items":[{"kind":"user","id":"u1","text":"go"},{"kind":"notice","id":"fallback:1","level":"info","text":"Usage limit reached","ambient":true,"fallback":offer}],"status":"idle"}));
+        let notice = &folded.turns[0].after[0];
+        assert_eq!(notice.fallback.as_ref().map(|offer| offer.target.as_str()), Some("Claude · acme/sonnet"));
+        assert_eq!(notice.fallback.as_ref().and_then(|offer| offer.resets_at), Some(123456));
+        let crate::turns::ChatItem::Notice(item) = &folded.items[1] else { panic!("the typed notice survives") };
+        assert_eq!(item.fallback, notice.fallback);
+        assert_eq!(serde_json::to_value(item).unwrap()["fallback"]["resetsAt"], 123456);
+    }
+
 
     #[test]
     fn same_id_thoughts_get_distinct_ids_so_one_toggle_opens_one_thought() {

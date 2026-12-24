@@ -100,6 +100,47 @@ pub struct DelegationRoleSettings {
 
 pub type DelegationRolePatch = DelegationRoleSettings;
 
+open_string_enum!(FallbackHow, "lowercase", { Copy => "copy", Summary => "summary" });
+open_string_enum!(FallbackOnLimit, "lowercase", { Handoff => "handoff", Wait => "wait", Ask => "ask" });
+
+/// One configured destination in the server's usage-limit fallback chain.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FallbackEntry {
+    pub harness: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+}
+
+/// The web FallbackSettings values and `fallbacksSchema`'s server defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", default)]
+pub struct FallbackSettings {
+    pub chain: Vec<FallbackEntry>,
+    pub how: FallbackHow,
+    pub on_limit: FallbackOnLimit,
+    pub max_hops: u32,
+}
+
+impl Default for FallbackSettings {
+    fn default() -> Self { Self { chain: Vec::new(), how: FallbackHow::Summary, on_limit: FallbackOnLimit::Ask, max_hops: 2 } }
+}
+
+pub const MAX_FALLBACK_ENTRIES: usize = 32;
+pub const MAX_FALLBACK_HOPS: u32 = 16;
+
+impl Default for FallbackHow { fn default() -> Self { Self::Summary } }
+impl Default for FallbackOnLimit { fn default() -> Self { Self::Ask } }
+
+/// The offer carried by a notice until its answer or the server clears it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FallbackOffer {
+    pub target: String,
+    pub resets_at: Option<crate::Timestamp>,
+}
 open_string_enum!(RoleAccess, "kebab-case", { ReadOnly => "read-only", Write => "write" });
 open_string_enum!(RoleIsolation, "snake_case", { None => "none", Worktree => "worktree" });
 
@@ -193,6 +234,8 @@ pub struct NormalizerProbe {
 #[serde(rename_all = "camelCase")]
 pub struct SettingsValues {
     pub port: u16,
+    #[serde(default)]
+    pub fallbacks: FallbackSettings,
     pub host: ListenHost,
     pub username: String,
     pub has_password: bool,

@@ -244,6 +244,8 @@ pub enum Step {
 #[derive(Clone, Debug)]
 pub struct Notice {
     pub id: String,
+    /// A usage-limit offer asks in chat; ordinary notices leave this empty.
+    pub fallback: Option<awui_client::FallbackOffer>,
     /// `info`, `warning`, or `error`.
     pub level: String,
     pub text: String,

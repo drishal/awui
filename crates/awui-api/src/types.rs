@@ -2,6 +2,7 @@
 //! Serde ignores fields added by a newer server. Untagged enums retain unknown kinds,
 //! while tolerant scalars use defaults or `Value` for harness-specific extensions.
 use serde::{Deserialize, Serialize};
+use crate::FallbackOffer;
 use serde_json::Value;
 
 /// The health response is identified by a present build field; it may be null without a built UI.
@@ -649,6 +650,7 @@ pub struct NoticeItem {
     pub at: Option<Timestamp>,
     pub ambient: Option<bool>,
     pub chat_id: Option<String>,
+    pub fallback: Option<FallbackOffer>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
