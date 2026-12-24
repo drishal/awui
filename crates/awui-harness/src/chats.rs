@@ -1234,6 +1234,11 @@ impl Chat {
         self.state.lock().map(|state| state.pending.clone()).unwrap_or_default()
     }
 
+    /// How many requests are waiting, without cloning their bodies.
+    fn pending_len(&self) -> usize {
+        self.state.lock().map(|state| state.pending.len()).unwrap_or(0)
+    }
+
     /// Answer one of the harness's requests. The outcome is what the reference's route returns:
     /// the option the person picked, or approved/denied for a yes-or-no card.
     ///
@@ -1351,7 +1356,6 @@ impl Chat {
                 "A reason belongs only with this approval's Deny answer",
             ));
         }
-        let effect=self.items().into_iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==request_id).and_then(|item|item["outcome"].as_str().map(str::to_string));
         let outcome = {
             let Ok(mut state) = self.state.lock() else {
                 return Err((409, "request_resolved", "This request was already answered or cancelled"));
@@ -1365,6 +1369,7 @@ impl Chat {
             };
             state.pending.remove(at);
             // The item keeps the answer beside the question, as the reference's reducer does.
+            let effect = state.items.iter().find(|item| item["kind"] == "request" && item["request"]["id"] == request_id).and_then(|item| item["outcome"].as_str().map(str::to_string));
             let outcome = effect.unwrap_or_else(||describe_answer(&request, &answer));
             if let Some(item) = state.items.iter_mut().find(|item| {
                 item.get("kind").and_then(|kind| kind.as_str()) == Some("request")
@@ -1403,10 +1408,12 @@ impl Chat {
     pub fn secret_values(&self) -> Vec<String> { self.state.lock().map(|state|state.secret_answers.clone()).unwrap_or_default() }
     /// Replace the already-answered card's effect text, not its explicit user choice.
     pub fn settle_orchestration_request(&self,id:&str,outcome:&str){
-        let Some(item)=self.items().into_iter().position(|item|item["kind"]=="request"&&item["request"]["id"]==id)else{return};
-        if let Ok(mut state)=self.state.lock(){
-            if let Some(item)=state.items.get_mut(item){item["outcome"]=outcome.into();let item=item.clone();self.publish(json!({"type":"item","item":item}));}
-        }
+        let published = if let Ok(mut state)=self.state.lock(){
+            let Some(item)=state.items.iter_mut().find(|item|item["kind"]=="request"&&item["request"]["id"]==id)else{return};
+            item["outcome"]=outcome.into();
+            Some(item.clone())
+        }else{return};
+        if let Some(item)=published{self.publish(json!({"type":"item","item":item}));}
     }
 
     pub fn items(&self) -> Vec<Value> {
@@ -1625,7 +1632,7 @@ impl Chat {
     /// The tool row is announced on its own event; searches never need to deserialize a snapshot.
     fn edit_streaming_tool(&self, tool_call_id: &str, edit: impl FnOnce(&mut Value)) -> Option<()> {
         let mut state = self.state.lock().ok()?;
-        let item = state.items.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(tool_call_id))?;
+        let item = state.items.iter_mut().rev().find(|item| item.get("id").and_then(Value::as_str) == Some(tool_call_id))?;
         edit(item);
         Some(())
     }
@@ -1725,7 +1732,7 @@ impl Chat {
             state.talked_at = Some(now_ms());
         }
         let before = self.status();
-        let pending_before = self.pending_requests().len();
+        let pending_before = self.pending_len();
         let structural = matches!(event, HarnessEvent::Session { .. } | HarnessEvent::Title { .. } | HarnessEvent::Request { .. } | HarnessEvent::RequestCancelled { .. } | HarnessEvent::ToolStart { .. } | HarnessEvent::Settled);
         let stopped = self.state.lock().is_ok_and(|state| state.stopped);
         let rejected = self.state.lock().is_ok_and(|state| state.rejected);
@@ -1750,9 +1757,9 @@ impl Chat {
         } else if self.is_hidden() || self.is_quiet() {
             None
         } else if after == Status::Error && before != Status::Error && before != Status::Starting {
-            Some(ChatLifecycle::Failed(last_line(&self.items(), true)))
+            Some(ChatLifecycle::Failed(self.with_items(|items| last_line(items, true))))
         } else if matches!(before, Status::Running | Status::Compacting) && after == Status::Idle && !stopped && !rejected {
-            Some(ChatLifecycle::Done(Some(last_line(&self.items(), false).unwrap_or_else(|| "Finished".into()))))
+            Some(ChatLifecycle::Done(Some(self.with_items(|items| last_line(items, false)).unwrap_or_else(|| "Finished".into()))))
         } else { None };
         if let Some(lifecycle) = lifecycle
             && let Some(registry) = self.registry.as_ref().and_then(std::sync::Weak::upgrade)
@@ -1767,7 +1774,7 @@ impl Chat {
         // A sidebar draws the row by its status, and its Needs you mark by the requests waiting:
         // a run that settled must say so, and so must a harness that starts (or stops) asking,
         // which leaves the status running. Without the second the dot only appeared on a reload.
-        if self.status() != before || self.pending_requests().len() != pending_before {
+        if self.status() != before || self.pending_len() != pending_before {
             if !self.hidden.load(std::sync::atomic::Ordering::Relaxed)
                 && let Some(overview) = &self.overview
             {

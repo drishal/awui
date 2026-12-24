@@ -424,7 +424,7 @@ impl AppState {
             let pending = chat.pending_requests().len();
             let status = if pending > 0 { "needs_attention" } else { match chat.status() { awui_harness::chats::Status::Running | awui_harness::chats::Status::Compacting => "running", awui_harness::chats::Status::Error => "error", _ => "done" } };
             let title = chat.title();
-            let tool = chat.items().iter().any(|item| item["kind"] == "tool") && !meta.read_only;
+            let tool = chat.with_items(|items| items.iter().any(|item| item["kind"] == "tool")) && !meta.read_only;
             inner.side_chats.note(&meta.id, crate::side_chats::SideNote { status: Some(status), title: Some(&title), tool_activity: Some(tool), interrupted: Some(false) });
         } }));
         self.chats().set_chat_open_hook(std::sync::Arc::new(move |chat_id| credentials.register_chat(chat_id)));
@@ -4179,7 +4179,7 @@ fn checkpoints_of(state: &AppState, chat: &Chat, write: bool) -> Result<Arc<awui
         let untracked: Vec<_> = state.side_chats().of(&session).into_iter().filter_map(|record| {
             let live = state.chats().list().into_iter().find(|candidate| candidate.side_id().as_deref() == Some(record.id.as_str()));
             let running = matches!(live.as_ref().map(|side| side.status()), Some(awui_harness::chats::Status::Running | awui_harness::chats::Status::Compacting));
-            let tools = live.is_some_and(|side| side.items().iter().any(|item| item["kind"] == "tool"));
+            let tools = live.is_some_and(|side| side.with_items(|items| items.iter().any(|item| item["kind"] == "tool")));
             if record.last_status == "running" || running || (!record.read_only && tools) { Some((record.id, record.title)) } else { None }
         }).collect();
         if !untracked.is_empty() {
@@ -4510,7 +4510,7 @@ pub(crate) async fn answer_request(
             if handled {
                 let outcome=chat.answer_local(&request_id,answer.clone(),denial_reason.as_deref());
                 return match outcome {
-                    Ok(result)=>{let replay=chat.items().into_iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==request_id).and_then(|item|item["outcome"].as_str().map(str::to_string)).unwrap_or(result);Json(json!({"outcome":replay})).into_response()},
+                    Ok(result)=>{let replay=chat.with_items(|items|items.iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==request_id).and_then(|item|item["outcome"].as_str().map(str::to_string))).unwrap_or(result);Json(json!({"outcome":replay})).into_response()},
                     Err((status,code,message))=>error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT),code,message,None),
                 };
             }
@@ -4522,7 +4522,7 @@ pub(crate) async fn answer_request(
             if handled {
                 let outcome=chat.answer_local(&request_id,answer.clone(),denial_reason.as_deref());
                 return match outcome {
-                    Ok(result)=>{let replay=chat.items().into_iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==request_id).and_then(|item|item["outcome"].as_str().map(str::to_string)).unwrap_or(result);Json(json!({"outcome":replay})).into_response()},
+                    Ok(result)=>{let replay=chat.with_items(|items|items.iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==request_id).and_then(|item|item["outcome"].as_str().map(str::to_string))).unwrap_or(result);Json(json!({"outcome":replay})).into_response()},
                     Err((status,code,message))=>error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT),code,message,None),
                 };
             }
@@ -5474,7 +5474,7 @@ async fn unported_response(state: &AppState, req: Request) -> Response {
         && let Some(render_id)=render.strip_suffix("/preview")
         && let Some(chat)=state.chats().get(id)
     {
-        if !crate::html_render::is_render_id(render_id)||!chat.items().into_iter().any(|item|item["htmlRender"]["id"].as_str()==Some(render_id)){return error_response(StatusCode::NOT_FOUND,"render_missing","That page is not in this chat",None);}
+        if !crate::html_render::is_render_id(render_id)||!chat.with_items(|items|items.iter().any(|item|item["htmlRender"]["id"].as_str()==Some(render_id))){return error_response(StatusCode::NOT_FOUND,"render_missing","That page is not in this chat",None);}
         if crate::html_render::read(&state.config().state_dir,render_id).is_none(){return error_response(StatusCode::NOT_FOUND,"render_missing","That page is no longer in the render store",None);}
         return not_ported("POST /api/chats/{id}/html-render/{renderId}/preview: bounded Chromium capture");
     }
@@ -6816,14 +6816,16 @@ async fn run_pr_writer(
             break Err(("writer_failed", format!("{} stopped to ask a question", adapter.display_name())));
         }
         if matches!(writer.status(), awui_harness::chats::Status::Idle | awui_harness::chats::Status::Error | awui_harness::chats::Status::Disposed) {
-            let items = writer.items();
-            let answer = items.iter().rev().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"));
-            let error = answer.and_then(|item| item.get("error").and_then(Value::as_str));
-            let text = answer.and_then(|item| item.get("text").and_then(Value::as_str)).unwrap_or("");
-            if let Some(error) = error {
+            let (text, error) = writer.with_items(|items| {
+                let answer = items.iter().rev().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"));
+                let error = answer.and_then(|item| item.get("error").and_then(Value::as_str)).map(str::to_string);
+                let text = answer.and_then(|item| item.get("text").and_then(Value::as_str)).unwrap_or("").to_string();
+                (text, error)
+            });
+            if let Some(error) = error.as_deref() {
                 break Err(("writer_failed", format!("{} failed to write it: {}", adapter.display_name(), awui_core::pr_shared::prefix(error.lines().next().unwrap_or(""), 120))));
             }
-            let Some(draft) = awui_core::pr_writer::parse_pr_draft(text) else {
+            let Some(draft) = awui_core::pr_writer::parse_pr_draft(&text) else {
                 break Err(("writer_failed", format!("{} did not answer with a title and a description", adapter.display_name())));
             };
             break Ok((draft, writer.config_json().get("model").and_then(Value::as_str).map(str::to_string)));
@@ -7706,9 +7708,12 @@ async fn run_handoff_writer(
             return WriterOutcome::Failed(format!("{} stopped to ask a question",adapter.display_name()));
         }
         if matches!(writer.status(),awui_harness::chats::Status::Idle|awui_harness::chats::Status::Error|awui_harness::chats::Status::Disposed) {
-            let answer = writer.items().into_iter().rev().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"));
-            let text = answer.as_ref().and_then(|item| item.get("text").and_then(Value::as_str)).unwrap_or("").to_string();
-            let error = answer.as_ref().and_then(|item| item.get("error").and_then(Value::as_str)).unwrap_or("").to_string();
+            let (text, error) = writer.with_items(|items| {
+                let answer = items.iter().rev().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"));
+                let text = answer.and_then(|item| item.get("text").and_then(Value::as_str)).unwrap_or("").to_string();
+                let error = answer.and_then(|item| item.get("error").and_then(Value::as_str)).unwrap_or("").to_string();
+                (text, error)
+            });
             if let Some(native)=writer.session_id().and_then(|id|id.strip_prefix(&format!("{}:",writer_harness)).map(str::to_string)){adapter.hide_session(&native);state.invalidate_sessions();}
             writer.dispose("Handoff summary written");state.chats().remove(&writer.chat_id);
             return if !error.is_empty() {
@@ -8857,15 +8862,12 @@ async fn race_view(state: &AppState, record: &crate::races::RaceRecord) -> Value
         let (added, removed, files) = crate::races::numstat(&member.path, &member.fork).await;
         let dirty = crate::races::dirty(state.github(), &member.path).await;
         let unmerged = crate::races::unmerged(state.github(), &record.workspace_path, &member.branch, &record.base).await;
-        let answer = chat.as_ref().and_then(|chat| {
-            chat.items()
-                .into_iter()
-                .rev()
-                .find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"))
+        let answer = chat.as_ref().and_then(|chat| chat.with_items(|items| {
+            items.iter().rev().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"))
                 .and_then(|item| item.get("text").and_then(Value::as_str).map(str::to_string))
                 .map(|text| text.trim().chars().take(300).collect::<String>())
                 .filter(|text| !text.is_empty())
-        });
+        }));
         let mut row = json!({
             "chatId": member.chat_id,
             "harnessId": member.harness_id,
@@ -9870,7 +9872,7 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     let record_id = awui_harness::chats::uuid_v4();
     let parent_native=parent_session.strip_prefix(&format!("{}:",chat.harness_id)).unwrap_or("").to_string();
     let mut through_turn=turn.unwrap_or(turns as i64);
-    let mut cut=chat.items();
+    let mut cut = chat.with_items(|items| items.to_vec());
     if let Some(wanted)=turn{
         let mut seen=0;
         let end=cut.iter().position(|item|{if item.get("kind").and_then(Value::as_str)==Some("user")&&item.get("command").and_then(Value::as_bool)!=Some(true){seen+=1;seen==wanted+1}else{false}}).unwrap_or(cut.len());
@@ -9918,7 +9920,7 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     if !patch.is_empty(){let _=child.set_config(&Value::Object(patch));}
     let actual_mode=child.side_meta().map(|meta|meta.context_mode).unwrap_or_else(||actual_mode.to_string());
     let prompt=if actual_mode=="fork"||actual_mode=="seed"{question_text}else{
-        let digest=if busy{awui_harness::handoff::side_digest(&chat.items()[cut.len()..],adapter.display_name())}else{None};
+        let digest=if busy{chat.with_items(|items|awui_harness::handoff::side_digest(&items[cut.len()..],adapter.display_name()))}else{None};
         let contextual=awui_harness::handoff::side_brief(&seed,adapter.display_name(),&chat.workspace.name,&question_text,digest.as_deref());
         if read_only{contextual}else{format!("{}\n\n{contextual}",awui_harness::handoff::SIDE_READ_ONLY_LINE)}
     };
