@@ -35,10 +35,11 @@ export const golden: GoldenModule = {
   name: "recent-view",
   fns: {
     projectTag: recentView.projectTag,
-    recentRows: ((overview: SessionsOverview, options: typeof opts, limit?: number) => {
+    pageThatFits: recentView.pageThatFits,
+    recentRows: ((overview: SessionsOverview, options: typeof opts, limit?: number, folded?: string[]) => {
       const zone = process.env.TZ;
       process.env.TZ = "UTC";
-      try { return recentView.recentRows(overview, activeOpts(options), limit); }
+      try { return recentView.recentRows(overview, activeOpts(options), limit, folded); }
       finally {
         if (zone === undefined) delete process.env.TZ;
         else process.env.TZ = zone;
@@ -60,5 +61,13 @@ export const golden: GoldenModule = {
     ["recentRows", [many, opts, 35]],
     ["recentRows", [many, opts, 0]],
     ["recentRows", [{ workspaces: [], sessions: [s("alone", "gone")], errors: [] }, opts]],
+    ["recentRows", [overview, { ...opts, harnessId: "all" }, 12, ["today"]]],
+    ["recentRows", [overview, opts, 1, ["last-week", "undated"]]],
+    ["recentRows", [overview, { ...opts, query: "PLAIN" }, 12, ["today", "last-week"]]],
+    ["recentRows", [many, opts, 12, ["today"]]],
+    ["pageThatFits", [[{ key: "today", count: 3 }, { key: "yesterday", count: 0 }, { key: "last-week", count: 80 }], 900, { row: 29, heading: 34 }]],
+    ["pageThatFits", [[{ key: "today", count: 80 }], 100, { row: 29, heading: 34 }]],
+    ["pageThatFits", [[{ key: "today", count: 80 }], -100, { row: 29, heading: 34 }]],
+    ["pageThatFits", [[{ key: "today", count: 80 }], 900, { row: 0, heading: 0 }]],
   ],
 };

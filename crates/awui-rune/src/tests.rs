@@ -385,7 +385,7 @@ fn classic_recent_tails_and_pages_match_the_visible_sessions() {
     // The local clock decides the calendar phrase; the page is still one 14-row bucket.
     let updated_ms = s.sessions.sessions.first().map(awui_view::session_groups::recency).unwrap_or_default();
     let date_label = awui_view::session_groups::date_group(updated_ms, crate::wall_ms(), 1, crate::local_offset_ms()).label;
-    assert!(items.contains(&session_nav::ListItem::RecentDivider(date_label, 14, 12)), "recent dividers were {items:?}");
+    assert!(items.contains(&session_nav::ListItem::RecentDivider { key: awui_view::session_groups::date_group(updated_ms, crate::wall_ms(), 1, crate::local_offset_ms()).key, label: date_label, count: 14, shown: 12, folded: false }), "recent dividers were {items:?}");
     s.prefs.set_flag("classicSettled", true);
     s.prefs.set_flag("classicArchived", true);
     s.prefs.set_flag("classicSnoozed", true);

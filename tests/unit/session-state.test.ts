@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { asHarnessId, type ProjectSession } from "../../src/shared/protocol.js";
 import type { ProjectTag } from "../../src/web/recent-view.js";
-import { originWords, rowState, rowSubline, rowTitle, runElapsed } from "../../src/web/session-state.js";
+import { originWords, rowState, rowSubline, rowTitle, runElapsed, sublineWords } from "../../src/web/session-state.js";
 
 const s = (extra: Partial<ProjectSession> = {}): ProjectSession => ({
   id: "x",
@@ -236,5 +236,30 @@ describe("rowTitle", () => {
     // A sentence past the cap is cut with an ellipsis, not dropped.
     const capped = rowTitle(s({ title: "a chat", agentStatus: { state: "working", comment: long, at: 7 } }), {});
     expect(capped).toBe(`a chat · ${"x".repeat(99)}…`);
+  });
+});
+
+describe("a quiet row (the compact style's one line)", () => {
+  const quiet = (session: ProjectSession, working = false) => rowState(session, { working, showHarness: false, now: 0, quiet: true });
+  const status = (state: "review" | "done" | "blocked" | "working") => s({ agentStatus: { state, comment: "", at: 7 } });
+  it("keeps words for what waits on a person", () => {
+    expect(quiet(s({ asking: true })).word?.text).toBe("Needs you");
+    expect(quiet(status("review")).word?.text).toBe("Review");
+    expect(quiet(status("blocked")).word).toEqual({ text: "Blocked", tone: "warn" });
+    expect(rowState(status("blocked"), { working: false, showHarness: false, now: 0 }).word).toBeNull();
+  });
+
+  it("says a run with its ring and a finished chat with its dot", () => {
+    expect(quiet(s(), true)).toMatchObject({ metaMark: "working", word: null, done: false });
+    expect(quiet(status("done"))).toMatchObject({ metaMark: null, word: null, done: true });
+    // A new run is not finished, whatever the agent said about the last one.
+    expect(quiet(status("done"), true)).toMatchObject({ metaMark: "working", done: false });
+    expect(rowState(status("done"), { working: false, showHarness: false, now: 0 })).toMatchObject({ word: { text: "Done" }, done: false });
+  });
+
+  it("keeps the undrawn line's words", () => {
+    expect(sublineWords(rowSubline(s({ agentStatus: { state: "blocked", comment: "waiting on CI", at: 7 } }), { tag })!)).toBe("blocked · waiting on CI · awui-wt");
+    expect(sublineWords(rowSubline(s(), { tag })!)).toBe("awui-wt · feat/sidebar");
+    expect(sublineWords(rowSubline(s(), { branch: "feat/x" })!)).toBe("feat/x");
   });
 });

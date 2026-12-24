@@ -5980,6 +5980,13 @@ fn scene_session_nav(s: &mut State, scene: &str) {
         }
         "sidebar-filters" => { s.nav.filters_open = true; s.nav.quick = Some(awui_view::sidebar_filter::QuickFilter::Running); session_nav::rebuild(s); }
         "sidebar-projects" => s.nav.view = awui_view::sidebar_view::SidebarView::Projects,
+        "sidebar-compact" | "sidebar-compact-folded" => {
+            s.appearance.sidebar_style = Some(awui_client::SidebarStyle::Compact);
+            if scene == "sidebar-compact-folded" {
+                let day = session_nav::items(s).into_iter().find_map(|item| match item { session_nav::ListItem::RecentDivider { key, .. } => Some(key), _ => None });
+                if let Some(key) = day { session_nav::toggle_day(s, &key); }
+            }
+        }
         "row-actions" => s.nav.row_menu = Some(first_drawn_row(s)),
         "row-actions-bottom" => {
             let drawn = session_nav::items(s).iter().filter_map(|item| match item { session_nav::ListItem::Session(index) => Some(*index), _ => None }).nth(7).unwrap_or_else(|| first_drawn_row(s));
@@ -6271,6 +6278,9 @@ fn main() {
             ("chat-actions-top-light", |s| { scene_chat_actions(s, true); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-actions-light", |s| scene_chat_actions(s, true)),
             ("sidebar-recent", |s| scene_session_nav(s, "recent")),
+            ("sidebar-compact", |s| scene_session_nav(s, "sidebar-compact")),
+            ("sidebar-compact-folded", |s| scene_session_nav(s, "sidebar-compact-folded")),
+            ("sidebar-compact-hover", |s| { scene_session_nav(s, "sidebar-compact"); s.nav.hover = Some(first_drawn_row(s)); }),
             ("appearance-dark", |s| appearance_scene::scene(s, false, false)),
             ("appearance-lower-dark", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("status-1".into()); }),
             // The Motion and Font rows, for the P17 progress-style and font-name captures.

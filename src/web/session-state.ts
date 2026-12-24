@@ -107,6 +107,15 @@ export function rowTitle(s: ProjectSession, opts: { tag?: ProjectTag | null; bra
   return parts.filter((part) => part !== "").join(" · ");
 }
 
+/**
+ * The line under a row's title as plain words, for the compact row that does not draw it: the hover card shows
+ * it, and the row's accessible name keeps it.
+ */
+export function sublineWords(sub: RowSubline): string {
+  if (sub.kind !== "tag") return sub.text;
+  return [sub.fact ? factText(sub.fact) : "", sub.tag.name, sub.tag.branch ?? ""].filter((part) => part !== "").join(" · ");
+}
+
 /** The words a tag fact says, one line: a state's word and the note under it, or the agent's sentence. */
 function factText(fact: TagFact): string {
   return fact.kind === "state" ? [fact.word, fact.note].filter((part) => part !== null && part !== "").join(" · ") : fact.text;
@@ -158,7 +167,7 @@ export type RowMetaMark = "working" | "needs";
 
 /** The one state word the right-hand slot can carry in place of the age, and its one colour. */
 export interface RowWord {
-  text: "Needs you" | "Working" | "Review" | "Done";
+  text: "Needs you" | "Working" | "Review" | "Done" | "Blocked";
   tone: "warn" | "accent" | "ok";
 }
 
@@ -176,6 +185,8 @@ export interface RowState {
   metaMark: RowMetaMark | null;
   /** The word in the age's place, or null where the age stays. */
   word: RowWord | null;
+  /** The compact row's small green dot, in place of the word "Done". */
+  done: boolean;
   glyph: RowGlyph | null;
   unread: boolean;
 }
@@ -192,10 +203,13 @@ export interface RowState {
  *    Inside either section the row's mark and heading carry the state, so no word repeats it.
  *  - the parked / herdr / handover marks collapse into one glyph (handover wins over herdr wins over
  *    parked); the card names the rest.
+ *  - a `quiet` row (the compact sidebar style's one line) keeps words for what waits on a person: "Needs you",
+ *    "Review", and "Blocked", which has no second line to say it on. A run is its ring and its elapsed time, and
+ *    a finished row the `done` dot beside its age.
  * Nothing else on the row is coloured: amber is needs-you, accent is a run or the word for one, green is
  * done, and unread is the title's weight.
  */
-export function rowState(s: ProjectSession, opts: { working: boolean; showHarness: boolean; section?: "needs" | "working" | null; now?: number; lead?: "bot" }): RowState {
+export function rowState(s: ProjectSession, opts: { working: boolean; showHarness: boolean; section?: "needs" | "working" | null; now?: number; lead?: "bot"; quiet?: boolean }): RowState {
   const snoozed = (s.snoozedUntil ?? 0) > (opts.now ?? Date.now());
   const run: RowMetaMark | null = opts.working && !s.asking ? "working" : s.asking ? "needs" : null;
   // The bot's own mark takes the leading slot, so it says nothing about the state.
@@ -204,7 +218,11 @@ export function rowState(s: ProjectSession, opts: { working: boolean; showHarnes
   // A list of one harness has no column to put them in, and a run's state must not move the titles: the ring
   // and the amber dot go in the meta slot, where their word already sits.
   const metaMark = lead ? null : run;
-  return { mark, metaMark, word: rowWord(s, opts.working, snoozed, opts.section), glyph: rowGlyph(s), unread: s.unread === true };
+  const loud = rowWord(s, opts.working, snoozed, opts.section);
+  const quiet = opts.quiet === true;
+  const blocked = quiet && !snoozed && !run && s.agentStatus?.state === "blocked";
+  const word: RowWord | null = blocked ? { text: "Blocked", tone: "warn" } : quiet && (loud?.text === "Working" || loud?.text === "Done") ? null : loud;
+  return { mark, metaMark, word, done: quiet && loud?.text === "Done", glyph: rowGlyph(s), unread: s.unread === true };
 }
 
 function rowWord(s: ProjectSession, working: boolean, snoozed: boolean, section?: "needs" | "working" | null): RowWord | null {

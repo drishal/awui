@@ -126,8 +126,47 @@ fn selection_checkbox(s: &State, index: usize) -> El {
 
 pub(crate) const SESSION_ROW_INSET: f32 = 10.0;
 
-pub fn session_row(s: &State, position: usize, index: usize) -> El {
+pub fn session_row(s: &State, position: usize, index: usize) -> El { session_row_after(s, position, index, false) }
+
+/// The compact line's end, the web's quiet `rowState`: a run is its ring and how long it has gone, a finished agent a small
+/// green dot, and only Needs you, Review and Blocked stay words. A row with no detail keeps its age.
+/// `hide`: the row owns its ⋯, which sits over the words (the web's age fading under it); a state mark stays.
+fn compact_end(s: &State, r: &Row, hide: bool) -> El {
     let t = &s.theme;
+    let now = crate::wall_ms();
+    let Some(session) = r.detail.as_ref() else { return text(r.time.clone()).key("end").font(theme::meta()).color(t.muted) };
+    if let Some(wake) = session.snoozed_until.filter(|at| *at as f64 > now) {
+        return row().key("status-end").gap(6.0).center_y()
+            .child(icon("wake-clock", icons::CLOCK, 11.0, t.muted))
+            .child(text(awui_view::session_groups::wake_label(wake as f64, now, crate::local_offset_ms())).key("end").font(theme::meta()).color(t.muted));
+    }
+    let working = awui_view::session_groups::is_working(session.status.as_ref());
+    let model = awui_view::session_state::row_state(session, &awui_view::session_state::RowStateOptions { working, now: Some(now as i64), quiet: true, ..Default::default() });
+    let ink = srgb_mix(harness_hue(s, &r.harness_id), t.text, 0.18);
+    let mut end = row().key("status-end").gap(6.0).center_y();
+    end = match model.meta_mark {
+        Some(awui_view::session_state::RowMetaMark::Working) => { let ring = el().key("run-ring").size(10.0, 10.0).radius(5.0).border(1.5, ink).role("img").label("Working"); end.child(if s.reduced { ring } else { ring.looping(crate::pulse()) }) }
+        Some(awui_view::session_state::RowMetaMark::Needs) => end.child(el().key("asking-dot").size(7.0, 7.0).radius(3.5).fill(t.warn).role("img").label("Needs you")),
+        None => end,
+    };
+    if let Some(glyph) = &model.glyph {
+        let diamond = glyph.kind != "parked";
+        end = end.child(el().key("lifecycle-mark").size(6.0, 6.0).radius(if diamond { 1.0 } else { 3.0 }).rotate(if diamond { std::f32::consts::FRAC_PI_4 } else { 0.0 }).fill(if glyph.kind == "handover" { rune::Color::TRANSPARENT } else { t.muted }).border(if glyph.kind == "handover" { 1.0 } else { 0.0 }, t.muted).label(glyph.label.clone()).role("img"));
+    }
+    // The web's `--row-ok`: the ok hue a step toward the text, so the dot reads on either ground.
+    if model.done { end = end.child(el().key("done-dot").size(6.0, 6.0).radius(3.0).fill(srgb_mix(t.ok, t.text, 0.15)).role("img").label("Done")); }
+    end.child(match &model.word {
+        Some(word) => text(word.text.clone()).key("end").font(theme::meta_strong()).color(srgb_mix(if word.tone == "warn" { t.warn } else { ink }, t.text, 0.15)),
+        None if working => text(awui_view::session_state::run_elapsed(session, now).unwrap_or_else(|| r.time.clone())).key("end").font(theme::meta_strong()).color(t.text_2),
+        None => text(r.time.clone()).key("end").font(theme::meta()).color(t.muted),
+    }.opacity(if hide { 0.0 } else { 1.0 }).opacity_motion(theme::HOVER))
+}
+
+/// A session row. `same_project`: the row above is out of the same project, so a compact row leaves its badge out and a
+/// badge marks where the project changes (the web's `sameProject`).
+pub fn session_row_after(s: &State, position: usize, index: usize, same_project: bool) -> El {
+    let t = &s.theme;
+    let compact = crate::appearance_ui::sidebar_compact(s);
     let Some(r) = s.rows.get(index) else { return el() };
     let open = index == s.active_tab_row();
     let unified = unified_sidebar::enabled(s) && !s.team.sidebar;
@@ -206,12 +245,19 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
                 s.open_row(index);
             }
         })
-        .child(avatar(s, r, index))
-        .child(if crate::appearance_ui::sidebar_compact(s) {
+        // A compact row has no tile (the web's has none): its line starts at the text edge, and selecting puts the checkbox there.
+        .children((!compact || s.nav.selecting).then(|| if compact { selection_checkbox(s, index) } else { avatar(s, r, index) }))
+        .child(if compact {
+            // One line: the title fades over its last 24px instead of ending in "…", then the project's badge where it
+            // changes, then the end. The subline's words stay in the row's accessible name and its hover card.
+            let title_font = theme::row_title();
             row().grow(1.0).min_w(0.0).gap(6.0).center_y()
-                .child(text(r.title.as_str()).font(theme::row_title()).color(if quiet { t.muted } else if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate().grow(1.0).min_w(0.0))
-                .child(text(row_tag).font(theme::meta()).color(t.muted).truncate().max_w(56.0))
-                .child(end)
+                .child(text(r.title.as_str()).font(title_font).color(if quiet { t.muted } else if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate_fade_width(24.0 / title_font.size).grow(1.0).min_w(0.0))
+                // A compact row has no subline to tag, so its badge is the row's known project (the web's `projectTag`), not the tag's.
+                .children(r.detail.as_ref().and_then(|session| s.sessions.workspaces.iter().find(|workspace| workspace.id == session.workspace_id))
+                    .filter(|_| !same_project && !(unified && unified_sidebar::grouped(s)))
+                    .map(|workspace| project_badge(s, &workspace.id, &workspace.name, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0))))
+                .child(compact_end(s, r, shown))
         } else {
             col().grow(1.0).min_w(0.0).gap(4.0).justify_center()
                 .child(text(r.title.as_str()).font(theme::row_title()).color(if quiet { t.muted } else if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate())
@@ -225,7 +271,8 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
             .child(icon(format!("session-menu-{index}"), icons::MORE, 16.0, t.muted))
             .on_press(move |s: &mut State| s.nav.row_menu = Some(index))
             .on_focus_change(move |s: &mut State, on, _tx| { if on { s.nav.more_focus = Some(index) } else if s.nav.more_focus == Some(index) { s.nav.more_focus = None } });
-        menu = if unified {
+        // The compact row's ⋯ sits over its words as the unified row's does, so the end column reaches the row's edge.
+        menu = if unified || compact {
             let row_w = rune::memo::layout_with(&format!("session-{}", r.id), |rect| rect[2]).unwrap_or(258.0);
             menu.absolute((row_w - 38.0).max(0.0), (row_height(s) - 2.0 - 28.0) / 2.0)
         } else {
@@ -285,6 +332,22 @@ pub fn show_more(s: &State, count: usize) -> El {
         .on_press(|s: &mut State| s.nav.recent_page += awui_view::recent_view::SHOW_MORE)
         .child(text(label).font(theme::small()).color(s.theme.accent));
     crate::ripple::row(r, "recent-more", 8.0, s.theme.text, 0.16)
+}
+
+/// A compact day's heading: the button that folds the day (the web's `.day-toggle`), its chevron turning on the fold clock.
+pub fn day_head(s: &State, key: String, label: String, count: usize, shown: usize, folded: bool) -> El {
+    let t = &s.theme;
+    let id = format!("date-{key}");
+    let part = !folded && shown < count;
+    let r = row().key(id.clone()).w_full().h(HEAD_H).pt(6.0).center_y().child(
+        row().key(format!("{id}-toggle")).w_full().h(22.0).px(SESSION_ROW_INSET).gap(4.0).center_y().radius(8.0)
+            .role("button").label(format!("{label}, {count} sessions")).expanded(!folded).focusable(true).hover(t.hover()).motion(theme::SPRING)
+            .on_press(move |s: &mut State| crate::session_nav::toggle_day(s, &key))
+            .child(text(label).font(theme::label()).color(t.muted))
+            .child(el().size(12.0, 12.0).rotate(if folded { 0.0 } else { std::f32::consts::FRAC_PI_2 }).rotate_motion(theme::FOLD_TURN).child(icon(format!("{id}-fold"), icons::CHEVRON_RIGHT, 12.0, t.muted)))
+            .child(el().grow(1.0))
+            .child(text(if part { format!("{shown} of {count}") } else { count.to_string() }).font(theme::label()).color(t.faint())));
+    crate::ripple::row(r, &format!("{id}-toggle"), 8.0, t.text, 0.16)
 }
 
 pub fn date_head(s: &State, label: String, count: usize, shown: usize) -> El {

@@ -341,7 +341,7 @@ a literal colour.
   where the note alone used to read as a finished row.
   The row's `aria-description` (it has no native `title`: a second tooltip showed beside the hover card) carries the whole of those words — the session's title, its fact, the project it
   is out of and a branch that is not the trunk's, each bounded to 100 characters (`rowTitle` in
-  `session-state.ts`) — because neither a compact suffix nor a title's ellipsis shows all of them.
+  `session-state.ts`) — because neither a compact row nor a title's ellipsis shows all of them.
   Touch keeps 44px on one line and 48px with its subline. Compact style and compact density keep their own values.
   `session-state.ts` decides that subline and its state. A bot-tagged thread keeps the mark column for its
   bot (`BotGlyph.tsx`): an 8px tinted square in the profile's accent token, or its harness's mask when the
@@ -367,32 +367,24 @@ a literal colour.
   own mark does not spin (`WorkingRing`'s `still`): its rows each own a ring, and three rings turning in one
   column read as three runs. Unread is title weight (600) and
   full ink, with the word “Unread” only in a visually hidden span for assistive tech.
-  Only a compact row with a fact beside its project moves the 12px badge to the reserved identity slot. The slot keeps
-  its original width, so every title keeps one left edge, and the agent's fact keeps the whole suffix width. Default
-  rows keep their original blank identity slot and subline badge. Narrow compact rows hide a clipped project's badge.
-  `config.yml`'s `sidebar_style: compact` sets `data-sidebar="compact"` on
-  `<html>`, and `sidebar.css` ends with the handful of overrides that make the
-  rows tighter still: 28px and one line — the title (`flex: 1 1 auto`, never below 96px), the project's
-  name as a dim suffix of at most 56px. Whether a status appears as plain agent text or inside a tag's fact, it lends 16px of the title's floor to its sentence at the narrowest rail. The age stays at the line's end on the column every row uses, 6px
-  from the title and 8px before the age, with the same ⋯/age swap on hover and 1px between rows. The suffix
-  gives way first, piece by piece (`TagLine`): the project's name carries a 56px cap and shrinks to 24px
-  before a branch after it, while a branch keeps its own width (`flex: none`). The suffix box itself shrinks
-  to 0 under its 96px cap (`min-width: 0`; its `min-content` was the whole suffix), and the fact inside it
-  gives way the same way (a nowrap line's `min-content` is its whole sentence), so a long status ellipsises
-  inside the row and the age stays on its column. A `min-content` floor used to hold a 440px status inside
-  the 96px box, which pushed the project's name out of the row. Beside the agent's own status the project's
-  name is not drawn at any width — the pair printed two fragments that said nothing (`DeepSee… · a…` at
-  292px, `D. · a…` at the 236px floor) — so the fact takes the whole suffix and the project keeps its place
-  in the row's `aria-description`, hover card and accessible name. Under a 224px rail the
-  project's name alone is not a suffix but an ellipsis (7px of a 74px name at 200px), so it is not drawn
-  there — the row keeps it in its `aria-description`, its hover card and its accessible name — and the title takes the
-  room. The title gives its room up before the suffix gives up any of its own (a 1000 shrink weight, an order
-  rather than a size), so the project keeps its cap wherever the line has room for it and shrinks only under
-  the title's 96px floor: at 236px, the resizer's narrowest rail, the project has 50px and every row's age
-  lands on one column — the row used to overflow its own body by 6px and put its age 6px right of the others'.
-  The desktop resize floor is 236px, so the under-224 branch is reachable only through a very narrow phone drawer (88vw under 254px). Measured: a 292px rail gives the title 146px (was 129) against a 56px project (was 71); at 236px the title
-  holds its 96 with a 50px project; at 232px the project has 46px (it overflowed at 56); at 200px on that narrow phone the title
-  has 116 (was 96) with no suffix, and a branch row keeps `test` where it used to show 12px of nothing.
+  `config.yml`'s `sidebar_style: compact` sets `data-sidebar="compact"` on `<html>`, and `sidebar.css` ends with the
+  overrides that make the rows one 28px line, 1px apart. `Sidebar.tsx` reads the same attribute (`compact-rows.ts`),
+  because the row's content changes too: the title, then the project's 12px badge, the state's mark, and the age on the
+  rows' own column. The badge is drawn only where the project differs from the row above in the same day or section
+  (`sameProject`), so it marks a change. There is no subline: its words are in the hover card, the row's
+  `aria-description`, and a visually hidden span of its accessible name (`sublineWords`). A title that runs on fades
+  over its last 24px (a mask in the title's own end padding, so one that fits keeps all its ink) instead of ending in
+  "…". State is quiet (`rowState`'s `quiet`): a finished chat is a 6px `--row-ok` dot beside its age
+  (`.session-done-dot`), a run its ring and its elapsed time, and only what waits on a person is a word: `Needs you`,
+  `Review`, `Blocked`.
+  Recent's date headings fold in this style (`DayGroup`): the heading is a button (`.day-toggle`, 22px, 44px on touch)
+  with the shared `fold-chevron` and a `Collapse unfurl` body, the choice kept per browser (`sidebarFoldedDays`). A
+  folded day spends none of the page, so later days move up, and a search opens every day. The first page is as many
+  rows as fit under the sections (`pageThatFits`), never fewer than twelve; it grows with the panel and never shrinks
+  under the pointer, and starts over with a new view, harness or search.
+  Rune measures the whole session list's height instead of the room under the sections (an intended difference: its
+  list has no stable "under the sections" box between frames, and a page that tracked it would drop a row under the
+  pointer); the fold choice is the same `sidebarFoldedDays` list in its prefs.
   It changes the row look only: heads, chips, hover cards, and the wash keep
   their own rules, and a phone's row is still at least 44px tall.
 - **Sidebar list:** the sidebar draws one of three views (`sidebar-view.ts`, saved

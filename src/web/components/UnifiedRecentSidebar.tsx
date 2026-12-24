@@ -271,7 +271,7 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
 
   const slots = useMemo(() => projectSlots(props.overview.workspaces.map((w) => w.name)), [props.overview.workspaces]);
   const harness = (s: ProjectSession) => props.harnesses.find((h) => h.id === s.harnessId);
-  const row = (s: ProjectSession, opts: { project?: boolean } = {}) => {
+  const row = (s: ProjectSession, above: ProjectSession | null, opts: { project?: boolean } = {}) => {
     const tag = opts.project === false ? null : projectTag(props.overview, s);
     return (
       <SessionRow
@@ -285,6 +285,7 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
         pinMark
         tag={tag}
         slot={tag ? slots.get(tag.name) : undefined}
+        sameProject={above?.workspaceId === s.workspaceId}
         onOpen={props.onOpenSession}
         onMark={props.onMarkSession}
       />
@@ -404,23 +405,23 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
                       open={!folded.has(group.workspaceId)}
                       onToggle={() => toggleProject(group.workspaceId)}
                       showHarness={false}
-                      row={(s) => row(s, { project: false })}
+                      row={(s, above) => row(s, above, { project: false })}
                     />
                   );
                 })
               : (
                   <>
                     {pinnedRows.length > 0 ? (
-                      <SectionList className="pinned-group" testId="inbox-pinned" icon={<IconPin size={14} />} title="Pinned" sessions={pinnedRows} showHarness={false} open={pinnedOpen} onToggle={fold(pinnedOpen, "inboxPinnedOpen", setPinnedOpen)} row={(s) => row(s)} />
+                      <SectionList className="pinned-group" testId="inbox-pinned" icon={<IconPin size={14} />} title="Pinned" sessions={pinnedRows} showHarness={false} open={pinnedOpen} onToggle={fold(pinnedOpen, "inboxPinnedOpen", setPinnedOpen)} row={(s, above) => row(s, above)} />
                     ) : null}
                     {needsRows.length > 0 ? (
-                      <SectionList className="needs-group" testId="inbox-needs" icon={<IconWarning size={14} />} title="Needs you" sessions={needsRows} showHarness={false} open={needsOpen} onToggle={fold(needsOpen, "inboxNeedsOpen", setNeedsOpen)} row={(s) => row(s)} />
+                      <SectionList className="needs-group" testId="inbox-needs" icon={<IconWarning size={14} />} title="Needs you" sessions={needsRows} showHarness={false} open={needsOpen} onToggle={fold(needsOpen, "inboxNeedsOpen", setNeedsOpen)} row={(s, above) => row(s, above)} />
                     ) : null}
                     {workingRows.length > 0 ? (
-                      <SectionList className="working-group" testId="inbox-working" icon={<WorkingRing colored={false} still />} title="Working" sessions={workingRows} showHarness={false} open={workingOpen} onToggle={fold(workingOpen, "inboxWorkingOpen", setWorkingOpen)} row={(s) => row(s)} />
+                      <SectionList className="working-group" testId="inbox-working" icon={<WorkingRing colored={false} still />} title="Working" sessions={workingRows} showHarness={false} open={workingOpen} onToggle={fold(workingOpen, "inboxWorkingOpen", setWorkingOpen)} row={(s, above) => row(s, above)} />
                     ) : null}
                     {sections.done.length > 0 ? (
-                      <SectionList className="inbox-done" testId="inbox-done" icon={<IconCheck size={14} />} title="Done" sessions={doneRows} showHarness={false} open={doneOpen} onToggle={fold(doneOpen, "inboxDoneOpen", setDoneOpen)} row={(s) => row(s)} />
+                      <SectionList className="inbox-done" testId="inbox-done" icon={<IconCheck size={14} />} title="Done" sessions={doneRows} showHarness={false} open={doneOpen} onToggle={fold(doneOpen, "inboxDoneOpen", setDoneOpen)} row={(s, above) => row(s, above)} />
                     ) : null}
                     {doneOpen && sections.done.length > settledLimit ? (
                       <li>
@@ -430,9 +431,9 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
                       </li>
                     ) : null}
                     {idleRows.length > 0 && separated ? (
-                      <SectionList className="inbox-idle" testId="inbox-idle" icon={<IconDot size={14} />} title="Idle" sessions={idleRows} showHarness={false} open={idleOpen} onToggle={fold(idleOpen, "inboxIdleOpen", setIdleOpen)} row={(s) => row(s)} />
+                      <SectionList className="inbox-idle" testId="inbox-idle" icon={<IconDot size={14} />} title="Idle" sessions={idleRows} showHarness={false} open={idleOpen} onToggle={fold(idleOpen, "inboxIdleOpen", setIdleOpen)} row={(s, above) => row(s, above)} />
                     ) : (
-                      idleRows.map((s) => row(s))
+                      idleRows.map((s, i) => row(s, idleRows[i - 1] ?? null))
                     )}
                   </>
                 )}
@@ -455,7 +456,7 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
                 open={snoozedOpen}
                 onToggle={fold(snoozedOpen, "inboxSnoozedOpen", setSnoozedOpen)}
                 showHarness={false}
-                row={(s) => row(s)}
+                row={(s, above) => row(s, above)}
               />
             ) : null}
             <li className="list-tray" role="presentation" aria-hidden="true" />
