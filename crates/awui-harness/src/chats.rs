@@ -1112,17 +1112,20 @@ impl Chat {
     /// Serialize the borrowed snapshot once and log it as the one snapshot frame. The snapshot's
     /// `lastEventId` is the cursor before this frame's id, as the value-built frame always had.
     pub fn publish_snapshot(&self) {
-        let (body, _cursor) = self.write_snapshot_with_cursor();
-        let frame = {
+        // An event another thread publishes while the body is written is missing from it, and this frame would
+        // take it away from every viewer: write it again (a few times at most, on a chat that never pauses).
+        for attempt in 0..4 {
+            let (body, cursor) = self.write_snapshot_with_cursor();
             let Ok(mut log) = self.log.lock() else { return };
+            if log.next != cursor && attempt < 3 { continue; }
             log.next += 1;
             let frame = Frame::snapshot(log.next, &body);
             // A snapshot stands for everything before it, as chat.ts's EventLog keeps only the newest.
             log.frames.clear();
             log.frames.push_back(frame.clone());
-            frame
-        };
-        let _ = self.tx.send(frame);
+            let _ = self.tx.send(frame);
+            return;
+        }
     }
 
     /// Reserve a source chat while a handoff opens its target.
@@ -1251,26 +1254,15 @@ impl Chat {
     /// snapshot instead, which stands for every frame before it.
     pub fn subscribe(&self, last: Option<u64>) -> (Vec<Frame>, broadcast::Receiver<Frame>, bool) {
         self.last_seen.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
-        let (replay, resumable) = {
-            let Ok(log) = self.log.lock() else {
-                return (Vec::new(), self.tx.subscribe(), false);
-            };
-            match last {
-                Some(last) if in_window(&log, last) => (
-                    log.frames
-                        .iter()
-                        .filter(|frame| frame.id > last)
-                        .cloned()
-                        .collect(),
-                    true,
-                ),
-                // No cursor: the caller opens with its own snapshot, so that snapshot stands for
-                // every frame before it (the web's EventLog.subscribe replays nothing too).
-                None => (Vec::new(), false),
-                Some(_) => (Vec::new(), false),
-            }
-        };
-        (replay, self.tx.subscribe(), resumable)
+        let Ok(log) = self.log.lock() else { return (Vec::new(), self.tx.subscribe(), false) };
+        // Joined under the log's lock, as `publish` sends: the replay and the live frames meet with no gap and no repeat.
+        let live = self.tx.subscribe();
+        match last {
+            Some(last) if in_window(&log, last) => (log.frames.iter().filter(|frame| frame.id > last).cloned().collect(), live, true),
+            // No cursor, or one this log cannot resume: the caller opens with its own snapshot, which
+            // stands for every frame before it (the web's EventLog.subscribe replays nothing too).
+            _ => (Vec::new(), live, false),
+        }
     }
 
     /// The newest event id in this chat's log (the snapshot's `lastEventId`).
@@ -1611,16 +1603,13 @@ impl Chat {
         self.publish_snapshot();
     }
 
+    /// Recorded and sent in one step: a viewer that joins between the two would miss the frame or get it twice.
     fn publish(&self, event: Value) {
-        let frame = {
-            let Ok(mut log) = self.log.lock() else { return };
-            log.next += 1;
-            let frame = Frame::new(log.next, event);
-            if frame.kind() == "snapshot" { log.frames.clear(); }
-            log.frames.push_back(frame.clone());
-            while log.frames.len() > LOG_CAPACITY { log.frames.pop_front(); }
-            frame
-        };
+        let Ok(mut log) = self.log.lock() else { return };
+        log.next += 1;
+        let frame = Frame::new(log.next, event);
+        log.frames.push_back(frame.clone());
+        while log.frames.len() > LOG_CAPACITY { log.frames.pop_front(); }
         let _ = self.tx.send(frame);
     }
 
@@ -4117,6 +4106,22 @@ mod tests {
         assert_eq!(users.iter().filter_map(|item| item.get("text").and_then(Value::as_str)).collect::<Vec<_>>(), vec!["hold please", "use the other file"]);
         assert_eq!(users[1]["interjected"], true);
         chat.dispose("test");
+    }
+
+    #[tokio::test]
+    async fn a_viewer_that_joins_while_events_arrive_gets_each_one_once() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| for at in 0..3_000 { chat.publish(json!({ "type": "tick", "at": at })); });
+            while !writer.is_finished() {
+                let from = chat.last_event_id();
+                let (replay, mut live, resumable) = chat.subscribe(Some(from));
+                if !resumable { continue; }
+                let last = replay.last().map_or(from, |frame| frame.id);
+                if let Ok(frame) = live.try_recv() { assert_eq!(frame.id, last + 1, "the first live frame follows the replay"); }
+            }
+        });
     }
 
     #[tokio::test]
