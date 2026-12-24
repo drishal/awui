@@ -460,7 +460,7 @@ impl Routines {
             }
             self.records.push(routine.clone());
         }
-        awui_core::state::write_json(&self.file, &self.stored()).await.map_err(|error| error.to_string())?;
+        self.write().await.map_err(|error| error.to_string())?;
         Ok(routine)
     }
 
@@ -472,7 +472,7 @@ impl Routines {
             record.last_run_outcome = Some(outcome);
             record.last_run_detail = crate::routines::detail(detail);
         }
-        let _ = awui_core::state::write_json(&self.file, &self.stored()).await;
+        let _ = self.write().await;
     }
 
     pub fn due(&self,now:i64)->Vec<Routine>{self.all().into_iter().filter(|routine|routine.enabled&&routine.halted.is_none()&&routine.next_run_at.is_some_and(|at|at<=now)).collect()}
@@ -516,8 +516,14 @@ impl Routines {
             return false;
         };
         self.records.remove(index);
-        let _ = awui_core::state::write_json(&self.file, &self.stored()).await;
+        let _ = self.write().await;
         true
+    }
+
+    /// Every write waits for one a claim still has in flight: that one is older, and would land on top of this.
+    async fn write(&self) -> std::io::Result<()> {
+        let _disk = self.disk.lock().await;
+        awui_core::state::write_json(&self.file, &self.stored()).await
     }
 
     fn stored(&self) -> Value {
@@ -915,7 +921,7 @@ impl Heartbeats {
             cancelled_at: None,
         };
         self.records.push(beat.clone());
-        awui_core::state::write_json(&self.file, &self.stored()).await.map_err(|error| error.to_string())?;
+        self.write().await.map_err(|error| error.to_string())?;
         Ok(beat)
     }
 
@@ -932,8 +938,14 @@ impl Heartbeats {
             beat.cancelled_at = Some(now_millis());
             beat.next_run_at = None;
         }
-        let _ = awui_core::state::write_json(&self.file, &self.stored()).await;
+        let _ = self.write().await;
         true
+    }
+
+    /// Every write waits for one a claim still has in flight: that one is older, and would land on top of this.
+    async fn write(&self) -> std::io::Result<()> {
+        let _disk = self.disk.lock().await;
+        awui_core::state::write_json(&self.file, &self.stored()).await
     }
 
     fn stored(&self) -> Value {
@@ -967,7 +979,7 @@ impl Heartbeats {
 
     pub async fn outcome(&mut self,id:&str,outcome:Outcome,detail:Option<&str>)->Option<Heartbeat>{
         let beat=self.records.iter_mut().find(|beat|beat.id==id)?;
-        beat.last_run_outcome=Some(outcome);beat.last_run_detail=crate::routines::detail(detail);let next=beat.clone();let _=awui_core::state::write_json(&self.file,&self.stored()).await;Some(next)
+        beat.last_run_outcome=Some(outcome);beat.last_run_detail=crate::routines::detail(detail);let next=beat.clone();let _=self.write().await;Some(next)
     }
 
     pub fn from_chat(&self,harness:&str,native:&str)->Vec<Heartbeat>{self.all().into_iter().filter(|beat|beat.owner_harness_id==harness&&beat.owner_native_id==native).collect()}
@@ -1224,6 +1236,25 @@ mod tests {
         let cancelled=store.save(("fake","native","/project"),"Cancel","Go",MIN_HEARTBEAT_INTERVAL_MS,None,0).await.unwrap();
         assert!(store.cancel(&cancelled.id,"fake","native").await);
         assert!(store.mark_ran(&cancelled.id,cancelled.next_run_at,cancelled.next_run_at.unwrap()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_claim_still_being_written_never_brings_a_cancelled_schedule_back() {
+        let dir=TestDir::new("claim-order");
+        let mut beats=Heartbeats::open(dir.path());
+        let beat=beats.save(("fake","native","/project"),"Pulse","Go",MIN_HEARTBEAT_INTERVAL_MS,None,0).await.unwrap();
+        let (_,write)=beats.claim_ran(&beat.id,beat.next_run_at,beat.next_run_at.unwrap()).await.unwrap();
+        let mut routines=Routines::open(dir.path());
+        let routine=routines.save(once(10,"Later"),0).await.unwrap();
+        let (_,claim)=routines.claim_ran(&routine.id,routine.next_run_at,10).await.unwrap();
+        // The person cancels while the claims are on their way to the disk.
+        tokio::join!(
+            async { assert!(beats.cancel(&beat.id,"fake","native").await); },
+            async { assert!(routines.remove(&routine.id).await); },
+            async { tokio::task::yield_now().await; write.land().await; claim.land().await; },
+        );
+        assert!(Heartbeats::open(dir.path()).get(&beat.id).unwrap().cancelled_at.is_some());
+        assert!(Routines::open(dir.path()).get(&routine.id).is_none());
     }
 
     #[tokio::test]
