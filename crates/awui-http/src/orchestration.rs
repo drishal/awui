@@ -209,6 +209,7 @@ struct Inner {
     /// Told after a status line changes, so a cached session listing drops its copy.
     status_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     handoff_grants: Mutex<Option<Arc<crate::handoff_grants::HandoffGrants>>>,
+    memory: Mutex<Option<crate::app::BookHook>>,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -232,7 +233,7 @@ impl OrchestrationService {
             pr: OnceLock::new(),
             proposals: OnceLock::new(),
             memory:OnceLock::new(),
-            host, router, computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), status_hook:Mutex::new(None), handoff_grants:Mutex::new(None), log,
+            host, router, computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), status_hook:Mutex::new(None), handoff_grants:Mutex::new(None), memory:Mutex::new(None), log,
         });
         let service = Self { inner };
         let _=service.inner.host.service.set(service.clone());
@@ -268,6 +269,35 @@ impl OrchestrationService {
         Ok(ToolOutput{text,data:json!({"decision":answer,"state":if pending{"pending"}else{"answered"}}),truncated:false})
     }
     pub fn configure_handoff_grants(&self, grants: Arc<crate::handoff_grants::HandoffGrants>) { *self.inner.handoff_grants.lock().unwrap_or_else(|error| error.into_inner()) = Some(grants); }
+    /// The memory book service, read at each use so config.yml's `memory.enabled` applies at once.
+    pub fn configure_memory(&self, hook: crate::app::BookHook) { *self.inner.memory.lock().unwrap_or_else(|error| error.into_inner()) = Some(hook); }
+    pub fn memory(&self) -> Option<awui_core::book::service::BookService> { self.inner.memory.lock().ok().and_then(|held| held.clone()).map(|hook| hook()) }
+    pub fn memory_enabled(&self) -> bool { self.memory().is_some_and(|book| book.enabled()) }
+    /// `memory`: the shared book (book/tool.rs), for the project this chat is in. The book checks a
+    /// secret's shape; its value only we know.
+    async fn memory_call(&self, chat: Arc<Chat>, arguments: Value) -> Result<ToolOutput, OrchestrationError> {
+        let Some(book) = self.memory() else { return Err(OrchestrationError::new("unsupported", "Memory is off (config.yml's memory.enabled)")); };
+        if !book.enabled() { return Err(OrchestrationError::new("unsupported", "Memory is off (config.yml's memory.enabled)")); }
+        let args = awui_core::book::tool::parse(arguments)?;
+        if awui_core::book::tool::memory_writes(&args.action) {
+            if self.caller_kind(&chat) == OrchCallerKind::ReadOnlyPermission {
+                return Err(OrchestrationError::new("caller_read_only", format!("memory {} changes the book, which a read-only caller cannot", args.action)));
+            }
+            let known = awui_orchestrate::residents::contains_live_secret(&awui_core::book::tool::joined_values(&args), &chat.secret_values());
+            if known { return Err(OrchestrationError::new("secret_refused", crate::boards::memory::SECRET_REFUSAL)); }
+        }
+        let cwd = chat.workspace.path.clone();
+        let native = self.native_id_of(&chat);
+        let action = args.action.clone();
+        let answer = tokio::task::spawn_blocking(move || book.tool(&args, &awui_core::book::service::MemoryCaller { cwd: &cwd, native_id: native.as_deref() }))
+            .await
+            .map_err(|_| OrchestrationError::new("memory_failed", "The memory book task failed"))?;
+        Ok(ToolOutput { text: answer, data: json!({ "action": action }), truncated: false })
+    }
+    fn native_id_of(&self, chat: &Chat) -> Option<String> {
+        let prefix = format!("{}:", chat.harness_id);
+        chat.session_id().map(|session| session.strip_prefix(&prefix).unwrap_or(&session).to_string())
+    }
     /// handoff_read: the source conversation of a handed-off chat, one turn or a page at a time.
     async fn handoff_read(&self, chat: Arc<Chat>, arguments: Value) -> Result<ToolOutput, OrchestrationError> {
         let grants = self.inner.handoff_grants.lock().ok().and_then(|held| held.clone());
@@ -289,7 +319,7 @@ impl OrchestrationService {
             let source_native = grant.source_native_id.clone();
             let read = tokio::task::spawn_blocking(move || adapter.history(&cwd, &source_native)).await.ok();
             let Some(items) = read.filter(|items| !items.is_empty()) else { return Err(OrchestrationError::new("source_gone", "The conversation this chat came from can no longer be read")); };
-            items
+            awui_core::envelope::visible_items(items)
         };
         let answer = crate::handoff_source::answer(&items, &grant.from, args.turn, args.before, args.limit).map_err(|crate::handoff_source::AnswerError::NoSuchTurn(turn)| {
             OrchestrationError::new("no_such_turn", format!("The conversation has no turn {turn}"))
@@ -330,7 +360,9 @@ impl OrchestrationService {
     pub fn enabled(&self) -> bool { self.settings().0.enabled }
     pub fn catalogue_file(&self) -> &Path { &self.inner.catalogue }
     pub fn write_catalogue(&self) -> Result<(), String> {
-        let content = serde_json::to_vec(&tools::catalogue()).map_err(|error| error.to_string())?;
+        let mut document = tools::catalogue();
+        if !self.memory_enabled() { document.tools.retain(|tool| tool.name != "memory"); }
+        let content = serde_json::to_vec(&document).map_err(|error| error.to_string())?;
         let directory = self.inner.catalogue.parent().ok_or_else(|| "catalogue has no folder".to_string())?;
         std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
         let tmp = self.inner.catalogue.with_extension(format!("json.{}.tmp", std::process::id()));
@@ -380,10 +412,11 @@ impl OrchestrationService {
         else { OrchCallerKind::Normal }
     }
     pub fn tools_for(&self, token: &str) -> Vec<awui_orchestrate::tools::OrchTool> {
-        self.caller(token).map_or_else(|| tools::tools_for_caller(OrchCallerKind::Normal), |chat| {
+        let memory_on = || self.memory_enabled();
+        self.caller(token).map_or_else(|| tools::tools_for_caller(OrchCallerKind::Normal, memory_on()), |chat| {
             let link_origin=chat.lineage().unwrap_or_else(||json!({})).get("linkOrigin").and_then(Value::as_str).is_some();
             let linked=self.inner.profiles.lock().unwrap_or_else(|error|error.into_inner()).iter().map(|profile|format!("{} ({}; harnesses {}; roles {})",profile.name,if profile.online{"online"}else{"offline"},profile.harnesses.join("/"),profile.roles.join("·"))).collect::<Vec<_>>().join(", ");
-            tools::tools_for_caller(self.caller_kind(&chat)).into_iter().map(|mut tool|{
+            tools::tools_for_caller(self.caller_kind(&chat), memory_on()).into_iter().map(|mut tool|{
                 if tool.name=="delegate_task"
                     && let Some(properties)=tool.parameters.get_mut("properties").and_then(Value::as_object_mut){
                     if link_origin {properties.remove("computer");properties.remove("folder");tool.description.push_str(" Only this computer's local delegation is available to a link-origin child.");}
@@ -548,6 +581,7 @@ impl OrchestrationService {
             let secret=awui_orchestrate::residents::contains_live_secret(arguments.get("text").and_then(Value::as_str).unwrap_or(""),&chat.secret_values());
             return self.memory_tools()?.propose(chat,bot,secret,arguments).await;
         }
+        if name=="memory" { return self.memory_call(chat, arguments).await; }
         if name=="request_decision" && chat.lineage().unwrap_or_else(||json!({})).get("linkOrigin").and_then(Value::as_str).is_some(){
             return self.forward_remote_decision(chat,arguments).await;
         }
