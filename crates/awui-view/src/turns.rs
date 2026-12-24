@@ -433,9 +433,10 @@ pub(crate) fn is_plan_call(name: &str, has_plan: bool) -> bool {
 
 fn compact_plans(source: Vec<ChatItem>) -> Vec<ChatItem> {
     let mut kept = Vec::new();
-    for (at, item) in source.iter().enumerate() {
-        let next_plan = source.get(at + 1).is_some_and(ChatItem::is_plan_call);
-        if !(item.is_plan_call() && next_plan) { kept.push(item.clone()); }
+    let mut items = source.into_iter().peekable();
+    while let Some(item) = items.next() {
+        let next_plan = items.peek().is_some_and(ChatItem::is_plan_call);
+        if !(item.is_plan_call() && next_plan) { kept.push(item); }
     }
     kept
 }
@@ -465,16 +466,19 @@ pub fn build_turns(items: Vec<ChatItem>, status: ChatStatus, run_started_at: Opt
     let busy = matches!(status, ChatStatus::Running | ChatStatus::Stopping | ChatStatus::Compacting);
     let group_count = groups.len();
     let mut user_turns = 0.0;
-    groups.into_iter().enumerate().map(|(index, group)| {
-        let prompt = match group.first() {
-            Some(ChatItem::User(item)) => Some(item.clone()),
-            _ => None,
+    groups.into_iter().enumerate().map(|(index, mut group)| {
+        // The prompt is the group's first item; taking it leaves the rest owned, so no item is cloned.
+        let prompt = if matches!(group.first(), Some(ChatItem::User(_))) {
+            match group.remove(0) { ChatItem::User(item) => Some(item), _ => unreachable!() }
+        } else {
+            None
         };
         let through = if prompt.as_ref().is_some_and(|p| p.command != Some(true)) {
             user_turns += 1.0;
             user_turns
         } else { 0.0 };
-        let rest: Vec<ChatItem> = if prompt.is_some() { group[1..].to_vec() } else { group.clone() };
+        let rest = group;
+        let first_id = rest.first().map(|item| item.id().to_string());
         let live = busy && index + 1 == group_count && owns_run(prompt.as_ref(), run_started_at);
         let ending = if live { None } else { turn_ending(&rest, index + 1 == group_count, status) };
 
@@ -506,27 +510,6 @@ pub fn build_turns(items: Vec<ChatItem>, status: ChatStatus, run_started_at: Opt
                 }
             }
         }
-        let answer = answer_index.and_then(|i| match &rest[i] { ChatItem::Assistant(item) => Some(item.clone()), _ => None });
-        let mut process = Vec::new();
-        let mut after_work = Vec::new();
-        let mut errors = Vec::new();
-        let mut after = Vec::new();
-        let mut answer_at = None;
-        for (i, item) in rest.iter().enumerate() {
-            if Some(i) == answer_index {
-                answer_at = Some(process.len());
-            } else if let ChatItem::Notice(notice) = item {
-                if notice.ambient == Some(true) { after.push(notice.clone()); }
-                else if notice.level == "error" { errors.push(notice.clone()); }
-                else if answer_index.is_some_and(|at| i > at) { after_work.push(item.clone()); }
-                else { process.push(item.clone()); }
-            } else if answer_index.is_some_and(|at| i > at) {
-                after_work.push(item.clone());
-            } else {
-                process.push(item.clone());
-            }
-        }
-
         let mut model = None;
         for item in &rest {
             if let ChatItem::Assistant(item) = item {
@@ -578,9 +561,30 @@ pub fn build_turns(items: Vec<ChatItem>, status: ChatStatus, run_started_at: Opt
                 if ended_at.is_none_or(|last| time > last) { ended_at = Some(time); }
             }
         }
+        // The partition consumes the owned rest, placing the answer between the process and the after-work.
+        let mut answer = None;
+        let mut process = Vec::new();
+        let mut after_work = Vec::new();
+        let mut errors: Vec<NoticeItem> = Vec::new();
+        let mut after: Vec<NoticeItem> = Vec::new();
+        let mut answer_at = None;
+        for (i, item) in rest.into_iter().enumerate() {
+            if Some(i) == answer_index {
+                answer_at = Some(process.len());
+                if let ChatItem::Assistant(item) = item { answer = Some(item); }
+                continue;
+            }
+            let after_answer = answer_index.is_some_and(|at| i > at);
+            match item {
+                ChatItem::Notice(notice) if notice.ambient == Some(true) => after.push(notice),
+                ChatItem::Notice(notice) if notice.level == "error" => errors.push(notice),
+                other if after_answer => after_work.push(other),
+                other => process.push(other),
+            }
+        }
         let answer_at = answer_at.unwrap_or(process.len());
         Turn {
-            id: prompt.as_ref().map_or_else(|| format!("pre-{}", group.first().map_or_else(|| index.to_string(), |item| item.id().to_string())), |p| p.id.clone()),
+            id: prompt.as_ref().map_or_else(|| format!("pre-{}", first_id.clone().unwrap_or_else(|| index.to_string())), |p| p.id.clone()),
             index: index as f64,
             through,
             prompt,
