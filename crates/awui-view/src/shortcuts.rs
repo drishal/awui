@@ -147,6 +147,10 @@ pub fn tab_step(code: &str, ctrl_key: bool, meta_key: bool, alt_key: bool, shift
     if !is_mod_key(ctrl_key, meta_key, mac) || alt_key || shift_key { return 0; }
     match code { "BracketLeft" => -1, "BracketRight" => 1, _ => 0 }
 }
+/// Mod+Shift+D starts or stops dictation; Alt never joins and only the primary modifier counts.
+pub fn is_dictate_key(code: &str, ctrl_key: bool, meta_key: bool, alt_key: bool, shift_key: bool, mac: bool) -> bool {
+    is_mod_key(ctrl_key, meta_key, mac) && shift_key && !alt_key && code == "KeyD"
+}
 
 #[cfg(test)]
 mod tests {

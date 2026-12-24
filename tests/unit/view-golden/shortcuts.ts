@@ -1,4 +1,4 @@
-import { SHORTCUTS, balanceColumns, filterShortcuts, isModKey, isNewChatKey, isShortcutsKey, keyCaps, keyHint, onMac, shortcutHint, tabStep } from "../../../src/web/shortcuts.js";
+import { SHORTCUTS, balanceColumns, filterShortcuts, isDictateKey, isModKey, isNewChatKey, isShortcutsKey, keyCaps, keyHint, onMac, shortcutHint, tabStep } from "../../../src/web/shortcuts.js";
 import type { Fn, GoldenModule } from "./types.js";
 
 const key = (k: string, mods: { ctrl?: boolean; meta?: boolean; alt?: boolean; shift?: boolean; code?: string } = {}, inBox = false) => ({
@@ -27,6 +27,7 @@ export const golden: GoldenModule = {
     isShortcutsKey: isShortcutsKey,
     isNewChatKey: isNewChatKey,
     tabStep: tabStep,
+    isDictateKey: isDictateKey,
     onMacString: ((platform: string) => /Mac|iPhone|iPad/.test(platform)) as Fn,
   },
   cases: [
@@ -42,5 +43,6 @@ export const golden: GoldenModule = {
     ...keys.flatMap((event): Array<[string, unknown[]]> => [false, true].map((mac) => ["isShortcutsKey", [event, mac]])),
     ...keys.flatMap((event): Array<[string, unknown[]]> => [false, true].map((mac) => ["isNewChatKey", [event, mac]])),
     ...keys.flatMap((event): Array<[string, unknown[]]> => [false, true].map((mac) => ["tabStep", [event, mac]])),
+    ...(["KeyD", "KeyN", "KeyF"] as const).flatMap((code) => [false, true].flatMap((ctrlKey) => [false, true].flatMap((metaKey) => [false, true].flatMap((altKey) => [false, true].flatMap((shiftKey) => [false, true].map((mac): [string, unknown[]] => ["isDictateKey", [{ key: code, code, ctrlKey, metaKey, altKey, shiftKey, target: { included: false, inBox: false, closest: () => null } }, mac]])))))),
   ],
 };

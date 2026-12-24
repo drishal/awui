@@ -43,6 +43,7 @@ pub mod sticky_prompt;
 pub mod turn_markdown;
 pub mod rotation;
 pub mod shortcuts;
+pub mod voice;
 pub mod approval;
 pub mod approval_consequence;
 pub mod approval_fold;

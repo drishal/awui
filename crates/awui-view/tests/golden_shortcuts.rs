@@ -22,6 +22,7 @@ fn shortcuts_answer_as_the_web_does() {
             "isShortcutsKey" => json!(shortcuts::is_shortcuts_key(args[0]["key"].as_str().unwrap_or(""), boolean(args, "ctrlKey"), boolean(args, "metaKey"), boolean(args, "altKey"), args[0]["target"]["included"].as_bool().unwrap_or(false), mac(args, 1))),
             "isNewChatKey" => json!(shortcuts::is_new_chat_key(args[0]["code"].as_str().unwrap_or(""), boolean(args, "ctrlKey"), boolean(args, "metaKey"), boolean(args, "altKey"), boolean(args, "shiftKey"), args[0]["target"]["inBox"].as_bool().unwrap_or(false), mac(args, 1))),
             "tabStep" => json!(shortcuts::tab_step(args[0]["code"].as_str().unwrap_or(""), boolean(args, "ctrlKey"), boolean(args, "metaKey"), boolean(args, "altKey"), boolean(args, "shiftKey"), mac(args, 1))),
+            "isDictateKey" => json!(shortcuts::is_dictate_key(args[0]["code"].as_str().unwrap_or(""), boolean(args, "ctrlKey"), boolean(args, "metaKey"), boolean(args, "altKey"), boolean(args, "shiftKey"), mac(args, 1))),
             _ => return None,
         })
     });
