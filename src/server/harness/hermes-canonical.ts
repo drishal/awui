@@ -19,6 +19,7 @@
 // keeps seeing it.
 import { randomUUID } from "node:crypto";
 import { isObj, type Obj } from "./agent-events.js";
+import { HandoffUnsupportedError } from "./handoff.js";
 import { GatewaySocket, HermesRpcError, type GatewayEndpoint, type GatewayFrame, type GatewayGrant, type GatewayLink } from "./hermes-gateway.js";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -255,9 +256,9 @@ export class CanonicalChatLink implements GatewayLink {
     if (title && described.parameters.includes("title")) request.title = title;
     const messages = params.messages;
     // A seeded create carries its transcript rows as user/assistant text (the same creation, never a turn). Hermes 1.1's
-    // own gateway does not declare `messages` and would refuse it as unknown: say so plainly instead of a bare refusal.
+    // own gateway does not declare `messages` and would refuse it as unknown: the marker sends the handoff as a record instead.
     if (Array.isArray(messages) && messages.length > 0) {
-      if (!described.parameters.includes("messages")) throw new Error("This Hermes gateway cannot start a session from a handed-off transcript");
+      if (!described.parameters.includes("messages")) throw new HandoffUnsupportedError("This Hermes gateway cannot start a session from a handed-off transcript");
       request.messages = messages;
     }
     return this.adopt(await this.socket.request<Obj>("session.create", request));

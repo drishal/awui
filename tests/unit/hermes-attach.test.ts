@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Chat } from "../../src/server/chats/chat.js";
 import { HermesAdapter, liveHermesLinks } from "../../src/server/harness/hermes.js";
-import { toSeed } from "../../src/server/harness/handoff.js";
+import { isHandoffUnsupported, toSeed } from "../../src/server/harness/handoff.js";
 import { gatewayVerdict } from "../../src/server/harness/hermes-gateway.js";
 import type { WorkspaceInfo } from "../../src/shared/protocol.js";
 import { tempDir } from "../helpers/app.js";
@@ -182,6 +182,14 @@ describe("a Hermes home whose gateway is running", () => {
     expect(reopened.nativeId).toBe(nativeId);
     expect((await reopened.history()).map((i) => i.kind)).toEqual(["user", "tool", "assistant"]);
     await reopened.dispose();
+  });
+
+  it("refuses a seed with the handoff marker, creating nothing, when the gateway's create takes no rows", async () => {
+    writeFileSync(path.join(home, "no-create-messages"), "");
+    const seed = toSeed([{ kind: "user", id: "u1", text: "first question" }, { kind: "assistant", id: "a1", text: "answer", thinking: "", streaming: false }], {});
+    const failure = await adapter.seedChat({ cwd: project, seed }).then(() => null, (error: unknown) => error);
+    expect(isHandoffUnsupported(failure)).toBe(true);
+    expect(canonical().filter((call) => call.name === "session.create")).toHaveLength(0);
   });
 
   it("steers with session.steer, fenced to the running execution and with no input id", async () => {
