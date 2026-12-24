@@ -158,6 +158,17 @@ const surfaceFrames = (page: Page, button: string, surface: string) =>
     },
     { button, surface },
   );
+/** Click `button`: whether `surface` is still there and fading right after. Its exit runs on a real timer, so a busy page may paint no frame of it. */
+const leavesFading = (page: Page, button: string, surface: string) =>
+  page.evaluate(
+    async ({ button, surface }) => {
+      document.querySelector<HTMLElement>(button)?.click();
+      await Promise.resolve();
+      const fades = document.querySelector(surface)?.getAnimations() ?? [];
+      return fades.some((a) => Number(a.effect?.getComputedTiming().endTime) > 0 && (a.effect as KeyframeEffect).getKeyframes().some((k) => "opacity" in k));
+    },
+    { button, surface },
+  );
 /** Frames strictly between gone and fully there: the surface moving, not cut. */
 const moving = (frames: (number | null)[]) => frames.filter((o) => o !== null && o > 0.02 && o < 0.98).length;
 
@@ -184,14 +195,12 @@ test("every surface the chat header opens arrives and leaves with motion, and cu
     expect(moving(opened), `${s.name} arrives through the frames between`).toBeGreaterThan(1);
     expect(opened.at(-1), `${s.name} lands whole`).toBe(1);
     await page.waitForTimeout(200);
-    const closed = await surfaceFrames(page, s.close, s.surface);
-    expect(moving(closed), `${s.name} leaves through the frames between`).toBeGreaterThan(0);
-    expect(closed.at(-1), `${s.name} is gone once it has left`).toBeNull();
+    expect(await leavesFading(page, s.close, s.surface), `${s.name} leaves with motion`).toBe(true);
+    await expect(page.locator(s.surface), `${s.name} is gone once it has left`).toHaveCount(0);
   }
   await openContext(page);
-  const shut = await surfaceFrames(page, context.button, context.surface);
-  expect(moving(shut), "the context panel leaves with motion").toBeGreaterThan(0);
-  expect(shut.at(-1)).toBeNull();
+  expect(await leavesFading(page, context.button, context.surface), "the context panel leaves with motion").toBe(true);
+  await expect(page.locator(context.surface)).toHaveCount(0);
   const back = await surfaceFrames(page, context.button, context.surface);
   expect(moving(back), "the context panel arrives with motion").toBeGreaterThan(1);
   expect(back.at(-1)).toBe(1);

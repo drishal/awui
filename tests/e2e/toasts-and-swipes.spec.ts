@@ -321,7 +321,7 @@ test("a notice card swipes sideways away, and a short swipe springs back", async
   /** Start a real touch drag on one session and hold it, so readiness can be measured before release. */
   async function holdRow(page: Page, title: string) {
     const row = page.locator(".sidebar").locator(".session", { hasText: title });
-    await row.scrollIntoViewIfNeeded();
+    await row.click({ trial: true }); // waits out the drawer's slide: measured mid-way, the touch would land beside the row
     const box = await row.boundingBox();
     if (!box) throw new Error("no row");
     const y = box.y + box.height / 2;
