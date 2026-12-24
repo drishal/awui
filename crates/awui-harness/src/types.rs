@@ -545,6 +545,13 @@ pub struct OpenChat {
     pub suggest: bool,
 }
 
+impl OpenChat {
+    /// The orchestration token this chat's tools call back with, when it was given those.
+    pub(crate) fn orchestration_token(&self) -> Option<String> {
+        self.tool_env.as_ref()?.iter().find(|(name, _)| name == "AWUI_ORCH_TOKEN").map(|(_, token)| token.clone())
+    }
+}
+
 /// The chat an adapter hands back when its child or server never started. A prompt to it still
 /// settles: the chat marks itself running on a send, and with nothing left to say `Settled` it
 /// would stay running for good, past even Stop.

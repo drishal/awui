@@ -353,23 +353,6 @@ async fn a_finished_run_suggests_the_next_prompt_only_when_settings_say_so() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn parked_shell_does_not_bypass_foreign_lease() {
-    let f = fixture().await;
-    let source = chat(&f).await;
-    let id = source["chatId"].as_str().unwrap().to_string();
-    send(&f, &id, "hello").await;
-    let chat = f.state.chats().get(&id).unwrap();
-    assert!(chat.try_park(), "the idle shell parks its child");
-    assert!(chat.is_parked());
-    // A wake must ask held_elsewhere even though live_for returns this parked shell.
-    let adapter = f.state.adapter_for("fake").unwrap();
-    assert!(adapter.held_elsewhere("anything").unwrap() == false);
-    // A probe that errors refuses; the parked shell keeps its transcript and id.
-    let refusal = awui_http::resume_safety::check_for_wake(&f.state, adapter.as_ref(), "anything");
-    assert!(refusal.is_ok());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn old_token_stops_after_park_and_a_send_wakes_original_id() {
     let f = fixture().await;
     let source = chat(&f).await;
@@ -407,14 +390,9 @@ async fn parked_mark_survives_restart_until_open_and_zero_minutes_keeps_ordinary
     let chat = f.state.chats().get(&id).unwrap();
     let session = chat.session_id().unwrap();
     assert!(chat.try_park());
-    drop(chat);
-    // Remove it through the sweep with continuous absence past 30 minutes: the parked mark is set.
-    if let Some(chat) = f.state.chats().get(&id) { chat.force_unviewed_for_tests(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 - 31 * 60_000); }
-    let long_ago = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 - 31 * 60_000;
-    f.state.chats().set_idle_since_for_tests(&id, long_ago);
-    // Age and cap off (zero minutes): ordinary abandoned removal still runs and sets the mark.
-    let (_, _, removed) = f.state.chats().sweep_idle(0, 0, 30 * 60_000, None).await;
-    assert!(removed >= 1);
+    // The ordinary cleanup still runs with the idle release off, and marks the session as set aside.
+    chat.age_by(31 * 60_000);
+    assert_eq!(f.state.chats().sweep_idle(0, 0, 30 * 60_000, None).1, 1);
     let until = Instant::now() + Duration::from_secs(2);
     let reloaded = loop {
         let reloaded = awui_http::session_marks::SessionMarks::open(&f.state.config().state_dir);

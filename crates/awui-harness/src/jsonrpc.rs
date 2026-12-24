@@ -226,12 +226,10 @@ impl Client {
 
     /// Kill the child and reap it. A disposed chat can keep this client alive (its readers hold the `Arc`),
     /// so waiting only in `Drop` left every killed child a zombie under the server for as long as that lasted.
-    /// The wait runs on its own thread: after SIGKILL it returns at once, but a caller here is often an async worker.
+    /// It returns once the child is gone: a chat that resumes its session next must never meet the old writer.
     pub fn kill(&self) {
         let taken = self.child.lock().ok().and_then(|mut guard| guard.take());
-        if let Some(child) = taken {
-            std::thread::spawn(move || child.terminate());
-        }
+        if let Some(child) = taken { awui_core::process::blocking(|| child.terminate()); }
     }
 }
 
