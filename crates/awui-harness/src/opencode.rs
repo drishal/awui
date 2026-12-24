@@ -1056,8 +1056,7 @@ fn reconcile_turn(shared: &Arc<ChatState>, conn: &Connection) {
     let session = shared.session.lock().map(|id| id.clone()).unwrap_or_default();
     if session.is_empty() { return }
     let active = conn.call("GET", "/api/session/active", None).ok()
-        .and_then(|response| response.get("data").and_then(Value::as_array).cloned())
-        .is_some_and(|rows| rows.iter().any(|row| row.get("sessionID").and_then(Value::as_str) == Some(session.as_str())));
+        .is_some_and(|response| response.get("data").and_then(|running| running.get(&session)).is_some());
     if active { return }
     if !shared.turn_open.swap(false, std::sync::atomic::Ordering::SeqCst) { return }
     let Some(message) = read_messages(conn, &session).into_iter().rev().find(|message| message.get("type").and_then(Value::as_str) == Some("assistant")) else {

@@ -505,7 +505,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/model/default") return send(res, 200, { data: MODELS[0] });
     if (p === "/api/command") return send(res, 200, { data: COMMANDS });
     if (p === "/api/agent" && m === "GET") return send(res, 200, { location: { directory: q.get("location[directory]") }, data: AGENTS });
-    if (p === "/api/session/active") return send(res, 200, { data: [...runs].filter(([, r]) => r.active).map(([sid]) => ({ sessionID: sid })) });
+    if (p === "/api/session/active") return send(res, 200, { data: Object.fromEntries([...runs].filter(([, r]) => r.active).map(([sid]) => [sid, { type: "running" }])) });
     // awui's MCP servers: runtime-only, per directory, as OpenCode's own are (the answer is 204).
     const mcpRoute = /^\/api\/experimental\/mcp\/([^/]+)$/.exec(p);
     if (mcpRoute) {
