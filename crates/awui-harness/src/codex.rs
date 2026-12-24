@@ -1344,7 +1344,7 @@ fn child_env(own: &awui_core::user_config::EnvMap, options: &OpenChat) -> Vec<(S
     env.retain(|(name, _)| !matches!(name.as_str(), "CODEX_THREAD_ID" | "CODEX_SANDBOX" | "CODEX_SANDBOX_NETWORK_DISABLED"));
     if let Some((_, originator)) = env.iter_mut().find(|(name, _)| name == "CODEX_INTERNAL_ORIGINATOR_OVERRIDE") { *originator = "awui".to_string() } else { env.push(("CODEX_INTERNAL_ORIGINATOR_OVERRIDE".to_string(), "awui".to_string())) }
     for (name, value) in options.tool_env.clone().unwrap_or_default() {
-        if !matches!(name.as_str(), "AWUI_RENDER_URL" | "AWUI_RENDER_TOKEN" | "AWUI_RENDER_TOOLS_FILE" | "AWUI_ORCH_URL" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_TOOLS_FILE") { continue; }
+        if !matches!(name.as_str(), "AWUI_RENDER_URL" | "AWUI_RENDER_TOKEN" | "AWUI_RENDER_TOOLS_FILE" | "AWUI_ORCH_URL" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_TOOLS_FILE" | "PI_BOOK") { continue; }
         if let Some(existing) = env.iter_mut().find(|(key, _)| key == &name) { existing.1 = value; } else { env.push((name, value)); }
     }
     env
