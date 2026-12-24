@@ -19,7 +19,7 @@ pub enum PaletteAction {
     Stop, Compact, Picker(PickerKind), PickModel(String), PickThinking(String), PickHarness(String),
     Find, ClearFind, BrowseSessions, ToggleSidebar, ToggleWork, ToggleStyle, ToggleThoughts, ToggleIcons, Quit,
     History, ShowFailedCall, RenameDraft, CycleWidth, SetWidth(awui_view::chat_width::ChatWidth),
-    OpenSession(String), Delegated, Board, Team, Undo, PutBack,
+    OpenSession(String), Delegated, Board, Team, Undo, PutBack, Handoff,
     WorkPane(crate::app::WorkPaneKind),
     /// A server-backed command this module and a key both route.
     Run(Command),
@@ -95,7 +95,7 @@ fn rank(entries: &[Entry], query: &str, limit: usize) -> Vec<Entry> {
 pub const LEADER_KEYS: &[(&str, &str)] = &[
     ("b", "side panel"), ("s", "browse sessions"), ("r", "+history"), ("i", "info tab"),
     ("n", "new chat"), ("a", "new tab"), ("]", "next tab"), ("[", "previous tab"), ("w", "close tab"),
-    ("m", "+model"), ("o", "reasoning"), ("t", "+thinking"), ("h", "+harness"), ("H", "GitHub"), ("c", "compact context"),
+    ("m", "+model"), ("o", "reasoning"), ("t", "+thinking"), ("h", "hand off"), ("H", "GitHub"), ("c", "compact context"),
     ("z", "restore undone files"), ("d", "review changes"), ("j", "delegated work"), ("k", "agents dashboard"),
     ("T", "team: bots, threads"), ("p", "active work panel"), ("u", "git panel"), ("x", "run a command"),
     ("f", "compact or full"), ("e", "show all work"), ("v", "keybinds"), ("g", "glass mode"),
@@ -112,7 +112,7 @@ pub fn leader_action(key: char) -> PaletteAction {
         'm' => PaletteAction::Picker(PickerKind::Model),
         'o' => PaletteAction::ToggleThoughts,
         't' => PaletteAction::Picker(PickerKind::Effort),
-        'h' => PaletteAction::Unavailable("Choose a harness with Ctrl+K, then Harness"),
+        'h' => PaletteAction::Handoff,
         'H' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Github),
         'c' => PaletteAction::Compact,
         'z' => PaletteAction::PutBack, 'j' => PaletteAction::Delegated, 'k' => PaletteAction::Board, 'T' => PaletteAction::Team,
@@ -139,7 +139,7 @@ pub fn leader_bindings() -> Vec<KeyBinding> {
 fn group(id: &str) -> &'static str {
     match id {
         "new" | "new-tab" | "next-tab" | "prev-tab" | "close-tab" | "history" | "find" | "queue" | "timing" | "copy-answer" | "copy-turn" | "sessions" | "retry" | "edit" | "undo" | "fork" | "branches" | "put-back" | "quote" | "search-chats" => "Chats",
-        "stop" | "review" | "board" | "rooms" | "team" | "delegated" | "active-work" | "run" | "compact" | "model" | "thinking" | "permission" | "refresh-models" | "harness" | "presets" => "Agent",
+        "stop" | "review" | "board" | "rooms" | "team" | "delegated" | "active-work" | "run" | "compact" | "model" | "thinking" | "permission" | "refresh-models" | "handoff" | "harness" | "presets" => "Agent",
         "sidebar" | "panel" | "work" | "thoughts" | "keybinds" | "glass" | "icons" => "View",
         "git" | "github" | "usage" | "compare" | "race" | "open-file" | "refresh" => "Project",
         _ if id.starts_with("width:") => "View",
@@ -245,7 +245,11 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     unsupported(&mut items, "queue", "Edit queued messages…", "steering follow-up pending waiting", has_chat);
     run_row(&mut items, app, Command::RefreshModels, "reload default list catalogue");
     run_row(&mut items, app, Command::RefreshPanel, "reload refetch stale sessions");
-    command(&mut items, "harness", "Choose harness for a new chat…", "C-x h", PaletteAction::Unavailable("Open a Harness row to start a new chat; handoff is not in this Rust client yet"), None);
+    let handoff_reason = if app.session.is_none() { Some("Open a chat first.".into()) } else if app.boot.is_none() { None } else {
+        let harnesses = app.boot.as_ref().map(|boot| boot.harnesses.clone()).unwrap_or_default();
+        crate::handoff::availability(chat, &app.composer.draft.text, &harnesses)
+    };
+    command(&mut items, "handoff", "Hand off to…", "C-x h · another harness", PaletteAction::Handoff, handoff_reason);
     if let Some(boot) = &app.boot {
         for harness in boot.harnesses.iter().filter(|harness| harness.available) {
             command(&mut items, &format!("harness:{}", harness.id), &format!("Harness: {}", harness.display_name), "new chat", PaletteAction::PickHarness(harness.id.clone()), None);
@@ -452,6 +456,7 @@ pub fn execute(app: &mut App, action: PaletteAction) {
         PaletteAction::Team => crate::team::refresh(app, true),
         PaletteAction::Undo => crate::undo::open_latest(app),
         PaletteAction::PutBack => crate::undo::put_back(app),
+        PaletteAction::Handoff => crate::handoff::open(app),
         PaletteAction::New => app.make_chat(false, None),
         PaletteAction::OpenSession(id) => app.open_session_by_id(&id, false),
         PaletteAction::WorkPane(kind) => app.open_work_pane(kind),

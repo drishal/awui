@@ -77,6 +77,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         crate::panes::draw(frame, app, areas.chat);
         palette_popup(frame, app, areas);
         picker(frame, app, areas);
+        crate::handoff::draw(frame, app, areas);
         leader_popup(frame, app, areas);
         help(frame, app, areas);
         if !app.notice.is_empty() { frame.render_widget(Paragraph::new(clip(&app.notice, areas.chat.width.saturating_sub(2) as usize)).style(style(&app.theme, crate::theme::Role::Warn, false)), Rect::new(areas.chat.x + 1, areas.composer.y.saturating_sub(1), areas.chat.width.saturating_sub(2), 1)); }
@@ -115,6 +116,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(Paragraph::new(minimap), Rect { x: inner.right().saturating_sub(1), y: inner.y, width: 1, height: inner.height });
     palette_popup(frame, app, areas);
     picker(frame, app, areas);
+    crate::handoff::draw(frame, app, areas);
     find_popup(frame, app, areas);
     leader_popup(frame, app, areas);
     if app.work_pane.is_some() {
