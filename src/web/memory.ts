@@ -31,7 +31,7 @@ export function memoryQuery(scope: MemoryViewScope, project: string | undefined,
 export function filterMemory(list: MemoryList, scope: MemoryViewScope): MemoryList {
   return {
     ...list,
-    chapters: scope === "appendices" ? [] : list.chapters,
+    chapters: scope === "appendices" || scope === "project" ? [] : list.chapters,
     appendices: scope === "user" || scope === "project" ? [] : list.appendices,
   };
 }

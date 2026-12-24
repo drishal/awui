@@ -1335,6 +1335,7 @@ test.describe("shared look in config.yml", () => {
     // Drag Fake B's grip above Fake: Fake steps down while it is held, and the drop glides into place.
     const grip = list.getByRole("button", { name: new RegExp(`^Move Fake B, 2 of ${total}`) });
     await expect(grip).toBeEnabled();
+    await grip.scrollIntoViewIfNeeded();
     // The section slides in when picked: measure the rows once it has come to rest.
     await expect.poll(() => settings.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
     const box = await grip.boundingBox();

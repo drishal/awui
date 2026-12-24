@@ -41,6 +41,7 @@ export function MemoryDialog({ project, onClose, onToast }: { /** The book's pro
   const [scope, setScope] = useState<MemoryViewScope>("all");
   const [query, setQuery] = useState("");
   const [list, setList] = useState<MemoryList | null>(null);
+  const [allChapters, setAllChapters] = useState<MemoryList["chapters"]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<MemoryChapterGroup | null>(null);
@@ -83,6 +84,11 @@ export function MemoryDialog({ project, onClose, onToast }: { /** The book's pro
     try { setChanges((await api<{ changes: MemoryChangeView[] }>("/api/memory/changes")).changes); } catch { /* the main read carries the error */ }
   }, []);
   useEffect(() => { void loadChanges(); }, [loadChanges]);
+  useEffect(() => {
+    let live = true;
+    api<MemoryList>("/api/memory").then((next) => { if (live) setAllChapters(next.chapters); }).catch(() => undefined);
+    return () => { live = false; };
+  }, []);
 
   const openChapter = useCallback(async (chapter: MemoryChapterGroup, section?: string) => {
     const serial = ++selectedRequest.current;
@@ -112,6 +118,8 @@ export function MemoryDialog({ project, onClose, onToast }: { /** The book's pro
       onToast({ key: `memory-${change.id}`, text: toast, ms: 8000, kind: "undo", action: { label: "Undo", run: () => void undo(change).catch(() => undefined) } });
     }
     await Promise.all([load(false), loadChanges()]);
+    const all = await api<MemoryList>("/api/memory").catch(() => null);
+    if (all) setAllChapters(all.chapters);
     if (selected && result.rel === selected.rel) {
       const doc = await api<MemoryChapterText>(`/api/memory/chapter?rel=${encodeURIComponent(result.rel)}`).catch(() => null);
       if (doc && selectedRequest.current > 0 && result.rel === selected.rel) setDocument(doc);
@@ -165,8 +173,12 @@ export function MemoryDialog({ project, onClose, onToast }: { /** The book's pro
 
   const groups = useMemo(() => memoryGroups(list ?? { chapters: [], appendices: [] }), [list]);
   const hitGroups = useMemo(() => memoryHitGroups(list ?? { chapters: [], appendices: [] }), [list]);
+  useEffect(() => {
+    // A new project scope must not leave its chapter group shut after the previous filter hid it.
+    setOpenGroups((current) => new Set([...current, ...groups.projects.map((group) => `project-${group.id}`)]));
+  }, [groups.projects.map((group) => group.id).join("\0")]);
   const searching = query.trim().length >= 2;
-  const chapters = list?.chapters ?? [];
+  const chapters = allChapters;
   const chapterChoices = useMemo(() => (adding ? chapters.filter((c) => c.scope === adding.scope && (adding.scope === "user" || c.project === adding.project)) : []), [chapters, adding]);
   const toggleGroup = (id: string) => setOpenGroups((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const editKey = (e: KeyboardEvent<HTMLInputElement>, save: () => void, cancel: () => void) => {
@@ -194,7 +206,7 @@ export function MemoryDialog({ project, onClose, onToast }: { /** The book's pro
       <div className="memory-toolbar">
         <Segmented label="Memory scope" value={scope} options={SCOPES} onChange={setScope} className="memory-scope" />
         <label className="memory-search"><IconSearch size={13} /><input type="search" aria-label="Search memory" placeholder="Search memory" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
-        <button type="button" className="btn btn-small" onClick={() => { setAdding({ scope: scope === "user" ? "user" : "project", project: project ?? "", chapter: "notes", section: "Notes", text: "" }); setEditing(null); }}><IconPlus size={13} /> Add note</button>
+        <button type="button" className="btn btn-small" onClick={() => { setAdding({ scope: scope === "user" || !project ? "user" : "project", project: project ?? "", chapter: "notes", section: "Notes", text: "" }); setEditing(null); }}><IconPlus size={13} /> Add note</button>
       </div>
       <div className={`memory-layout${selected ? " has-document" : ""}`}>
         <aside className="memory-index" aria-label="Memory chapters">
