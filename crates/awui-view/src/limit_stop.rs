@@ -13,6 +13,15 @@ pub const CONTINUE_TEXT: &str = "Continue from where you stopped.";
 #[serde(rename_all = "camelCase")]
 pub struct LimitStop { pub id: String, pub resets_at: Option<f64> }
 
+impl LimitStop {
+    /// Whether the transcript already carries this stop's fallback offer or the chat it moved to: then the
+    /// composer's recovery card stays away, so one limit is never asked about twice (`Composer.tsx` `stopped`).
+    pub fn handled_in(&self, items: &[ChatItem]) -> bool {
+        items.iter().any(|item| matches!(item, ChatItem::Notice(notice)
+            if notice.id.strip_prefix("fallback:") == Some(self.id.as_str()) && (notice.fallback.is_some() || notice.extra.get("chatId").is_some_and(|chat| !chat.is_null()))))
+    }
+}
+
 fn digits(text: &str) -> Option<f64> { (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())).then(|| text.parse::<f64>().ok()).flatten() }
 
 /// Match the source's whitelisted failure phrases, including the 429 word boundary.
@@ -120,6 +129,20 @@ mod tests {
         let stop = limit_stop(&[user("u"), reply("a", "Rate limit exceeded (429)")], ChatStatus::Idle, Some(&limits()), "Claude Code", NOW, 0.0, 0.0);
         assert_eq!(stop, Some(LimitStop { id: "a".into(), resets_at: Some(NOW + 3_600_000.0) }));
         assert_eq!(limit_stop(&[user("u"), reply("a", "Rate limit")], ChatStatus::Running, Some(&limits()), "Claude Code", NOW, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn an_offer_or_its_new_chat_stands_in_for_the_recovery_card() {
+        let notice = |extra: serde_json::Value| {
+            let mut value = json!({"kind":"notice","id":"fallback:a","level":"info","text":"Usage limit reached"});
+            value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<ChatItem>(value).unwrap()
+        };
+        let stop = LimitStop { id: "a".into(), resets_at: None };
+        assert!(stop.handled_in(&[notice(json!({"fallback":{"target":"Claude","resetsAt":null}}))]));
+        assert!(stop.handled_in(&[notice(json!({"chatId":"next"}))]));
+        assert!(!stop.handled_in(&[notice(json!({}))]), "waiting for the reset keeps the card");
+        assert!(!LimitStop { id: "b".into(), resets_at: None }.handled_in(&[notice(json!({"chatId":"next"}))]));
     }
 
     #[test]

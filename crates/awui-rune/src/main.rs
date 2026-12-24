@@ -2713,7 +2713,7 @@ impl State {
     fn limit_stop(&self) -> Option<awui_view::limit_stop::LimitStop> {
         let status = if self.working { awui_view::turns::ChatStatus::Running } else { awui_view::turns::ChatStatus::Idle };
         let offset = local_offset_ms();
-        awui_view::limit_stop::limit_stop(&self.chat_items, status, None, "", self.wall_now(), offset, offset)
+        awui_view::limit_stop::limit_stop(&self.chat_items, status, None, "", self.wall_now(), offset, offset).filter(|stop| !stop.handled_in(&self.chat_items))
     }
 
     /// Where a dismissal of the recovery card is remembered: one flag per chat and per stop, so a later limit asks again.
@@ -5181,7 +5181,7 @@ fn inv_grants() -> Vec<String> {
 fn scene_computers(s: &mut State) {
     s.load_fixture("showcase");
     s.settings.open = true;
-    s.settings.section = 9;
+    s.settings.section = crate::settings_ui::section_at("computers");
     s.settings.draft = Some(settings_ui::sample_draft());
     s.settings.reseed();
     computers_ui::set_data(s, fixture::computers());
@@ -5192,7 +5192,7 @@ fn scene_computers(s: &mut State) {
 fn scene_connectors(s: &mut State) {
     s.load_fixture("showcase");
     s.settings.open = true;
-    s.settings.section = 7;
+    s.settings.section = crate::settings_ui::section_at("connectors");
     s.settings.draft = Some(settings_ui::sample_draft());
     s.settings.reseed();
     s.settings.mcp = serde_json::from_value(serde_json::json!({
@@ -7610,7 +7610,7 @@ fn main() {
             ("ripple", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 5;
+                s.settings.section = crate::settings_ui::section_at("agents");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 if let Some(d) = s.settings.draft.as_mut() {
@@ -7843,7 +7843,7 @@ fn main() {
             ("settings-agents", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 5;
+                s.settings.section = crate::settings_ui::section_at("agents");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.set_harness_enabled("grok", false);
@@ -7855,7 +7855,7 @@ fn main() {
             ("settings-agents-lower", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 5;
+                s.settings.section = crate::settings_ui::section_at("agents");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.set_harness_enabled("grok", false);
@@ -7868,7 +7868,7 @@ fn main() {
             ("settings-acp", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 6;
+                s.settings.section = crate::settings_ui::section_at("acp");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.values.acp_agents = settings_acp_agents();
@@ -7878,7 +7878,7 @@ fn main() {
             ("settings-acp-add", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 6;
+                s.settings.section = crate::settings_ui::section_at("acp");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 s.settings.acp.add_open = true;
@@ -7889,7 +7889,7 @@ fn main() {
             ("settings-awui", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 11;
+                s.settings.section = crate::settings_ui::section_at("awui");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 s.settings.awui = awui_harness_ui::AwuiState::sample();
@@ -7897,7 +7897,7 @@ fn main() {
             ("settings-launch", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 5;
+                s.settings.section = crate::settings_ui::section_at("agents");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 s.settings.launch_open = Some("claude".into());
@@ -7908,7 +7908,7 @@ fn main() {
             ("settings-roles", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 5;
+                s.settings.section = crate::settings_ui::section_at("agents");
                 s.settings.draft = Some(settings_ui::sample_draft_with(2));
                 s.settings.reseed();
                 s.settings.role_open = Some(0);
@@ -7916,7 +7916,7 @@ fn main() {
             ("settings-roles-b", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 5;
+                s.settings.section = crate::settings_ui::section_at("agents");
                 s.settings.draft = Some(settings_ui::sample_draft_with(0));
                 s.settings.reseed();
                 s.settings.role_open = Some(1);
@@ -8094,7 +8094,7 @@ fn main() {
             ("settings-instances", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 5;
+                s.settings.section = crate::settings_ui::section_at("agents");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 s.settings.add.base = Some("codex".into());
@@ -8104,7 +8104,7 @@ fn main() {
             ("settings-instances-lower", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 5;
+                s.settings.section = crate::settings_ui::section_at("agents");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.instances = crate::instances_ui::seed(&[awui_client::HarnessInstanceSettings { id: "claude-work".into(), of: "claude".into(), name: "Claude (work)".into(), ..Default::default() }]);
                 s.settings.reseed();
@@ -8114,14 +8114,14 @@ fn main() {
             ("settings-network", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 8;
+                s.settings.section = crate::settings_ui::section_at("network");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
             }),
             ("settings-access", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 10;
+                s.settings.section = crate::settings_ui::section_at("access");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.values.workspace_roots = vec!["~/projects".into(), "~/work/clients".into()];

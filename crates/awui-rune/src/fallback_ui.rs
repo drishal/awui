@@ -44,8 +44,8 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     match rx.try_recv() {
         Ok(result) => {
             s.fallback.rx = None;
-            let result = if s.session.as_ref().is_some_and(|session| Some(&session.chat_id) == s.fallback.chat_id.as_ref()) { result } else { return true };
             s.fallback.busy = None;
+            let result = if s.session.as_ref().is_some_and(|session| Some(&session.chat_id) == s.fallback.chat_id.as_ref()) { result } else { return true };
             match result {
                 Ok(answer) => {
                     s.fallback.error = None;
@@ -108,7 +108,7 @@ pub fn scene(s: &mut State, light: bool) {
         "items": [
             {"kind":"user", "id":"u1", "text":"Continue with a different model when this one reaches its limit.", "at":1000u64},
             {"kind":"assistant", "id":"ans-u1", "text":"The current model has reached its usage limit.", "thinking":"", "streaming":false, "at":1100u64, "endedAt":1200u64},
-            {"kind":"notice", "id":"fallback:1", "level":"info", "text":"Usage limit reached", "ambient":true, "fallback":{"target":"Claude · acme/sonnet", "resetsAt":resets_at}}
+            {"kind":"notice", "id":"fallback:ans-u1", "level":"info", "text":"Usage limit reached", "ambient":true, "fallback":{"target":"Claude · acme/sonnet", "resetsAt":resets_at}}
         ]
     });
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "chat-fallback", session_value));
