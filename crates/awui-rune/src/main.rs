@@ -10,6 +10,9 @@ mod harness_mark;
 mod appearance_ui;
 pub(crate) mod appearance_state;
 mod request_ui;
+mod fallback_ui;
+#[cfg(test)]
+mod fallback_tests;
 mod composer_images;
 mod composer_keys;
 mod composer_send;
@@ -223,6 +226,9 @@ mod pairing_ui;
 mod pair_phone_ui;
 mod snooze_ui;
 mod settings_ui;
+mod fallback_settings_ui;
+#[cfg(test)]
+mod fallback_settings_tests;
 mod agents_ui;
 mod acp_ui;
 mod awui_harness_ui;
@@ -549,6 +555,8 @@ struct State {
     /// Typed answers, denial notes and form controls, scoped per request id (`request_ui`): a different
     /// request never inherits another's text, and a secret never leaves the in-memory field.
     request_drafts: request_ui::Drafts,
+    /// Usage-limit offers: a chat and its in-flight answer, cleared on a chat switch.
+    fallback: fallback_ui::FallbackState,
     /// Form fetches in flight, keyed by request id; one thread each, the reply folded in `poll`.
     form_rx: std::collections::HashMap<String, std::sync::mpsc::Receiver<request_ui::FormSource>>,
     /// Which folds are open, by key: a process card, a call, a thought.
@@ -1043,6 +1051,7 @@ impl State {
             prefs: prefs,
             requests: Vec::new(),
             request_drafts: request_ui::Drafts::default(),
+            fallback: fallback_ui::FallbackState::default(),
             form_rx: std::collections::HashMap::new(),
             open: std::collections::HashSet::new(),
             gives: Default::default(),
@@ -2958,6 +2967,7 @@ impl State {
     fn apply_session(&mut self) {
         self.island.dirty = true;
         let Some(session) = &self.session else { return };
+        if self.fallback.chat_id.as_deref() != Some(session.chat_id.as_str()) { self.fallback = fallback_ui::FallbackState::default(); }
         if let Some(pending) = self.rotation.as_ref()
             && (pending.chat_id != session.chat_id || session.busy()) {
             self.rotation = None;
@@ -3457,6 +3467,17 @@ impl State {
             }
             hasher.finish()
         };
+        let fallback_version = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            self.fallback.chat_id.hash(&mut hasher);
+            self.fallback.busy.hash(&mut hasher);
+            self.fallback.error.hash(&mut hasher);
+            for notice in self.turns.iter().flat_map(|turn| turn.after.iter().chain(&turn.errors)) {
+                if notice.fallback.is_some() { awui_view::fallback::card(notice, self.wall_now()).hash(&mut hasher); }
+            }
+            hasher.finish()
+        };
         transcript_rows::TranscriptRows {
             turns: &self.turns,
             revisions: self.ledger.as_slice(),
@@ -3465,6 +3486,7 @@ impl State {
             gives: &self.gives,
             keys_version: self.ledger.keys_version(),
             find: find_ui::version(self),
+            fallback_version,
             images_version: self.images.version(),
             code_actions,
             pages_version: render_ui::version(self),
@@ -3746,6 +3768,10 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.room_ui.view { crate::room_ui::room_mention_seed(s); }
     pair_phone_ui::poll(s);
     let mut changed = splash_ui::poll(s, t, tx);
+    changed |= fallback_ui::poll(s, tx);
+    if s.turns.iter().flat_map(|turn| turn.after.iter().chain(&turn.errors)).any(|notice| notice.fallback.as_ref().and_then(|offer| offer.resets_at).is_some_and(|reset| reset as f64 > s.wall_now())) {
+        tx.wake_after(Duration::from_secs(1));
+    }
     // On fixtures with no server this is a no-op; on live sessions it hits the cache or reads once, off this thread.
     changed |= mention_ui::poll(s, tx);
     if s.opening.is_some() && start_ui::opening_finished(s, t) {
@@ -4305,6 +4331,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                         let values = draft.values.clone();
                         s.settings.draft = Some(draft);
                         s.settings.reseed();
+                        if s.settings.open { settings_ui::section_opened(s); }
                         crate::voice_ui::apply_values(s, &values, None);
                         s.settings.load_error = None;
                         appearance_ui::apply(s, tx);
@@ -4468,6 +4495,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    settings_ui::read_pending_models(s);
     if let Some(rx) = &s.check_rx {
         match rx.try_recv() {
             Ok((id, answer)) => {
@@ -7135,6 +7163,10 @@ fn main() {
             ("composer-voice-transcribing-light", |s| crate::voice_ui::scene_transcribing(s, true)),
             ("settings-voice", |s| crate::voice_ui::scene_settings(s, false)),
             ("settings-voice-light", |s| crate::voice_ui::scene_settings(s, true)),
+            ("fallback-card", |s| fallback_ui::scene(s, false)),
+            ("fallback-card-light", |s| fallback_ui::scene(s, true)),
+            ("fallback-settings", |s| fallback_settings_ui::scene(s, false)),
+            ("fallback-settings-light", |s| fallback_settings_ui::scene(s, true)),
             ("composer-stash", |s| crate::stash_ui::scene(s)),
             ("composer-stash-base16", |s| { crate::stash_ui::scene(s); base16_ocean(s); }),
             ("composer-stash-note", |s| crate::stash_ui::scene_note(s)),

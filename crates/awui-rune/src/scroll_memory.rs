@@ -112,6 +112,12 @@ pub(crate) fn same_turn(a: &Turn, b: &Turn) -> bool {
         && a.plan.as_ref().map(|p| (&p.title, &p.items)) == b.plan.as_ref().map(|p| (&p.title, &p.items))
         && same_process(a.process.as_ref(), b.process.as_ref())
         && same_process(a.work_after.as_ref(), b.work_after.as_ref())
+        && same_notices(&a.after, &b.after)
+        && same_notices(&a.errors, &b.errors)
+}
+
+fn same_notices(a: &[crate::model::Notice], b: &[crate::model::Notice]) -> bool {
+    a.iter().map(|n| (&n.id, &n.level, &n.text, &n.fallback)).eq(b.iter().map(|n| (&n.id, &n.level, &n.text, &n.fallback)))
 }
 
 fn same_process(a: Option<&crate::model::Process>, b: Option<&crate::model::Process>) -> bool {
@@ -192,6 +198,26 @@ mod tests {
         assert_eq!(ledger.as_slice()[2], appended[2], "turn 2 is untouched");
         assert_eq!(ledger.as_slice()[3], appended[3], "turn 3 is untouched");
         assert!(ledger.as_slice()[1] > appended[3], "the changed turn's revision is newer than every earlier one");
+    }
+
+    #[test]
+    fn a_usage_limit_offer_rebuilds_the_after_notice_when_it_arrives_and_clears() {
+        let mut turns = vec![turn(0)];
+        let mut previous = Vec::new();
+        let mut ledger = TurnLedger::default();
+        ledger.merge(&mut previous, &turns);
+        let first = ledger.as_slice()[0];
+        turns[0].after.push(crate::model::Notice {
+            id: "fallback:1".into(), level: "info".into(), text: "Usage limit reached".into(), title: None, detail: None, detail_markdown: false, chat_id: None,
+            budget_bot: None, budget_room: None, bring_back: false,
+            fallback: Some(awui_client::FallbackOffer { target: "Claude".into(), resets_at: Some(4102444800000) }),
+        });
+        ledger.merge(&mut previous, &turns);
+        let offered = ledger.as_slice()[0];
+        assert_ne!(first, offered, "the plain row is not kept when an offer arrives");
+        turns[0].after[0].fallback = None;
+        ledger.merge(&mut previous, &turns);
+        assert_ne!(offered, ledger.as_slice()[0], "clearing it rebuilds the ordinary notice too");
     }
 
     #[test]

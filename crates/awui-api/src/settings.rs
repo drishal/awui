@@ -124,6 +124,8 @@ pub struct FallbackSettings {
     pub max_hops: u32,
 }
 
+impl FallbackSettings { fn is_default(&self) -> bool { self == &Self::default() } }
+
 impl Default for FallbackSettings {
     fn default() -> Self { Self { chain: Vec::new(), how: FallbackHow::Summary, on_limit: FallbackOnLimit::Ask, max_hops: 2 } }
 }
@@ -234,7 +236,7 @@ pub struct NormalizerProbe {
 #[serde(rename_all = "camelCase")]
 pub struct SettingsValues {
     pub port: u16,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "FallbackSettings::is_default")]
     pub fallbacks: FallbackSettings,
     pub host: ListenHost,
     pub username: String,

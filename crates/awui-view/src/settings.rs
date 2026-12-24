@@ -70,6 +70,8 @@ pub struct SettingsView {
 }
 
 impl SettingsView {
+    /// The bootstrap statuses joined with the saved document, without routing through its compact display rows.
+    pub fn harness_statuses(&self) -> &[HarnessStatus] { &self.harness_statuses }
     /// The complete server values, including appearance fields without a separate section.
     pub fn values(&self) -> &SettingsValues { &self.server.values }
 
@@ -105,6 +107,8 @@ pub struct SettingsDraft {
     /// Original roles for this structured document, so absence and explicit null remain distinct.
     role_wire: Vec<Value>,
     harnesses: Vec<HarnessStatus>,
+    /// An absent saved section never becomes a defaults write; an intentional edit still emits it.
+    fallback_seen: bool,
     state_folder: Option<String>,
     pub values: SettingsValues,
     pub port: String,
@@ -121,8 +125,10 @@ impl SettingsDraft {
     /// Decode a live Settings document, then retain its exact role entries for the draft PATCH.
     pub fn from_value(value: Value, harnesses: &[HarnessStatus]) -> Result<Self, serde_json::Error> {
         let role_wire = roles_from_value(&value);
+        let fallback_seen = value.get("values").and_then(Value::as_object).is_some_and(|values| values.contains_key("fallbacks"));
         let mut draft = Self::from_responses(serde_json::from_value(value)?, harnesses);
         draft.role_wire = role_wire;
+        draft.fallback_seen = fallback_seen;
         Ok(draft)
     }
 
@@ -130,6 +136,7 @@ impl SettingsDraft {
         let values = view.values().clone();
         Self {
             role_wire: values.orchestration_roles.iter().map(role_wire).collect(),
+            fallback_seen: values.fallbacks != awui_client::FallbackSettings::default(),
             baseline: view.server.clone(),
             harnesses: view.harness_statuses.clone(),
             state_folder: view.state_folder.clone(),
@@ -203,7 +210,10 @@ impl SettingsDraft {
                 }
                 _ => current.get(*key).cloned().unwrap_or(Value::Null),
             };
-            let before = if *key == "orchestrationRoles" { Value::Array(self.baseline.values.orchestration_roles.iter().enumerate().map(|(index, role)| role_patch(role, self.role_wire.get(index))).collect()) } else { saved.get(*key).cloned().unwrap_or(Value::Null) };
+            let before = if *key == "orchestrationRoles" { Value::Array(self.baseline.values.orchestration_roles.iter().enumerate().map(|(index, role)| role_patch(role, self.role_wire.get(index))).collect()) }
+                else if *key == "fallbacks" && self.fallback_seen { saved.get(*key).cloned().unwrap_or(Value::Null) }
+                else if *key == "fallbacks" { Value::Null }
+                else { saved.get(*key).cloned().unwrap_or(Value::Null) };
             // `patchOf` normalizes an unset text scale to 1: selecting Default over a saved
             // null writes nothing, and changing a saved non-default back to 1 writes 1.
             let changed = if *key == "textScale" { now.as_f64().unwrap_or(1.0) != before.as_f64().unwrap_or(1.0) } else { now != before };
@@ -283,6 +293,7 @@ impl SettingsDraft {
             self.harnesses = harnesses.to_vec();
         }
         self.role_wire = response.values.orchestration_roles.iter().map(role_wire).collect();
+        self.fallback_seen = response.values.fallbacks != awui_client::FallbackSettings::default();
         self.baseline = response;
         self.discard();
     }
@@ -599,6 +610,7 @@ mod tests {
 
     #[test]
     fn fallbacks_use_the_wire_defaults_and_only_a_changed_section_patches() {
+
         let mut draft = SettingsDraft::from_responses(settings(4783), &harnesses());
         assert_eq!(draft.values.fallbacks, awui_client::FallbackSettings::default());
         assert_eq!(draft.patch(), json!({}));
@@ -709,6 +721,14 @@ mod tests {
         assert!(pending.refusal(&error).needs_restart, "an earlier accepted host change remains visible after a later failure");
         let changed = pending.clone();
         assert!(!changed.dirty(), "the fixture started clean; edit tracking is separate from the server refusal");
+    }
+
+    #[test]
+    fn an_untouched_fallback_section_stays_empty_even_with_defaults_added_locally() {
+        let mut draft = SettingsDraft::from_value(json!({"editable":true,"writable":true,"values":{"port":4783,"host":"127.0.0.1","username":"","hasPassword":false,"workspaceRoots":[],"allowedHosts":[],"allowedTailscaleUsers":[],"theme":null,"chatWidth":null,"density":null,"sidebarStyle":null,"toolStyle":null,"statusPlace":null,"font":null,"autocollapseSidebar":true,"showStatusBar":false,"herdr":true,"normalizerEnabled":false,"normalizerBackend":"local-clef-flash","normalizerEndpoint":"","normalizerJevBaseUrl":"","normalizerJevModel":"","normalizerCloudflareAccountId":"","normalizerMinChoiceProbability":0.7,"normalizerMinNoul":0.7,"normalizerCache":true,"normalizerAllowFreeText":false,"hasJevKey":false,"hasCommandCodeKey":false,"hasCloudflareToken":false}}), &[]).unwrap();
+        assert!(draft.patch().get("fallbacks").is_none(), "an absent saved value is not a defaults write");
+        draft.values.fallbacks.on_limit = awui_client::FallbackOnLimit::Wait;
+        assert!(draft.patch().get("fallbacks").is_some(), "an intentional change is still sent");
     }
 }
 

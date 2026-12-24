@@ -4,7 +4,7 @@
 use crate::model::Notice;
 
 /// What a usage-limit card shows. The wait action exists only before a known reset.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FallbackCard {
     pub id: String,
     pub target: String,
