@@ -23,7 +23,7 @@
 //   FAKE_HERMES_INSTALL_SHA=…        `install_code_sha`, for the gateway-outlived-an-update warning
 import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -273,7 +273,8 @@ server.on("upgrade", (req, socket) => {
             profile_id: home,
             authority_epoch: 1,
             capabilities: ["session-authority-v1", "event-replay-v1"],
-            session_create: { sources: ["cli", "tui", "gui"], parameters: ["request_id", "source", "cwd", "title", "messages", "model", "provider", "reasoning", "toolsets", "skills", "max_turns", "client_env"] },
+            // A `no-create-messages` file in the profile plays Hermes 1.1's own gateway, whose create takes no seeded rows.
+            session_create: { sources: ["cli", "tui", "gui"], parameters: ["request_id", "source", "cwd", "title", ...(existsSync(path.join(home, "no-create-messages")) ? [] : ["messages"]), "model", "provider", "reasoning", "toolsets", "skills", "max_turns", "client_env"] },
           },
         });
       case "session.create":
