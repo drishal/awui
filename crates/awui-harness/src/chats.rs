@@ -506,7 +506,6 @@ impl Chat {
     /// A routine's QUIET answer still settles; its own run reports the verdict.
     fn is_quiet(&self) -> bool { self.state.lock().is_ok_and(|state| state.quiet) }
 
-
     /// Accept a prompt: it returns once accepted, the run streams as events.
 
     pub fn send(&self, text: &str) {
@@ -1066,7 +1065,6 @@ impl Chat {
         if settled_here && let Some(registry) = self.registry.as_ref().and_then(std::sync::Weak::upgrade)
             && let Some(this) = self.self_ref.get().and_then(std::sync::Weak::upgrade)
         {
-            if !self.is_hidden() && let Some(callback) = registry.settled_hook.get() { callback(&this); }
             for callback in registry.settled_hooks.lock().unwrap_or_else(|error| error.into_inner()).iter() { callback(&this); }
         }
         // A stop pauses what is left of the chain; Resume is the person's own press.
@@ -1911,8 +1909,8 @@ impl Chat {
             && let Some(this) = self.self_ref.get().and_then(std::sync::Weak::upgrade)
         {
             if !self.is_hidden() && let Some(callback) = registry.settled_hook.get() { callback(&this); }
-            // Memory capture sees hidden delegated children and routine runs, not only listed chats.
-            for callback in registry.settled_hooks.lock().unwrap_or_else(|error| error.into_inner()).iter() { callback(&this); }
+            // Memory capture sees hidden delegated children and routine runs too, but only a run: not a refused prompt or a compaction.
+            if before == Status::Running && !rejected { for callback in registry.settled_hooks.lock().unwrap_or_else(|error| error.into_inner()).iter() { callback(&this); } }
         }
         let lifecycle = if requesting {
             Some(ChatLifecycle::Asked(request))

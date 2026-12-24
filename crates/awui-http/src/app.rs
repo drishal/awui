@@ -470,7 +470,7 @@ impl AppState {
             if chat.status() != awui_harness::chats::Status::Idle { return; }
             if chat.is_owned() || chat.side_id().is_some() || chat.has_purpose() { return; }
             let prefix = format!("{}:", chat.harness_id);
-            let sid = chat.session_id().and_then(|session| short_native(&session, &prefix));
+            let sid = chat.session_id().and_then(|session| short_native(&session, &prefix)).or_else(|| Some(chat.chat_id.clone()));
             let work = crate::capture::SettledWork {
                 chat_id: chat.chat_id.clone(),
                 cwd: chat.workspace.path.clone(),

@@ -3,7 +3,7 @@
 //! and `get_search_content` through awui's orchestration catalogue. Locating the package
 //! and deciding which harnesses get the tools are pure functions; the class only owns the
 //! child, bounded JSON-RPC lines, per-chat rate limits, concurrency and timeouts.
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -13,9 +13,6 @@ use std::time::{Duration, Instant};
 use awui_core::config::Env;
 use awui_core::user_config::UserConfig;
 use serde_json::{Map, Value, json};
-
-/// Per-chat tool credentials never reach the shared web child.
-const PER_CHAT_ENV_KEYS: [&str; 6] = ["AWUI_RENDER_TOKEN", "AWUI_RENDER_URL", "AWUI_RENDER_TOOLS_FILE", "AWUI_ORCH_TOKEN", "AWUI_ORCH_URL", "AWUI_ORCH_TOOLS_FILE"];
 
 /// How long one search or fetch may run before awui cancels it.
 pub const WEB_TIMEOUT_MS: u64 = 30_000;
@@ -285,10 +282,10 @@ struct ChildState {
 struct Shared {
     state: Mutex<Option<Arc<Mutex<ChildState>>>>,
     rates: Mutex<HashMap<String, VecDeque<Instant>>>,
-    active: Mutex<usize>,
-    waiters: Mutex<VecDeque<(u64, tokio::sync::oneshot::Sender<Result<(), WebError>>)>>,
-    waiter_seq: std::sync::atomic::AtomicU64,
-    idle_generation: Mutex<u64>,
+    /// Held while a child is looked up or started, so two first calls never start two.
+    starting: Mutex<()>,
+    slots: tokio::sync::Semaphore,
+    last_use: Mutex<Instant>,
     disposed: std::sync::atomic::AtomicBool,
 }
 
@@ -305,10 +302,9 @@ impl WebTools {
             shared: Arc::new(Shared {
                 state: Mutex::new(None),
                 rates: Mutex::new(HashMap::new()),
-                active: Mutex::new(0),
-                waiters: Mutex::new(VecDeque::new()),
-                waiter_seq: std::sync::atomic::AtomicU64::new(1),
-                idle_generation: Mutex::new(0),
+                starting: Mutex::new(()),
+                slots: tokio::sync::Semaphore::new(WEB_MAX_CONCURRENT),
+                last_use: Mutex::new(Instant::now()),
                 disposed: std::sync::atomic::AtomicBool::new(false),
             }),
         }
@@ -346,17 +342,21 @@ impl WebTools {
         let (args, batch) = forward_web_args(tool, raw)?;
         let timeout_ms = if batch { self.options.batch_timeout_ms.unwrap_or(WEB_BATCH_TIMEOUT_MS) } else { self.options.timeout_ms.unwrap_or(WEB_TIMEOUT_MS) };
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-        self.acquire(deadline).await?;
+        // At most WEB_MAX_CONCURRENT run at once. The permit is given back however this call ends, a caller that hung up included.
+        let _slot = match tokio::time::timeout_at(deadline.into(), self.shared.slots.acquire()).await {
+            Ok(Ok(slot)) => slot,
+            Ok(Err(_)) => return Err(WebError::new(409, "unsupported", "Web tools are stopped")),
+            Err(_) => return Err(WebError::new(504, "web_timeout", "Timed out waiting for a free web tools slot")),
+        };
         let result = self.request(tool, Value::Object(args), deadline, timeout_ms).await;
-        self.release();
+        self.used();
         result.map(|text| clip_web_result(&text))
     }
 
     /// Stop the child and release timers; ends with the server.
     pub fn dispose(&self) {
         self.shared.disposed.store(true, std::sync::atomic::Ordering::SeqCst);
-        *self.shared.idle_generation.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        for (_, waiter) in self.shared.waiters.lock().unwrap_or_else(|e| e.into_inner()).drain(..) { let _ = waiter.send(Ok(())); }
+        self.shared.slots.close();
         let child = self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(child) = child {
             fail_child(&child, "Web tools stopped");
@@ -382,52 +382,11 @@ impl WebTools {
         Ok(())
     }
 
-    /// At most WEB_MAX_CONCURRENT calls run at once; the rest wait until a slot frees or their deadline passes.
-    async fn acquire(&self, deadline: Instant) -> Result<(), WebError> {
-        {
-            let mut active = self.shared.active.lock().unwrap_or_else(|e| e.into_inner());
-            if *active < WEB_MAX_CONCURRENT {
-                *active += 1;
-                return Ok(());
-            }
-        }
-        let token = self.shared.waiter_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.shared.waiters.lock().unwrap_or_else(|e| e.into_inner()).push_back((token, tx));
-        let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
-        match tokio::time::timeout(left, rx).await {
-            Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(error))) => Err(error),
-            Ok(Err(_)) => Err(WebError::new(504, "web_timeout", "Timed out waiting for a free web tools slot")),
-            Err(_) => {
-                // A slot handed over just as the timeout fired is passed on; an ungranted waiter is dropped from the queue.
-                let mut waiters = self.shared.waiters.lock().unwrap_or_else(|e| e.into_inner());
-                match waiters.iter().position(|(id, _)| *id == token) {
-                    Some(position) => { waiters.remove(position); }
-                    None => { drop(waiters); self.release(); }
-                }
-                Err(WebError::new(504, "web_timeout", "Timed out waiting for a free web tools slot"))
-            }
-        }
-    }
-
-    fn release(&self) {
-        let next = self.shared.waiters.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-        if let Some((_, next)) = next {
-            if next.send(Ok(())).is_err() {
-                let mut active = self.shared.active.lock().unwrap_or_else(|e| e.into_inner());
-                *active = active.saturating_sub(1);
-            }
-        } else {
-            let mut active = self.shared.active.lock().unwrap_or_else(|e| e.into_inner());
-            *active = active.saturating_sub(1);
-        }
-    }
+    fn used(&self) { *self.shared.last_use.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now(); }
 
     fn child_env(&self) -> Vec<(String, String)> {
-        let mut env: BTreeMap<String, String> = self.options.env.pairs().into_iter().filter(|(key, _)| !key.starts_with("AWUI_")).collect();
-        for key in PER_CHAT_ENV_KEYS { env.remove(key); }
-        env.into_iter().collect()
+        // awui's own variables, a chat's render and orchestration tokens among them, never reach the shared child.
+        self.options.env.pairs().into_iter().filter(|(key, _)| !key.starts_with("AWUI_")).collect()
     }
 
     fn start_child(&self, script: &Path) -> Result<Arc<Mutex<ChildState>>, WebError> {
@@ -465,11 +424,14 @@ impl WebTools {
     async fn ensure_child(&self) -> Result<Arc<Mutex<ChildState>>, WebError> {
         if self.shared.disposed.load(std::sync::atomic::Ordering::SeqCst) { return Err(WebError::new(409, "unsupported", "Web tools are stopped")); }
         let Some(script) = self.find() else { return Err(WebError::new(409, "unsupported", "Web tools need pi-web-access installed under the Pi agent folder")); };
-        *self.shared.idle_generation.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        let existing = self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let (state, fresh) = match existing.filter(|state| state.lock().unwrap_or_else(|e| e.into_inner()).dead.is_none()) {
-            Some(state) => (state, false),
-            None => (self.start_child(&script)?, true),
+        self.used();
+        let (state, fresh) = {
+            let _starting = self.shared.starting.lock().unwrap_or_else(|e| e.into_inner());
+            let existing = self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            match existing.filter(|state| state.lock().unwrap_or_else(|e| e.into_inner()).dead.is_none()) {
+                Some(state) => (state, false),
+                None => (self.start_child(&script)?, true),
+            }
         };
         let init_timeout = Duration::from_millis(self.options.init_timeout_ms.unwrap_or(INIT_TIMEOUT_MS));
         let wait = {
@@ -498,26 +460,19 @@ impl WebTools {
         }
         if fresh {
             let shared = Arc::clone(&self.shared);
-            let generation = *shared.idle_generation.lock().unwrap_or_else(|e| e.into_inner());
             let state_weak = Arc::downgrade(&state);
-            let idle_ms = WEB_IDLE_MS;
             tokio::spawn(async move {
+                let idle = Duration::from_millis(WEB_IDLE_MS);
                 loop {
-                    tokio::time::sleep(Duration::from_millis(idle_ms)).await;
+                    let quiet = shared.last_use.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+                    tokio::time::sleep(idle.saturating_sub(quiet).max(Duration::from_secs(1))).await;
                     let Some(state) = state_weak.upgrade() else { return };
-                    let same_generation = *shared.idle_generation.lock().unwrap_or_else(|e| e.into_inner()) == generation;
-                    if !same_generation { return; }
-                    let quiet = {
-                        let held = state.lock().unwrap_or_else(|e| e.into_inner());
-                        held.dead.is_some() == false && held.pending.is_empty()
-                    };
-                    let active = *shared.active.lock().unwrap_or_else(|e| e.into_inner());
-                    if !quiet || active > 0 { continue; }
-                    let is_current = shared.state.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|current| Arc::ptr_eq(current, &state));
-                    if !is_current { return; }
-                    *shared.state.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    let _starting = shared.starting.lock().unwrap_or_else(|e| e.into_inner());
+                    if !is_current(&shared, &state) { return; }
+                    let busy = shared.slots.available_permits() < WEB_MAX_CONCURRENT;
+                    if busy || shared.last_use.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < idle { continue; }
                     fail_child(&state, "Web tools went idle and stopped; the next call starts them again.");
-                    terminate_state(&state);
+                    drop_child(&shared, &state);
                     return;
                 }
             });
@@ -583,8 +538,7 @@ fn read_lines(state: Arc<Mutex<ChildState>>, shared: Arc<Shared>, stdout: std::p
                     let mut held = state.lock().unwrap_or_else(|e| e.into_inner());
                     if !held.too_long { mark_dead(&mut held, "Web tools stopped unexpectedly; the next call starts them again."); }
                     drop(held);
-                    let is_current = shared.state.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|current| Arc::ptr_eq(current, &state));
-                    if is_current { *shared.state.lock().unwrap_or_else(|e| e.into_inner()) = None; }
+                    forget(&shared, &state);
                     reap(&state);
                     return;
                 }
@@ -596,8 +550,7 @@ fn read_lines(state: Arc<Mutex<ChildState>>, shared: Arc<Shared>, stdout: std::p
                         held.too_long = true;
                         mark_dead(&mut held, &format!("Web tools wrote a line over {WEB_MAX_LINE_CHARS} characters and were stopped; the next call starts them again."));
                         drop(held);
-                        let is_current = shared.state.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|current| Arc::ptr_eq(current, &state));
-                        if is_current { *shared.state.lock().unwrap_or_else(|e| e.into_inner()) = None; }
+                        forget(&shared, &state);
                         terminate_state(&state);
                         return;
                     }
@@ -667,9 +620,18 @@ fn fail_child(state: &Arc<Mutex<ChildState>>, message: &str) {
     mark_dead(&mut held, message);
 }
 
-fn drop_child(shared: &Arc<Shared>, state: &Arc<Mutex<ChildState>>) {
-    let is_current = shared.state.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|current| Arc::ptr_eq(current, state));
-    if is_current { *shared.state.lock().unwrap_or_else(|e| e.into_inner()) = None; }
+fn is_current(shared: &Shared, state: &Arc<Mutex<ChildState>>) -> bool {
+    shared.state.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|current| Arc::ptr_eq(current, state))
+}
+
+/// Let go of this child if it is still the one in use, so the next call starts a fresh one.
+fn forget(shared: &Shared, state: &Arc<Mutex<ChildState>>) {
+    let mut held = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    if held.as_ref().is_some_and(|current| Arc::ptr_eq(current, state)) { *held = None; }
+}
+
+fn drop_child(shared: &Shared, state: &Arc<Mutex<ChildState>>) {
+    forget(shared, state);
     terminate_state(state);
 }
 

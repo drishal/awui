@@ -289,6 +289,24 @@ fn dispose_leaves_no_child_process() {
 }
 
 #[test]
+fn a_caller_that_hangs_up_gives_its_slot_back() {
+    runtime().block_on(async {
+        let scratch = Scratch::new("web-hangup");
+        let web = Arc::new(make_tools(fixture_env(&[]), config_web(true, &[]), scratch.home()));
+        web.call("chat-0", "fake", "web_search", json!({"query":"warm"})).await.unwrap();
+        for index in 0..5 {
+            let held = Arc::clone(&web);
+            let call = tokio::spawn(async move { held.call(&format!("chat-{index}"), "fake", "web_search", json!({"query":"slow"})).await });
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            call.abort();
+        }
+        let next = tokio::time::timeout(Duration::from_secs(10), web.call("chat-9", "fake", "web_search", json!({"query":"after"}))).await.expect("a free slot").unwrap();
+        assert!(next.contains("Search results for after"));
+        web.dispose();
+    });
+}
+
+#[test]
 fn concurrency_is_capped_at_four_and_waiters_time_out() {
     runtime().block_on(async {
         let scratch = Scratch::new("web-concurrency");

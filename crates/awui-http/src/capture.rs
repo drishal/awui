@@ -226,8 +226,7 @@ impl CaptureQueue {
     }
 
     fn prune_calls(&self, calls: &mut std::collections::VecDeque<Instant>) {
-        let cutoff = Instant::now() - Duration::from_millis(3_600_000);
-        while calls.front().is_some_and(|at| *at < cutoff) { calls.pop_front(); }
+        while calls.front().is_some_and(|at| at.elapsed() >= Duration::from_secs(3_600)) { calls.pop_front(); }
     }
 
     /// Take one call from the hourly budget; false when it is used up.
@@ -281,7 +280,14 @@ impl CaptureQueue {
             if chains.len() > 1000 { chains.retain(|_, value| Arc::strong_count(value) > 1); }
             let _ = &chat_id;
         });
-        self.tasks.lock().unwrap_or_else(|e| e.into_inner()).push(handle);
+        self.track(handle);
+    }
+
+    /// Keep a handle for `drain`, letting go of the finished ones.
+    fn track(&self, handle: tokio::task::JoinHandle<()>) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(handle);
     }
 
     /// Wait for all spawned capture work to finish (tests).
@@ -316,17 +322,14 @@ impl CaptureQueue {
         let mut config = self.config();
         if capture_unavailable_reason(&config, memory_on).is_some() { return; }
         let items = self.new_items(&work);
+        if items.is_empty() { return; }
         let transcript = transcript_of(&items);
         let plan = worth_capturing(&transcript);
         if !plan.capture {
             self.skip(&config.model, "The run was only an acknowledgement, so there was nothing to capture.");
             return;
         }
-        let known_secret = work.secret_values.iter().any(|value| value.len() >= 8 && transcript.text.contains(value.as_str()))
-            || std::env::vars().any(|(name, value)| {
-                let upper = name.to_ascii_uppercase();
-                value.len() >= 8 && (upper.contains("KEY") || upper.contains("TOKEN") || upper.contains("SECRET") || upper.contains("PASSWORD") || (upper.contains("PAT") && !upper.contains("PATH"))) && transcript.text.contains(&value)
-            });
+        let known_secret = crate::orchestration::holds_known_secret(&transcript.text, &work.secret_values);
         if looks_secret(&transcript.text) || config.api_key.as_ref().is_some_and(|key| transcript.text.contains(key.as_str())) || known_secret {
             self.skip(&config.model, "The transcript looks like a credential, so nothing was sent.");
             return;
@@ -409,19 +412,22 @@ impl CaptureQueue {
         self.expired.lock().unwrap_or_else(|e| e.into_inner()).insert(project.to_string());
         let this = Arc::clone(self);
         let project = project.to_string();
-        let handle = tokio::spawn(async move { this.expire_project(&project).await; });
-        self.tasks.lock().unwrap_or_else(|e| e.into_inner()).push(handle);
+        let handle = tokio::spawn(async move {
+            if let Err(error) = this.expire_project(&project).await
+                && let Some(log) = &this.options.log { log(&format!("memory expiry: {error}")); }
+        });
+        self.track(handle);
     }
 
     /// One expiry pass. A failed promotion keeps the digests for the next start.
-    async fn expire_project(self: &Arc<Self>, project: &str) {
+    async fn expire_project(self: &Arc<Self>, project: &str) -> Result<(), String> {
         let config = self.config();
         let book = self.book();
-        let Some(store) = book.capture_store() else { return; };
-        if config.ttl_days == 0 { return; }
+        let Some(store) = book.capture_store() else { return Ok(()) };
+        if config.ttl_days == 0 { return Ok(()); }
         let now = SystemTime::now();
         let due = expired_digests(&store.book.journal(project), |entry| entry.date.clone(), config.ttl_days, now);
-        if due.is_empty() || !self.spend(&config) { return; }
+        if due.is_empty() || !self.spend(&config) { return Ok(()); }
         let chapters = promotion_chapters(&store.book, project);
         let (system, prompt) = promote_prompt(&chapters, &due);
         let timeout = self.options.timeout_ms;
@@ -430,26 +436,25 @@ impl CaptureQueue {
             let config = config.clone();
             tokio::task::spawn_blocking(move || complete_capture(&config, &system, &prompt, timeout, retry)).await
         };
-        let answer = match answer { Ok(Ok(answer)) => answer, Ok(Err(_)) => return, Err(_) => return };
-        if self.is_disposed() || capture_unavailable_reason(&self.config(), self.memory_on()).is_some() { return; }
+        let answer = answer.map_err(|error| error.to_string())?.map_err(|error| error.message)?;
+        if self.is_disposed() || capture_unavailable_reason(&self.config(), self.memory_on()).is_some() { return Ok(()); }
         let book = self.book();
-        let Some((mut store2, _)) = book.capture_access(project) else { return; };
+        let Some(mut store2) = book.capture_store() else { return Ok(()) };
         let date = today();
-        let ops = match read_promotion(&answer.0) { Ok(ops) => ops, Err(_) => return };
+        let ops = read_promotion(&answer.0)?;
         let ttl = config.ttl_days;
         let now_secs = now;
         let project_owned = project.to_string();
-        let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
             let applied = store2.apply_capture(&project_owned, &ops, None, Some(&date)).map_err(|error| error.message)?;
             if applied.applied.iter().any(|a| !a.ok && a.note != "already recorded") { return Err("journal promotion incomplete; retained for retry".into()); }
             let expired = store2.expire_journal(&project_owned, ttl, now_secs, Some(&due)).map_err(|error| error.message)?;
             if expired.conflict { return Err("journal changed during promotion; retained for retry".into()); }
             Ok(())
-        }).await;
-        let _ = result;
+        }).await.map_err(|error| error.to_string())?
     }
 
-    /// Abort what runs and stop starting new work (server shutdown). Waits for each model POST to end.
+    /// Stop starting new work and writing answers (server shutdown). A POST already under way ends with its own timeout.
     pub fn dispose(&self) {
         self.disposed.store(true, std::sync::atomic::Ordering::SeqCst);
     }
