@@ -29,6 +29,10 @@ pub struct PiFold {
     pub models_pending: bool,
     /// The saved session's model omp could not find, said just before it exits instead of opening.
     pub refused_model: Option<String>,
+    /// The model omp runs on that the session's current branch does not name: after an open whose saved model was gone,
+    /// and after a rewind, which leaves the model change on the branch it left. omp reads a branch's model back only
+    /// from its `model_change` entries, so the next prompt writes one; else the next open goes back to the old model.
+    pub unrecorded_model: Option<String>,
     /// One agent run is over; a duplicate terminal frame does not end any next run.
     pub settled: bool,
     /// The custom todo entry is projection-only in Pi: it must not create a transcript message.

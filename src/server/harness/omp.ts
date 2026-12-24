@@ -1027,6 +1027,13 @@ class OmpLiveChat implements LiveChat {
     private readonly freshModel: () => Promise<string | null> = async () => null,
   ) {}
 
+  /**
+   * The model omp runs on that the session's current branch does not name: after an open whose saved model was gone,
+   * and after a rewind, which leaves the model change on the branch it left. omp reads a branch's model back only from
+   * its `model_change` entries, so without this the next open goes back to the old model.
+   */
+  private unrecordedModel: string | null = null;
+
   get nativeId(): string | null {
     return this.sessionId;
   }
@@ -1084,6 +1091,7 @@ class OmpLiveChat implements LiveChat {
       const next = await this.freshModel().catch(() => null);
       if (!next) throw new Error(`this session's model (${gone}) is not available any more, and omp has no other model to use`);
       await this.start(resumeId, file, next);
+      this.unrecordedModel = next;
       // A handed-off session's seed names awui's placeholder model (session-files.ts): nothing the person chose went away.
       if (gone !== "handoff/handoff") this.hub.emit({ type: "notice", level: "info", text: `This session's model (${gone}) is not available any more, so it continues on ${next}.` });
     }
@@ -1362,6 +1370,8 @@ class OmpLiveChat implements LiveChat {
   /** Example packages left unmodified by the operator's actual component harness. */
 
   async prompt(text: string, images?: ImageAttachment[]): Promise<void> {
+    // Here and not at the open: looking at an old chat must not write to its session.
+    if (this.unrecordedModel && !text.trim().startsWith("/")) await this.setConfig({ model: this.unrecordedModel }).catch(() => undefined);
     // A "/" command may run locally; its output comes before the response that says so.
     this.commandOutput = text.trim().startsWith("/") ? [] : null;
     let result: Obj | undefined;
@@ -1390,6 +1400,8 @@ class OmpLiveChat implements LiveChat {
       },
       history: () => this.history(),
     });
+    const state = await this.live.command<Obj>("get_state").catch(() => null);
+    this.unrecordedModel = toModelInfo(state?.model)?.key ?? this.unrecordedModel;
     await this.prompt(text, images);
   }
 
@@ -1423,6 +1435,7 @@ class OmpLiveChat implements LiveChat {
       const slash = patch.model.indexOf("/");
       if (slash <= 0) throw new Error("Model must be provider/id");
       await this.live.command("set_model", { provider: patch.model.slice(0, slash), modelId: patch.model.slice(slash + 1) });
+      this.unrecordedModel = null;
     }
     if (patch.thinkingLevel !== undefined) {
       await this.live.command("set_thinking_level", { level: patch.thinkingLevel });
