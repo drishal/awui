@@ -42,8 +42,11 @@ fn failure(error:OrchestrationError)->Response {
         "workspace_gone"|"worktree_gone"|"source_gone"=>StatusCode::GONE,
         "patch_too_large"=>StatusCode::PAYLOAD_TOO_LARGE,
         "review_off"=>StatusCode::NOT_IMPLEMENTED,
-        // `unsupported` is 501 for an unwired tool and 409 when memory is off (orchestrator.ts's memory call).
-        "unsupported" if error.message.starts_with("Memory is off")=>StatusCode::CONFLICT,
+        // `unsupported` is 501 for an unwired tool and 409 when memory or the web tools are off (orchestrator.ts).
+        "unsupported" if error.message.starts_with("Memory is off")||error.message.starts_with("Web tools")=>StatusCode::CONFLICT,
+        "too_many_calls"=>StatusCode::TOO_MANY_REQUESTS,
+        "web_failed"=>StatusCode::BAD_GATEWAY,
+        "web_timeout"=>StatusCode::GATEWAY_TIMEOUT,
         "unsupported"=>StatusCode::NOT_IMPLEMENTED,
         _=>StatusCode::BAD_REQUEST,
     };

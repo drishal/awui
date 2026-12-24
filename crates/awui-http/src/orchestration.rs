@@ -279,17 +279,18 @@ impl OrchestrationService {
     pub fn holds_known_secret(text: &str, chat: &Chat) -> bool {
         chat.secret_values().iter().any(|value| value.len() >= 8 && text.contains(value.as_str()))
             || std::env::vars().any(|(name, value)| {
-                value.len() >= 8 && {
-                    let upper = name.to_ascii_uppercase();
-                    upper.contains("KEY") || upper.contains("TOKEN") || upper.contains("SECRET") || upper.contains("PASSWORD") || (upper.contains("PAT") && !upper.contains("PATH"))
-                } && text.contains(&value)
+                let upper = name.to_ascii_uppercase();
+                value.len() >= 8
+                    && (upper.contains("KEY") || upper.contains("TOKEN") || upper.contains("SECRET") || upper.contains("PASSWORD") || (upper.contains("PAT") && !upper.contains("PATH")))
+                    && text.contains(&value)
             })
     }
     /// The three proxied web tools (web_tools.rs), for the calling chat's harness. The proxy adds its own result bound.
     async fn web_call(&self, chat: Arc<Chat>, name: &str, arguments: Value) -> Result<ToolOutput, OrchestrationError> {
         let Some(web) = self.web_tools() else { return Err(OrchestrationError::new("unsupported", "Web tools are off (config.yml's memory.web.enabled)")); };
-        let raw = arguments.to_string();
-        if Self::holds_known_secret(&raw, &chat) {
+        // A query or an address leaves this machine: a key awui knows must not go with it. Spaces separate values, as JSON's escapes did not.
+        let joined = crate::web_tools::values_text(&arguments);
+        if Self::holds_known_secret(&joined, &chat) {
             return Err(OrchestrationError::new("secret_refused", "The request holds a secret awui knows, so it was not sent to the web"));
         }
         let harness = chat.harness_id.clone();
