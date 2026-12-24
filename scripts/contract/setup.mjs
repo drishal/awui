@@ -13,6 +13,7 @@ export async function setup() {
   if (coverage) writeFileSync(coverage, "");
   if (process.env.AWUI_CONTRACT_TARGET === "rust" || process.env.AWUI_CONTRACT_BASE_URL) return;
   if (!process.env.AWUI_CONTRACT_SKIP_BUILD) {
-    execFileSync("flock", ["/tmp/awui-e2e.lock", "npm", "run", "build"], { cwd: root, stdio: "inherit" });
+    // Vitest's own NODE_ENV=test would leave React's development build in dist/web for whatever runs next.
+    execFileSync("flock", ["/tmp/awui-e2e.lock", "npm", "run", "build"], { cwd: root, stdio: "inherit", env: { ...process.env, NODE_ENV: "production" } });
   }
 }
