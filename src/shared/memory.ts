@@ -21,6 +21,25 @@ export const MAX_MEMORY_CHANGE_TEXT = 64 * 1024;
 
 export type MemoryScope = "user" | "project";
 
+/** What the last capture attempt did: saved notes or bullets, found nothing, skipped, or failed. Never holds a key. */
+export interface MemoryCaptureLast {
+  at: number;
+  model: string;
+  outcome: "saved" | "nothing" | "skipped" | "failed";
+  notes: number;
+  bullets: number;
+  detail?: string;
+}
+
+/** Automatic capture's state, as GET /api/memory/status reports it (no key ever). */
+export interface MemoryCaptureStatus {
+  available: boolean;
+  /** Why capture cannot run, one sentence; absent when available. */
+  reason?: string;
+  usedThisHour: number;
+  last?: MemoryCaptureLast;
+}
+
 export interface MemoryStatus {
   enabled: boolean;
   /** The resolved book root, or "" while memory is off (nothing is created for it). */
@@ -33,7 +52,7 @@ export interface MemoryStatus {
   appendices: number;
   embeddings: { enabled: false; reason: string };
   recall: { enabled: boolean; budgetTokens: number; maxChars: number };
-  capture: { enabled: boolean };
+  capture: MemoryCaptureStatus;
   web: { enabled: boolean };
 }
 
