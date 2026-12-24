@@ -79,6 +79,16 @@ pub fn valid_rel(rel: &str) -> bool {
     }
 }
 
+/// True when rel names a chapter (not an appendix or the index).
+pub fn is_chapter_rel(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    match parts.as_slice() {
+        ["user", file] => file.ends_with(".md"),
+        ["projects", project, file] => !project.is_empty() && file.ends_with(".md"),
+        _ => false,
+    }
+}
+
 /// Confine a book-relative path to the root through realpath: `..`, absolute paths and links out refuse.
 pub fn confine(root: &Path, rel: &str) -> Result<PathBuf, StoreError> {
     if !valid_rel(rel) {

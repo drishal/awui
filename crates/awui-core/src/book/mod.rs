@@ -4,6 +4,7 @@
 //! an unedited file returns it byte for byte, unknown lines included.
 pub mod book;
 pub mod privacy;
+pub mod service;
 pub mod search;
 pub mod store;
 pub mod text;
