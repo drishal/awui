@@ -1677,6 +1677,18 @@ pub static ROUTES: &[Route] = &[
         body: false,
         local_only: false,
     },
+    Route {
+        method: "POST",
+        path: "/api/chats/:id/fallback",
+        body: true,
+        local_only: false,
+    },
+    Route {
+        method: "POST",
+        path: "/api/voice/transcribe",
+        body: false,
+        local_only: false,
+    },
 ];
 
 /// The route a method and path name, when the table has it.
