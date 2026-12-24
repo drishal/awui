@@ -714,7 +714,7 @@ impl Adapter for PiAdapter {
         // A failed read is not an empty session, so it is never kept as one.
         let items = (if self.is_omp() { crate::pi_sessions::omp_session_items_file(&file) } else { crate::pi_sessions::session_items_file(&file) }).ok()?;
         let items = std::sync::Arc::new(items);
-        if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, (*items).clone(), None); }
+        if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, items.clone(), None); }
         Some(items)
     }
     fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> {

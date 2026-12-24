@@ -104,6 +104,7 @@ struct Inner {
     resume_intents: std::sync::Arc<crate::resume_intents::ResumeIntents>,
     /// Two seconds of reuse for the sidebar listing, cleared by any sidebar-visible change.
     sessions_cache: crate::sessions_cache::SessionsCache,
+    search_texts: crate::session_discovery::SearchTexts,
     /// The adapters Settings may replace while idle; live chats hold their own Arc.
     adapters: std::sync::RwLock<Vec<std::sync::Arc<dyn awui_harness::types::Adapter>>>,
     agent_statuses: crate::agent_status::AgentStatuses,
@@ -310,6 +311,7 @@ impl AppState {
                 session_marks,
                 resume_intents,
                 sessions_cache: crate::sessions_cache::SessionsCache::new(),
+                search_texts: Default::default(),
                 agent_statuses,
                 review_threads,
                 pr_tours,
@@ -556,6 +558,11 @@ impl AppState {
 
     pub fn pressure(&self) -> &SharedPressure {
         &self.inner.pressure
+    }
+
+    /// What a search of saved sessions keeps of each one.
+    pub fn search_texts(&self) -> &crate::session_discovery::SearchTexts {
+        &self.inner.search_texts
     }
 
     /// The short-lived cache of `GET /api/sessions`; clear it on any change a row draws.

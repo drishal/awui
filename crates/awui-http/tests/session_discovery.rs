@@ -698,12 +698,12 @@ async fn an_edited_harness_session_file_is_read_again() {
     let bucket = root.0.join("home/agent/sessions").join(awui_harness::pi_sessions::sessions_dir_name(&project.to_string_lossy()));
     std::fs::create_dir_all(&bucket).unwrap();
     let file = bucket.join("2026-12-06T10-00-00-000Z_native-edit.jsonl");
-    let write = |prompt: &str| std::fs::write(&file, [
+    let write = |prompt: &str, minute: u8| std::fs::write(&file, [
         json!({"type":"session","id":"native-edit","cwd":project.to_string_lossy(),"timestamp":"2026-12-06T10:00:00.000Z"}).to_string(),
-        json!({"type":"message","id":"u","parentId":null,"timestamp":"2026-12-06T10:00:01.000Z","message":{"role":"user","content":prompt}}).to_string(),
-        json!({"type":"message","id":"a","parentId":"u","timestamp":"2026-12-06T10:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}).to_string(),
+        json!({"type":"message","id":"u","parentId":null,"timestamp":format!("2026-12-06T10:0{minute}:01.000Z"),"message":{"role":"user","content":prompt}}).to_string(),
+        json!({"type":"message","id":"a","parentId":"u","timestamp":format!("2026-12-06T10:0{minute}:02.000Z"),"message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}).to_string(),
     ].join("\n")).unwrap();
-    write("firstword prompt");
+    write("firstword prompt", 0);
     let chats = Arc::new(Chats::new()); chats.set_self();
     let runner = || awui_core::github::Runner::new("gh", "git");
     let options = AppOptions {
@@ -725,8 +725,8 @@ async fn an_edited_harness_session_file_is_read_again() {
     let (status, found) = body(router.clone().oneshot(request("/api/sessions/search?q=firstword")).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK, "{found}");
     assert_eq!(found["results"].as_array().unwrap().len(), 1, "{found}");
-    // The file changes: its old words are gone and new words appear. The stamp (size+mtime) differs.
-    write("secondword prompt with a longer line so the size also differs");
+    // The session is talked in again: its old words are gone and new words appear.
+    write("secondword prompt with a longer line so the size also differs", 1);
     let (status, old) = body(router.clone().oneshot(request("/api/sessions/search?q=firstword")).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK, "{old}");
     assert!(old["results"].as_array().unwrap().is_empty(), "an edited file is read again: {old}");

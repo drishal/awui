@@ -63,7 +63,7 @@ struct GrokParsed {
 
 fn grok_cache() -> &'static crate::file_cache::VersionedCache<GrokParsed> {
     static CACHE: std::sync::OnceLock<crate::file_cache::VersionedCache<GrokParsed>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(256, 64 * 1024 * 1024))
+    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(64, 16 * 1024 * 1024))
 }
 
 #[derive(Clone)]
@@ -120,9 +120,10 @@ impl GrokStore {
             let text = Self::text(&log)?;
             let folds = grok_transcript::folds_from_jsonl(&text);
             let items = grok_transcript::items_from_folds(&folds);
-            let bytes = crate::file_cache::approx_items_bytes(&items) + 128;
+            // The folds hold the same text again.
+            let weight = crate::file_cache::Weight::of_items(&items, crate::file_cache::approx_items_bytes(&items));
             let usage = grok_transcript::usage_from_folds(&folds);
-            Some((GrokParsed { summary, folds: std::sync::Arc::new(folds), items: std::sync::Arc::new(items), usage: std::sync::Arc::new(usage.1) }, bytes))
+            Some((GrokParsed { summary, folds: std::sync::Arc::new(folds), items: std::sync::Arc::new(items), usage: std::sync::Arc::new(usage.1) }, weight))
         })
     }
     pub fn transcript(&self, cwd: &Path, native_id: &str) -> Option<(Option<String>, Vec<Value>)> {

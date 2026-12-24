@@ -761,7 +761,10 @@ mod tests {
         let dir = home.join("app-server-control");
         std::fs::create_dir_all(&dir).unwrap();
         // The daemon exited: its socket file survives, and nothing listens on it.
-        drop(std::os::unix::net::UnixListener::bind(dir.join("app-server-control.sock")).unwrap());
+        let socket = dir.join("app-server-control.sock");
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        // A child another test is starting holds a copy of the listener until its exec.
+        while std::os::unix::net::UnixStream::connect(&socket).is_ok() { std::thread::sleep(Duration::from_millis(1)); }
         assert!(control_socket(&home).is_some(), "the file is still a socket");
         let attached = attach(&home);
         assert!(matches!(attached, Ok(None)), "a stale socket falls back to the chat's own child: {:?}", attached.as_ref().err());
