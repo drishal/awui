@@ -2132,6 +2132,113 @@ test("a harness that cannot keep past turns defaults to the compacted summary an
   await expect(page.getByText(/^Continued from Fake · summary of 1 turn/)).toBeVisible();
 });
 
+test("the handoff dialog offers a linked computer, and a continue opens its remote chat", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  // The shared Node server has no /api/computers: this dialog's list is mocked, and the
+  // continue route answers what the Rust transfer route answers (its snapshot's chat id).
+  await page.route("**/api/computers", (route) =>
+    route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        self: { name: "here", enabled: true, reachableOn: null, port: 1, fingerprint: "fp", address: null },
+        computers: [
+          { id: "desk1234", name: "Desk", nickname: "Desk", state: "online", paused: false, grant: { level: "see_sessions" }, outboundGrant: { level: "full_control" }, createdAt: 0, lastSeen: Date.now() },
+          { id: "lap9", name: "Lap", nickname: null, state: "offline", paused: false, grant: { level: "see_sessions" }, outboundGrant: { level: "full_control" }, createdAt: 0, lastSeen: null },
+          { id: "old2", name: "Old", nickname: null, state: "online", paused: false, grant: { level: "see_sessions" }, outboundGrant: { level: "see_sessions" }, createdAt: 0, lastSeen: Date.now() },
+        ],
+        pairing: null,
+        pending: [],
+        approvals: [],
+      }),
+    }),
+  );
+  await page.route("**/api/computers/desk1234/catalog", (route) =>
+    route.fulfill({ contentType: "application/json", body: JSON.stringify({ harnesses: [{ id: "fake", available: true }], folders: [{ id: "w1", name: "demo", path: "/home/desk/demo" }] }) }),
+  );
+  let continued: Record<string, unknown> | null = null;
+  await page.route("**/api/chats/*/computers/*/continue", async (route) => {
+    continued = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
+    return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ chatId: "r-desk1234-remote", snapshot: { chatId: "r-desk1234-remote", harnessId: "fake", sessionId: null, workspace: { id: "w1", path: "/home/desk/demo", name: "demo" }, title: "first tool question", status: "idle", items: [], queue: { steering: [], followUp: [] }, pending: [], config: { models: [] }, capabilities: {}, extensionStatus: {}, context: null, usage: null, todos: [], checkpoints: [], chain: [], chainPaused: null, continueAt: null, viewers: 0, contextHistory: [], generation: 0, lastEventId: 0, limitedAccounts: [], computer: { id: "desk1234", name: "Desk", state: "online" } } }) });
+  });
+  const dialog = await openHandoffToFakeB(page);
+  // The destination list sits beside the harness choice; a computer the other side refused is disabled with its reason.
+  const destination = dialog.getByRole("group", { name: "Destination" });
+  await expect(destination.getByRole("radio", { name: /Continue on…/ })).toBeVisible();
+  await destination.getByRole("radio", { name: /Continue on…/ }).check();
+  const revealed = dialog.locator(".handoff-repository");
+  await expect(revealed).toBeVisible();
+  // One first online computer is picked, its folders suggested; the offline one is refused.
+  await expect(revealed.getByRole("combobox", { name: "Computer" })).toHaveValue("desk1234");
+  await expect(revealed.getByRole("combobox", { name: "Computer" }).getByRole("option", { name: /Offline/ })).toBeDisabled();
+  await expect(revealed.getByRole("combobox", { name: "Computer" }).getByRole("option", { name: /full control with agent access/ })).toBeDisabled();
+  await expect(revealed.getByRole("combobox", { name: "Repository" })).toHaveValue("/home/desk/demo");
+  // The submit button names the transfer, not a handoff, and the request carries the choice.
+  await expect(dialog.getByRole("button", { name: "Continue on…", exact: true })).toBeEnabled();
+  await dialog.getByRole("button", { name: "Continue on…", exact: true }).click();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
+  expect(continued).toMatchObject({ how: "copy", whole: true, targetRepo: "/home/desk/demo" });
+  expect(continued).toMatchObject({ how: "copy", whole: true, targetRepo: "/home/desk/demo", harness: "fake" });
+  await expect(page.getByRole("heading", { name: "first tool question" })).toBeVisible();
+});
+test("a remote chat's menu offers Bring back, and its toast says what landed", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  // A continued chat's snapshot carries the linked computer and the r- id; its deep link
+  // resolves through the same /api/chats/link the app reads.
+  await page.route("**/api/chats/link/r-desk1234-remote", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ chatId: "r-desk1234-remote" }) }));
+  await page.route("**/api/chats/r-desk1234-remote/bring-back", (route) =>
+    route.fulfill({ contentType: "application/json", body: JSON.stringify({ ref: "refs/remotes/link-desk/main", head: "abc", size: 4096 }) }),
+  );
+  await page.route("**/api/chats/r-desk1234-remote", (route) =>
+    route.fulfill({ contentType: "application/json", body: JSON.stringify({ chatId: "r-desk1234-remote", harnessId: "fake", sessionId: null, workspace: { id: "w1", path: "/home/desk/demo", name: "demo" }, title: "first tool question", status: "idle", items: [], queue: { steering: [], followUp: [] }, pending: [], config: { models: [] }, capabilities: {}, extensionStatus: {}, context: null, usage: null, todos: [], checkpoints: [], chain: [], chainPaused: null, continueAt: null, viewers: 0, contextHistory: [], generation: 0, lastEventId: 0, limitedAccounts: [], computer: { id: "desk1234", name: "Desk", state: "online" } }) }),
+  );
+  // Below the split width the resolved chat takes the main pane, where the menu lives.
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.goto("/#chat=r-desk1234-remote");
+  await expect(page.getByRole("button", { name: "Chat actions" })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Chat actions" }).click();
+  await page.getByRole("menuitem", { name: "Bring back", exact: true }).click();
+  await expect(page.getByText(/Brought back refs\/remotes\/link-desk\/main \(4,096 bytes\)/)).toBeVisible();
+});
+
+test("a source chat says it continued on a linked computer, and its notice offers Bring back", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  // The source chat after a continue-on: the Rust server posts a notice with the bring-back action and
+  // the remote proxy chat's id (an r- id carrying the linked computer). Its GET answers that snapshot; the
+  // deep link resolves through /api/chats/link as the app reads it.
+  await page.route("**/api/chats/link/r-desk1234-source", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ chatId: "r-desk1234-source" }) }));
+  let asked: string | null = null;
+  await page.route("**/api/chats/r-desk1234-remote/bring-back", (route) => {
+    asked = route.request().url();
+    return route.fulfill({ contentType: "application/json", body: JSON.stringify({ ref: "refs/awui/from/desk/abc", size: 2048 }) });
+  });
+  await page.route("**/api/chats/r-desk1234-source", (route) =>
+    route.fulfill({ contentType: "application/json", body: JSON.stringify({
+      chatId: "r-desk1234-source", harnessId: "fake", sessionId: null, workspace: { id: "w1", path: "/home/desk/demo", name: "demo" }, title: "first tool question", status: "idle",
+      items: [
+        { kind: "user", id: "u1", text: "first tool question", at: 1000 },
+        { kind: "assistant", id: "a1", text: "Echo: first tool question", thinking: "", streaming: false, at: 1200, endedAt: 1400 },
+        { kind: "notice", id: "n-continue", level: "info", text: "Continued on Desk · work in /home/desk/demo/.awui/worktrees/continue-abc", chatId: "r-desk1234-remote", action: { kind: "bring-back" }, ambient: true, at: 2000 },
+      ],
+      queue: { steering: [], followUp: [] }, pending: [], config: { models: [] }, capabilities: {}, extensionStatus: {}, context: null, usage: null, todos: [], checkpoints: [], chain: [], chainPaused: null, continueAt: null, viewers: 0, contextHistory: [], generation: 0, lastEventId: 0, limitedAccounts: [],
+    }) }),
+  );
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.goto("/#chat=r-desk1234-source");
+  const bring = page.getByRole("button", { name: "Bring back the work this chat did there as a ref" });
+  await expect(bring).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/^Continued on Desk · work in /)).toBeVisible();
+  await expect(bring).toHaveText("Bring back");
+  await bring.click();
+  await expect(page.getByText(/Brought back refs\/awui\/from\/desk\/abc \(2,048 bytes\)/)).toBeVisible();
+  expect(asked).toContain("/api/chats/r-desk1234-remote/bring-back");
+});
+
 const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 test("image paste inserts real inline # tags and keeps attachment identity across removals", async ({ page }) => {

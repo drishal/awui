@@ -12,7 +12,7 @@ import { useMediaQuery } from "../hooks.js";
 import { harnessColor } from "../harness-colors.js";
 import { IconChevronDown } from "../icons.js";
 import { ConfigSheet } from "./ConfigSheet.js";
-import { HandoffDialog, type RunHandoff } from "./HandoffDialog.js";
+import { HandoffDialog, type OpenContinuedChat, type RunHandoff } from "./HandoffDialog.js";
 import { HarnessMenu } from "./HarnessMenu.js";
 import { HarnessMark } from "./HarnessMark.js";
 import { ModelPicker } from "./ModelPicker.js";
@@ -26,7 +26,7 @@ import { ThinkingPicker } from "./ThinkingPicker.js";
  * model); nothing happens to the chat until "Hand off" there. One request runs at
  * a time, and success navigates away.
  */
-function HandoffChip({ chat, harnesses, draft, onHandoff, onError }: { chat: ChatState; harnesses: HarnessStatus[]; draft: string; onHandoff: RunHandoff; onError: (error: unknown) => void }) {
+function HandoffChip({ chat, harnesses, draft, onHandoff, onError, openContinued }: { chat: ChatState; harnesses: HarnessStatus[]; draft: string; onHandoff: RunHandoff; onError: (error: unknown) => void; openContinued?: OpenContinuedChat }) {
   const [target, setTarget] = useState<HarnessStatus | null>(null);
   const [pending, setPending] = useState(false);
   const choices = harnesses.filter((h) => h.id !== chat.harnessId).map(handoffChoice);
@@ -52,6 +52,8 @@ function HandoffChip({ chat, harnesses, draft, onHandoff, onError }: { chat: Cha
       {target ? (
         <HandoffDialog
           target={target}
+          destinations
+          openContinued={openContinued}
           source={handoffSource(chat, harnesses)}
           harnesses={harnesses}
           workspaceId={chat.workspace.id}
@@ -75,6 +77,7 @@ export function ComposerControls({
   onRefreshModels,
   draft,
   onHandoff,
+  openContinued,
   onDefaultChat,
 }: {
   chat: ChatState;
@@ -85,6 +88,7 @@ export function ComposerControls({
   /** The composer's text: a handoff carries it as the new chat's first request. */
   draft: string;
   onHandoff: RunHandoff;
+  openContinued?: OpenContinuedChat;
   onDefaultChat?: (quiet?: boolean) => Promise<void>;
 }) {
   const caps = chat.capabilities;
@@ -107,7 +111,7 @@ export function ComposerControls({
         {/* One split pill: the harness mark leads, and model and level read together as a single
             sentence ("Fake Echo · Low"). Each piece is still its own menu. */}
         <div className="composer-pill">
-          <HandoffChip chat={chat} harnesses={harnesses} draft={draft} onHandoff={onHandoff} onError={onConfigError} />
+          <HandoffChip chat={chat} harnesses={harnesses} draft={draft} onHandoff={onHandoff} onError={onConfigError} openContinued={openContinued} />
           {caps.supportsModelSelection || (caps.supportsThinkingLevel && config.thinkingLevels.length > 0) ? (
             <div className="composer-pill-settings">
               {caps.supportsModelSelection ? (
@@ -168,6 +172,7 @@ export function ComposerControls({
           onConfig={onConfig}
           draft={draft}
           onHandoff={onHandoff}
+          openContinued={openContinued}
           onHandoffError={onConfigError}
           onDefaultChat={onDefaultChat ? () => onDefaultChat(true) : undefined}
           onRefreshModels={onRefreshModels}

@@ -22,6 +22,7 @@ import { ago, hasConversation } from "../turns.js";
 import type { DictationProps } from "./Dictation.js";
 import { Composer } from "./Composer.js";
 import { Conversation } from "./Conversation.js";
+import type { OpenContinuedChat } from "./HandoffDialog.js";
 import { Dot, dotted } from "./Dot.js";
 import { ConfirmButton } from "./ConfirmButton.js";
 import { LineageChip } from "./LineageChip.js";
@@ -95,6 +96,8 @@ export function SidePane({
   openSnapshot,
   onMakeMain,
   onOpenChat,
+  openContinued,
+  onBringBack,
   onClose,
   onSignedOut,
   motion = "",
@@ -119,6 +122,10 @@ export function SidePane({
   onMakeMain: (chat: ChatState) => void;
   /** Show another chat by id: a delegated child's parent, from its header's chip. */
   onOpenChat: (chatId: string) => void;
+  /** Continue this pane's chat on a linked computer and show its proxy here. */
+  openContinued?: OpenContinuedChat;
+  /** Fetch a continued-on chat's work back as one ref (its notice row's Bring back). */
+  onBringBack?: (chatId: string) => void;
   onClose: () => void;
   onSignedOut: () => void;
   /** The outer slot's usePane classes; the face inside never scales its text. */
@@ -275,6 +282,7 @@ export function SidePane({
                 dock={actions !== null}
                 pane="side"
                 onOpenChat={onOpenChat}
+                onBringBack={onBringBack}
                 promptActions={{
                   inPlace,
                   retry: (through, item) => {
@@ -311,6 +319,7 @@ export function SidePane({
                 onConfig={actions.configure}
                 onConfigError={fail}
                 onHandoff={actions.handoff}
+                openContinued={openContinued}
                 limits={limits}
                 followupMode={followupMode}
               />

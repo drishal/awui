@@ -137,6 +137,7 @@ export function Composer({
   onConfigError,
   onRefreshModels,
   onHandoff,
+  openContinued,
   onDefaultChat,
   onNewChat,
   limits,
@@ -168,6 +169,7 @@ export function Composer({
   onRefreshModels: () => Promise<void>;
   /** Hand the chat off the way the dialog chose, carrying the draft; throws what the server said. */
   onHandoff: (harnessId: string, draft: string, opts: HandoffOptions, key: string) => Promise<void>;
+  openContinued?: import("./HandoffDialog.js").OpenContinuedChat;
   /** Starts a fresh chat on the harness's default primary role, when this harness supports that inverse. */
   onDefaultChat?: (quiet?: boolean) => Promise<void>;
   /** Ctrl+Alt+Enter: once the message is sent, open a new chat. */
@@ -1591,7 +1593,7 @@ export function Composer({
                 </>
               ) : null}
             </div>
-            <ComposerControls chat={chat} harnesses={harnesses} onConfig={onConfig} onConfigError={onConfigError} onRefreshModels={onRefreshModels} draft={text} onHandoff={(id, opts, key) => onHandoff(id, text, opts, key)} onDefaultChat={onDefaultChat} />
+            <ComposerControls chat={chat} harnesses={harnesses} onConfig={onConfig} onConfigError={onConfigError} onRefreshModels={onRefreshModels} draft={text} onHandoff={(id, opts, key) => onHandoff(id, text, opts, key)} onDefaultChat={onDefaultChat} openContinued={openContinued} />
             <div className="composer-actions">
               {tooLong ? (
                 <span className="composer-error">

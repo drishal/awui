@@ -4,6 +4,7 @@
 //  - OpenCode: tool counts on the fold line, changed files per turn;
 //  - Hermes Desktop: flat-not-boxed, pinned prompts, red only for failures.
 import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { BRING_BACK } from "../../shared/continue-on.js";
 import type { AssistantItem, ChatItem, ChatStatus, ImageRef, NoticeAction, NoticeItem, RequestItem, SecondOpinion, ToolCategory, ToolItem, UserItem } from "../../shared/protocol.js";
 import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconClock, IconCopy, IconEdit, IconFile, IconFork, IconImage, IconInfo, IconLink, IconMore, IconRefresh, IconSearch, IconSidebar, IconSpark, IconTool, IconUndo, IconWarning, IconX, RaySpinner, Spinner, ToolIcon } from "../icons.js";
 import { promptLink } from "../prompt-link.js";
@@ -406,6 +407,7 @@ function CompactionLive() {
 function NoticeRow({ item }: { item: NoticeItem }) {
   const openChat = useContext(OpenChatContext);
   const raiseBudget = useContext(RaiseBudgetContext);
+  const bringBack = useContext(BringBackContext);
   const [dismissed, setDismissed] = useState(false);
   // Every hook runs before the first early return: dismissing re-renders this row with `dismissed` set, and a
   // hook after `return null` made React throw "rendered fewer hooks", which blanked the whole app.
@@ -441,7 +443,12 @@ function NoticeRow({ item }: { item: NoticeItem }) {
           Open
         </button>
       ) : null}
-      {item.action !== undefined && raiseBudget !== null ? (
+      {item.action !== undefined && item.action.kind === "bring-back" && bringBack !== null && chatId !== undefined ? (
+        <button type="button" className="notice-open" onClick={() => bringBack(chatId)} aria-label="Bring back the work this chat did there as a ref">
+          {BRING_BACK}
+        </button>
+      ) : null}
+      {item.action !== undefined && item.action.kind === "raise-budget" && raiseBudget !== null ? (
         <button type="button" className="notice-open" onClick={() => raiseBudget(item.action as NoticeAction)} aria-label="Raise budget: open the editor at its spend caps">
           Raise budget
         </button>
@@ -1089,6 +1096,11 @@ const OpenChatContext = createContext<((chatId: string) => void) | null>(null);
  * editors, so a row only hands the action back. Absent where there is nothing to open.
  */
 const RaiseBudgetContext = createContext<((action: NoticeAction) => void) | null>(null);
+/**
+ * Bringing a continued-on chat's work back as one ref: the app owns the request and its toast, so the
+ * notice row only hands the chat id back. Absent leaves the line plain.
+ */
+const BringBackContext = createContext<((chatId: string) => void) | null>(null);
 
 /** No choices yet: one object, so a chat that has none keeps the context value it had (and its rows unmoved). */
 const NO_ROWS: Record<string, boolean> = {};
@@ -1664,6 +1676,7 @@ export function Conversation({
   onOpenOpinion,
   onOpenChat,
   onRaiseBudget,
+  onBringBack,
   onReview,
   onActiveChapter,
   chapterJump = null,
@@ -1708,6 +1721,8 @@ export function Conversation({
   onOpenChat?: (chatId: string) => void;
   /** Do what an awui-posted notice offers (a hit budget's Raise budget). Absent leaves the line plain. */
   onRaiseBudget?: (action: NoticeAction) => void;
+  /** Continue on's "Bring back": a notice in a continued-on chat asks the app to fetch the work as one ref. Absent leaves the line plain. */
+  onBringBack?: (chatId: string) => void;
   /** Open the review panel: the files a turn changed lead to it. Absent in a room's run. */
   onReview?: (() => void) | undefined;
   /** The chapter in view, as the Active work panel draws it (it owns the list, not the scroll). */
@@ -1828,6 +1843,7 @@ export function Conversation({
   const review = useLatest(onReview);
   const openChat = useLatest(onOpenChat);
   const raiseBudget = useLatest(onRaiseBudget);
+  const bringBack = useLatest(onBringBack);
   const opinionLists = useRef(new Map<number, SecondOpinion[]>());
   const opinionsOf = (through: number): SecondOpinion[] | undefined => {
     const next = opinionsFor?.(through);
@@ -2218,6 +2234,7 @@ export function Conversation({
         <ChatIdContext.Provider value={chatId}>
           <OpenChatContext.Provider value={openChat ?? null}>
             <RaiseBudgetContext.Provider value={raiseBudget ?? null}>
+            <BringBackContext.Provider value={bringBack ?? null}>
             <ArrivalsContext.Provider value={arrivals}>
               <RowOpenContext.Provider value={rows}>
               <FoldContext.Provider value={overrides}>
@@ -2259,6 +2276,7 @@ export function Conversation({
               </FoldContext.Provider>
               </RowOpenContext.Provider>
             </ArrivalsContext.Provider>
+            </BringBackContext.Provider>
             </RaiseBudgetContext.Provider>
           </OpenChatContext.Provider>
         </ChatIdContext.Provider>
