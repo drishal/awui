@@ -3733,6 +3733,8 @@ export async function createApp(deps: AppDeps) {
     if (mode === "normal" && chat.sessionId && handovers.has(chat.sessionId)) {
       throw new ChatError(409, "session_handed", `This session was handed to a terminal: reclaim it in the session list, or close the chat here first, so only one process writes it`);
     }
+    // Wake a parked chat before consuming attachments: a failed wake sends nothing and saves no image.
+    await chat.ensureLive();
     const pastes = attachments.length > 0 ? await Promise.all(attachments.map((a) => resolvePaste(chat.chatId, a.id))) : [];
     const config = chat.snapshot().config;
     // One preparation applies to normal sends, steering, follow-ups, and stop-and-send alike.
@@ -3756,6 +3758,8 @@ export async function createApp(deps: AppDeps) {
   app.post("/api/chats/:id/rewind", requireGrant("chat.write"), async (req, res) => {
     const chat = manager.get(req.params.id);
     const { turn, text, images } = body(rewindSchema, req);
+    // Wake before saving images: a failed wake must not mutate the session.
+    await chat.ensureLive();
     const config = chat.snapshot().config;
     const prepared = await prepareImages(chat.chatId, text, images, config.models, config.model);
     await chat.rewind(turn, prepared.text, prepared.images);

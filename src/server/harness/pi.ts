@@ -431,6 +431,8 @@ export class PiAdapter implements HarnessAdapter {
     this.extraArgs = launch.args ?? [];
     this.baseEnv = launch.env ?? process.env;
   }
+  /** Whether idle parking may release this adapter's chats (Awui, a read-only Pi subclass, stays warm). */
+  parkCapable = true;
   /** Its colour in the theme (HARNESS_ACCENTS); subclasses re-pick so a variant does not wear pi's. */
   protected accentToken = "link";
   get accent(): string {
@@ -748,7 +750,7 @@ export class PiAdapter implements HarnessAdapter {
     }
     const args = this.spawnArgs(req, this.sessionDirFor(req.cwd, await this.resolveAgentDir()));
     if (req.resumeNativeId) args.push("--session", req.resumeNativeId);
-    const chat = new PiLiveChat(this.cliCommand, args, this.spawnEnv(req.cwd, req.toolEnv), req.cwd);
+    const chat = new PiLiveChat(this.cliCommand, args, this.spawnEnv(req.cwd, req.toolEnv), req.cwd, this);
     await chat.start();
     return chat;
   }
@@ -794,6 +796,7 @@ class PiLiveChat implements LiveChat {
     private readonly args: string[],
     private readonly env: NodeJS.ProcessEnv,
     private readonly cwd: string,
+    private readonly owner: PiAdapter,
   ) {}
 
   get nativeId(): string | null {
@@ -917,6 +920,22 @@ class PiLiveChat implements LiveChat {
     const messages = Array.isArray(data?.messages) ? data.messages : [];
     const entries = Array.isArray(session?.entries) ? session.entries.filter(isObj) : [];
     return historyToItems(messages, { entries, ...(typeof session?.leafId === "string" ? { leafId: session.leafId } : {}) });
+  }
+
+  /**
+   * Idle-resume check: a saved session file exists for this cwd, and the live child reports no
+   * streaming/compaction and an empty queue (fresh get_state plus the session's own file check).
+   */
+  async canPark(cwd: string): Promise<boolean> {
+    if (this.disposed || this.rpc?.exited) return false;
+    if (!this.owner.parkCapable || !this.sessionId) return false;
+    const state = await this.live.command<Obj>("get_state").catch(() => null);
+    if (!state || state.isStreaming === true || state.isCompacting === true) return false;
+    if (this.queue.steering.length > 0 || this.queue.followUp.length > 0) return false;
+    if (Array.isArray(state.queueSteering) && state.queueSteering.length > 0) return false;
+    // An actual saved session in this cwd (the adapter's readTranscript verifies cwd and header id).
+    const saved = await this.owner.readTranscript({ cwd, nativeId: this.sessionId }).catch(() => null);
+    return saved !== null;
   }
 
   private async availableModels(): Promise<ModelInfo[]> {

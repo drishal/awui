@@ -248,6 +248,13 @@ export interface LiveChat {
    */
   formHtml?(requestId: string): string | undefined;
   dispose(): Promise<void>;
+  /**
+   * Internal idle-resume check, asked before parking this chat: whether the harness can
+   * reopen this session durably in this folder with no prompt and lose no work that lives
+   * only in the child. Absent means false: an adapter opts in, never a CLI capability or
+   * name check. A prompt to probe is never sent. A failed check refuses parking.
+   */
+  canPark?(cwd: string): Promise<boolean>;
 }
 
 export interface HarnessAdapter {

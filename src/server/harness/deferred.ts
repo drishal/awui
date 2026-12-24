@@ -201,6 +201,12 @@ export class DeferredLiveChat implements LiveChat {
     return this.real?.formHtml?.(requestId);
   }
 
+  /** Forward the idle-resume check once the real harness is up; a deferred shell still starting cannot park. */
+  async canPark(cwd: string): Promise<boolean> {
+    if (!this.real) return false;
+    return (await this.real.canPark?.(cwd)) === true;
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true;
     this.hub.clear();

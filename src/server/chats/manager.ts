@@ -353,6 +353,7 @@ export class ChatManager {
 
   private register(chat: Chat): void {
     this.chats.set(chat.chatId, chat);
+    chat.wakeFactory = () => this.openWake(chat);
     const dispose = chat.dispose.bind(chat);
     chat.dispose = (reason: string) => {
       const promise = dispose(reason);
@@ -557,6 +558,7 @@ export class ChatManager {
       }
       const chat = await this.load(adapter, workspace, live, owner, side);
       this.stampTools(chat, tools);
+      chat.hasToolEnvelope = tools !== undefined || owner?.kind === "room";
       // Re-attach the bot resolved above: the tag and the per-send contract must survive the restart.
       if (bot && !chat.bot) chat.bot = bot;
       this.register(chat);
@@ -576,6 +578,62 @@ export class ChatManager {
       this.sweep = null;
     });
     return this.sweep;
+  }
+
+  /**
+   * Reopen a parked shell's harness child directly: the same workspace checks, tool envelope,
+   * read-only/delegated/suggest flags as a resume, but no new chat, id, claim or checkpoint setup.
+   * Native store, handover and external lease are rechecked even though liveChatFor finds this shell.
+   */
+  private async openWake(chat: Chat): Promise<{ live: LiveChat; commit: () => void; abort: () => void }> {
+    const adapter = chat.adapter;
+    const nativeId = chat.nativeId;
+    if (!nativeId) throw new ChatError(409, "not_started", "This chat has no saved session to reopen");
+    const problem = adapter.workspaceProblem(chat.workspace.path);
+    if (problem) throw new ChatError(422, "workspace_unsupported", problem);
+    const sessionId = chat.sessionId ?? `${adapter.id}:${nativeId}`;
+    const command = this.handedOver?.(sessionId) ?? null;
+    if (command !== null) throw new ChatError(409, "session_handed", `This session was handed to a terminal (${command || "its command is no longer retained"}); reclaim it before resuming it here`);
+    if (await adapter.heldElsewhere?.(nativeId)) {
+      throw new ChatError(409, "session_held", `This session is open in another ${adapter.displayName}: close that one first, or opening it here would run a second ${adapter.displayName} on the same session`);
+    }
+    // Validate the native store still holds this session in this project before spawning.
+    const transcript = adapter.readTranscript ? await adapter.readTranscript({ cwd: chat.workspace.path, nativeId }).catch(() => null) : null;
+    if (!transcript) {
+      const known = await adapter.listSessions(chat.workspace.path).catch(() => []);
+      if (!known.some((s) => s.nativeId === nativeId)) throw new ChatError(404, "session_not_found", "That session is not in this workspace's session list");
+    }
+    const side = chat.side;
+    const bot = chat.bot;
+    const delegated = chat.lineage !== undefined || this.delegatedSession?.(adapter.id, nativeId) === true;
+    const toolLess = Boolean(chat.owner || side) || (chat.hasToolEnvelope === false);
+    const tools = toolLess ? undefined : this.toolsFor(adapter, { dispatcher: bot?.dispatcher === true });
+    const readOnly = side?.readOnly === true && adapter.capabilities.supportsReadOnlyOpen;
+    const req = {
+      cwd: chat.workspace.path,
+      resumeNativeId: nativeId,
+      toolEnv: toolEnvFor(tools, this.memory?.enabled() ?? false),
+      ...(delegated ? { delegated: true } : {}),
+      ...(readOnly ? { readOnly: true } : {}),
+      ...(!chat.owner && !side && !delegated && chat.suggested !== false && this.suggestions?.() ? { suggest: true } : {}),
+    };
+    const releaseReserved = () => {
+      if (tools?.render) this.reservedRender.delete(tools.render.token);
+      if (tools?.orchestration) this.reservedOrch.delete(tools.orchestration.token);
+    };
+    await prepareSpawnEnv(chat.workspace.path);
+    let live: LiveChat;
+    try {
+      live = await adapter.openChat(req);
+    } catch (error) {
+      releaseReserved();
+      throw new ChatError(502, "harness_init_failed", `${adapter.displayName} failed to resume: ${errorMessage(error)}`);
+    }
+    return {
+      live,
+      commit: () => this.stampTools(chat, tools),
+      abort: releaseReserved,
+    };
   }
 
   /** Whether `chat` is still the one mapped in this manager, so a stale candidate is never disposed over its replacement. */

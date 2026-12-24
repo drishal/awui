@@ -248,6 +248,8 @@ interface FakeSession {
   updatedAt: Date;
   /** The per-child auth-account slot used for tests of native pin behavior. */
   pinAccount?: (index: number) => Promise<void>;
+  /** Accepted model and thinking level left on the session like a real harness's file. */
+  savedConfig?: { model: string; thinkingLevel: string };
 }
 
 export interface FakeAdapterOptions {
@@ -267,6 +269,8 @@ export interface FakeAdapterOptions {
   disposeDelayMs?: number;
   /** Refuse every dispose call, for a test of a failed close. */
   disposeFails?: boolean;
+  /** How a fake idle-resume check or wake misbehaves: refuse, report a missing session, or open a wrong session. */
+  parkFailure?: "fail" | "missing" | "wrong";
   /** A read-only surface (the Awui stand-in): the writing scripts answer with a refusal and never touch the workspace. */
   /** A read-only surface (the Awui stand-in): the writing scripts answer with a refusal and never touch the workspace. */
   refuseWrites?: boolean;
@@ -310,6 +314,7 @@ export class FakeAdapter implements HarnessAdapter {
   private readonly renameDelayMs: number;
   private readonly disposeDelayMs: number;
   private readonly disposeFails: boolean;
+  private readonly parkFailure: "fail" | "missing" | "wrong" | undefined;
   private readonly refuseWrites: boolean;
   private readonly modes: PermissionModeInfo[];
   private readonly overflow: boolean;
@@ -322,6 +327,7 @@ export class FakeAdapter implements HarnessAdapter {
     this.renameDelayMs = options.renameDelayMs ?? 0;
     this.disposeDelayMs = options.disposeDelayMs ?? 0;
     this.disposeFails = options.disposeFails === true;
+    this.parkFailure = options.parkFailure;
     this.refuseWrites = options.refuseWrites === true;
     this.id = asHarnessId(options.id ?? "fake");
     this.displayName = options.displayName ?? "Fake";
@@ -522,7 +528,11 @@ export class FakeAdapter implements HarnessAdapter {
     if (req.resumeNativeId) {
       if (this.resumeDelayMs > 0) await new Promise((r) => setTimeout(r, this.resumeDelayMs));
       session = this.sessions.get(req.resumeNativeId);
-      if (!session || session.cwd !== req.cwd) throw new Error("Unknown session");
+      if (this.parkFailure === "missing" || !session || session.cwd !== req.cwd) throw new Error("Unknown session");
+      if (this.parkFailure === "wrong") {
+        // A harness that opens a different session than requested: wake must refuse, not write.
+        session = { ...session, nativeId: `${req.resumeNativeId}-wrong` };
+      }
       this.resumed.push({ nativeId: req.resumeNativeId, toolEnv: req.toolEnv, readOnly: req.readOnly === true });
     } else {
       session = { nativeId: randomUUID(), cwd: req.cwd, title: "", messages: [], updatedAt: new Date() };
@@ -534,6 +544,11 @@ export class FakeAdapter implements HarnessAdapter {
     live.renameDelayMs = this.renameDelayMs;
     live.disposeDelayMs = this.disposeDelayMs;
     live.disposeFails = this.disposeFails;
+    live.parkFailure = this.parkFailure;
+    live.parkCheck = async (cwd) => {
+      const saved = this.sessions.get(session?.nativeId ?? "");
+      return Boolean(saved && saved.cwd === cwd);
+    };
     return live;
   }
 
@@ -575,6 +590,10 @@ class FakeLiveChat implements LiveChat {
     private readonly adapterOverflow = false,
   ) {
     this.permissionMode = this.modes[0]?.id ?? "default";
+    if (session.savedConfig) {
+      this.model = session.savedConfig.model;
+      this.thinkingLevel = session.savedConfig.thinkingLevel;
+    }
   }
 
   /** False until the first prompt, for an adapter with `lateSessionId`. */
@@ -787,6 +806,7 @@ class FakeLiveChat implements LiveChat {
       if (!FAKE_THINKING.includes(patch.thinkingLevel)) throw new Error("Unknown thinking level");
       this.thinkingLevel = patch.thinkingLevel;
     }
+    this.session.savedConfig = { model: this.model, thinkingLevel: this.thinkingLevel };
     this.emit({ type: "config", config: await this.getConfig() });
   }
 
@@ -796,6 +816,8 @@ class FakeLiveChat implements LiveChat {
   disposeDelayMs = 0;
   /** Refuse a close, for an adapter with `disposeFails`. */
   disposeFails = false;
+  parkFailure: "fail" | "missing" | "wrong" | undefined;
+  parkCheck: (cwd: string) => Promise<boolean> = async () => true;
 
   async rename(name: string): Promise<void> {
     if (this.renameDelayMs > 0) await sleep(this.renameDelayMs);
@@ -835,6 +857,17 @@ class FakeLiveChat implements LiveChat {
 
   formHtml(requestId: string): string | undefined {
     return this.forms.get(requestId);
+  }
+
+  async canPark(cwd: string): Promise<boolean> {
+    if (this.parkFailure === "fail") return false;
+    if (this.parkFailure === "missing") return false;
+    if (this.running !== null || this.queueNonEmpty() || this.pending.size > 0 || this.dialogs.size > 0) return false;
+    return this.parkCheck(cwd);
+  }
+
+  private queueNonEmpty(): boolean {
+    return this.steering.length > 0 || this.followUps.length > 0;
   }
 
   async dispose(): Promise<void> {

@@ -1117,7 +1117,28 @@ export class Chat implements CheckpointHost {
   plan?: () => Plan | null;
   /** Whether this specific live session implements native OAuth pinning (`/session pin` on omp). */
   supportsAccountSelection(): boolean {
-    return Boolean(this.live.pinAccount);
+    return this.accountSelectionCached;
+  }
+
+  /** The bound live child; throws when a parked shell needs a child and none is bound. */
+  private get live(): LiveChat {
+    if (!this.binding) throw new Error("This chat's harness is parked");
+    return this.binding;
+  }
+
+  /** Whether this chat currently has a harness child (false while parked). */
+  get hasLive(): boolean {
+    return this.binding !== null;
+  }
+
+  /** Whether this chat is parked (shell open, child released). */
+  get parked(): boolean {
+    return this.phase === "parked";
+  }
+
+  /** The current lifecycle phase for tests and the manager's sweep. */
+  get lifecycle(): "live" | "parking" | "parked" | "waking" | "closing" {
+    return this.phase;
   }
   limitedFor?: (source: string) => Promise<string[]>;
   onDenied?: (chat: Chat, request: InteractionRequest, reason: string) => void;
@@ -1163,7 +1184,36 @@ export class Chat implements CheckpointHost {
   private settleWaiters: Array<() => void> = [];
   private limitedAccounts: string[] = [];
   private unsubscribe: (() => void) | null = null;
-  private readonly live: LiveChat;
+  /** The bound child; null while this chat is parked (its shell keeps running without a child). */
+  private binding: LiveChat | null = null;
+  /** Lifecycle phase for idle suspension: a parked shell keeps its chat, id, transcript and stream open. */
+  private phase: "live" | "parking" | "parked" | "waking" | "closing" = "live";
+  /** The one parking or waking transition in flight, shared by concurrent commands and disposal. */
+  private transition: Promise<void> | null = null;
+  /** Open a fresh child for a parked shell; the manager registers this with the chat's tool envelope. */
+  wakeFactory?: () => Promise<{ live: LiveChat; commit: () => void; abort: () => void }>;
+  /** Whether the chat was spawned with a tool envelope at all: a tool-less seed keeps no tools after wake. */
+  hasToolEnvelope = true;
+  /** Whether the chat was started with prompt suggestions enabled. */
+  suggested = true;
+  /** Capabilities that survive parking without touching a child. */
+  private accountSelectionCached = false;
+  private commandsCache: SlashCommand[] | null = null;
+  /** The accepted settings remembered across parking; re-applied and verified on wake. */
+  private parkedConfig: { model: string | null; thinkingLevel: string | null; agent: string | null } | null = null;
+  /** Vetoes for automatic parking: a pinned account or a process-scoped permission change cannot be replayed safely. */
+  private accountPinned = false;
+  private processPermissionChanged = false;
+  /** The saved session's revision when released, checked again before a wake opens a second writer. */
+  private parkedRevision: string | null = null;
+  private parkedTail: string | null = null;
+  /** Test-injectable deadline for admitting a wake command (a blocking spawn is not cancelled). */
+  wakeTimeoutMs = 30_000;
+  private wakeAttempt = 0;
+  private wakeTimedOut = 0;
+  private lastWakeError: ChatError | null = null;
+  /** Server-only: a routine's run chat (the routine drives it; automatic parking leaves it alone). */
+  routine?: boolean;
   /** Short-lived owner operations (a send, a close, a handoff): work the reaper must not take away. */
   private reservations = 0;
 
@@ -1176,7 +1226,8 @@ export class Chat implements CheckpointHost {
     /** Set for internally owned chats (Board rooms): server-only, never serialized. */
     readonly owner?: ChatOwner,
   ) {
-    this.live = live;
+    this.binding = live;
+    this.accountSelectionCached = Boolean(live.pinAccount);
     this.reducer = new EventReducer(this.log, this.timing, adapter.id, config, live.nativeId, {
       status: () => this.status,
       setStatus: (status) => this.setStatus(status),
@@ -1315,6 +1366,12 @@ export class Chat implements CheckpointHost {
    */
   get hasOutstandingWork(): boolean {
     if (this.reservations > 0) return true;
+    if (this.phase === "parking" || this.phase === "waking" || this.phase === "closing") return true;
+    return this.liveWorkOutstanding;
+  }
+
+  /** Work held by the run/queue/requests/delegation itself, ignoring lifecycle phases and reservations. */
+  private get liveWorkOutstanding(): boolean {
     if (this.status === "running" || this.status === "stopping" || this.status === "compacting" || this.status === "starting") return true;
     if (this.runStartedAt !== null || this.awaitingSettle) return true;
     if (this.pendingCount > 0 || this.hasDeferredWork) return true;
@@ -1344,11 +1401,220 @@ export class Chat implements CheckpointHost {
     return this.closing;
   }
 
+  /** Whether automatic idle parking may release this chat's child: ordinary provenance and no unreplayable safety state. */
+  get canAutoPark(): boolean {
+    if (this.owner || this.purpose || this.side || this.lineage || this.routine) return false;
+    if (this.delegated && this.delegated().length > 0) return false;
+    if (this.accountPinned || this.processPermissionChanged) return false;
+    if (!this.nativeId || !this.adapter.readTranscript) return false;
+    return true;
+  }
+
+  /** Ask the harness whether this session can be released and woken again; a failed or absent check refuses. */
+  async canParkNow(): Promise<boolean> {
+    if (this.phase !== "live" || !this.binding || !this.canAutoPark || this.hasOutstandingWork) return false;
+    try {
+      return (await this.binding.canPark?.(this.workspace.path)) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** A stable fingerprint of the saved session's tail: detects a changed session or branch before wake writes. */
+  private async tailFingerprint(live: LiveChat): Promise<string | null> {
+    const items = await live.history().catch(() => null);
+    if (!items || items.length === 0) return null;
+    return JSON.stringify(items.slice(-2).map((item) => [item.kind, item.id, item.kind === "user" ? item.text : item.kind === "assistant" ? item.text : ""]));
+  }
+
+  /**
+   * Park: release the harness child while keeping this chat, its id, transcript, stream and
+   * nonsecret cached state open. Generation advances before detaching so late events drop.
+   * A failed park restores the binding and reports false; a parked shell sets no timer.
+   */
+  async tryPark(): Promise<boolean> {
+    const live = this.binding;
+    if (this.phase !== "live" || !live || this.hasOutstandingWork || !this.canAutoPark) return false;
+    if (this.reservations > 0) return false;
+    const nativeId = this.nativeId;
+    if (!nativeId) return false;
+    this.phase = "parking";
+    try {
+      const parkable = await live.canPark?.(this.workspace.path).catch(() => false);
+      if (parkable !== true || this.binding !== live || this.reservations > 0 || this.liveWorkOutstanding) {
+        if (!this.isClosing()) this.phase = "live";
+        return false;
+      }
+      // Cache commands before release so a parked read answers the harness's list.
+      if (this.commandsCache === null) {
+        this.commandsCache = (await live.listCommands().catch(() => [])).filter((c) => c.name !== REWIND_COMMAND);
+      }
+      const config = this.reducer.config;
+      this.parkedConfig = { model: config.model, thinkingLevel: config.thinkingLevel, agent: config.agent ?? null };
+      this.parkedTail = await this.tailFingerprint(live);
+      this.parkedRevision = `${nativeId}:${this.parkedTail ?? ""}:${config.model ?? ""}`;
+      this.reducer.flushNow();
+      // Invalidate generation and detach before disposing: late events from the old child are dropped.
+      ++this.generation;
+      this.unsubscribe?.();
+      this.unsubscribe = null;
+      // Invalidate old tool tokens at release; a wake mints new ones and old tokens stop working.
+      this.render = undefined;
+      this.orchestration = undefined;
+      try {
+        await live.dispose();
+      } catch {
+        // The child did not release cleanly: reattach it so the chat stays usable and wake does not spawn a second writer.
+        if (!this.isClosing()) {
+          this.binding = live;
+          this.phase = "live";
+          this.attach();
+        }
+        return false;
+      }
+      this.binding = null;
+      if (!this.isClosing()) this.phase = "parked";
+      return true;
+    } finally {
+      if (this.phase === "parking") this.phase = "live";
+    }
+  }
+
+  private isClosing(): boolean {
+    const phase: Chat["phase"] = this.phase;
+    return phase === "closing" || this.status === "disposed";
+  }
+
+  /** Open the one transition for a parked shell; concurrent callers share it. */
+  private wakeOnce(): Promise<void> {
+    const factory = this.wakeFactory;
+    if (!factory) {
+      this.lastWakeError = new ChatError(502, "harness_init_failed", `${this.adapter.displayName} cannot resume this chat automatically`);
+      throw this.lastWakeError;
+    }
+    const attempt = ++this.wakeAttempt;
+    this.phase = "waking";
+    const run = (async () => {
+      let opened: { live: LiveChat; commit: () => void; abort: () => void } | null = null;
+      try {
+        opened = await this.admitWake(factory, attempt);
+        if (this.isClosing()) {
+          opened.abort();
+          await opened.live.dispose().catch(() => undefined);
+          return;
+        }
+        const live = opened.live;
+        // A resumed harness must report the same native session; wrong id refuses, never writes.
+        if (live.nativeId && live.nativeId !== this.nativeId) {
+          throw new ChatError(409, "session_changed", `${this.adapter.displayName} resumed a different session; reopen it from the session list`);
+        }
+        // Re-apply unsent settings before admitting any command and publish the actual config once.
+        await this.restoreConfig(live);
+        if (this.isClosing()) {
+          opened.abort();
+          await live.dispose().catch(() => undefined);
+          return;
+        }
+        opened.commit();
+        this.binding = live;
+        this.accountSelectionCached = Boolean(live.pinAccount);
+        this.commandsCache = null;
+        this.phase = "live";
+        this.attach();
+        this.reducer.replaceConfig(await this.readConfigAfterWake(live));
+        this.lastWakeError = null;
+      } catch (error) {
+        if (opened) {
+          opened.abort();
+          await opened.live.dispose().catch(() => undefined);
+        }
+        if (this.phase !== "closing") this.phase = "parked";
+        this.lastWakeError = error instanceof ChatError ? error : new ChatError(502, "harness_init_failed", `${this.adapter.displayName} could not resume this chat: ${errorMessage(error)}`);
+        throw this.lastWakeError;
+      }
+    })().finally(() => {
+      if (this.transition === run) this.transition = null;
+    });
+    this.transition = run;
+    return run;
+  }
+
+  /** Bound the wake admission: a timeout fences the attempt and cleans a late child before retry. */
+  private async admitWake(factory: () => Promise<{ live: LiveChat; commit: () => void; abort: () => void }>, _attempt: number): Promise<{ live: LiveChat; commit: () => void; abort: () => void }> {
+    const bound = new Promise<never>((_, reject) => {
+      const timer = setTimeout(() => reject(new ChatError(502, "harness_init_failed", `${this.adapter.displayName} did not resume in time`)), this.wakeTimeoutMs);
+      timer.unref?.();
+    });
+    const opened = factory();
+    // A timeout must not cancel a blocking spawn: the factory leaves its result to dispose when it lands.
+    let timedOut = false;
+    void bound.catch(() => { timedOut = true; });
+    const result = await Promise.race([opened, bound]).catch((error) => {
+      void opened.then((late) => { if (timedOut || this.phase !== "waking") { late.abort(); void late.live.dispose().catch(() => undefined); } }, () => undefined);
+      throw error;
+    });
+    return result;
+  }
+
+  private async restoreConfig(live: LiveChat): Promise<void> {
+    const wanted = this.parkedConfig;
+    if (!wanted) return;
+    const actual = await live.getConfig();
+    const patch: ConfigPatch = {};
+    if (wanted.model !== null && actual.model !== wanted.model && this.adapter.capabilities.supportsModelSelection) patch.model = wanted.model;
+    if (wanted.thinkingLevel !== null && actual.thinkingLevel !== wanted.thinkingLevel && this.adapter.capabilities.supportsThinkingLevel) patch.thinkingLevel = wanted.thinkingLevel;
+    if (wanted.agent !== null && (actual.agent ?? null) !== wanted.agent && this.adapter.capabilities.supportsAgentSelection) patch.agent = wanted.agent;
+    if (wanted.thinkingLevel === null && actual.thinkingLevel !== null && this.adapter.capabilities.supportsThinkingDefault) patch.thinkingLevel = "";
+    if (Object.keys(patch).length === 0) return;
+    await live.setConfig(patch);
+    const readback = await live.getConfig();
+    if (wanted.model !== null && readback.model !== wanted.model) throw new ChatError(502, "harness_init_failed", `${this.adapter.displayName} could not restore the model "${wanted.model}"`);
+    if (wanted.thinkingLevel !== null && readback.thinkingLevel !== wanted.thinkingLevel) throw new ChatError(502, "harness_init_failed", `${this.adapter.displayName} could not restore the thinking level "${wanted.thinkingLevel}"`);
+    if (wanted.agent !== null && (readback.agent ?? null) !== wanted.agent) throw new ChatError(502, "harness_init_failed", `${this.adapter.displayName} could not restore the primary agent "${wanted.agent}"`);
+  }
+
+  private async readConfigAfterWake(live: LiveChat): Promise<ChatConfig> {
+    return live.getConfig();
+  }
+
+  /** Ensure a child is bound (waking a parked shell once, sharing the transition); passive reads never call this. */
+  async ensureLive(): Promise<LiveChat> {
+    this.assertOpen();
+    for (;;) {
+      if (this.phase === "live" && this.binding) return this.binding;
+      if (this.transition) {
+        await this.transition;
+        continue;
+      }
+      if (this.phase === "parked") {
+        await this.wakeOnce();
+        continue;
+      }
+      if (this.phase === "closing" || this.status === "disposed") throw new ChatError(410, "chat_closed", "This chat was closed");
+      // Another path started parking: wait for it to finish, then wake if it parked.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  /** Run a command with a live child and a short-lived work reservation; release always runs. */
+  private async withLiveCommand<T>(run: (live: LiveChat) => Promise<T>): Promise<T> {
+    this.assertOpen();
+    const release = this.reserveWork();
+    try {
+      const live = await this.ensureLive();
+      return await run(live);
+    } finally {
+      release();
+    }
+  }
+
   /** Bind to the LiveChat; events from a previous binding are dropped. */
   private attach(): void {
     this.unsubscribe?.();
+    const live = this.binding;
+    if (!live) return;
     const generation = ++this.generation;
-    this.unsubscribe = this.live.subscribe((event) => {
+    this.unsubscribe = live.subscribe((event) => {
       if (generation !== this.generation) return;
       this.apply(event);
     });
@@ -1375,7 +1641,7 @@ export class Chat implements CheckpointHost {
       queue: { ...this.reducer.queue, steering: [...this.reducer.queue.steering], followUp: [...this.reducer.queue.followUp] },
       pending: this.reducer.pendingRequests(),
       config: this.reducer.config,
-      capabilities: { ...this.adapter.capabilities, supportsAccountSelection: !!this.live.pinAccount },
+      capabilities: { ...this.adapter.capabilities, supportsAccountSelection: this.accountSelectionCached },
       extensionStatus: { ...this.reducer.extensionStatus },
       ...(this.suggestion !== null ? { suggestion: this.suggestion } : {}),
       context: this.context,
@@ -1606,10 +1872,12 @@ export class Chat implements CheckpointHost {
 
   /** Ask a harness that can sample its own session, only while someone has the chat open: the request is on their plan. */
   private async askSuggestion(): Promise<void> {
-    if (!this.live.suggestPrompt || this.log.subscriberCount === 0 || this.chain.length > 0 || !this.suggests?.()) return;
+    const live = this.binding;
+    if (!live || !live.suggestPrompt || this.log.subscriberCount === 0 || this.chain.length > 0 || !this.suggests?.()) return;
     const started = this.runs;
-    const text = await this.live.suggestPrompt().catch(() => null);
-    if (text && started === this.runs) this.offerSuggestion(text);
+    const generation = this.generation;
+    const text = await live.suggestPrompt().catch(() => null);
+    if (text && started === this.runs && generation === this.generation) this.offerSuggestion(text);
   }
 
   private async settleChain(): Promise<void> {
@@ -1638,7 +1906,7 @@ export class Chat implements CheckpointHost {
 
   /** Account-selection belongs to a specific attached child, not its adapter's theoretical flag. */
   async accounts(): Promise<OauthAccountChoice[]> {
-    if (!this.live.pinAccount) return [];
+    if (!this.accountSelectionCached) return [];
     return this.adapter.accounts?.(this.workspace.path) ?? [];
   }
 
@@ -1648,7 +1916,9 @@ export class Chat implements CheckpointHost {
   async pinAccount(id: string): Promise<void> {
     this.assertOpen();
     if (this.status !== "idle" && this.status !== "error") throw new ChatError(409, "busy", "Wait until this session is idle to choose an account");
+    await this.ensureLive();
     if (!this.live.pinAccount) throw new ChatError(400, "unsupported", "This session cannot choose a stored provider account");
+    this.accountPinned = true;
     const account = (await this.accounts()).find((candidate) => candidate.id === id && candidate.supported);
     if (!account) throw new ChatError(404, "unknown_account", "That account is not offered by this session");
     const provider = this.snapshot().config.model?.split("/")[0];
@@ -1676,9 +1946,11 @@ export class Chat implements CheckpointHost {
   }
 
   private async refreshContext(): Promise<void> {
+    const live = this.binding;
+    if (!live) return;
     const generation = this.generation;
     try {
-      const context = await this.live.getContextUsage();
+      const context = await live.getContextUsage();
       if (generation !== this.generation || this.status === "disposed") return;
       if (JSON.stringify(context) === JSON.stringify(this.context)) return;
       this.context = context;
@@ -1690,9 +1962,11 @@ export class Chat implements CheckpointHost {
   }
 
   private async refreshUsage(): Promise<void> {
+    const live = this.binding;
+    if (!live) return;
     const generation = this.generation;
     try {
-      const usage = this.timing.compose(await this.live.getUsage());
+      const usage = this.timing.compose(await live.getUsage());
       if (generation !== this.generation || this.status === "disposed") return;
       if (JSON.stringify(usage) === JSON.stringify(this.usage)) return;
       this.usage = usage;
@@ -1710,9 +1984,11 @@ export class Chat implements CheckpointHost {
   }
 
   private async refreshTodos(): Promise<void> {
+    const live = this.binding;
+    if (!live) return;
     const generation = this.generation;
     try {
-      const todos = await this.live.getTodos();
+      const todos = await live.getTodos();
       if (generation !== this.generation || this.status === "disposed") return;
       if (JSON.stringify(todos) === JSON.stringify(this.todos)) return;
       this.todos = todos;
@@ -1760,6 +2036,16 @@ export class Chat implements CheckpointHost {
 
   async send(text: string, mode: SendMode, images: ImageAttachment[] = [], options: { compactFirst?: boolean; /** The message is another agent's, the server's, or a guest's release (a delegation brief, a wake), so the item reads as one. */ origin?: "agent" | "guest" } = {}): Promise<void> {
     this.assertOpen();
+    await this.ensureLive();
+    const release = this.reserveWork();
+    try {
+      await this.sendInner(text, mode, images, options);
+    } finally {
+      release();
+    }
+  }
+
+  private async sendInner(text: string, mode: SendMode, images: ImageAttachment[], options: { compactFirst?: boolean; origin?: "agent" | "guest" }): Promise<void> {
     if (this.fallbackInProgress) throw new ChatError(409, "handoff_running", "This chat is being handed off");
     // A prompt-only side chat asks for read-only in every prompt it sends (normal, steering, and a
     // queued follow-up alike): the harness has no mode to enforce it, so the one line goes where the
@@ -1982,6 +2268,20 @@ export class Chat implements CheckpointHost {
   /** Replace user turn `turn` and everything after it with `text`, in this same session (capabilities.supportsRewind). */
   async rewind(turn: number, text: string, images: ImageAttachment[] = []): Promise<void> {
     this.assertOpen();
+    await this.ensureLive();
+    await this.withReservedWork(() => this.rewindInner(turn, text, images));
+  }
+
+  private async withReservedWork<T>(run: () => Promise<T>): Promise<T> {
+    const release = this.reserveWork();
+    try {
+      return await run();
+    } finally {
+      release();
+    }
+  }
+
+  private async rewindInner(turn: number, text: string, images: ImageAttachment[]): Promise<void> {
     if (!this.adapter.capabilities.supportsRewind || !this.live.rewind) throw new ChatError(400, "unsupported", `${this.adapter.displayName} cannot replace a past message`);
     if (this.status !== "idle" && this.status !== "error") throw new ChatError(409, "busy", "Wait until the agent is idle");
     if (turn > this.userTurns().length) throw new ChatError(400, "bad_turn", "There is no such message");
@@ -2024,6 +2324,8 @@ export class Chat implements CheckpointHost {
     // A stop calls off a continuation the user scheduled.
     this.clearContinue(true);
     if (this.status !== "running" && this.status !== "compacting" && this.status !== "stopping") return;
+    // An idle abort never wakes a parked shell.
+    if (!this.binding) return;
     this.reducer.expectedMessage = undefined;
     this.reducer.steeringEcho = undefined;
     this.pauseChain("Stopped");
@@ -2046,6 +2348,8 @@ export class Chat implements CheckpointHost {
 
   async setConfig(patch: ConfigPatch): Promise<void> {
     this.assertOpen();
+    await this.ensureLive();
+    await this.withReservedWork(async () => {
     // While starting the change waits for the harness, which applies it before any run.
     const idle = this.status === "idle" || this.status === "error" || this.status === "starting";
     // A primary agent affects the next model call, so it follows the model's idle-only rule.
@@ -2067,25 +2371,38 @@ export class Chat implements CheckpointHost {
     if (patch.agent !== undefined && !caps.supportsAgentSelection) {
       throw new ChatError(400, "unsupported", "This harness has no selectable primary agents");
     }
+    const previous = this.reducer.config;
+    if (patch.permissionMode !== undefined && patch.permissionMode !== previous.permissionMode) this.processPermissionChanged = true;
     try {
       await this.live.setConfig(patch);
     } catch (error) {
       throw new ChatError(422, "config_rejected", errorMessage(error));
     }
-    this.reducer.replaceConfig(await this.live.getConfig());
+    const actual = await this.live.getConfig();
+    const next = { model: actual.model, thinkingLevel: actual.thinkingLevel, agent: actual.agent ?? null };
+    this.parkedConfig = next;
+    this.reducer.replaceConfig(actual);
+    });
   }
 
   /** The harness's "/" commands; an empty list when it cannot say (the menu then offers the app's own). */
   async commands(): Promise<SlashCommand[]> {
     this.assertOpen();
     // /rewind-to is Edit's and Retry's: run by hand it would move the session without this chat knowing.
-    return (await this.live.listCommands().catch(() => [])).filter((c) => c.name !== REWIND_COMMAND);
+    if (this.commandsCache !== null) return [...this.commandsCache];
+    const live = this.binding;
+    if (!live) return [];
+    const list = (await live.listCommands().catch(() => [])).filter((c) => c.name !== REWIND_COMMAND);
+    this.commandsCache = list;
+    return [...list];
   }
 
   async refreshModels(): Promise<void> {
     this.assertOpen();
-    await this.live.refreshModels();
-    this.reducer.replaceConfig(await this.live.getConfig());
+    await this.withLiveCommand(async (live) => {
+      await live.refreshModels();
+      this.reducer.replaceConfig(await live.getConfig());
+    });
   }
 
   /**
@@ -2095,8 +2412,10 @@ export class Chat implements CheckpointHost {
    */
   async replaceQueue(queue: QueueState): Promise<void> {
     this.assertOpen();
-    if (!this.adapter.capabilities.supportsQueueEdit || !this.live.replaceQueue) throw new ChatError(400, "unsupported", "This harness cannot change its queue");
+    if (!this.adapter.capabilities.supportsQueueEdit) throw new ChatError(400, "unsupported", "This harness cannot change its queue");
     if (this.status !== "running") throw new ChatError(409, "not_running", "Nothing is queued: the run has ended");
+    await this.ensureLive();
+    if (!this.live.replaceQueue) throw new ChatError(400, "unsupported", "This harness cannot change its queue");
     const cancel = this.reducer.queueLinks.revise(queue);
     try {
       await this.live.replaceQueue(queue);
@@ -2135,24 +2454,29 @@ export class Chat implements CheckpointHost {
   async rename(name: string): Promise<void> {
     this.assertOpen();
     if (!this.adapter.capabilities.supportsRename) throw new ChatError(400, "unsupported", "Rename is not supported");
-    await this.live.rename(name);
-    this.reducer.setTitle(name);
-    this.onStructural?.(this);
+    await this.withLiveCommand(async (live) => {
+      await live.rename(name);
+      this.reducer.setTitle(name);
+      this.onStructural?.(this);
+    });
   }
 
   async compact(instructions?: string): Promise<void> {
     this.assertOpen();
     if (!this.adapter.capabilities.supportsCompact) throw new ChatError(400, "unsupported", "Compact is not supported");
     if (this.status !== "idle") throw new ChatError(409, "busy", "Compact only while idle");
-    this.setStatus("compacting");
-    try {
-      await this.live.compact(instructions);
-    } catch (error) {
-      this.reducer.notice("error", `Compaction failed: ${errorMessage(error)}`);
-    } finally {
-      // Re-read: events during the await may have moved the status on.
-      if ((this.status as ChatStatus) === "compacting") this.setStatus("idle");
-    }
+    await this.ensureLive();
+    await this.withReservedWork(async () => {
+      this.setStatus("compacting");
+      try {
+        await this.live.compact(instructions);
+      } catch (error) {
+        this.reducer.notice("error", `Compaction failed: ${errorMessage(error)}`);
+      } finally {
+        // Re-read: events during the await may have moved the status on.
+        if ((this.status as ChatStatus) === "compacting") this.setStatus("idle");
+      }
+    });
   }
 
   /** A subagent's own transcript, as display items: read from the file its harness wrote. */
@@ -2344,13 +2668,14 @@ export class Chat implements CheckpointHost {
   /** A pending `form` request's own HTML, which the form-document route serves. */
   pendingForm(requestId: string): string | undefined {
     const request = this.reducer.pendingRequest(requestId);
-    return request?.kind === "form" ? this.live.formHtml?.(requestId) : undefined;
+    return request?.kind === "form" ? this.binding?.formHtml?.(requestId) : undefined;
   }
 
   /** Close the chat once: concurrent and repeated calls share the one close and await its checkpoint flush. */
   dispose(reason: string): Promise<void> {
     if (this.closing) return this.closing;
     if (this.status === "disposed") return Promise.resolve();
+    this.phase = "closing";
     this.closing = this.close(reason);
     return this.closing;
   }
@@ -2371,9 +2696,14 @@ export class Chat implements CheckpointHost {
     this.settleWaiters = [];
     for (const w of waiters) w();
     this.log.closeAll();
+    // Join a parking or waking transition before releasing: a late wake child is disposed exactly once.
+    if (this.transition) await this.transition.catch(() => undefined);
     try {
-      await this.live.dispose();
+      const live = this.binding;
+      this.binding = null;
+      if (live) await live.dispose();
     } finally {
+      this.phase = "closing";
       // The checkpoint list is written without waiting, and onDisposed is what lets the session be resumed: the
       // resume must read this chat's list. Awaited only here, after the status above, so a second dispose that
       // comes in meanwhile returns at the guard instead of running all of this again.

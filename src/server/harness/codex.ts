@@ -10,6 +10,7 @@
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { applyPerChatToolEnv, execHarness, spawnHarness, spawnOwnedHarness } from "../platform-win.js";
 import { randomUUID } from "node:crypto";
+import { stat as fsStat } from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline";
 import {
@@ -982,6 +983,21 @@ class CodexLiveChat implements LiveChat {
     return this.hub.subscribe(listener);
   }
 
+  /**
+   * Idle-resume check: this is a stdio app-server child (never a managed/remote thread) with a
+   * durable thread id, no active turn, no dialogs, queue or steering, and the rollout file on disk.
+   */
+  async canPark(cwd: string): Promise<boolean> {
+    if (this.disposed || !this.rpc || this.rpc.exited) return false;
+    if (!this.threadId || this.running || this.turnId !== null || this.dialogs.size > 0) return false;
+    if (this.queue.length > 0 || this.steering.length > 0) return false;
+    const file = await this.adapter.sessionFile(this.threadId);
+    const saved = file ? await fsStat(file) : null;
+    if (!saved?.isFile()) return false;
+    const transcript = await this.adapter.readTranscript({ cwd, nativeId: this.threadId }).catch(() => null);
+    return transcript !== null;
+  }
+
   async history(): Promise<ChatItem[]> {
     // A seeded thread keeps its injected items only in the rollout: `thread/read`
     // lists no turns for them (and an empty turn list on 0.180 where 0.167 failed).
@@ -1410,7 +1426,7 @@ export class CodexAdapter implements HarnessAdapter {
   }
 
   /** The rollout file for a thread, remembered after the first found (ids never move). */
-  private async sessionFile(nativeId: string): Promise<string | null> {
+  async sessionFile(nativeId: string): Promise<string | null> {
     const cached = this.fileCache.get(nativeId);
     if (cached !== undefined) return cached;
     const file = await findRolloutFile(await this.resolveSessionDir(), nativeId);
