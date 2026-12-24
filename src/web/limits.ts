@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UsageLimits } from "../shared/protocol.js";
 import { api } from "./api.js";
+import { startAlignedTimer } from "./aligned-clock.js";
 
 const REFRESH_MS = 5 * 60_000;
 
@@ -23,15 +24,8 @@ export function useLimits(enabled: boolean, settled: number): { limits: UsageLim
   useEffect(() => {
     if (!enabled) return;
     void read(false);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void read(false);
-    }, REFRESH_MS);
-    const onVisible = () => document.visibilityState === "visible" && void read(false);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
+    // Stops scheduling while hidden, and refreshes once on return.
+    return startAlignedTimer(() => void read(false), REFRESH_MS);
   }, [enabled, read]);
 
   useEffect(() => {

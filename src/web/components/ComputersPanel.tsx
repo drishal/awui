@@ -14,6 +14,7 @@
 import { useEffect, useState } from "react";
 import type { Computer, ComputerLevel, ComputersResponse, NearbyComputer, PairingResponse } from "../api.js";
 import { ApiError, api, errorText } from "../api.js";
+import { startAlignedTimer } from "../aligned-clock.js";
 import { Collapse } from "./Collapse.js";
 import { ConfirmButton } from "./ConfirmButton.js";
 import { FormRow } from "./FormRow.js";
@@ -161,11 +162,10 @@ export function ComputersPanel({ current }: { current: SectionIdOf }) {
     // Only the open section keeps polling: the list is one small GET, and the
     // clock also drives the "last seen" and expiry words while it is on screen.
     if (current !== "computers") return;
-    const timer = window.setInterval(() => {
+    return startAlignedTimer(() => {
       setNow(Date.now());
       void refresh();
     }, POLL_MS);
-    return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current === "computers"]);
 

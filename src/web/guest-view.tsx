@@ -5,6 +5,7 @@ import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
 import { api, errorText } from "./api.js";
+import { startAlignedTimer } from "./aligned-clock.js";
 import { CrashGuard } from "./components/CrashGuard.js";
 import "./styles.css";
 
@@ -41,7 +42,7 @@ export function PageGuestView({ token }: { token: string }) {
       throw cause;
     }).catch((cause) => setError(errorText(cause))).finally(() => void load());
   }, [token, load]);
-  useEffect(() => { if (!meta) return; const timer = setInterval(() => void load(), 4000); return () => clearInterval(timer); }, [meta, load]);
+  useEffect(() => { if (!meta) return; return startAlignedTimer(() => void load(), 4000); }, [meta, load]);
   if (error && !meta) return <main className="guest page-guest-shell"><div className="guest-card"><h1>Page guest link</h1><p className="muted">{error}</p></div></main>;
   if (!meta) return <main className="guest page-guest-shell"><div className="guest-card"><p className="muted">Opening the shared page.</p></div></main>;
   return <main className="guest page-guest-shell"><h1 className="page-guest-title">{meta.title}</h1><p className="muted">Read-only page; expires {new Date(meta.expiresAt).toLocaleString()}</p><PageGuestBody page={meta.page} onClose={() => undefined} /></main>;
@@ -115,8 +116,7 @@ export function GuestView({ token }: { token: string }) {
   // A guest page has no live stream: a short poll keeps the view close to the chat.
   useEffect(() => {
     if (!meta) return;
-    const timer = setInterval(() => void load(), 4000);
-    return () => clearInterval(timer);
+    return startAlignedTimer(() => void load(), 4000);
   }, [meta, load]);
 
   const submit = async () => {
