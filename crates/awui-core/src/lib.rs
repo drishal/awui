@@ -1,6 +1,7 @@
 //! The server's own state and settings: the environment and `config.yml` as one
 //! resolved configuration, the state folder's JSON files, and the theme a page
 //! boots with. None of it knows about HTTP.
+pub mod book;
 pub mod chat_search;
 pub mod accounts;
 pub mod bundle;

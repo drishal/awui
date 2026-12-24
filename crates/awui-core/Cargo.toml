@@ -17,3 +17,4 @@ sha2 = { workspace = true }
 libc = { workspace = true }
 base64 = { workspace = true }
 rand = { workspace = true }
+regex = "1"
