@@ -128,6 +128,7 @@ async fn status(State(state): State<AppState>, req: Request) -> Response {
     if let Err(response) = grant(&state, &req, false) { return response; }
     let owned = state.clone();
     let status = match blocking(move || service(&owned).status()).await { Ok(status) => status, Err(response) => return response };
+    let capture = state.capture_queue().status().to_json();
     Json(json!({
         "enabled": status.enabled,
         "path": status.path,
@@ -138,7 +139,7 @@ async fn status(State(state): State<AppState>, req: Request) -> Response {
         "appendices": status.appendices,
         "embeddings": { "enabled": false, "reason": "embeddings are not part of this phase (BM25 keywords only)" },
         "recall": { "enabled": true, "budgetTokens": 600, "maxChars": 4800 },
-        "capture": { "enabled": false },
+        "capture": capture,
         "web": { "enabled": false },
     }))
     .into_response()

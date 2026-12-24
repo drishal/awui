@@ -240,6 +240,23 @@ impl BookService {
         resolve_book_dir(&self.config.memory, &self.config.env(), &self.config.home)
     }
 
+    /// The project id a folder's capture writes under (the same cache the read and tool paths use).
+    pub fn project_for(&self, cwd: &str) -> String {
+        self.project_of(cwd)
+    }
+
+    /// The book store the expiry pass works on; None while memory is off.
+    pub fn capture_store(&self) -> Option<BookStore> {
+        if !self.enabled() { return None; }
+        Some(self.store())
+    }
+
+    /// The store and project a capture for this folder writes to; None while memory is off.
+    pub fn capture_access(&self, cwd: &str) -> Option<(BookStore, String)> {
+        if !self.enabled() { return None; }
+        Some((self.store(), self.project_of(cwd)))
+    }
+
     fn store(&self) -> BookStore {
         let dir = self.resolve_dir();
         let changes = self.config.state_dir.join("book-changes.json");

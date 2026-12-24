@@ -295,6 +295,8 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         // Every project shell is hung up now, so its armed grace kill runs beside
         // the rest of teardown; drain below waits that grace out (bounded).
         task_app_state.terminals().shutdown();
+        task_app_state.capture_queue().dispose();
+        task_app_state.web_tools().dispose();
         // Preserve the person's interrupted intent before this process loses its
         // harness children. No harness is opened here; the next explicit open decides.
         awui_http::resume_intents::record_shutdown(&task_app_state,now_ms() as f64);
