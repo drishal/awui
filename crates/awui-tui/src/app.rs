@@ -305,6 +305,7 @@ impl App {
     pub fn tick(&mut self) {
         if crate::handoff::tick(self) { self.dirty = true; }
         if crate::voice::tick(self) { self.dirty = true; }
+        if crate::voice::tick_read(self) { self.dirty = true; }
         self.recompute(false);
         self.apply_background();
         match self.work_pane.take() {
@@ -341,6 +342,7 @@ impl App {
             || self.live.values().any(|live| active(&live.session))
             || self.handoff.as_ref().is_some_and(|state| state.busy.is_some())
             || self.voice.active.as_ref().is_some_and(|active| active.phase == awui_view::voice::DictationPhase::Transcribing)
+            || self.voice.reading.is_some()
             || matches!(self.work_pane, Some(WorkPane::Terminal(_)))
     }
 
@@ -396,6 +398,8 @@ impl App {
                 awui_view::voice::DictationPhase::Idle => {}
             }
         }
+        // A reading aloud polls for its next piece and its player's exit.
+        if self.voice.reading.is_some() { consider(Duration::from_millis(50)); }
         // An open pane's ages and countdowns read the clock as they draw.
         if self.pane.is_some() || self.work_pane.is_some() { consider(Duration::from_secs(1)); }
         // A request card with a deadline expires at that moment.
@@ -880,14 +884,16 @@ impl App {
     }
 
     fn restore_tab(&mut self) {
-        let Some(tab) = (self.tabs.active >= 0).then(|| self.tabs.tabs.get(self.tabs.active as usize)).flatten().cloned() else { self.session = None; self.folded = None; self.tab_id.clear(); self.find = None; self.focus = Focus::Composer; return; };
+        let Some(tab) = (self.tabs.active >= 0).then(|| self.tabs.tabs.get(self.tabs.active as usize)).flatten().cloned() else { self.session = None; self.folded = None; self.tab_id.clear(); self.find = None; self.focus = Focus::Composer; crate::voice::stop_reading_for_chat(self); return; };
         self.tab_id = tab.key.clone();
+
         // Replacing a tab's chat must not discard an open work pane.
-        let Some(mut live) = self.live.remove(&tab.key) else { self.session = None; self.folded = None; return };
+        let Some(mut live) = self.live.remove(&tab.key) else { self.session = None; self.folded = None; crate::voice::stop_reading_for_chat(self); return };
         self.folded = Some(fold(&live.session.value));
         self.invalidate_transcript();
         self.git_rx = None;
         self.session = Some(live.session);
+        crate::voice::stop_reading_for_chat(self);
         self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)));
         self.git = None;
         self.last_list = Instant::now().checked_sub(Duration::from_secs(4)).unwrap_or_else(Instant::now);
@@ -911,6 +917,7 @@ impl App {
         self.focus = Focus::Composer;
         self.selected_process = 0;
         self.notice.clear();
+        crate::voice::stop_reading_for_chat(self);
     }
 
     pub fn stash_tab(&mut self) {
@@ -937,6 +944,7 @@ impl App {
         if self.tabs.tabs.is_empty() { self.notice = "No tab to close.".into(); return; }
         self.live.remove(&self.tab_id);
         self.session = None;
+        crate::voice::stop_reading(self);
         self.tabs = crate::tabs::close(&self.tabs);
         self.restore_tab();
     }
@@ -1059,6 +1067,7 @@ impl App {
             self.new_chat();
             self.composer.draft.text = text;
         }
+        crate::voice::stop_reading(self);
         let text = std::mem::take(&mut self.composer.draft.text);
         let Some(session) = &self.session else { return };
         if text.trim().is_empty() { self.notice = "Type a prompt first.".into(); return; }

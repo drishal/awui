@@ -86,6 +86,8 @@ pub fn handle_key(app: &mut App, event: &crossterm::event::KeyEvent, viewport: u
     // While it listens these two are the recorder's, in every mode and before a waiting approval can take them.
     if !app.leader && event.modifiers.is_empty() {
         if event.code == KeyCode::Esc && voice::escape(app) { return true; }
+        // Escape stops a reading aloud before it reaches stop-run or the pane's other meanings.
+        if event.code == KeyCode::Esc && app.voice.reading.is_some() { voice::stop_reading(app); return true; }
         if event.code == KeyCode::Enter && app.voice.recording() { voice::press(app); return true; }
     }
     let key = vim::event_key(event);
