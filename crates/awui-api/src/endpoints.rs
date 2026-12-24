@@ -38,6 +38,14 @@ pub fn remote_catalog(computer: &str) -> Req { Req::get(format!("/api/computers/
 /// Start a chat on a linked computer (the start screen's "start on" target); the body is the link's `SessionOpenRequest`.
 pub fn start_remote_chat(computer: &str, workspace: &str, body: &serde_json::Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/{}/workspaces/{}/chats", path_segment(computer), path_segment(workspace)), body) }
 pub fn open_remote_session(computer: &str, session: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/sessions/@{}/{}/open", path_segment(computer), path_segment(session)), &serde_json::json!({})) }
+/// Continue this chat on a linked computer: the tree crosses as a verified bundle, the target opens its own session in the resulting worktree.
+pub fn continue_on(chat_id: &str, computer: &str, body: &serde_json::Value) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/computers/{}/continue", path_segment(chat_id), path_segment(computer)), body)
+}
+/// Fetch the work a continued chat did there back as one ref; the local tree and index are never touched.
+pub fn bring_back(chat_id: &str, body: &serde_json::Value) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/bring-back", path_segment(chat_id)), body)
+}
 /// Read prompts and replies from the live transcript or the harness's own file, never by starting a harness.
 pub fn session_search(query: &str, harness_id: Option<&str>) -> Req {
     let req = Req::get("/api/sessions/search").with_query("q", query);
@@ -735,6 +743,24 @@ mod tests {
         assert_eq!(resume_command("pi", "project", "pi:session").query, [("harnessId".into(), "pi".into()), ("workspaceId".into(), "project".into()), ("sessionId".into(), "pi:session".into())]);
         assert_eq!(session_action("reclaim", "pi", "project", "pi:session").unwrap().path, "/api/sessions/reclaim");
         assert_eq!(side_discard(id).method, Method::Delete);
+    }
+
+    #[test]
+    fn continue_on_and_bring_back_escape_both_ids_and_carry_their_bodies() {
+        let chat = "chat/one?#";
+        let computer = "desk/1?#";
+        let escaped = "chat%2Fone%3F%23";
+        let escaped_computer = "desk%2F1%3F%23";
+        let continue_on = continue_on(chat, computer, &json!({"how":"copy","whole":true,"targetRepo":"/home/desk/demo"})).unwrap();
+        assert_eq!(continue_on.path, format!("/api/chats/{escaped}/computers/{escaped_computer}/continue"));
+        assert_eq!(continue_on.method, Method::Post);
+        let body: Value = serde_json::from_str(&continue_on.body.unwrap()).unwrap();
+        assert_eq!(body["how"], "copy");
+        assert_eq!(body["whole"], true);
+        assert_eq!(body["targetRepo"], "/home/desk/demo");
+        let bring = bring_back(chat, &json!({})).unwrap();
+        assert_eq!(bring.path, format!("/api/chats/{escaped}/bring-back"));
+        assert_eq!(bring.method, Method::Post);
     }
 
     #[test]

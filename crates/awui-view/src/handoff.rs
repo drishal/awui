@@ -201,6 +201,63 @@ pub fn handoff_written_row(writer_name: &str, model_name: Option<&str>) -> Strin
 /// Route a handoff Stop calls (DELETE).
 pub fn handoff_stop_path(chat_id: &str) -> String { format!("/api/chats/{chat_id}/handoff") }
 
+/// The continue-on choice words, the same ones the web's shared continue-on.ts carries.
+pub const CONTINUE_DESTINATION: &str = "Continue on…";
+pub const CONTINUE_THIS_HARNESS: &str = "This computer";
+pub const CONTINUE_BUSY: &str = "Continuing on…";
+pub const CONTINUE_GRANT_REASON: &str = "Continue on requires full control with agent access on the linked computer";
+pub const BRING_BACK: &str = "Bring back";
+pub const BRING_BACK_BUSY: &str = "Bringing back…";
+/// The notice action a continued-on source chat carries (`NoticeAction`): its row offers "Bring back".
+pub const BRING_BACK_ACTION: &str = "bring-back";
+
+/// One linked computer the continue-on choice may offer, with why it cannot take the chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContinueDestination {
+    pub id: String,
+    pub name: String,
+    /// None when the computer can take the chat; the reason in words when it cannot.
+    pub blocked: Option<String>,
+}
+
+/// The linked computers the dialog offers, in server order, including why one cannot be picked.
+/// The outbound grant (what that computer granted this one) decides; the inbound one never does.
+pub fn continue_destinations(computers: &[awui_api::Computer]) -> Vec<ContinueDestination> {
+    computers.iter().map(|computer| {
+        let blocked = if computer.outbound_grant.level != awui_api::ComputerLevel::FullControl { Some(CONTINUE_GRANT_REASON.into()) }
+            else if computer.state == awui_api::ComputerState::IdentityChanged { Some("Identity changed".into()) }
+            else if computer.paused || computer.state == awui_api::ComputerState::Paused { Some("Paused".into()) }
+            else if computer.state != awui_api::ComputerState::Online { Some("Offline".into()) }
+            else { None };
+        ContinueDestination { id: computer.id.clone(), name: crate::computers::shown_name(computer).to_string(), blocked }
+    }).collect()
+}
+
+/// The continue route's request body: a copy goes whole, a writer makes it a summary, the draft rides as the first prompt.
+pub fn continue_request_body(options: &Value, target_repo: &str, prompt: Option<&str>) -> Value {
+    continue_request_body_for(options, target_repo, prompt, None)
+}
+
+/// The same body with the harness the target runs the continued session on (the source harness where it is
+/// available there, else the target's first available one).
+pub fn continue_request_body_for(options: &Value, target_repo: &str, prompt: Option<&str>, harness: Option<&str>) -> Value {
+    let writer = options.get("writer").filter(|writer| !writer.is_null());
+    let how = if writer.is_some() { "summary" } else { options["how"].as_str().unwrap_or("copy") };
+    let mut body = json!({"how": how, "targetRepo": target_repo.trim()});
+    if writer.is_none() && how == "copy" { body["whole"] = json!(true); }
+    if let Some(harness) = harness.filter(|id| !id.is_empty()) { body["harness"] = json!(harness); }
+    if let Some(writer) = writer { body["writer"] = writer.clone(); }
+    if let Some(prompt) = prompt.filter(|p| !p.trim().is_empty()) { body["prompt"] = json!(prompt); }
+    body
+}
+
+/// The words a brought-back ref reports: the ref, its size when known, and never a claim of a checkout.
+pub fn brought_back_text(reference: &str, size: Option<u64>) -> String {
+    // The web words the same line with toLocaleString("en-US"): comma-grouped thousands.
+    let size = size.map(|n| { let digits = n.to_string(); let mut grouped = String::new(); for (at, ch) in digits.chars().enumerate() { if at > 0 && (digits.len() - at) % 3 == 0 { grouped.push(','); } grouped.push(ch); } format!(" ({grouped} bytes)") }).unwrap_or_default();
+    format!("Brought back {reference}{size}. Your working tree and index are unchanged.")
+}
+
 /// Why Hand off is off: no session or nothing to carry; a draft alone can still go.
 pub fn handoff_blocked(has_session: bool, turns: usize, has_draft: bool) -> Option<String> {
     if !has_session { return Some("This chat has no session to hand off yet.".into()); }
@@ -326,5 +383,40 @@ mod tests {
         assert_eq!(handoff_blocked(true, 0, false).as_deref(), Some("There is nothing to hand off yet."));
         assert_eq!(handoff_blocked(true, 0, true), None);
         assert_eq!(handoff_blocked(true, 2, false), None);
+    }
+
+    #[test]
+    fn continue_destinations_follow_the_outbound_grant_only() {
+        let grant = |level: &str| json!({"level": level, "folders": [], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": false});
+        let computer = |overrides: Value| -> awui_api::Computer {
+            let mut base = json!({
+                "id": "desk1234", "name": "Desk", "nickname": null, "state": "online", "paused": false, "createdAt": 0, "lastSeen": null,
+                "grant": grant("see_sessions"),
+                "outboundGrant": grant("full_control"),
+            });
+            if let Value::Object(extra) = overrides { for (key, value) in extra { base[key] = value; } }
+            serde_json::from_value(base).expect("known computer")
+        };
+        assert_eq!(continue_destinations(&[computer(json!({}))]), vec![ContinueDestination { id: "desk1234".into(), name: "Desk".into(), blocked: None }]);
+        // The inbound grant never enables; only the outbound one does.
+        let inbound_only = computer(json!({"grant": {"level": "full_control", "folders": [], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": false}, "outboundGrant": {"level": "see_sessions", "folders": [], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": false}}));
+        assert_eq!(continue_destinations(&[inbound_only])[0].blocked.as_deref(), Some(CONTINUE_GRANT_REASON));
+        assert_eq!(continue_destinations(&[computer(json!({"state": "offline"}))])[0].blocked.as_deref(), Some("Offline"));
+        assert_eq!(continue_destinations(&[computer(json!({"paused": true}))])[0].blocked.as_deref(), Some("Paused"));
+        assert_eq!(continue_destinations(&[computer(json!({"state": "identity_changed"}))])[0].blocked.as_deref(), Some("Identity changed"));
+        // A nickname is what the row says.
+        assert_eq!(continue_destinations(&[computer(json!({"nickname": "Lap"}))])[0].name, "Lap");
+    }
+
+    #[test]
+    fn continue_request_body_sends_a_copy_whole_or_a_summary_with_its_writer() {
+        assert_eq!(continue_request_body(&json!({"how": "copy"}), "/home/you/project", None), json!({"how": "copy", "whole": true, "targetRepo": "/home/you/project"}));
+        assert_eq!(continue_request_body(&json!({"how": "summary"}), " /repo ", Some("now finish it")), json!({"how": "summary", "targetRepo": "/repo", "prompt": "now finish it"}));
+        assert_eq!(continue_request_body(&json!({"how": "copy", "writer": {"harness": "claude"}}), "/repo", None), json!({"how": "summary", "targetRepo": "/repo", "writer": {"harness": "claude"}}));
+        assert_eq!(continue_request_body_for(&json!({"how": "copy"}), "/repo", None, Some("claude")), json!({"how": "copy", "whole": true, "targetRepo": "/repo", "harness": "claude"}));
+        assert_eq!(continue_request_body_for(&json!({"how": "copy"}), "/repo", None, Some("")), json!({"how": "copy", "whole": true, "targetRepo": "/repo"}));
+        assert_eq!(continue_request_body(&json!({"how": "summary"}), "/repo", Some("   ")), json!({"how": "summary", "targetRepo": "/repo"}));
+        assert_eq!(brought_back_text("refs/remotes/link-desk/main", Some(2048)), "Brought back refs/remotes/link-desk/main (2,048 bytes). Your working tree and index are unchanged.");
+        assert_eq!(brought_back_text("refs/remotes/link-desk/main", None), "Brought back refs/remotes/link-desk/main. Your working tree and index are unchanged.");
     }
 }

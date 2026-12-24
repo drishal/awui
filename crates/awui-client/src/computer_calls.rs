@@ -1,6 +1,6 @@
 //! Owner-only linked-computer calls. The server authenticates every mutation and response.
 use awui_api as api;
-use crate::client::{Client, ClientError};
+use crate::client::{BringBackResult, Client, ClientError, ContinueOnResult};
 
 impl Client {
     pub fn sessions_with_computers(&self) -> Result<api::SessionsOverview, ClientError> { self.decode(self.execute(api::endpoints::linked_sessions(), None)) }
@@ -25,5 +25,15 @@ impl Client {
     pub fn remote_catalog(&self, computer: &str) -> Result<api::RemoteCatalogResponse, ClientError> { self.decode(self.execute(api::endpoints::remote_catalog(computer), None)) }
     /// Start a chat on a linked computer; the answer is `{chatId, snapshot}` for the proxy chat this server keeps.
     pub fn start_remote_chat(&self, computer: &str, workspace: &str, body: &serde_json::Value) -> Result<serde_json::Value, ClientError> { self.decode(self.execute(api::endpoints::start_remote_chat(computer, workspace, body)?, None)) }
+    /// Continue this chat on a linked computer: the tree crosses as a verified bundle and the target opens its own session there.
+    pub fn continue_on(&self, chat_id: &str, computer: &str, body: &serde_json::Value) -> Result<ContinueOnResult, ClientError> {
+        let key = self.idempotency_key("POST", &format!("/api/chats/{chat_id}/computers/{computer}/continue"), body)?;
+        self.decode(self.execute_at_with_body(api::endpoints::continue_on(chat_id, computer, body)?, &self.base(), Some(&key), body))
+    }
+    /// Fetch the work a continued chat did there back as one ref; the local tree and index are never touched.
+    pub fn bring_back(&self, chat_id: &str, body: &serde_json::Value) -> Result<BringBackResult, ClientError> {
+        let key = self.idempotency_key("POST", &format!("/api/chats/{chat_id}/bring-back"), body)?;
+        self.decode(self.execute_at_with_body(api::endpoints::bring_back(chat_id, body)?, &self.base(), Some(&key), body))
+    }
     pub fn open_remote_session(&self, computer: &str, session: &str) -> Result<serde_json::Value, ClientError> { self.decode(self.execute(api::endpoints::open_remote_session(computer, session)?, None)) }
 }
