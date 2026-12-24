@@ -11,135 +11,128 @@ use std::collections::HashMap;
 /// A whole chat snapshot and an optional disposal reason, as the server's own JSON.
 pub type ChatState = Value;
 
-fn index_items(index: &mut HashMap<String, usize>, items: &[Value]) {
-    index.clear();
-    for (i, item) in items.iter().enumerate() {
-        if let Some(id) = item["id"].as_str().filter(|id| !index.contains_key(*id)) { index.insert(id.into(), i); }
-    }
+/// The first item with this id: reconcile-by-first-id, as the web fold does. A linear walk with no
+/// allocation, so a streamed token costs a scan of ids rather than a rebuilt index of the whole chat.
+fn position(state: &Value, id: &str) -> Option<usize> {
+    state["items"].as_array()?.iter().position(|item| item["id"].as_str() == Some(id))
 }
 
-fn replace_item(items: &[Value], item: &Value, index: &mut HashMap<String, usize>) -> Vec<Value> {
-    let id = item["id"].as_str().unwrap_or_default();
-    let at = index.get(id).copied();
-    match at {
-        Some(at) => {
-            let mut next = items.to_vec();
-            if let Some(slot) = next.get_mut(at) { *slot = item.clone(); }
-            next
-        }
-        None => {
-            index.insert(id.into(), items.len());
-            [items, core::slice::from_ref(item)].concat()
-        }
-    }
+/// Set one field; true when it differs, so a repeat event redraws nothing.
+fn set(state: &mut Value, key: &str, value: &Value) -> bool {
+    if state.get(key) == Some(value) { return false; }
+    state[key] = value.clone();
+    true
 }
 
-fn push_context_point(history: &[Value], context: &Value) -> Vec<Value> {
-    if context.is_null() || (context.get("percent").filter(|value| !value.is_null()).is_none() && context.get("tokens").filter(|value| !value.is_null()).is_none()) { return history.to_vec(); }
-    let point = json!({"percent":context.get("percent").cloned().unwrap_or(Value::Null),"tokens":context.get("tokens").cloned().unwrap_or(Value::Null)});
-    let mut next = [history, core::slice::from_ref(&point)].concat();
-    if next.len() > 200 { next = next.split_off(next.len() - 200); }
-    next
+fn push_context_point(history: &mut Vec<Value>, context: &Value) -> bool {
+    if context.is_null() || (context.get("percent").filter(|value| !value.is_null()).is_none() && context.get("tokens").filter(|value| !value.is_null()).is_none()) { return false; }
+    history.push(json!({"percent":context.get("percent").cloned().unwrap_or(Value::Null),"tokens":context.get("tokens").cloned().unwrap_or(Value::Null)}));
+    if history.len() > 200 { history.drain(..history.len() - 200); }
+    true
 }
 
-fn fold(state: ChatState, event: &Value, index: &mut HashMap<String, usize>) -> ChatState {
+fn array_mut<'a>(state: &'a mut Value, key: &str) -> &'a mut Vec<Value> {
+    if !state[key].is_array() { state[key] = Value::Array(Vec::new()); }
+    state[key].as_array_mut().expect("just made an array")
+}
+
+/// Fold one event into the record in place; true when it changed something. In place matters: the
+/// native clients fold every streamed token on their UI thread, and a copy of the whole chat per
+/// token made a long transcript cost its own size on each one.
+fn fold(state: &mut ChatState, event: &Value) -> bool {
     let kind = event["type"].as_str().unwrap_or_default();
     if kind == "snapshot" {
-        index_items(index, event["snapshot"]["items"].as_array().map(Vec::as_slice).unwrap_or_default());
-        return event["snapshot"].clone();
+        if *state == event["snapshot"] { return false; }
+        *state = event["snapshot"].clone();
+        return true;
     }
-    if state.is_null() { return state; }
-    let mut next = state.clone();
+    if state.is_null() { return false; }
     match kind {
         "item" => {
-            let items = replace_item(next["items"].as_array().unwrap_or(&vec![]), &event["item"], index);
-            next["items"] = Value::Array(items);
+            let item = &event["item"];
+            match position(state, item["id"].as_str().unwrap_or_default()) {
+                Some(at) => {
+                    if state["items"][at] == *item { return false; }
+                    state["items"][at] = item.clone();
+                }
+                None => array_mut(state, "items").push(item.clone()),
+            }
+            true
         }
         "delta" => {
-            let id = event["itemId"].as_str().unwrap_or_default();
-            let Some(&at) = index.get(id) else { return state; };
-            let item = &state["items"][at];
+            let Some(at) = position(state, event["itemId"].as_str().unwrap_or_default()) else { return false; };
             let field = event["field"].as_str().unwrap_or_default();
+            let item = &mut state["items"][at];
             let valid = (item["kind"].as_str() == Some("assistant") && matches!(field, "text" | "thinking")) || (item["kind"].as_str() == Some("tool") && field == "output");
-            if !valid { return state; }
-            let text = item.get(field).and_then(Value::as_str).unwrap_or_default();
-            next["items"][at][field] = Value::String(format!("{text}{}", event["append"].as_str().unwrap_or_default()));
+            let append = event["append"].as_str().unwrap_or_default();
+            if !valid { return false; }
+            match &mut item[field] {
+                Value::String(text) => { if append.is_empty() { return false; } text.push_str(append) }
+                slot => *slot = Value::String(append.into()),
+            }
+            true
         }
-        "status" => {
-            next["status"] = event["status"].clone();
-            next["runStartedAt"] = event["runStartedAt"].clone();
-        }
-        "queue" => next["queue"] = event["queue"].clone(),
-        "config" => next["config"] = event["config"].clone(),
-        "title" => {
-            next["title"] = event["title"].clone();
-            next["sessionId"] = event["sessionId"].clone();
-        }
+        "status" => set(state, "status", &event["status"]) | set(state, "runStartedAt", &event["runStartedAt"]),
+        "queue" => set(state, "queue", &event["queue"]),
+        "config" => set(state, "config", &event["config"]),
+        "title" => set(state, "title", &event["title"]) | set(state, "sessionId", &event["sessionId"]),
         "request" => {
             let id = event["request"]["id"].as_str().unwrap_or_default();
-            if next["pending"].as_array().is_some_and(|pending| pending.iter().any(|request| request["id"].as_str() == Some(id))) { return state; }
-            let mut pending = next["pending"].as_array().cloned().unwrap_or_default();
-            pending.push(event["request"].clone());
-            next["pending"] = Value::Array(pending);
+            if state["pending"].as_array().is_some_and(|pending| pending.iter().any(|request| request["id"].as_str() == Some(id))) { return false; }
+            array_mut(state, "pending").push(event["request"].clone());
+            true
         }
         "request_resolved" => {
             let id = event["requestId"].as_str().unwrap_or_default();
-            next["pending"] = Value::Array(next["pending"].as_array().unwrap_or(&vec![]).iter().filter(|request| request["id"].as_str() != Some(id)).cloned().collect());
+            let pending = array_mut(state, "pending");
+            let before = pending.len();
+            pending.retain(|request| request["id"].as_str() != Some(id));
+            pending.len() != before
         }
         "extension_status" => {
             let key = event["key"].as_str().unwrap_or_default();
-            let mut status = next["extensionStatus"].as_object().cloned().unwrap_or_default();
-            if event["text"].is_null() { status.remove(key); } else { status.insert(key.into(), event["text"].clone()); }
-            next["extensionStatus"] = Value::Object(status);
+            if !state["extensionStatus"].is_object() { state["extensionStatus"] = json!({}); }
+            let status = state["extensionStatus"].as_object_mut().expect("just made an object");
+            if event["text"].is_null() { status.remove(key).is_some() } else if status.get(key) == Some(&event["text"]) { false } else { status.insert(key.into(), event["text"].clone()); true }
         }
         "context" => {
-            next["context"] = event["context"].clone();
-            let history = push_context_point(next["contextHistory"].as_array().unwrap_or(&vec![]), &event["context"]);
-            next["contextHistory"] = Value::Array(history);
+            set(state, "context", &event["context"]) | push_context_point(array_mut(state, "contextHistory"), &event["context"])
         }
-        "viewers" => next["viewers"] = event["viewers"].clone(),
-        "usage" => next["usage"] = event["usage"].clone(),
-        "todos" => next["todos"] = event["todos"].clone(),
-        "side_chats" => next["sideChats"] = event["sideChats"].clone(),
-        "checkpoints" => next["checkpoints"] = event["turns"].clone(),
-        "chain" => {
-            next["chain"] = event["chain"].clone();
-            next["chainPaused"] = event["paused"].clone();
-        }
+        "viewers" => set(state, "viewers", &event["viewers"]),
+        "usage" => set(state, "usage", &event["usage"]),
+        "todos" => set(state, "todos", &event["todos"]),
+        "side_chats" => set(state, "sideChats", &event["sideChats"]),
+        "checkpoints" => set(state, "checkpoints", &event["turns"]),
+        "chain" => set(state, "chain", &event["chain"]) | set(state, "chainPaused", &event["paused"]),
         "plan" => {
-            if event["plan"].is_null() { if let Some(object) = next.as_object_mut() { object.remove("plan"); } } else { next["plan"] = event["plan"].clone(); }
+            if event["plan"].is_null() { state.as_object_mut().is_some_and(|object| object.remove("plan").is_some()) } else { set(state, "plan", &event["plan"]) }
         }
         "task" => {
-            let mut tasks = next["delegated"].as_array().cloned().unwrap_or_default();
+            let tasks = array_mut(state, "delegated");
             let id = event["task"]["id"].as_str().unwrap_or_default();
-            if let Some(at) = tasks.iter().position(|task| task["id"].as_str() == Some(id)) { tasks[at] = event["task"].clone(); } else { tasks.insert(0, event["task"].clone()); }
+            match tasks.iter().position(|task| task["id"].as_str() == Some(id)) {
+                Some(at) if tasks[at] == event["task"] => return false,
+                Some(at) => tasks[at] = event["task"].clone(),
+                None => tasks.insert(0, event["task"].clone()),
+            }
             tasks.truncate(20);
-            next["delegated"] = Value::Array(tasks);
+            true
         }
-        "disposed" => {
-            next["status"] = Value::String("disposed".into());
-            next["gone"] = event["reason"].clone();
-        }
-        _ => return state,
+        "disposed" => set(state, "status", &Value::String("disposed".into())) | set(state, "gone", &event["reason"]),
+        _ => false,
     }
-    next
 }
 
 /// Fold one wire event into the record in place; true when it changed something. Unknown events are not
 /// an error: a newer server may send kinds this fold has not learned, and they leave the record as it was.
 pub fn apply(state: &mut Value, event: &Value) -> bool {
-    let next = fold(state.clone(), event, &mut index_of(state));
-    if next == *state { return false; }
-    *state = next;
-    true
+    fold(state, event)
 }
 
 /// Apply a batch in order. Non-snapshot events before the first snapshot leave state null.
-pub fn apply_events(state: ChatState, events: &[Value]) -> ChatState {
-    let mut index = index_of(&state);
-    let mut next = state;
-    for event in events { next = fold(next, event, &mut index); }
-    next
+pub fn apply_events(mut state: ChatState, events: &[Value]) -> ChatState {
+    for event in events { fold(&mut state, event); }
+    state
 }
 
 /// Replace the whole record with an incoming snapshot, including the extension fields a remote
@@ -149,12 +142,6 @@ pub fn apply_snapshot(state: &mut Value, incoming: &Value) -> bool {
     if *state == *incoming { return false; }
     *state = incoming.clone();
     true
-}
-
-fn index_of(state: &Value) -> HashMap<String, usize> {
-    let mut index = HashMap::new();
-    if let Some(items) = state["items"].as_array() { index_items(&mut index, items); }
-    index
 }
 
 #[cfg(test)]
