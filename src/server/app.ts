@@ -482,6 +482,18 @@ export async function createApp(deps: AppDeps) {
     return vars.length > 0 && argv.length > 0 ? ["env", ...vars.map(([name, value]) => `${name}=${value}`), ...argv] : argv;
   };
   const marks = deps.marks ?? SessionMarks.inMemory();
+  // Two seconds of reuse for the sidebar's list; concurrent identical reads share one run. Whatever changes a
+  // row (a live chat, a mark, the order, an icon, a handover) clears it, so a list read after a change shows it.
+  const SESSIONS_CACHE_MS = 2_000;
+  const sessionsCache = new Map<string, { at: number; value: SessionsOverview }>();
+  const sessionsInFlight = new Map<string, Promise<SessionsOverview>>();
+  let sessionsGeneration = 0;
+  const invalidateSessions = (): void => {
+    sessionsGeneration += 1;
+    sessionsCache.clear();
+    sessionsInFlight.clear();
+  };
+  marks.onChange = invalidateSessions;
   // One store for a hit budget's Needs-you line, shared by the room path and the delegate path, so a
   // budget that keeps refusing new work posts once a day rather than on every refused call.
   const budgetNotes = deps.budgetNotes ?? (deps.stateDir ? await BudgetNotes.open(deps.stateDir) : BudgetNotes.inMemory());
@@ -886,6 +898,7 @@ export async function createApp(deps: AppDeps) {
   manager.planFor = (chat) => orchestration.planFor(chat);
   // A parent that was closed when a report was written (or when the last process died) gets it here.
   manager.onRegistered = (chat) => {
+    invalidateSessions();
     void orchestration.registered(chat).catch((error: unknown) => log(`orchestration: could not deliver a report: ${errorMessage(error)}`));
   };
   manager.onDenied = (chat, request, reason) => orchestration.denied(chat, request, reason);
@@ -1875,11 +1888,13 @@ export async function createApp(deps: AppDeps) {
   app.put("/api/workspaces/:id/icon", requireGrant("workspaces.manage"), async (req, res) => {
     const ws = await workspaces.get(req.params.id);
     const pick = await projectIcons.setPick(ws.id, body(projectIconPickSchema, req));
+    invalidateSessions();
     res.json({ icon: await projectIcons.iconOf(ws), pick });
   });
   app.delete("/api/workspaces/:id/icon", requireGrant("workspaces.manage"), async (req, res) => {
     const ws = await workspaces.get(req.params.id);
     await projectIcons.setPick(ws.id, null);
+    invalidateSessions();
     res.json({ icon: await projectIcons.iconOf(ws) });
   });
 
@@ -2572,6 +2587,7 @@ export async function createApp(deps: AppDeps) {
     if (live && live.status !== "idle" && live.status !== "error") throw new ChatError(409, "busy", "Stop the run before handing this session to the terminal");
     if (live) await live.dispose("Handed to the harness CLI");
     await handovers.set(input.sessionId, command);
+    invalidateSessions();
     res.json({ command, live: false });
   });
 
@@ -2585,6 +2601,7 @@ export async function createApp(deps: AppDeps) {
     if (!input.sessionId.startsWith(prefix)) throw new ChatError(400, "wrong_harness", "Session belongs to another harness");
     const live = manager.liveChatFor(adapter.id, input.sessionId.slice(prefix.length)) !== undefined;
     const body: HandoverReclaim = { command: await handovers.take(input.sessionId), live };
+    invalidateSessions();
     res.json(body);
   });
 
@@ -2731,8 +2748,33 @@ export async function createApp(deps: AppDeps) {
       orders: order.all(),
     };
   };
+  const cachedSessions = (path: string | null): Promise<SessionsOverview> => {
+    const key = path ?? "";
+    const hit = sessionsCache.get(key);
+    // herdr's panes are cached for 1 s and expected gone within that: while herdr is wired, do not hold the list longer.
+    const ttl = deps.herdr ? Math.min(SESSIONS_CACHE_MS, 1_000) : SESSIONS_CACHE_MS;
+    if (hit && Date.now() - hit.at < ttl) return Promise.resolve(hit.value);
+    const pending = sessionsInFlight.get(key);
+    if (pending) return pending;
+    const generation = sessionsGeneration;
+    const run = listSessions(path)
+      .then((value) => {
+        if (generation === sessionsGeneration) {
+          sessionsCache.set(key, { at: Date.now(), value });
+          if (sessionsCache.size > 64) sessionsCache.delete(sessionsCache.keys().next().value as string);
+        }
+        return value;
+      })
+      .finally(() => {
+        if (sessionsInFlight.get(key) === run) sessionsInFlight.delete(key);
+      });
+    sessionsInFlight.set(key, run);
+    return run;
+  };
+  // The overview log announces every live chat's status, title, session and disposal, and an agent's status line.
+  overviewEvents.subscribe({ send: (_id, event) => { if (event.type !== "pressure") invalidateSessions(); }, close: () => undefined }, undefined);
   app.get("/api/sessions", requireGrant("chat.read"), async (req, res) => {
-    res.json(await listSessions(typeof req.query.path === "string" && req.query.path ? req.query.path : null));
+    res.json(await cachedSessions(typeof req.query.path === "string" && req.query.path ? req.query.path : null));
   });
 
   // The board's bot counters, both halves in one place: delegated tasks from the orchestrator's records, plus
@@ -3021,7 +3063,9 @@ export async function createApp(deps: AppDeps) {
 
   app.post("/api/sessions/order", requireGrant("chat.write"), async (req, res) => {
     const { harnessId, workspaceId, ids } = body(sessionOrderSchema, req);
-    res.json({ ids: await order.set(harnessId, workspaceId, ids) });
+    const saved = await order.set(harnessId, workspaceId, ids);
+    invalidateSessions();
+    res.json({ ids: saved });
   });
 
   // ---- Board: reusable bot profiles, rooms, and their streams -----------------

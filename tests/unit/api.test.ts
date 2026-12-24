@@ -1150,6 +1150,29 @@ describe("inbox marks", () => {
     expect(await mine()).toMatchObject({ inbox: true });
   });
 
+  it("serves the session list from a short cache and invalidates it on a chat change", async () => {
+    const { agent, ws, t } = await setup();
+    const first = await agent.get("/api/sessions").expect(200);
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const second = await agent.get("/api/sessions").expect(200);
+    // Registering the new chat invalidated the cache, so the new live chat is listed.
+    expect(second.body.sessions.some((s: { liveChatId?: string }) => s.liveChatId === chat.chatId)).toBe(true);
+    const third = await agent.get("/api/sessions").expect(200);
+    // A read with no change returns the same cached JSON.
+    expect(JSON.stringify(third.body)).toBe(JSON.stringify(second.body));
+    expect(JSON.stringify(second.body)).not.toBe(JSON.stringify(first.body));
+    const live = t.manager.get(chat.chatId);
+    live.apply({ type: "title", title: "Renamed" });
+    const listed = async () => ((await agent.get("/api/sessions")).body as SessionsOverview).sessions.find((s) => s.liveChatId === chat.chatId);
+    // Read at once, well inside the cache's two seconds.
+    expect((await listed())?.title).toBe("Renamed");
+    const id = (await listed())?.id as string;
+    await agent.post("/api/sessions/marks").send({ sessionId: id, pinned: true }).expect(200);
+    expect(await listed()).toMatchObject({ pinned: true });
+    await agent.post("/api/sessions/marks").send({ sessionId: id, pinned: false }).expect(200);
+    expect((await listed())?.pinned).toBeUndefined();
+  });
+
   it("puts a new chat in the inbox from its first prompt, and never a chat nobody sent anything to", async () => {
     const { agent, ws, t } = await setup();
     const quiet = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;

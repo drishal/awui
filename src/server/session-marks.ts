@@ -101,6 +101,9 @@ export class SessionMarks {
     return this.marks.get(sessionId);
   }
 
+  /** Told after any mark changes, so the session list cache can drop its copy. */
+  onChange?: () => void;
+
   /** What a change makes of one session's current mark: replace wins, else the new place clears the others. */
   private merged(sessionId: string, change: MarkChange): SessionMark {
     // An undo replaces the places, not where the session came from or whose it is.
@@ -218,6 +221,7 @@ export class SessionMarks {
       else this.marks.set(id, next);
       out[id] = next;
     }
+    this.onChange?.();
     await writeJson(this.file, Object.fromEntries(this.marks));
     return out;
   }
@@ -251,6 +255,7 @@ export class SessionMarks {
   private store(sessionId: string, mark: SessionMark): Promise<SessionMark> {
     if (empty(mark)) this.marks.delete(sessionId);
     else this.marks.set(sessionId, mark);
+    this.onChange?.();
     return writeJson(this.file, Object.fromEntries(this.marks)).then(() => mark);
   }
 }
