@@ -5175,7 +5175,8 @@ fn scene_handoff_continue(s: &mut State) {
     s.handoff.computers_read = true;
     // One first allowed computer (the online one whose outbound grant allows the transfer).
     s.handoff.computer = awui_view::handoff::continue_destinations(&s.handoff.computers).into_iter().find(|choice| choice.blocked.is_none()).map(|choice| choice.id);
-    s.handoff.remote_harness = "fake".into();
+    s.handoff.linked = true;
+    s.handoff.remote_harnesses = s.handoff.target.as_ref().map(|target| vec![target.id.clone()]);
     s.handoff.remote_folders = vec![awui_api::RemoteProject { id: "w1".into(), name: "demo".into(), path: "/home/desk/demo".into() }];
     s.handoff.target_repo = TextEdit::new("/home/desk/demo");
     s.handoff_catalog_read_for = s.handoff.computer.clone();
@@ -6639,6 +6640,7 @@ fn main() {
             ("r2-handoff", scene_handoff),
             ("r2-handoff-continue", scene_handoff_continue),
             ("r2-handoff-continue-light", |s| { scene_handoff_continue(s); s.set_scheme(true); }),
+            ("r2-handoff-continue-own", |s| { scene_handoff_continue(s); s.handoff.target = s.harnesses.first().cloned(); s.handoff.remote_harnesses = Some(vec!["fake".into()]); }),
             ("r2-continued-source", |s| scene_continued_source(s, false)),
             ("r2-continued-source-light", |s| scene_continued_source(s, true)),
             ("r2-restore", scene_restore),
