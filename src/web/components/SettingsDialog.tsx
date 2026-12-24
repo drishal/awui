@@ -1288,7 +1288,7 @@ export function SettingsDialog({
                   <FormRow row="voice-model" hidden={!shows("voice", "voice-model")} label="Model" desc="The transcription model name on that endpoint.">
                     <input className="input" aria-label="Voice model" placeholder="whisper-1" value={draft.voiceModel} maxLength={128} disabled={!voiceEditable} onChange={(e) => update({ voiceModel: e.target.value })} />
                   </FormRow>
-                  <FormRow row="voice-speak-model" hidden={!shows("voice", "voice-speak-model")} label="Read aloud model" desc="Leave empty to turn reading aloud off.">
+                  <FormRow row="voice-speak-model" hidden={!shows("voice", "voice-speak-model")} label="Read aloud model" desc="Reads replies through the same endpoint. Leave empty to turn it off.">
                     <input className="input" aria-label="Read aloud model" placeholder="tts-1" value={draft.voiceSpeakModel} maxLength={128} disabled={!voiceEditable} onChange={(e) => update({ voiceSpeakModel: e.target.value })} />
                   </FormRow>
                   <FormRow row="voice-speak-voice" hidden={!shows("voice", "voice-speak-voice")} label="Read aloud voice" desc="The voice name on that endpoint.">

@@ -47,6 +47,7 @@ describe("speechChunks", () => {
   it("splits on paragraph and sentence ends without dropping words", () => {
     const text = "First sentence. Second sentence! Third one?\n\nAnother paragraph.";
     expect(speechChunks(text, 45)).toEqual(["First sentence. Second sentence! Third one?", "Another paragraph."]);
+    expect(speechChunks("first\nsecond")).toEqual(["first\nsecond"]);
     const long = "One short sentence. Two short sentence. Three short sentence.";
     const chunks = speechChunks(long, 25);
     expect(chunks).toEqual(["One short sentence.", "Two short sentence.", "Three short sentence."]);

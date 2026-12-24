@@ -132,7 +132,6 @@ pub(crate) async fn transcribe(State(state): State<AppState>, req: Request) -> R
 
 const SPEAK_TYPES: [&str; 5] = ["audio/mpeg", "audio/wav", "audio/x-wav", "audio/ogg", "audio/aac"];
 
-
 pub(crate) async fn speak(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;
@@ -166,9 +165,8 @@ async fn speak_request(state: &AppState, req: Request) -> Result<(Vec<u8>, Strin
         SpeakVoiceRequest { text: String::new() }
     };
     let text = speak_text(&request)?;
-    let voice = config(state).filter(|_| speaks(config(state).as_ref())).ok_or(SPEAK_OFF)?;
-    let input = text.to_owned();
-    tokio::task::spawn_blocking(move || speak_openai(&voice, &input)).await.map_err(|_| SPEAK_FAILED)?
+    let voice = config(state).filter(|voice| speaks(Some(voice))).ok_or(SPEAK_OFF)?;
+    tokio::task::spawn_blocking(move || speak_openai(&voice, &text)).await.map_err(|_| SPEAK_FAILED)?
 }
 
 /// The schema's rules for a spoken reply: trimmed text of 1 to 4000 characters.
@@ -182,7 +180,6 @@ fn speak_text(request: &SpeakVoiceRequest) -> Result<String, VoiceError> {
     }
     Ok(text.to_owned())
 }
-
 
 async fn transcribe_request(state: &AppState, req: Request) -> Result<VoiceTranscript, VoiceError> {
     let query = query(&req)?;
@@ -382,7 +379,6 @@ mod tests {
         }).await.unwrap();
         server.abort();
         assert_eq!(answer, Ok("Transcript [redacted]".to_string()));
-
     }
 
     #[tokio::test]
