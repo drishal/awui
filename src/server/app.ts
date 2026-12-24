@@ -1487,14 +1487,12 @@ export async function createApp(deps: AppDeps) {
     });
 
   app.get("/api/bootstrap", async (req, res) => {
-    // Stale-while-revalidate: a page load past the minute is answered from the last status at once,
-    // and the harnesses are probed behind it (the paths that apply a settings change await their own recheck).
-    if (req.query.refresh === "1") {
-      statusAt = 0;
-      await refreshStatusInBackground();
-    } else if (Date.now() - statusAt > 60_000 && !statusRefresh) {
-      void refreshStatusInBackground();
-    }
+    // Stale-while-revalidate: a page load past the minute is answered from the last status at once, and
+    // the harnesses are probed behind it; one nobody has checked for ten minutes is waited for
+    // (the paths that apply a settings change await their own recheck).
+    const age = Date.now() - statusAt;
+    if (req.query.refresh === "1" || age > 10 * 60_000) await refreshStatusInBackground();
+    else if (age > 60_000) void refreshStatusInBackground();
     const t = await theme.get();
     const payload: Bootstrap = {
       version: deps.version,

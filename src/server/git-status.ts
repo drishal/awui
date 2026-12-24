@@ -125,8 +125,8 @@ export async function gitStatus(cwd: string): Promise<GitStatus | null> {
   const hasStaged = files.some((f) => f.staged !== null && f.staged !== "conflict");
   const hasUnstaged = files.some((f) => f.unstaged !== null && f.unstaged !== "untracked" && f.unstaged !== "conflict");
   const numstat = (args: string[]) => read(root, ["diff", ...args, "--numstat", "-z", "-M", "--no-ext-diff"]).catch(() => "");
-  // Each numstat only runs when its side has files; an untracked file has no HEAD diff either.
-  const needsHead = porcelain.head !== null && files.some((f) => f.unstaged !== "untracked" && f.staged !== "conflict");
+  // Each numstat only runs when its side has files; an untracked file has no HEAD diff either (a conflict has).
+  const needsHead = porcelain.head !== null && files.some((f) => f.unstaged !== "untracked");
   const [total, cached, worktree, op, log, stashes] = await Promise.all([
     needsHead ? numstat(["HEAD"]) : Promise.resolve(""),
     hasStaged ? numstat(["--cached"]) : Promise.resolve(""),

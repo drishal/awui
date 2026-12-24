@@ -172,23 +172,17 @@ async function indexSessions(dir: string, mtimeMs: number): Promise<Map<string, 
   return byId;
 }
 
-/** One session's metadata, found through the directory index; a changed directory or a miss re-scans the folder. */
+/** One session's metadata, found through the directory index; a miss (a header id its file name does not carry) reads every file, as a listing does. */
 async function sessionMetaFor(dir: string, nativeId: string): Promise<SessionMeta | null> {
   const stat = await fs.stat(dir).catch(() => null);
   if (!stat?.isDirectory()) return null;
-  let index = sessionIndexes.get(dir);
-  if (!index || index.mtimeMs !== stat.mtimeMs) index = { mtimeMs: stat.mtimeMs, byId: await indexSessions(dir, stat.mtimeMs) };
-  const hit = index.byId.get(nativeId);
+  const index = sessionIndexes.get(dir);
+  const hit = (index?.mtimeMs === stat.mtimeMs ? index.byId : await indexSessions(dir, stat.mtimeMs)).get(nativeId);
   if (hit) {
     const meta = await sessionMeta(hit);
     if (meta?.id === nativeId) return meta;
   }
-  // A miss (a new file, or a header id that differs from its file name): scan the folder once and refresh the index.
-  const byId = await indexSessions(dir, stat.mtimeMs);
-  const file = byId.get(nativeId);
-  if (!file) return null;
-  const meta = await sessionMeta(file);
-  return meta?.id === nativeId ? meta : null;
+  return (await listSessionFiles(dir)).find((m) => m.id === nativeId) ?? null;
 }
 
 async function listSessionFiles(dir: string): Promise<SessionMeta[]> {

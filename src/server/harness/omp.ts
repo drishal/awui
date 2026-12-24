@@ -764,10 +764,18 @@ export class OmpAdapter implements HarnessAdapter {
   /**
    * The .jsonl of a session, across the store's per-project buckets: an id→path
    * index per session root, rebuilt when the root's directory list or a bucket's
-   * mtime changes, or when a lookup misses (a file just written).
+   * mtime changes. A miss looks once more without the index: a file written in
+   * the clock tick the folder was indexed in leaves the same mtime behind.
    */
   private async sessionFile(nativeId: string): Promise<string | null> {
     const root = await this.resolveSessionDir();
+    const hit = await this.indexedSessionFile(root, nativeId);
+    if (hit) return hit;
+    this.fileIndexes.delete(root);
+    return this.indexedSessionFile(root, nativeId);
+  }
+
+  private async indexedSessionFile(root: string, nativeId: string): Promise<string | null> {
     const rootStat = await fs.stat(root).catch(() => null);
     if (!rootStat?.isDirectory()) return null;
     let index = this.fileIndexes.get(root);
@@ -795,6 +803,7 @@ export class OmpAdapter implements HarnessAdapter {
     }
     return null;
   }
+
   /** The session file's branches: what an edit or a retry left behind beside the path the chat is on. */
   async listBranches(req: { cwd: string; nativeId: string }): Promise<BranchInfo[] | null> {
     const file = await this.sessionFile(req.nativeId);
