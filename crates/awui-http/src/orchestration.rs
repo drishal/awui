@@ -139,7 +139,7 @@ impl ChatHost for ServerChatHost {
             tokio::spawn(async move {
                 loop {
                     match events.recv().await {
-                        Ok(frame) if frame.event.get("type").and_then(Value::as_str) == Some("status") => match frame.event.get("status").and_then(Value::as_str) {
+                        Ok(frame) if frame.kind() == "status" => match frame.event().get("status").and_then(Value::as_str) {
                             Some("idle") => { let _ = settle_tx.send(Some(ChildSettled::Done)); },
                             Some("error") => { let _ = settle_tx.send(Some(ChildSettled::Failed)); },
                             Some("disposed") => { let _ = settle_tx.send(Some(ChildSettled::Closed)); break; },

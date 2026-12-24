@@ -322,7 +322,7 @@ impl LocalComputerHost {
         };
         let mut replay=Vec::new();
         for frame in attachment.replay {
-            let payload=serde_json::to_value(frame.event.as_ref()).map_err(|_|internal())?;
+            let payload=frame.event().clone();
             if let Some(event)=projection(payload)?{replay.push(FrameValue{id:frame.id,event});}
         }
         Ok(ProjectedAttachment { response:attachment.response,replay,live:attachment.live,project:Arc::new(projection),read_only,session_id:required_session,remote_chat_id:retained_chat })
@@ -546,7 +546,7 @@ impl LocalComputerHost {
         let mut projected = BTreeMap::new();
         let cursor = frames.iter().rev().take(OVERVIEW_REPLAY_ROWS).rev().map(|frame|frame.id).next_back().unwrap_or(0);
         for frame in frames.iter().rev().take(OVERVIEW_REPLAY_ROWS).rev() {
-            let Some(event) = overview_event(&frame.event, self) else { continue };
+            let Some(event) = overview_event(frame.event(), self) else { continue };
             projected.insert(event.id.clone(),event);
         }
         let replayed = projected.into_values().take(OVERVIEW_REPLAY_ROWS).collect();

@@ -487,7 +487,7 @@ impl PeerHost for ComputerPeerHost {
             let remote=attachment.response.remote_chat_id.clone();let session_id=attachment.session_id.clone().unwrap_or(session_id);let mut live=attachment.live;let task_service=service.clone();let key=session_id.clone();
             let task=tokio::spawn(async move{let _guard=guard;loop{
                 let (seq,event)=match live.recv().await {
-                    Ok(frame)=>(frame.id,frame.event.as_ref().clone()),
+                    Ok(frame)=>(frame.id,frame.event().clone()),
                     // A reset asks the viewer for bounded target history. Fabricating a snapshot
                     // here would pair an event cursor with items from a different point in time.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{
@@ -528,7 +528,7 @@ impl PeerHost for ComputerPeerHost {
             let remote=attachment.response.remote_chat_id.clone();let session=attachment.session_id.clone().unwrap_or(session);let mut live=attachment.live;let key=task_id.clone();let task_service=service.clone();
             let forward=tokio::spawn(async move{let _guard=guard;loop{
                 let (seq,event)=match live.recv().await {
-                    Ok(frame)=>(frame.id,frame.event.as_ref().clone()),
+                    Ok(frame)=>(frame.id,frame.event().clone()),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{
                         let Some(chat)=task_service.state.chats().get(&remote)else{break};
                         let cursor=chat.snapshot().get("lastEventId").and_then(Value::as_u64).unwrap_or(0);
@@ -555,7 +555,7 @@ impl PeerHost for ComputerPeerHost {
             let service=ComputerPeerHost(weak).service()?;let grant=Self::grant(&service,peer)?;let host=local_host::LocalComputerHost::named(service.state.clone(),grant,service.owner_name());let attachment=host.subscribe_overview_stream().await?;
             let stream=format!("overview:{}:{}",computer_fingerprint(service.manager.as_ref()),Fingerprint(peer).to_hex());let guard=rpc.open_stream(stream.clone()).map_err(|_|LinkError::new(ErrorCode::Busy,"Too many overview streams"))?;
             let mut live=attachment.live;let mut closed=rpc.subscribe_closed();
-            tokio::spawn(async move{let _guard=guard;loop{tokio::select!{event=live.recv()=>match event{Ok(frame)=>{let Some(event)=host.project_overview(&frame.event)else{continue};let payload=match serde_json::to_value(event){Ok(payload)=>payload,Err(_)=>break};if rpc.push(stream.clone(),frame.id,payload).await.is_err(){break;}},Err(_)=>break},_=closed.changed()=>break}}});
+            tokio::spawn(async move{let _guard=guard;loop{tokio::select!{event=live.recv()=>match event{Ok(frame)=>{let Some(event)=host.project_overview(frame.event())else{continue};let payload=match serde_json::to_value(event){Ok(payload)=>payload,Err(_)=>break};if rpc.push(stream.clone(),frame.id,payload).await.is_err(){break;}},Err(_)=>break},_=closed.changed()=>break}}});
             serde_json::to_value(attachment.response).map_err(internal)
         })
     }

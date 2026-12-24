@@ -62,28 +62,71 @@ const MAX_TOOL_OUTPUT_CHARS: usize = 16_000;
 const BROADCAST_CAPACITY: usize = 1024;
 
 /// One log entry a stream sends as `id: <n>\nevent: chat\ndata: <json>`.
+/// One log entry a stream sends as `id: <n>\nevent: chat\ndata: <json>`.
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub id: u64,
-    pub event: Arc<Value>,
+    event: Arc<std::sync::OnceLock<Value>>,
+    kind: FrameKind,
     bytes: Arc<bytes::Bytes>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameKind {
+    Snapshot,
+    Status,
+    Other,
 }
 
 impl Frame {
     /// Serialize the whole SSE message while assigning its cursor. Every receiver and replay
     /// shares these bytes; serializing the event per subscriber would repeat the same work.
     fn new(id: u64, event: Value) -> Self {
-        let event = Arc::new(event);
-        let data = serde_json::to_vec(&*event).unwrap_or_else(|_| b"{}".to_vec());
+        let kind = match event.get("type").and_then(Value::as_str) {
+            Some("snapshot") => FrameKind::Snapshot,
+            Some("status") => FrameKind::Status,
+            _ => FrameKind::Other,
+        };
+        let data = serde_json::to_vec(&event).unwrap_or_else(|_| b"{}".to_vec());
         let mut wire = format!("id: {id}\nevent: chat\ndata: ").into_bytes();
         wire.extend_from_slice(&data);
         wire.extend_from_slice(b"\n\n");
-        Self { id, event, bytes: Arc::new(bytes::Bytes::from(wire)) }
+        let event_cell = std::sync::OnceLock::new();
+        let _ = event_cell.set(event);
+        Self { id, event: Arc::new(event_cell), kind, bytes: Arc::new(bytes::Bytes::from(wire)) }
+    }
+
+    /// A snapshot frame from an already serialized snapshot body: the event stays bytes until a
+    /// reader asks for it, so a chat receiver that only watches status never parses the transcript.
+    fn snapshot(id: u64, body: &str) -> Self {
+        let mut wire = format!("id: {id}\nevent: chat\ndata: {{\"type\":\"snapshot\",\"snapshot\":").into_bytes();
+        wire.extend_from_slice(body.as_bytes());
+        wire.push(b'}');
+        wire.extend_from_slice(b"\n\n");
+        Self { id, event: Arc::new(std::sync::OnceLock::new()), kind: FrameKind::Snapshot, bytes: Arc::new(bytes::Bytes::from(wire)) }
     }
 
     /// The event's already serialized bytes, shared by the log and every subscriber.
     pub fn bytes(&self) -> bytes::Bytes {
         (*self.bytes).clone()
+    }
+
+    /// The event's `type`, known without parsing a snapshot frame.
+    pub fn kind(&self) -> &'static str {
+        match self.kind {
+            FrameKind::Snapshot => "snapshot",
+            FrameKind::Status => "status",
+            FrameKind::Other => "other",
+        }
+    }
+
+    /// The event itself. Ordinary frames carry it from creation; a snapshot parses it on first use.
+    pub fn event(&self) -> &Value {
+        self.event.get_or_init(|| {
+            let prefix = format!("id: {}\nevent: chat\ndata: ", self.id).len();
+            let end = self.bytes.len().saturating_sub(2);
+            serde_json::from_slice(&self.bytes[prefix..end]).unwrap_or(Value::Null)
+        })
     }
 }
 
@@ -718,7 +761,7 @@ impl Chat {
             });
         }
         let set = self.state.lock().ok().and_then(|state| state.continue_at);
-        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        self.publish_snapshot();;
         Ok(set)
     }
 
@@ -730,10 +773,10 @@ impl Chat {
             return;
         }
         if let Ok(mut state) = self.state.lock() { state.continue_at = None; }
-        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        self.publish_snapshot();;
         let status = self.status();
         if status != Status::Idle && status != Status::Error { return; }
-        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        self.publish_snapshot();;
         self.send_as(CONTINUE_TEXT, None);
     }
 
@@ -742,7 +785,7 @@ impl Chat {
         let pending = self.state.lock().ok().and_then(|state| state.continue_at).is_some();
         if let Ok(mut state) = self.state.lock() { state.continue_at = None; }
         if pending && notify {
-            self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+            self.publish_snapshot();;
         }
     }
 
@@ -790,7 +833,7 @@ impl Chat {
             drop(state);
             drop(handoff);
             if had || closed_offer {
-                self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+                self.publish_snapshot();;
             }
         }
         // The row starts working and may take its title from this prompt: the sidebar must hear it
@@ -878,7 +921,7 @@ impl Chat {
             state.disposed_reason = None;
         }
         if let Some(checkpoints) = &self.checkpoints { checkpoints.forget_from(turn as u32); }
-        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        self.publish_snapshot();;
         // Stand-ins have no session to cut: the item list is theirs.
         if self.harness_id == "fake" || self.harness_id == "fake-b" {
             self.send_with_images(text, images);
@@ -897,7 +940,7 @@ impl Chat {
         self.sync_checkpoint_turns();
         self.apply_event(HarnessEvent::Notice { level: NoticeLevel::Error, text: "Could not replace the message; the conversation is unchanged".into() });
         self.apply_event(HarnessEvent::Settled);
-        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        self.publish_snapshot();;
         Err((422, "rewind_failed"))
     }
 
@@ -970,7 +1013,7 @@ impl Chat {
             false
         };
         if paused {
-            self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+            self.publish_snapshot();;
         }
         self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": null }));
     }
@@ -983,7 +1026,7 @@ impl Chat {
                 state.chain_paused = None;
             }
         }
-        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        self.publish_snapshot();;
         // A chain set while the run already settled starts at once; while one runs, its
         // settle starts it (run_chain no-ops for a busy chat).
         let _ = resume;
@@ -999,7 +1042,7 @@ impl Chat {
             }
             state.chain.remove(0)
         };
-        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        self.publish_snapshot();;
         let prompt = next.get("text").and_then(Value::as_str).or_else(|| next.get("prompt").and_then(Value::as_str));
         if let Some(prompt) = prompt.filter(|prompt| !prompt.is_empty()) {
             let same_harness = next.get("harnessId").and_then(Value::as_str).is_none_or(|harness| harness == self.harness_id);
@@ -1041,7 +1084,7 @@ impl Chat {
     /// second copy of the transcript. Older saved snapshots keep the creation row they carry.
     pub fn replace_delegated(&self, tasks: Vec<Value>, publish: bool) {
         if let Ok(mut state) = self.state.lock() { state.delegated = tasks; }
-        if publish { self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() })); }
+        if publish { self.publish_snapshot();; }
         self.changed();
     }
 
@@ -1067,8 +1110,20 @@ impl Chat {
     /// A delegated child keeps its parent-task fact on the session row, never its transcript there.
     pub fn lineage(&self) -> Option<Value> { self.state.lock().ok()?.lineage.clone() }
 
+    /// Serialize the borrowed snapshot once and log it as the one snapshot frame. The snapshot's
+    /// `lastEventId` is the cursor before this frame's id, as the value-built frame always had.
     pub fn publish_snapshot(&self) {
-        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        let (body, _cursor) = self.write_snapshot_with_cursor();
+        let frame = {
+            let Ok(mut log) = self.log.lock() else { return };
+            log.next += 1;
+            let frame = Frame::snapshot(log.next, &body);
+            // A snapshot stands for everything before it, as chat.ts's EventLog keeps only the newest.
+            log.frames.clear();
+            log.frames.push_back(frame.clone());
+            frame
+        };
+        let _ = self.tx.send(frame);
     }
 
     /// Reserve a source chat while a handoff opens its target.
@@ -1540,7 +1595,7 @@ impl Chat {
             if let Some(at) = state.stream_item.as_mut() { *at += shift; }
         }
         self.sync_checkpoint_turns();
-        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        self.publish_snapshot();;
     }
 
     fn publish(&self, event: Value) {
@@ -1548,6 +1603,7 @@ impl Chat {
             let Ok(mut log) = self.log.lock() else { return };
             log.next += 1;
             let frame = Frame::new(log.next, event);
+            if frame.kind() == "snapshot" { log.frames.clear(); }
             log.frames.push_back(frame.clone());
             while log.frames.len() > LOG_CAPACITY { log.frames.pop_front(); }
             frame
@@ -2355,7 +2411,7 @@ impl Chat {
                         }
                     }
                 }
-                self.publish(json!({"type":"snapshot","snapshot":self.snapshot()}));
+                self.publish_snapshot();;
             }
             event @ (HarnessEvent::Notice { .. } | HarnessEvent::AmbientNotice { .. }) => {
                 let (level, text, ambient) = match event {
@@ -2436,7 +2492,7 @@ impl Chat {
                         state.rejected = true;
                     }
                 }
-                self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+                self.publish_snapshot();;
                 self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": Value::Null }));
             }
             HarnessEvent::Delegate { .. } => {}
@@ -4072,9 +4128,9 @@ mod tests {
                 let frame = subscriber.try_recv().unwrap();
                 ids.push(frame.id);
                 std::hint::black_box(frame.bytes());
-                assert_eq!(*frame.event, json!({ "type": "delta", "itemId": "large", "field": "text", "append": "d".repeat(100 * 1024) }));
+                assert_eq!(frame.event(), &json!({ "type": "delta", "itemId": "large", "field": "text", "append": "d".repeat(100 * 1024) }));
                 if let Some(shared) = &shared {
-                    assert!(Arc::ptr_eq(&frame.event, &shared.event) && Arc::ptr_eq(&frame.bytes, &shared.bytes), "every receiver shares one event and byte allocation");
+                    assert!(std::ptr::eq(frame.event(), shared.event()) && Arc::ptr_eq(&frame.bytes, &shared.bytes), "every receiver shares one event and byte allocation");
                 } else {
                     shared = Some(frame);
                 }
@@ -4167,11 +4223,11 @@ mod tests {
         let _ = live.try_recv().unwrap();
         chat.apply(HarnessEvent::ToolUpdate { tool_call_id: "call-1".into(), output: "part".into(), details: None });
         let frame = live.try_recv().unwrap();
-        assert_eq!(*frame.event, json!({ "type": "delta", "itemId": "call-1", "field": "output", "append": "part" }));
+        assert_eq!(frame.event(), &json!({ "type": "delta", "itemId": "call-1", "field": "output", "append": "part" }));
         chat.apply(HarnessEvent::ToolUpdate { tool_call_id: "call-1".into(), output: " two".into(), details: Some(json!({ "runs": [] })) });
         let frame = live.try_recv().unwrap();
-        assert_eq!(frame.event["type"], "item");
-        assert_eq!(frame.event["item"]["output"], "part two");
+        assert_eq!(frame.event()["type"], "item");
+        assert_eq!(frame.event()["item"]["output"], "part two");
         assert_eq!(chat.items()[0]["output"], "part two");
     }
 
@@ -4492,6 +4548,61 @@ mod tests {
             Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
         ));
         assert_eq!(chats.overview_head(), BROADCAST_CAPACITY as u64 + 2);
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_frame_serializes_the_borrowed_snapshot_and_parses_on_demand() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.publish(json!({ "type": "status", "status": "running" }));
+        let before = chat.snapshot();
+        chat.publish_snapshot();
+        let (replay, _, _) = chat.subscribe(Some(1));
+        assert_eq!(replay.len(), 1);
+        let frame = &replay[0];
+        assert_eq!(frame.id, 2, "the snapshot's own cursor is the step before its frame id");
+        assert_eq!(frame.kind(), "snapshot", "known without parsing the transcript");
+        let wire = frame.bytes();
+        let text = std::str::from_utf8(&wire).unwrap();
+        let data = text.strip_prefix("id: 2\nevent: chat\ndata: ").unwrap().strip_suffix("\n\n").unwrap();
+        let parsed: Value = serde_json::from_str(data).unwrap();
+        let old = json!({ "type": "snapshot", "snapshot": before });
+        assert_eq!(parsed["snapshot"]["lastEventId"], 1, "the snapshot names the cursor before its own frame");
+        assert_eq!(parsed, old, "same bytes as the value-built frame, parsed");
+        let keys: Vec<&String> = parsed.as_object().unwrap().keys().collect();
+        assert_eq!(keys, vec!["type", "snapshot"]);
+        assert_eq!(parsed["snapshot"].as_object().unwrap().keys().collect::<Vec<_>>(), old["snapshot"].as_object().unwrap().keys().collect::<Vec<_>>());
+        assert_eq!(frame.event(), &parsed, "the lazy event matches the frame's bytes");
+        assert_eq!(frame.event(), &old);
+    }
+
+    #[tokio::test]
+    async fn only_the_newest_snapshot_stays_in_the_log() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.publish(json!({ "type": "status", "status": "running" }));
+        chat.publish_snapshot();
+        chat.publish(json!({ "type": "status", "status": "idle" }));
+        chat.publish_snapshot();
+        let (replay, _, resumable) = chat.subscribe(Some(3));
+        assert!(resumable, "a cursor right before the newest snapshot still resumes");
+        assert_eq!(replay.len(), 1);
+        assert_eq!(replay[0].id, 4);
+        assert_eq!(replay[0].kind(), "snapshot");
+        assert_eq!(replay.iter().filter(|frame| frame.kind() == "snapshot").count(), 1, "only the newest snapshot stays");
+        // A client resuming from a cursor before the dropped snapshot gets a fresh snapshot instead.
+        let (replay, _, resumable) = chat.subscribe(Some(1));
+        assert!(!resumable, "the dropped snapshot makes an older cursor unresumable");
+        assert!(replay.is_empty());
+        let snapshot = chat.snapshot();
+        assert_eq!(snapshot["lastEventId"], 4);
+        assert_eq!(snapshot["status"], "idle");
+        let (_, _, replayable) = chat.subscribe(Some(4));
+        assert!(replayable);
+        let fresh = chat.snapshot_sse();
+        let fresh_event: Value = serde_json::from_str(std::str::from_utf8(&fresh).unwrap().rsplit_once("data: ").unwrap().1.trim()).unwrap();
+        assert_eq!(fresh_event["snapshot"]["lastEventId"], 4);
+        assert_eq!(fresh_event["snapshot"]["status"], "idle");
     }
 
     #[tokio::test]

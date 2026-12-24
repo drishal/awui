@@ -47,7 +47,7 @@ impl Fixture {
 /// Idle, and the run's last frame out: a chat reads idle a moment before it publishes that and its todos.
 async fn settled(chat:&Arc<Chat>) {
     let start=Instant::now();
-    while chat.status()!=Status::Idle||chat.subscribe(None).0.last().is_none_or(|frame|frame.event["type"]!="todos") {assert!(start.elapsed()<Duration::from_secs(8),"fake chat did not settle");tokio::time::sleep(Duration::from_millis(10)).await;}
+    while chat.status()!=Status::Idle||chat.subscribe(None).0.last().is_none_or(|frame|frame.event()["type"]!="todos") {assert!(start.elapsed()<Duration::from_secs(8),"fake chat did not settle");tokio::time::sleep(Duration::from_millis(10)).await;}
 }
 async fn task_settled(app:&Fixture,id:&str) {
     let child=app.state.chats().get(id).unwrap();
