@@ -74,16 +74,17 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
             while let Some(character) = pending_paste.pop_front() { app.action(Action::Pane(PaneKey::Character(character)), areas.chat.height as usize); }
             app.dirty = true;
         }
-        let due = app.dirty || app.needs_frame().is_some_and(|wait| wait.is_zero());
-        if due {
+        if app.frame_due(std::time::Instant::now()) {
             terminal.draw(|frame| view::draw(frame, app)).map_err(|error| error.to_string())?;
-            app.dirty = false;
             app.mark_drawn(std::time::Instant::now());
             if app.links.enabled() { let _ = links::write(&mut terminal.backend_mut(), &app.link_cells); }
         }
         // Wait for input until the next deadline; tick drains streams, workers and panes, and only
         // marks dirty when something actually changed.
-        while crossterm::event::poll(app.poll_wait()).map_err(|error| error.to_string())? {
+        let mut wait = app.poll_wait();
+        while crossterm::event::poll(wait).map_err(|error| error.to_string())? {
+            // Take what has already arrived, then draw: a typed letter never waits for a pause in the typing.
+            wait = std::time::Duration::ZERO;
             let event = crossterm::event::read().map_err(|error| error.to_string())?;
             // Every input can change what is on screen; the next loop draws it.
             app.dirty = true;
