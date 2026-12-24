@@ -462,6 +462,11 @@ describe("undo log contract", () => {
     expect(error).toBeInstanceOf(Error);
     expect(readFileSync(path.join(dir, "user/prefs.md"), "utf8")).toBe(before);
     expect(readdirSync(userDir).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+    // A failed backup stops a change before the original is touched: make .history a file, not a folder.
+    rmSync(path.join(dir, ".history"), { recursive: true, force: true });
+    writeFileSync(path.join(dir, ".history"), "not a directory");
+    expect(() => store.applyNote({ op: "delete", old: "First fact.", project: "" })).toThrow();
+    expect(readFileSync(path.join(dir, "user/prefs.md"), "utf8")).toBe(before);
   });
 });
 
