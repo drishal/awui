@@ -176,6 +176,13 @@ fn plain_row(s: &State, notice: &Notice, in_fold: bool) -> El {
             st.open_work_chat(&chat_id);
         }));
     }
+    if notice.bring_back && notice.chat_id.is_some() {
+        // A continued-on chat's source line offers "Bring back" (the web's NoticeRow, `action.kind == "bring-back"`).
+        let remote = notice.chat_id.clone().unwrap_or_default();
+        r = r.child(link_word(s, "notice-bring-back", awui_view::handoff::BRING_BACK, "Bring back the work this chat did there as a ref", move |st: &mut State, _tx: &mut rune::Tx| {
+            st.bring_back_chat(remote.clone());
+        }));
+    }
     if notice.budget_bot.is_some() || notice.budget_room.is_some() {
         let bot = notice.budget_bot.clone();
         r = r.child(link_word(s, "notice-raise-budget", "Raise budget", "Raise budget: open the editor at its spend caps", move |st: &mut State, _tx: &mut rune::Tx| {

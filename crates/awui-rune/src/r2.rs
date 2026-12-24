@@ -27,6 +27,12 @@ pub enum Reply {
     RowOpen { serial: u64, row_id: String, session: Result<Session, String> },
     Handoff { source: String, target: awui_api::HarnessStatus, bootstrap: Result<awui_client::Bootstrap, String>, models: Result<Value, String>, limits: Result<Value, String> },
     Targets { source: String, own: String, bootstrap: Result<awui_client::Bootstrap, String> },
+    /// The linked computers a continue-on choice offers, and (by computer id) the catalogue one answers with.
+    ContinueComputers { source: String, result: Result<awui_client::ComputersResponse, String> },
+    ContinueCatalog { source: String, computer: String, result: Result<awui_client::RemoteCatalogResponse, String> },
+    /// A continue-on transfer landed: its proxy chat, opened on arrival. A bring-back's ref is a toast.
+    Continued { source: String, result: Result<awui_client::ContinueOnResult, String> },
+    BroughtBack { source: String, result: Result<awui_client::BringBackResult, String> },
     Points { chat_id: String, result: Result<Value, String> },
     Compare { chat_id: String, preview: bool, from: u64, to: End, result: Result<Value, String> },
     Restore { result: Result<Value, String>, fork: Result<Option<awui_api::ChatSnapshot>, String> },
@@ -133,11 +139,22 @@ impl State {
         let source = session.chat_id.clone();
         let options = self.handoff.options();
         let prompt = self.draft.text.clone();
-        self.ops.bump(Destination::Main);
-        let serial = self.ops.expected[Destination::Main as usize];
         self.handoff.busy = true;
         self.handoff.at = self.now;
         self.handoff.error = None;
+        // A linked destination transfers through the continue route instead: the tree crosses
+        // as a verified bundle, the target opens its own session in the resulting worktree.
+        if let Some(computer) = self.handoff.computer.clone() {
+            if !self.handoff_computer_ready() { self.handoff.busy = false; return; }
+            let body = self.handoff.continue_body(Some(&prompt));
+            self.ops.spawn(move |out| {
+                let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.continue_on(&source, &computer, &body).map_err(|e| e.to_string()));
+                let _ = out.send(Reply::Continued { source, result });
+            });
+            return;
+        }
+        self.ops.bump(Destination::Main);
+        let serial = self.ops.expected[Destination::Main as usize];
         let was_running = self.working;
         self.ops.spawn(move |out| {
             let result = match awui_client::Client::new(&base) {
@@ -148,6 +165,67 @@ impl State {
                 Err(error) => Err(error.to_string()),
             };
             let _ = out.send(Reply::Open { destination: Destination::Main, serial, source, session: result });
+        });
+    }
+
+    /// A remote transfer may start only when its chosen computer can take the chat and names a repository.
+    fn handoff_computer_ready(&self) -> bool {
+        self.handoff.destination().is_some_and(|d| awui_view::handoff::continue_destinations(std::slice::from_ref(d))[0].blocked.is_none())
+            && !self.handoff.target_repo.text.as_str().trim().is_empty()
+    }
+
+    /// "Continue on…": list the linked computers this dialog can offer (read once per open).
+    pub(crate) fn open_continue_destinations(&mut self) {
+        if !self.handoff.computers_read {
+            let Some(session) = &self.session else { return };
+            let base = session.base.clone();
+            let source = session.chat_id.clone();
+            self.ops.spawn(move |out| {
+                let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.computers().map_err(|e| e.to_string()));
+                let _ = out.send(Reply::ContinueComputers { source, result });
+            });
+        }
+        // One first allowed computer, so the reveal shows a ready choice.
+        if self.handoff.computer.is_none() {
+            self.handoff.computer = awui_view::handoff::continue_destinations(&self.handoff.computers).into_iter().find(|choice| choice.blocked.is_none()).map(|choice| choice.id);
+            self.read_continue_catalog();
+        }
+    }
+
+    /// The chosen computer's catalogue: its folders as suggestions and its harnesses, one read per computer.
+    pub(crate) fn read_continue_catalog(&mut self) {
+        let Some(computer) = self.handoff.computer.clone() else { return };
+        if self.handoff_catalog_read_for.as_deref() == Some(computer.as_str()) { return; }
+        let Some(session) = &self.session else { return };
+        let base = session.base.clone();
+        let source = session.chat_id.clone();
+        let own = self.handoff.source.harness_id.clone();
+        self.handoff_catalog_read_for = Some(computer.clone());
+        self.handoff.remote_folders.clear();
+        self.handoff.target_repo.clear();
+        self.ops.spawn(move |out| {
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.remote_catalog(&computer).map_err(|e| e.to_string()));
+            let _ = out.send(Reply::ContinueCatalog { source, computer, result: result.map(move |catalog| { let _ = &own; catalog }) });
+        });
+    }
+
+    /// Bring a continued chat's work back as one ref; the local tree and index are never touched. The
+    /// request names the remote proxy chat; the reply is bound to the chat on screen that asked.
+    pub(crate) fn bring_back(&mut self) {
+        let Some(chat_id) = self.session.as_ref().map(|session| session.chat_id.clone()) else { return };
+        self.bring_back_chat(chat_id);
+    }
+
+    /// The same for the source chat's notice: its action names the continued chat's proxy id.
+    pub(crate) fn bring_back_chat(&mut self, remote: String) {
+        let Some(session) = &self.session else { return };
+        if self.bring_back_busy { return; }
+        let base = session.base.clone();
+        let source = session.chat_id.clone();
+        self.bring_back_busy = true;
+        self.ops.spawn(move |out| {
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.bring_back(&remote, &serde_json::json!({})).map_err(|e| e.to_string()));
+            let _ = out.send(Reply::BroughtBack { source, result });
         });
     }
     pub(crate) fn side_request(&mut self, request: SideRequest) {
@@ -282,6 +360,75 @@ impl State {
                 let limited = awui_view::handoff::limited_harness_names(&self.handoff.limits);
                 if let awui_view::handoff::WriterPlan::Writer { writer_name, note, .. } = awui_view::handoff::plan_writer(&self.handoff.source, &self.handoff.limits, &target.id, &target.display_name, None, limited.iter().any(|name| name == &target.display_name), &harnesses, true) {
                     self.handoff.writer_note = Some(note.map_or(writer_name, |note| note));
+                }
+            }
+            Reply::ContinueComputers { source, result } => {
+                if self.session.as_ref().is_none_or(|s| s.chat_id != source) { return; }
+                match result {
+                    Ok(answer) => {
+                        self.handoff.computers = answer.computers;
+                        self.handoff.computers_read = true;
+                        // Keep or pick one first allowed computer; its catalogue follows.
+                        let allowed = awui_view::handoff::continue_destinations(&self.handoff.computers).into_iter().find(|choice| choice.blocked.is_none()).map(|choice| choice.id);
+                        let changed = self.handoff.computer.as_ref().is_none_or(|current| self.handoff.computers.iter().all(|row| &row.id != current));
+                        if changed || self.handoff.computer.is_none() { self.handoff.computer = allowed.clone(); }
+                        self.handoff_catalog_read_for = None;
+                        self.read_continue_catalog();
+                    }
+                    Err(error) => self.handoff.error = Some(error),
+                }
+            }
+            Reply::ContinueCatalog { source, computer, result } => {
+                if self.session.as_ref().is_none_or(|s| s.chat_id != source) { return; }
+                if self.handoff.computer.as_deref() != Some(computer.as_str()) { return; }
+                match result {
+                    Ok(catalog) => {
+                        // The source harness first when the target runs it too; else its first available one.
+                        self.handoff.remote_harness = catalog.harnesses.iter().find(|h| h.id == self.handoff.source.harness_id && h.available).map(|h| h.id.clone())
+                            .or_else(|| catalog.harnesses.iter().find(|h| h.available).map(|h| h.id.clone()))
+                            .unwrap_or_else(|| self.handoff.source.harness_id.clone());
+                        if let Some(first) = catalog.folders.first() { self.handoff.target_repo = rune::TextEdit::new(&first.path); }
+                        self.handoff.remote_folders = catalog.folders;
+                    }
+                    Err(error) => self.handoff.error = Some(error),
+                }
+            }
+            Reply::Continued { source, result, .. } => {
+                if self.session.as_ref().is_none_or(|s| s.chat_id != source) { return; }
+                self.handoff.busy = false;
+                match result {
+                    Ok(made) => {
+                        self.handoff.open = false;
+                        self.handoff.computer = None;
+                        self.handoff.computers.clear();
+                        self.handoff.computers_read = false;
+                        self.handoff_catalog_read_for = None;
+                        self.handoff.target_repo = rune::TextEdit::new("");
+                        let base = self.session.as_ref().map(|s| s.base.clone()).unwrap_or_default();
+                        let opened = match serde_json::to_value(&made.snapshot) {
+                            Ok(snapshot) if snapshot.get("computer").is_some() => Session::from_remote(&base, &made.chat_id, snapshot),
+                            _ => Session::open(&base, &made.chat_id),
+                        };
+                        match opened {
+                            Ok(session) => {
+                                self.capture_tab_session();
+                                self.draft = rune::TextEdit::new("");
+                                self.adopt_native_session(session);
+                                self.open_row = self.rows.iter().position(|row| row.id == self.tab_lifecycle.current_id().unwrap_or_default());
+                                self.refresh_listing();
+                            }
+                            Err(error) => self.toasts.push("continue-open-failed", &error, crate::toasts::Kind::Danger, self.now),
+                        }
+                    }
+                    Err(error) => self.toasts.push("continue-failed", &error, crate::toasts::Kind::Danger, self.now),
+                }
+            }
+            Reply::BroughtBack { source, result } => {
+                if self.session.as_ref().is_none_or(|s| s.chat_id != source) { return; }
+                self.bring_back_busy = false;
+                match result {
+                    Ok(back) => self.toasts.push("brought-back", &awui_view::handoff::brought_back_text(&back.ref_, back.size), crate::toasts::Kind::Ok, self.now),
+                    Err(error) => self.toasts.push("bring-back-failed", &error, crate::toasts::Kind::Danger, self.now),
                 }
             }
             Reply::Points { chat_id, result } => {

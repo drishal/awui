@@ -744,6 +744,10 @@ struct State {
     review_refresh_rx: Option<std::sync::mpsc::Receiver<(String, Result<(Vec<awui_api::ReviewThread>, awui_view::review::OriginMarks), String>)>>,
     pub(crate) timeline: timeline_ui::Timeline,
     handoff: handoff_ui::Handoff,
+    /// The computer whose continue-on catalogue is already read (one read per computer), and
+    /// whether a bring-back is in flight.
+    pub(crate) handoff_catalog_read_for: Option<String>,
+    pub(crate) bring_back_busy: bool,
     handover: handoff_ui::Handover,
     ops: r2::Operations,
     harnesses: Vec<awui_api::HarnessStatus>,
@@ -1159,7 +1163,7 @@ impl State {
             term_rx: None,
             term_targets_rx: None,
             usage_rx: None,
-            side: Default::default(), sessions: Default::default(), timeline: Default::default(), handoff: Default::default(), handover: Default::default(), ops: Default::default(), harnesses: Vec::new(),
+            side: Default::default(), sessions: Default::default(), timeline: Default::default(), handoff: Default::default(), handoff_catalog_read_for: None, bring_back_busy: false, handover: Default::default(), ops: Default::default(), harnesses: Vec::new(),
             side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None, turn_retry_sent: None, opinions: Vec::new(), opinions_chat: None, opinions_version: 0, opinions_seen_at: 0.0, opinions_fetching: false, opinion_ask: None, pending_open_url: None, review_chat: None, review_signature: String::new(), review_marks: Default::default(), review_refresh_rx: None,
             file_open: None,
             main_width_for_panes: 0.0,
@@ -5158,6 +5162,41 @@ fn scene_handoff(s: &mut State) {
     s.handoff.source.harness_id = "fake".into();
     s.handoff.models = vec![serde_json::from_value(serde_json::json!({"key":"fake/cheap","provider":"fake","id":"cheap","name":"Fake cheap"})).expect("named model")];
 }
+
+/// The handoff dialog's continue-on reveal: a linked computer chosen, its repository named.
+/// CHAT-continue's still: the destination choice with one computer's card shown and the submit
+/// reading "Continue on…", so the dialog's two surfaces (local handoff, remote transfer) share one look.
+fn scene_handoff_continue(s: &mut State) {
+    scene_handoff(s);
+    let mut computers = fixture::computers();
+    // The still's transfer needs one computer whose grant to this one allows it: the online Laptop.
+    if let Some(first) = computers.computers.first_mut() { first.outbound_grant.level = awui_api::ComputerLevel::FullControl; }
+    s.handoff.computers = computers.computers;
+    s.handoff.computers_read = true;
+    // One first allowed computer (the online one whose outbound grant allows the transfer).
+    s.handoff.computer = awui_view::handoff::continue_destinations(&s.handoff.computers).into_iter().find(|choice| choice.blocked.is_none()).map(|choice| choice.id);
+    s.handoff.remote_harness = "fake".into();
+    s.handoff.remote_folders = vec![awui_api::RemoteProject { id: "w1".into(), name: "demo".into(), path: "/home/desk/demo".into() }];
+    s.handoff.target_repo = TextEdit::new("/home/desk/demo");
+    s.handoff_catalog_read_for = s.handoff.computer.clone();
+    s.handoff.how = "copy".into();
+}
+/// The source chat after a continue-on: its server notice names the linked computer and the worktree
+/// and offers "Bring back" and "Open" on the same row, below the settled turn.
+fn scene_continued_source(s: &mut State, light: bool) {
+    s.player.no_stream = true;
+    let snapshot = serde_json::json!({
+        "chatId": "chat-source", "sessionId": "fake:chat-source", "harnessId": "fake", "status": "idle",
+        "title": "Continue this on the laptop", "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"},
+        "capabilities": {}, "items": [
+            {"kind": "user", "id": "u1", "text": "first tool question", "at": 1000},
+            {"kind": "assistant", "id": "a1", "text": "Echo: first tool question", "thinking": "", "streaming": false, "at": 1200, "endedAt": 1400},
+            {"kind": "notice", "id": "n-continue", "level": "info", "text": "Continued on Laptop · work in /home/desk/demo/.awui/worktrees/continue-abc", "chatId": "r-desk1234-remote", "action": {"kind": "bring-back"}, "ambient": true, "at": 2000}
+        ], "pending": []});
+    s.load_record(&snapshot.to_string());
+    s.session = Some(session::Session::recorded("http://127.0.0.1:9", "chat-source", snapshot));
+    s.set_scheme(light);
+}
 /// Classic harness marker plus the native inline filter, server-fed Fake B identity.
 /// CHAT-03's still: one chat holding every message-action form at once — a quoted prompt with a
 /// link and the agent source badge, an emoji reaction, a stopped answer, and a final errored
@@ -6598,6 +6637,10 @@ fn main() {
                 rune::scene_hover("answer-actions");
             }),
             ("r2-handoff", scene_handoff),
+            ("r2-handoff-continue", scene_handoff_continue),
+            ("r2-handoff-continue-light", |s| { scene_handoff_continue(s); s.set_scheme(true); }),
+            ("r2-continued-source", |s| scene_continued_source(s, false)),
+            ("r2-continued-source-light", |s| scene_continued_source(s, true)),
             ("r2-restore", scene_restore),
             ("r2-handover", scene_handover),
             ("r2-question", scene_question),

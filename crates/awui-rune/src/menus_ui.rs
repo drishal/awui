@@ -216,6 +216,10 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
             m = m.child(tool_item(t, "more-timeline", icons::CLOCK, "File timeline", |s| s.open_file_timeline(false)));
             m = m.child(tool_item(t, "more-share", icons::LINK, "Share as guest link", crate::guest_ui::open));
             m = m.child(tool_item(t, "more-handoff", icons::SWAP, "Hand off", |s| s.open_handoff_menu()));
+            // A chat continued on a linked computer: its work comes back as one ref, never a checkout.
+            if s.session.as_ref().is_some_and(|session| session.value["chatId"].as_str().is_some_and(|id| id.starts_with("r-")) && session.value["computer"].is_object()) {
+                m = m.child(tool_item(t, "more-bring-back", icons::LINK, awui_view::handoff::BRING_BACK, |s| s.bring_back()));
+            }
         }
         if s.session.as_ref().is_some_and(|session| session.value["capabilities"]["supportsResumeCommand"].as_bool().unwrap_or(false)) {
             m = m.child(tool_item(t, "more-hand-terminal", icons::TERMINAL, "Continue in terminal", |s| s.hand_to_terminal()));

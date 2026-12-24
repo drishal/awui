@@ -38,6 +38,15 @@ pub(super) fn process_card(s: &State, t: &Turn, p: &Process) -> El {
     if p.steps.iter().any(|step| matches!(step, Step::Reply { .. })) {
         return segmented_card(s, t, p);
     }
+    // A settled stretch with no call and no head word (the notice a handoff or a continue-on left
+    // after the answer) stands as its rows, unfolded (`Conversation.tsx` `process-inline`).
+    if !p.live && p.label.is_empty() && !p.steps.iter().any(|step| matches!(step, Step::Tool(_) | Step::Agents { .. })) {
+        let mut plain = col().key(format!("proc-{}", p.id)).w_full().growth(crate::fold_give::growth(s));
+        for (i, step) in p.steps.iter().enumerate() {
+            plain = plain.child(crate::fold_give::riding(s, step_row(s, t, p, i, step, false)));
+        }
+        return plain;
+    }
     let key = format!("proc-{}", p.id);
     let open = fold_open(s, &key, p.live);
     fold_card(s, t, &key, &p.label, &p.steps, p, open, None)
