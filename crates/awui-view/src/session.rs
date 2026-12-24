@@ -355,7 +355,13 @@ pub enum Answer {
 /// context history and disposal are ruled there, so a live session is never older than its own stream.
 pub fn apply(value: &mut Value, event: &ChatEvent) -> bool {
     let Ok(wire) = serde_json::to_value(event) else { return false };
-    awui_api::state::apply(value, &wire)
+    apply_wire(value, &wire)
+}
+
+/// Fold an event that is already wire JSON, as a transport that kept its frame and an in-process
+/// caller that built the record as a Value have it: no `ChatEvent` round trip re-encodes it.
+pub fn apply_wire(value: &mut Value, event: &Value) -> bool {
+    awui_api::state::apply(value, event)
 }
 
 /// Replace the whole chat, including `computer` and `link` in the snapshot's extension fields.
@@ -438,6 +444,18 @@ mod tests {
         let mut value = json!({"type":kind});
         value.as_object_mut().unwrap().extend(data.as_object().unwrap().clone());
         ev(value)
+    }
+
+    #[test]
+    fn wire_and_typed_events_fold_alike() {
+        let event = json!({"type": "delta", "itemId": "a1", "field": "text", "append": "llo"});
+        let mut typed = json!({"items": [{"id": "a1", "kind": "assistant", "text": "He", "thinking": "", "streaming": true}]});
+        let mut wire = typed.clone();
+        assert_eq!(apply(&mut typed, &ev(event.clone())), apply_wire(&mut wire, &event));
+        assert_eq!(typed, wire);
+        assert_eq!(wire["items"][0]["text"], "Hello");
+        assert!(apply_wire(&mut wire, &event), "a repeated delta still changes the record");
+        assert_eq!(wire["items"][0]["text"], "Hellollo");
     }
 
     #[test]
