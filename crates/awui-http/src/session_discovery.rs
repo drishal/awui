@@ -23,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
-use awui_core::chat_search::{query_words, search_entries, session_hits, MAX_RESULTS};
+use awui_core::chat_search::{query_words, search_entries, session_hits, SearchEntry, MAX_RESULTS};
 use awui_core::workspaces::WorkspaceInfo;
 use awui_harness::chats::Chat;
 use awui_harness::types::Adapter;
@@ -439,37 +439,81 @@ fn apply_live_summary(value: &mut Value, chat: &Arc<Chat>) {
     }
 }
 
+/// A saved session's searchable text, kept under the version (`updatedAt`) it was read at, as the
+/// reference's searcher does: the text is what a search needs, a small part of a parsed transcript.
+#[derive(Default)]
+pub struct SearchTexts(std::sync::Mutex<HashMap<String, SearchText>>);
+
+#[derive(Clone)]
+struct SearchText {
+    version: String,
+    entries: Arc<Vec<SearchEntry>>,
+    model: Option<String>,
+    size: usize,
+    stored: u64,
+}
+
+const SEARCH_TEXT_BYTES: usize = 60_000_000;
+const SEARCH_TEXT_SESSIONS: usize = 5000;
+
+impl SearchTexts {
+    fn get(&self, id: &str, version: &str) -> Option<SearchText> {
+        self.0.lock().ok()?.get(id).filter(|text| text.version == version).cloned()
+    }
+
+    fn put(&self, id: &str, version: String, entries: Arc<Vec<SearchEntry>>, model: Option<String>) {
+        let Ok(mut held) = self.0.lock() else { return };
+        let stored = held.values().map(|text| text.stored + 1).max().unwrap_or(0);
+        let size = entries.iter().map(|entry| entry.text.len()).sum();
+        held.insert(id.to_string(), SearchText { version, entries, model, size, stored });
+        let mut total: usize = held.values().map(|text| text.size).sum();
+        while held.len() > 1 && (held.len() > SEARCH_TEXT_SESSIONS || total > SEARCH_TEXT_BYTES) {
+            let Some(oldest) = held.iter().min_by_key(|(_, text)| text.stored).map(|(id, _)| id.clone()) else { break };
+            total -= held.remove(&oldest).map_or(0, |text| text.size);
+        }
+    }
+}
+
 /// Read one target's searchable entries and the model its transcript names. A live chat is
 /// read from memory; a saved one from the adapter's own store on a blocking worker. `None`
 /// entries mean there was no reader (or it failed); the title is still searchable.
-async fn entries_of(row: &SessionRowView) -> (Option<Vec<awui_core::chat_search::SearchEntry>>, Option<String>, bool) {
+async fn entries_of(texts: &SearchTexts, row: &SessionRowView) -> (Option<Arc<Vec<SearchEntry>>>, Option<String>, bool) {
     if let Some(chat) = &row.live {
         let mut model = None;
         let entries = chat.with_items(|items| {
             model = assistant_model(items);
             search_entries(items)
         });
-        return (Some(entries), model, false);
+        return (Some(Arc::new(entries)), model, false);
     }
     let Some(adapter) = row.adapter.clone().filter(|_| !row.unreadable) else {
         return (None, None, false);
     };
     let cwd = PathBuf::from(&row.cwd);
     let native_id = row.native_id.clone();
+    // A session with no known time has no version to keep its text under.
+    let version = row.value["updatedAt"].as_str().map(str::to_string);
+    if let Some(text) = version.as_deref().and_then(|version| texts.get(&row.id, version)) {
+        return (Some(text.entries), text.model, false);
+    }
     // The cached transcript is shared; the search only borrows it and never deep-clones.
     match tokio::task::spawn_blocking(move || adapter.search_shared(&cwd, &native_id)).await {
         Ok(Some(items)) => {
             let model = assistant_model(&items);
-            (Some(search_entries(&items)), model, false)
+            let entries = Arc::new(search_entries(&items));
+            // A read that failed looks like an empty session, so nothing is kept for one.
+            if let Some(version) = version.filter(|_| !items.is_empty()) {
+                texts.put(&row.id, version, entries.clone(), model.clone());
+            }
+            (Some(entries), model, false)
         }
-        Ok(None) => (Some(Vec::new()), None, false),
+        Ok(None) => (Some(Arc::default()), None, false),
         Err(_) => (None, None, true),
     }
 }
 
-/// The reference's `ChatSearcher::search`, minus its cross-request cache: every request reads
-/// what it needs and keeps the same bounds, ordering, counts and honest content claims.
-async fn search_rows(rows: &[SessionRowView], workspaces: &[WorkspaceInfo], query: &str) -> Value {
+/// The reference's `ChatSearcher::search`: every request reads what `texts` does not hold and keeps the same bounds, ordering, counts and honest content claims.
+async fn search_rows(texts: &SearchTexts, rows: &[SessionRowView], workspaces: &[WorkspaceInfo], query: &str) -> Value {
     let metadata = query.starts_with(METADATA_QUERY);
     let words_query = if metadata { &query[METADATA_QUERY.len()..] } else { query };
     let words = query_words(words_query);
@@ -493,7 +537,7 @@ async fn search_rows(rows: &[SessionRowView], workspaces: &[WorkspaceInfo], quer
         let (entries, model, read_failed) = if hit_without_content {
             (None, None, false)
         } else {
-            entries_of(row).await
+            entries_of(texts, row).await
         };
         if read_failed {
             failed += 1;
@@ -502,7 +546,7 @@ async fn search_rows(rows: &[SessionRowView], workspaces: &[WorkspaceInfo], quer
         let hits = if metadata && words_query.trim().is_empty() {
             vec![json!({ "kind": "title", "turn": null, "snippet": summary, "ranges": [] })]
         } else {
-            session_hits(&summary, entries.as_deref().unwrap_or(&[]), &words)
+            session_hits(&summary, entries.as_ref().map_or(&[], |entries| entries.as_slice()), &words)
         };
         if hits.is_empty() {
             continue;
@@ -662,7 +706,7 @@ pub async fn sessions_search(State(state): State<AppState>, req: Request) -> Res
         .into_iter()
         .filter(|row| harness.as_deref().is_none_or(|harness| row.harness_id == harness))
         .collect();
-    Json(search_rows(&targets, &projects, &q).await).into_response()
+    Json(search_rows(state.search_texts(), &targets, &projects, &q).await).into_response()
 }
 
 /// `GET /api/sessions/browse?q=&harnessId=&workspaceId=&status=&age=`: native rows and their
@@ -714,7 +758,7 @@ pub async fn sessions_browse(State(state): State<AppState>, req: Request) -> Res
         .filter(|row| status.as_deref().is_none_or(|status| keep_status(&row.value, status, now)))
         .filter(|row| age.as_deref().is_none_or(|age| keep_age(&row.value, age, now, today)))
         .collect();
-    Json(search_rows(&targets, &projects, &format!("{METADATA_QUERY}{q}")).await).into_response()
+    Json(search_rows(state.search_texts(), &targets, &projects, &format!("{METADATA_QUERY}{q}")).await).into_response()
 }
 
 fn keep_status(session: &Value, status: &str, now: i64) -> bool {

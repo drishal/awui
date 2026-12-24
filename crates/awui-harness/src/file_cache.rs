@@ -13,8 +13,28 @@ struct Entry<V> {
     path: PathBuf,
     tag: String,
     stamp: Stamp,
-    bytes: usize,
+    weight: Weight,
     value: Arc<V>,
+}
+
+/// What a kept value costs, and the pictures it refers to: the image store is bounded too, so a
+/// transcript whose pictures have left it is read again, which stores them again.
+#[derive(Default)]
+pub struct Weight {
+    bytes: usize,
+    images: Vec<String>,
+}
+
+impl From<usize> for Weight {
+    fn from(bytes: usize) -> Self { Self { bytes, images: Vec::new() } }
+}
+
+impl Weight {
+    pub fn of_items(items: &[serde_json::Value], beside: usize) -> Self {
+        let mut images = Vec::new();
+        for item in items { crate::transcript_cache::image_ids(item, &mut images); }
+        Self { bytes: approx_items_bytes(items) + beside, images }
+    }
 }
 
 /// A least-recently-used cache of values of one type, evicted past a count and a byte cap.
@@ -29,63 +49,49 @@ impl<V> VersionedCache<V> {
         Self { entries: Mutex::new(Vec::new()), max_entries, max_bytes }
     }
 
-    /// The newest value stored for a path and tag, regardless of the current file stamp: for a
-    /// caller that checks its own stamp (e.g. a SQLite store with a WAL sidecar).
-    pub fn peek(&self, path: &Path, tag: &str) -> Option<Arc<V>> {
+    /// The value kept for a path and tag under exactly this stamp, or None on any miss.
+    fn under(&self, path: &Path, tag: &str, at_stamp: Stamp) -> Option<Arc<V>> {
         let mut held = self.entries.lock().ok()?;
-        let at = held.iter().position(|entry| entry.path == path && entry.tag == tag)?;
+        let at = held.iter().position(|entry| entry.path == path && entry.tag == tag && entry.stamp == at_stamp)?;
         let entry = held.remove(at);
+        if !awui_core::image_store::still_stored(&entry.weight.images) { return None; }
         let value = entry.value.clone();
         held.push(entry);
         Some(value)
     }
 
     /// The cached value for an unchanged file and tag, or None on any miss.
-    pub fn get(&self, path: &Path, tag: &str) -> Option<Arc<V>> {
-        let (size, mtime_ns) = stamp(path)?;
-        let mut held = self.entries.lock().ok()?;
-        let at = held.iter().position(|entry| entry.path == path && entry.tag == tag && entry.stamp == (size, mtime_ns))?;
-        let entry = held.remove(at);
-        let value = entry.value.clone();
-        held.push(entry);
-        Some(value)
-    }
+    pub fn get(&self, path: &Path, tag: &str) -> Option<Arc<V>> { self.under(path, tag, stamp(path)?) }
 
     /// Store a value under the stamp taken before it was read. Over either cap, the coldest
     /// entries are evicted first.
-    pub fn put(&self, path: &Path, tag: &str, stamp: Stamp, bytes: usize, value: Arc<V>) {
-        if bytes > self.max_bytes { return; }
+    pub fn put(&self, path: &Path, tag: &str, stamp: Stamp, weight: impl Into<Weight>, value: Arc<V>) {
+        let weight = weight.into();
+        if weight.bytes > self.max_bytes { return; }
         let Ok(mut held) = self.entries.lock() else { return };
         held.retain(|entry| !(entry.path == path && entry.tag == tag));
-        held.push(Entry { path: path.to_path_buf(), tag: tag.to_string(), stamp, bytes, value });
-        let mut total: usize = held.iter().map(|entry| entry.bytes).sum();
+        held.push(Entry { path: path.to_path_buf(), tag: tag.to_string(), stamp, weight, value });
+        let mut total: usize = held.iter().map(|entry| entry.weight.bytes).sum();
         while held.len() > self.max_entries || total > self.max_bytes {
             let evicted = held.remove(0);
-            total -= evicted.bytes;
+            total -= evicted.weight.bytes;
         }
     }
 }
 
 /// Cache `path`'s value under `tag`, building it on a miss. The stamp is taken before the
 /// build, so a file that grows while it is read misses next time.
-pub fn cached<V>(cache: &VersionedCache<V>, path: &Path, tag: &str, build: impl FnOnce() -> Option<(V, usize)>) -> Option<Arc<V>> {
+pub fn cached<V, W: Into<Weight>>(cache: &VersionedCache<V>, path: &Path, tag: &str, build: impl FnOnce() -> Option<(V, W)>) -> Option<Arc<V>> {
     let before = stamp(path)?;
     cached_with_stamp(cache, path, tag, before, build)
 }
 
 /// The same, under a caller-taken stamp (e.g. a SQLite store whose sidecar WAL changed).
-pub fn cached_with_stamp<V>(cache: &VersionedCache<V>, path: &Path, tag: &str, before: Stamp, build: impl FnOnce() -> Option<(V, usize)>) -> Option<Arc<V>> {
-    let mut held = cache.entries.lock().ok()?;
-    if let Some(at) = held.iter().position(|entry| entry.path == path && entry.tag == tag && entry.stamp == before) {
-        let entry = held.remove(at);
-        let value = entry.value.clone();
-        held.push(entry);
-        return Some(value);
-    }
-    drop(held);
-    let (value, bytes) = build()?;
+pub fn cached_with_stamp<V, W: Into<Weight>>(cache: &VersionedCache<V>, path: &Path, tag: &str, before: Stamp, build: impl FnOnce() -> Option<(V, W)>) -> Option<Arc<V>> {
+    if let Some(value) = cache.under(path, tag, before) { return Some(value); }
+    let (value, weight) = build()?;
     let value = Arc::new(value);
-    cache.put(path, tag, before, bytes, value.clone());
+    cache.put(path, tag, before, weight, value.clone());
     Some(value)
 }
 
@@ -101,14 +107,10 @@ pub fn db_stamp(file: &Path) -> Option<Stamp> {
     Some(combined)
 }
 
-fn usage() -> &'static VersionedCache<Vec<crate::types::UsageEntry>> {
+/// Every harness's usage calls, kept by file stamp.
+pub fn usage() -> &'static VersionedCache<Vec<crate::types::UsageEntry>> {
     static CACHE: OnceLock<VersionedCache<Vec<crate::types::UsageEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| VersionedCache::new(1024, 16 * 1024 * 1024))
-}
-
-fn history() -> &'static VersionedCache<Vec<serde_json::Value>> {
-    static CACHE: OnceLock<VersionedCache<Vec<serde_json::Value>>> = OnceLock::new();
-    CACHE.get_or_init(|| VersionedCache::new(256, 64 * 1024 * 1024))
 }
 
 /// A session's usage calls from the shared bounded cache, keyed by file stamp and project tag.
@@ -118,15 +120,6 @@ pub fn usage_get(path: &Path, tag: &str) -> Option<Arc<Vec<crate::types::UsageEn
 
 pub fn usage_put(path: &Path, tag: &str, before: Stamp, bytes: usize, value: Arc<Vec<crate::types::UsageEntry>>) {
     usage().put(path, tag, before, bytes, value);
-}
-
-/// A session's transcript from the shared bounded cache for harnesses outside the Pi/Claude reader.
-pub fn history_get(path: &Path, tag: &str) -> Option<Arc<Vec<serde_json::Value>>> {
-    history().get(path, tag)
-}
-
-pub fn history_put(path: &Path, tag: &str, before: Stamp, bytes: usize, value: Arc<Vec<serde_json::Value>>) {
-    history().put(path, tag, before, bytes, value);
 }
 
 /// An approximate byte size of a JSON value, without serializing it, so a cache bound is cheap.
@@ -151,6 +144,24 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_transcript_whose_picture_left_the_image_store_is_read_again() {
+        let file = std::env::temp_dir().join(format!("awui-file-cache-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::write(&file, "one").unwrap();
+        let cache: VersionedCache<Vec<serde_json::Value>> = VersionedCache::new(4, 1024);
+        let mut reads = 0;
+        for _ in 0..2 {
+            cached(&cache, &file, "tag", || {
+                reads += 1;
+                let items = vec![json!({"kind":"user","images":[{"id":"never-stored","mimeType":"image/png"}]})];
+                let weight = Weight::of_items(&items, 0);
+                Some((items, weight))
+            }).unwrap();
+        }
+        assert_eq!(reads, 2);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
     fn a_changed_file_is_read_again_and_the_cache_stays_bounded() {
         let directory = std::env::temp_dir().join(format!("awui-file-cache-{}-{}", std::process::id(), rand::random::<u64>()));
         std::fs::create_dir_all(&directory).unwrap();
@@ -158,7 +169,7 @@ mod tests {
         std::fs::write(&file, "one").unwrap();
         let cache: VersionedCache<Vec<serde_json::Value>> = VersionedCache::new(2, 1024);
         let first = cached(&cache, &file, "tag", || Some((vec![json!({"one": 1})], 8))).unwrap();
-        let second = cached(&cache, &file, "tag", || panic!("an unchanged file must hit the cache")).unwrap();
+        let second = cached::<_, usize>(&cache, &file, "tag", || panic!("an unchanged file must hit the cache")).unwrap();
         assert!(Arc::ptr_eq(&first, &second), "a hit shares the cached value");
         std::fs::write(&file, "one, but longer").unwrap();
         let third = cached(&cache, &file, "tag", || Some((vec![json!({"two": 2})], 8))).unwrap();

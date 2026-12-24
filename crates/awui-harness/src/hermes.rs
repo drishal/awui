@@ -1850,48 +1850,9 @@ pub struct HermesAdapter {
     attach_support: Mutex<Option<bool>>,
     /// The prompts each session's page was last given, which its chat's edits are counted from.
     shown: Arc<Mutex<HashMap<String, Vec<ShownPrompt>>>>,
-    /// Bounded cache of stored transcripts and usage, keyed on the SQLite store stamp.
-    parsed_cache: Mutex<crate::file_cache::VersionedCache<HermesCached>>,
 }
 
 impl HermesAdapter {
-    /// Whether a running gateway serves this home (without waiting for a history call).
-    fn gateway_available(&self, _native_id: &str) -> bool {
-        if self.direct { return false }
-        let home = self.home();
-        self.endpoint(&home, false).is_some()
-    }
-
-    /// Remember one stored transcript (and optionally its usage) under the store stamp.
-    fn remember_parsed(&self, file: &Path, tag: &str, before: (u64, i128), items: std::sync::Arc<Vec<Value>>, usage: Option<std::sync::Arc<Vec<UsageEntry>>>) {
-        let Ok(cache) = self.parsed_cache.lock() else { return };
-        let existing_usage = cache.peek(file, tag).map(|hit| hit.usage.clone());
-        let usage = usage.or(existing_usage).unwrap_or_else(|| std::sync::Arc::new(Vec::new()));
-        let bytes = crate::file_cache::approx_items_bytes(&items) + usage.len() * 128 + 64;
-        cache.put(file, tag, before, bytes, std::sync::Arc::new(HermesCached { before, items, usage }));
-    }
-
-    /// The stored transcript for one session, shared from the cache keyed on the store's stamp.
-    fn stored_transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> {
-        let file = self.home().join("state.db");
-        let tag = format!("{}|{}", cwd.to_string_lossy(), native_id);
-        let before = crate::file_cache::db_stamp(&file);
-        if let Some(before) = before
-            && let Ok(cache) = self.parsed_cache.lock()
-            && let Some(hit) = cache.peek(&file, &tag)
-            && hit.before == before
-        {
-            return Some(hit.items.clone());
-        }
-        if !self.stored_here(cwd, native_id) { return Some(std::sync::Arc::new(Vec::new())); }
-        let messages = self.stored_messages(cwd, native_id)?;
-        let items = std::sync::Arc::new(transcript_items(&messages));
-        if let Some(before) = before {
-            self.remember_parsed(&file, &tag, before, items.clone(), None);
-        }
-        Some(items)
-    }
-
     /// The launcher `hermes`, with the stdio child `python -m tui_gateway.entry`.
     pub fn new() -> HermesAdapter {
         let program = std::env::var("HERMES_PYTHON").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "python3".to_string());
@@ -1911,7 +1872,6 @@ impl HermesAdapter {
             verdict: Arc::new(Mutex::new(None)),
             attach_support: Mutex::new(None),
             shown: Arc::default(),
-            parsed_cache: Mutex::new(crate::file_cache::VersionedCache::new(512, 64 * 1024 * 1024)),
         }
     }
 
@@ -2107,7 +2067,6 @@ impl HermesAdapter {
             verdict: self.verdict.clone(),
             attach_support: Mutex::new(None),
             shown: self.shown.clone(),
-            parsed_cache: Mutex::new(crate::file_cache::VersionedCache::new(1, 1)),
         })
     }
 
@@ -2315,29 +2274,19 @@ impl Adapter for HermesAdapter {
 
     /// Hermes's own transcript when its gateway is up; else what the store's rows say on their own.
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
-        self.transcript_shared(cwd, native_id).map(|items| (*items).clone()).unwrap_or_default()
-    }
-    /// The transcript shared from a cache keyed on the store's stamp; the gateway read is not
-    /// cached (it reflects a live process), the stored rows are.
-    fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> {
-        if !self.direct && self.gateway_available(native_id) {
-            // The gateway finds a session by id alone, so the folder is checked here.
-            if !self.stored_here(cwd, native_id) { return Some(std::sync::Arc::new(Vec::new())); }
-            if let Some(mut messages) = self.gateway_messages(native_id) {
-                self.fill_outputs(native_id, &mut messages);
-                if let Ok(mut shown) = self.shown.lock() { shown.insert(native_id.to_string(), shown_prompts(&messages)); }
-                return Some(std::sync::Arc::new(transcript_items(&messages)));
-            }
-        }
-        self.stored_transcript_shared(cwd, native_id)
+        // The gateway finds a session by id alone, so the folder is checked here.
+        if !self.stored_here(cwd, native_id) { return Vec::new() }
+        let messages = match self.gateway_messages(native_id) {
+            Some(mut messages) => { self.fill_outputs(native_id, &mut messages); messages }
+            None => self.stored_messages(cwd, native_id).unwrap_or_default(),
+        };
+        if let Ok(mut shown) = self.shown.lock() { shown.insert(native_id.to_string(), shown_prompts(&messages)); }
+        transcript_items(&messages)
     }
 
     /// Every saved chat is read for a search, so it takes the store's rows and never dials for each.
     fn search_history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
-        self.search_shared(cwd, native_id).map(|items| (*items).clone()).unwrap_or_default()
-    }
-    fn search_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> {
-        self.stored_transcript_shared(cwd, native_id)
+        self.stored_messages(cwd, native_id).map(|messages| transcript_items(&messages)).unwrap_or_default()
     }
 
     fn stored_title(&self, _cwd: &Path, native_id: &str) -> Option<String> {
@@ -2346,25 +2295,15 @@ impl Adapter for HermesAdapter {
     }
 
     fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<UsageEntry> {
+        // Every session shares one database, so the stamp says only that nothing in it changed. That is enough for a
+        // usage report, which reads them all at once.
         let file = self.home().join("state.db");
-        let tag = format!("usage|{}|{}", cwd.to_string_lossy(), native_id);
-        let before = crate::file_cache::db_stamp(&file);
-        if let Some(before) = before
-            && let Ok(cache) = self.parsed_cache.lock()
-            && let Some(hit) = cache.peek(&file, &tag)
-            && hit.before == before
-        {
-            return (*hit.usage).clone();
-        }
-        let usage = self.stored_usage(cwd, native_id).unwrap_or_default();
-        if let Some(before) = before {
-            let usage = std::sync::Arc::new(usage.clone());
-            let bytes = usage.len() * 128 + 16;
-            if let Ok(cache) = self.parsed_cache.lock() {
-                cache.put(&file, &tag, before, bytes, std::sync::Arc::new(HermesCached { before, items: std::sync::Arc::new(Vec::new()), usage }));
-            }
-        }
-        usage
+        let Some(before) = crate::file_cache::db_stamp(&file) else { return Vec::new() };
+        crate::file_cache::cached_with_stamp(crate::file_cache::usage(), &file, &format!("{}|{native_id}", cwd.display()), before, || {
+            let usage = self.stored_usage(cwd, native_id)?;
+            let bytes = usage.len() * 128;
+            Some((usage, bytes))
+        }).map(|usage| (*usage).clone()).unwrap_or_default()
     }
 
     fn native_usage_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> {
@@ -2615,13 +2554,6 @@ impl HermesAdapter {
         }
         Some(entries)
     }
-}
-
-/// One Hermes session's cached transcript and usage, under the SQLite store stamp.
-struct HermesCached {
-    before: (u64, i128),
-    items: std::sync::Arc<Vec<Value>>,
-    usage: std::sync::Arc<Vec<UsageEntry>>,
 }
 
 fn escape(text: &str) -> String {

@@ -1126,7 +1126,7 @@ impl Adapter for ClaudeAdapter {
         }
         let meta_cwd = meta.cwd.clone();
         let items = std::sync::Arc::new(items);
-        if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, (*items).clone(), meta_cwd); }
+        if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, items.clone(), meta_cwd); }
         Some(items)
     }
     fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> {

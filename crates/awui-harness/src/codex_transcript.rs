@@ -524,15 +524,15 @@ struct CachedRollout {
 
 fn rollout_cache() -> &'static crate::file_cache::VersionedCache<CachedRollout> {
     static CACHE: std::sync::OnceLock<crate::file_cache::VersionedCache<CachedRollout>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(256, 64 * 1024 * 1024))
+    CACHE.get_or_init(|| crate::file_cache::VersionedCache::new(64, 16 * 1024 * 1024))
 }
 
 fn cached_rollout(file: &Path, cwd: &Path) -> Option<std::sync::Arc<CachedRollout>> {
     let tag = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().to_string();
     crate::file_cache::cached(rollout_cache(), file, &tag, || {
         let (meta, items, usage) = read_rollout(file, cwd)?;
-        let bytes = crate::file_cache::approx_items_bytes(&items) + usage.len() * 128;
-        Some((CachedRollout { meta, items: std::sync::Arc::new(items), usage: std::sync::Arc::new(usage) }, bytes))
+        let weight = crate::file_cache::Weight::of_items(&items, usage.len() * 128);
+        Some((CachedRollout { meta, items: std::sync::Arc::new(items), usage: std::sync::Arc::new(usage) }, weight))
     })
 }
 

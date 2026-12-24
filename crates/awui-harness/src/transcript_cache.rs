@@ -1,9 +1,8 @@
 //! A bounded in-memory cache of parsed transcripts, keyed by file path, size and mtime.
 //!
 //! Hover preview then open, or reopening a saved session, used to parse the same file
-//! again each time, and a search over a large store read each file again. The cache holds at
-//! most 512 transcripts and about 128 MiB of serialized items; a changed file (size or mtime)
-//! misses and re-parses. It is a
+//! again each time. The cache holds at most sixty-four transcripts and about 32 MiB of
+//! serialized items; a changed file (size or mtime) misses and re-parses. It is a
 //! process-local speed layer only: the harness file stays the record, and a miss is
 //! always a fresh read of it.
 use std::path::{Path, PathBuf};
@@ -12,8 +11,8 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
-const MAX_ENTRIES: usize = 512;
-const MAX_BYTES: usize = 128 * 1024 * 1024;
+const MAX_ENTRIES: usize = 64;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 struct Entry {
     path: PathBuf,
@@ -39,7 +38,7 @@ pub struct CachedTranscript {
 pub type Stamp = (u64, i128);
 
 /// The ids of every picture reference (`{id, mimeType}`) inside the items.
-fn image_ids(value: &Value, into: &mut Vec<String>) {
+pub(crate) fn image_ids(value: &Value, into: &mut Vec<String>) {
     match value {
         Value::Array(items) => for item in items { image_ids(item, into); },
         Value::Object(fields) => {
@@ -85,16 +84,16 @@ impl TranscriptCache {
 
     /// Store a transcript under the stamp taken before it was read. An item set over the byte
     /// cap is never stored; storing past either cap evicts the coldest entries first.
-    pub fn put(&self, file: &Path, (size, mtime_ns): Stamp, items: Vec<Value>, meta_cwd: Option<String>) {
+    pub fn put(&self, file: &Path, (size, mtime_ns): Stamp, items: Arc<Vec<Value>>, meta_cwd: Option<String>) {
         // Approximate the serialized size without serializing the whole tree: a hit must not pay
         // a full JSON encode just to keep the byte bound.
         let bytes = 2 + items.iter().map(crate::file_cache::approx_bytes).sum::<usize>();
         if bytes > MAX_BYTES { return; }
         let mut images = Vec::new();
-        for item in &items { image_ids(item, &mut images); }
+        for item in items.iter() { image_ids(item, &mut images); }
         let Ok(mut held) = self.entries.lock() else { return };
         held.retain(|entry| entry.path != file);
-        held.push(Entry { path: file.to_path_buf(), size, mtime_ns, bytes, items: Arc::new(items), images, meta_cwd });
+        held.push(Entry { path: file.to_path_buf(), size, mtime_ns, bytes, items, images, meta_cwd });
         let mut total: usize = held.iter().map(|entry| entry.bytes).sum();
         while held.len() > MAX_ENTRIES || total > MAX_BYTES {
             let evicted = held.remove(0);
@@ -114,7 +113,7 @@ pub fn get(file: &Path) -> Option<CachedTranscript> {
 }
 
 /// Store a transcript in the shared cache under the stamp taken before it was read.
-pub fn put(file: &Path, stamp: Stamp, items: Vec<Value>, meta_cwd: Option<String>) {
+pub fn put(file: &Path, stamp: Stamp, items: Arc<Vec<Value>>, meta_cwd: Option<String>) {
     global().put(file, stamp, items, meta_cwd);
 }
 
@@ -135,7 +134,7 @@ mod tests {
     fn a_hit_needs_the_same_size_and_mtime() {
         let cache = TranscriptCache::new();
         let file = scratch("a.jsonl", "one");
-        cache.put(&file, stamp(&file).unwrap(), vec![json!({"kind": "user", "text": "one"})], Some("/w".to_string()));
+        cache.put(&file, stamp(&file).unwrap(), Arc::new(vec![json!({"kind": "user", "text": "one"})]), Some("/w".to_string()));
         let hit = cache.get(&file).expect("the stored stamp hits");
         assert_eq!(hit.items[0]["text"], "one");
         assert_eq!(hit.meta_cwd.as_deref(), Some("/w"));
@@ -147,7 +146,7 @@ mod tests {
     fn a_hit_shares_the_cached_items_and_an_edited_file_is_parsed_again() {
         let cache = TranscriptCache::new();
         let file = scratch("shared.jsonl", "one");
-        cache.put(&file, stamp(&file).unwrap(), vec![json!({"kind": "user", "text": "one"})], None);
+        cache.put(&file, stamp(&file).unwrap(), Arc::new(vec![json!({"kind": "user", "text": "one"})]), None);
         let first = cache.get(&file).expect("stored stamp hits");
         let second = cache.get(&file).expect("second hit");
         assert!(Arc::ptr_eq(&first.items, &second.items), "a hit shares the item list, never deep-clones it");
@@ -161,7 +160,7 @@ mod tests {
         let file = scratch("grew.jsonl", "one");
         let before = stamp(&file).unwrap();
         std::fs::write(&file, "one\ntwo").unwrap();
-        cache.put(&file, before, vec![json!("one")], None);
+        cache.put(&file, before, Arc::new(vec![json!("one")]), None);
         assert!(cache.get(&file).is_none(), "the short transcript is not the grown file's");
     }
 
@@ -170,10 +169,10 @@ mod tests {
         let cache = TranscriptCache::new();
         let file = scratch("picture.jsonl", "x");
         let kept = awui_core::image_store::remember_image("image/png", "aGVsZCBwaWN0dXJl").unwrap();
-        cache.put(&file, stamp(&file).unwrap(), vec![json!({"kind": "user", "images": [kept]})], None);
+        cache.put(&file, stamp(&file).unwrap(), Arc::new(vec![json!({"kind": "user", "images": [kept]})]), None);
         assert!(cache.get(&file).is_some(), "the picture can still be served");
         let gone = json!({"id": "0".repeat(32), "mimeType": "image/png"});
-        cache.put(&file, stamp(&file).unwrap(), vec![json!({"kind": "user", "images": [gone]})], None);
+        cache.put(&file, stamp(&file).unwrap(), Arc::new(vec![json!({"kind": "user", "images": [gone]})]), None);
         assert!(cache.get(&file).is_none(), "an evicted picture means a fresh read, which stores it again");
     }
 
@@ -183,7 +182,7 @@ mod tests {
         let mut files = Vec::new();
         for at in 0..(MAX_ENTRIES + 1) {
             let file = scratch(&format!("f{at}.jsonl"), "x");
-            cache.put(&file, stamp(&file).unwrap(), vec![json!(at)], None);
+            cache.put(&file, stamp(&file).unwrap(), Arc::new(vec![json!(at)]), None);
             files.push(file);
         }
         assert!(cache.get(&files[0]).is_none(), "the coldest entry is evicted");
