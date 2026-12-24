@@ -142,7 +142,8 @@ impl Prefs {
         let left = DRAFT_WAIT.saturating_sub(self.unsaved?.elapsed());
         if !left.is_zero() { return Some(left); }
         self.flush();
-        None
+        // A write that failed (a full disk) waits its turn again.
+        self.unsaved.map(|_| DRAFT_WAIT)
     }
 
     /// Write typed words now (the window is going).
@@ -249,7 +250,12 @@ impl Prefs {
     }
 
     fn save(&mut self) -> std::io::Result<()> {
-        self.unsaved = None;
+        let saved = self.write();
+        self.unsaved = saved.is_err().then(Instant::now);
+        saved
+    }
+
+    fn write(&self) -> std::io::Result<()> {
         let Some(path) = &self.path else { return Ok(()) };
         let dir = path.parent().unwrap_or(path);
         std::fs::create_dir_all(dir)?;
@@ -288,8 +294,18 @@ mod tests {
         assert_eq!(Prefs::at(path.clone()).tab_draft("c1").as_deref(), Some("hello"));
         prefs.type_tab_draft("c1", Some("hello there"));
         prefs.flush();
-        assert_eq!(Prefs::at(path).tab_draft("c1").as_deref(), Some("hello there"));
+        assert_eq!(Prefs::at(path.clone()).tab_draft("c1").as_deref(), Some("hello there"));
         assert_eq!(prefs.settle(), None, "nothing left to write");
+        // A folder that cannot be written keeps the words waiting; once it can, they are saved.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "in the way").unwrap();
+        prefs.type_tab_draft("c1", Some("kept"));
+        prefs.unsaved = Instant::now().checked_sub(DRAFT_WAIT);
+        assert_eq!(prefs.settle(), Some(DRAFT_WAIT), "tried, failed, and waits to try again");
+        std::fs::remove_file(&dir).unwrap();
+        prefs.unsaved = Instant::now().checked_sub(DRAFT_WAIT);
+        assert_eq!(prefs.settle(), None);
+        assert_eq!(Prefs::at(path.clone()).tab_draft("c1").as_deref(), Some("kept"));
         let long = "x".repeat(MAX_DRAFT + 10);
         prefs.type_tab_draft("c1", Some(&long));
         assert!(prefs.tab_draft_is("c1", &long), "an over-long draft is not written again on every look");
