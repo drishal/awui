@@ -166,6 +166,10 @@ async function readEnds(file: string, size: number): Promise<string> {
 }
 
 const MAX_LOG_EVENTS = 5000;
+/** A reconnect further behind than this (about half a minute of streaming) gets a snapshot instead of its frames. */
+const MAX_REPLAY_FRAMES = 1000;
+/** Serialized characters a reconnect may replay; a few large tool updates can outweigh the chat itself. */
+const MAX_REPLAY_CHARS = 512 * 1024;
 /** How many secret answers one chat keeps in memory, for refusing a memory edit that repeats one. */
 const MAX_SECRET_ANSWERS = 8;
 const DELTA_FLUSH_MS = 30;
@@ -263,7 +267,7 @@ class Timing {
  * subscribers, and the replay window that lets a reconnecting stream catch up.
  */
 export class EventLog {
-  private entries: Array<{ id: number; event: ChatEvent }> = [];
+  private entries: Array<{ id: number; event: ChatEvent; json: () => string }> = [];
   private nextEventId = 1;
   private subscribers = new Set<ChatSubscriber>();
 
@@ -281,22 +285,25 @@ export class EventLog {
     // keep only the newest, so the log holds at most one copy of the chat.
     // A stream further behind than it is sent a fresh snapshot, which is the same thing.
     if (event.type === "snapshot") this.entries = [];
-    this.entries.push({ id, event });
-    if (this.entries.length > MAX_LOG_EVENTS) this.entries.splice(0, this.entries.length - MAX_LOG_EVENTS);
+    // Serialized once, when the first subscriber or replay asks for it.
     let text: string | undefined;
     const json = () => (text ??= JSON.stringify(event));
+    this.entries.push({ id, event, json });
+    if (this.entries.length > MAX_LOG_EVENTS) this.entries.splice(0, this.entries.length - MAX_LOG_EVENTS);
     for (const s of this.subscribers) s.send(id, event, json);
   }
 
   /**
-   * Subscribe a stream. With a lastEventId still inside the replay window the
-   * missed events are replayed; otherwise the subscriber gets a fresh snapshot.
+   * Subscribe a stream. With a lastEventId still inside the replay window, and few enough
+   * missed events, they are replayed; otherwise the subscriber gets a fresh snapshot.
    */
   subscribe(subscriber: ChatSubscriber, lastEventId: number | undefined, snapshot: () => ChatSnapshot): () => void {
     const oldest = this.entries[0]?.id ?? this.nextEventId;
     const canReplay = lastEventId !== undefined && lastEventId >= oldest - 1 && lastEventId <= this.nextEventId - 1;
-    if (canReplay) {
-      for (const entry of this.entries) if (entry.id > lastEventId) subscriber.send(entry.id, entry.event, () => JSON.stringify(entry.event));
+    const missed = canReplay && this.nextEventId - 1 - lastEventId <= MAX_REPLAY_FRAMES ? this.entries.slice(lastEventId + 1 - oldest) : null;
+    let chars = 0;
+    if (missed?.every((entry) => (chars += entry.json().length) <= MAX_REPLAY_CHARS)) {
+      for (const entry of missed) subscriber.send(entry.id, entry.event, entry.json);
     } else {
       const fresh: ChatEvent = { type: "snapshot", snapshot: snapshot() };
       subscriber.send(this.nextEventId - 1, fresh, () => JSON.stringify(fresh));

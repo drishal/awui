@@ -51,4 +51,26 @@ describe("the event log", () => {
     expect(JSON.parse(frames[0] as string)).toEqual(event);
     expect(stringified).toBe(1);
   });
+
+  it("replays a reconnect from the frames already serialized", () => {
+    const log = new EventLog();
+    let stringified = 0;
+    log.subscribe({ send: (_id, _event, json) => void json(), close: () => undefined }, undefined, () => snap);
+    for (let i = 0; i < 3; i += 1) log.record({ ...status("idle"), toJSON() { stringified += 1; return status("idle"); } } as unknown as ChatEvent);
+    expect(stringified).toBe(3);
+    const frames: string[] = [];
+    log.subscribe({ send: (_id, _event, json) => frames.push(json()), close: () => undefined }, 1, () => snap);
+    expect(frames).toHaveLength(2);
+    expect(stringified).toBe(3);
+  });
+
+  it("sends a snapshot when a reconnect missed too many frames, or too large ones", () => {
+    const log = new EventLog();
+    for (let i = 0; i < 1500; i += 1) log.record(status("idle"));
+    expect(stream(log, 500)).toHaveLength(1000);
+    expect(stream(log, 500)[0]).toEqual([501, "status"]);
+    expect(stream(log, 499)).toEqual([[1500, "snapshot"]]);
+    log.record({ type: "extension_status", key: "k", text: "x".repeat(600_000) });
+    expect(stream(log, 1500)).toEqual([[1501, "snapshot"]]);
+  });
 });
