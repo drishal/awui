@@ -1510,7 +1510,7 @@ export class Chat implements CheckpointHost {
     if (!this.quiet && before === "running" && status === "idle") this.onNews?.(this, "done", this.lastLine("assistant") ?? "Finished");
     else if (!this.quiet && status === "error" && before !== "starting") this.onNews?.(this, "error", this.lastLine("notice") ?? "Failed");
     // A settled run may be captured into the memory book, a stopped run included; quiet changes (a refused prompt) are not runs.
-    if ((before === "running" || before === "stopping") && status === "idle") this.onSettled?.(this);
+    if (!this.quiet && (before === "running" || before === "stopping") && status === "idle") this.onSettled?.(this);
     if (status === "idle" || status === "error") {
       const waiters = this.settleWaiters;
       this.settleWaiters = [];

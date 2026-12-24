@@ -817,6 +817,7 @@ export async function createApp(deps: AppDeps) {
       book,
       config: () => userConfig(),
       env: process.env,
+      knowsSecret: (text, chat) => orchestration.holdsKnownSecret(text, chat),
       ...(deps.captureTimeoutMs !== undefined ? { timeoutMs: deps.captureTimeoutMs } : {}),
       ...(deps.captureRetryDelayMs !== undefined ? { retryDelayMs: deps.captureRetryDelayMs } : {}),
       log,

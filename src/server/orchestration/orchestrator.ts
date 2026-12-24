@@ -1261,7 +1261,8 @@ export class Orchestrator {
     return looksSecret(text) || this.holdsKnownSecret(text, chat) ? MEMORY_SECRET_REFUSAL : null;
   }
 
-  private holdsKnownSecret(text: string, chat: Chat): boolean {
+  /** Memory capture asks this too, before a transcript leaves the machine. */
+  holdsKnownSecret(text: string, chat: Chat): boolean {
     return [...chat.secretValues(), ...environmentSecrets()].some((value) => value.length >= 8 && text.includes(value));
   }
 
