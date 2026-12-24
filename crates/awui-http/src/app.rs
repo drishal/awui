@@ -2676,10 +2676,22 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
     let agent_lines: std::collections::HashMap<String, Value> = state.orchestration()
         .map(OrchestrationService::status_lines)
         .unwrap_or_default()
-        .into_iter().collect();
+        .into_iter()
+        .collect();
+    // Sync every changed line in memory and write the file at most once per listing.
+    let mut changed_lines = std::collections::HashMap::new();
     for row in sessions.iter_mut() {
-        if let Some(line)=agent_lines.get(row["id"].as_str().unwrap_or("")) {state.agent_statuses().set(row["id"].as_str().unwrap_or(""),line.clone());}
-        if let Some(line)=state.agent_statuses().get(row["id"].as_str().unwrap_or("")){row["agentStatus"]=line;}
+        let id = row["id"].as_str().unwrap_or("");
+        if let Some(line) = agent_lines.get(id) {
+            changed_lines.insert(id.to_string(), line.clone());
+        }
+        let stored = state.agent_statuses().get(id);
+        if let Some(line) = agent_lines.get(id).or(stored.as_ref()) {
+            row["agentStatus"] = line.clone();
+        }
+    }
+    if state.agent_statuses().update_many(&changed_lines) {
+        state.agent_statuses().persist();
     }
     sessions.sort_by(|a, b| {
         b["updatedAt"]

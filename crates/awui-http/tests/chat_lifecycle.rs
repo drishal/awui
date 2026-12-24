@@ -160,3 +160,31 @@ async fn session_order_survives_a_new_app_over_the_same_state_folder() {
     let(_,overview)=http(&recreated.base,"GET","/api/sessions",None).await;
     assert_eq!(overview["orders"][&key],json!([parent["sessionId"]]),"{overview}");
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn reading_the_session_list_leaves_an_unchanged_agent_status_file_alone() {
+    let t=Temporary::new();let(router,state)=fixture(&t).await;let server=serve(router).await;
+    let created=chat(&server,&t).await;
+    send(&server,&state,created["chatId"].as_str().unwrap(),"a prompt to name the session").await;
+    let session=created["sessionId"].as_str().unwrap().to_string();
+    state.agent_statuses().set(&session,json!({"state":"review","comment":"Reviewing the diff","at":1}));
+    let file=t.0.join("state/agent-status.json");
+    let first=std::fs::read(&file).expect("setting a status writes the file");
+    let stamp=std::fs::metadata(&file).unwrap();
+    #[cfg(unix)]let inode={use std::os::unix::fs::MetadataExt;stamp.ino()};
+    for _ in 0..2 {
+        let (code,listed)=http(&server.base,"GET",&format!("/api/sessions?path={}",t.0.join("project").display()),None).await;
+        assert!(code.starts_with("HTTP/1.1 200"),"{listed}");
+        let row=listed["sessions"].as_array().unwrap().iter().find(|row|row["id"]==session.as_str()).expect("the live chat row");
+        assert_eq!(row["agentStatus"]["state"],"review");
+    }
+    let after=std::fs::metadata(&file).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(),first,"an unchanged listing must not rewrite the status file");
+    #[cfg(unix)]{use std::os::unix::fs::MetadataExt;assert_eq!(inode,after.ino(),"no temp-file rename for an unchanged listing");}
+    // A changed status is written once and is visible on the very next GET.
+    state.agent_statuses().set(&session,json!({"state":"done","comment":"All green","at":2}));
+    let (code,listed)=http(&server.base,"GET",&format!("/api/sessions?path={}",t.0.join("project").display()),None).await;
+    assert!(code.starts_with("HTTP/1.1 200"),"{listed}");
+    let row=listed["sessions"].as_array().unwrap().iter().find(|row|row["id"]==session.as_str()).unwrap();
+    assert_eq!(row["agentStatus"]["state"],"done");
+}
