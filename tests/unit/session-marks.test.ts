@@ -44,6 +44,8 @@ describe("session marks", () => {
     expect(await m.set("s", { pinned: true })).toEqual({ pinned: true, inbox: true });
     // An undo puts the places back, never the server's own marks.
     expect(await m.set("s", { replace: true })).toEqual({ inbox: true });
+    // A burst is written once; the clean shutdown's flush puts it on disk.
+    await m.flush();
     expect((await SessionMarks.open(dir)).get("s")).toEqual({ inbox: true });
   });
 
@@ -110,6 +112,7 @@ describe("session marks", () => {
     const m = await SessionMarks.open(dir);
     expect(await m.setBot("fake:s", "bot-1")).toEqual({ bot: "bot-1" });
     // A tag alone is a mark: it is written, and read back as one.
+    await m.flush();
     expect((await SessionMarks.open(dir)).get("fake:s")).toEqual({ bot: "bot-1" });
     // A place sits beside the tag; an undo replaces the place, not whose the session is.
     expect(await m.set("fake:s", { settled: true })).toEqual({ settled: true, bot: "bot-1" });
@@ -135,6 +138,22 @@ describe("session marks", () => {
     for (const id of ["a", "b", "c"]) m.wake(id);
     await new Promise((r) => setTimeout(r, 5));
     expect([m.get("a"), m.get("b"), m.get("c")]).toEqual([undefined, undefined, { pinned: true }]);
+  });
+
+  it("coalesces a burst of changes into one scheduled write, and the clean shutdown's flush lands the newest state", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "awui-marks-"));
+    const m = await SessionMarks.open(dir);
+    // A burst of run starts and settles: each saves, none waits for a write.
+    for (let i = 0; i < 50; i++) await m.set(`fake:s${i}`, { pinned: i % 2 === 0 ? true : false, unread: true });
+    m.wake("fake:s0");
+    // Nothing written yet: the debounce is pending.
+    expect((await SessionMarks.open(dir)).get("fake:s0")).toBeUndefined();
+    await m.flush();
+    const reopened = await SessionMarks.open(dir);
+    expect(reopened.get("fake:s1")).toEqual({ unread: true });
+    expect(reopened.get("fake:s49")).toEqual({ unread: true });
+    // The pin is a place, which wake leaves alone; settled and snoozed it clears.
+    expect(reopened.get("fake:s0")).toEqual({ pinned: true, unread: true });
   });
 });
 
