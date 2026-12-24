@@ -263,6 +263,10 @@ export interface FakeAdapterOptions {
   lateSessionId?: boolean;
   /** How long renaming a session takes (a real harness writes a file or asks its server): a test stops a handoff while it waits. */
   renameDelayMs?: number;
+  /** How long closing a live chat takes: a test makes a close slow and watches a reopen wait for it. */
+  disposeDelayMs?: number;
+  /** Refuse every dispose call, for a test of a failed close. */
+  disposeFails?: boolean;
   /** A read-only surface (the Awui stand-in): the writing scripts answer with a refusal and never touch the workspace. */
   /** A read-only surface (the Awui stand-in): the writing scripts answer with a refusal and never touch the workspace. */
   refuseWrites?: boolean;
@@ -304,6 +308,8 @@ export class FakeAdapter implements HarnessAdapter {
   private readonly stopDelayMs: number;
   private readonly lateSessionId: boolean;
   private readonly renameDelayMs: number;
+  private readonly disposeDelayMs: number;
+  private readonly disposeFails: boolean;
   private readonly refuseWrites: boolean;
   private readonly modes: PermissionModeInfo[];
   private readonly overflow: boolean;
@@ -314,6 +320,8 @@ export class FakeAdapter implements HarnessAdapter {
     this.stopDelayMs = options.stopDelayMs ?? 0;
     this.lateSessionId = options.lateSessionId === true;
     this.renameDelayMs = options.renameDelayMs ?? 0;
+    this.disposeDelayMs = options.disposeDelayMs ?? 0;
+    this.disposeFails = options.disposeFails === true;
     this.refuseWrites = options.refuseWrites === true;
     this.id = asHarnessId(options.id ?? "fake");
     this.displayName = options.displayName ?? "Fake";
@@ -475,7 +483,10 @@ export class FakeAdapter implements HarnessAdapter {
       }
     }
     this.seeded.push({ nativeId: session.nativeId, readOnly: req.readOnly === true });
-    return new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode ? this.modes : [], this.stopDelayMs, undefined, this.capabilities.supportsInteractiveRequests, this.refuseWrites, this.overflow);
+    const live = new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode ? this.modes : [], this.stopDelayMs, undefined, this.capabilities.supportsInteractiveRequests, this.refuseWrites, this.overflow);
+    live.disposeDelayMs = this.disposeDelayMs;
+    live.disposeFails = this.disposeFails;
+    return live;
   }
 
   /** Like the file-backed harnesses: each call's usage, from the stored session. */
@@ -521,6 +532,8 @@ export class FakeAdapter implements HarnessAdapter {
     const live = new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode ? this.modes : [], this.stopDelayMs, req.toolEnv, this.capabilities.supportsInteractiveRequests, this.refuseWrites, this.overflow);
     if (this.lateSessionId && !req.resumeNativeId) live.withholdSessionId();
     live.renameDelayMs = this.renameDelayMs;
+    live.disposeDelayMs = this.disposeDelayMs;
+    live.disposeFails = this.disposeFails;
     return live;
   }
 
@@ -779,6 +792,10 @@ class FakeLiveChat implements LiveChat {
 
   /** How long a rename takes, for an adapter with `renameDelayMs`. */
   renameDelayMs = 0;
+  /** How long a close takes, for an adapter with `disposeDelayMs`. */
+  disposeDelayMs = 0;
+  /** Refuse a close, for an adapter with `disposeFails`. */
+  disposeFails = false;
 
   async rename(name: string): Promise<void> {
     if (this.renameDelayMs > 0) await sleep(this.renameDelayMs);
@@ -821,6 +838,8 @@ class FakeLiveChat implements LiveChat {
   }
 
   async dispose(): Promise<void> {
+    if (this.disposeDelayMs > 0) await sleep(this.disposeDelayMs);
+    if (this.disposeFails) throw new Error("dispose failed");
     this.disposed = true;
     this.unstick?.();
     this.unstick = null;

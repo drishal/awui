@@ -140,18 +140,25 @@ export class BotSessionPoolImpl implements BotSessionPool {
     if (!(await this.registry.available(adapter.id))) throw new ChatError(422, "harness_unavailable", `${adapter.displayName} is unavailable right now`);
     const chat = await this.openChat(req, adapter);
     this.remember(req.room.id, req.member.id, chat);
+    // The pool drives this bot chat from open to settle: the reaper must not close it mid-invocation.
+    const release = chat.reserveWork();
 
-    // Model, effort, and permission come from the bot's profile but are applied
-    // here and confirmed: a stale setting fails the invocation before the turn
-    // is spent, instead of silently running with a different configuration.
-    const patch = configPatchFor(req, chat);
-    if (Object.keys(patch).length > 0) await chat.setConfig(patch);
-    const confirmed = chat.snapshot().config;
-    if (req.bot.model !== null && confirmed.model !== req.bot.model) {
-      throw new ChatError(422, "stale_setting", `${adapter.displayName} did not accept the model "${req.bot.model}". Change the bot's model in Members → Profile (the picker lists what ${adapter.displayName} offers here).`);
-    }
-    if (req.bot.thinkingLevel !== null && confirmed.thinkingLevel !== req.bot.thinkingLevel) {
-      throw new ChatError(422, "stale_setting", `${adapter.displayName} did not accept the thinking level "${req.bot.thinkingLevel}". Change it in Members → Profile.`);
+    try {
+      // Model, effort, and permission come from the bot's profile but are applied
+      // here and confirmed: a stale setting fails the invocation before the turn
+      // is spent, instead of silently running with a different configuration.
+      const patch = configPatchFor(req, chat);
+      if (Object.keys(patch).length > 0) await chat.setConfig(patch);
+      const confirmed = chat.snapshot().config;
+      if (req.bot.model !== null && confirmed.model !== req.bot.model) {
+        throw new ChatError(422, "stale_setting", `${adapter.displayName} did not accept the model "${req.bot.model}". Change the bot's model in Members → Profile (the picker lists what ${adapter.displayName} offers here).`);
+      }
+      if (req.bot.thinkingLevel !== null && confirmed.thinkingLevel !== req.bot.thinkingLevel) {
+        throw new ChatError(422, "stale_setting", `${adapter.displayName} did not accept the thinking level "${req.bot.thinkingLevel}". Change it in Members → Profile.`);
+      }
+    } catch (error) {
+      release();
+      throw error;
     }
 
     let nativePersisted = req.member.nativeSession?.nativeId ?? null;
@@ -234,6 +241,7 @@ export class BotSessionPoolImpl implements BotSessionPool {
         ...(error ? { error } : {}),
       };
       this.live.delete(req.invocationId);
+      release();
       result.resolve(runResult);
     };
 

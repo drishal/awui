@@ -165,9 +165,13 @@ async function finish(run: RoutineRun, chat: Chat, routine: Routine, hooks: Rout
 }
 
 /** Wait for a launched run's chat to settle, then record and (maybe) post what it came to. */
-export async function followRoutineRun(chat: Chat, routine: Routine, run: RoutineRun, hooks: RoutineRunHooks): Promise<void> {
-  await chat.waitSettled();
-  await finish(run, chat, routine, hooks);
+export async function followRoutineRun(chat: Chat, routine: Routine, run: RoutineRun, hooks: RoutineRunHooks, release?: () => void): Promise<void> {
+  try {
+    await chat.waitSettled();
+    await finish(run, chat, routine, hooks);
+  } finally {
+    release?.();
+  }
 }
 
 export async function runRoutine(routine: Routine, workspace: WorkspaceInfo, adapter: HarnessAdapter, manager: ChatManager, hooks: RoutineRunHooks = {}): Promise<RoutineRunResult> {
@@ -218,33 +222,41 @@ export async function runRoutine(routine: Routine, workspace: WorkspaceInfo, ada
   // The initial attach claims a harness-assigned session; the callback below handles a late one.
   const memory = bot ? (await hooks.memoryText?.(bot.id).catch(() => "") ?? "") : "";
   const chat = await manager.create(adapter, workspace, undefined, { unattended: true, ...(bot ? { bot: { id: bot.id, contract: botChatContract(bot, memory), dispatcher: bot.dispatcher } } : {}) });
-  await runs.attach(run.id, chat.chatId, chat.sessionId);
-  // A harness can assign its session on the first prompt. Persist the ownership then,
-  // not only at settle: a restart must still hide it and close this run as failed.
-  // The manager's ownership callback must still run: replacing it loses the native-session claim
-  // and the late bot/routine tags. Wrap it so this record follows the same session assignment.
-  const onSession = chat.onSession;
-  chat.onSession = (active) => {
-    onSession?.(active);
-    if (active.sessionId) void runs.attach(run.id, active.chatId, active.sessionId).catch(() => undefined);
-  };
-  const config = botStartConfig(bot, adapter);
-  if (Object.keys(config).length > 0) {
-    try {
-      await chat.setConfig(config);
-    } catch (error) {
-      const reason = errorMessage(error);
-      await chat.dispose(`The bot's startup settings were refused: ${reason}`).catch(() => undefined);
-      // This run already exists, so close it rather than creating a second failed history row.
-      const finished = await runs.finish(run.id, { outcome: "failed", detail: reason, chatId: chat.chatId, sessionId: chat.sessionId });
-      await hooks.markOutcome?.(routine.id, "failed", reason);
-      return { chat: null, detail: reason, run: finished ?? null };
+  // The routine drives this chat from open to settle: the reaper must not take it between open and send.
+  const release = chat.reserveWork();
+  try {
+    await runs.attach(run.id, chat.chatId, chat.sessionId);
+    // A harness can assign its session on the first prompt. Persist the ownership then,
+    // not only at settle: a restart must still hide it and close this run as failed.
+    // The manager's ownership callback must still run: replacing it loses the native-session claim
+    // and the late bot/routine tags. Wrap it so this record follows the same session assignment.
+    const onSession = chat.onSession;
+    chat.onSession = (active) => {
+      onSession?.(active);
+      if (active.sessionId) void runs.attach(run.id, active.chatId, active.sessionId).catch(() => undefined);
+    };
+    const config = botStartConfig(bot, adapter);
+    if (Object.keys(config).length > 0) {
+      try {
+        await chat.setConfig(config);
+      } catch (error) {
+        const reason = errorMessage(error);
+        await chat.dispose(`The bot's startup settings were refused: ${reason}`).catch(() => undefined);
+        // This run already exists, so close it rather than creating a second failed history row.
+        const finished = await runs.finish(run.id, { outcome: "failed", detail: reason, chatId: chat.chatId, sessionId: chat.sessionId });
+        await hooks.markOutcome?.(routine.id, "failed", reason);
+        release();
+        return { chat: null, detail: reason, run: finished ?? null };
+      }
     }
+    await chat.send(routine.prompt, "normal", [], { origin: "agent" });
+  } catch (error) {
+    release();
+    throw error;
   }
-  await chat.send(routine.prompt, "normal", [], { origin: "agent" });
   // The run outlives this call: the timer must not wait for the agent, and its
   // verdict is recorded whenever the chat settles.
-  void followRoutineRun(chat, routine, run, hooks).catch(() => undefined);
+  void followRoutineRun(chat, routine, run, hooks, release).catch(() => undefined);
   return { chat, detail: null, run };
 }
 

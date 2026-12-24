@@ -87,6 +87,10 @@ export class ChatManager {
   /** Each live chat's namespaced session as last claimed, so a replaced one is noticed. */
   private sessionOf = new Map<string, string>();
   private opening = new Map<string, Promise<Chat>>();
+  /** Disposals still flushing checkpoints, by native key: a resume waits for them before opening again. */
+  private closing = new Map<string, Promise<void>>();
+  /** The one sweep in flight: a second tick shares it instead of overlapping the first. */
+  private sweep: Promise<void> | null = null;
   private reaper: NodeJS.Timeout;
   /** Any chat's harness reported its subscription limits. */
   onLimits?: (account: LimitAccount) => void;
@@ -349,6 +353,18 @@ export class ChatManager {
 
   private register(chat: Chat): void {
     this.chats.set(chat.chatId, chat);
+    const dispose = chat.dispose.bind(chat);
+    chat.dispose = (reason: string) => {
+      const promise = dispose(reason);
+      const k = chat.nativeId ? key(chat.harnessId, chat.nativeId) : null;
+      if (k) {
+        this.closing.set(k, promise);
+        void promise.finally(() => {
+          if (this.closing.get(k) === promise) this.closing.delete(k);
+        }).catch(() => undefined);
+      }
+      return promise;
+    };
     chat.onSession = (c) => this.claimSession(c);
     chat.onDisposed = (c) => this.forget(c);
     chat.onLimits = (account) => this.onLimits?.(account);
@@ -482,6 +498,9 @@ export class ChatManager {
    */
   async resume(adapter: HarnessAdapter, workspace: WorkspaceInfo, nativeId: string, owner?: ChatOwner, options?: { reclaim?: boolean; /** No awui tools, as for a chat the server opened bare and is reopening. */ bare?: boolean; /** The session is a side chat's: attached before it is registered, and never given awui's tools. */ side?: SideAttachment; /** The chat continues as this bot profile, as create/seedOpen do. */ bot?: BotAttachment }): Promise<Chat> {
     const k = key(adapter.id, nativeId);
+    // A close still flushing checkpoints would race the reopen: wait it out, then look again.
+    const closing = this.closing.get(k);
+    if (closing) await closing.catch(() => undefined);
     const existing = this.liveChatFor(adapter.id, nativeId);
     if (existing) return existing;
     const inFlight = this.opening.get(k);
@@ -551,17 +570,33 @@ export class ChatManager {
     }
   }
 
-  private async reap(): Promise<void> {
+  private reap(): Promise<void> {
+    if (this.sweep) return this.sweep;
+    this.sweep = this.reapNow().finally(() => {
+      this.sweep = null;
+    });
+    return this.sweep;
+  }
+
+  /** Whether `chat` is still the one mapped in this manager, so a stale candidate is never disposed over its replacement. */
+  private isCurrent(chat: Chat): boolean {
+    if (this.chats.get(chat.chatId) !== chat) return false;
+    if (chat.nativeId) return this.liveChatFor(chat.harnessId, chat.nativeId) === chat;
+    return true;
+  }
+
+  private async reapNow(): Promise<void> {
     const now = Date.now();
-    for (const chat of this.chats.values()) {
+    for (const chat of [...this.chats.values()]) {
+      if (!this.isCurrent(chat)) continue;
       const idle = chat.status === "idle" || chat.status === "error";
-      // The harness's own vetoes: a chat waiting on an answer or an approval (the child that can
-      // take the answer is the only place it goes), one whose chain has more to run, and one
-      // waiting to continue after a usage limit all stay open until they are done.
-      if (chat.pendingCount > 0 || chat.continueAt !== null || chat.chainLength > 0 || chat.fallbackAwaitingDecision || chat.fallbackInProgress) continue;
-      if (idle && chat.subscriberCount === 0 && now - chat.lastSeen > this.idleDisposeMs) {
-        await chat.dispose("Closed after being idle with no viewers").catch(() => undefined);
-      }
+      if (!idle || chat.subscriberCount > 0) continue;
+      // One predicate for every kind of work a close would lose: answers awaited, chain steps, a
+      // continuation, background jobs and subagents, delegated tasks, and a command in flight.
+      if (chat.hasOutstandingWork) continue;
+      if (now - chat.lastSeen <= this.idleDisposeMs) continue;
+      if (!this.isCurrent(chat) || chat.hasOutstandingWork) continue;
+      await chat.dispose("Closed after being idle with no viewers").catch(() => undefined);
     }
     await this.park();
   }
@@ -576,6 +611,7 @@ export class ChatManager {
     if (!surface || surface.afterMs <= 0) return;
     const now = Date.now();
     for (const chat of [...this.chats.values()]) {
+      if (!this.isCurrent(chat)) continue;
       // The adapter must read the transcript back: parking a chat whose history lives only
       // behind its process would reopen it empty. Real resume, or no park.
       if (!chat.adapter.readTranscript) continue;
@@ -584,11 +620,16 @@ export class ChatManager {
       if (chat.unviewedSince === null) continue;
       const idle = chat.status === "idle" || chat.status === "error";
       if (!idle || chat.subscriberCount > 0) continue;
-      // The same vetoes the idle dispose takes, plus the child's own deferred work: queued
-      // messages, background jobs, subagents still out — a closed chat loses all of them.
-      if (chat.pendingCount > 0 || chat.continueAt !== null || chat.chainLength > 0 || chat.hasDeferredWork || chat.fallbackAwaitingDecision || chat.fallbackInProgress) continue;
+      // Every outstanding kind of work keeps the child alive: a parked chat loses its child's work.
+      if (chat.hasOutstandingWork) continue;
       if (now - chat.lastSeen <= surface.afterMs) continue;
-      await chat.dispose("Hibernated: parked after being idle, unviewed, and unread").catch(() => undefined);
+      if (!this.isCurrent(chat) || chat.hasOutstandingWork) continue;
+      try {
+        await chat.dispose("Hibernated: parked after being idle, unviewed, and unread");
+      } catch {
+        // A failed close is not a park: the mark must not claim the chat is gone.
+        continue;
+      }
       surface.onParked?.(chat);
     }
   }
