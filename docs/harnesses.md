@@ -460,8 +460,10 @@ agent on this machine:
   different harness (omp and `PI_*`), set the ones that keep it quiet
   (`GROK_DISABLE_AUTOUPDATER=1`), and never pass flags that loosen its
   permissions.
-- **Never write the agent's session files.** Forks and handoffs add new
-  sessions through the agent's own store; everything else is read-only.
+- **Never edit the agent's session files.** Forks and handoffs may add a
+  brand-new session file in the harness's own store (Pi, omp, and Claude Code
+  do); every existing session file is read-only, and a running harness's own
+  process stays the only writer of its session.
 - **An ACP app may replay nothing.** DSH's ACP surface deliberately sends no
   history on resume, so `history()`, the sidebar, and usage must come from the
   app's own store — DSH writes one zstd frame per append inside a single

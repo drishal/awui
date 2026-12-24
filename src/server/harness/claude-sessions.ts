@@ -1,14 +1,16 @@
-// Claude Code session files, read-only: `<config>/projects/<cwd as dashes>/<id>.jsonl`.
+// Claude Code session files: `<config>/projects/<cwd as dashes>/<id>.jsonl`.
 // Each line is an entry; conversation entries form a tree through uuid /
 // parentUuid, and the active branch is the walk from the last one. Between the
 // messages sit entries the transcript never shows (attachments, hook output,
 // titles, cost snapshots). This module turns one file into what the adapter
 // needs: listing metadata, the transcript as Pi-family messages for
-// historyToItems, the usage baseline, each call's usage, and a fork cut after
-// the Nth prompt.
+// historyToItems, the usage baseline, each call's usage, a fork cut after the
+// Nth prompt, and the entries of a new handoff seed file.
+import { randomUUID } from "node:crypto";
 import { isObj, textOf, type Obj } from "./agent-events.js";
 import { claudeTaskNotice } from "./jobs.js";
 import { splitRenderMarker } from "./render-token.js";
+import { toolRecordText, type SeedEntry } from "./handoff.js";
 import type { UsageEntry } from "./types.js";
 
 /** Claude Code's project folder name: every character but [A-Za-z0-9] becomes "-". */
@@ -422,4 +424,56 @@ export function forkSessionText(entries: Obj[], throughTurns: number, newId: str
     return JSON.stringify({ ...entry, ...relinked, sessionId: newId });
   });
   return `${lines.join("\n")}\n`;
+}
+
+/** One seed entry as the plain text Claude Code will carry, never a foreign call, image, or thinking block. */
+function seedText(entry: SeedEntry): string {
+  if (entry.role === "user") return [entry.text, ...(entry.images ?? []).map((image) => `[image: ${image.mimeType}]`)].filter(Boolean).join("\n");
+  if (entry.role === "tool") return toolRecordText(entry);
+  const parts: string[] = [];
+  if (entry.thinking) parts.push(`[Thinking]\n${entry.thinking}`);
+  if (entry.text) parts.push(entry.text);
+  return parts.join("\n\n");
+}
+
+/**
+ * A new Claude Code session file holding a handoff transcript: one parentUuid
+ * chain of user and assistant entries. Consecutive entries of the same role
+ * merge into one message, since the API takes alternating roles; tool records,
+ * thinking and pictures become text. Assistant messages carry the "handoff"
+ * model, so a tool record alone still reads back as a tool row.
+ */
+export function seedSessionText(options: { id: string; cwd: string; now: Date; entries: SeedEntry[] }): string {
+  const messages: Array<{ role: "user" | "assistant"; texts: string[] }> = [];
+  for (const entry of options.entries) {
+    const role = entry.role === "user" ? "user" : "assistant";
+    const text = seedText(entry);
+    if (!text.trim()) continue;
+    const last = messages[messages.length - 1];
+    if (last && last.role === role) last.texts.push(text);
+    else messages.push({ role, texts: [text] });
+  }
+  const lines: string[] = [];
+  let parentUuid: string | null = null;
+  let at = options.now.getTime();
+  for (const message of messages) {
+    const uuid = randomUUID();
+    const text = message.texts.join("\n\n");
+    const entry = {
+      parentUuid,
+      isSidechain: false,
+      userType: "external",
+      entrypoint: "sdk-cli",
+      cwd: options.cwd,
+      sessionId: options.id,
+      type: message.role,
+      message: message.role === "user" ? { role: "user", content: text } : { role: "assistant", model: "handoff", content: [{ type: "text", text }] },
+      uuid,
+      timestamp: new Date(at).toISOString(),
+    };
+    lines.push(JSON.stringify(entry));
+    parentUuid = uuid;
+    at += 1;
+  }
+  return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
 }
