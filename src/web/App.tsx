@@ -106,7 +106,7 @@ import { PairDialog, RenameDialog } from "./dialogs.js";
 import { collectChanges } from "./review.js";
 import { copyResumeCommand, useResumeCommand } from "./resume-command.js";
 import { chatMarkdown, downloadText, exportFileName } from "./export.js";
-import { IconEdit, IconFile, IconGauge, IconMenu, IconMore, IconSearch, IconSidebar, IconSplit, IconTerminal, IconBranch, IconWarning } from "./icons.js";
+import { IconEdit, IconFile, IconFolder, IconGauge, IconMenu, IconMore, IconSearch, IconSidebar, IconSplit, IconTerminal, IconBranch, IconWarning } from "./icons.js";
 import { applyHarnessAccents, harnessColor } from "./harness-colors.js";
 import { moveTab, pinnedCount, setPinned } from "./tab-order.js";
 import { closeTab, draftTab, findRoomTab, findTab, loadTabs, markUnread, placeChat, placeRoomTab, placeTab, runningChats, saveTabs, syncActive, syncRoomTitles, syncTab, type Tab, type TabState } from "./tabs.js";
@@ -3521,7 +3521,7 @@ export function App() {
                       <>Ask anything</>
                     ) : (
                       <>
-                        What should {chatHarness?.displayName ?? "the agent"} do in <span className="hero-project">{chat.workspace.name}</span>?
+                        What should {chatHarness?.displayName ?? "the agent"} do in <span className="hero-project"><IconFolder size={32} className="hero-project-icon" />{chat.workspace.name}</span>?
                       </>
                     )}
                   </h2>
