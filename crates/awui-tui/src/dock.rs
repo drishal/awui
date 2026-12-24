@@ -72,7 +72,7 @@ impl App {
     /// Read the git status on a worker, one read in flight; `tick` applies the answer for the shown chat.
     pub fn refresh_git(&mut self) {
         if self.git_rx.is_some() { return; }
-        let Some(session) = &self.session else { return };
+        let Some(session) = &self.session else { self.git = None; return };
         let chat_id = session.chat_id.clone();
         let client = self.client.clone();
         let (sender, receiver) = std::sync::mpsc::channel();

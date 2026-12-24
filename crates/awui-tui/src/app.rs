@@ -133,6 +133,8 @@ pub struct App {
     /// Set when the drawn state changed; the event loop draws once and clears it.
     pub dirty: bool,
     pub last_draw: Instant,
+    /// When the drawn frame goes stale by itself (a spinner's next phase, a clock's next second), fixed as it is drawn.
+    pub next_frame: Option<Instant>,
     pub transcript_cache: RefCell<Option<TranscriptCache>>,
     pub git_rx: Option<std::sync::mpsc::Receiver<(String, Option<awui_view::git_words::GitStatus>)>>,
     pub rows_rx: Option<std::sync::mpsc::Receiver<Result<SessionsOverview, String>>>,
@@ -187,7 +189,7 @@ impl App {
         let rows = crate::sidebar_nav::rows(&overview, &awui_view::session_groups::GroupOptions { current_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), harness_id: overview.sessions.first().map(|session| session.harness_id.clone()), ..Default::default() }, &HashSet::new());
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
         let chat_width = None;
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), transcript_cache: RefCell::new(None), git_rx: None, rows_rx: None }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), git_rx: None, rows_rx: None }
     }
 
     pub fn open_work_pane(&mut self, kind: WorkPaneKind) {
@@ -341,8 +343,17 @@ impl App {
             || matches!(self.work_pane, Some(WorkPane::Terminal(_)))
     }
 
-    /// Record that a frame was just drawn, anchoring periodic animation deadlines.
-    pub fn mark_drawn(&mut self, at: Instant) { self.last_draw = at; }
+    /// Record that a frame was just drawn and when it goes stale. The deadline is a fixed instant: the wait to
+    /// "the next second" read again later only starts over, and never comes due.
+    pub fn mark_drawn(&mut self, at: Instant) { self.mark_drawn_at(at, now_ms()); }
+    fn mark_drawn_at(&mut self, at: Instant, wall_ms: i64) {
+        self.dirty = false;
+        self.last_draw = at;
+        self.next_frame = self.needs_frame_at(at, wall_ms).map(|wait| at + wait);
+    }
+
+    /// Whether to draw now: something changed, or the drawn frame went stale.
+    pub fn frame_due(&self, now: Instant) -> bool { self.dirty || self.next_frame.is_some_and(|at| now >= at) }
 
     /// The wait before the next self-driven frame, or `None` when nothing moves. Zero means due now.
     /// `needs_frame_at` takes an injected clock so tests can check every moving thing deterministically:
@@ -384,6 +395,8 @@ impl App {
                 awui_view::voice::DictationPhase::Idle => {}
             }
         }
+        // An open pane's ages and countdowns read the clock as they draw.
+        if self.pane.is_some() || self.work_pane.is_some() { consider(Duration::from_secs(1)); }
         // A request card with a deadline expires at that moment.
         if let Some(folded) = &self.folded {
             for request in &folded.requests {
@@ -443,14 +456,11 @@ impl App {
         Some(Duration::from_secs(60))
     }
 
-    /// The wait before the next self-driven frame, or `None` when nothing moves.
-    pub fn needs_frame(&self) -> Option<Duration> { self.needs_frame_at(Instant::now(), now_ms()) }
-
-    /// The event poll's timeout: the next frame deadline, capped at 1 s, with a fast 50 ms poll while
-    /// a stream or worker is active and 250 ms otherwise.
+    /// The event poll's timeout: until the drawn frame goes stale, at most 50 ms while a stream or worker
+    /// can answer and 250 ms otherwise.
     pub fn poll_wait(&self) -> Duration {
-        let frame = self.needs_frame().unwrap_or(Duration::from_secs(1)).min(Duration::from_secs(1));
-        frame.min(if self.stream_working() { Duration::from_millis(50) } else { Duration::from_millis(250) })
+        let most = Duration::from_millis(if self.stream_working() { 50 } else { 250 });
+        self.next_frame.map_or(most, |at| at.saturating_duration_since(Instant::now()).min(most))
     }
     /// One draft and caret: view code reads this especially for its ghost text and scroll calculation.
     pub fn draft(&self) -> &Draft { &self.composer.draft }
@@ -496,13 +506,14 @@ impl App {
 
     pub fn recompute(&mut self, force: bool) {
         let mut changed = force | self.images.drain();
+        let mut background = false;
         self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)));
         let mut settled = Vec::new();
         for live in self.live.values_mut() {
             let was_working = live.session.value.get("status").and_then(serde_json::Value::as_str).is_some_and(|status| matches!(status, "starting" | "running" | "stopping" | "compacting"));
             let drained = live.session.drain();
             let now_working = live.session.value.get("status").and_then(serde_json::Value::as_str).is_some_and(|status| matches!(status, "starting" | "running" | "stopping" | "compacting"));
-            changed |= drained;
+            background |= drained;
             if was_working && !now_working { settled.push(live.session.chat_id.clone()); }
         }
         if !settled.is_empty() { self.tabs = awui_view::tabs::mark_unread(&self.tabs, &settled); }
@@ -512,7 +523,8 @@ impl App {
             if !session.note.is_empty() { note = Some(session.note.clone()); }
         }
         if changed { self.folded = self.session.as_ref().map(|session| fold(&session.value)); self.dirty = true; }
-        if changed { crate::delegated::refresh(self); }
+        // Another tab's chat streaming changes the tab row, never this chat's fold.
+        if changed || background { crate::delegated::refresh(self); self.dirty = true; }
         if let Some(note) = note { if self.notice != note { self.notice = note; self.dirty = true; } }
         if crate::find::refresh(self) { self.dirty = true; }
         if let Some(session) = &self.session {
@@ -1265,6 +1277,22 @@ mod tests {
         // A background job still running keeps its elapsed row moving.
         let job = App::recorded_snapshot(serde_json::json!({"status":"idle","items":[{"kind":"user","id":"u","text":"go","at":1},{"kind":"tool","id":"t","name":"bash","category":"command","status":"done","args":"{}","jobs":[{"id":"j","kind":"shell","status":"running","label":"cargo test","startedAt":1}]}]}));
         assert!(job.needs_frame_at(now, wall).is_some(), "a running background job row moves");
+    }
+
+    #[test]
+    fn a_clock_comes_due_once_its_second_has_passed_and_is_set_again_by_the_draw() {
+        let mut app = idle_app();
+        let (drawn, wall) = (Instant::now(), 1_796_788_000_000i64);
+        app.mark_drawn_at(drawn, wall);
+        assert!(!app.frame_due(drawn + Duration::from_secs(3600)), "a resting chat never comes due");
+        app.voice.active = Some(crate::voice::Active { phase: awui_view::voice::DictationPhase::Recording, started_at: drawn, recorder: None, receiver: None, chat_id: "recorded".into() });
+        app.mark_drawn_at(drawn, wall);
+        assert!(!app.frame_due(drawn));
+        assert!(app.frame_due(drawn + Duration::from_millis(1001)), "the next second is drawn");
+        app.mark_drawn_at(drawn + Duration::from_millis(1001), wall + 1001);
+        assert!(!app.frame_due(drawn + Duration::from_millis(1002)));
+        app.dirty = true;
+        assert!(app.frame_due(drawn), "a change draws at once");
     }
 
     #[test]
