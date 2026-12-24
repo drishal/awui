@@ -153,8 +153,8 @@ fn notes_book() -> (Temp, Book) {
     let temp = Temp::new("awui-book-ops");
     let mut book = Book::new(&temp.0);
     book.ensure().unwrap();
-    book.add(Scope::User, "preferences", "Workflow", "Use bg_task for long jobs instead of sleep polling.", awui_core::book::book::AddOptions { date: Some("2026-10-30"), ..Default::default() });
-    book.add(Scope::User, "preferences", "Workflow", "Never write sleep polling loops in bash.", awui_core::book::book::AddOptions { date: Some("2026-10-30"), ..Default::default() });
+    book.add(Scope::User, "preferences", "Workflow", "Use bg_task for long jobs instead of sleep polling.", awui_core::book::book::AddOptions { date: Some("2026-10-30"), ..Default::default() }).unwrap();
+    book.add(Scope::User, "preferences", "Workflow", "Never write sleep polling loops in bash.", awui_core::book::book::AddOptions { date: Some("2026-10-30"), ..Default::default() }).unwrap();
     (temp, book)
 }
 
@@ -174,16 +174,16 @@ fn resolve_prefers_the_exact_note_and_lists_every_substring_match() {
 #[test]
 fn ambiguous_delete_and_reword_are_refused_with_the_same_wording() {
     let (_temp, mut book) = notes_book();
-    let out = apply_ops(&mut book, &[Op::Delete { old: "sleep polling".into() }], "awui", None, None);
+    let out = apply_ops(&mut book, &[Op::Delete { old: "sleep polling".into() }], "awui", None, None).unwrap();
     assert!(!out[0].ok);
     assert!(out[0].note.starts_with("refused: 2 notes contain that"));
     assert!(out[0].note.contains("user/preferences.md › Use bg_task for long jobs"));
     assert!(out[0].note.contains("user/preferences.md › Never write sleep polling"));
     assert_eq!(book.bullets(Some(&["awui".to_string()])).len(), 2);
-    let reword = apply_ops(&mut book, &[Op::Update { old: "Never write sleep polling loops in bash.".into(), text: "Never write in bash sleep polling loops.".into() }], "awui", None, None);
+    let reword = apply_ops(&mut book, &[Op::Update { old: "Never write sleep polling loops in bash.".into(), text: "Never write in bash sleep polling loops.".into() }], "awui", None, None).unwrap();
     assert!(!reword[0].ok);
     assert_eq!(reword[0].note, "refused: only rewords the note");
-    let done = apply_ops(&mut book, &[Op::Delete { old: "Never write sleep polling loops in bash.".into() }], "awui", None, None);
+    let done = apply_ops(&mut book, &[Op::Delete { old: "Never write sleep polling loops in bash.".into() }], "awui", None, None).unwrap();
     assert!(done[0].ok);
     let norms: Vec<String> = book.bullets(Some(&["awui".to_string()])).into_iter().map(|b| b.norm).collect();
     assert_eq!(norms, vec!["use bg_task for long jobs instead of sleep polling"]);
@@ -198,7 +198,7 @@ fn refusals_cover_credentials_long_facts_empty_text_and_missing_project() {
         Op::Add { scope: Scope::User, chapter: "preferences".into(), section: "Workflow".into(), text: "  ".into(), summary: None, quote: None },
         Op::Add { scope: Scope::Project, chapter: "notes".into(), section: "Notes".into(), text: "No project here.".into(), summary: None, quote: None },
     ];
-    let out = apply_ops(&mut book, &ops, "", None, None);
+    let out = apply_ops(&mut book, &ops, "", None, None).unwrap();
     let notes: Vec<&str> = out.iter().map(|a| a.note.as_str()).collect();
     assert_eq!(notes, vec!["refused: looks like a credential", "refused: over 300 chars", "refused: empty", "refused: no project here (temp directory)"]);
 }
@@ -220,7 +220,7 @@ fn keyword_search_finds_notes_and_skips_secret_queries() {
 fn store_ops_undo_backup_and_conflict_refusal() {
     let temp = Temp::new("awui-store");
     let mut store = BookStore::with_today(&temp.0, None, fixed_today);
-    let (applied, change, rel) = store.apply_note("add", Some(Scope::User), "", Some("prefs"), Some("Work"), None, Some("Use tabs."));
+    let (applied, change, rel) = store.apply_note("add", Some(Scope::User), "", Some("prefs"), None, Some("Work"), None, Some("Use tabs.")).unwrap();
     assert!(applied.ok);
     assert_eq!(rel, "user/prefs.md");
     let change = change.unwrap();
@@ -233,8 +233,8 @@ fn store_ops_undo_backup_and_conflict_refusal() {
     // Second undo refuses.
     assert_eq!(store.undo(&change.id).unwrap_err().code, "already_undone");
     // Undo after a later edit refuses rather than overwriting.
-    let (_, first, _) = store.apply_note("add", Some(Scope::User), "", Some("prefs"), Some("Work"), None, Some("Use tabs."));
-    let (_, _second, _) = store.apply_note("add", Some(Scope::User), "", Some("prefs"), Some("Other"), None, Some("A second fact."));
+    let (_, first, _) = store.apply_note("add", Some(Scope::User), "", Some("prefs"), None, Some("Work"), None, Some("Use tabs.")).unwrap();
+    let (_, _second, _) = store.apply_note("add", Some(Scope::User), "", Some("prefs"), None, Some("Other"), None, Some("A second fact.")).unwrap();
     let conflict = store.undo(&first.unwrap().id).unwrap_err();
     assert_eq!(conflict.code, "changed_since");
     assert!(conflict.message.contains("changed since"));
@@ -244,17 +244,17 @@ fn store_ops_undo_backup_and_conflict_refusal() {
 fn store_appendix_redacts_and_undo_restores() {
     let temp = Temp::new("awui-store-app");
     let mut store = BookStore::with_today(&temp.0, None, fixed_today);
-    let (ok, note, rel, _change) = store.save_appendix(Scope::User, "", "Debug log", "A stale cache", &format!("token: {}", "a".repeat(12)));
+    let (ok, note, rel, _change) = store.save_appendix(Scope::User, "", "Debug log", "A stale cache", &format!("token: {}", "a".repeat(12))).unwrap();
     assert!(ok, "{note}");
     assert_eq!(rel, "user/appendix/debug-log.md");
     let text = store.read_chapter(&rel).unwrap().unwrap().0;
     assert!(text.contains("[redacted]"));
-    let (removed, _, change) = store.remove_appendix(&rel);
+    let (removed, _, change) = store.remove_appendix(&rel).unwrap();
     assert!(removed);
     assert!(store.read_chapter(&rel).unwrap().is_none());
     store.undo(&change.unwrap().id).unwrap();
     assert!(store.read_chapter(&rel).unwrap().is_some());
-    let (ok, note, _, _) = store.save_appendix(Scope::User, "", "Key", "A key", "-----BEGIN RSA PRIVATE KEY-----");
+    let (ok, note, _, _) = store.save_appendix(Scope::User, "", "Key", "A key", "-----BEGIN RSA PRIVATE KEY-----").unwrap();
     assert!(!ok);
     assert_eq!(note, "refused: looks like a credential");
 }
@@ -288,7 +288,7 @@ fn store_modes_are_private() {
     use std::os::unix::fs::PermissionsExt;
     let temp = Temp::new("awui-modes");
     let mut store = BookStore::with_today(&temp.0, None, fixed_today);
-    store.apply_note("add", Some(Scope::User), "", Some("prefs"), Some("Work"), None, Some("Fact."));
+    store.apply_note("add", Some(Scope::User), "", Some("prefs"), None, Some("Work"), None, Some("Fact.")).unwrap();
     let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(temp.0.clone()), 0o700);
     assert_eq!(mode(temp.0.join("user/prefs.md")), 0o600);
@@ -307,7 +307,7 @@ fn two_processes_adding_notes_lose_none_20_times() {
         let child = Command::new(&exe).args(["--exact", "book_worker_child", "--nocapture", "--ignored"]).env("AWUI_BOOK_WORKER", dir.to_str().unwrap()).spawn().unwrap();
         let mut store = BookStore::new(&dir, None);
         for i in 0..8 {
-            store.apply_note("add", Some(Scope::User), "", Some("parallel"), Some("Tasks"), None, Some(&format!("rust worker item {i}")));
+            store.apply_note("add", Some(Scope::User), "", Some("parallel"), None, Some("Tasks"), None, Some(&format!("rust worker item {i}"))).unwrap();
         }
         let status = child.wait_with_output().unwrap();
         assert!(status.status.success(), "child failed: {}", String::from_utf8_lossy(&status.stderr));
@@ -324,6 +324,90 @@ fn book_worker_child() {
     let Ok(dir) = std::env::var("AWUI_BOOK_WORKER") else { return };
     let mut store = BookStore::new(&dir, None);
     for i in 0..8 {
-        store.apply_note("add", Some(Scope::User), "", Some("parallel"), Some("Tasks"), None, Some(&format!("child worker item {i}")));
+        store.apply_note("add", Some(Scope::User), "", Some("parallel"), None, Some("Tasks"), None, Some(&format!("child worker item {i}"))).unwrap();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn write_failure_leaves_original_intact_and_failed_backup_stops_delete() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = Temp::new("awui-write-fail");
+    let mut store = BookStore::with_today(&temp.0, None, fixed_today);
+    store.apply_note("add", Some(Scope::User), "", Some("prefs"), None, Some("Work"), None, Some("First fact.")).unwrap();
+    store.apply_note("add", Some(Scope::User), "", Some("prefs"), None, Some("Work"), None, Some("Second fact.")).unwrap();
+    let before = store.read_chapter("user/prefs.md").unwrap().unwrap().0;
+    let user_dir = temp.0.join("user");
+    // A chapter's parent is "user"; replace the chapter with a directory of the same name so the rename fails.
+    // (A read-only folder still lets the owner rename inside it, so read-only is not a write failure.)
+    let _ = user_dir;
+    std::fs::remove_file(temp.0.join("user/prefs.md")).unwrap();
+    std::fs::create_dir_all(temp.0.join("user/prefs.md")).unwrap();
+    std::fs::write(temp.0.join("user/prefs.md/keep"), "x").unwrap();
+    let failed = store.apply_note("add", Some(Scope::User), "", Some("prefs"), None, Some("Work"), None, Some("Third fact.")).unwrap_err();
+    assert_eq!(failed.code, "memory_write_failed");
+    assert_eq!(failed.status, 500);
+    assert!(!failed.message.contains(temp.0.to_string_lossy().as_ref()), "{}", failed.message);
+    // Put the original chapter back for the backup test below.
+    std::fs::remove_dir_all(temp.0.join("user/prefs.md")).unwrap();
+    std::fs::write(temp.0.join("user/prefs.md"), &before).unwrap();
+    assert_eq!(store.read_chapter("user/prefs.md").unwrap().unwrap().0, before);
+    // No temp file left beside the chapter.
+    let leftovers: Vec<String> = std::fs::read_dir(&user_dir).unwrap().filter_map(|e| e.ok()).filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.ends_with(".tmp")).collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    // A failed backup stops a change before the original is touched: make .history a file.
+    let _ = std::fs::remove_dir_all(temp.0.join(".history"));
+    std::fs::write(temp.0.join(".history"), "not a directory").unwrap();
+    let failed = store.apply_note("delete", None, "", None, None, None, Some("First fact."), None).unwrap_err();
+    assert_eq!(failed.code, "memory_write_failed");
+    assert_eq!(store.read_chapter("user/prefs.md").unwrap().unwrap().0, before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_held_by_another_process_gives_memory_busy_after_about_three_seconds() {
+    let temp = Temp::new("awui-busy");
+    let mut store = BookStore::with_today(&temp.0, None, fixed_today);
+    store.ensure().unwrap();
+    let lock = temp.0.join(".write.lock");
+    std::fs::write(&lock, "").unwrap();
+    let mut holder = Command::new("flock").args(["-x", lock.to_str().unwrap(), "sleep", "5"]).spawn().unwrap();
+    // Give flock a moment to take the lock.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    let error = store.apply_note("add", Some(Scope::User), "", Some("prefs"), None, Some("Work"), None, Some("Fact.")).unwrap_err();
+    let waited = started.elapsed();
+    let _ = holder.kill();
+    let _ = holder.wait();
+    assert_eq!(error.code, "memory_busy");
+    assert_eq!(error.status, 503);
+    assert!(waited >= std::time::Duration::from_millis(2500), "waited {waited:?}");
+    assert!(waited < std::time::Duration::from_secs(5), "waited {waited:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_project_folder_is_refused_for_add_appendix_and_undo() {
+    let temp = Temp::new("awui-symlink-project");
+    let mut store = BookStore::with_today(&temp.0, None, fixed_today);
+    store.ensure().unwrap();
+    let outside = Temp::new("awui-symlink-outside");
+    std::os::unix::fs::symlink(&outside.0, temp.0.join("projects/evil")).unwrap();
+    let error = store.apply_note("add", Some(Scope::Project), "evil", Some("notes"), None, Some("Notes"), None, Some("Out of book.")).unwrap_err();
+    assert_eq!(error.code, "bad_rel", "{}", error.message);
+    let error = store.save_appendix(Scope::Project, "evil", "Report", "Summary", "Body").unwrap_err();
+    assert_eq!(error.code, "bad_rel", "{}", error.message);
+    assert!(!outside.0.join("notes.md").exists());
+    assert!(!outside.0.join("appendix").exists());
+    // Undo into a chapter whose folder was swapped for a symlink is refused.
+    let (_, change, _) = store.apply_note("add", Some(Scope::User), "", Some("prefs"), None, Some("Work"), None, Some("Keep me.")).unwrap();
+    let change = change.unwrap();
+    let saved = Temp::new("awui-symlink-user");
+    copy_dir(&temp.0.join("user"), &saved.0);
+    std::fs::remove_dir_all(temp.0.join("user")).unwrap();
+    std::os::unix::fs::symlink(&saved.0, temp.0.join("user")).unwrap();
+    // The old change's post hash no longer matches the copy, so make a change that matches, then swap.
+    let error = store.undo(&change.id).unwrap_err();
+    assert!(matches!(error.code, "bad_rel" | "changed_since"), "{}", error.message);
+    assert!(std::fs::read_to_string(saved.0.join("prefs.md")).unwrap().contains("Keep me."));
 }

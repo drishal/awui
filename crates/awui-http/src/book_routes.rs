@@ -50,7 +50,15 @@ fn service(state: &AppState) -> BookService {
 
 fn refuse(error: StoreError) -> Response {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST);
-    error_response(status, error.code, &error.message, None)
+    let code = if status == StatusCode::SERVICE_UNAVAILABLE { "memory_busy" } else if status == StatusCode::INTERNAL_SERVER_ERROR { "memory_write_failed" } else { error.code };
+    error_response(status, code, &error.message, None)
+}
+
+/// Run one service call off the async worker: the book's lock may wait up to 3 s.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Response> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR, "memory_write_failed", "The memory book task failed", None))
 }
 
 fn grant(state: &AppState, req: &Request, write: bool) -> Result<(), Response> {
@@ -94,7 +102,8 @@ fn scope_of(text: &str) -> Option<Scope> {
 
 async fn status(State(state): State<AppState>, req: Request) -> Response {
     if let Err(response) = grant(&state, &req, false) { return response; }
-    let status = service(&state).status();
+    let owned = state.clone();
+    let status = match blocking(move || service(&owned).status()).await { Ok(status) => status, Err(response) => return response };
     Json(json!({
         "enabled": status.enabled,
         "path": status.path,
@@ -130,7 +139,9 @@ async fn list(State(state): State<AppState>, req: Request) -> Response {
             return error_response(StatusCode::BAD_REQUEST, "invalid_request", "query: at most 500 characters", None);
         }
     }
-    match service(&state).list(project.as_deref(), scope.as_deref(), query.as_deref()) {
+    let owned = state.clone();
+    let result = blocking(move || service(&owned).list(project.as_deref(), scope.as_deref(), query.as_deref())).await;
+    match result.and_then(|r| r.map_err(refuse)) {
         Ok(listed) => {
             let chapters: Vec<Value> = listed.chapters.iter().map(|c| {
                 let mut row = serde_json::Map::new();
@@ -162,7 +173,7 @@ async fn list(State(state): State<AppState>, req: Request) -> Response {
             }
             Json(Value::Object(body)).into_response()
         }
-        Err(error) => refuse(error),
+        Err(response) => response,
     }
 }
 
@@ -174,9 +185,12 @@ async fn chapter(State(state): State<AppState>, req: Request) -> Response {
     if rel.is_empty() || rel.chars().count() > 200 {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "rel: at most 200 characters", None);
     }
-    match service(&state).chapter(&rel) {
+    let owned = state.clone();
+    let wanted = rel.clone();
+    let result = blocking(move || service(&owned).chapter(&wanted)).await;
+    match result.and_then(|r| r.map_err(refuse)) {
         Ok((text, hash)) => Json(json!({"rel": rel, "text": text, "hash": hash})).into_response(),
-        Err(error) => refuse(error),
+        Err(response) => response,
     }
 }
 
@@ -215,7 +229,9 @@ async fn note(State(state): State<AppState>, req: Request) -> Response {
         Ok(values) => values,
         Err(response) => return response,
     };
-    match service(&state).note(&op, rel.as_deref(), scope, project.as_deref(), chapter.as_deref(), section.as_deref(), old.as_deref(), text.as_deref()) {
+    let owned = state.clone();
+    let result = blocking(move || service(&owned).note(&op, rel.as_deref(), scope, project.as_deref(), chapter.as_deref(), section.as_deref(), old.as_deref(), text.as_deref())).await;
+    match result.and_then(|r| r.map_err(refuse)) {
         Ok((applied, change, rel)) => {
             Json(json!({
                 "ok": applied.ok,
@@ -226,7 +242,7 @@ async fn note(State(state): State<AppState>, req: Request) -> Response {
             }))
             .into_response()
         }
-        Err(error) => refuse(error),
+        Err(response) => response,
     }
 }
 
@@ -267,7 +283,9 @@ async fn save_appendix(State(state): State<AppState>, req: Request) -> Response 
         Ok(values) => values,
         Err(response) => return response,
     };
-    match service(&state).save_appendix(scope, project.as_deref(), &title.unwrap_or_default(), &summary, &text) {
+    let owned = state.clone();
+    let result = blocking(move || service(&owned).save_appendix(scope, project.as_deref(), &title.unwrap_or_default(), &summary, &text)).await;
+    match result.and_then(|r| r.map_err(refuse)) {
         Ok((ok, note, rel, change)) => Json(json!({
             "ok": ok,
             "rel": rel,
@@ -276,7 +294,7 @@ async fn save_appendix(State(state): State<AppState>, req: Request) -> Response 
             "undo": change.as_ref().map(change_json),
         }))
         .into_response(),
-        Err(error) => refuse(error),
+        Err(response) => response,
     }
 }
 
@@ -290,7 +308,9 @@ async fn delete_appendix(State(state): State<AppState>, req: Request) -> Respons
     let Some(rel) = string_field(&body, "rel") else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "rel: Required", None);
     };
-    match service(&state).delete_appendix(&rel) {
+    let owned = state.clone();
+    let result = blocking(move || service(&owned).delete_appendix(&rel)).await;
+    match result.and_then(|r| r.map_err(refuse)) {
         Ok((note, change)) => Json(json!({
             "ok": true,
             "note": note,
@@ -298,24 +318,28 @@ async fn delete_appendix(State(state): State<AppState>, req: Request) -> Respons
             "undo": change.as_ref().map(change_json),
         }))
         .into_response(),
-        Err(error) => refuse(error),
+        Err(response) => response,
     }
 }
 
 async fn changes(State(state): State<AppState>, req: Request) -> Response {
     if let Err(response) = grant(&state, &req, false) { return response; }
-    match service(&state).changes() {
+    let owned = state.clone();
+    let result = blocking(move || service(&owned).changes()).await;
+    match result.and_then(|r| r.map_err(refuse)) {
         Ok(list) => {
             let rows: Vec<Value> = list.iter().map(|c| json!({"id": c.id, "at": c.at, "kind": c.kind, "rel": c.rel, "note": c.note, "undone": c.undone})).collect();
             Json(json!({"changes": rows})).into_response()
         }
-        Err(error) => refuse(error),
+        Err(response) => response,
     }
 }
 
 async fn undo(State(state): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
     if let Err(response) = grant(&state, &req, true) { return response; }
-    match service(&state).undo(&id) {
+    let owned = state.clone();
+    let result = blocking(move || service(&owned).undo(&id)).await;
+    match result.and_then(|r| r.map_err(refuse)) {
         Ok((rel, text, change)) => Json(json!({
             "ok": true,
             "rel": rel,
@@ -323,7 +347,7 @@ async fn undo(State(state): State<AppState>, Path(id): Path<String>, req: Reques
             "state": {"id": change.id, "at": change.at, "kind": change.kind, "rel": change.rel, "note": change.note, "undone": change.undone},
         }))
         .into_response(),
-        Err(error) => refuse(error),
+        Err(response) => response,
     }
 }
 

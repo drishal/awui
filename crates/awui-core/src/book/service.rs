@@ -87,6 +87,7 @@ impl ServiceConfig {
 }
 
 /// One resolved service view: root, store (reopened cheaply; change log shared in the file).
+#[derive(Clone)]
 pub struct BookService {
     pub config: ServiceConfig,
 }
@@ -160,6 +161,13 @@ impl BookService {
         let dir = self.resolve_dir();
         let changes = self.config.state_dir.join("book-changes.json");
         BookStore::new(dir, Some(changes))
+    }
+
+    /// The book root this service resolves to, realpath when it exists: stored on
+    /// each change so a later memory.dir change cannot undo into another book.
+    pub fn root_key(&self) -> String {
+        let dir = self.resolve_dir();
+        fs::canonicalize(&dir).unwrap_or(dir).to_string_lossy().to_string()
     }
 
     fn active(&self) -> Result<BookStore, StoreError> {
@@ -286,13 +294,13 @@ impl BookService {
             if !is_chapter_rel(rel) {
                 return Err(StoreError::new("bad_rel", "A note lives in a chapter, not an appendix or the index", 400));
             }
-            store.ensure().map_err(|e| StoreError::new("book_io", e.to_string(), 500))?;
+            store.ensure()?;
             confine(store.root(), rel)?;
         }
         if text.is_some_and(|t| t.chars().count() > 600) || old.is_some_and(|o| o.chars().count() > 600) || chapter.is_some_and(|c| c.chars().count() > 64) || section.is_some_and(|s| s.chars().count() > 120) {
             return Err(StoreError::new("too_long", "A note field is too long", 400));
         }
-        Ok(store.apply_note(op, scope, &project, chapter, section, old, text))
+        store.apply_note(op, scope, &project, chapter, rel, section, old, text)
     }
 
     pub fn save_appendix(&self, scope: Scope, project: Option<&str>, title: &str, summary: &str, text: &str) -> Result<(bool, String, String, Option<StoredChange>), StoreError> {
@@ -301,7 +309,7 @@ impl BookService {
         if summary.is_empty() || summary.chars().count() > 600 || text.chars().count() > 6000 || title.chars().count() > 160 {
             return Err(StoreError::new("too_long", "An appendix field is too long", 400));
         }
-        Ok(store.save_appendix(scope, if scope == Scope::Project { &project } else { "" }, title, summary, text))
+        store.save_appendix(scope, if scope == Scope::Project { &project } else { "" }, title, summary, text)
     }
 
     pub fn delete_appendix(&self, rel: &str) -> Result<(String, Option<StoredChange>), StoreError> {
@@ -310,7 +318,7 @@ impl BookService {
         if !rel.contains("/appendix/") {
             return Err(StoreError::new("bad_rel", "That path is not an appendix", 400));
         }
-        let (ok, note, change) = store.remove_appendix(rel);
+        let (ok, note, change) = store.remove_appendix(rel)?;
         if !ok {
             return Err(StoreError::new("no_appendix", "No such appendix", 404));
         }
@@ -319,7 +327,7 @@ impl BookService {
 
     pub fn changes(&self) -> Result<Vec<ChangeView>, StoreError> {
         let mut store = self.active()?;
-        Ok(store.list_changes().iter().map(ChangeView::from).collect())
+        Ok(store.list_changes()?.iter().map(ChangeView::from).collect())
     }
 
     pub fn undo(&self, id: &str) -> Result<(String, Option<String>, ChangeView), StoreError> {

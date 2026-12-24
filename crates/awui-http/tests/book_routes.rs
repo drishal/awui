@@ -343,3 +343,38 @@ async fn grants_require_chat_read_and_chat_write_and_settings_save_the_block() {
     assert_eq!(off["values"]["memoryDir"], "");
     let _ = &f.state;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_concurrent_requests_keep_both_change_records() {
+    let temporary = Temporary::new();
+    let book = temporary.copy_fixture();
+    let yaml = format!("memory:\n  enabled: true\n  dir: {}\n", serde_json::to_string(&book.to_string_lossy()).unwrap());
+    let f = fixture(Some(&yaml)).await;
+    let owner = cookie_for(&f.router, json!({"username": "test", "password": "test"})).await;
+    let host = "desk.ts.net";
+    let router_a = f.router.clone();
+    let owner_a = owner.clone();
+    let one = tokio::spawn(async move {
+        call(&router_a, "POST", "/api/memory/notes", host, Some(&owner_a), Some(json!({"op": "add", "scope": "user", "chapter": "preferences", "section": "Workflow", "text": "Concurrent one."}))).await
+    });
+    let router_b = f.router.clone();
+    let owner_b = owner.clone();
+    let two = tokio::spawn(async move {
+        call(&router_b, "POST", "/api/memory/notes", host, Some(&owner_b), Some(json!({"op": "add", "scope": "user", "chapter": "preferences", "section": "Workflow", "text": "Concurrent two."}))).await
+    });
+    let (status_a, body_a) = one.await.unwrap();
+    let (status_b, body_b) = two.await.unwrap();
+    assert_eq!(status_a, StatusCode::OK, "{body_a}");
+    assert_eq!(status_b, StatusCode::OK, "{body_b}");
+    let chapter = std::fs::read_to_string(book.join("user/preferences.md")).unwrap();
+    assert!(chapter.contains("Concurrent one."), "{chapter}");
+    assert!(chapter.contains("Concurrent two."), "{chapter}");
+    let (_, changes) = call(&f.router, "GET", "/api/memory/changes", host, Some(&owner), None).await;
+    let list = changes["changes"].as_array().unwrap();
+    let notes: Vec<&str> = list.iter().filter_map(|c| c["note"].as_str()).collect();
+    assert!(list.len() >= 2, "{changes}");
+    let ids: Vec<&str> = list.iter().filter_map(|c| c["id"].as_str()).collect();
+    assert!(ids.contains(&body_a["changeId"].as_str().unwrap()));
+    assert!(ids.contains(&body_b["changeId"].as_str().unwrap()));
+    let _ = notes;
+}
