@@ -64,7 +64,7 @@ export async function launchFixture(port: number, shared = false, voiceEnabled =
     mkdirSync(configDir);
     writeFileSync(path.join(configDir, "config.yml"), [
       "voice:", "  provider: openai-compatible", `  endpoint: ${voice.url}/v1`,
-      "  model: fake-whisper", "  shortcut_mode: toggle", "",
+      "  model: fake-whisper", "  speak_model: fake-tts", "  speak_voice: alloy", "  shortcut_mode: toggle", "",
     ].join("\n"));
   }
   const serverEnv = {
