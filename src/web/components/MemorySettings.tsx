@@ -1,5 +1,5 @@
 // Settings → Memory: the shared book's two config.yml values and its live disk
-// counts. Capture and web-agent switches do not belong here: those features do not exist.
+// counts. Web search and automatic capture are set in config.yml, not here.
 import { useEffect, useState } from "react";
 import type { MemoryStatus } from "../../shared/memory.js";
 import { api, errorText } from "../api.js";
@@ -17,7 +17,7 @@ export function MemorySettings({ enabled, dir, editable, onChange, onOpen }: { e
   }, [enabled, dir]);
   return <section className="form-section" id="settings-panel-memory" role="tabpanel" aria-labelledby="settings-memory">
     <h3 id="settings-memory">Memory</h3>
-    <p className="form-note">The shared Markdown book: facts about you and your projects, kept on this machine. Turning it on enables keyword recall and the Memory dialog; no memory web tools or capture are added here.</p>
+    <p className="form-note">The shared Markdown book: facts about you and your projects, kept on this machine. Turning it on enables keyword recall and the Memory screen. Web search and automatic capture are set in config.yml.</p>
     <div className="form-card">
       <FormRow row="memory-enabled" label="Use shared memory" desc={enabled ? "On: awui reads and recalls this book. The first note creates its folders." : "Off: no book is read or created. Saving is required after changing this."} toggle>
         <Switch label="Use shared memory" checked={enabled} disabled={!editable} onChange={(memoryEnabled) => onChange({ memoryEnabled })} />

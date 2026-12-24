@@ -441,7 +441,7 @@ fn a_search_keeps_the_sections_that_build_their_own_body() {
 fn the_settings_rail_arrows_open_sections_as_they_move_and_wrap() {
     let mut s = State::new();
     s.settings.open = true;
-    s.settings.section = 0;
+    s.settings.section = settings_ui::section_at("device");
     s.settings.draft = Some(settings_ui::sample_draft());
     s.settings.reseed();
     let mut rt = runtime(s);
@@ -452,19 +452,19 @@ fn the_settings_rail_arrows_open_sections_as_they_move_and_wrap() {
     assert!(rt.elements().iter().any(|e| e.focused && e.role == "tab"), "Tab reaches the rail's roving group");
     rt.key(key(Key::Down));
     rt.frame(0.0);
-    assert_eq!(rt.state.settings.section, 1, "ArrowDown opens the next section as it moves, as the web's tab list does");
+    assert_eq!(rt.state.settings.section, settings_ui::section_at("look"), "ArrowDown opens the next section as it moves, as the web's tab list does");
     rt.key(key(Key::Up));
     rt.frame(0.0);
-    assert_eq!(rt.state.settings.section, 0, "ArrowUp opens the previous section");
+    assert_eq!(rt.state.settings.section, settings_ui::section_at("device"), "ArrowUp opens the previous section");
     rt.key(key(Key::End));
     rt.frame(0.0);
     assert_eq!(rt.state.settings.section, settings_ui::section_at("invites"), "End opens the last section");
     rt.key(key(Key::Down));
     rt.frame(0.0);
-    assert_eq!(rt.state.settings.section, 0, "ArrowDown at the end wraps to the first section");
+    assert_eq!(rt.state.settings.section, settings_ui::section_at("device"), "ArrowDown at the end wraps to the first section");
     rt.key(key(Key::Home));
     rt.frame(0.0);
-    assert_eq!(rt.state.settings.section, 0);
+    assert_eq!(rt.state.settings.section, settings_ui::section_at("device"));
 }
 
 /// The entering section's opacity and top edge, for the swap's motion proof.

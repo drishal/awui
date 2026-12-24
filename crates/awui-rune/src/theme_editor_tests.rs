@@ -58,7 +58,7 @@ fn state(base: Option<&str>) -> State {
     draft.values.theme_scheme = Some("ocean".into());
     s.settings.draft = Some(draft);
     s.settings.open = true;
-    s.settings.section = 1;
+    s.settings.section = crate::settings_ui::section_at("look");
     s
 }
 

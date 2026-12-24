@@ -3758,6 +3758,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 let draft = client.bootstrap().and_then(|b| client.settings().map(|server| SettingsDraft::from_responses(server, &b.harnesses))).map_err(|e| e.to_string());
                 let _ = tx2.send(settings_ui::SettingsMsg::Loaded(draft));
             });
+            memory_ui::read_status(s);
         }
     }
     if let Some(url) = s.pending_open_url.take() {
@@ -7607,7 +7608,7 @@ fn main() {
                 s.appearance.server_version = "0.0.3".into();
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
-                s.settings.section = 1;
+                s.settings.section = settings_ui::section_at("look");
                 s.scene_scroll = Some("followup-1".into());
             }),
             ("usage", |s| s.open_usage()),
@@ -8144,14 +8145,14 @@ fn main() {
             ("settings-tools", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 3;
+                s.settings.section = settings_ui::section_at("tools");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
             }),
             ("settings-probe", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 3;
+                s.settings.section = settings_ui::section_at("tools");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 s.settings.probe = Some(Ok(awui_api::NormalizerProbe {
@@ -8168,7 +8169,7 @@ fn main() {
             ("settings-tools-jev", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 3;
+                s.settings.section = settings_ui::section_at("tools");
                 s.settings.draft = Some(settings_ui::sample_draft());
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.values.normalizer_backend = awui_api::NormalizerBackend::CommandCodeJev;
@@ -8316,6 +8317,7 @@ fn start_state() -> State {
                     let saved = s.prefs.value(session_nav::HARNESS_KEY).as_str().or_else(|| boot.start_harness.as_deref()).unwrap_or("");
                     if let Some(harness) = boot.harnesses.iter().find(|h| h.id == saved && h.enabled != Some(false)).or_else(|| boot.harnesses.first()) { s.nav.harness = harness.id.clone(); }
                 }
+                memory_ui::read_status(&mut s);
                 s.apply_listing(&overview);
                 let (tx, rx) = std::sync::mpsc::channel();
                 let url = base.clone();

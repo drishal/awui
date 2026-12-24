@@ -263,7 +263,7 @@ fn manage_themes_opens_settings_at_appearance() {
         rt.frame(1.0 / 60.0);
     }
     assert!(rt.state.settings.open);
-    assert_eq!(rt.state.settings.section, 1);
+    assert_eq!(rt.state.settings.section, crate::settings_ui::section_at("look"));
     assert!(!rt.state.appearance.theme_menu);
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Schemes")));
 }
@@ -284,7 +284,7 @@ fn settings_state(base: &str, selected: &str) -> State {
     s.kit = crate::kit_for(&s.theme);
     s.chat_kit = s.kit.with_text_scale(1.0);
     s.settings.open = true;
-    s.settings.section = 1;
+    s.settings.section = crate::settings_ui::section_at("look");
     s
 }
 

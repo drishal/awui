@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use awui_client::{MemoryChapterRow, MemoryChapterText, MemoryChangeView, MemoryList};
 use rune::{Color, El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
+use awui_api::memory::MemoryStatus;
 
 use awui_view::memory_view::{MemoryViewScope, count_words, filter_memory, memory_groups, memory_hit_groups, memory_query, memory_sections, MemorySectionView};
 use crate::theme;
@@ -47,6 +48,10 @@ pub struct MemoryState {
     pub changes_order: Vec<String>,
     pub changes_open: bool,
     pub busy: bool,
+    /// The Settings section's own read of `/api/memory/status`, and whether it has been asked.
+    pub status: Option<MemoryStatus>,
+    pub status_error: Option<String>,
+    pub status_read: bool,
     /// The toast posting an accepted note change shows, and which op it answered.
     pub toast: String,
     pub pending_op: String,
@@ -66,7 +71,7 @@ pub struct MemoryState {
 
 impl Default for MemoryState {
     fn default() -> Self {
-        Self { open: false, project: String::new(), scope: MemoryViewScope::All, query: TextEdit::default(), list: None, all_chapters: Vec::new(), loading: false, error: None, selected: None, selected_title: String::new(), document: None, document_error: None, sections: Vec::new(), open_sections: Default::default(), editing: None, adding: None, changes: Default::default(), changes_order: Vec::new(), changes_open: false, busy: false, toast: String::new(), pending_op: String::new(), read_serial: 0, answered_read: 0, chapter_serial: 0, answered_chapter: 0, search_at: 0.0, in_flight: 0, tx: None, rx: None }
+        Self { open: false, project: String::new(), scope: MemoryViewScope::All, query: TextEdit::default(), list: None, all_chapters: Vec::new(), loading: false, error: None, selected: None, selected_title: String::new(), document: None, document_error: None, sections: Vec::new(), open_sections: Default::default(), editing: None, adding: None, changes: Default::default(), changes_order: Vec::new(), changes_open: false, busy: false, status: None, status_error: None, status_read: false, toast: String::new(), pending_op: String::new(), read_serial: 0, answered_read: 0, chapter_serial: 0, answered_chapter: 0, search_at: 0.0, in_flight: 0, tx: None, rx: None }
     }
 }
 
@@ -184,8 +189,8 @@ pub fn edit_query(s: &mut State) {
 
 pub fn apply(s: &mut State, reply: Reply) {
     match reply {
-        Reply::Status(Ok(status)) => { s.memory_enabled = status.enabled; }
-        Reply::Status(Err(_)) => {}
+        Reply::Status(Ok(status)) => { s.memory_enabled = status.enabled; s.memory.status = Some(status); s.memory.status_error = None; }
+        Reply::Status(Err(error)) => { s.memory.status_error = Some(error); }
         Reply::Project(Ok(found)) => { s.memory.project = found.project; refresh(s); }
         Reply::Project(Err(_)) => {}
         Reply::List { serial, result } => {
@@ -289,6 +294,12 @@ pub fn apply(s: &mut State, reply: Reply) {
             }
         }
     }
+}
+
+/// Read `/api/memory/status`: the palette's gate and Settings' live counts.
+pub fn read_status(s: &mut State) {
+    s.memory.status_read = true;
+    spawn(s, |client| Reply::Status(then(client, |c| c.memory_status())));
 }
 
 /// Poll every reply and start a paused search once due.
@@ -630,6 +641,60 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     };
     let body = col().key("memory-body").w_full().px(18.0).pt(12.0).pb(18.0).gap(10.0).child(toolbar(s)).child(layout).child(changes_fold(s));
     crate::dialog::shell(s, "memory", "Memory", width, window, |s: &mut State| s.memory.open = false, body)
+}
+
+/// The shared book's note under the Settings section's name (`MemorySettings.tsx`).
+pub const SETTINGS_NOTE: &str = "The shared Markdown book: facts about you and your projects, kept on this machine. Turning it on enables keyword recall and the Memory screen. Web search and automatic capture are set in config.yml.";
+
+/// Settings → Memory: the web's five rows word for word, over the draft and the status read.
+pub fn settings_rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
+    use crate::settings_ui::{SettingRow, draft_switch, setting_row, stack_row, toggle_row};
+    let t = &s.theme;
+    let Some(draft) = s.settings.draft.as_ref() else { return Vec::new() };
+    let values = &draft.values;
+    let view = draft.view();
+    let editable = view.editable && view.writable;
+    let enabled = values.memory_enabled;
+    let desc = if enabled { "On: awui reads and recalls this book. The first note creates its folders." } else { "Off: no book is read or created. Saving is required after changing this." };
+    let width = if crate::settings_ui::phone_rows() { crate::settings_ui::narrow_control_width() } else { 360.0 };
+    let dir = TextInput::new(&s.settings.fields.memory_dir).label("Memory book folder".to_string()).placeholder("~/.pi/agent/book".to_string()).width(Some(width))
+        .read_only(!editable).on_edit(|s: &mut State| &mut s.settings.fields.memory_dir).on_change(|s: &mut State, _tx: &mut rune::Tx| crate::settings_ui::sync(s))
+        .build(&s.kit).key("field-memory-dir").opacity(if editable { 1.0 } else { 0.55 });
+    let status = s.memory.status.as_ref();
+    let open_enabled = editable && status.is_some_and(|status| status.enabled);
+    let open = crate::ui::small_action(t, "memory-open", "Open memory", crate::ui::SmallTone::Neutral, open_enabled, None)
+        .on_press(|s: &mut State| { s.settings.open = false; crate::memory_ui::open(s); });
+    let open = if open_enabled { open } else { open };
+    let path = status.map(|status| if status.path.is_empty() { "Not active".to_string() } else { status.path.clone() }).unwrap_or_else(|| "Not active".into());
+    let stored = match status {
+        Some(status) => format!("{} · {} · {}", count_words(status.chapters as usize, "chapter"), count_words(status.notes as usize, "note"), count_words(status.appendices as usize, "appendix")),
+        None => "Loading…".into(),
+    };
+    let stored_desc = s.memory.status_error.clone().unwrap_or_else(|| "Chapter and bullet counts from the book, not a second database.".into());
+    let stored_desc = stored_desc.as_str();
+    vec![
+        toggle_row(t, "memory-enabled".into(), "Use shared memory", desc, draft_switch(s, enabled, "Use shared memory", |d, on| d.values.memory_enabled = on), false),
+        stack_row(t, "memory-dir".into(), "Book folder", "Optional. Empty uses PI_MEMORY_DIR, then pi-book.json, then ~/.pi/agent/book. Changing it needs a Save.", dir, false),
+        setting_row(t, "memory-open".into(), "Browse the book", "Chapters and appendices with search, editing, and reversible deletes.", open, false),
+        stack_row(t, "memory-status-path".into(), "Resolved path", "The folder the server reads now. Empty while memory is off.", text(path).font(theme::mono_small()).color(t.text_2).wrap(), false),
+        setting_row(t, "memory-status-counts".into(), "Stored", stored_desc, text(stored).font(theme::small()).color(t.text_2), true),
+    ]
+}
+
+/// The Settings scene: the sample draft with `memoryEnabled` on and a resolved path and counts.
+pub fn scene_settings(s: &mut State, light: bool) {
+    s.load_fixture("showcase");
+    if light { s.set_scheme(true); } else { s.set_scheme(false); }
+    s.settings.open = true;
+    s.settings.section = crate::settings_ui::section_at("memory");
+    s.settings.draft = Some(crate::settings_ui::sample_draft());
+    if let Some(draft) = s.settings.draft.as_mut() {
+        draft.values.memory_enabled = true;
+        draft.values.memory_dir = "/home/drishal/.pi/agent/book".into();
+    }
+    s.settings.reseed();
+    s.memory.status_read = true;
+    s.memory.status = Some(MemoryStatus { enabled: true, path: "/home/drishal/.pi/agent/book".into(), chapters: 6, notes: 41, appendices: 2, ..Default::default() });
 }
 
 #[cfg(test)]
