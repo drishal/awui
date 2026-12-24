@@ -152,6 +152,45 @@ async function sessionMeta(file: string): Promise<SessionMeta | null> {
   };
 }
 
+/** The session id a Pi-family file name carries after its last `_` (`<timestamp>_<id>.jsonl`). */
+function idFromSessionFile(name: string): string {
+  if (!name.endsWith(".jsonl")) return "";
+  return name.slice(name.lastIndexOf("_") + 1, -".jsonl".length);
+}
+
+/** Per-directory id→path index: a lookup of one session is O(1) instead of folding every file in the folder. */
+const sessionIndexes = new Map<string, { mtimeMs: number; byId: Map<string, string> }>();
+
+async function indexSessions(dir: string, mtimeMs: number): Promise<Map<string, string>> {
+  const byId = new Map<string, string>();
+  const names = await fs.readdir(dir).catch(() => [] as string[]);
+  for (const name of names) {
+    const id = idFromSessionFile(name);
+    if (id) byId.set(id, path.join(dir, name));
+  }
+  sessionIndexes.set(dir, { mtimeMs, byId });
+  return byId;
+}
+
+/** One session's metadata, found through the directory index; a changed directory or a miss re-scans the folder. */
+async function sessionMetaFor(dir: string, nativeId: string): Promise<SessionMeta | null> {
+  const stat = await fs.stat(dir).catch(() => null);
+  if (!stat?.isDirectory()) return null;
+  let index = sessionIndexes.get(dir);
+  if (!index || index.mtimeMs !== stat.mtimeMs) index = { mtimeMs: stat.mtimeMs, byId: await indexSessions(dir, stat.mtimeMs) };
+  const hit = index.byId.get(nativeId);
+  if (hit) {
+    const meta = await sessionMeta(hit);
+    if (meta?.id === nativeId) return meta;
+  }
+  // A miss (a new file, or a header id that differs from its file name): scan the folder once and refresh the index.
+  const byId = await indexSessions(dir, stat.mtimeMs);
+  const file = byId.get(nativeId);
+  if (!file) return null;
+  const meta = await sessionMeta(file);
+  return meta?.id === nativeId ? meta : null;
+}
+
 async function listSessionFiles(dir: string): Promise<SessionMeta[]> {
   let names: string[];
   try {
@@ -526,7 +565,7 @@ export class PiAdapter implements HarnessAdapter {
    */
   async forkSession(req: { cwd: string; nativeId: string; throughTurns: number }): Promise<{ nativeId: string }> {
     const dir = this.sessionDirFor(req.cwd, await this.resolveAgentDir());
-    const meta = (await listSessionFiles(dir)).find((m) => m.id === req.nativeId);
+    const meta = await sessionMetaFor(dir, req.nativeId);
     if (!meta) throw new Error("Session not found in Pi's session list");
     const entries = await readJsonlEntries(meta.path);
     const header = entries[0]?.type === "session" ? entries[0] : null;
@@ -555,7 +594,7 @@ export class PiAdapter implements HarnessAdapter {
   /** The session's branches: what an edit or a retry left behind beside the path the chat is on. */
   async listBranches(req: { cwd: string; nativeId: string }): Promise<BranchInfo[] | null> {
     const dir = this.sessionDirFor(req.cwd, await this.resolveAgentDir());
-    const meta = (await listSessionFiles(dir)).find((m) => m.id === req.nativeId);
+    const meta = await sessionMetaFor(dir, req.nativeId);
     const entries = meta ? await readJsonlEntries(meta.path).catch(() => null) : null;
     return entries ? sessionBranches(entries) : null;
   }
@@ -563,7 +602,7 @@ export class PiAdapter implements HarnessAdapter {
   /** A copy of the path to one leaf, in a session of its own (the file it came from is not touched). */
   async forkBranch(req: { cwd: string; nativeId: string; leafId: string }): Promise<{ nativeId: string }> {
     const dir = this.sessionDirFor(req.cwd, await this.resolveAgentDir());
-    const meta = (await listSessionFiles(dir)).find((m) => m.id === req.nativeId);
+    const meta = await sessionMetaFor(dir, req.nativeId);
     if (!meta) throw new Error("Session not found in Pi's session list");
     const entries = await readJsonlEntries(meta.path);
     const header = entries[0]?.type === "session" ? entries[0] : null;
@@ -616,7 +655,7 @@ export class PiAdapter implements HarnessAdapter {
 
   async readUsage(req: { cwd: string; nativeId: string }): Promise<UsageEntry[] | null> {
     const dir = this.sessionDirFor(req.cwd, await this.resolveAgentDir());
-    const meta = (await listSessionFiles(dir)).find((m) => m.id === req.nativeId);
+    const meta = await sessionMetaFor(dir, req.nativeId);
     if (!meta || (meta.cwd && path.resolve(meta.cwd) !== path.resolve(req.cwd))) return null;
     const read = await readFileMessages(meta.path, true).catch(() => null);
     return read === null ? null : usageEntries(read.messages);
@@ -624,7 +663,7 @@ export class PiAdapter implements HarnessAdapter {
 
   async readTranscript(req: { cwd: string; nativeId: string }): Promise<{ items: ChatItem[]; title: string | null } | null> {
     const dir = this.sessionDirFor(req.cwd, await this.resolveAgentDir());
-    const meta = (await listSessionFiles(dir)).find((m) => m.id === req.nativeId);
+    const meta = await sessionMetaFor(dir, req.nativeId);
     if (!meta || (meta.cwd && path.resolve(meta.cwd) !== path.resolve(req.cwd))) return null;
     const entries = await readJsonlEntries(meta.path).catch(() => null);
     return entries === null ? null : { items: historyToItems(branchMessagesOfEntries(entries), { entries }), title: meta.name || null };
@@ -710,7 +749,7 @@ export class PiAdapter implements HarnessAdapter {
   async openChat(req: OpenChatRequest): Promise<LiveChat> {
     if (req.resumeNativeId) {
       const dir = this.sessionDirFor(req.cwd, await this.resolveAgentDir());
-      const found = (await listSessionFiles(dir)).some((m) => m.id === req.resumeNativeId);
+      const found = (await sessionMetaFor(dir, req.resumeNativeId)) !== null;
       if (!found) throw new Error("Session not found in Pi's session list");
     }
     const args = this.spawnArgs(req, this.sessionDirFor(req.cwd, await this.resolveAgentDir()));

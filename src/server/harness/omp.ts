@@ -640,6 +640,8 @@ export class OmpAdapter implements HarnessAdapter {
   private lister: AcpLister;
   private sessionFiles = new SessionFiles(() => this.resolveSessionDir());
   private probeCache = new Map<string, { at: number; models: ModelInfo[]; levels: string[]; defaultModel: { model: string; thinkingLevel: string | null } | null }>();
+  /** Per session root: the bucket directory list and each bucket's id→path map, checked against mtimes. */
+  private fileIndexes = new Map<string, { mtimeMs: number; dirs: string[]; buckets: Map<string, { mtimeMs: number; byId: Map<string, string> }> }>();
 
   constructor(private readonly options: OmpOptions) {
     this.cliCommand = options.command ?? "omp";
@@ -759,17 +761,40 @@ export class OmpAdapter implements HarnessAdapter {
     return null;
   }
 
-  /** The .jsonl of a session, across the store's per-project buckets. */
+  /**
+   * The .jsonl of a session, across the store's per-project buckets: an id→path
+   * index per session root, rebuilt when the root's directory list or a bucket's
+   * mtime changes, or when a lookup misses (a file just written).
+   */
   private async sessionFile(nativeId: string): Promise<string | null> {
     const root = await this.resolveSessionDir();
-    for (const dir of await fs.readdir(root).catch(() => [] as string[])) {
-      for (const name of await fs.readdir(path.join(root, dir)).catch(() => [] as string[])) {
-        if (name.endsWith(".jsonl") && name.slice(name.lastIndexOf("_") + 1, -".jsonl".length) === nativeId) return path.join(root, dir, name);
+    const rootStat = await fs.stat(root).catch(() => null);
+    if (!rootStat?.isDirectory()) return null;
+    let index = this.fileIndexes.get(root);
+    if (!index || index.mtimeMs !== rootStat.mtimeMs) {
+      const dirs = (await fs.readdir(root).catch(() => [] as string[])).sort();
+      index = { mtimeMs: rootStat.mtimeMs, dirs, buckets: new Map() };
+      this.fileIndexes.set(root, index);
+    }
+    for (const dir of index.dirs) {
+      const bucketStat = await fs.stat(path.join(root, dir)).catch(() => null);
+      if (!bucketStat?.isDirectory()) continue;
+      const cached = index.buckets.get(dir);
+      if (cached?.mtimeMs === bucketStat.mtimeMs) {
+        const hit = cached.byId.get(nativeId);
+        if (hit) return hit;
+        continue;
       }
+      const byId = new Map<string, string>();
+      for (const name of await fs.readdir(path.join(root, dir)).catch(() => [] as string[])) {
+        if (name.endsWith(".jsonl")) byId.set(name.slice(name.lastIndexOf("_") + 1, -".jsonl".length), path.join(root, dir, name));
+      }
+      index.buckets.set(dir, { mtimeMs: bucketStat.mtimeMs, byId });
+      const hit = byId.get(nativeId);
+      if (hit) return hit;
     }
     return null;
   }
-
   /** The session file's branches: what an edit or a retry left behind beside the path the chat is on. */
   async listBranches(req: { cwd: string; nativeId: string }): Promise<BranchInfo[] | null> {
     const file = await this.sessionFile(req.nativeId);
