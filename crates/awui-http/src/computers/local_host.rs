@@ -846,7 +846,7 @@ impl LocalHost for LocalComputerHost {
                 let key=native.map_or_else(||format!("chat:{}",chat.chat_id),|native|format!("{}:{}",adapter.id(),native));
                 self.state.handoff_grants().add(crate::handoff_grants::HandoffGrant{
                     key, source_harness:String::new(), source_native_id:String::new(), cwd:String::new(), from:wire.from.clone(), at:crate::security::now_ms(),
-                    source_computer:Some(source.to_string()), continuation_id:Some(continuation.to_string()),
+                    source_computer:Some(source.to_string()), continuation_id:Some(continuation.to_string()), fallback: None,
                 });
             }
             let response=SessionOpenResponse{chat_id:chat.chat_id.clone(),session_id:chat.session_id(),isolated:None,attach:attached.response};

@@ -121,7 +121,7 @@ pub async fn recover(state: AppState, chat: Arc<Chat>) {
     let Some(_claim) = chat.claim_handoff(true) else { return };
     if !chat.fallback_ready() || !current(&chat, &stop) { return; }
     let Some((entry, name)) = target else {
-        wait(&chat, &stop);
+        if settings.on_limit != FallbackMode::Ask { wait(&chat, &stop); }
         return;
     };
     let target = entry.model.as_ref().map_or_else(|| name.clone(), |model| format!("{name} · {model}"));

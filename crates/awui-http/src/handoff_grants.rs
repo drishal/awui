@@ -32,7 +32,7 @@ pub struct HandoffGrant {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) fallback: Option<crate::fallbacks::Lineage>,
+    pub fallback: Option<crate::fallbacks::Lineage>,
 }
 
 pub struct HandoffGrants {

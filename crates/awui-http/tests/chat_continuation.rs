@@ -107,7 +107,7 @@ async fn handoff_read_reads_a_source_turn_and_refuses_other_chats(){
     let(status,missing)=orch_call(&app,&target_token,"handoff_read",json!({"turn":9})).await;
     assert_eq!(status,404,"{missing}");assert!(missing.to_string().contains("no_such_turn"),"{missing}");
     let target_session=app.state.chats().get(target_id).unwrap().session_id().expect("target session");
-    app.state.handoff_grants().add(awui_http::handoff_grants::HandoffGrant{key:target_session,source_harness:"fake".into(),source_native_id:"missing-native".into(),cwd:app.root.join("project").to_string_lossy().into_owned(),from:"Fake".into(),at:0,source_computer:None,continuation_id:None});
+    app.state.handoff_grants().add(awui_http::handoff_grants::HandoffGrant{key:target_session,source_harness:"fake".into(),source_native_id:"missing-native".into(),cwd:app.root.join("project").to_string_lossy().into_owned(),from:"Fake".into(),at:0,source_computer:None,continuation_id:None,fallback:None});
     let(status,gone)=orch_call(&app,&target_token,"handoff_read",json!({})).await;
     assert_eq!(status,410,"{gone}");assert!(gone.to_string().contains("source_gone"),"{gone}");
     let source_token=app.state.chats().get(id).unwrap().orchestration_token().expect("source token");
