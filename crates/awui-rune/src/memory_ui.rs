@@ -42,6 +42,8 @@ pub struct MemoryState {
     pub document_error: Option<String>,
     pub sections: Vec<MemorySectionView>,
     pub open_sections: std::collections::HashSet<String>,
+    /// The section a hit asked to open; only a chapter opened this way skips the first heading.
+    pub pending_section: Option<String>,
     pub editing: Option<EditState>,
     pub adding: Option<AddState>,
     pub changes: std::collections::BTreeMap<String, MemoryChangeView>,
@@ -71,7 +73,7 @@ pub struct MemoryState {
 
 impl Default for MemoryState {
     fn default() -> Self {
-        Self { open: false, project: String::new(), scope: MemoryViewScope::All, query: TextEdit::default(), list: None, all_chapters: Vec::new(), loading: false, error: None, selected: None, selected_title: String::new(), document: None, document_error: None, sections: Vec::new(), open_sections: Default::default(), editing: None, adding: None, changes: Default::default(), changes_order: Vec::new(), changes_open: false, busy: false, status: None, status_error: None, status_read: false, toast: String::new(), pending_op: String::new(), read_serial: 0, answered_read: 0, chapter_serial: 0, answered_chapter: 0, search_at: 0.0, in_flight: 0, tx: None, rx: None }
+        Self { open: false, project: String::new(), scope: MemoryViewScope::All, query: TextEdit::default(), list: None, all_chapters: Vec::new(), loading: false, error: None, selected: None, selected_title: String::new(), document: None, document_error: None, sections: Vec::new(), open_sections: Default::default(), pending_section: None, editing: None, adding: None, changes: Default::default(), changes_order: Vec::new(), changes_open: false, busy: false, status: None, status_error: None, status_read: false, toast: String::new(), pending_op: String::new(), read_serial: 0, answered_read: 0, chapter_serial: 0, answered_chapter: 0, search_at: 0.0, in_flight: 0, tx: None, rx: None }
     }
 }
 
@@ -176,9 +178,11 @@ pub fn open_chapter(s: &mut State, rel: String, title: String, section: Option<S
     s.memory.document = None;
     s.memory.document_error = None;
     s.memory.sections.clear();
+    s.memory.open_sections.clear();
     s.memory.chapter_serial = s.memory.chapter_serial.wrapping_add(1);
     let serial = s.memory.chapter_serial;
     spawn(s, move |client| Reply::Chapter { serial, rel: rel.clone(), result: then(client, |c| c.memory_chapter(&rel)) });
+    s.memory.pending_section = section.clone();
     if let Some(section) = section { s.memory.open_sections.insert(section); }
 }
 
@@ -189,10 +193,17 @@ pub fn edit_query(s: &mut State) {
 
 pub fn apply(s: &mut State, reply: Reply) {
     match reply {
-        Reply::Status(Ok(status)) => { s.memory_enabled = status.enabled; s.memory.status = Some(status); s.memory.status_error = None; }
-        Reply::Status(Err(error)) => { s.memory.status_error = Some(error); }
-        Reply::Project(Ok(found)) => { s.memory.project = found.project; refresh(s); }
-        Reply::Project(Err(_)) => {}
+        Reply::Status(result) => {
+            s.memory.in_flight = s.memory.in_flight.saturating_sub(1);
+            match result {
+                Ok(status) => { s.memory_enabled = status.enabled; s.memory.status = Some(status); s.memory.status_error = None; }
+                Err(error) => { s.memory.status_error = Some(error); }
+            }
+        }
+        Reply::Project(result) => {
+            s.memory.in_flight = s.memory.in_flight.saturating_sub(1);
+            if let Ok(found) = result { s.memory.project = found.project; refresh(s); }
+        }
         Reply::List { serial, result } => {
             s.memory.in_flight = s.memory.in_flight.saturating_sub(1);
             if serial == s.memory.read_serial {
@@ -213,10 +224,13 @@ pub fn apply(s: &mut State, reply: Reply) {
             if serial == s.memory.chapter_serial && s.memory.selected.as_deref() == Some(rel.as_str()) {
                 match result {
                     Ok(doc) => {
-                        let headings: Vec<String> = memory_sections(&doc.text).into_iter().map(|s| s.heading).collect();
-                        s.memory.sections = memory_sections(&doc.text);
+                        let sections = memory_sections(&doc.text);
+                        let headings: Vec<String> = sections.iter().map(|view| view.heading.clone()).collect();
+                        let asked = s.memory.pending_section.take();
                         s.memory.open_sections.retain(|heading| headings.contains(heading));
-                        if let Some(first) = headings.first() { s.memory.open_sections.insert(first.clone()); }
+                        // A clean chapter opens its first heading; a hit's chapter opens only that section.
+                        if asked.is_none() { if let Some(first) = headings.first() { s.memory.open_sections.insert(first.clone()); } }
+                        s.memory.sections = sections;
                         s.memory.document = Some(doc);
                         s.memory.document_error = None;
                     }
@@ -631,9 +645,8 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
             col().key("memory-layout").w_full().gap(10.0).child(list).children(add_form(s))
         }
     } else {
-        let selected = s.memory.selected.is_some();
         let mut columns = row().key("memory-layout").w_full().gap(14.0).items_start();
-        if selected { columns = columns.child(col().key("memory-index-column").w(260.0).min_w(0.0).child(list)); }
+        columns = columns.child(col().key("memory-index-column").w(260.0).min_w(0.0).child(list));
         let mut right = col().key("memory-reader-column").grow(1.0).min_w(0.0).gap(10.0).child(reader(s, false));
         if let Some(form) = add_form(s) { right = right.child(form); }
         columns = columns.child(right);
@@ -648,7 +661,7 @@ pub const SETTINGS_NOTE: &str = "The shared Markdown book: facts about you and y
 
 /// Settings → Memory: the web's five rows word for word, over the draft and the status read.
 pub fn settings_rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
-    use crate::settings_ui::{SettingRow, draft_switch, setting_row, stack_row, toggle_row};
+    use crate::settings_ui::{draft_switch, setting_row, stack_row, toggle_row};
     let t = &s.theme;
     let Some(draft) = s.settings.draft.as_ref() else { return Vec::new() };
     let values = &draft.values;

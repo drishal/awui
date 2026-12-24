@@ -70,6 +70,7 @@ mod bot_team_tests;
 mod room_members_tests;
 #[cfg(test)]
 mod routines_more_tests;
+mod memory_tests;
 #[cfg(test)]
 mod overflow_geometry_tests;
 mod text_overflow;
