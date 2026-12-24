@@ -1180,7 +1180,10 @@ impl Chat {
         self.clear_continue(false);
         if let Ok(mut state) = self.state.lock() {
             state.status = Status::Disposed;
-            blocking(|| { self.live.stop(); self.live.dispose(); });
+        }
+        // The harness's stop and dispose can take seconds; readers must still get items() meanwhile.
+        blocking(|| { self.live.stop(); self.live.dispose(); });
+        if let Ok(mut state) = self.state.lock() {
             state.disposed_reason = Some(reason.to_string());
             state.run_started_at = None;
         }
@@ -2322,8 +2325,10 @@ impl Chat {
             }
             HarnessEvent::Fatal { message } => {
                 if let Ok(mut state) = self.state.lock() {
-                    state.status = Status::Error;
-                    state.run_started_at = None;
+                    if state.status != Status::Disposed {
+                        state.status = Status::Error;
+                        state.run_started_at = None;
+                    }
                 }
                 self.close_open_rows();
                 // Nothing is left to take an answer: a card still asking would be a dead end.
@@ -2435,7 +2440,7 @@ impl Chat {
                         if state.status != Status::Compacting {
                             state.ran_before_compact = state.status == Status::Running;
                         }
-                        state.status = Status::Compacting;
+                        if state.status != Status::Disposed { state.status = Status::Compacting; }
                     } else if state.status == Status::Compacting {
                         state.status = if state.ran_before_compact { Status::Running } else { Status::Idle };
                         state.ran_before_compact = false;
@@ -4088,6 +4093,45 @@ mod tests {
         let expected = ["chatId", "harnessId", "sessionId", "workspace", "title", "status", "runStartedAt", "items", "queue", "pending", "config", "capabilities", "extensionStatus", "context", "delegated", "lineage", "contextHistory", "usage", "todos", "checkpoints", "chain", "chainPaused", "continueAt", "viewers", "generation", "lastEventId", "limitedAccounts"];
         let positions = expected.map(|key| snapshot.get().find(&format!("\"{key}\":")).unwrap_or_else(|| panic!("{key} is in the wire snapshot")));
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "top-level field order stays identical");
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dispose_releases_the_state_lock_while_the_harness_stops() {
+        // stop() waits until a reader has returned items(); holding the state lock across stop() deadlocks.
+        struct SlowStop { done: Arc<(Mutex<bool>, std::sync::Condvar)> }
+        impl LiveChat for SlowStop {
+            fn native_id(&self) -> String { "slow-stop".into() }
+            fn prompt(&self, _: String, _: Option<&'static str>) {}
+            fn stop(&self) {
+                let (lock, wake) = &*self.done;
+                let mut done = lock.lock().unwrap();
+                while !*done { done = wake.wait(done).unwrap(); }
+            }
+        }
+        struct SlowAdapter { done: Arc<(Mutex<bool>, std::sync::Condvar)> }
+        impl Adapter for SlowAdapter {
+            fn id(&self) -> &str { "slow" }
+            fn display_name(&self) -> &str { "Slow" }
+            fn capabilities(&self) -> crate::types::Capabilities { Default::default() }
+            fn open(&self, _: Option<&str>, _: &std::path::Path, _: crate::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+                (Box::new(SlowStop { done: Arc::clone(&self.done) }), tokio::sync::mpsc::unbounded_channel().1)
+            }
+        }
+        let done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let chat = Chats::new().create(&SlowAdapter { done: Arc::clone(&done) }, workspace());
+        chat.state.lock().unwrap().items.push(json!({"kind": "assistant", "id": "a", "text": "kept"}));
+        let reader = Arc::clone(&chat);
+        let signal = Arc::clone(&done);
+        let read = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let result = (reader.items().len(), reader.status());
+            *signal.0.lock().unwrap() = true;
+            signal.1.notify_all();
+            result
+        });
+        chat.dispose("test");
+        let (count, status) = read.join().unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(status, Status::Disposed);
     }
     #[tokio::test]
     async fn session_and_usage_metadata_do_not_build_the_transcript() {
