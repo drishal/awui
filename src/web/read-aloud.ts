@@ -78,7 +78,8 @@ export function speechChunks(text: string, max = VOICE_SPEAK_MAX_CHARS): string[
     flush();
   };
   for (const paragraph of text.split(/\n{2,}/)) {
-    const trimmed = paragraph.replace(/\s+/g, " ").trim();
+    // Line ends stay: a voice pauses there, so list items do not run into one sentence.
+    const trimmed = paragraph.trim();
     if (!trimmed) continue;
     if (trimmed.length <= max) {
       chunks.push(trimmed);
@@ -186,6 +187,8 @@ function playBlob(bytes: ArrayBuffer, type: string, signal: AbortSignal): Promis
 export function readAloud(id: string, markdown: string): void {
   const chunks = speechChunks(speechText(markdown));
   if (chunks.length === 0) return;
+  // Safari lets an element play later only if it was loaded inside the press; the first piece arrives after it.
+  audio ??= new Audio();
   stopReading();
   const mine = ++generation;
   const controller = new AbortController();
@@ -196,7 +199,11 @@ export function readAloud(id: string, markdown: string): void {
       let next = fetchChunk(chunks[0]!, controller.signal);
       for (let i = 0; i < chunks.length; i++) {
         const current = next;
-        next = i + 1 < chunks.length ? fetchChunk(chunks[i + 1]!, controller.signal) : next;
+        if (i + 1 < chunks.length) {
+          next = fetchChunk(chunks[i + 1]!, controller.signal);
+          // It may fail or be stopped while this piece still plays; awaiting it later reports that.
+          next.catch(() => {});
+        }
         const { bytes, type } = await current;
         if (mine !== generation) return;
         await playBlob(bytes, type, controller.signal);

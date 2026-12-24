@@ -1389,7 +1389,6 @@ fn voice_config(file: &Path, doc: &Value) -> Result<Option<VoiceFileConfig>, Use
         ("endpoint", &mut voice.endpoint),
         ("model", &mut voice.model),
         ("speak_model", &mut voice.speak_model),
-
         ("whisper_model", &mut voice.whisper_model),
         ("api_key", &mut voice.api_key),
     ].into_iter().chain(voice.language.as_mut().map(|language| ("language", language)))

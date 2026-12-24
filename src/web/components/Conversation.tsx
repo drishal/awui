@@ -961,7 +961,6 @@ function Answer({
               {speaking ? <IconStop size={14} /> : <IconSpeaker size={14} />}
             </button>
           ) : null}
-          <span className="visually-hidden" role="status">{speaking ? "Reading aloud" : ""}</span>
           {turnMarkdown ? (
             <CopyButton
               label="Copy turn as Markdown"
