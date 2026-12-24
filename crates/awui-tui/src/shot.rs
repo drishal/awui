@@ -295,9 +295,10 @@ mod tests {
         assert!(text(&value).contains("Echo: imagecall"));
         assert!(app.transcript(100).iter().flat_map(|row| &row.cells).any(|cell| cell.link.as_deref() == Some("https://example.test")));
         assert!(app.transcript(100).iter().flat_map(|row| &row.cells).any(|cell| cell.link.as_deref() == Some("https://example.test/path/")));
-        let urls = app.transcript(100).into_iter().flat_map(|row| row.cells.into_iter().filter_map(|cell| cell.link).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let urls = app.transcript(100).iter().flat_map(|row| row.cells.iter().filter_map(|cell| cell.link.clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
         assert!(urls.iter().any(|url| url == "file:///tmp/awui-tui-fixture/docs/screenshots/usage.png"), "{urls:?}");
         app.folded.as_mut().unwrap().turns[0].process.as_mut().unwrap().steps.iter_mut().for_each(|step| if let awui_view::model::Step::Tool(call) = step { call.target = "/tmp/bad\x1b[2J.rs".into(); });
+        app.invalidate_transcript();
         assert!(app.transcript(100).iter().flat_map(|row| &row.cells).any(|cell| cell.link.as_deref() == Some("file:///tmp/bad%1B%5B2J.rs")), "escape bytes stay inert");
         app.links = crate::links::LinkSetting::Off;
         assert!(!app.transcript(100).iter().flat_map(|row| &row.cells).any(|cell| cell.link.is_some()));

@@ -387,7 +387,7 @@ mod tests {
         let tally_x = text_width(rows[tally_y].split("+3").next().expect("additions prefix"));
         let cell = buffer.cell((tally_x as u16, tally_y as u16)).expect("tally cell");
         assert_eq!((cell.style().fg, cell.style().bg), (app.theme.ok, app.theme.surface), "cell={cell:?} rows={}", rows[tally_y]);
-        let styled = app.transcript(100).into_iter().find(|visible| visible.cells.iter().any(|cell| cell.text == "+3")).expect("styled additions");
+        let styled = app.transcript(100).iter().find(|visible| visible.cells.iter().any(|cell| cell.text == "+3")).cloned().expect("styled additions");
         let styled = line(&app.theme, &styled.cells);
         let tally = styled.spans.iter().find(|span| span.content == "+3").expect("additions span");
         assert_eq!(tally.style.bg, app.theme.surface, "span={tally:?}");

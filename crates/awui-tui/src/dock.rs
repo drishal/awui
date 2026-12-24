@@ -1,7 +1,7 @@
 //! The web's status stack above the composer, derived from awui-view's evidence models.
 //! No terminal render starts a harness; the host supplies an already-read git status and clock.
 
-use awui_view::{cold_resume, job_progress, limit_stop, work_recap, turns::{build_turns, ChatStatus}};
+use awui_view::{cold_resume, job_progress, limit_stop, work_recap};
 use crate::{app::App, text::{Cell, span}, theme::Role};
 
 #[derive(Clone, Debug)]
@@ -14,12 +14,15 @@ pub struct Card {
 /// The composer/status order is the web deck's, not a separately invented TUI order.
 pub fn cards(app: &App, now: f64) -> Vec<Card> {
     let Some(session) = &app.session else { return Vec::new() };
+    // The typed items and web turns are already folded on change; rebuilding them per frame parsed the whole record again.
+    let Some(folded) = &app.folded else { return Vec::new() };
     let value = &session.value;
-    let items: Vec<awui_view::turns::ChatItem> = serde_json::from_value(value.get("items").cloned().unwrap_or_default()).unwrap_or_default();
-    let status: ChatStatus = serde_json::from_value(value.get("status").cloned().unwrap_or_default()).unwrap_or(ChatStatus::Idle);
+    let items = &folded.items;
+    let turns = &folded.source;
+    let status = folded.source_status;
     let mut cards = Vec::new();
     // StatusStack's job strip precedes queued prompts and their evidence recap.
-    if let Some(progress) = job_progress::job_progress(&items, app.status().working) {
+    if let Some(progress) = job_progress::job_progress(items, app.status().working) {
         let line = job_progress::job_line(&progress);
         cards.push(Card { title: format!("{} {}", crate::icons::WORKING.of(app.icons), line.label), meta: line.meta, role: Role::Accent });
     }
@@ -28,19 +31,18 @@ pub fn cards(app: &App, now: f64) -> Vec<Card> {
             cards.push(Card { title: format!("{} {kind}", crate::icons::CHEVRON_RIGHT.of(app.icons)), meta: text.to_owned(), role: if kind == "Steering" { Role::Accent } else { Role::Muted } });
         }
     }
-    let turns = build_turns(items.clone(), status, value.get("runStartedAt").and_then(serde_json::Value::as_f64));
-    if let Some(recap) = work_recap::build_composer_recap(&turns, value.pointer("/workspace/path").and_then(serde_json::Value::as_str).unwrap_or("")) {
+    if let Some(recap) = work_recap::build_composer_recap(turns, value.pointer("/workspace/path").and_then(serde_json::Value::as_str).unwrap_or("")) {
         cards.push(Card { title: format!("{} Work recap", crate::icons::FILES.of(app.icons)), meta: work_recap::recap_counts(&recap.recap), role: Role::Muted });
     }
     let limits = value.get("limits").cloned().and_then(|value| serde_json::from_value(value).ok());
     let harness = value.get("harnessId").and_then(serde_json::Value::as_str).unwrap_or("");
-    if !app.status().working && value.get("pending").and_then(serde_json::Value::as_array).is_none_or(|pending| pending.is_empty()) && let Some(stop) = limit_stop::limit_stop(&items, status.to_owned(), limits.as_ref(), harness, now, 0.0, 0.0) {
+    if !app.status().working && value.get("pending").and_then(serde_json::Value::as_array).is_none_or(|pending| pending.is_empty()) && let Some(stop) = limit_stop::limit_stop(items, status, limits.as_ref(), harness, now, 0.0, 0.0) {
         let reset = stop.resets_at.map(|at| format!("resets {}", clock(at))).unwrap_or_else(|| "reset time unknown".into());
         cards.push(Card { title: format!("! Usage limit reached · {reset}"), meta: "Continue now".into(), role: Role::Warn });
     }
     if !app.status().working {
         let cold = cold_resume::cold_resume_hint(&cold_resume::ColdResumeInput {
-            last_activity_at: cold_resume::last_activity(&items), usage: value.get("usage").cloned().and_then(|value| serde_json::from_value(value).ok()),
+            last_activity_at: cold_resume::last_activity(items), usage: value.get("usage").cloned().and_then(|value| serde_json::from_value(value).ok()),
             context_tokens: value.pointer("/context/tokens").and_then(serde_json::Value::as_f64), supports_compact: value.pointer("/capabilities/supportsCompact").and_then(serde_json::Value::as_bool).unwrap_or(false), off: false, now: Some(now),
         }, now);
         if let Some(hint) = cold { cards.push(Card { title: "Cold resume".into(), meta: format!("{} Compact first", cold_resume::cold_resume_text(&hint)), role: Role::Accent }); }
@@ -69,6 +71,7 @@ impl App {
 
     pub fn refresh_git(&mut self) {
         self.git = self.session.as_ref().and_then(|session| self.client.git_status(&session.chat_id).ok()).and_then(|value| serde_json::from_value(value.get("status").cloned().unwrap_or(value)).ok());
+        self.dirty = true;
     }
 }
 

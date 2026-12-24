@@ -217,7 +217,8 @@ impl State {
     }
 
     /// The worker's frame path, applied on the UI thread. One snapshot per batch, not per byte.
-    pub fn tick(&mut self, _app: &App) {
+    /// True when the grid or exit state changed.
+    pub fn tick(&mut self, _app: &App) -> bool {
         let mut changed = false;
         for _ in 0..EVENT_BATCH {
             match self.events.try_recv() {
@@ -226,6 +227,7 @@ impl State {
             }
         }
         if changed { self.grid = self.screen.snapshot(); }
+        changed
     }
 
     fn apply(&mut self, event: TermEvent) {

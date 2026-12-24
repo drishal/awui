@@ -126,10 +126,12 @@ pub fn view(app: &App) -> WorkView {
     WorkView { title: "GitHub".into(), rows, footer: clip("p push · n new PR · r refresh · Esc close", 110) }
 }
 
-pub fn tick(app: &mut App) {
-    let Some(mut state) = (match app.work_pane.take() { Some(crate::app::WorkPane::Github(state)) => Some(state), other => { app.work_pane = other; None } }) else { return; };
-    if state.time.is_some_and(|last| last.elapsed() >= std::time::Duration::from_secs(10)) { state.refresh(app); }
+pub fn tick(app: &mut App) -> bool {
+    let Some(mut state) = (match app.work_pane.take() { Some(crate::app::WorkPane::Github(state)) => Some(state), other => { app.work_pane = other; None } }) else { return false };
+    let mut changed = false;
+    if state.time.is_some_and(|last| last.elapsed() >= std::time::Duration::from_secs(10)) { state.refresh(app); changed = true; }
     app.work_pane = Some(crate::app::WorkPane::Github(state));
+    changed
 }
 #[cfg(test)]
 mod tests {

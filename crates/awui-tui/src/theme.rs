@@ -34,7 +34,7 @@ pub enum Role {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Depth { Truecolor, Ansi256, #[default] Ansi16 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Theme {
     pub background: Option<Color>,
     pub surface: Option<Color>,

@@ -230,16 +230,17 @@ pub fn escape(app: &mut App) -> bool {
 }
 
 /// Apply one completed upload only to the chat that was open when recording started.
-pub fn tick(app: &mut App) {
-    if app.voice.active.as_mut().is_some_and(|active| active.phase == DictationPhase::Recording && active.recorder.as_mut().is_some_and(Recorder::ended)) { stop(app); }
-    let Some(active) = app.voice.active.as_ref().filter(|active| active.phase == DictationPhase::Transcribing) else { return };
-    let Some(receiver) = &active.receiver else { return };
+/// True when it changed anything on screen.
+pub fn tick(app: &mut App) -> bool {
+    if app.voice.active.as_mut().is_some_and(|active| active.phase == DictationPhase::Recording && active.recorder.as_mut().is_some_and(Recorder::ended)) { stop(app); return true; }
+    let Some(active) = app.voice.active.as_ref().filter(|active| active.phase == DictationPhase::Transcribing) else { return false };
+    let Some(receiver) = &active.receiver else { return false };
     let result = match receiver.try_recv() {
         Ok(result) => result,
-        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Empty) => return false,
         Err(TryRecvError::Disconnected) => Err("The transcription worker stopped without an answer".into()),
     };
-    let Some(active) = app.voice.active.take() else { return };
+    let Some(active) = app.voice.active.take() else { return false };
     match result {
         Ok(transcript) if !transcript.text.trim().is_empty() => {
             if app.session.as_ref().is_some_and(|session| session.chat_id == active.chat_id) {
@@ -255,6 +256,7 @@ pub fn tick(app: &mut App) {
         Ok(_) => app.notice = "No speech was transcribed".into(),
         Err(error) => app.notice = error,
     }
+    true
 }
 
 fn insert(app: &mut App, words: &str) {

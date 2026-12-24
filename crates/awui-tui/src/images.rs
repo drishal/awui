@@ -49,6 +49,7 @@ pub struct Store {
     sender: Option<SyncSender<(Reference, Client)>>,
     receiver: Receiver<Fetch>,
     fixture: bool,
+    revision: u64,
 }
 
 impl Store {
@@ -76,7 +77,7 @@ impl Store {
             }).expect("image worker thread");
             Some(sender)
         };
-        Self { picker, graphics, pictures: HashMap::new(), requested: HashSet::new(), sender, receiver, fixture }
+        Self { picker, graphics, pictures: HashMap::new(), requested: HashSet::new(), sender, receiver, fixture, revision: 0 }
     }
     pub fn enabled(&self) -> bool {
         match self.graphics {
@@ -110,7 +111,10 @@ impl Store {
     fn insert(&mut self, reference: Reference, dynamic: image::DynamicImage, width: u32, height: u32) {
         let protocol = self.picker.new_resize_protocol(dynamic);
         self.pictures.insert(reference.id, Loaded { width, height, protocol });
+        self.revision = self.revision.wrapping_add(1);
     }
+    /// Changes whenever a decoded picture arrives, so a cached transcript rebuilds.
+    pub fn revision(&self) -> u64 { self.revision }
     pub fn item(&self, reference: Reference, key: String, x: u16, width: u16, available: u16) -> Item {
         let cell_width = width.min(MAX_COLS).min(available.max(1));
         let height = self.pictures.get(&reference.id).filter(|_| self.enabled()).map_or(0, |picture| {
