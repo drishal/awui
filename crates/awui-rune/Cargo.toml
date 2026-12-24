@@ -19,6 +19,8 @@ png = "0.18"
 # tree through `rune-image`) is named directly with only the four formats a prompt may carry.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 base64 = "0.22"
+# Dictation capture: microphone input on its own thread (PCM -> WAV in memory); no other audio API is added.
+cpal = "0.18"
 # The code and diff engines sit behind `code_ui`, the only module that names this crate's types.
 opencode-code-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "015fd9139798e77a7f8a1de9cf5e7d4be256acb8" }
 # One pinned Ghostty VT engine serves both terminal emulation and input encoding; its Rust API is unreleased.
