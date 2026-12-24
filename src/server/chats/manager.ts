@@ -125,6 +125,8 @@ export class ChatManager {
   web?: WebTools;
   /** Any chat finished a run, failed, or asks for an answer. */
   onNews?: (chat: Chat, kind: PushNote["kind"], body: string, request?: InteractionRequest) => void;
+  /** A chat went from running to idle: memory capture hooks here (never owner, side or purpose chats). */
+  onSettled?: (chat: Chat) => void;
   /** A chat's chain reached a handoff step (Chat.onChainHandoff). */
   onChainHandoff?: Chat["onChainHandoff"];
   /**
@@ -350,6 +352,9 @@ export class ChatManager {
     chat.onLimits = (account) => this.onLimits?.(account);
     if (this.limitedSources) chat.limitedFor = (source) => this.limitedSources?.(source) ?? Promise.resolve([]);
     chat.onNews = (c, kind, body, request) => this.onNews?.(c, kind, body, request);
+    chat.onSettled = (c) => {
+      if (!c.owner && !c.side && !c.purpose) this.onSettled?.(c);
+    };
     chat.onDenied = (c, request, reason) => this.onDenied?.(c, request, reason);
     chat.onLimitSettled = (c) => this.onLimitSettled?.(c);
     chat.onRunStart = (c) => this.onRunStart?.(c);

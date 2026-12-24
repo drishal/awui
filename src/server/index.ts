@@ -548,6 +548,7 @@ async function main(): Promise<void> {
       }
       // Rooms first: their schedulers may still reach chats the manager is about to close.
       await boards.shutdown();
+      app.locals.captureQueue?.dispose?.();
       await manager.shutdown();
       await registry.shutdown();
       await flushFoldStores().catch(() => undefined);

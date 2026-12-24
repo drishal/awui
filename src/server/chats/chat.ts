@@ -1030,6 +1030,8 @@ export class Chat implements CheckpointHost {
   onNews?: (chat: Chat, kind: PushNote["kind"], body: string, request?: InteractionRequest) => void;
   /** A run started. */
   onRunStart?: (chat: Chat) => void;
+  /** A run just settled from running to idle (never on error, and never for a disposed chat): the memory capture hook. */
+  onSettled?: (chat: Chat) => void;
   onLimitSettled?: (chat: Chat) => void;
   fallbackInProgress = false;
   fallbackAwaitingDecision = false;
@@ -1507,6 +1509,8 @@ export class Chat implements CheckpointHost {
     // A run that ends on its own is news; one stopped from here is not.
     if (!this.quiet && before === "running" && status === "idle") this.onNews?.(this, "done", this.lastLine("assistant") ?? "Finished");
     else if (!this.quiet && status === "error" && before !== "starting") this.onNews?.(this, "error", this.lastLine("notice") ?? "Failed");
+    // A settled run may be captured into the memory book, a stopped run included; quiet changes (a refused prompt) are not runs.
+    if ((before === "running" || before === "stopping") && status === "idle") this.onSettled?.(this);
     if (status === "idle" || status === "error") {
       const waiters = this.settleWaiters;
       this.settleWaiters = [];
