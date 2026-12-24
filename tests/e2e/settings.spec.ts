@@ -482,6 +482,8 @@ test.describe("shared look in config.yml", () => {
   });
 
   test("tool_style lines draws a run flat, keeps the folds, and leaves no setting behind", async ({ page }) => {
+    // Its twelve calls and its look at two styles take about 29 s on an idle machine, against the 30 s every test gets.
+    test.setTimeout(60_000);
     const { base, configFile } = ctx as NonNullable<typeof ctx>;
     // A finished run of calls to look at, made through the API.
     const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
