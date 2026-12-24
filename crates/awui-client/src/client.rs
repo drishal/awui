@@ -314,6 +314,13 @@ impl Client {
         self.decode(self.execute_raw(api::endpoints::transcribe_voice(&query, bytes.to_vec())))
     }
 
+    /// Ask the server's configured speech provider to read one reply aloud; the audio bytes stay in memory.
+    pub fn speak(&self, text: &str) -> Result<Vec<u8>, ClientError> {
+        let request = api::endpoints::speak_voice(text)?;
+        let (status, body) = read_response(self.execute(request, None)?)?;
+        if (200..300).contains(&status) { Ok(body) } else { Err(api::server_error(status, &body)) }
+    }
+
     /// The project's managed Git checkouts; only folders that still exist are listed.
     pub fn worktrees(&self, workspace_id: &str) -> Result<Vec<api::worktree::WorktreeInfo>, ClientError> {
         Ok(self.decode::<api::worktree::WorktreeList>(self.execute(api::worktree::worktrees(workspace_id), None))?.worktrees)
@@ -2018,6 +2025,50 @@ mod tests {
         let refused = client.transcribe_voice(&audio, "audio/wav", Some(7_800), Some("pt-BR")).expect_err("missing provider");
         assert!(refused.to_string().contains("Configure a transcription provider in Settings → Voice"), "{refused}");
         assert!(client.transcribe_voice(b"", "audio/wav", None, None).is_err(), "empty audio is refused before a request");
+        server.join().expect("request thread");
+    }
+
+    #[test]
+    fn speak_sends_text_to_the_voice_route_and_returns_the_audio_bytes() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            for expected in [None, Some(r#""error":"Reading aloud is not set up","code":"voice_off""#)] {
+                let (mut socket, _) = listener.accept().expect("connection");
+                let mut data = Vec::new();
+                let mut chunk = [0; 4096];
+                let header_end = loop {
+                    let n = socket.read(&mut chunk).expect("request");
+                    assert!(n > 0, "headers ended early");
+                    data.extend_from_slice(&chunk[..n]);
+                    if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") { break at + 4; }
+                };
+                let headers = String::from_utf8_lossy(&data[..header_end]).to_string();
+                assert!(headers.starts_with("POST /api/voice/speak "), "route: {headers}");
+                assert!(headers.to_ascii_lowercase().contains("\r\ncontent-type: application/json\r\n"), "type: {headers}");
+                let length = headers.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().expect("length"))
+                }).expect("content length");
+                while data.len() < header_end + length {
+                    let n = socket.read(&mut chunk).expect("body");
+                    assert!(n > 0);
+                    data.extend_from_slice(&chunk[..n]);
+                }
+                assert_eq!(serde_json::from_slice::<Value>(&data[header_end..header_end + length]).unwrap(), serde_json::json!({"text":"Read this."}));
+                let (status, content_type, body) = match expected {
+                    None => ("200 OK", "audio/wav", b"RIFF-audio".to_vec()),
+                    Some(error) => ("409 Conflict", "application/json", format!(r#"{{{error}}}"#).into_bytes()),
+                };
+                socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).expect("response");
+                socket.write_all(&body).expect("body");
+            }
+        });
+        let client = Client::new(format!("http://{address}")).expect("client");
+        assert_eq!(client.speak("Read this.").expect("audio"), b"RIFF-audio");
+        let refused = client.speak("Read this.").expect_err("off");
+        assert!(refused.to_string().contains("Reading aloud is not set up"), "{refused}");
         server.join().expect("request thread");
     }
 }

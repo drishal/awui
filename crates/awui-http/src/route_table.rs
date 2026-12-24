@@ -1697,6 +1697,12 @@ pub static ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
+        path: "/api/voice/speak",
+        body: true,
+        local_only: false,
+    },
+    Route {
+        method: "POST",
         path: "/api/voice/transcribe",
         body: false,
         local_only: false,
