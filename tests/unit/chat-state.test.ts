@@ -97,14 +97,15 @@ describe("the side chats fold", () => {
 describe("the batched items copy", () => {
   it("copies the items list once for a batch of deltas and concatenates them", () => {
     const base = applyEvents(null, [{ type: "snapshot", snapshot: { ...(snapshot() as object), items: [{ kind: "assistant", id: "a1", text: "", thinking: "", streaming: true }] } as ChatSnapshot }]);
-    let copies = 0;
-    const items = new Proxy(base!.items, { get(target, key, receiver) { if (key === "slice") copies += 1; return Reflect.get(target, key, receiver); } });
-    const state = { ...base!, items };
+    const state = base!;
+    const slice = vi.spyOn(Array.prototype, "slice");
     const next = applyEvents(state, [
       { type: "delta", itemId: "a1", field: "text", append: "he" },
       { type: "delta", itemId: "a1", field: "text", append: "llo" },
       { type: "delta", itemId: "a1", field: "text", append: "!" },
     ]);
+    const copies = slice.mock.calls.length;
+    slice.mockRestore();
     expect(copies).toBe(1);
     expect((next?.items[0] as { text: string }).text).toBe("hello!");
     expect(next?.items).not.toBe(state.items);
@@ -168,8 +169,15 @@ describe("the stream batcher", () => {
     batcher.push({ type: "title", title: "T2", sessionId: null } as never);
     expect(timers).toHaveLength(1);
     hidden = false;
-    batcher.shown();
+    batcher.flush();
     expect(calls).toEqual([3, 1]);
+    // A frame asked for just before the page hides never comes: hiding applies its events, and later ones use the timer.
+    batcher.push({ type: "title", title: "T3", sessionId: null } as never);
+    hidden = true;
+    batcher.flush();
+    batcher.push({ type: "title", title: "T4", sessionId: null } as never);
+    expect(calls).toEqual([3, 1, 1]);
+    expect(timers).toHaveLength(2);
     batcher.stop();
     vi.unstubAllGlobals();
   });

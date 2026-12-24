@@ -36,22 +36,17 @@ export const CONN_BANNER: Record<ConnectionState, string> = {
 };
 
 /**
- * Chat state plus its stream: events arrive in bursts and are applied once per
- * animation frame. `onSignedOut` fires when the server reports 401 (the flag
- * itself lives in useBootstrap).
- */
-/**
  * How the stream's events become one state update: one animation frame while the page is visible,
  * and one bounded timer while it is hidden, so a background tab applies one batch a second (the
- * title's and favicon's counts still update) and its queue stays bounded. The page becoming visible
+ * title's and favicon's counts still update) and its queue stays bounded. Hiding or showing the page
  * applies what waited at once.
  */
 export const HIDDEN_FLUSH_MS = 1000;
 
 export interface ChatBatcher {
   push(event: ChatEvent): void;
-  /** The page became visible: apply waiting events now instead of on the timer. */
-  shown(): void;
+  /** The page was hidden or shown: apply waiting events now. A frame asked for just before hiding never comes, and would hold every later event. */
+  flush(): void;
   /** Cancels the pending timer or frame and drops waiting events. */
   stop(): void;
 }
@@ -80,9 +75,7 @@ export function createBatcher(apply: (events: ChatEvent[]) => void): ChatBatcher
       if (document.hidden) timer = window.setTimeout(flush, HIDDEN_FLUSH_MS);
       else frame = window.requestAnimationFrame(flush);
     },
-    shown() {
-      if (timer !== null) flush();
-    },
+    flush,
     stop() {
       clear();
       queue = [];
@@ -90,6 +83,11 @@ export function createBatcher(apply: (events: ChatEvent[]) => void): ChatBatcher
   };
 }
 
+/**
+ * Chat state plus its stream: events arrive in bursts and are applied once per
+ * animation frame. `onSignedOut` fires when the server reports 401 (the flag
+ * itself lives in useBootstrap).
+ */
 /** `hash`: the chat names the page's URL (the main chat does; the one beside it does not). */
 export function useChatStream({ onSignedOut, hash = true }: { onSignedOut: () => void; hash?: boolean }) {
   const [chat, setChat] = useState<ChatState | null>(null);
@@ -113,8 +111,8 @@ export function useChatStream({ onSignedOut, hash = true }: { onSignedOut: () =>
     }
     if (hash) setHash(chatId);
     const batcher = createBatcher((events) => setChat((prev) => (prev && prev.chatId === chatId ? applyEvents(prev, events) : prev)));
-    const onVisible = () => batcher.shown();
-    document.addEventListener("visibilitychange", onVisible);
+    const onVisibility = () => batcher.flush();
+    document.addEventListener("visibilitychange", onVisibility);
     const handlers = {
       onEvent: (event: ChatEvent) => batcher.push(event),
       onState: (state: ConnectionState) => setReport({ chatId, state }),
@@ -129,7 +127,7 @@ export function useChatStream({ onSignedOut, hash = true }: { onSignedOut: () =>
     stream.start();
     return () => {
       stream.stop();
-      document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("visibilitychange", onVisibility);
       batcher.stop();
     };
   }, [chatId]);

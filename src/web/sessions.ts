@@ -6,6 +6,7 @@ import { api, errorText, invalidateReads } from "./api.js";
 import type { ChatState } from "./chat-state.js";
 import { useOverviewStream } from "./overview-stream.js";
 import { mergeSessionOverview } from "../shared/overview-events.js";
+import { useLatestCallback } from "./hooks.js";
 import { startAlignedTimer } from "./aligned-clock.js";
 
 /** How often the session list refreshes while a herdr pane reports work. */
@@ -70,14 +71,14 @@ export function useSessions({ boot, workspace, chat }: { boot: Bootstrap | null;
   const settleKey = settleKeyOf(chat);
   const settleChat = chat?.chatId ?? "";
   const refreshTimer = useRef<number | null>(null);
+  const refreshLatest = useLatestCallback(refreshSessions);
   useEffect(() => {
     if (!settleKey || !settleChanged(settled.current, settleChat, settleKey)) return;
     if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
-    refreshTimer.current = window.setTimeout(() => void refreshSessions(), 600);
-    return () => {
-      if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
-    };
-  }, [settleKey, settleChat, refreshSessions]);
+    // Not cancelled when the chat changes: its key counts as refreshed, so nothing would ask for it again.
+    refreshTimer.current = window.setTimeout(() => void refreshLatest(), 600);
+  }, [settleKey, settleChat, refreshLatest]);
+  useEffect(() => () => { if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current); }, []);
 
   // The overview stream carries awui's own chats, not herdr's panes: poll while
   // one is working so its sidebar mark follows what herdr reports.

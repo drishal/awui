@@ -509,6 +509,12 @@ export function App() {
     // must not flip this selection back to Context from an effect.
     if (contextSlot === "work" && toolPanel === null && side === null && readingDocument === null && viewer === null) setContextSlot("context");
   }, [contextSlot, toolPanel, side, readingDocument, viewer]);
+  // These open from the keyboard too, where nothing is hovered first: their code is fetched once the page has settled,
+  // so Ctrl+K and the words typed right after it do not wait for a chunk.
+  useEffect(() => {
+    const timer = window.setTimeout(() => { warmCommandPalette(); warmProjectSearch(); warmWorkspacePicker(); warmShortcutSheet(); }, 2000);
+    return () => window.clearTimeout(timer);
+  }, []);
   const workVisible = contextSlot === "work" && (toolPanel !== null || side !== null || readingDocument !== null || viewer !== null);
   // Every pane on the right is as wide as the person dragged it (pane-widths.ts); the chat takes the rest.
   const panes = usePaneWidths();
