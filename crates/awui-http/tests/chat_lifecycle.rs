@@ -188,3 +188,29 @@ async fn reading_the_session_list_leaves_an_unchanged_agent_status_file_alone() 
     let row=listed["sessions"].as_array().unwrap().iter().find(|row|row["id"]==session.as_str()).unwrap();
     assert_eq!(row["agentStatus"]["state"],"done");
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn a_mark_change_is_on_disk_before_the_route_answers_and_an_unchanged_one_writes_nothing() {
+    let t=Temporary::new();let(router,state)=fixture(&t).await;let server=serve(router).await;
+    let created=chat(&server,&t).await;
+    send(&server,&state,created["chatId"].as_str().unwrap(),"a prompt to name the session").await;
+    let session=created["sessionId"].as_str().unwrap().to_string();
+    let file=t.0.join("state/session-marks.json");
+    let (status,_)=http(&server.base,"POST","/api/sessions/marks",Some(json!({"sessionId":session,"pinned":true}))).await;
+    assert!(status.starts_with("HTTP/1.1 200"),"{status}");
+    // The acknowledged change is on disk when the response returns.
+    let saved:Value=serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved[&session]["pinned"],json!(true),"the accepted mark must already be durable: {saved}");
+    #[cfg(unix)]
+    let inode={use std::os::unix::fs::MetadataExt;std::fs::metadata(&file).unwrap().ino()};
+    // Sending the same mark again changes nothing: no temp write, no rename.
+    let (status,_)=http(&server.base,"POST","/api/sessions/marks",Some(json!({"sessionId":session,"pinned":true}))).await;
+    assert!(status.starts_with("HTTP/1.1 200"),"{status}");
+    #[cfg(unix)]
+    {use std::os::unix::fs::MetadataExt;assert_eq!(inode,std::fs::metadata(&file).unwrap().ino(),"an unchanged mark must not rewrite the file");}
+    // A bulk change is one write and is on disk at once.
+    let (status,_)=http(&server.base,"POST","/api/sessions/marks/bulk",Some(json!({"ids":[session],"archived":true}))).await;
+    assert!(status.starts_with("HTTP/1.1 200"),"{status}");
+    let saved:Value=serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved[&session]["archived"],json!(true),"{saved}");
+}

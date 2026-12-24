@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -187,34 +188,48 @@ impl MarkChange {
     }
 }
 
-/// Every session's mark, and the file they live in.
-pub struct SessionMarks {
+/// The shared state behind a `SessionMarks` handle; cloned for an off-worker write.
+struct SessionMarksInner {
     marks: Mutex<BTreeMap<String, SessionMark>>,
     file: Option<PathBuf>,
     /// Told after any mark changes, so the session-list cache drops its copy (the
     /// reference's `onChange`).
     on_change: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Set by a mutation, cleared by a successful write: an unchanged store writes nothing.
+    dirty: AtomicBool,
+    /// Serializes snapshot-and-write, so a stale snapshot can never overwrite a newer one.
+    write: Mutex<()>,
 }
 
-impl std::fmt::Debug for SessionMarks { fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result { f.debug_struct("SessionMarks").field("file",&self.file).finish() } }
+/// Every session's mark, and the file they live in.
+#[derive(Clone)]
+pub struct SessionMarks {
+    inner: Arc<SessionMarksInner>,
+}
+
+impl std::fmt::Debug for SessionMarks { fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result { f.debug_struct("SessionMarks").field("file",&self.inner.file).finish() } }
 
 impl SessionMarks {
     /// A store with no file, for tests.
     pub fn in_memory() -> Self {
         Self {
-            marks: Mutex::new(BTreeMap::new()),
-            file: None,
-            on_change: Mutex::new(None),
+            inner: Arc::new(SessionMarksInner {
+                marks: Mutex::new(BTreeMap::new()),
+                file: None,
+                on_change: Mutex::new(None),
+                dirty: AtomicBool::new(false),
+                write: Mutex::new(()),
+            }),
         }
     }
 
     /// Told after any mark changes.
     pub fn set_on_change(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        if let Ok(mut current) = self.on_change.lock() { *current = Some(hook); }
+        if let Ok(mut current) = self.inner.on_change.lock() { *current = Some(hook); }
     }
 
     fn changed(&self) {
-        let hook = self.on_change.lock().ok().and_then(|hook| hook.clone());
+        let hook = self.inner.on_change.lock().ok().and_then(|hook| hook.clone());
         if let Some(hook) = hook { hook(); }
     }
 
@@ -233,14 +248,18 @@ impl SessionMarks {
             }
         }
         Self {
-            marks: Mutex::new(marks),
-            file: Some(file),
-            on_change: Mutex::new(None),
+            inner: Arc::new(SessionMarksInner {
+                marks: Mutex::new(marks),
+                file: Some(file),
+                on_change: Mutex::new(None),
+                dirty: AtomicBool::new(false),
+                write: Mutex::new(()),
+            }),
         }
     }
 
     pub fn get(&self, session_id: &str) -> Option<SessionMark> {
-        self.marks.lock().ok()?.get(session_id).cloned()
+        self.inner.marks.lock().ok()?.get(session_id).cloned()
     }
 
     /// What a change makes of one session's current mark: `replace` wins, else a new
@@ -299,23 +318,49 @@ impl SessionMarks {
         next
     }
 
-    /// Apply one change and save. Returns the mark as a client reads it.
+    /// Apply one change and save. Returns the mark as a client reads it. An unchanged mark
+    /// writes nothing.
     pub fn set(&self, session_id: &str, change: &MarkChange) -> Value {
         self.store(session_id, self.merged(session_id, change))
+    }
+
+    /// The same, with the file write on a blocking worker. The write finishes before this
+    /// returns, so an acknowledged change is on disk.
+    pub async fn set_async(&self, session_id: &str, change: &MarkChange) -> Value {
+        let value = self.store_memory(session_id, self.merged(session_id, change));
+        self.persist_off_worker().await;
+        self.changed();
+        value
     }
 
     /// One change applied to a whole selection, with one write: a loop of `set`
     /// would rewrite the file per row and race its own snapshots.
     pub fn set_many(&self, session_ids: &[String], change: &MarkChange) -> Value {
+        let (out, changed) = self.set_many_memory(session_ids, change);
+        if changed { self.save(); self.changed(); }
+        out
+    }
+
+    /// The same, with the one file write on a blocking worker, awaited before returning.
+    pub async fn set_many_async(&self, session_ids: &[String], change: &MarkChange) -> Value {
+        let (out, changed) = self.set_many_memory(session_ids, change);
+        if changed {
+            self.persist_off_worker().await;
+            self.changed();
+        }
+        out
+    }
+
+    fn set_many_memory(&self, session_ids: &[String], change: &MarkChange) -> (Value, bool) {
         let mut out = serde_json::Map::new();
+        let mut changed = false;
         for id in session_ids {
             let next = self.merged(id, change);
             out.insert(id.clone(), next.to_json());
-            self.remember(id, next);
+            changed |= self.remember_if_changed(id, next);
         }
-        self.save();
-        self.changed();
-        Value::Object(out)
+        if changed { self.inner.dirty.store(true, Ordering::SeqCst); }
+        (Value::Object(out), changed)
     }
 
     /// Remember how a session began, once: a later call keeps the first.
@@ -343,6 +388,35 @@ impl SessionMarks {
             inbox: true,
             ..current
         };
+        self.store(session_id, next);
+    }
+
+    /// The same, with its file write awaited on a blocking worker.
+    pub async fn note_worked_async(&self, session_id: &str) {
+        let current = self.get(session_id).unwrap_or_default();
+        if current.inbox { return; }
+        let next = SessionMark { inbox: true, ..current };
+        self.store_memory(session_id, next);
+        self.persist_off_worker().await;
+        self.changed();
+    }
+
+    /// A routine run began: its origin and (when a bot runs it) its bot tag, in one write
+    /// instead of two.
+    pub fn set_origin_bot(&self, session_id: &str, origin: &str, bot_id: Option<&str>) {
+        let mut next = self.get(session_id).unwrap_or_default();
+        next.origin = Some(origin.to_string());
+        if next.bot.is_none() && let Some(bot_id) = bot_id { next.bot = Some(bot_id.to_string()); }
+        self.store(session_id, next);
+    }
+
+    /// A run started: clear a settle and park, and join the inbox, in one memory update and
+    /// one write instead of three full-file rewrites per prompt.
+    pub fn start_run(&self, session_id: &str) {
+        let mut next = self.get(session_id).unwrap_or_default();
+        next.settled = false;
+        next.parked = false;
+        next.inbox = true;
         self.store(session_id, next);
     }
 
@@ -377,7 +451,7 @@ impl SessionMarks {
 
     /// The sessions tagged with this bot, or with any bot when given no id.
     pub fn tagged(&self, bot_id: Option<&str>) -> Vec<String> {
-        let Ok(marks) = self.marks.lock() else {
+        let Ok(marks) = self.inner.marks.lock() else {
             return Vec::new();
         };
         marks
@@ -397,8 +471,9 @@ impl SessionMarks {
         if mark.is_empty() { None } else { Some(mark.to_json()) }
     }
 
+    #[cfg(test)]
     fn remember(&self, session_id: &str, mark: SessionMark) {
-        let Ok(mut marks) = self.marks.lock() else {
+        let Ok(mut marks) = self.inner.marks.lock() else {
             return;
         };
         if mark.is_empty() {
@@ -415,11 +490,45 @@ impl SessionMarks {
         marks.insert(session_id.to_string(), mark);
     }
 
-    fn store(&self, session_id: &str, mark: SessionMark) -> Value {
-        self.remember(session_id, mark.clone());
-        self.save();
-        self.changed();
+    /// Remember one mark and say whether the stored value differs from what was there.
+    fn remember_if_changed(&self, session_id: &str, mark: SessionMark) -> bool {
+        let Ok(mut marks) = self.inner.marks.lock() else { return false };
+        let before = marks.get(session_id).cloned();
+        let after = if mark.is_empty() { None } else { Some(mark) };
+        if before == after { return false; }
+        if let Some(mark) = after {
+            if marks.len() >= MAX_MARKS && !marks.contains_key(session_id) {
+                if let Some(first) = marks.keys().next().cloned() { marks.remove(&first); }
+            }
+            marks.insert(session_id.to_string(), mark);
+        } else {
+            marks.remove(session_id);
+        }
+        true
+    }
+
+    /// Update memory only; mark dirty when the stored mark changed. Returns the client JSON.
+    fn store_memory(&self, session_id: &str, mark: SessionMark) -> Value {
+        if self.remember_if_changed(session_id, mark.clone()) {
+            self.inner.dirty.store(true, Ordering::SeqCst);
+        }
         mark.to_json()
+    }
+
+    fn store(&self, session_id: &str, mark: SessionMark) -> Value {
+        let value = self.store_memory(session_id, mark);
+        if self.inner.dirty.load(Ordering::SeqCst) {
+            self.save();
+            self.changed();
+        }
+        value
+    }
+
+    /// Write the store on a blocking worker and await it, so an acknowledged change is on
+    /// disk before the route answers without an async worker doing the file I/O.
+    async fn persist_off_worker(&self) {
+        let this = self.clone();
+        let _ = tokio::task::spawn_blocking(move || this.save()).await;
     }
 
     /// Write the whole map, atomically and in order.
@@ -429,13 +538,16 @@ impl SessionMarks {
     /// name and the file could be left holding an older map than the store does. The
     /// on-disk guarantees match `state-file.ts`: a private temp file, then a rename.
     fn save(&self) {
-        let Some(file) = &self.file else { return };
-        let Ok(marks) = self.marks.lock() else { return };
-        let rows: serde_json::Map<String, Value> = marks
-            .iter()
-            .map(|(id, mark)| (id.clone(), mark.to_json()))
-            .collect();
+        let Some(file) = &self.inner.file else { return };
+        let Ok(_writing) = self.inner.write.lock() else { return };
+        // An unchanged store writes nothing: no temp file, no rename.
+        if !self.inner.dirty.swap(false, Ordering::SeqCst) { return }
+        let rows: serde_json::Map<String, Value> = match self.inner.marks.lock() {
+            Ok(marks) => marks.iter().map(|(id, mark)| (id.clone(), mark.to_json())).collect(),
+            Err(_) => { self.inner.dirty.store(true, Ordering::SeqCst); return }
+        };
         let Ok(text) = serde_json::to_string(&Value::Object(rows)) else {
+            self.inner.dirty.store(true, Ordering::SeqCst);
             return;
         };
         let Some(parent) = file.parent() else { return };
@@ -458,6 +570,7 @@ impl SessionMarks {
         if written.is_ok() {
             let _ = std::fs::rename(&tmp, file);
         } else {
+            self.inner.dirty.store(true, Ordering::SeqCst);
             let _ = std::fs::remove_file(&tmp);
         }
     }
@@ -593,6 +706,35 @@ mod tests {
             "a mark with nothing set is not stored"
         );
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_mark_does_not_rewrite_and_an_async_change_is_on_disk_before_return() {
+        let directory = std::env::temp_dir().join(format!("awui-marks-dirty-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let marks = SessionMarks::open(&directory);
+        let file = directory.join("session-marks.json");
+        marks.set_async("s", &change(&[("pinned", json!(true))])).await;
+        let first = std::fs::metadata(&file).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        #[cfg(unix)]
+        let inode = { use std::os::unix::fs::MetadataExt; first.ino() };
+        marks.set_async("s", &change(&[("pinned", json!(true))])).await;
+        let second = std::fs::metadata(&file).unwrap();
+        #[cfg(unix)]
+        { use std::os::unix::fs::MetadataExt; assert_eq!(inode, second.ino(), "an unchanged mark must not rewrite the file"); }
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        // A changed mark is on disk the moment the async call returns.
+        marks.set_async("s", &change(&[("archived", json!(true))])).await;
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("archived") && !saved.contains("pinned"), "{saved}");
+        // One started run clears settle/park and joins the inbox in one write.
+        marks.set_async("s", &change(&[("settled", json!(true)), ("parked", json!(true))])).await;
+        marks.start_run("s");
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(after["s"]["inbox"], json!(true));
+        assert!(after["s"].get("settled").is_none(), "{after}");
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
