@@ -11,6 +11,7 @@ pub struct Status { pub working: bool, pub choices: usize, pub approval: bool }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    Dictate,
     WorkPane(crate::app::WorkPaneKind),
     None, Quit, New, Open(usize), Previous(usize), Next(usize), FocusNext, FocusBack,
     LeaderStart, Leader(char), OpenPalette, SwitchTab(usize), StepTab(i32), CloseTab, MoveTab(i32),
@@ -65,6 +66,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         ("ctrl+r", Action::ShowHistory, "Search all sessions"),
         ("ctrl+t / ctrl+x o", Action::ToggleThoughts, "Show or fold all reasoning"),
         ("ctrl+x v / SPC v", Action::Composer(crate::composer::EditAction::ToggleStyle), "Toggle Emacs / vim mode (NORMAL, INSERT, counts, gg/G, turns, jumplist)"),
+        ("alt+d", Action::Dictate, "Dictate into the composer"),
         ("alt+h", Action::Leader('h'), "Hand off to another harness"),
         ("alt+m", Action::OpenPicker(crate::picker::PickerKind::Model), "Model"),
         ("alt+t", Action::OpenPicker(crate::picker::PickerKind::Effort), "Thinking"),
@@ -148,7 +150,7 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
     if name == "ctrl+r" && matches!(state.overlay, Overlay::None | Overlay::Palette) { return KeyDecision { action: Action::ShowHistory, focus: state.focus }; }
     if name == "ctrl+t" && state.overlay == Overlay::None { return KeyDecision { action: Action::ToggleThoughts, focus: state.focus }; }
     if state.overlay == Overlay::None {
-        match name { "alt+h" => return KeyDecision { action: Action::Leader('h'), focus: state.focus }, "alt+m" => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Model), focus: state.focus }, "alt+t" => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Effort), focus: state.focus }, _ => {} }
+        match name { "alt+d" => return KeyDecision { action: Action::Dictate, focus: state.focus }, "alt+h" => return KeyDecision { action: Action::Leader('h'), focus: state.focus }, "alt+m" => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Model), focus: state.focus }, "alt+t" => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Effort), focus: state.focus }, _ => {} }
     }
     if name == "ctrl+s" && matches!(state.overlay, Overlay::None | Overlay::Palette) { return KeyDecision { action: Action::FindOpen, focus: state.focus }; }
     if state.overlay == Overlay::None && state.focus == Focus::Composer && state.choices >= 2 {
@@ -238,6 +240,7 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
 
 pub fn key(name: &str, ch: Option<char>, ctrl: bool, focus: Focus, status: &Status) -> Action {
     match (name, ctrl) {
+        ("alt+d", _) => return Action::Dictate,
         ("ctrl+c", true) => return if status.working { Action::Stop } else { Action::Quit },
         ("escape", false) if status.approval && !status.working && focus == Focus::Composer => return Action::Deny,
         ("escape", false) => return match focus { Focus::Sessions | Focus::Processes => Action::FocusNext, _ if status.working => Action::Stop, _ => Action::None },

@@ -146,9 +146,11 @@ impl App {
         let theme = Theme::from_server(client.theme().ok().as_ref());
         let chat_width = client.settings().ok().and_then(|settings| match settings.values.chat_width { Some(awui_client::ChatWidth::Wide) => Some(awui_view::chat_width::ChatWidth::Wide), Some(awui_client::ChatWidth::Full) => Some(awui_view::chat_width::ChatWidth::Full), _ => None });
         let boot = client.bootstrap().ok();
+        let voice_language = client.settings().ok().map(|settings| settings.values.voice_language);
         let mut app = Self::new(base.into(), client, overview, theme, String::new());
         app.chat_width = chat_width;
         app.boot = boot;
+        if let Some(language) = voice_language { app.voice.language = language; }
         Ok(app)
     }
 
@@ -357,12 +359,15 @@ impl App {
             match action { Action::CloseOverlay => { if let Some(find) = &mut self.find { find.editing = false; } }, Action::FindChar(ch) => crate::find::insert(self, ch), Action::FindBackspace => crate::find::backspace(self), Action::FindPaste(text) => crate::find::paste(self, &text), Action::FindLand => { crate::find::land(self); if let Some(find) = &mut self.find { find.editing = false; } }, Action::PickerPrevious => { if let Some(find) = &mut self.find { find.selected = find.selected.saturating_sub(1); } crate::find::land(self); }, Action::PickerNext => { if let Some(find) = &mut self.find { find.selected = (find.selected + 1).min(find.matches.len().saturating_sub(1)); } crate::find::land(self); }, _ => {} }
             return;
         }
+        if matches!(action, Action::CloseOverlay | Action::Stop) && crate::voice::escape(self) { return; }
+        if matches!(action, Action::Enter) && crate::voice::recording(self) { crate::voice::press(self); return; }
+        if matches!(action, Action::Dictate) { crate::voice::press(self); return; }
         if matches!(action, Action::Leader(_)) { self.leader = false; self.vim.pending.clear(); }
         let scrolling = matches!(&action, Action::Scroll(_));
         let bottom = matches!(&action, Action::Scroll(_)).then(|| self.visible_scroll(self.viewport.1 as usize, self.viewport.0));
         match action {
             Action::WorkPane(kind) => self.open_work_pane(kind),
-            Action::None => {}
+            Action::None | Action::Dictate => {}
             Action::Pane(key) => match self.work_pane.take() {
                 Some(WorkPane::Review(state)) => { self.work_pane = Some(WorkPane::Review(state)); crate::review::handle(self, key); },
                 Some(WorkPane::Git(state)) => { self.work_pane = Some(WorkPane::Git(state)); crate::git_pane::handle(self, key); },
