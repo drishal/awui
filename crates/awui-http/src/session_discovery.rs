@@ -380,6 +380,8 @@ async fn roster(state: &AppState) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
         .unwrap_or_default()
         .into_iter()
         .collect();
+    // Sync every changed line in memory and write the file at most once per roster.
+    let mut changed_lines: HashMap<String, Value> = HashMap::new();
     for row in rows.iter_mut() {
         if let Some(marks) = state.session_marks().json_of(&row.id)
             && let (Some(value), Some(marks)) = (row.value.as_object_mut(), marks.as_object())
@@ -394,10 +396,11 @@ async fn roster(state: &AppState) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
             row.value["origin"] = json!("agent");
         }
         if let Some(line) = status_lines.get(&row.id) {
-            state.agent_statuses().set(&row.id, line.clone());
+            changed_lines.insert(row.id.clone(), line.clone());
         }
-        if let Some(line) = state.agent_statuses().get(&row.id) {
-            row.value["agentStatus"] = line;
+        let stored = state.agent_statuses().get(&row.id);
+        if let Some(line) = status_lines.get(&row.id).or(stored.as_ref()) {
+            row.value["agentStatus"] = line.clone();
         }
         if let Some(pane) = herdr.get(&row.id) {
             row.value["herdr"] = json!({ "paneId": pane.pane_id, "status": pane.status });
@@ -408,6 +411,9 @@ async fn roster(state: &AppState) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
                 row.value["handoverCommand"] = json!(command);
             }
         }
+    }
+    if state.agent_statuses().update_many(&changed_lines) {
+        state.agent_statuses().persist();
     }
     rows.sort_by(|left, right| {
         right.value["updatedAt"]
