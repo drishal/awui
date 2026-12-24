@@ -90,7 +90,9 @@ import type { AgentProfileConfig } from "../config.js";
 import { denial, formatElapsed, firstLine, isReviewed, MAX_ERROR_CHARS, MAX_RESULT_CHARS, MAX_TITLE_CHARS, viewOf, type StoredTask, type TaskScope } from "./types.js";
 import { GATE_REQUEST_PREFIX, DecisionStore, decisionViewOf, gateRequestOf, type StoredDecision } from "./decisions.js";
 import { normalizeScope, scratchDirFor, makeGuard, judgeRequest, judgeSettled, wouldRefuse, blockedNotice, landedNotice, assignmentEnvelope, scopeNote, MAX_SCOPE_RECENT, type ScopeGuard, type ScopeViolation } from "./scope.js";
-import { escapeEnvelopeMarkers } from "../envelope.js";
+import { escapeEnvelopeMarkers, visibleItems } from "../envelope.js";
+import type { BookService } from "../book/service.js";
+import { memorySchema, memoryWrites, type MemoryArgs } from "../book/tool.js";
 import { MAX_WAKE_ATTEMPTS, WAKE_COALESCE_MS, WAKE_RETRY_MS, wakeReport } from "./wake.js";
 import type { IntegrationReview } from "./review.js";
 import type { Heartbeats, StoredHeartbeat } from "../heartbeats.js";
@@ -179,6 +181,8 @@ export interface OrchestratorDeps {
    * not handed off, `gone` when its source can no longer be read. Absent leaves `handoff_read` saying it is not wired.
    */
   handoffSource?: (caller: Chat) => Promise<{ from: string; items: ChatItem[] } | "gone" | null>;
+  /** The memory book behind the `memory` tool (book/service.ts); absent, or off in config.yml, refuses the call. */
+  memory?: BookService;
   /** Where `set_status` writes (agent-status.ts); absent leaves the tool saying it is not wired. */
   statuses?: AgentStatuses;
   /**
@@ -331,6 +335,8 @@ export class Orchestrator {
         return this.prUnwatch(caller, prUnwatchSchemaOrch.parse(args));
       case "memory_propose":
         return this.memoryPropose(caller, memoryProposeSchema.parse(args));
+      case "memory":
+        return this.memory(caller, memorySchema.parse(args));
       case "routine_propose":
         return this.routinePropose(caller, routineProposeSchema.parse(args));
       case "set_status":
@@ -1240,9 +1246,21 @@ export class Orchestrator {
    * credentials, is a secret however it reads — and the model that proposes the row has seen both.
    */
   private secretRefusal(text: string, chat: Chat): string | null {
-    if (looksSecret(text)) return MEMORY_SECRET_REFUSAL;
-    const known = [...chat.secretValues(), ...environmentSecrets()];
-    return known.some((value) => value.length >= 8 && text.includes(value)) ? MEMORY_SECRET_REFUSAL : null;
+    return looksSecret(text) || this.holdsKnownSecret(text, chat) ? MEMORY_SECRET_REFUSAL : null;
+  }
+
+  private holdsKnownSecret(text: string, chat: Chat): boolean {
+    return [...chat.secretValues(), ...environmentSecrets()].some((value) => value.length >= 8 && text.includes(value));
+  }
+
+  /** `memory`: the shared book (book/tool.ts), for the project this chat is in. The book checks a secret's shape; its value only we know. */
+  private memory(caller: Chat, args: MemoryArgs): ToolOutput {
+    if (!this.deps.memory?.enabled()) throw denial(409, "unsupported", "Memory is off (config.yml's memory.enabled)");
+    if (memoryWrites(args.action)) {
+      if (callerKind(caller) === "read-only-permission") throw denial(403, "caller_read_only", `memory ${args.action} changes the book, which a read-only caller cannot`);
+      if (this.holdsKnownSecret(Object.values(args).join("\n"), caller)) throw denial(422, "secret_refused", MEMORY_SECRET_REFUSAL);
+    }
+    return { text: this.deps.memory.tool(args, { cwd: caller.workspace.path, nativeId: caller.nativeId }), data: { action: args.action } };
   }
 
   /**
@@ -2769,7 +2787,7 @@ export class Orchestrator {
     const adapter = this.deps.registry.get(task.harnessId);
     if (session === null || !session.startsWith(prefix) || !adapter?.readTranscript) return null;
     const read = await adapter.readTranscript({ cwd: task.workspacePath, nativeId: session.slice(prefix.length) }).catch(() => null);
-    return read?.items ?? null;
+    return read ? visibleItems(read.items) : null;
   }
 
   /** Stop watching a task: it settled, or was cancelled. Its wall clock goes with the watcher. */

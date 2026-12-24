@@ -62,6 +62,11 @@ describe("applyPerChatToolEnv", () => {
     expect(env).not.toHaveProperty("AWUI_RENDER_TOKEN");
   });
 
+  it("sets PI_BOOK when the chat's memory asks for it, and leaves a person's own value alone otherwise", () => {
+    expect(applyPerChatToolEnv({}, { PI_BOOK: "off" }).PI_BOOK).toBe("off");
+    expect(applyPerChatToolEnv({ PI_BOOK: "0" }).PI_BOOK).toBe("0");
+  });
+
   it("removes all six when a chat has no tools, and mutates the environment it is given", () => {
     const env = { ...ambient };
     expect(applyPerChatToolEnv(env)).toBe(env);

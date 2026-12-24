@@ -115,7 +115,7 @@ import type {
   RecentNativeSession,
   UsageEntry,
 } from "./types.js";
-import { ENVELOPE_BEGIN as CONSULT_MARKER_BEGIN, ENVELOPE_END as CONSULT_MARKER_END, visibleOfEnvelope } from "../envelope.js";
+import { ENVELOPE_BEGIN as CONSULT_MARKER_BEGIN, ENVELOPE_END as CONSULT_MARKER_END, memoryBlockOf, visibleOfEnvelope } from "../envelope.js";
 import { CONSULT_RESULTS_MARKER } from "../boards/consult.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
 interface FakeCall {
@@ -855,6 +855,8 @@ class FakeLiveChat implements LiveChat {
       this.session.title = text.slice(0, 60);
       this.emit({ type: "title", title: this.session.title });
     }
+    // Recalled notes are context, not the request: a word in one must not pick a script.
+    text = text.replace(memoryBlockOf(text) ?? "", "").trimEnd();
     const task = boardTask(text);
     if (task !== null) {
       await this.boardTurn(task, text, signal);

@@ -192,6 +192,7 @@ import { makeRequireGrant, InviteStore, invitesFileOf, isGrant, GRANTS, type Gra
 import type { ThemeStore } from "./theme.js";
 import { normalizerSettings, readSettings, savedAcpAgent, savedAcpAgents, savedHarnessPrefs, writeSettings, type Requester, type SettingsContext } from "./settings.js";
 import { BookService } from "./book/service.js";
+import { titleWithoutMemory, visibleItems } from "./envelope.js";
 import { memoryAppendixBodySchema, memoryAppendixDeleteSchema, memoryChapterQuerySchema, memoryNoteSchema, memoryQuerySchema } from "../shared/protocol.js";
 import { NormalizerService } from "./normalizer/service.js";
 import { AcpAdapter } from "./harness/acp.js";
@@ -470,7 +471,7 @@ function toSession(
   const summary: SessionSummary = {
     id: `${adapter.id}:${s.nativeId}`,
     harnessId: adapter.id,
-    title: s.title,
+    title: titleWithoutMemory(s.title),
     updatedAt: latest(s.updatedAt, live?.talkedAt ?? null),
     ...(s.messageCount !== undefined ? { messageCount: s.messageCount } : {}),
     ...(live ? { liveChatId: live.chatId, status: live.status, ...(live.pendingCount > 0 ? { asking: true as const } : {}), ...(live.lineage ? { lineage: live.lineage } : {}), ...(live.sessionUsage ? { usage: live.sessionUsage } : {}), ...(live.delegated && live.delegated().length > 0 ? { delegatedCount: live.delegated().length } : {}) } : {}),
@@ -795,6 +796,7 @@ export async function createApp(deps: AppDeps) {
     stateDir: deps.stateDir ?? null,
     log,
   });
+  manager.memory = book;
   const prWatchesPromise = deps.prWatches ?? Promise.resolve(PrWatches.open(deps.stateDir ?? null, async (watch, report) => {
     const ws = await workspaces.get(watch.workspaceId);
     const nativeId = watch.nativeId.startsWith(`${watch.harnessId}:`) ? watch.nativeId.slice(watch.harnessId.length + 1) : watch.nativeId;
@@ -891,6 +893,7 @@ export async function createApp(deps: AppDeps) {
     // A person's Accept on a `routine_propose` card creates through the dialog's own save, below.
     saveRoutine: (input) => saveRoutine(input),
     statuses: agentStatuses,
+    memory: book,
     // A handed-off chat reads where it came from: the source chat while it is open, else its session's file.
     handoffSource: async (caller) => {
       const g = (await handoffGrants).forChat({ chatId: caller.chatId, harnessId: caller.adapter.id, nativeId: caller.nativeId });
@@ -898,7 +901,7 @@ export async function createApp(deps: AppDeps) {
       const live = manager.liveChatFor(g.sourceHarness, g.sourceNativeId);
       if (live) return { from: g.from, items: live.snapshot().items };
       const read = await registry.get(g.sourceHarness)?.readTranscript?.({ cwd: g.cwd, nativeId: g.sourceNativeId }).catch(() => null);
-      return read ? { from: g.from, items: read.items } : "gone";
+      return read ? { from: g.from, items: visibleItems(read.items) } : "gone";
     },
     // A bound resident's session is tagged with its bot (first tag wins, as bot threads are),
     // so it shows under that bot in Team; residents and bots keep their own stores.
@@ -1122,7 +1125,7 @@ export async function createApp(deps: AppDeps) {
       // from a starting child has no chat to classify yet and receives the ordinary bridge catalogue.
       // The gateway and both bridges derive their catalogue from the caller's current actual mode.
       const caller = manager.chatForOrchToken(token);
-      const tools = caller ? toolsForCaller(false, callerKind(caller)) : toolsForCaller(false);
+      const tools = toolsForCaller(false, caller ? callerKind(caller) : "normal", book.enabled());
       res.json({ tools: tools.map(({ name, description, parameters }) => ({ name, description, parameters })), instructions: ORCH_INSTRUCTIONS });
     } catch (error) {
       if (!orchFailed(res, error)) throw error;
@@ -1212,7 +1215,7 @@ export async function createApp(deps: AppDeps) {
     try {
       const chat = orchMcpCaller(req, isToolCall(req.body));
       const answered = await answerMcp(req.body, {
-        tools: () => (chat ? toolsForCaller(false, callerKind(chat)) : toolsForCaller(false)),
+        tools: () => toolsForCaller(false, chat ? callerKind(chat) : "normal", book.enabled()),
         instructions: ORCH_INSTRUCTIONS,
         prompts: orchestrationSkills,
         call: async (name, args) => {
@@ -1356,7 +1359,7 @@ export async function createApp(deps: AppDeps) {
     // here, and resuming it would be the second writer the handover lock forbids; the
     // stored transcript is all a text-only projection needs.
     const transcript = !live && adapter.readTranscript ? await adapter.readTranscript({ cwd: workspace.path, nativeId: info.nativeId }).catch(() => null) : null;
-    const items = live ? live.snapshot().items : transcript?.items ?? [];
+    const items = live ? live.snapshot().items : visibleItems(transcript?.items ?? []);
     res.json({ title: info.title, harnessId: info.harnessId, workspaceName: info.workspace.name, history: GuestStore.history(items), expiresAt: guest.expiresAt });
   });
   app.post("/api/guest/messages", express.json({ limit: "16kb" }), async (req, res) => {
@@ -2566,7 +2569,8 @@ export async function createApp(deps: AppDeps) {
     if (hidden) throw new ChatError(404, "no_preview", hiddenSessionText(hidden));
     const ws = await workspaces.get(input.workspaceId);
     const live = manager.liveChatFor(adapter.id, nativeId);
-    const items = live ? live.snapshot().items : ((await adapter.readTranscript?.({ cwd: ws.path, nativeId }).catch(() => null))?.items ?? null);
+    const stored = live ? null : await adapter.readTranscript?.({ cwd: ws.path, nativeId }).catch(() => null);
+    const items = live ? live.snapshot().items : stored ? visibleItems(stored.items) : null;
     if (!items) throw new ChatError(404, "no_preview", "That session cannot be read without opening it");
     const cut = (text: string, n: number) => (text.length > n ? `${text.slice(0, n - 1).trimEnd()}…` : text);
     const prompts = items.filter((i) => i.kind === "user" && !i.command);
@@ -2902,7 +2906,8 @@ export async function createApp(deps: AppDeps) {
           const ws = byId.get(session.workspaceId);
           const prefix = `${session.harnessId}:`;
           if (!adapter?.readTranscript || !ws || !session.id.startsWith(prefix)) return null;
-          return (await adapter.readTranscript({ cwd: ws.path, nativeId: session.id.slice(prefix.length) }))?.items ?? null;
+          const read = await adapter.readTranscript({ cwd: ws.path, nativeId: session.id.slice(prefix.length) });
+          return read ? visibleItems(read.items) : null;
         },
         unreadable: session.harnessId === "hermes" && session.liveChatId === undefined,
       }));
@@ -2927,7 +2932,8 @@ export async function createApp(deps: AppDeps) {
           const adapter = registry.get(session.harnessId);
           const ws = byId.get(session.workspaceId);
           if (!adapter?.readTranscript || !ws) return null;
-          return (await adapter.readTranscript({ cwd: ws.path, nativeId: session.id.slice(session.harnessId.length + 1) }))?.items ?? null;
+          const read = await adapter.readTranscript({ cwd: ws.path, nativeId: session.id.slice(session.harnessId.length + 1) });
+          return read ? visibleItems(read.items) : null;
         },
         unreadable: session.harnessId === "hermes" && session.liveChatId === undefined,
       }));

@@ -11,6 +11,8 @@
 // Board consultations are the first user: a bot's entire reply may be one control
 // document (consult.ts parses it), and the room records the run without the text.
 // Everything here is bytes-and-markers only; what a contract means is the caller's.
+import type { ChatItem } from "../shared/protocol.js";
+
 export const ENVELOPE_BEGIN = "<<<AWUI_BOARD_CONTROL";
 export const ENVELOPE_END = "AWUI_BOARD_CONTROL";
 
@@ -39,4 +41,46 @@ export function visibleOfEnvelope(text: string): string {
   const endAt = trimmed.indexOf(ENVELOPE_END, ENVELOPE_BEGIN.length);
   if (endAt < 0) return text;
   return trimmed.slice(endAt + ENVELOPE_END.length).trim();
+}
+
+// ---- the memory block -------------------------------------------------------
+//
+// Recall (server/book/recall.ts) sends the agent earlier notes with a prompt. They go after the person's words, so
+// a harness that names a session by its first characters still names it by those, and a slash command still opens the
+// line. Like the envelope, the block is the agent's: the transcript, titles and search show only what was typed.
+
+/** The two lines every block starts with: `<memory>` alone is a tag a person can write, both lines together are awui's. */
+export const MEMORY_BEGIN = "<memory>\nEarlier notes for context only. Current instructions take precedence. Use the memory tool for details.";
+export const MEMORY_END = "</memory>";
+
+/** The block a sent prompt carries, or null. */
+export function memoryBlockOf(text: string): string | null {
+  const at = text.indexOf(MEMORY_BEGIN);
+  if (at < 0) return null;
+  const end = text.indexOf(MEMORY_END, at);
+  return end < 0 ? text.slice(at) : text.slice(at, end + MEMORY_END.length);
+}
+
+/** A prompt as the person wrote it: without the envelope before it and without the recalled notes after it. */
+export function visibleOfPrompt(text: string): string {
+  const visible = visibleOfEnvelope(text);
+  const block = memoryBlockOf(visible);
+  return block === null ? visible : visible.replace(block, () => "").trimEnd();
+}
+
+/**
+ * A stored title without recalled notes. A harness makes one from the prompt's first characters, often with its line
+ * breaks folded, so the block can be cut anywhere: whatever tail is a start of the block goes, from `<mem` on.
+ */
+export function titleWithoutMemory(title: string): string {
+  const at = title.lastIndexOf("<mem");
+  if (at < 0) return title;
+  const tail = title.slice(at).replace(/\s+/g, " ").replace(/\s*(?:…|\.\.\.)$/, "");
+  const begin = MEMORY_BEGIN.replace("\n", " ");
+  return begin.startsWith(tail) || tail.startsWith(begin) ? title.slice(0, at).trimEnd() : title;
+}
+
+/** A stored transcript's items with each prompt as the person wrote it, for a reader that opens no chat. */
+export function visibleItems(items: ChatItem[]): ChatItem[] {
+  return items.map((item) => (item.kind === "user" ? { ...item, text: visibleOfPrompt(item.text) } : item));
 }

@@ -290,6 +290,17 @@ export class BookStore {
     });
   }
 
+  /** Move a chapter to another project; "" when it is missing or the target already has one. Moving it back is the undo. */
+  moveChapter(rel: string, to: string): string {
+    return this.locked(() => {
+      confinedRel(rel);
+      confine(this.root, rel);
+      const moved = this.book.moveChapter(rel, to);
+      if (moved) this.book.writeIndex();
+      return moved;
+    });
+  }
+
   /** Delete an appendix, saving its text to .history/ and the change log. */
   removeAppendix(rel: string): { ok: boolean; note: string; change: StoredChange | null } {
     return this.locked(() => {

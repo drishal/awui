@@ -13,7 +13,8 @@ import { prepareSpawnEnv } from "../direnv.js";
 import { noteChatDisposed, noteSessionOfChat } from "../overview-events.js";
 import { closeRenderPages } from "../render-browser.js";
 import type { NormalizerService } from "../normalizer/service.js";
-import { ORCH_INSTRUCTIONS, ORCH_TOOLS } from "../orchestration/tools.js";
+import { ORCH_INSTRUCTIONS, toolsForCaller } from "../orchestration/tools.js";
+import type { BookService } from "../book/service.js";
 import { RENDER_INSTRUCTIONS, RENDER_TOOLS } from "../../shared/render-tools.js";
 
 const IDLE_DISPOSE_MS = 30 * 60_000;
@@ -70,10 +71,12 @@ function writeToolCatalogue(file: string, document: unknown): boolean {
   }
 }
 
-/** Both tool families' variables as one environment for the spawn; nothing at all when neither is wired. */
-function toolEnvFor(tools: { render?: ChatTools; orchestration?: ChatTools } | undefined): NodeJS.ProcessEnv | undefined {
-  if (!tools) return undefined;
-  const env = { ...tools.render?.env, ...tools.orchestration?.env };
+/**
+ * Both tool families' variables as one environment for the spawn; nothing at all when neither is wired. While awui
+ * serves the memory book, pi's own pi-book extension stays off in its children: two recalls would say the notes twice.
+ */
+function toolEnvFor(tools: { render?: ChatTools; orchestration?: ChatTools } | undefined, memory: boolean): NodeJS.ProcessEnv | undefined {
+  const env = { ...tools?.render?.env, ...tools?.orchestration?.env, ...(memory ? { PI_BOOK: "off" } : {}) };
   return Object.keys(env).length > 0 ? env : undefined;
 }
 
@@ -115,6 +118,8 @@ export class ChatManager {
    * synchronously at load rather than waiting for the fallback fetch.
    */
   orchestration?: { baseUrl: string; enabled?: () => boolean; catalogueFile?: string };
+  /** The memory book (book/service.ts): a chat's first prompt recalls from it. The service knows whether it is on. */
+  memory?: BookService;
   /** Any chat finished a run, failed, or asks for an answer. */
   onNews?: (chat: Chat, kind: PushNote["kind"], body: string, request?: InteractionRequest) => void;
   /** A chat's chain reached a handoff step (Chat.onChainHandoff). */
@@ -286,7 +291,7 @@ export class ChatManager {
     const surface = this.orchestration;
     if (surface && (surface.enabled?.() ?? true) && (!adapter.capabilities.readOnlyHarness || opts?.dispatcher === true)) {
       const token = randomBytes(16).toString("hex");
-      const catalogue = surface.catalogueFile && writeToolCatalogue(surface.catalogueFile, { tools: ORCH_TOOLS, instructions: ORCH_INSTRUCTIONS }) ? surface.catalogueFile : undefined;
+      const catalogue = surface.catalogueFile && writeToolCatalogue(surface.catalogueFile, { tools: toolsForCaller(false, "normal", this.memory?.enabled() ?? false), instructions: ORCH_INSTRUCTIONS }) ? surface.catalogueFile : undefined;
       tools.orchestration = {
         token,
         env: { AWUI_ORCH_TOKEN: token, AWUI_ORCH_URL: `${surface.baseUrl}/api/orchestration`, ...(catalogue ? { AWUI_ORCH_TOOLS_FILE: catalogue } : {}) },
@@ -360,6 +365,7 @@ export class ChatManager {
     // Board-owned chats take no ordinary per-prompt checkpoints (a room-level design comes later),
     // and neither does a side thread: it is a look at one block, not a run whose files go back.
     if (this.normalizer) chat.normalizer = this.normalizer;
+    chat.recall = (prompt) => this.memory?.recallFor(prompt, { cwd: chat.workspace.path, nativeId: chat.nativeId }) ?? "";
     if (this.checkpoints && !chat.owner && !chat.side && !chat.purpose) {
       chat.checkpoints = new ChatCheckpoints(this.checkpoints.service, chat, this.checkpoints.sessionsDir);
       void chat.checkpoints.start();
@@ -414,7 +420,7 @@ export class ChatManager {
     try {
       // The project's .envrc is evaluated off the event loop first; the spawn then finds it cached.
       await prepareSpawnEnv(workspace.path);
-      live = await adapter.openChat({ cwd: workspace.path, toolEnv: toolEnvFor(tools), ...(spawn?.delegated ? { delegated: true } : {}), ...(readOnly ? { readOnly: true } : {}) });
+      live = await adapter.openChat({ cwd: workspace.path, toolEnv: toolEnvFor(tools, this.memory?.enabled() ?? false), ...(spawn?.delegated ? { delegated: true } : {}), ...(readOnly ? { readOnly: true } : {}) });
     } catch (error) {
       throw new ChatError(502, "harness_init_failed", `${adapter.displayName} failed to start: ${errorMessage(error)}`);
     }
@@ -493,7 +499,7 @@ export class ChatManager {
       const delegated = this.delegatedSession?.(adapter.id, nativeId) === true;
       // Read-only is re-applied on every open, deferred included: only an adapter that declares it gets it.
       const readOnly = side?.readOnly === true && adapter.capabilities.supportsReadOnlyOpen;
-      const req = { cwd: workspace.path, resumeNativeId: nativeId, toolEnv: toolEnvFor(tools), ...(delegated ? { delegated: true } : {}), ...(readOnly ? { readOnly: true } : {}) };
+      const req = { cwd: workspace.path, resumeNativeId: nativeId, toolEnv: toolEnvFor(tools, this.memory?.enabled() ?? false), ...(delegated ? { delegated: true } : {}), ...(readOnly ? { readOnly: true } : {}) };
       // From the file when the adapter can read it: the chat shows now and the
       // harness starts behind it; the file read also proves the session is this project's.
       const transcript = adapter.readTranscript ? await adapter.readTranscript({ cwd: workspace.path, nativeId }).catch(() => null) : null;

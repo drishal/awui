@@ -48,6 +48,7 @@ import { MAX_WRITE_SCOPE_GLOBS, MAX_GLOB_CHARS } from "./scope.js";
 import { residentName } from "./residents.js";
 export { MAX_WRITE_SCOPE_GLOBS, MAX_GLOB_CHARS };
 import { DELEGATION_RULE } from "./guidance.js";
+import { MAX_BUDGET, MAX_HISTORY, MEMORY_ACTIONS } from "../book/tool.js";
 
 const taskId = z.string().regex(/^[0-9a-f]{4,16}$/);
 const nameSchema = z.string().transform((s: string) => residentName(s));
@@ -530,13 +531,44 @@ const DEFINED_TOOLS: OrchTool[] = [
       ["name", "prompt", "schedule"],
     ),
   },
+  {
+    // pi-book's own tool, so a model that knows it from Pi's terminal finds the same one in every harness here.
+    name: "memory",
+    description:
+      "Your long-term memory book: Markdown notes about the user (all projects) and the current project, kept across sessions and shared by every agent here. " +
+      "Write when the user states a lasting preference, corrects you, or a project decision is made — never for task progress or secrets. " +
+      "After solving a non-trivial problem whose detail would help next time (a root cause, the commands and log lines that showed it), save it as an appendix. " +
+      "search: keyword search (query) in this project's notes and the user's; allProjects searches everywhere. read: a chapter by path such as \"user/preferences.md\", or \"INDEX\". " +
+      "write: record one durable fact (scope, chapter, section, text). update / delete: change a note, quoting its text as old; delete with path removes an appendix. " +
+      "appendix: save a long write-up as text (up to 6000 chars) under a one-line summary. " +
+      "history: keyword search over past Pi sessions of this project, verbatim. move: relocate a chapter to another project (path + to).",
+    parameters: object(
+      {
+        action: { type: "string", enum: [...MEMORY_ACTIONS], description: "What to do." },
+        query: stringProperty("search / history: what to look for."),
+        path: stringProperty("read: a chapter or appendix path from the index, or \"INDEX\"; delete: an appendix path; move: the chapter's path."),
+        scope: { type: "string", enum: ["user", "project"], description: "write / appendix: user = about the person, everywhere; project = this repo only (the default)." },
+        chapter: stringProperty("write: a broad topic, e.g. preferences, environment, conventions, decisions, gotchas."),
+        section: stringProperty("write: a short heading within the chapter."),
+        text: stringProperty("write / update: one self-contained sentence; appendix: the write-up (Markdown)."),
+        title: stringProperty("appendix: a short title; the same title replaces it."),
+        summary: stringProperty("appendix: one line saying what it holds, so a search finds it."),
+        old: stringProperty("update / delete: the existing note's text."),
+        to: stringProperty("move: the target project id, or \"machine\"."),
+        budget: { type: "integer", minimum: 100, maximum: MAX_BUDGET, description: "search: token budget for results (default 800)." },
+        allProjects: { type: "boolean", description: "search: match notes in every project, not just this one." },
+        k: { type: "integer", minimum: 1, maximum: MAX_HISTORY, description: "history: number of excerpts (default 4)." },
+      },
+      ["action"],
+    ),
+  },
 ];
 
 /** A caller's actual restrictions, not the label a separately chosen agent or profile happens to carry. */
 export type OrchCallerKind = "normal" | "read-only-permission" | "read-only-harness";
 
 /** Permanently read-only harnesses keep their reviewed dispatcher tools; plan/read-only modes keep local reads and cards. */
-export type OrchToolGroup = "delegation" | "threads" | "status" | "pr-read" | "outward-write" | "proposals";
+export type OrchToolGroup = "delegation" | "threads" | "status" | "pr-read" | "outward-write" | "proposals" | "memory";
 
 export interface OrchToolGroupInfo {
   id: OrchToolGroup;
@@ -557,6 +589,8 @@ export const ORCH_TOOL_GROUPS: readonly OrchToolGroupInfo[] = [
   { id: "pr-read", tools: ["pr_read", "ci_logs", "pr_watch", "pr_unwatch"], readOnlyPermission: true, dispatcher: ["pr_read", "ci_logs", "pr_watch", "pr_unwatch"] },
   { id: "outward-write", tools: ["pr_create", "ci_rerun"], readOnlyPermission: true, outwardWrites: ["pr_create", "ci_rerun"] },
   { id: "proposals", tools: ["request_decision", "memory_propose", "routine_propose"], readOnlyPermission: true, dispatcher: ["request_decision", "memory_propose", "routine_propose"] },
+  // Reads for every caller that has these tools; what changes the book is refused to a read-only one by its action.
+  { id: "memory", tools: ["memory"], readOnlyPermission: true, dispatcher: ["memory"] },
 ];
 
 const GROUP_OF_TOOL = new Map(ORCH_TOOL_GROUPS.flatMap((group) => group.tools.map((name) => [name, group] as const)));
@@ -590,9 +624,12 @@ export function knownButRefusedForCaller(name: string, kind: OrchCallerKind): bo
   return kind === "read-only-harness" && !toolAllowedForCaller(name, kind);
 }
 
-/** The catalogue the caller may use now. Reserved starting tokens use the normal catalogue until their chat exists. */
-export function toolsForCaller(readOnly: boolean, kind: OrchCallerKind = readOnly ? "read-only-harness" : "normal"): OrchTool[] {
-  return ORCH_TOOLS.filter((tool) => toolAllowedForCaller(tool.name, kind));
+/**
+ * The catalogue the caller may use now. Reserved starting tokens use the normal catalogue until their chat exists.
+ * `memory` is listed only while config.yml turns it on: a tool that can only refuse costs every turn its description.
+ */
+export function toolsForCaller(readOnly: boolean, kind: OrchCallerKind = readOnly ? "read-only-harness" : "normal", memory = true): OrchTool[] {
+  return ORCH_TOOLS.filter((tool) => toolAllowedForCaller(tool.name, kind) && (memory || tool.name !== "memory"));
 }
 
 /** What a harness is told these tools are: a model that sees `delegate_task` in a list has no way to know whose it is. */
@@ -609,11 +646,11 @@ export const ORCH_TOOLS: OrchTool[] = DEFINED_TOOLS.map((tool) => ({ ...tool, de
  * What a harness is told about these tools once, beyond each description: whose they are, when they are worth
  * reaching for, and the one habit that goes wrong (polling). Served by `GET /tools` (the Pi/omp extension puts it
  * in Pi's system prompt), as the MCP server's `instructions` over HTTP and stdio (Claude Code shows it with the
- * server), so every route says the same words. Kept under 4,000 bytes: Codex truncates a longer instruction.
+ * server), so every route says the same words. `memory` is left out: it may be off, and says when to use it itself. Kept under 4,000 bytes: Codex truncates a longer instruction.
  */
 export const ORCH_INSTRUCTIONS = `## awui
 
-awui is the web UI running this chat. It serves the orchestration tools itself (${DEFINED_TOOLS.map((tool) => tool.name).join(", ")}), not an MCP server from your config. Ordinary coding tasks need none of them.
+awui is the web UI running this chat. It serves the orchestration tools itself (${DEFINED_TOOLS.flatMap((tool) => (tool.name === "memory" ? [] : [tool.name])).join(", ")}), not an MCP server from your config. Ordinary coding tasks need none of them.
 
 Delegating
 - Use delegate_task when a self-contained piece of work should run in another awui chat: a different harness or model, a second opinion, or work that can run in parallel. The child sees none of this conversation, so write a complete brief. It shares your working tree unless you pass isolation:"worktree".
