@@ -18,6 +18,8 @@ export function voiceConfigOf(config: UserConfig | undefined) {
     provider: voice?.provider ?? null,
     endpoint: voice?.endpoint ?? "",
     model: voice?.model ?? "",
+    speakModel: voice?.speak_model ?? "",
+    speakVoice: voice?.speak_voice ?? "alloy",
     whisperModel: voice?.whisper_model ?? "",
     language: voice?.language ?? "auto",
     shortcutMode: voice?.shortcut_mode ?? "hold" as const,

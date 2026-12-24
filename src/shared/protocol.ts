@@ -1743,6 +1743,8 @@ export interface Bootstrap {
   limits: { maxMessageChars: number };
   /** Present when the server can transcribe audio. */
   voiceMode?: VoiceMode;
+  /** Present when the server can read answers aloud. */
+  voiceSpeak?: true;
   /**
    * What this server can do that a client of an older server must not assume it can. Absent means
    * an old server: the terminal clients then hide the commands it would refuse.
@@ -1772,6 +1774,10 @@ export const transcribeVoiceQuerySchema = z.object({
   language: voiceLanguageSchema.optional(),
 }).strict();
 export type TranscribeVoiceQuery = z.infer<typeof transcribeVoiceQuerySchema>;
+
+export const VOICE_SPEAK_MAX_CHARS = 4000;
+export const speakVoiceSchema = z.object({ text: z.string().trim().min(1).max(VOICE_SPEAK_MAX_CHARS) }).strict();
+export type SpeakVoiceRequest = z.infer<typeof speakVoiceSchema>;
 
 export interface VoiceTranscript {
   text: string;
@@ -2814,6 +2820,8 @@ export interface ServerSettingsValues {
   voiceProvider: VoiceProvider | null;
   voiceEndpoint: string;
   voiceModel: string;
+  voiceSpeakModel: string;
+  voiceSpeakVoice: string;
   voiceWhisperModel: string;
   voiceLanguage: string;
   voiceShortcutMode: VoiceMode;
@@ -3244,6 +3252,8 @@ export const settingsPatchSchema = z
     voiceProvider: z.enum(VOICE_PROVIDERS).nullable().optional(),
     voiceEndpoint: voiceEndpointSchema.optional(),
     voiceModel: z.string().trim().max(128).optional(),
+    voiceSpeakModel: z.string().trim().max(128).optional(),
+    voiceSpeakVoice: z.string().trim().max(128).optional(),
     voiceWhisperModel: z.string().trim().max(4096).optional(),
     voiceLanguage: voiceLanguageSchema.optional(),
     voiceShortcutMode: z.enum(VOICE_MODES).optional(),

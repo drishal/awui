@@ -102,6 +102,13 @@ audio according to its own policies. The key stays in `config.yml` with
 mode 0600 and is sent only to the configured endpoint. awui follows no
 provider redirects.
 
+**Read aloud** (`POST /api/voice/speak`) takes the same `chat.write` grant and
+same-origin CSP (`media-src 'self' blob:` for the in-memory player). It accepts
+at most 4000 characters of an answer, sent as JSON to the configured
+`openai-compatible` endpoint's `/audio/speech`. Only the answered audio bytes
+return, at most 16 MB; awui stores and logs neither the text nor the audio and
+follows no provider redirects.
+
 ## Linked computers
 
 Linked computers ([Linked computers](usage.md#linked-computers)) are a separate TLS channel again: mutual TLS 1.3 whose certificate key is each side's pinned Ed25519 identity (`$XDG_STATE_HOME/awui/link/identity.json`, mode 0600), never `/api/*`, and never loopback trust — a link caller is authenticated by its pinned key, not by arriving from 127.0.0.1. Nothing listens until a computer is linked or a pairing window is open, and the listener never serves the web routes. A pairing code is a 128-bit one-time secret the target's owner minted in an authenticated session; holding it within its window is the approval, and five bad attempts or expiry burn it. Discovery (Tailscale, mDNS) names computers and never grants trust: a nearby pairing still needs the target owner's explicit approve, keyed to the words both screens show.

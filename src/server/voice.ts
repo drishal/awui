@@ -41,6 +41,13 @@ export function voiceModeOf(config: VoiceConfig) {
     ? config.shortcutMode : undefined;
 }
 
+const SPEAK_TYPES = ["audio/mpeg", "audio/wav", "audio/x-wav", "audio/ogg", "audio/aac"] as const;
+const SPEAK_MAX_BYTES = 16 * 1024 * 1024;
+
+export function speaks(config: VoiceConfig): boolean {
+  return config.provider === "openai-compatible" && Boolean(config.endpoint) && Boolean(config.speakModel);
+}
+
 export function voiceQuery(query: Record<string, unknown>, contentType?: string): TranscribeVoiceQuery {
   const mime = contentType?.split(";", 1)[0]?.trim().toLowerCase();
   if (!VOICE_MIME_TYPES.some((allowed) => allowed === mime && allowed === query.mime)) {
@@ -56,6 +63,26 @@ function failed(message = "The transcription provider could not transcribe the r
   return new ChatError(502, "voice_failed", message);
 }
 
+/** Reads at most `limit` bytes from a response body, cancelling the stream on overflow or error. */
+async function readBounded(response: Response, limit: number, onOverflow: () => ChatError): Promise<Buffer> {
+  if (!response.body) throw onOverflow();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) throw onOverflow();
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel();
+  }
+  return Buffer.concat(chunks);
+}
+
 async function openAiTranscript(config: VoiceConfig, audio: Buffer, query: TranscribeVoiceQuery, signal: AbortSignal): Promise<string> {
   const form = new FormData();
   form.set("file", new Blob([new Uint8Array(audio)], { type: query.mime }), `recording.${AUDIO_FORMATS[query.mime][0]}`);
@@ -69,27 +96,12 @@ async function openAiTranscript(config: VoiceConfig, audio: Buffer, query: Trans
     headers: config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {},
     signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
   });
-  if (!response.ok || !response.body) {
+  if (!response.ok) {
     await response.body?.cancel();
     throw failed("The transcription provider rejected the recording");
   }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let body = "";
-  let size = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 256 * 1024) throw failed();
-      body += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel();
-  }
-  const result: unknown = JSON.parse(body + decoder.decode());
+  const body = (await readBounded(response, 256 * 1024, () => failed())).toString("utf8");
+  const result: unknown = JSON.parse(body);
   if (!result || typeof result !== "object" || !("text" in result) || typeof result.text !== "string") throw failed();
   return result.text;
 }
@@ -156,4 +168,30 @@ export async function transcribeVoice(config: VoiceConfig, audio: Buffer, query:
     throw error instanceof ChatError ? error : failed();
   }
   throw new ChatError(409, "voice_not_configured", "Configure a transcription provider in Settings → Voice");
+}
+
+export async function speak(config: VoiceConfig, text: string, signal: AbortSignal): Promise<{ audio: Buffer; type: string }> {
+  if (!speaks(config)) throw new ChatError(409, "voice_off", "Reading aloud is not set up");
+  const endpoint = config.endpoint.replace(/\/+$/, "") + "/audio/speech";
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST", redirect: "error",
+      headers: {
+        "content-type": "application/json",
+        ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}),
+      },
+      body: JSON.stringify({ model: config.speakModel, voice: config.speakVoice, input: text, response_format: "mp3" }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+    });
+    const rawType = (response.headers.get("content-type") ?? "").trim().toLowerCase();
+    if (!response.ok || !SPEAK_TYPES.some((allowed) => rawType.startsWith(allowed))) {
+      await response.body?.cancel();
+      throw failed("The speech provider could not read this aloud");
+    }
+    const audio = await readBounded(response, SPEAK_MAX_BYTES, () => failed("The speech provider could not read this aloud"));
+    return { audio, type: rawType.split(";", 1)[0]!.trim() };
+  } catch (error) {
+    // Never expose or log a provider body, URL, or credential.
+    throw error instanceof ChatError ? error : failed("The speech provider could not read this aloud");
+  }
 }
