@@ -10,6 +10,7 @@ pub mod assets;
 pub mod attribution;
 pub mod boards;
 pub mod book_routes;
+pub mod web_tools;
 pub mod compress;
 pub mod computers;
 mod chat_features;
