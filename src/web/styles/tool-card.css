@@ -199,6 +199,7 @@
 .process-card .process-body:has(> .drow:last-child:not(.is-open)),
 .process-card .process-body:has(> .process-step:last-child .drow:not(.is-open)),
 .process-card .process-body:has(> .notice-row:last-child:not(:has(> .drow.is-open))),
+.process-card .process-body:has(> .compaction-marker:last-child),
 .process-card .process-body:has(> .request-row:last-child:not(:has(> .drow.is-open))) {
   padding-bottom: 0;
   mask-image: none;
@@ -227,6 +228,22 @@
 .process-card .process-body > .notice-row,
 .process-card .process-body > .request-row {
   padding-inline: 10px 12px;
+}
+
+/* A compaction inside the run is a row of the card: the rows' gutter, lead slot and word column, no gap of its own around it. */
+.process-card .process-body > .compaction-marker {
+  gap: 10px;
+  margin: 0;
+  padding-inline: 10px 12px;
+  border-bottom: 0;
+}
+
+.process-card .process-body > .compaction-marker > svg {
+  width: 20px;
+}
+
+.process-card .process-body > .compaction-marker:first-child {
+  border-top: 0;
 }
 
 /* A thought between calls arrives in a process-step wrapper, unlike a direct row with its own gutter. Both

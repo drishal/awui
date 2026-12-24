@@ -146,7 +146,7 @@ pub fn find_turns(turns: &[Turn], query: &str, radius: usize, tool: impl Fn(&Too
 /// Prompt turns with a match in folded work.
 pub fn folds_to_open(turns: &[Turn], query: &str, tool: impl Fn(&ToolItem) -> ToolSentence) -> Vec<String> {
     if query.trim().is_empty() { return Vec::new(); }
-    turns.iter().filter(|turn| turn.prompt.is_some() && !find_offsets(&process_text(turn, &tool), query).is_empty()).map(|turn| turn.id.clone()).collect()
+    turns.iter().filter(|turn| !find_offsets(&process_text(turn, &tool), query).is_empty()).map(|turn| turn.id.clone()).collect()
 }
 
 /// Step through matches, wrapping at either end. No matches gives -1.

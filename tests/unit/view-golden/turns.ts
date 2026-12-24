@@ -32,6 +32,8 @@ for (const chat of recorded) {
 
 fold("preamble and prompt ordinals", [notice("n", "info", "started"), user("u1", "first"), assistant("a1", "ok"), user("u2", "/context", { command: true }), assistant("a2", "ok"), user("u3", "second")]);
 fold("process, errors, clocks", [user("u1", "fix it", { at: 1000 }), assistant("a1", "", { thinking: "plan", at: 1100 }), tool("t1", "read", { at: 1200, endedAt: 1300 }), tool("t2", "edit", { paths: ["/w/src/a.ts"], at: 1400, endedAt: 1500 }), assistant("a2", "done", { at: 1600, endedAt: 13600 }), notice("n", "error", "boom")]);
+fold("a compaction inside a turn", [notice("n1", "info", "Earlier conversation was compacted"), assistant("a1", "Let me check"), tool("t1", "read"), tool("t2", "command"), assistant("a2", "Done.\n\nIt works."), user("u1", "next"), assistant("a3", "ok")]);
+fold("a compaction before a prompt", [notice("n1", "info", "Earlier conversation was compacted"), user("u1", "next"), assistant("a1", "ok")]);
 fold("plan updates", [user("u", "plan"), tool("t1", "other", { name: "todo_write" }), tool("t2", "other", { name: "TodoWrite" }), tool("t3", "read"), tool("t4", "other", { name: "ExitPlanMode", plan: "1. Read" })]);
 fold("narration before work", [user("u", "go"), assistant("a", "Let me look"), tool("t", "command")], "running");
 for (const start of [null, 500, 5000, 6000]) fold("run ownership", [user("u", "go", { at: start === null ? 1000 : 6000 }), assistant("a", "Done.\n\nAll set.", { at: 7000 })], "running", start);

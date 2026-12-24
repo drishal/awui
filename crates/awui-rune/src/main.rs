@@ -5274,6 +5274,24 @@ flowchart LR
   B -->|no| D[Continue]
 ```";
 
+/// A chat reopened after a compaction in the middle of a turn: the divider, the calls it kept folded, then the reply.
+fn scene_chat_compacted(s: &mut State, light: bool) {
+    scene_chat_notices(s, light, false);
+    let snapshot = r#"{
+        "chatId":"chat-notices","sessionId":"fake:chat-notices","harnessId":"fake","status":"idle","title":"Transcript rows",
+        "workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"capabilities":{},
+        "items":[
+            {"kind":"notice","id":"n-pre","level":"info","text":"Earlier conversation was compacted","at":100},
+            {"kind":"tool","id":"t1","name":"read","category":"read","status":"done","args":"{}","paths":["src/cache.ts"],"output":"export const key = 42;","at":1000,"endedAt":1800},
+            {"kind":"tool","id":"t2","name":"bash","category":"command","status":"done","args":"{\"command\":\"npm test\"}","paths":[],"summary":"npm test","output":"ok","at":1800,"endedAt":4000},
+            {"kind":"assistant","id":"a1","text":"The cache key is fixed and the tests pass.","thinking":"","streaming":false,"at":4000,"endedAt":5000},
+            {"kind":"user","id":"u1","text":"Now write the note","at":6000},
+            {"kind":"assistant","id":"a2","text":"Done.","thinking":"","streaming":false,"at":6100,"endedAt":7000}
+        ],"pending":[]}"#;
+    s.load_record(snapshot);
+    s.session = Some(session::Session::recorded("http://127.0.0.1:9", "chat-notices", serde_json::from_str(snapshot).expect("the scene's chat is JSON")));
+}
+
 /// The notices still (CHAT-01b): a preamble compaction divider, an extension's opened detail
 /// beside its call, an error under the answer, an ambient notice after the turn; with `live`,
 /// a chat compacting now, its live line at the thread's end.
@@ -6262,6 +6280,8 @@ fn main() {
             ("chat-items-top", |s| { scene_chat_items(s, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-items-top-light", |s| { scene_chat_items(s, true); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-notices", |s| scene_chat_notices(s, false, false)),
+            ("chat-compacted", |s| scene_chat_compacted(s, false)),
+            ("chat-compacted-light", |s| scene_chat_compacted(s, true)),
             ("chat-notices-light", |s| scene_chat_notices(s, true, false)),
             ("chat-notices-top", |s| { scene_chat_notices(s, false, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-compacting", |s| scene_chat_notices(s, false, true)),
