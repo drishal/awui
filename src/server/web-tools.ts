@@ -12,6 +12,7 @@ import { ChatError } from "./chats/chat.js";
 import { terminateChild } from "./harness/child-process.js";
 import { PER_CHAT_ENV_KEYS } from "./platform-win.js";
 import { piAgentDir } from "./book/service.js";
+import { looksSecret } from "./book/privacy.js";
 import type { UserConfig } from "./user-config.js";
 
 /** How long one search or fetch may run before awui cancels it. */
@@ -166,6 +167,12 @@ export function forwardWebArgs(tool: string, raw: Record<string, unknown>): { ar
   throw new ChatError(400, "unknown_tool", `No such web tool: ${tool}`);
 }
 
+/** The package's own reason for a failure: one short line, and none when it carries what looks like a key. */
+function reasonOf(text: string): string {
+  const reason = text.replace(/\s+/g, " ").trim().slice(0, 500);
+  return !reason || looksSecret(reason) ? "no reason given" : reason;
+}
+
 /** Cut a result to the model's bound, saying it was cut. */
 export function clipWebResult(text: string): string {
   if (text.length <= WEB_MAX_RESULT_CHARS) return text;
@@ -198,6 +205,8 @@ export interface WebToolsOptions {
   log?: (message: string) => void;
   /** Override the request timeout (tests use a few milliseconds instead of 30 s). */
   timeoutMs?: number;
+  /** Override how long the child may take to answer the handshake (tests). */
+  initTimeoutMs?: number;
   /** Override the batch request timeout (tests). */
   batchTimeoutMs?: number;
 }
@@ -242,8 +251,7 @@ export class WebTools {
     const deadline = Date.now() + timeoutMs;
     await this.acquire(deadline);
     try {
-      const remaining = Math.max(1, deadline - Date.now());
-      return await this.request(tool, args, remaining);
+      return await this.request(tool, args, deadline, timeoutMs);
     } finally {
       this.release();
     }
@@ -362,7 +370,7 @@ export class WebTools {
     proc.once("exit", onGone);
     // Handshake: initialize, then notifications/initialized; calls wait for this to settle.
     const initId = this.counter++;
-    const timer = setTimeout(() => rejectReady(new ChatError(504, "web_timeout", "Web tools did not start in time")), INIT_TIMEOUT_MS);
+    const timer = setTimeout(() => rejectReady(new ChatError(504, "web_timeout", "Web tools did not start in time")), this.options.initTimeoutMs ?? INIT_TIMEOUT_MS);
     pending.set(initId, {
       tool: "initialize",
       timer,
@@ -402,14 +410,14 @@ export class WebTools {
     clearTimeout(entry.timer);
     if (frame.error !== undefined) {
       const message = typeof frame.error === "object" && frame.error !== null && typeof (frame.error as { message?: unknown }).message === "string" ? (frame.error as { message: string }).message : "unknown error";
-      entry.reject(new ChatError(502, "web_failed", `Web tool ${entry.tool} failed: ${message}`));
+      entry.reject(new ChatError(502, "web_failed", `Web tool ${entry.tool} failed: ${reasonOf(message)}`));
       return;
     }
     const result = typeof frame.result === "object" && frame.result !== null ? (frame.result as { content?: unknown; isError?: boolean }) : {};
     const parts = Array.isArray(result.content) ? result.content.filter((p): p is { type: string; text: string } => typeof p === "object" && p !== null && (p as { type?: unknown }).type === "text" && typeof (p as { text?: unknown }).text === "string").map((p) => p.text) : [];
     const text = parts.join("\n");
     if (result.isError === true) {
-      entry.reject(new ChatError(502, "web_failed", `${entry.tool} failed: ${text || "no reason given"}`));
+      entry.reject(new ChatError(502, "web_failed", `${entry.tool} failed: ${reasonOf(text)}`));
       return;
     }
     entry.resolve(text);
@@ -441,7 +449,14 @@ export class WebTools {
     }
     let child = this.child;
     if (!child || child.dead) child = this.startChild(script);
-    await child.ready;
+    try {
+      await child.ready;
+    } catch (error) {
+      // A child that never answered the handshake is not kept: the next call starts a fresh one.
+      if (this.child === child) this.child = null;
+      void terminateChild(child.proc).catch(() => undefined);
+      throw error;
+    }
     return child;
   }
 
@@ -458,9 +473,9 @@ export class WebTools {
     this.idleTimer.unref?.();
   }
 
-  private async request(tool: string, args: Record<string, unknown>, timeoutMs: number): Promise<string> {
+  private async request(tool: string, args: Record<string, unknown>, deadline: number, timeoutMs: number): Promise<string> {
     const child = await this.ensureChild();
-    const remaining = Math.max(1, timeoutMs);
+    const remaining = Math.max(1, deadline - Date.now());
     const id = this.counter++;
     return await new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {

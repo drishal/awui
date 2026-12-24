@@ -1266,7 +1266,6 @@ export class Orchestrator {
   }
 
   /** `memory`: the shared book (book/tool.ts), for the project this chat is in. The book checks a secret's shape; its value only we know. */
-  /** `memory`: the shared book (book/tool.ts), for the project this chat is in. The book checks a secret's shape; its value only we know. */
   private memory(caller: Chat, args: MemoryArgs): ToolOutput {
     if (!this.deps.memory?.enabled()) throw denial(409, "unsupported", "Memory is off (config.yml's memory.enabled)");
     if (memoryWrites(args.action)) {
@@ -1279,6 +1278,8 @@ export class Orchestrator {
   /** The three proxied web tools (web-tools.ts), for the calling chat's harness. The proxy adds its own result bound. */
   private async web(caller: Chat, tool: "web_search" | "fetch_content" | "get_search_content", args: Record<string, unknown>): Promise<ToolOutput> {
     if (!this.deps.web) throw denial(409, "unsupported", "Web tools are off (config.yml's memory.web.enabled)");
+    // A query or an address leaves this machine: a key awui knows must not go with it.
+    if (this.holdsKnownSecret(JSON.stringify(args), caller)) throw denial(422, "secret_refused", "The request holds a secret awui knows, so it was not sent to the web");
     const text = await this.deps.web.call(caller.chatId, caller.adapter.id, tool, args);
     return { text, data: { tool }, truncated: false };
   }
