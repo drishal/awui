@@ -465,7 +465,7 @@ pub(super) fn chevron(key: String, open: bool, t: &Theme, quiet: bool) -> El {
 
 /// [`chevron`] for the fold `fold` (its `{fold}-chev`): a press turns it frame by frame on the clock its
 /// body moves on (`fold_give::turn`), so head and body land together; any other change turns on `FOLD_TURN`.
-pub(super) fn fold_chevron(s: &State, fold: &str, open: bool, quiet: bool) -> El {
+pub(crate) fn fold_chevron(s: &State, fold: &str, open: bool, quiet: bool) -> El {
     turned(s, fold, chevron(format!("{fold}-chev"), open, &s.theme, quiet), 0.0, std::f32::consts::PI)
 }
 
@@ -499,7 +499,7 @@ pub(super) fn chevron_zen(s: &State, fold: &str, open: bool, t: &Theme) -> El {
 /// The parent must clip. The wrapper always glides: inside a step row the row carries its own fold glide too
 /// (both on the same spring, in parallel), or the row's stack would pace this wrapper — a plain child
 /// of the row — at its streaming velocity cap and tall folds would crawl.
-pub(super) fn fold_body(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32)>, contents: impl FnOnce() -> El) -> El {
+pub(crate) fn fold_body(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32)>, contents: impl FnOnce() -> El) -> El {
     fold_body_with(s, key, open, inset, false, None, contents)
 }
 

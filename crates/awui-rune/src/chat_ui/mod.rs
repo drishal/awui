@@ -43,6 +43,7 @@ pub use buttons::{Size, Tone, button, button_sized, button_tx, sized_button_tx};
 pub use request::request_card;
 pub(crate) use notice::compaction_live;
 pub(crate) use process::spinner;
+pub(crate) use process::{fold_body, fold_chevron};
 
 /// The glyph and the hue a kind's row wears (`tool-card.css`, "Tool rows by category").
 fn kind_mark(kind: Kind, t: &Theme) -> (Glyph, Color) {
