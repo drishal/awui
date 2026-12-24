@@ -199,7 +199,7 @@ export class Book {
     let summary = "";
     const fm = /^---\n([\s\S]*?)\n---\n?/.exec(raw);
     if (fm) {
-      summary = /^summary:\s*(.*)$/m.exec(fm[1])?.[1]?.trim() ?? "";
+      summary = /^summary:\s*(.*)$/m.exec(fm[1] ?? "")?.[1]?.trim() ?? "";
       body = raw.slice(fm[0].length);
     }
     const title = /^# (.+)$/m.exec(body)?.[1]?.trim() ?? chapter;
@@ -208,7 +208,7 @@ export class Book {
     for (const part of parts) {
       const h = /^## (.+)$/m.exec(part);
       if (!h || !part.startsWith("## ")) continue;
-      const heading = h[1].trim();
+      const heading = (h[1] ?? "").trim();
       const text = part.trim();
       if (!text.includes("\n")) continue; // a heading with no bullets
       sections.push({ id: `${rel}#${heading}`, rel, chapter, scope, project, heading, text });
@@ -298,8 +298,8 @@ export class Book {
       lines.push("", `## ${heading}`, bullet);
     } else {
       let end = at + 1;
-      while (end < lines.length && !lines[end].startsWith("## ")) end++;
-      while (end > at + 1 && lines[end - 1].trim() === "") end--;
+      while (end < lines.length && !lines[end]!.startsWith("## ")) end++;
+      while (end > at + 1 && lines[end - 1]!.trim() === "") end--;
       lines.splice(end, 0, bullet);
     }
     this.write(rel, lines.join("\n"));
@@ -319,7 +319,7 @@ export class Book {
       const m = JOURNAL_HEAD.exec(s.heading);
       if (!m) continue;
       const bullets = s.text.split("\n").slice(1).filter((l) => l.startsWith("- "));
-      out.push({ heading: s.heading, date: m[1], sid: m[3], bullets });
+      out.push({ heading: s.heading, date: m[1] ?? "", sid: m[3] ?? "", bullets });
     }
     return out;
   }
@@ -331,13 +331,13 @@ export class Book {
     const raw = this.read(rel) ?? "---\nsummary: Recent sessions — what was done, tried and left open (expires)\n---\n# Journal\n";
     const tag = `[s:${sid}]`;
     const parts = raw.replace(/\s+$/, "").split(/^(?=## )/m);
-    const kept = parts.filter((p) => !(p.startsWith("## ") && p.split("\n")[0].trimEnd().endsWith(tag)));
+    const kept = parts.filter((p) => !(p.startsWith("## ") && (p.split("\n")[0] ?? "").trimEnd().endsWith(tag)));
     const old = parts.length !== kept.length;
     if (old) this.backup(rel);
     const cleanTitle = title.replace(/[#\[\]\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 70) || "session";
     // Keep the session's first date and title when rewriting its digest.
-    const prev = old ? parts.find((p) => p.startsWith("## ") && p.split("\n")[0].trimEnd().endsWith(tag)) : undefined;
-    const head = prev ? prev.split("\n")[0].trim() : `## ${date} · ${cleanTitle} ${tag}`;
+    const prev = old ? parts.find((p) => p.startsWith("## ") && (p.split("\n")[0] ?? "").trimEnd().endsWith(tag)) : undefined;
+    const head = prev ? (prev.split("\n")[0] ?? "").trim() : `## ${date} · ${cleanTitle} ${tag}`;
     const entryDate = JOURNAL_HEAD.exec(head.slice(3))?.[1] ?? date;
     if (bullets.length) {
       kept.push(`${head}\n${bullets.map((b) => `- ${entryDate} · ${cleanFact(b)}`).join("\n")}\n`);
@@ -360,7 +360,7 @@ export class Book {
     const parts = raw
       .replace(/\s+$/, "")
       .split(/^(?=## )/m)
-      .filter((p) => !(p.startsWith("## ") && drop.has(p.split("\n")[0].slice(3).trim())));
+      .filter((p) => !(p.startsWith("## ") && drop.has((p.split("\n")[0] ?? "").slice(3).trim())));
     this.write(rel, parts.map((p) => p.replace(/\s+$/, "")).join("\n\n"));
     return old;
   }
@@ -439,7 +439,7 @@ export class Book {
       const next = lines[i]?.trim() ?? "";
       if (lines[i - 1]?.startsWith("## ") && (next === "" || next.startsWith("## "))) {
         lines.splice(i - 1, 1);
-        if (lines[i - 2]?.trim() === "" && (lines[i - 1] === undefined || lines[i - 1].trim() === "")) lines.splice(i - 2, 1);
+        if (lines[i - 2]?.trim() === "" && (lines[i - 1] === undefined || lines[i - 1]?.trim() === "")) lines.splice(i - 2, 1);
       }
     } else lines[i] = `- ${today()} · ${cleanFact(text)}`;
     this.write(hit.rel, lines.join("\n"));
@@ -476,7 +476,7 @@ export class Book {
         const raw = this.read(rel);
         if (raw === undefined) continue;
         const fm = /^---\n([\s\S]*?)\n---\n?/.exec(raw);
-        const field = (k: string) => (fm ? new RegExp(`^${k}:\\s*(.*)$`, "m").exec(fm[1])?.[1]?.trim() : undefined) ?? "";
+        const field = (k: string) => (fm ? new RegExp(`^${k}:\\s*(.*)$`, "m").exec(fm[1] ?? "")?.[1]?.trim() : undefined) ?? "";
         const rest = fm ? raw.slice(fm[0].length) : raw;
         const title = /^# (.+)$/m.exec(rest)?.[1]?.trim() ?? path.basename(name, ".md");
         const body = rest.replace(/^\s*# .+\n?/, "").trim();

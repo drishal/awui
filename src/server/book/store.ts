@@ -55,16 +55,16 @@ function validRel(rel: string): boolean {
 
 /** Confine a book-relative path to the root through realpath: `..`, absolute paths and links out refuse. */
 export function confine(root: string, rel: string): string {
-  if (!validRel(rel)) throw new BookStoreError("bad_rel", "Not a valid book path");
+  if (!validRel(rel)) throw new BookStoreError("bad_rel", "Not a valid book path", 400);
   const realRoot = fs.realpathSync(root);
   const abs = path.resolve(realRoot, rel);
-  if (abs !== realRoot && !abs.startsWith(realRoot + path.sep)) throw new BookStoreError("bad_rel", "That path leaves the book");
+  if (abs !== realRoot && !abs.startsWith(realRoot + path.sep)) throw new BookStoreError("bad_rel", "That path leaves the book", 400);
   // A target that exists must resolve inside the root; a missing target is checked through its parent.
   let cursor = abs;
   while (cursor !== realRoot) {
     try {
       const real = fs.realpathSync(cursor);
-      if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new BookStoreError("bad_rel", "That path leaves the book");
+      if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new BookStoreError("bad_rel", "That path leaves the book", 400);
       return abs;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;

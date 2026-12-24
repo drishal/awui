@@ -1,4 +1,89 @@
 {
+  "DELETE /api/bots/:id": {
+    "status": 409,
+    "code": "bot_in_use"
+  },
+  "DELETE /api/chats/:id/handoff": {
+    "status": 404,
+    "code": "chat_not_found"
+  },
+  "DELETE /api/chats/:id/pastes/:pasteId": {
+    "status": 400,
+    "code": "bad_paste"
+  },
+  "DELETE /api/chats/:id/review-threads/:threadId": {
+    "status": 404,
+    "code": "no_thread"
+  },
+  "DELETE /api/chats/:id/side": {
+    "status": 404,
+    "code": "chat_not_found"
+  },
+  "DELETE /api/chats/:id/side/:sideId": {
+    "status": 404,
+    "code": "chat_not_found"
+  },
+  "DELETE /api/heartbeats/:id": {
+    "status": 404,
+    "code": "no_heartbeat"
+  },
+  "DELETE /api/memory/appendix": {
+    "status": 400,
+    "code": "invalid_request"
+  },
+  "DELETE /api/mesh/peers/:name": {
+    "status": 409,
+    "code": "mesh_off"
+  },
+  "DELETE /api/orchestration/mcp": {
+    "status": 405
+  },
+  "DELETE /api/pages/:kind/:ownerId/:renderId": {
+    "status": 404,
+    "code": "page_not_pinned"
+  },
+  "DELETE /api/pages/:kind/:ownerId/:renderId/guests/:guestId": {
+    "status": 404,
+    "code": "guest_not_found"
+  },
+  "DELETE /api/prompts/:id": {
+    "status": 404,
+    "code": "prompt_not_found"
+  },
+  "DELETE /api/rooms/:id/members/:memberId": {
+    "status": 404,
+    "code": "unknown_member"
+  },
+  "DELETE /api/rooms/:id/queue/:turnId": {
+    "status": 404,
+    "code": "no_turn"
+  },
+  "DELETE /api/routines/:id": {
+    "status": 404,
+    "code": "no_routine"
+  },
+  "DELETE /api/settings/harness-marks/:id": {
+    "status": 404,
+    "code": "unknown_acp_agent"
+  },
+  "DELETE /api/themes/:id": {
+    "status": 404,
+    "code": "no_theme"
+  },
+  "DELETE /api/workspaces/:id/icon": {
+    "status": 200
+  },
+  "DELETE /api/workspaces/:id/pr-stack/:stackId": {
+    "status": 404,
+    "code": "no_stack"
+  },
+  "DELETE /api/workspaces/:id/terminal/:termId": {
+    "status": 200
+  },
+  "DELETE /api/workspaces/:id/worktrees/:treeId": {
+    "status": 404,
+    "code": "unknown_id"
+  },
   "GET /api/awui/settings": {
     "status": 404,
     "code": "no_awui_harness"
@@ -66,6 +151,10 @@
   "GET /api/chats/:id/second-opinion": {
     "status": 200
   },
+  "GET /api/chats/:id/side": {
+    "status": 404,
+    "code": "chat_not_found"
+  },
   "GET /api/chats/:id/tasks": {
     "status": 200
   },
@@ -121,6 +210,21 @@
   "GET /api/mcp/inventory": {
     "status": 200
   },
+  "GET /api/memory": {
+    "status": 409,
+    "code": "memory_off"
+  },
+  "GET /api/memory/changes": {
+    "status": 409,
+    "code": "memory_off"
+  },
+  "GET /api/memory/chapter": {
+    "status": 400,
+    "code": "invalid_request"
+  },
+  "GET /api/memory/status": {
+    "status": 200
+  },
   "GET /api/mesh/": {
     "status": 200
   },
@@ -135,6 +239,10 @@
   },
   "GET /api/orchestration/mcp": {
     "status": 405
+  },
+  "GET /api/orchestration/prompts": {
+    "status": 401,
+    "code": "bad_orch_token"
   },
   "GET /api/orchestration/tools": {
     "status": 401,
@@ -155,12 +263,11 @@
   "GET /api/presets": {
     "status": 200
   },
-  "GET /api/push/key": {
+  "GET /api/prompts": {
     "status": 200
   },
-  "GET /api/render/tools": {
-    "status": 403,
-    "code": "bad_render_token"
+  "GET /api/push/key": {
+    "status": 200
   },
   "GET /api/races": {
     "status": 200
@@ -172,6 +279,10 @@
   "GET /api/races/:id/members/:chatId/diff": {
     "status": 404,
     "code": "no_race"
+  },
+  "GET /api/render/tools": {
+    "status": 403,
+    "code": "bad_render_token"
   },
   "GET /api/rooms": {
     "status": 200
@@ -268,19 +379,14 @@
     "status": 400,
     "code": "invalid_request"
   },
+  "GET /api/workspaces/:id/worktrees": {
+    "status": 200
+  },
   "GET /api/workspaces/browse": {
     "status": 200
   },
   "GET /terminal-shell.html": {
     "status": 200
-  },
-  "PUT /api/awui/settings": {
-    "status": 404,
-    "code": "no_awui_harness"
-  },
-  "DELETE /api/bots/:id": {
-    "status": 409,
-    "code": "bot_in_use"
   },
   "POST /api/bots/:id/memory/changes/:changeId/undo": {
     "status": 400,
@@ -289,16 +395,15 @@
   "POST /api/chats/:id/abort": {
     "status": 202
   },
+  "POST /api/chats/:id/dispose": {
+    "status": 200
+  },
   "POST /api/chats/:id/models/refresh": {
     "status": 200
   },
-  "DELETE /api/chats/:id/pastes/:pasteId": {
-    "status": 400,
-    "code": "bad_paste"
-  },
-  "DELETE /api/chats/:id/review-threads/:threadId": {
+  "POST /api/chats/:id/restart": {
     "status": 404,
-    "code": "no_thread"
+    "code": "chat_not_found"
   },
   "POST /api/chats/:id/rotate": {
     "status": 201
@@ -319,13 +424,17 @@
     "status": 404,
     "code": "unknown_harness"
   },
-  "DELETE /api/heartbeats/:id": {
-    "status": 404,
-    "code": "no_heartbeat"
+  "POST /api/memory/appendix": {
+    "status": 400,
+    "code": "invalid_request"
   },
-  "DELETE /api/mesh/peers/:name": {
+  "POST /api/memory/changes/:id/undo": {
     "status": 409,
-    "code": "mesh_off"
+    "code": "memory_off"
+  },
+  "POST /api/memory/notes": {
+    "status": 400,
+    "code": "invalid_request"
   },
   "POST /api/mesh/peers/:name/test": {
     "status": 409,
@@ -343,9 +452,6 @@
     "status": 409,
     "code": "mesh_off"
   },
-  "DELETE /api/orchestration/mcp": {
-    "status": 405
-  },
   "POST /api/orchestration/mcp": {
     "status": 401,
     "code": "bad_orch_token"
@@ -354,32 +460,12 @@
     "status": 403,
     "code": "bad_render_token"
   },
-  "DELETE /api/pages/:kind/:ownerId/:renderId": {
-    "status": 404,
-    "code": "page_not_pinned"
-  },
-  "DELETE /api/pages/:kind/:ownerId/:renderId/guests/:guestId": {
-    "status": 404,
-    "code": "guest_not_found"
-  },
-  "DELETE /api/rooms/:id/members/:memberId": {
-    "status": 404,
-    "code": "unknown_member"
-  },
   "POST /api/rooms/:id/members/:memberId/reset": {
     "status": 404,
     "code": "unknown_member"
   },
-  "DELETE /api/rooms/:id/queue/:turnId": {
-    "status": 404,
-    "code": "no_turn"
-  },
   "POST /api/rooms/:id/stop": {
     "status": 200
-  },
-  "DELETE /api/routines/:id": {
-    "status": 404,
-    "code": "no_routine"
   },
   "POST /api/routines/:id/run": {
     "status": 404,
@@ -393,83 +479,20 @@
     "status": 400,
     "code": "invalid_request"
   },
-  "DELETE /api/settings/harness-marks/:id": {
-    "status": 404,
-    "code": "unknown_acp_agent"
-  },
-  "PUT /api/settings/harness-marks/:id": {
-    "status": 404,
-    "code": "unknown_acp_agent"
-  },
   "POST /api/settings/normalizer/test": {
     "status": 200
-  },
-  "DELETE /api/themes/:id": {
-    "status": 404,
-    "code": "no_theme"
-  },
-  "POST /api/workspaces/:id/direnv-allow": {
-    "status": 409,
-    "code": "not_blocked"
-  },
-  "DELETE /api/workspaces/:id/pr-stack/:stackId": {
-    "status": 404,
-    "code": "no_stack"
-  },
-  "DELETE /api/workspaces/:id/terminal/:termId": {
-    "status": 200
-  },
-  "POST /api/chats/:id/dispose": {
-    "status": 200
-  },
-  "DELETE /api/chats/:id/handoff": {
-    "status": 404,
-    "code": "chat_not_found"
-  },
-  "POST /api/chats/:id/restart": {
-    "status": 404,
-    "code": "chat_not_found"
-  },
-  "DELETE /api/chats/:id/side": {
-    "status": 404,
-    "code": "chat_not_found"
-  },
-  "GET /api/chats/:id/side": {
-    "status": 404,
-    "code": "chat_not_found"
-  },
-  "DELETE /api/chats/:id/side/:sideId": {
-    "status": 404,
-    "code": "chat_not_found"
-  },
-  "GET /api/orchestration/prompts": {
-    "status": 401,
-    "code": "bad_orch_token"
-  },
-  "GET /api/prompts": {
-    "status": 200
-  },
-  "DELETE /api/prompts/:id": {
-    "status": 404,
-    "code": "prompt_not_found"
   },
   "POST /api/settings/restart": {
     "status": 409,
     "code": "no_supervisor"
   },
-  "DELETE /api/workspaces/:id/icon": {
-    "status": 200
+  "POST /api/workspaces/:id/direnv-allow": {
+    "status": 409,
+    "code": "not_blocked"
   },
   "POST /api/workspaces/:id/upload": {
     "status": 400,
     "code": "invalid_request"
-  },
-  "GET /api/workspaces/:id/worktrees": {
-    "status": 200
-  },
-  "DELETE /api/workspaces/:id/worktrees/:treeId": {
-    "status": 404,
-    "code": "unknown_id"
   },
   "POST /api/workspaces/:id/worktrees/:treeId/archive": {
     "status": 404,
@@ -478,5 +501,13 @@
   "POST /api/workspaces/:id/worktrees/:treeId/setup": {
     "status": 404,
     "code": "no_setup"
+  },
+  "PUT /api/awui/settings": {
+    "status": 404,
+    "code": "no_awui_harness"
+  },
+  "PUT /api/settings/harness-marks/:id": {
+    "status": 404,
+    "code": "unknown_acp_agent"
   }
 }
