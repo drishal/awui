@@ -75,6 +75,16 @@ fn kill_descendants(pid: u32) {
     let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
 }
 
+/// Ask an interactive recorder to flush its stream; its owner still enforces the stop deadline.
+#[cfg(unix)]
+pub fn interrupt(pid: u32) {
+    // SAFETY: kill only sends SIGINT to the direct recorder child identified by spawn.
+    if let Ok(pid) = i32::try_from(pid) { unsafe { libc::kill(pid, libc::SIGINT); } }
+}
+/// Windows has no POSIX interrupt; the recorder's deadline and kill still apply.
+#[cfg(not(unix))]
+pub fn interrupt(_pid: u32) {}
+
 /// Run a slow synchronous call (a harness starting, a prompt it has to accept) from async code without
 /// holding up the runtime: the other tasks on this worker move to another thread first. Without it one
 /// harness taking seconds to open stalled every unrelated request that shared its worker.

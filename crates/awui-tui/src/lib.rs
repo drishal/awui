@@ -42,6 +42,7 @@ pub mod turn_cards;
 pub mod turn_changes;
 pub mod turn_surfaces;
 pub mod undo;
+pub mod voice;
 pub mod view;
 pub mod vim;
 pub mod workview;
