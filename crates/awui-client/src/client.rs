@@ -21,6 +21,31 @@ pub struct HandoffResult {
     #[serde(default)]
     pub fallback: Option<String>,
 }
+
+/// What a continue-on transfer made on the linked computer: the proxy chat here, the target's
+/// snapshot, and the ref and worktree the bundle landed as (for the panel's line).
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinueOnResult {
+    pub chat_id: String,
+    pub snapshot: ChatSnapshot,
+    #[serde(default)]
+    pub handoff_ref: Option<String>,
+    #[serde(default)]
+    pub worktree: Option<String>,
+    #[serde(default)]
+    pub head: Option<String>,
+}
+/// What a bring-back fetched: one ref in the source repository, and the head it points at.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BringBackResult {
+    pub ref_: String,
+    #[serde(default)]
+    pub head: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -1207,7 +1232,7 @@ impl Client {
 
     /// Send one request whose exact body bytes the caller already encoded, so an
     /// Idempotency-Key derives from the same Value the receipt hashed.
-    fn execute_at_with_body(&self, request: api::Req, base: &str, key: Option<&str>, body: &Value) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
+    pub(crate) fn execute_at_with_body(&self, request: api::Req, base: &str, key: Option<&str>, body: &Value) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
         let mut exact = request;
         exact.body = Some(serde_json::to_string(body).map_err(|error| ClientError::Decode(format!("request could not be encoded: {error}")))?);
         self.execute_at(exact, base, key)
@@ -1874,6 +1899,49 @@ mod tests {
         assert_eq!(diff.path, "src/a.ts");
         assert_eq!(diff.diff.as_ref().unwrap().added, 2);
         receive.join().expect("all compare HTTP requests checked");
+    }
+
+    #[test]
+    fn continue_on_and_bring_back_post_their_routes_and_decode_the_typed_answers() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let server = TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let addr = server.local_addr().expect("test address");
+        let receive = std::thread::spawn(move || {
+            let snapshot = r#"{"chatId":"r-desk1234-remote","harnessId":"fake","sessionId":null,"workspace":{"id":"w1","path":"/home/desk/demo","name":"demo"},"title":"first","status":"idle","items":[],"queue":{"steering":[],"followUp":[]},"pending":[],"config":{"model":null,"thinkingLevel":null,"models":[],"thinkingLevels":[]},"capabilities":{},"extensionStatus":{},"context":null,"usage":null,"todos":[],"checkpoints":[],"chain":[],"chainPaused":null,"continueAt":null,"viewers":0,"contextHistory":[],"generation":0,"lastEventId":0,"limitedAccounts":[]}"#;
+            for expected in [
+                ("POST", "/api/chats/chat%2Fone%3F%23/computers/desk%2F1%3F%23/continue", 201, format!(r#"{{"chatId":"r-desk1234-remote","snapshot":{snapshot},"handoffRef":"refs/continue/abc","worktree":"/home/desk/demo/.awui/worktrees/continue-abc","head":"abc123"}}"#)),
+                ("POST", "/api/chats/chat%2Fone%3F%23/bring-back", 200, r#"{"ref":"refs/remotes/link-desk/main","head":"abc123","size":4096}"#.to_string()),
+            ] {
+                let (method, path, status, body) = expected;
+                let (mut socket, _) = server.accept().expect("request");
+                let mut data = Vec::new();
+                let mut chunk = [0; 4096];
+                let expected_bytes = loop {
+                    let n = socket.read(&mut chunk).expect("request bytes");
+                    assert!(n > 0, "request ended before its headers");
+                    data.extend_from_slice(&chunk[..n]);
+                    let Some(end) = data.windows(4).position(|x| x == b"\r\n\r\n").map(|x| x + 4) else { continue };
+                    let length = String::from_utf8_lossy(&data[..end]).lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap_or(0))
+                    }).unwrap_or(0);
+                    if data.len() >= end + length { break end + length; }
+                };
+                let text = String::from_utf8_lossy(&data[..expected_bytes]);
+                assert!(text.starts_with(&format!("{method} {path} ")), "actual HTTP route: {text}");
+                assert!(text.contains("idempotency-key:") || text.contains("Idempotency-Key:"), "mutating calls carry a receipt: {text}");
+                socket.write_all(format!("HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).expect("response");
+            }
+        });
+        let client = Client::new(format!("http://{addr}")).expect("test client");
+        let made = client.continue_on("chat/one?#", "desk/1?#", &serde_json::json!({"how":"copy","whole":true,"targetRepo":"/home/desk/demo"})).expect("continue");
+        assert_eq!(made.chat_id, "r-desk1234-remote");
+        assert_eq!(made.handoff_ref.as_deref(), Some("refs/continue/abc"));
+        let back = client.bring_back("chat/one?#", &serde_json::json!({})).expect("bring back");
+        assert_eq!(back.ref_, "refs/remotes/link-desk/main");
+        assert_eq!(back.size, Some(4096));
+        receive.join().expect("both transfer requests checked");
     }
 
     #[test]
