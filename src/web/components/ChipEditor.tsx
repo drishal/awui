@@ -107,6 +107,9 @@ function chipNode(piece: Exclude<DraftPiece, { kind: "text" }>, before: readonly
 
 /** The box's text: typed text as it is, a chip as its raw text, a line break as "\n", the caret's filler left out. */
 function readText(root: Node): { text: string; flat: boolean } {
+  // Deleting the last character leaves the browser's own <br> holding the line open: that box is empty, not one line down.
+  const only = root.childNodes.length === 1 ? root.firstChild : null;
+  if (only instanceof HTMLBRElement && only.dataset.end === undefined) return { text: "", flat: false };
   let text = "";
   let flat = true;
   const walk = (node: Node) => {
