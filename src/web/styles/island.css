@@ -364,6 +364,165 @@
   stroke: var(--edge);
 }
 
+/* ---- dictation: the island as it listens (VoiceFace.tsx) ---- */
+
+/* The one time the pill is taller than its row: it is what the person is looking at until it is done. Its foot stays. */
+.island-voice {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: min(340px, calc(var(--island-room, 340px) - 2px));
+  height: 46px;
+  padding: 0 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  animation: island-in var(--dur-spring) var(--spring);
+}
+
+.island-voice.is-leaving {
+  animation: island-out var(--dur-enter) var(--ease-out) forwards;
+}
+
+.status-stack.is-voicing .island {
+  --tint: 11%;
+}
+
+.status-stack.is-voicing .island-pill {
+  cursor: default;
+}
+
+.island-voice-btn {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out), scale var(--dur-spring) var(--spring);
+}
+
+.island-voice-btn.is-done:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.island-voice-btn:active:not(:disabled) {
+  scale: 0.88;
+}
+
+.island-voice-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .island-voice-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--text) 14%, transparent);
+    color: var(--text);
+  }
+
+  .island-voice-btn.is-done:hover:not(:disabled) {
+    background: var(--accent-hover);
+    color: var(--accent-fg);
+  }
+}
+
+.island-voice-wave {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 28px;
+  color: var(--accent);
+}
+
+.island-voice-time {
+  flex: none;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.island-voice-hint {
+  flex: none;
+  color: var(--muted-text);
+  font-size: 12px;
+  animation: word-in var(--dur-enter) var(--ease-out);
+}
+
+/* Held, nothing stands at either end but the words, so they keep a text's distance from it. */
+.island-voice-hint:nth-last-child(2) {
+  margin-inline-end: 8px;
+}
+
+.island-voice-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-inline-start: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  animation: working-pulse var(--dur-pulse) ease-in-out infinite;
+}
+
+/* A finger's target. */
+@media (hover: none), (pointer: coarse) {
+  .island-voice {
+    height: 56px;
+    padding: 0 6px;
+  }
+
+  .island-voice-btn {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+/* The start screen (not an empty chat, whose composer is a hero too) has no row for it: it floats, so the prompt does not move. */
+.start-screen .composer.is-hero > .status-stack.is-island {
+  position: absolute;
+  right: 28px;
+  bottom: calc(100% + 4px);
+  left: 20px;
+  animation: none;
+}
+
+/* It stands where the example prompts are, so they make room while it does. */
+.hero-examples {
+  transition: opacity var(--dur-enter) var(--ease-out), scale var(--dur-spring) var(--spring);
+}
+
+.hero-inner:has(.status-stack.is-island:not(.is-leaving)) .hero-examples {
+  opacity: 0;
+  scale: 0.96;
+  pointer-events: none;
+}
+
+/* What dictation travels in, between the microphone, the island and the prompt (voice-flight.ts places it). */
+.voice-drop {
+  position: fixed;
+  top: -8px;
+  left: -8px;
+  z-index: 30;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent);
+  pointer-events: none;
+}
+
 .island-short {
   animation: word-in var(--dur-enter) var(--ease-out);
 }

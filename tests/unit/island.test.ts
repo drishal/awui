@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { islandBubble, islandEvent, islandNotes, islandSections, NO_PEEK, PEEK_MS, PEEK_QUIET_MS, PEEK_RUN_MS, peekAt, type IslandInput } from "../../src/web/island.js";
+import { islandBubble, islandEvent, islandNotes, islandSections, NO_PEEK, PEEK_MS, PEEK_QUIET_MS, PEEK_RUN_MS, peekAt, VOICE_NOTE, type IslandInput } from "../../src/web/island.js";
 import type { DelegatedTaskView, TodoItem } from "../../src/shared/protocol.js";
 
 const git: IslandInput["git"] = { branch: "main", head: "abc", files: [], more: 0, counts: { conflicts: 0 } as NonNullable<IslandInput["git"]>["counts"], operation: null } as unknown as IslandInput["git"];
@@ -24,6 +24,12 @@ describe("what the island says", () => {
     expect(notes[0]!.id).toBe("ask");
     expect(islandBubble(notes)!.id).toBe("plan");
     expect(islandBubble(islandNotes({ ...idle, asking: true, tasks: [task("a")] }))!.id).toBe("workers");
+  });
+
+  it("keeps what it said in the bubble while it is dictation's face", () => {
+    expect(islandBubble([VOICE_NOTE, ...islandNotes({ ...idle, tasks: [task("a")] })])!.id).toBe("workers");
+    expect(islandBubble([VOICE_NOTE, ...islandNotes(idle)])!.id).toBe("git");
+    expect(islandBubble([VOICE_NOTE])).toBeNull();
   });
 
   it("names the step under way with its share, and leaves its helpers to the bubble", () => {

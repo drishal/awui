@@ -28,6 +28,7 @@ import { JobCard } from "./JobCard.js";
 import { Collapse } from "./Collapse.js";
 import { warmFileViewer } from "./lazy-file-viewer.js";
 import { GitWords } from "./GitStatusView.js";
+import type { Dictation } from "./Dictation.js";
 import { StatusIsland } from "./StatusIsland.js";
 import { pourFrom, pressedIn } from "../sheet-pour.js";
 import type { ChatJob } from "../jobs.js";
@@ -123,6 +124,7 @@ export function StatusStack({
   usage,
   left: ways = 0,
   onOpen,
+  voice = null,
 }: {
   chatId: string;
   workspaceId: string;
@@ -181,6 +183,8 @@ export function StatusStack({
   /** Presses in those that led elsewhere, and what to do as the island opens (StatusIsland.tsx). */
   left?: number;
   onOpen?: (() => void) | undefined;
+  /** Dictation, which the island turns into while it lasts. */
+  voice?: Dictation | null;
 }) {
   // The panel's cards start shut on a phone (a title and its count), so the sheet shows what there is before it scrolls.
   const phone = useMediaQuery("(max-width: 600px)");
@@ -477,6 +481,7 @@ export function StatusStack({
       editing={editing !== null}
       left={left + ways}
       onOpen={onOpen}
+      voice={voice}
       pillRef={pill}
     />
   );

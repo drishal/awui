@@ -88,6 +88,8 @@ export interface NeckEnds {
   near: number;
   tall: number;
   size: number;
+  /** How far the bubble's foot is above the surface's: beside a taller face (dictation) it hangs at the middle. */
+  lift?: number;
 }
 
 /**
@@ -95,7 +97,7 @@ export interface NeckEnds {
  * `edge` is only its two curves, for the hairline. Empty while the bubble is still behind the pill, and once it has broken
  * away.
  */
-export function neckPath({ end, height, radius, near, tall, size }: NeckEnds): { fill: string; edge: string } {
+export function neckPath({ end, height, radius, near, tall, size, lift = 0 }: NeckEnds): { fill: string; edge: string } {
   const none = { fill: "", edge: "" };
   const gap = near - end;
   const middle = tall / 2;
@@ -107,7 +109,7 @@ export function neckPath({ end, height, radius, near, tall, size }: NeckEnds): {
   const waist = hold * (0.16 + 0.84 * (1 - t));
   const pull = 2 * waist - hold;
   const far = near + inset(r - hold, 2 * r, r);
-  const [topX, footX] = [end - inset(middle + hold, height, radius), end - inset(middle - hold, height, radius)];
+  const [topX, footX] = [end - inset(lift + middle + hold, height, radius), end - inset(lift + middle - hold, height, radius)];
   if (far - Math.max(topX, footX) < 0.5) return none;
   const f = (n: number) => n.toFixed(2);
   const top = `M${f(topX)} ${f(-middle - hold)}Q${f((topX + far) / 2)} ${f(-middle - pull)} ${f(far)} ${f(-middle - hold)}`;

@@ -30,6 +30,7 @@ import { ChipEditor, type ChipEditorHandle } from "./ChipEditor.js";
 import { ComposerControls } from "./ComposerControls.js";
 import { RunningSendRow } from "./RunningSendRow.js";
 import { ContextRing, ContextUsageSection } from "./ContextRing.js";
+import { VoiceIsland } from "./StatusIsland.js";
 import { StatusStack } from "./StatusStack.js";
 import { useAddImagesToDraft, useAddToDraft, useLinkedPrompt } from "../draft-bus.js";
 import { recallStep, sentPrompts, type Recall } from "../prompt-history.js";
@@ -64,7 +65,7 @@ import { buildComposerRecap, type ComposeRecap } from "../work-recap.js";
 import { isModKey } from "../shortcuts.js";
 import { effectiveFollowupMode } from "../../shared/followup-mode.js";
 import { insertVoice } from "../voice.js";
-import { DictateButton, DictationStrip, useDictation, type DictationProps } from "./Dictation.js";
+import { DictateButton, useDictation, type DictationProps } from "./Dictation.js";
 import { Dot, dotted } from "./Dot.js";
 
 /** What glides when the phone's card folds or opens: the box, the + and the right-hand buttons. */
@@ -1149,10 +1150,11 @@ export function Composer({
               onOpen: projectWork.refresh,
             }
           : {})}
+        voice={voice}
         inPanel={inPanel}
         onContents={reportDock}
       />;
-        return inPanel ? createPortal(stack, dockSlot ?? parking) : stack;
+        return inPanel ? <>{createPortal(stack, dockSlot ?? parking)}<VoiceIsland voice={voice} /></> : stack;
       })()}
       {gitOpen && git ? <GitPanel chatId={chat.chatId} git={git} at={gitAt} onRefresh={refreshGit} onClose={() => setGitOpen(false)} /> : null}
       {stopped && !busy && pending.length === 0 && !closed ? (
@@ -1495,7 +1497,6 @@ export function Composer({
               })}
             </ul>
           ) : null}
-          <DictationStrip voice={voice} />
           <div className={`composer-bar${busy ? " has-pill-actions" : ""}`}>
             <button
               type="button"

@@ -14,7 +14,7 @@ test.beforeAll(async () => { fixture = await launchFixture(E2E_PORT + 19, false,
 test.afterAll(async () => { await fixture?.cleanup(); });
 
 /** A mic let go at once has recorded nothing, which the app reports as an empty recording: hold it for a second. */
-const recorded = (page: Page) => expect(page.locator(".composer-voice-time")).not.toHaveText("0:00");
+const recorded = (page: Page) => expect(page.locator(".island-voice-time")).not.toHaveText("0:00");
 
 test("dictates into the draft at the caret, without sending", async ({ page }) => {
   await page.goto(fixture.baseURL);
@@ -99,7 +99,17 @@ test("keeps a transcript in the mounted chat composer", async ({ page, request }
   await expect(stop).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
   await recorded(page);
-  await stop.click();
+  // The island is dictation's face: what it said waits beside it, and either end of the face is a way out.
+  const island = page.getByTestId("status-stack");
+  const face = island.getByRole("group", { name: "Dictation" });
+  await expect.poll(async () => (await face.boundingBox())!.height).toBeGreaterThan(40);
+  await face.getByRole("button", { name: "Finish dictation" }).click();
+  await expect(message).toHaveJSProperty("value", `Draft. ${FAKE_TRANSCRIPT}`);
+  await expect(face).toHaveCount(0);
+  await expect(page.locator(".voice-drop")).toHaveCount(0);
+  await mic.click();
+  await face.getByRole("button", { name: "Cancel dictation" }).click();
+  await expect(mic).toHaveAttribute("aria-pressed", "false");
   await expect(message).toHaveJSProperty("value", `Draft. ${FAKE_TRANSCRIPT}`);
   const chat = await request.get(`${fixture.baseURL}/api/chats/${chatId}`);
   expect((await chat.json()).items.filter((item: { kind: string }) => item.kind === "user")).toHaveLength(0);
@@ -134,4 +144,19 @@ test("leaving the page drops a recording but keeps one being transcribed", async
   await setHidden(true);
   reply();
   await expect(message).toHaveValue(FAKE_TRANSCRIPT);
+});
+
+test("with reduced motion the island is dictation's face at once, and nothing flies", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(fixture.baseURL);
+  const prompt = page.locator(".composer-card");
+  const before = await prompt.boundingBox();
+  await page.getByRole("button", { name: "Dictate", exact: true }).click();
+  const face = page.getByRole("group", { name: "Dictation" });
+  await expect(face).toBeVisible();
+  await expect(page.locator(".voice-drop")).toHaveCount(0);
+  // On the start screen it floats over the page: the prompt does not move for it.
+  expect(await prompt.boundingBox()).toEqual(before);
+  await page.keyboard.press("Escape");
+  await expect(face).toHaveCount(0);
 });
