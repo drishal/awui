@@ -382,11 +382,15 @@ export interface AppDeps {
   /** How long a parent's finished delegated tasks gather before one report wakes it (default 2.5 s; tests shorten it). */
   orchestrationWakeCoalesceMs?: number;
   /**
-   * Hibernation for idle finished chats, as config.yml's `hibernate_after_minutes` states it
-   * (epoch ms; none or 0: off). The manager parks a chat that has stayed hidden — unviewed and
-   * unread — past this, and the mark route below records why its live chat is gone.
+   * Idle child release threshold, as config.yml's `hibernate_after_minutes` states it (epoch ms;
+   * 0 disables automatic parking). A parked shell keeps its chat open and wakes on send; the mark
+   * is set only on final automatic removal.
    */
   hibernateAfterMs?: number;
+  /** Whether the minutes value was explicitly set in config.yml: allows early finally-unviewed removal at min(configured, 30) min. */
+  hibernateAfterExplicit?: boolean;
+  /** Soft warm cap: release the oldest safe idle children until this many remain (0 disables). */
+  maxLiveChats?: number;
   /** The server's own resource-pressure monitor; a fresh one, sampled on a cadence, when absent. A test passes its own quiet one. */
   pressure?: PressureMonitor;
   log?: (message: string) => void;
@@ -789,15 +793,17 @@ export async function createApp(deps: AppDeps) {
   // and unread — past config.yml's `hibernate_after_minutes`, and this records why the live
   // chat is gone. The session id is the mark's key, so the same chat reopens as the same
   // native session; the mark goes when a run starts (above) or the session is read.
-  if ((deps.hibernateAfterMs ?? 0) > 0) {
-    manager.hibernate = {
-      afterMs: deps.hibernateAfterMs as number,
-      onParked: (chat) => {
-        if (chat.owner || chat.side || chat.purpose || !chat.sessionId) return;
-        void marks.set(chat.sessionId, { parked: true }).catch(() => undefined);
-      },
-    };
-  }
+  // The mark callback is separate from enabling the policy: it records a parked mark only when
+  // final automatic removal of a parked shell actually happens, never on child release under readers.
+  manager.hibernate = {
+    afterMs: deps.hibernateAfterMs ?? 0,
+    maxLiveChats: deps.maxLiveChats ?? 0,
+    hibernateAfterExplicit: deps.hibernateAfterExplicit === true,
+    onParked: (chat) => {
+      if (chat.owner || chat.side || chat.purpose || !chat.sessionId) return;
+      void marks.set(chat.sessionId, { parked: true }).catch(() => undefined);
+    },
+  };
   const log = deps.log ?? ((m: string) => console.error(m));
   // The memory book: config.yml's `memory:` block is re-read per request; off means nothing is created.
   const book = deps.book ?? new BookService({

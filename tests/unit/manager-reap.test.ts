@@ -70,11 +70,14 @@ describe("what the reaper leaves alone", () => {
     expect(chat.chainLength).toBe(1);
     // Past the idle clock with no viewer: the queued step is work a closed chat would lose.
     chat.lastSeen = Date.now() - 10 * 60_000;
+    manager.setIdleSinceForTest(chat.chatId, Date.now() - 10 * 60_000);
     const reap = () => (manager as unknown as { reap(): Promise<void> }).reap();
     await reap();
     expect(chat.status).not.toBe("disposed");
     // With nothing queued it goes, as before.
     chat.setChain([]);
+    chat.unviewedSince = Date.now() - 10 * 60_000;
+    manager.setIdleSinceForTest(chat.chatId, Date.now() - 10 * 60_000);
     await reap();
     expect(chat.status).toBe("disposed");
     await manager.shutdown();
@@ -87,7 +90,11 @@ describe("what the reaper leaves alone", () => {
     const chat = await manager.create(adapter, WORKSPACE);
     await chat.send("hello", "normal");
     await until(() => chat.status === "idle");
-    const aged = () => { chat.lastSeen = Date.now() - 10 * 60_000; };
+    const aged = () => {
+      chat.lastSeen = Date.now() - 10 * 60_000;
+      chat.unviewedSince = Date.now() - 10 * 60_000;
+      manager.setIdleSinceForTest(chat.chatId, Date.now() - 10 * 60_000);
+    };
 
     const held = chat.reserveWork();
     aged();

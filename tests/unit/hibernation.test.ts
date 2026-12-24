@@ -26,6 +26,11 @@ function asReaper(manager: ChatManager): { reap(): Promise<void> } {
 	return { reap: reaper.bind(manager) };
 }
 const viewer: ChatSubscriber = { send: () => undefined, close: () => undefined };
+/** Advance the manager's monotonic idle clock alongside Date.now in a test. */
+const ageIdle = (manager: ChatManager, ms: number) => {
+  const now = Date.now() + ms;
+  for (const chat of manager.list()) manager.setIdleSinceForTest(chat.chatId, (chat as unknown as { createdAt: number }).createdAt - ms);
+};
 const until = async (check: () => boolean, ms = 5_000): Promise<void> => {
 	const { promise, resolve } = Promise.withResolvers<void>();
 	const end = Date.now() + ms;
@@ -48,24 +53,28 @@ describe("hibernation", () => {
 		await chat.send("hello", "normal");
 		await until(() => chat.status === "idle");
 		const nativeId = chat.nativeId as string;
-		// A live chat is never parked, however long it has been quiet.
+		// A live chat inside the clock is never parked, however long it was quiet before working.
+		manager.setIdleSinceForTest(chat.chatId, Date.now());
 		await reap();
 		expect(chat.status).toBe("idle");
 
-		// Past the clock with no viewer: parked, its session intact.
+		// Past the clock with no viewer: child parked, its session intact.
 		chat.lastSeen = Date.now() - 10 * 60_000;
+		manager.setIdleSinceForTest(chat.chatId, Date.now() - 10 * 60_000);
 		await reap();
-		expect(chat.status).toBe("disposed");
+		expect(chat.status).toBe("idle");
+		expect(chat.parked).toBe(true);
+		expect(chat.hasLive).toBe(false);
 		expect(adapter.sessions.has(nativeId)).toBe(true);
-		expect(parkedIds).toEqual([`${adapter.id}:${nativeId}`]);
+		expect(parkedIds).toEqual([]);
 
-		// The same native session reopens, its conversation present read-only.
-		const resumed = await manager.resume(adapter, WORKSPACE, nativeId);
-		expect(resumed.chatId).not.toBe(chat.chatId);
-		expect(resumed.nativeId).toBe(nativeId);
-		expect(resumed.userTurns()).toContain("hello");
-		// The resumed chat is the only writer: no second one for this session.
-		expect(manager.liveChatFor(adapter.id, nativeId)?.chatId).toBe(resumed.chatId);
+		// A send wakes the same chat, keeping its id and session, with no mark.
+		await chat.send("again", "normal");
+		await until(() => chat.status === "idle");
+		expect(chat.chatId).toBeTruthy();
+		expect(chat.nativeId).toBe(nativeId);
+		expect(chat.userTurns()).toEqual(["hello", "again"]);
+		expect(manager.liveChatFor(adapter.id, nativeId)?.chatId).toBe(chat.chatId);
 		await manager.shutdown();
 	});
 
@@ -79,6 +88,7 @@ describe("hibernation", () => {
 		const running = await manager.create(adapter, WORKSPACE);
 		await running.send("slow", "normal");
 		running.lastSeen = Date.now() - 10 * 60_000;
+		manager.setIdleSinceForTest(running.chatId, Date.now() - 10 * 60_000);
 		await reap();
 		expect(running.status).toBe("running");
 		await until(() => running.status === "idle");
@@ -88,6 +98,7 @@ describe("hibernation", () => {
 		await asking.send("ask", "normal");
 		await until(() => asking.pendingCount > 0);
 		asking.lastSeen = Date.now() - 10 * 60_000;
+		manager.setIdleSinceForTest(asking.chatId, Date.now() - 10 * 60_000);
 		await reap();
 		expect(asking.status).toBe("running");
 
@@ -96,6 +107,7 @@ describe("hibernation", () => {
 		await deferred.send("orphanshell", "normal");
 		await until(() => deferred.status === "idle" && deferred.hasDeferredWork);
 		deferred.lastSeen = Date.now() - 10 * 60_000;
+		manager.setIdleSinceForTest(deferred.chatId, Date.now() - 10 * 60_000);
 		await reap();
 		expect(deferred.status).not.toBe("disposed");
 		await manager.shutdown();
@@ -118,8 +130,15 @@ describe("hibernation", () => {
 		// Just left, still inside the clock: it stays.
 		await reap();
 		expect(chat.status).toBe("idle");
-		// Hidden past the clock once more: parked.
+		// Hidden past the clock once more: child parked, the shell stays.
 		chat.lastSeen = Date.now() - 10 * 60_000;
+		manager.setIdleSinceForTest(chat.chatId, Date.now() - 10 * 60_000);
+		await reap();
+		expect(chat.parked).toBe(true);
+		expect(chat.hasLive).toBe(false);
+		// Final removal requires continuous absence without subscribers past 30 minutes.
+		chat.unviewedSince = Date.now() - 31 * 60_000;
+		manager.setIdleSinceForTest(chat.chatId, Date.now() - 31 * 60_000);
 		await reap();
 		expect(chat.status).toBe("disposed");
 		await manager.shutdown();
@@ -136,12 +155,21 @@ describe("hibernation", () => {
 		await until(() => chat.status === "idle");
 		const nativeId = chat.nativeId as string;
 		chat.lastSeen = Date.now() - 10 * 60_000;
+		manager.setIdleSinceForTest(chat.chatId, Date.now() - 10 * 60_000);
+		await reap();
+		expect(chat.parked).toBe(true);
+		expect(parkedIds).toEqual([]);
+		// The shell stays: another immediate sweep does not release it twice.
+		await reap();
+		expect(chat.parked).toBe(true);
+		// Final automatic removal after 30 minutes without viewers sets the mark once.
+		chat.unviewedSince = Date.now() - 31 * 60_000;
+		manager.setIdleSinceForTest(chat.chatId, Date.now() - 31 * 60_000);
+		await reap();
+		expect(chat.status).toBe("disposed");
+		expect(parkedIds).toEqual([chat.chatId]);
 		await reap();
 		expect(parkedIds).toEqual([chat.chatId]);
-		// Park again immediately: the chat is gone from the map, so nothing parks twice.
-		await reap();
-		expect(parkedIds).toEqual([chat.chatId]);
-
 		// A reopen while another is in flight shares one opening: one chat, one writer.
 		const [a, b] = await Promise.all([manager.resume(adapter, WORKSPACE, nativeId), manager.resume(adapter, WORKSPACE, nativeId)]);
 		expect(a.chatId).toBe(b.chatId);
@@ -409,6 +437,146 @@ describe("hibernation", () => {
 			mkdirSync(ws, { recursive: true });
 			const adapter = new OpenCodeAdapter({ command: fixture("fake-opencode.mjs"), env: { ...process.env, HOME: home, FAKE_OPENCODE_STATE: path.join(home, "oc.json") } });
 			await parkAndWake(adapter, ws);
+		});
+	});
+
+	describe("idle policy (age, pressure, final removal)", () => {
+		const makeManager = (adapter: FakeAdapter, hibernate: { afterMs: number; maxLiveChats?: number; hibernateAfterExplicit?: boolean }) => {
+			const manager = new ChatManager(30 * 60_000);
+			manager.hibernate = hibernate;
+			return manager;
+		};
+
+		it("ten live streams keep four warm then zero", async () => {
+			const adapter = new FakeAdapter({ chunkDelayMs: 1 });
+			const manager = makeManager(adapter, { afterMs: 10 * 60_000, maxLiveChats: 4 });
+			const { reap } = asReaper(manager);
+			const chats = [];
+			for (let i = 0; i < 10; i++) {
+				const chat = await manager.create(adapter, WORKSPACE);
+				await chat.send(`hello ${i}`, "normal");
+				await until(() => chat.status === "idle");
+				chat.subscribe(viewer);
+				chats.push(chat);
+			}
+			// All busy/active runtimes count: with 10 live and cap 4, pressure would release only safe idle children >=60s idle.
+			for (const c of chats) manager.setIdleSinceForTest(c.chatId, Date.now() - 120_000);
+			await reap();
+			// Four remain warm, six released; all ten streams still open and readable.
+			expect(chats.filter((c) => c.hasLive)).toHaveLength(4);
+			expect(chats.filter((c) => c.parked)).toHaveLength(6);
+			expect(chats.every((c) => c.status === "idle" && c.subscriberCount === 1)).toBe(true);
+			// Release the remaining four to zero by lowering the cap (simulates pressure) or aging out with cap 0.
+			manager.hibernate = { afterMs: 10 * 60_000, maxLiveChats: 0 };
+			await reap();
+			expect(chats.filter((c) => c.hasLive)).toHaveLength(4);
+			// Age policy at 10 min releases the rest to zero.
+			for (const c of chats) manager.setIdleSinceForTest(c.chatId, Date.now() - 11 * 60_000);
+			await reap();
+			expect(chats.filter((c) => c.hasLive)).toHaveLength(0);
+			expect(chats.filter((c) => c.parked)).toHaveLength(10);
+			await manager.shutdown();
+		});
+
+		it("all busy may exceed cap", async () => {
+			const adapter = new FakeAdapter({ chunkDelayMs: 30 });
+			const manager = makeManager(adapter, { afterMs: 10 * 60_000, maxLiveChats: 2 });
+			const { reap } = asReaper(manager);
+			const chats = [];
+			for (let i = 0; i < 5; i++) {
+				const chat = await manager.create(adapter, WORKSPACE);
+				await chat.send("slow", "normal");
+				chats.push(chat);
+			}
+			for (const c of chats) manager.setIdleSinceForTest(c.chatId, Date.now() - 120_000);
+			await reap();
+			// Busy chats are never evicted: all five stay live, above the cap.
+			expect(chats.every((c) => c.hasLive)).toBe(true);
+			await manager.shutdown();
+		});
+
+		it("stable tie and floor", async () => {
+			const adapter = new FakeAdapter({ chunkDelayMs: 1 });
+			const manager = makeManager(adapter, { afterMs: 10 * 60_000, maxLiveChats: 1 });
+			const { reap } = asReaper(manager);
+			const a = await manager.create(adapter, WORKSPACE);
+			const b = await manager.create(adapter, WORKSPACE);
+			await a.send("a", "normal");
+			await b.send("b", "normal");
+			await until(() => a.status === "idle" && b.status === "idle");
+			// Same idle timestamp: tie-break by chat id; both under the 60 s floor must stay.
+			const same = Date.now() - 30_000;
+			manager.setIdleSinceForTest(a.chatId, same);
+			manager.setIdleSinceForTest(b.chatId, same);
+			await reap();
+			expect(a.hasLive && b.hasLive).toBe(true);
+			// Past the 60 s floor with same timestamp: oldest first, tie by chatId.
+			manager.setIdleSinceForTest(a.chatId, Date.now() - 120_000);
+			manager.setIdleSinceForTest(b.chatId, Date.now() - 120_000);
+			await reap();
+			const releasedFirst = [a, b].sort((x, y) => x.chatId.localeCompare(y.chatId))[0];
+			expect(releasedFirst?.parked).toBe(true);
+			expect([a, b].filter((c) => c.hasLive)).toHaveLength(1);
+			await manager.shutdown();
+		});
+
+		it("configured 120 survives watched past 30", async () => {
+			const adapter = new FakeAdapter({ chunkDelayMs: 1 });
+			const manager = makeManager(adapter, { afterMs: 120 * 60_000, maxLiveChats: 0, hibernateAfterExplicit: true });
+			const { reap } = asReaper(manager);
+			const chat = await manager.create(adapter, WORKSPACE);
+			await chat.send("hello", "normal");
+			await until(() => chat.status === "idle");
+			const leave = chat.subscribe(viewer);
+			manager.setIdleSinceForTest(chat.chatId, Date.now() - 31 * 60_000);
+			await reap();
+			// Watched shell is not removed; and 120 min threshold is not reached yet.
+			expect(chat.status).toBe("idle");
+			expect(chat.hasLive).toBe(true);
+			// Positive explicit 120 with no cap (cap 0) respects the owner's warm interval.
+			manager.setIdleSinceForTest(chat.chatId, Date.now() - 121 * 60_000);
+			await reap();
+			expect(chat.parked).toBe(true);
+			leave();
+			await manager.shutdown();
+		});
+
+		it("zero keeps watched children", async () => {
+			const adapter = new FakeAdapter({ chunkDelayMs: 1 });
+			const manager = makeManager(adapter, { afterMs: 0, maxLiveChats: 4 });
+			const { reap } = asReaper(manager);
+			const chat = await manager.create(adapter, WORKSPACE);
+			await chat.send("hello", "normal");
+			await until(() => chat.status === "idle");
+			chat.subscribe(viewer);
+			manager.setIdleSinceForTest(chat.chatId, Date.now() - 60 * 60_000);
+			await reap();
+			expect(chat.status).toBe("idle");
+			expect(chat.hasLive).toBe(true);
+			expect(chat.parked).toBe(false);
+			await manager.shutdown();
+		});
+
+		it("marks only after removal", async () => {
+			const adapter = new FakeAdapter({ chunkDelayMs: 1 });
+			const manager = makeManager(adapter, { afterMs: 60_000, maxLiveChats: 0 });
+			const marked: string[] = [];
+			manager.hibernate = { afterMs: 60_000, maxLiveChats: 0, onParked: (chat) => marked.push(chat.chatId) };
+			const { reap } = asReaper(manager);
+			const chat = await manager.create(adapter, WORKSPACE);
+			await chat.send("hello", "normal");
+			await until(() => chat.status === "idle");
+			manager.setIdleSinceForTest(chat.chatId, Date.now() - 10 * 60_000);
+			await reap();
+			expect(chat.parked).toBe(true);
+			// Release under viewers leaves no mark.
+			expect(marked).toEqual([]);
+			chat.unviewedSince = Date.now() - 31 * 60_000;
+		manager.setIdleSinceForTest(chat.chatId, Date.now() - 31 * 60_000);
+			await reap();
+			expect(chat.status).toBe("disposed");
+			expect(marked).toEqual([chat.chatId]);
+			await manager.shutdown();
 		});
 	});
 });

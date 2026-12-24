@@ -326,7 +326,11 @@ const schema = z
      * chat waiting on an answer, holding a chain, or carrying background work is never parked.
      * Unset or 0 turns hibernation off. Read at startup.
      */
-    hibernate_after_minutes: z.number().int().min(1).max(60 * 24 * 30).optional(),
+    // 0 disables automatic child parking; absent keeps the default 10 minutes. A positive
+    // explicit value without max_live_chats defaults the cap to 0 (no pressure eviction).
+    hibernate_after_minutes: z.number().int().min(0).max(60 * 24 * 30).optional(),
+    /** Soft warm-chat cap: release oldest safe idle children until this many remain (0 disables pressure eviction). */
+    max_live_chats: z.number().int().min(0).max(1000).optional(),
     /**
      * The orchestration surface's bounds (limits.ts holds the defaults and what each one means).
      * Every number is re-read while the server runs, so none of them needs a restart.

@@ -433,6 +433,8 @@ export class PiAdapter implements HarnessAdapter {
   }
   /** Whether idle parking may release this adapter's chats (Awui, a read-only Pi subclass, stays warm). */
   parkCapable = true;
+  /** Whether this adapter supports resumable idle parking at all. */
+  get supportsIdleResume(): boolean { return this.parkCapable; }
   /** Its colour in the theme (HARNESS_ACCENTS); subclasses re-pick so a variant does not wear pi's. */
   protected accentToken = "link";
   get accent(): string {
