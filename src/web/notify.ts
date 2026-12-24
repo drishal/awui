@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PushNote } from "../shared/protocol.js";
 import { api } from "./api.js";
+import { hiddenAlignedTimer, startAlignedTimer } from "./aligned-clock.js";
 import { load, save } from "./storage.js";
 
 export type NotifyMode = "off" | "push" | "page" | "blocked" | "unsupported";
@@ -114,6 +115,36 @@ async function show(note: PushNote, onOpen: (note: PushNote) => void): Promise<v
   };
 }
 
+/** The in-page fallback's loop: asks for new notes only while the page is hidden, and hands each to `onNote`. */
+export function startNotePolling(onNote: (note: PushNote) => Promise<void>): () => void {
+  let cursor: number | null = null;
+  let stopped = false;
+  const poll = async () => {
+    try {
+      const data = await api<{ notes: PushNote[]; now: number }>(`/api/notifications${cursor === null ? `?since=${Date.now()}` : `?since=${cursor}`}`);
+      const first = cursor === null;
+      cursor = data.now;
+      if (first || stopped || document.visibilityState === "visible") return;
+      for (const note of data.notes) await onNote(note);
+    } catch {
+      // try again next time
+    }
+  };
+  // Nothing is asked while the page is visible, so each hide starts over: what came meanwhile was
+  // seen on the page. Listens before the timer does, whose first tick on a hide is the new start.
+  const onHide = () => {
+    if (document.hidden) cursor = null;
+  };
+  document.addEventListener("visibilitychange", onHide);
+  if (document.hidden) void poll();
+  const stop = startAlignedTimer(() => void poll(), PAGE_POLL_MS, Date.now, hiddenAlignedTimer());
+  return () => {
+    stopped = true;
+    document.removeEventListener("visibilitychange", onHide);
+    stop();
+  };
+}
+
 /**
  * This device's notification state, kept in step on load, plus the in-page
  * fallback's polling and the worker's "open this chat" messages.
@@ -140,25 +171,7 @@ export function useNotifications(enabled: boolean, onOpen: (note: PushNote) => v
   useEffect(() => {
     // The desktop app shows these itself, even with its window hidden to the tray.
     if (state.mode !== "page") return;
-    let cursor: number | null = null;
-    let stopped = false;
-    const poll = async () => {
-      try {
-        const data = await api<{ notes: PushNote[]; now: number }>(`/api/notifications${cursor === null ? `?since=${Date.now()}` : `?since=${cursor}`}`);
-        const first = cursor === null;
-        cursor = data.now;
-        if (first || stopped || document.visibilityState === "visible") return;
-        for (const note of data.notes) await show(note, openRef.current);
-      } catch {
-        // try again next time
-      }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), PAGE_POLL_MS);
-    return () => {
-      stopped = true;
-      window.clearInterval(timer);
-    };
+    return startNotePolling((note) => show(note, openRef.current));
   }, [state.mode]);
 
   const toggle = useCallback(async () => {
