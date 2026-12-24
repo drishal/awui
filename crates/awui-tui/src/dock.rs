@@ -69,9 +69,18 @@ impl App {
         self.git.clone().or_else(|| self.session.as_ref().and_then(|session| session.value.get("git").cloned()).or_else(|| self.overview.checkouts.get(self.workspace_id.as_deref().unwrap_or("")).cloned()).and_then(|value| serde_json::from_value(value.get("status").cloned().unwrap_or(value)).ok()))
     }
 
+    /// Read the git status on a worker, one read in flight; `tick` applies the answer for the shown chat.
     pub fn refresh_git(&mut self) {
-        self.git = self.session.as_ref().and_then(|session| self.client.git_status(&session.chat_id).ok()).and_then(|value| serde_json::from_value(value.get("status").cloned().unwrap_or(value)).ok());
-        self.dirty = true;
+        if self.git_rx.is_some() { return; }
+        let Some(session) = &self.session else { return };
+        let chat_id = session.chat_id.clone();
+        let client = self.client.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let status = client.git_status(&chat_id).ok().and_then(|value| serde_json::from_value(value.get("status").cloned().unwrap_or(value)).ok());
+            let _ = sender.send((chat_id, status));
+        });
+        self.git_rx = Some(receiver);
     }
 }
 
