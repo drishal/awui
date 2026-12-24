@@ -88,11 +88,14 @@ pub fn receive(s: &mut State, reply: FolderReply) -> bool {
             }
         }
         FolderReply::Opened(result) => {
-            if !s.folders.open { return false; }
+            // `loading` marks the open still wanted: a close clears it. The dialog need not be open, since the
+            // start screen's recent-folder menu opens a project through here too.
+            if !s.folders.loading { return false; }
             s.folders.loading = false;
             match result {
                 Ok(workspace) => s.choose_workspace(workspace),
-                Err(error) => s.folders.error = Some(error),
+                Err(error) if s.folders.open => s.folders.error = Some(error),
+                Err(error) => s.start.error = Some(error),
             }
         }
     }
@@ -290,6 +293,18 @@ mod tests {
         close(&mut s);
         assert!(!receive(&mut s, FolderReply::Opened(Ok(fixture_workspace("/projects/awui".into())))));
         assert!(s.start.workspace.is_none());
+        assert!(!s.folders.loading);
+    }
+
+    #[test]
+    fn a_recent_folder_picked_from_the_menu_opens_without_the_dialog() {
+        let mut s = State::new();
+        s.start.menu = Some("folder".into());
+        s.folders.loading = true;
+        assert!(!s.folders.open);
+        assert!(receive(&mut s, FolderReply::Opened(Ok(fixture_workspace("/projects/awui".into())))));
+        assert_eq!(s.start.workspace.as_ref().map(|w| w.path.as_str()), Some("/projects/awui"));
+        assert!(s.start.menu.is_none());
         assert!(!s.folders.loading);
     }
 
