@@ -66,6 +66,14 @@ export async function signInAndOpen(page: Page, project = "alpha"): Promise<void
   // The folder picked, not the one the dialog started in: a chat sent now belongs to it.
   await expect(page.getByRole("heading", { name: new RegExp(`^What should .* (do in|work on) ${project}\\?$`) })).toBeVisible();
 }
+
+/** Play every CSS and Web animation at a quarter of its speed, so a busy machine still paints frames between its ends. */
+export async function slowMotion(page: Page): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Animation.enable");
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.25 });
+}
+
 /** Pick the sidebar's harness from its menu. */
 export async function chooseHarness(page: Page, harness: string): Promise<void> {
   await page.getByRole("complementary", { name: "Sessions" }).getByRole("button", { name: /^Harness: / }).click();
