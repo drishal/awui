@@ -39,6 +39,7 @@ interface FileEntry {
   result: { path: string; hashes: string[]; truncated: boolean } | null;
 }
 
+const MAX_CACHED_FILES = 1_000;
 /** Per `(project root, relative path)`: the file's last read, valid while its mtime and size hold. */
 const fileCache = new Map<string, FileEntry>();
 
@@ -70,7 +71,11 @@ async function hashesOf(root: string, rel: string, stamp: { mtimeMs: number; siz
     result = { path: view.path, hashes: kept.map(hashLine), truncated: view.truncated || kept.length < lines.length };
   }
   const entry: FileEntry = { mtimeMs: stamp.mtimeMs, size: stamp.size, result };
-  fileCache.set(key, entry);
+  // A file that could not be read is asked for again: `git add` can list it without touching it.
+  if (result) {
+    if (fileCache.size >= MAX_CACHED_FILES) fileCache.delete(fileCache.keys().next().value as string);
+    fileCache.set(key, entry);
+  }
   return entry;
 }
 
@@ -105,6 +110,6 @@ export async function attributionSnapshot(chat: Chat): Promise<AttributionSnapsh
     out.push(entry.result);
   }
   const snapshot: AttributionSnapshot = { paths: out, skipped };
-  snapshotCache.set(chat, { paths: signature, stamps: stampKey, snapshot });
+  if (skipped === 0) snapshotCache.set(chat, { paths: signature, stamps: stampKey, snapshot });
   return snapshot;
 }

@@ -1,6 +1,6 @@
 // Pi and omp find one session's file through a per-directory id→path index, not by
 // folding every session file: a new file or a changed directory is found at once.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { PiAdapter } from "../../src/server/harness/pi.js";
@@ -33,6 +33,9 @@ describe("the id→path session index", () => {
     const changed = await adapter.readTranscript({ cwd, nativeId: "first" });
     expect(changed?.items.some((item) => item.kind === "user" && item.text === "changed")).toBe(true);
     expect(await adapter.readTranscript({ cwd, nativeId: "missing" })).toBeNull();
+    // A header id the file name does not carry is still found, as the session list shows it.
+    writeFileSync(path.join(dir, "renamed.jsonl"), lines("inside", cwd, "three"));
+    expect(await adapter.readTranscript({ cwd, nativeId: "inside" })).not.toBeNull();
   });
 
   it("finds an omp session across buckets, including a bucket and file added after the first lookup", async () => {
@@ -56,6 +59,12 @@ describe("the id→path session index", () => {
     writeFileSync(path.join(bucket, "2026-01-03T00-00-00-000Z_third.jsonl"), lines("third", cwd, "three"));
     const third = await adapter.readTranscript({ cwd, nativeId: "third" });
     expect(third?.items.some((item) => item.kind === "user" && item.text === "three")).toBe(true);
+    // A file written in the clock tick the folder was indexed in: the folder's mtime does not move.
+    const before = statSync(bucket);
+    writeFileSync(path.join(bucket, "2026-01-04T00-00-00-000Z_fourth.jsonl"), lines("fourth", cwd, "four"));
+    utimesSync(bucket, before.atime, before.mtime);
+    expect(await adapter.readTranscript({ cwd, nativeId: "third" })).not.toBeNull();
+    expect(await adapter.readTranscript({ cwd, nativeId: "fourth" })).not.toBeNull();
     expect(await adapter.readTranscript({ cwd, nativeId: "missing" })).toBeNull();
     await adapter.shutdown();
   });

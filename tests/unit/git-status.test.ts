@@ -139,7 +139,7 @@ describe("git status of a repository", () => {
     }
     const status = await gitStatus(dir);
     expect(status).toMatchObject({ operation: "merge", counts: { conflicts: 1 } });
-    expect(status?.files[0]).toMatchObject({ path: "a.txt", staged: "conflict" });
+    expect(status?.files[0]).toMatchObject({ path: "a.txt", staged: "conflict", added: expect.any(Number) });
   });
 });
 

@@ -45,7 +45,7 @@ export function writeJson(file: string | null, data: unknown): Promise<void> {
  * Whole-file JSON writes coalesced into one per burst: a map like session marks or
  * the model catalog changes one entry at a time, and rewriting the whole document
  * for every change in a burst costs more than the change. `save` keeps the change
- * (the caller already holds it in memory) and writes once after `delayMs`; `flush`
+ * (the caller already holds it in memory) and writes once, `delayMs` after the first of a burst; `flush`
  * writes anything pending now, for a clean shutdown.
  */
 export class CoalescedJson {
@@ -60,8 +60,7 @@ export class CoalescedJson {
 
   /** Schedule one write for the end of the burst (a no-op in memory). */
   save(): void {
-    if (!this.file) return;
-    if (this.timer) clearTimeout(this.timer);
+    if (!this.file || this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.write();
