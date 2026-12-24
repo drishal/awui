@@ -2287,6 +2287,9 @@ impl Adapter for HermesAdapter {
     fn search_history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
         self.stored_messages(cwd, native_id).map(|messages| transcript_items(&messages)).unwrap_or_default()
     }
+    fn search_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> {
+        Some(std::sync::Arc::new(self.search_history(cwd, native_id)))
+    }
 
     fn stored_title(&self, _cwd: &Path, native_id: &str) -> Option<String> {
         let row = sqlite_json(&self.home().join("state.db"), &format!("SELECT title FROM sessions WHERE id = '{}'", escape(native_id)))?.into_iter().next()?;
