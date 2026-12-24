@@ -175,8 +175,13 @@ impl State {
         let levels = self.models.iter().find(|model| model.get("key").and_then(Value::as_str) == self.model.as_deref())
             .or_else(|| self.models.iter().find(|model| model.get("id").and_then(Value::as_str) == self.model.as_deref()))
             .and_then(|model| model.get("levels").cloned()).unwrap_or_else(|| {
-                let mut all = self.models.iter().filter_map(|model| model.get("levels").and_then(Value::as_array)).flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
-                all.sort(); all.dedup(); json!(all)
+                let mut all: Vec<String> = Vec::new();
+                for model in &self.models {
+                    for level in model.get("levels").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                        if !all.iter().any(|seen| seen == level) { all.push(level.to_string()); }
+                    }
+                }
+                json!(all)
             });
         json!({ "model": self.model, "thinkingLevel": self.effort, "models": self.models, "thinkingLevels": levels,
             "permissionMode": if self.mode.is_empty() { "auto" } else { &self.mode }, "permissionModes": permission_modes() })
@@ -986,7 +991,7 @@ impl CodexAdapter {
         Some(json!({ "mcp_servers": servers }))
     }
     fn open_spawn(&self, resume: Option<&str>, cwd: &Path, options: &OpenChat, client: Arc<Transport>, events: UnboundedSender<HarnessEvent>, mut incoming: tokio::sync::mpsc::UnboundedReceiver<In>, catalog: Option<Catalog>, managed: bool) -> CodexChat {
-        let state = Arc::new(Mutex::new(State { thread: resume.unwrap_or("").to_string(), models: catalog.as_ref().map(|catalog| catalog.models.clone()).unwrap_or_default(), configured_default: catalog.as_ref().map(|catalog| catalog.default_model.clone()), mode: if options.read_only { "read-only".to_string() } else { "auto".to_string() }, usage: Some(State::usage()), ..State::default() }));
+        let state = Arc::new(Mutex::new(State { thread: resume.unwrap_or("").to_string(), models: catalog.as_ref().map(|catalog| catalog.models.clone()).unwrap_or_default(), configured_default: catalog.as_ref().map(|catalog| catalog.default_model.clone()), model: catalog.as_ref().map(|catalog| catalog.default_model.clone()).filter(|model| !model.is_empty()), effort: catalog.as_ref().and_then(|catalog| catalog.default_effort.clone()), mode: if options.read_only { "read-only".to_string() } else { "auto".to_string() }, usage: Some(State::usage()), ..State::default() }));
         let requests: Arc<Mutex<HashMap<String, (Value, RequestKind)>>> = Default::default();
         let event_state = Arc::clone(&state); let event_requests = Arc::clone(&requests); let event_client = Arc::clone(&client); let event_sink = events.clone();
         // Both transports have a frame stream: the stdio child's reader and the managed
@@ -1419,6 +1424,19 @@ mod tests {
         fixture.until(|| chat.usage().is_some_and(|usage| usage["turns"] == 1)).await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_chat_reports_the_configured_default_model_and_its_levels_in_order() {
+        let fixture = Fixture::new(); let adapter = fixture.adapter();
+        let (chat, _events) = adapter.open(None, &fixture.project(), OpenChat::default());
+        // The first snapshot names the catalog's default model and effort, as the reference does:
+        // waiting for `thread/start` left the composer with a null model and no stop.
+        let config = chat.config().unwrap();
+        assert_eq!(config["model"], "fake-1");
+        assert_eq!(config["thinkingLevel"], "medium");
+        assert_eq!(config["thinkingLevels"], json!(["low", "medium", "high"]));
+        fixture.ready(&chat).await;
+        chat.dispose();
+    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn choices_made_before_the_thread_starts_outlive_its_answer() {
         let fixture = Fixture::new(); let adapter = fixture.adapter();
