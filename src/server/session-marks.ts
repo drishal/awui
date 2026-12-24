@@ -212,10 +212,6 @@ export class SessionMarks {
     return out;
   }
 
-  /**
-   * One change applied to a whole selection, with one write: a loop of `set`
-   * would rewrite the file per row and race its own snapshots.
-   */
   /** One change applied to a whole selection, scheduled as one write with any other change in the burst. */
   async setMany(sessionIds: string[], change: MarkChange): Promise<Record<string, SessionMark>> {
     const out: Record<string, SessionMark> = {};

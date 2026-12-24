@@ -455,15 +455,37 @@ export function migrateConfigDir(env: NodeJS.ProcessEnv = process.env): "moved" 
   }
 }
 
+/**
+ * Parsed config per config.yml path, so repeated request-path reads parse once until the file changes. The
+ * inode catches two saves of one size in the same clock tick, and ctime a chmod (the file must be made 0600 again).
+ */
+const configCache = new Map<string, { stamp: string; value: { file: string; config: UserConfig; tightened: boolean } }>();
+
 /** config.yml parsed and checked, or null when there is none. A file holding a password is made 0600. */
 export function readUserConfig(dir: string | null): { file: string; config: UserConfig; tightened: boolean } | null {
   if (!dir) return null;
   const file = path.join(dir, CONFIG_FILE);
+  let stat: ReturnType<typeof statSync>;
+  try {
+    stat = statSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      configCache.delete(file);
+      return null;
+    }
+    throw new UserConfigError(`cannot read ${file}: ${(error as Error).message}`);
+  }
+  const stamp = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  const hit = configCache.get(file);
+  if (hit?.stamp === stamp) return hit.value;
   let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      configCache.delete(file);
+      return null;
+    }
     throw new UserConfigError(`cannot read ${file}: ${(error as Error).message}`);
   }
   let raw: unknown;
@@ -483,11 +505,13 @@ export function readUserConfig(dir: string | null): { file: string; config: User
   const acpVars = [...(config.harnesses?.acp ?? []), ...(config.harnesses?.instances ?? [])].some((entry) => Object.keys(entry.env ?? {}).length > 0);
   const holdsSecret =
     Boolean(config.auth?.password || config.voice?.api_key) || harnessVars || acpVars || Boolean(config.normalizer && (config.normalizer.jev_api_key || config.normalizer.command_code_api_key || config.normalizer.cloudflare_api_token));
-  if (holdsSecret && (statSync(file).mode & 0o077) !== 0) {
+  if (holdsSecret && (stat.mode & 0o077) !== 0) {
     chmodSync(file, 0o600);
     tightened = true;
   }
-  return { file, config, tightened };
+  const value = { file, config, tightened };
+  configCache.set(file, { stamp, value });
+  return value;
 }
 
 /** config.yml's content checked against its schema (startup and the Settings dialog share it). */
