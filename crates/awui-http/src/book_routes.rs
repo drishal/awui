@@ -383,5 +383,9 @@ pub fn settings_memory_values(config: Option<&awui_core::user_config::UserConfig
     let mut out = BTreeMap::new();
     out.insert("memoryEnabled", json!(memory.enabled));
     out.insert("memoryDir", json!(memory.dir));
+    let file = config.and_then(|c| c.memory.as_ref());
+    let web = file.and_then(|m| m.web.as_ref());
+    out.insert("memoryWebEnabled", json!(web.and_then(|w| w.enabled).unwrap_or(false)));
+    out.insert("memoryWebHarnesses", json!(web.map(|w| w.harnesses.clone()).unwrap_or_default()));
     out
 }

@@ -2102,6 +2102,14 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "hasCloudflareToken": normalizer["hasCloudflareToken"],
         "memoryEnabled": memory["memoryEnabled"],
         "memoryDir": memory["memoryDir"],
+        "memoryWebEnabled": memory["memoryWebEnabled"],
+        "memoryWebHarnesses": memory["memoryWebHarnesses"],
+        "memoryCaptureEnabled": false,
+        "memoryCaptureModel": "",
+        "memoryCaptureBaseUrl": "",
+        "memoryCaptureHasKey": false,
+        "memoryCaptureMaxPerHour": 30,
+        "memoryCaptureTtlDays": 30,
     })
 }
 
