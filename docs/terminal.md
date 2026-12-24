@@ -107,11 +107,13 @@ chat. Otherwise **Ctrl+C** quits without stopping the server-side work. Colours
 come from the server's `/api/theme` variables; a missing scheme or malformed token
 leaves that colour on the terminal's default foreground.
 
-**m** opens the chat's model picker, **p** its permission-mode picker, and **e** its
-effort picker when levels are available. Each is a centred popup with **↑/↓** (or
+**Alt+M** opens the chat's model picker, **Alt+T** its effort picker when levels are
+available, and **Shift+Tab** steps through its permission modes. In vim's NORMAL mode, and
+in the process list, plain **m**, **p**, and **e** open the model, permission-mode, and
+effort pickers; while you type a prompt, letters are always text. Each is a centred popup with **↑/↓** (or
 **j/k**), **Enter**, and **Esc**, reading and changing the current chat's config.
 The status line displays the selected model, permission mode, effort, and the
-available picker shortcuts. **?** opens a scrollable help overlay generated from
+available picker shortcuts. **?**, on an empty prompt, opens a scrollable help overlay generated from
 the commands used by the keyboard handler, so its table matches actual behavior.
 **Ctrl+K** (or **Alt+K**) opens a ranked command palette with actions, sessions, tabs,
 models, effort levels, and harnesses. **Ctrl+X** opens the leader's which-key table.
