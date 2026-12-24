@@ -446,8 +446,9 @@ mod tests {
         let recorder = Recorder::start(&path).unwrap();
         // A fast Enter must not race the script before it writes its fixture and installs SIGINT.
         let ready = Instant::now();
-        while !recorder.file.exists() {
-            assert!(ready.elapsed() < Duration::from_secs(2), "the fake recorder did not initialize");
+        // The file is there from the moment the shell opens it, so wait for its words and not only for its name.
+        while std::fs::metadata(&recorder.file).map_or(0, |file| file.len()) < 46 {
+            assert!(ready.elapsed() < Duration::from_secs(10), "the fake recorder did not initialize");
             std::thread::yield_now();
         }
         let recording = recorder.directory.clone();
