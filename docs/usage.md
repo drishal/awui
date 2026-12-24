@@ -186,6 +186,12 @@ start and again to transcribe. **Ctrl+Shift+D** (**⌘⇧D** on Mac) works the s
 way when the browser passes the shortcut to the page. Some browsers reserve
 it for bookmarking tabs.
 
+While it listens, the status island above the composer shows your voice as
+moving bars, the time, and buttons to finish or cancel (in **Hold** mode,
+letting go finishes). What the island said before waits in the small bubble
+beside it. A drop carries it from the mic to the island and, when the words
+are ready, from the island to where they were written.
+
 Use **Esc** or **Cancel dictation** to discard a recording or cancel the
 upload. Recordings stop after five minutes. The transcript lands at the
 caret in your draft. Review and edit it, then send it yourself. Rune shows the same mic button,

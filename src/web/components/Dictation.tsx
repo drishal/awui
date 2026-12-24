@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { VOICE_MAX_BYTES, VOICE_MAX_SECONDS, type VoiceMode } from "../../shared/protocol.js";
 import { transcribeAudio, errorText } from "../api.js";
-import { useLatestCallback, useNow } from "../hooks.js";
-import { IconMic, IconX, Spinner } from "../icons.js";
+import { useLatestCallback } from "../hooks.js";
+import { IconMic, Spinner } from "../icons.js";
 import { isDictateKey, onMac, shortcutHint } from "../shortcuts.js";
-import { microphoneError, voiceElapsed } from "../voice.js";
-import { Collapse } from "./Collapse.js";
+import { microphoneError, soundLevel } from "../voice.js";
 
 export interface DictationProps {
   voiceMode?: VoiceMode;
@@ -19,6 +18,8 @@ interface Recording {
   phase: Phase;
   stream?: MediaStream;
   recorder?: MediaRecorder;
+  /** Listens beside the recorder, for the island's waveform. */
+  audio?: AudioContext;
   timer?: number;
   started: number;
   discard?: () => void;
@@ -36,11 +37,34 @@ function release(recording: Recording) {
   window.clearTimeout(recording.timer);
   if (recording.recorder?.state === "recording") recording.recorder.stop();
   recording.stream?.getTracks().forEach((track) => track.stop());
+  if (recording.audio && recording.audio.state !== "closed") void recording.audio.close();
+}
+
+/** Reads how loud the microphone is now. A browser that refuses costs the waveform, never the recording. */
+function listen(recording: Recording, stream: MediaStream): () => number {
+  try {
+    const audio = new AudioContext();
+    recording.audio = audio;
+    const analyser = audio.createAnalyser();
+    analyser.fftSize = 1024;
+    audio.createMediaStreamSource(stream).connect(analyser);
+    const samples = new Float32Array(analyser.fftSize);
+    return () => {
+      analyser.getFloatTimeDomainData(samples);
+      return soundLevel(samples);
+    };
+  } catch {
+    return () => 0;
+  }
 }
 
 export function useDictation(mode: VoiceMode | undefined, blocked: boolean, onText: (text: string) => void, onError?: (text: string) => void, side = false) {
   const [view, setView] = useState<{ phase: Phase; started: number } | null>(null);
   const current = useRef<Recording | null>(null);
+  // For the island: where a dictation starts from, how loud it is, and whether its words were written.
+  const mic = useRef<HTMLButtonElement>(null);
+  const level = useRef<() => number>(() => 0);
+  const wrote = useRef(false);
   const deliver = useLatestCallback(onText);
   const report = useLatestCallback((message: string) => onError?.(message));
   const type = mode ? recorderType() : undefined;
@@ -78,6 +102,7 @@ export function useDictation(mode: VoiceMode | undefined, blocked: boolean, onTe
     recording.discard = () => end(recording);
     activeMic = recording.discard;
     current.current = recording;
+    wrote.current = false;
     setView({ phase: "permission", started: 0 });
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -118,8 +143,10 @@ export function useDictation(mode: VoiceMode | undefined, blocked: boolean, onTe
           if (audio.size === 0) throw new Error("The recording is empty");
           const result = await transcribeAudio(audio, recording.duration, recording.controller.signal);
           if (current.current !== recording) return;
-          if (result.text) deliver(result.text);
-          else report("No speech was transcribed");
+          if (result.text) {
+            wrote.current = true;
+            deliver(result.text);
+          } else report("No speech was transcribed");
         } catch (error) {
           if (current.current === recording) report(errorText(error));
         } finally {
@@ -127,6 +154,7 @@ export function useDictation(mode: VoiceMode | undefined, blocked: boolean, onTe
         }
       };
       recorder.start(500);
+      level.current = listen(recording, stream);
       recording.started = performance.now();
       recording.phase = "recording";
       recording.timer = window.setTimeout(stop, LIMIT_MS);
@@ -189,10 +217,10 @@ export function useDictation(mode: VoiceMode | undefined, blocked: boolean, onTe
     };
   }, [available, blocked, mode, side, cancel, start, stop, trigger]);
 
-  return { view, mode, available, unavailable, start, trigger, stop, cancel };
+  return { view, mode, available, unavailable, start, trigger, stop, cancel, mic, level, wrote };
 }
 
-type Dictation = ReturnType<typeof useDictation>;
+export type Dictation = ReturnType<typeof useDictation>;
 
 export function DictateButton({ voice, disabled }: { voice: Dictation; disabled?: boolean }) {
   const phase = voice.view?.phase;
@@ -200,7 +228,7 @@ export function DictateButton({ voice, disabled }: { voice: Dictation; disabled?
   const title = hold ? "Hold to dictate" : "Dictate";
   if (!voice.mode) return null;
   return (
-    <button type="button"
+    <button type="button" ref={voice.mic}
       className={`icon-btn composer-voice${phase === "recording" ? " is-on" : ""}`}
       aria-label={phase === "recording" ? "Stop dictation" : "Dictate"}
       aria-pressed={phase === "recording"}
@@ -234,28 +262,5 @@ export function DictateButton({ voice, disabled }: { voice: Dictation; disabled?
     >
       {phase === "permission" ? <Spinner size={16} /> : <IconMic size={16} />}
     </button>
-  );
-}
-
-export function DictationStrip({ voice }: { voice: Dictation }) {
-  const phase = voice.view?.phase;
-  const open = phase === "recording" || phase === "transcribing";
-  const last = useRef<"recording" | "transcribing">("recording");
-  if (open) last.current = phase;
-  const recording = last.current === "recording";
-  const now = useNow(open && recording);
-  const started = useRef(0);
-  if (phase === "recording" && voice.view) started.current = voice.view.started;
-  return (
-    <Collapse open={open} unfurl>
-      <div className="composer-voice-strip" aria-hidden={!open || undefined}>
-        {recording ? <span className="composer-voice-dot" aria-hidden="true" /> : <Spinner />}
-        <span role="status">{recording ? "Listening…" : "Transcribing…"}</span>
-        {recording ? <span className="composer-voice-time" aria-hidden="true">{voiceElapsed(now - started.current)}</span> : null}
-        <button type="button" className="icon-btn" aria-label="Cancel dictation" title="Cancel dictation (Esc)" onClick={voice.cancel}>
-          <IconX size={16} />
-        </button>
-      </div>
-    </Collapse>
   );
 }

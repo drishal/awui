@@ -7,7 +7,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { IMAGE_MIME_TYPES, MAX_IMAGES, type HarnessStatus, type ModelInfo } from "../../shared/protocol.js";
 import { insertVoice } from "../voice.js";
-import { DictateButton, DictationStrip, useDictation, type DictationProps } from "./Dictation.js";
+import { DictateButton, useDictation, type DictationProps } from "./Dictation.js";
+import { VoiceIsland } from "./StatusIsland.js";
 import type { AgentInfo, PermissionModeInfo } from "../../shared/protocol.js";
 import { useAddImagesToDraft } from "../draft-bus.js";
 import { useDismiss, useLeave } from "../hooks.js";
@@ -358,6 +359,7 @@ export function StartScreen({
           ))}
         </ul>
         <div className={`composer is-hero${held !== null ? " is-held" : ""}`} style={held !== null ? { height: held } : undefined}>
+          <VoiceIsland voice={voice} />
           <div
             ref={card}
             className={`composer-card${dragging ? " is-dragging" : ""}${pulsing ? " is-pulsing" : ""}${held !== null ? " is-landing" : ""}`}
@@ -435,7 +437,6 @@ export function StartScreen({
                 ))}
               </ul>
             ) : null}
-            <DictationStrip voice={voice} />
             <div className="composer-bar">
               <div className="composer-controls" data-harness-accent={harnesses.find((h) => h.id === harnessId)?.accent}>
                 <button

@@ -289,6 +289,8 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
                               peek (pure; components/StatusIsland.tsx draws it, awui-view's island.rs is the same model for Rune's island_ui.rs).
   sheet-pour.ts               The file viewer (and the context panel's Git sheet) poured out of the row that was pressed, and back
                               into it (model-pour.ts moves them); components/lazy-file-viewer.ts has the viewer's chunk ready by then.
+  voice.ts, voice-flight.ts   Dictation's pure side (time, where the words go, how loud a moment is) and the drop that carries it between the mic, the
+                              island and the caret; components/Dictation.tsx records, components/VoiceFace.tsx is the island while it listens.
   status-place.ts             Where the composer's status pills sit (config.yml's `status_place`): the context panel's slot the composer
                               portals its stack into (a phone's sheet under `auto`, everywhere under `panel`), and the counts its button shows. `composer` is Settings' "Live Island": the island
                               takes in the whole Active work panel (island.ts's `panel`), and the panel and its button go.

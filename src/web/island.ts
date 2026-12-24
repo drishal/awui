@@ -12,7 +12,7 @@ import { recapCounts, type ComposeRecap } from "./work-recap.js";
 export type IslandSection = "activity" | "queue" | "plan" | "recap" | "git" | "context";
 export const SECTION_LABEL: Record<IslandSection, string> = { activity: "Activity", queue: "Queue", plan: "Plan", recap: "Recap", git: "Git", context: "Context" };
 
-export type IslandMark = "ask" | "warn" | "busy" | "progress" | "done" | "failed" | "queue" | "recap" | "git" | "env" | "context" | "full";
+export type IslandMark = "ask" | "warn" | "busy" | "progress" | "done" | "failed" | "queue" | "recap" | "git" | "env" | "context" | "full" | "voice";
 
 /** One thing the island can say, as its pill or as the bubble beside it. */
 export interface IslandNote {
@@ -57,6 +57,9 @@ export interface IslandPanel {
   /** The share of the context window in use, 0 to 100; null where the harness reports none. */
   percent: number | null;
 }
+
+/** Dictation while it lasts: the island turns into its face (VoiceFace.tsx), and what it said before waits in the bubble. */
+export const VOICE_NOTE: IslandNote = { id: "voice", section: "activity", mark: "voice", label: "Dictating", short: "Dictating" };
 
 /** From here on the context ring turns amber, and reaching it is news. */
 export const CONTEXT_FULL = 80;
@@ -184,9 +187,9 @@ function gitNote(git: NonNullable<IslandInput["git"]>): IslandNote {
 export function islandBubble(notes: readonly IslandNote[]): IslandNote | null {
   const main = notes[0];
   if (!main) return null;
-  // A question's press goes to its card, so its own section is only reached from here. The composer's own ring already
+  // Dictation opens nothing, and a question's press goes to its card, so its own section is only reached from here. The composer's own ring already
   // says how full the context is, so its note waits here only once that is worth saying twice.
-  return notes.slice(1).find((note) => note.mark !== "context" && (note.section !== main.section || main.id === "ask" || note.id === "env")) ?? null;
+  return notes.slice(1).find((note) => note.mark !== "context" && (note.section !== main.section || main.id === "ask" || main.id === "voice" || note.id === "env")) ?? null;
 }
 
 /** The sections that hold something, in their one order. */
