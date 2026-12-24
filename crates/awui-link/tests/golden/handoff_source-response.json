@@ -1,0 +1,11 @@
+{
+  "text": "From Fake · turn 2\n\n1 item.\n\nUser: second question",
+  "items": [
+    {
+      "kind": "user",
+      "id": "u-2",
+      "text": "second question"
+    }
+  ],
+  "truncated": false
+}

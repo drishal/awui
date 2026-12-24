@@ -31,6 +31,10 @@ pub const MAX_PROJECT_REMOTE_URLS: usize = 4;
 pub const MAX_SEED_BYTES: usize = 640 * 1024;
 /// Feature string a target advertises when session.open may carry a whole chat seed.
 pub const SEED_FEATURE: &str = "handoff.seed";
+/// Feature string a source computer advertises when `handoff.source` reads a continued chat's turns.
+pub const SOURCE_FEATURE: &str = "handoff.source";
+/// The most bytes one `handoff.source` answer may take, below the 1 MiB frame with its envelope.
+pub const MAX_SOURCE_BYTES: usize = 640 * 1024;
 pub const MAX_PROJECT_CANDIDATES: usize = 8;
 
 /// Counts characters rather than UTF-8 bytes because the wire bounds are specified in characters.
@@ -81,6 +85,7 @@ pub enum LinkMethod {
     #[serde(rename = "handoff.continued")] HandoffContinued,
     #[serde(rename = "handoff.export")] HandoffExport,
     #[serde(rename = "handoff.read")] HandoffRead,
+    #[serde(rename = "handoff.source")] HandoffSource,
     #[serde(rename = "handoff.begin")] HandoffBegin,
     #[serde(rename = "handoff.chunk")] HandoffChunk,
     #[serde(rename = "handoff.finish")] HandoffFinish,
@@ -95,12 +100,12 @@ pub enum LinkMethod {
 }
 
 impl LinkMethod {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::LinkHello, Self::LinkRedeem, Self::LinkRequest, Self::LinkRequestReply, Self::LinkRequestDecision, Self::LinkInfo, Self::LinkRevoke, Self::Ping,
         Self::OverviewSubscribe, Self::SessionList, Self::SessionHistory, Self::SessionAttach, Self::SessionDetach,
         Self::CatalogGet, Self::ProjectsMatch, Self::TaskOpen, Self::TaskAttach, Self::TaskCancel, Self::TaskDecision,
         Self::TaskDecisionAnswer, Self::SessionOpen, Self::SessionCommand, Self::SessionUpload,
-        Self::FsStat, Self::FsList, Self::FsRead, Self::FsWrite, Self::HandoffContinued, Self::HandoffExport, Self::HandoffRead, Self::HandoffBegin,
+        Self::FsStat, Self::FsList, Self::FsRead, Self::FsWrite, Self::HandoffContinued, Self::HandoffExport, Self::HandoffRead, Self::HandoffSource, Self::HandoffBegin,
         Self::HandoffChunk, Self::HandoffFinish, Self::HandoffAbort, Self::TermOpen, Self::TermDetach, Self::TermInput,
         Self::TermResize, Self::TermClose, Self::TermAttach, Self::TermList,
     ];
@@ -221,6 +226,8 @@ impl LinkMethod {
             Self::SessionOpen | Self::SessionCommand | Self::SessionUpload => Some(Capability::SessionsWrite),
             Self::ProjectsMatch | Self::TaskOpen | Self::TaskAttach | Self::TaskCancel | Self::TaskDecision | Self::TaskDecisionAnswer => Some(Capability::TaskRun),
             Self::FsStat | Self::FsList | Self::FsRead | Self::HandoffContinued | Self::HandoffExport | Self::HandoffRead => Some(Capability::FsRead),
+            // Reading a continued chat's turns is a session read on the source computer.
+            Self::HandoffSource => Some(Capability::SessionsRead),
             // A bundle writes files and creates a worktree that runs the continued task.
             Self::FsWrite | Self::HandoffBegin | Self::HandoffChunk | Self::HandoffFinish | Self::HandoffAbort => Some(Capability::FsWrite),
             Self::TermOpen | Self::TermDetach | Self::TermInput | Self::TermResize | Self::TermClose | Self::TermAttach | Self::TermList => Some(Capability::TermOpen),
@@ -1125,6 +1132,31 @@ pub struct HandoffReadResponse {
     pub eof: bool,
 }
 
+/// `handoff.source` reads a continued chat's turns from the computer that created the continuation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffSourceRequest {
+    pub continuation_id: String,
+    /// One turn in full, numbered as `handoff_read` numbers them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
+    /// The number of newest items to skip, the same offset local `handoff_read` calls `before`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u64>,
+    /// The most items to return, bounded as local `handoff_read` bounds `limit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+}
+
+/// The same answer `handoff_read` gives locally: its heading and page as text, the bounded items, and truncation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffSourceResponse {
+    pub text: String,
+    pub items: Vec<Value>,
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TermOpenRequest {
@@ -1280,6 +1312,7 @@ pub trait LocalHost: Send + Sync {
     fn continuation(&self, request: ContinuationRequest) -> HostFuture<'_, ContinuationResponse>;
     fn handoff_export(&self, request: HandoffExportRequest) -> HostFuture<'_, HandoffExportResponse>;
     fn handoff_read(&self, request: HandoffReadRequest) -> HostFuture<'_, HandoffReadResponse>;
+    fn handoff_source(&self, request: HandoffSourceRequest) -> HostFuture<'_, HandoffSourceResponse>;
     fn handoff_begin(&self, request: HandoffBeginRequest) -> HostFuture<'_, HandoffBeginResponse>;
     fn handoff_chunk(&self, request: HandoffChunkRequest) -> HostFuture<'_, EmptyResponse>;
     fn handoff_finish(&self, request: HandoffFinishRequest) -> HostFuture<'_, HandoffFinishResponse>;

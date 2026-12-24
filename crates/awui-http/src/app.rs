@@ -121,6 +121,8 @@ struct Inner {
     handovers: crate::handover::Handovers,
     /// Where each handed-off chat came from, for its agent's handoff_read.
     handoff_grants: std::sync::Arc<crate::handoff_grants::HandoffGrants>,
+    /// Which chat each continuation id names on this computer, for `handoff.source`.
+    handoff_sources: std::sync::Arc<crate::handoff_source::HandoffSources>,
     /// Projects' icon picks, and what each folder holds (project_icons.rs).
     project_icons: crate::project_icons::ProjectIcons,
     /// The start screen's models per harness and project, kept across restarts (model_catalog.rs).
@@ -201,6 +203,7 @@ impl AppState {
         let agent_statuses = crate::agent_status::AgentStatuses::open(&options.config.state_dir);
         let handovers = crate::handover::Handovers::open(&options.config.state_dir);
         let handoff_grants = std::sync::Arc::new(crate::handoff_grants::HandoffGrants::open(Some(&options.config.state_dir)));
+        let handoff_sources = std::sync::Arc::new(crate::handoff_source::HandoffSources::open(Some(&options.config.state_dir)));
         let project_icons = crate::project_icons::ProjectIcons::open(&options.config.state_dir, &options.config.home);
         let side_chats = crate::side_chats::SideChats::open(&options.config.state_dir);
         let project_config_trust = std::sync::Arc::new(awui_core::project_config::Trust::open(&options.config.state_dir));
@@ -311,6 +314,7 @@ impl AppState {
 
                 handoff_writers: std::sync::Mutex::new(std::collections::HashMap::new()),
                 handoff_grants,
+                handoff_sources,
                 session_orders: crate::session_order::SessionOrders::open(&state_dir),
                 model_catalog: crate::model_catalog::ModelCatalog::open(Some(state_dir.join("start-catalog.json"))),
                 handovers,
@@ -620,6 +624,10 @@ impl AppState {
     /// Where each handed-off chat came from, for its agent's handoff_read.
     pub fn handoff_grants(&self) -> &crate::handoff_grants::HandoffGrants {
         &self.inner.handoff_grants
+    }
+    /// Which chat each continuation id names on this computer, for `handoff.source`.
+    pub fn handoff_sources(&self) -> &crate::handoff_source::HandoffSources {
+        &self.inner.handoff_sources
     }
 
     /// Projects' icon picks and their detection cache.
@@ -7353,7 +7361,7 @@ fn record_handoff_grant(state: &AppState, target_id: &str, moved: &awui_harness:
         source_native_id: source_native.to_string(),
         cwd: source.workspace.path.clone(),
         from: source_name.to_string(),
-        at: crate::security::now_ms(),
+        at: crate::security::now_ms(), source_computer: None, continuation_id: None,
     });
 }
 

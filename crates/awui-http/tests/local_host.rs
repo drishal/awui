@@ -362,3 +362,33 @@ async fn session_open_refuses_an_oversized_or_malformed_seed(){
     assert!(app.state.chats().get(&old.chat_id).unwrap().items().iter().any(|item|item["text"]=="carry on"),"old peers without a seed keep the briefing path");
     assert_eq!(app.state.chats().list().len(),1,"refusals created no chat");
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn handoff_source_serves_only_the_computer_and_continuation_id_that_created_it(){
+    let app=fixture().await;
+    let mut grant=Grant::new(Level::RunAgents);grant.folders=vec![app.root.join("one")];
+    let host=LocalComputerHost::named(app.state.clone(),grant.clone(),"Desk").with_caller("target-a".into());
+    let other=LocalComputerHost::named(app.state.clone(),grant,"Desk").with_caller("target-b".into());
+    let chat=app.session("one","the first prompt").await;
+    let source_native=chat.session_id().unwrap().strip_prefix("fake:").unwrap().to_string();
+    chat.seed(vec![json!({"kind":"user","id":"u-1","text":"the folded first prompt"}),json!({"kind":"assistant","id":"a-1","text":"the folded first answer"}),json!({"kind":"user","id":"u-2","text":"the kept second prompt"})]);
+    app.state.handoff_sources().add(awui_http::handoff_source::SourceRecord{
+        continuation_id:"ho_one".into(), source_chat_id:chat.chat_id.clone(), source_harness:"fake".into(), source_native_id:source_native,
+        cwd:app.root.join("one").to_string_lossy().into_owned(), from:"Fake".into(), computer:"target-a".into(), at:1,
+    });
+    let request=HandoffSourceRequest{continuation_id:"ho_one".into(),turn:Some(1),page:None,limit:None};
+    let answer=host.handoff_source(request.clone()).await.expect("the right computer reads its own continuation");
+    assert!(answer.text.contains("From Fake"),"{}",answer.text);
+    assert!(answer.text.starts_with("From Fake · turn 1"),"{}",answer.text);
+    assert_eq!(answer.items[0]["text"],"the folded first prompt");
+    assert_eq!(answer.items[1]["text"],"the folded first answer");
+    let refused=other.handoff_source(request).await.expect_err("another computer may not read it");
+    assert_eq!(refused.code,ErrorCode::Forbidden,"{refused:?}");
+    let unknown=host.handoff_source(HandoffSourceRequest{continuation_id:"ho_unknown".into(),turn:None,page:None,limit:None}).await.expect_err("an unknown continuation id reads nothing");
+    assert_eq!(unknown.code,ErrorCode::Forbidden,"{unknown:?}");
+    let missing=host.handoff_source(HandoffSourceRequest{continuation_id:"ho_one".into(),turn:Some(9),page:None,limit:None}).await.expect_err("a missing turn is refused");
+    assert_eq!(missing.code,ErrorCode::NotFound,"{missing:?}");
+    let page=host.handoff_source(HandoffSourceRequest{continuation_id:"ho_one".into(),turn:None,page:Some(1),limit:None}).await.expect("a page of the newest items");
+    assert!(page.text.starts_with("From Fake\n\n2 items."),"{}",page.text);
+    assert!(!page.truncated);
+}

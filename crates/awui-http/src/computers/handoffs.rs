@@ -242,4 +242,39 @@ impl LocalComputerHost {
         if eof { inner.exports.remove(&request.export_id); let _ = tokio::fs::remove_file(file).await; }
         Ok(HandoffReadResponse { data: base64::engine::general_purpose::STANDARD.encode(data), eof })
     }
+
+    /// `handoff.source`: the source chat a continuation names, only for the computer it was made for.
+    pub(crate) async fn handoff_source_call(&self, request: HandoffSourceRequest) -> Result<HandoffSourceResponse, LinkError> {
+        self.require(Capability::SessionsRead)?;
+        let caller = Self::caller_of(self)?;
+        let id = request.continuation_id.trim();
+        if id.is_empty() || id.len() > 128 { return Err(refusal(ErrorCode::InvalidParams, "continuationId must be 1-128 characters")); }
+        let Some(record) = self.state.handoff_sources().for_computer(id, &caller) else {
+            return Err(refusal(ErrorCode::Forbidden, "This computer has no continuation with that id for the calling computer"));
+        };
+        let items = if let Some(live) = self.state.chats().live_for(&record.source_harness, &record.source_native_id) {
+            live.items()
+        } else {
+            let Some(adapter) = self.state.adapter_for(&record.source_harness) else {
+                return Err(refusal(ErrorCode::NotFound, "The conversation this chat came from can no longer be read"));
+            };
+            let cwd = PathBuf::from(&record.cwd);
+            let native = record.source_native_id.clone();
+            let read = tokio::task::spawn_blocking(move || adapter.history(&cwd, &native)).await.ok();
+            let Some(items) = read.filter(|items| !items.is_empty()) else {
+                return Err(refusal(ErrorCode::NotFound, "The conversation this chat came from can no longer be read"));
+            };
+            items
+        };
+        let turn = request.turn.map(|turn| usize::try_from(turn).unwrap_or(usize::MAX));
+        let before = request.page.map(|page| usize::try_from(page).unwrap_or(usize::MAX));
+        let limit = request.limit.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX));
+        let answer = crate::handoff_source::answer(&items, &record.from, turn, before, limit).map_err(|crate::handoff_source::AnswerError::NoSuchTurn(turn)| {
+            refusal(ErrorCode::NotFound, format!("The conversation has no turn {turn}"))
+        })?;
+        let text = answer.text;
+        let wire_ok = serde_json::to_vec(&HandoffSourceResponse { text: text.clone(), items: answer.items.clone(), truncated: answer.truncated }).map_or(usize::MAX, |bytes| bytes.len()) <= MAX_SOURCE_BYTES;
+        if !wire_ok { return Err(refusal(ErrorCode::Limit, "One handoff.source answer is bounded to 640 KiB")); }
+        Ok(HandoffSourceResponse { text, items: answer.items, truncated: answer.truncated })
+    }
 }

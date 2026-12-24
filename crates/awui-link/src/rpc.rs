@@ -552,6 +552,7 @@ pub async fn dispatch_local(host: &dyn LocalHost, method: LinkMethod, params: Va
         LinkMethod::FsRead => call!(FsReadRequest, fs_read), LinkMethod::FsWrite => call!(FsWriteRequest, fs_write),
         LinkMethod::HandoffContinued => call!(ContinuationRequest, continuation),
         LinkMethod::HandoffExport => call!(HandoffExportRequest, handoff_export), LinkMethod::HandoffRead => call!(HandoffReadRequest, handoff_read),
+        LinkMethod::HandoffSource => call!(HandoffSourceRequest, handoff_source),
         LinkMethod::HandoffBegin => call!(HandoffBeginRequest, handoff_begin), LinkMethod::HandoffChunk => call!(HandoffChunkRequest, handoff_chunk),
         LinkMethod::HandoffFinish => call!(HandoffFinishRequest, handoff_finish), LinkMethod::HandoffAbort => call!(HandoffAbortRequest, handoff_abort),
         LinkMethod::TermOpen => call!(TermOpenRequest, term_open), LinkMethod::TermInput => call!(TermInputRequest, term_input), LinkMethod::TermResize => call!(TermResizeRequest, term_resize),

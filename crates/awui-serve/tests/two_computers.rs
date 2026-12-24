@@ -942,6 +942,41 @@ async fn continue_on_carries_untracked_work_and_return_is_ref_only(){
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn handoff_read_reads_a_continued_chat_source_over_the_link(){
+    let computers=Box::new(TwoComputers::start("l10-handoff-source").await);
+    let (computer_id,_)=computers.link_level(ComputerLevel::FullControl).await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let a_repo=computers.root.join("a/workspace");let b_repo=computers.root.join("b/allowed");repo(&a_repo).await;repo(&b_repo).await;
+    let source=computers.a_client.async_create_chat_with_message(&a_repo.to_string_lossy(),&json!({"harnessId":"fake"}),"start the work").await.unwrap();
+    let source_chat=computers.a.app_state().chats().get(&source.chat_id).unwrap();
+    // Big enough that the seed folds its middle turn: only the first and last turns travel verbatim.
+    let long="the folded answer ".repeat(45_000);
+    source_chat.seed(vec![
+        json!({"kind":"user","id":"u-1","text":"the kept first prompt"}),
+        json!({"kind":"assistant","id":"a-1","text":"the kept first answer"}),
+        json!({"kind":"user","id":"u-2","text":"the folded middle prompt"}),
+        json!({"kind":"assistant","id":"a-2","text":long}),
+        json!({"kind":"user","id":"u-3","text":"the kept last prompt"}),
+    ]);
+    let response=http(&computers.a,"POST",&format!("/api/chats/{}/computers/{computer_id}/continue",source.chat_id),Some(json!({"targetRepo":b_repo.to_string_lossy(),"harness":"fake"}))).await;
+    assert_eq!(response.0,201,"{response:?}");
+    let target_session=response.1["snapshot"]["sessionId"].as_str().expect("continued session id");
+    let continued_b=computers.b.app_state().chats().list().into_iter().find(|chat|chat.session_id().as_deref()==Some(target_session)).expect("target chat is live");
+    assert!(!continued_b.items().iter().any(|item|item["text"]==json!(long)),"the seed fold dropped the middle turn from what the target holds");
+    let folded=computers.tool(&computers.b,continued_b.clone(),"handoff_read",json!({"turn":2})).await;
+    assert!(folded.text.starts_with("From Fake · turn 2"),"{}",folded.text);
+    assert!(folded.data["items"].as_array().is_some_and(|items|items.iter().any(|item|item["text"]==json!("the folded middle prompt"))),"the folded turn is read from the source over the link: {}",folded.data);
+    assert!(folded.data["items"].as_array().is_some_and(|items|items.iter().any(|item|item["text"].as_str().is_some_and(|text|text.contains("the folded answer")&&text.contains("chars omitted")))),"the folded turn's long answer is bounded and returned: {}",folded.data);
+    let first=computers.tool(&computers.b,continued_b.clone(),"handoff_read",json!({"turn":1})).await;
+    assert!(first.text.starts_with("From Fake · turn 1"),"{}",first.text);
+    assert_eq!(first.data["items"][0]["text"],"the kept first prompt");
+    let missing=computers.tool_call(&computers.b,continued_b.clone(),"handoff_read",json!({"turn":9})).await.expect_err("a missing turn is refused");
+    assert_eq!(missing.code,"no_such_turn","{missing:?}");
+    let paged=computers.tool_call(&computers.b,continued_b,"handoff_read",json!({})).await;
+    assert!(paged.is_ok(),"a page read over the link works: {paged:?}");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn target_rejects_a_small_injected_package_cap(){
     let computers=Box::new(TwoComputers::start("l10-cap").await);
     computers.link_level(ComputerLevel::FullControl).await;

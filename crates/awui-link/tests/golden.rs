@@ -120,6 +120,7 @@ fn every_v1_method_has_a_request_and_response_golden() {
     cases!(handoff_continued, ContinuationRequest { session_id: "fake:one".into() }, ContinuationResponse { worktree: "/work/awui/.awui/worktrees/continue-ho_0123456789abcdef".into() });
     cases!(handoff_export, HandoffExportRequest { worktree: "/work/awui/.awui/worktrees/continue-1".into() }, HandoffExportResponse { export_id: "export-1".into(), size: 3, sha256: "ab".repeat(32), head: "cd".repeat(20) });
     cases!(handoff_read, HandoffReadRequest { export_id: "export-1".into(), index: 0 }, HandoffReadResponse { data: "AAEC".into(), eof: true });
+    cases!(handoff_source, HandoffSourceRequest { continuation_id: "ho_0123456789abcdef".into(), turn: Some(2), page: Some(0), limit: Some(40) }, HandoffSourceResponse { text: "From Fake · turn 2\n\n1 item.\n\nUser: second question".into(), items: vec![json!({"kind":"user","id":"u-2","text":"second question"})], truncated: false });
     cases!(handoff_begin, HandoffBeginRequest { repo_cwd: "/work/awui".into(), size: 3, sha256: "ab".repeat(32) }, HandoffBeginResponse { upload_id: "upload-1".into() });
     cases!(handoff_chunk, HandoffChunkRequest { upload_id: "upload-1".into(), index: 0, data: "AAEC".into() }, EmptyResponse {});
     cases!(handoff_finish, HandoffFinishRequest { upload_id: "upload-1".into() }, HandoffFinishResponse { worktree: "/work/awui/.awui/worktrees/continue-1".into(), upload_id: "upload-1".into(), continuation_id: "ho_0123456789abcdef".into() });

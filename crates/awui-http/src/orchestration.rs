@@ -274,6 +274,9 @@ impl OrchestrationService {
         let prefix = format!("{}:", chat.harness_id);
         let native = chat.session_id().map(|session| session.strip_prefix(&prefix).unwrap_or(&session).to_string());
         let grant = grants.for_chat(&chat.chat_id, &chat.harness_id, native.as_deref()).ok_or_else(|| OrchestrationError::new("not_handed_off", "This chat was not handed off from another one"))?;
+        if let (Some(computer), Some(continuation_id)) = (grant.source_computer.as_deref(), grant.continuation_id.as_deref()) {
+            return self.handoff_read_remote(computer, continuation_id, &args).await;
+        }
         let items = if let Some(live) = self.local_chats().live_for(&grant.source_harness, &grant.source_native_id) {
             live.items()
         } else {
@@ -286,13 +289,38 @@ impl OrchestrationService {
             let Some(items) = read.filter(|items| !items.is_empty()) else { return Err(OrchestrationError::new("source_gone", "The conversation this chat came from can no longer be read")); };
             items
         };
-        let items = match args.turn { Some(turn) => awui_harness::handoff::turn_items(&items, turn), None => items };
-        if let Some(turn) = args.turn && items.is_empty() {
-            return Err(OrchestrationError::new("no_such_turn", format!("The conversation has no turn {turn}")));
+        let answer = crate::handoff_source::answer(&items, &grant.from, args.turn, args.before, args.limit).map_err(|crate::handoff_source::AnswerError::NoSuchTurn(turn)| {
+            OrchestrationError::new("no_such_turn", format!("The conversation has no turn {turn}"))
+        })?;
+        Ok(ToolOutput { text: answer.text, data: json!({ "items": answer.items, "truncated": answer.truncated }), truncated: answer.truncated })
+    }
+    /// handoff_read for a chat continued on another computer: the full turns come from its source over the link.
+    async fn handoff_read_remote(&self, computer: &str, continuation_id: &str, args: &tools::HandoffReadArgs) -> Result<ToolOutput, OrchestrationError> {
+        let Some(computers) = self.inner.computers.get() else {
+            return Err(OrchestrationError::new("source_gone", "The source computer cannot serve this: linked computers are not enabled here"));
+        };
+        if !computers.manager.is_online(computer) {
+            return Err(OrchestrationError::new("source_gone", "The source computer cannot serve this: it is offline"));
         }
-        let page = awui_orchestrate::read::read_page(&items, awui_orchestrate::read::ReadArgs { before: args.before, limit: args.limit });
-        let head = match args.turn { Some(turn) => format!("From {} · turn {turn}", grant.from), None => format!("From {}", grant.from) };
-        Ok(ToolOutput { text: format!("{head}\n\n{}", page.text), data: json!({ "items": page.items, "truncated": page.truncated }), truncated: page.truncated })
+        let info = computers.call::<_, awui_link::protocol::LinkInfo>(computer, awui_link::protocol::LinkMethod::LinkInfo, &awui_link::protocol::EmptyRequest {}).await.map_err(|error| OrchestrationError::new("source_gone", format!("The source computer cannot serve this: {}", error.message())))?;
+        if !info.features.iter().any(|feature| feature == awui_link::protocol::SOURCE_FEATURE) {
+            return Err(OrchestrationError::new("source_gone", "The source computer cannot serve this: its version does not answer handoff.source"));
+        }
+        let request = awui_link::protocol::HandoffSourceRequest {
+            continuation_id: continuation_id.to_string(),
+            turn: args.turn.map(|turn| turn as u64),
+            page: args.before.map(|page| page as u64),
+            limit: args.limit.map(|limit| limit as u64),
+        };
+        let answer = computers.call::<_, awui_link::protocol::HandoffSourceResponse>(computer, awui_link::protocol::LinkMethod::HandoffSource, &request).await.map_err(|error| {
+            let message = error.message();
+            let (code, detail) = message.split_once(": ").unwrap_or(("source_gone", message));
+            match code {
+                "not_found" if detail.contains("no turn") => OrchestrationError::new("no_such_turn", detail),
+                _ => OrchestrationError::new("source_gone", format!("The conversation this chat came from can no longer be read: {detail}")),
+            }
+        })?;
+        Ok(ToolOutput { text: answer.text, data: json!({ "items": answer.items, "truncated": answer.truncated }), truncated: answer.truncated })
     }
     pub fn configure_operations(&self,operations:crate::operations::Operations){*self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner())=Some(operations);}
     pub fn settings(&self) -> (OrchestrationLimits, Vec<DelegationRole>) { (self.inner.settings)() }

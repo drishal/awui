@@ -839,6 +839,16 @@ impl LocalHost for LocalComputerHost {
             if let Some((text,images))=record { chat.send_with_images(&text,images); }
             else if let Some(prompt)=request.prompt.as_deref() {chat.send_mode(prompt,"normal").await.map_err(command_error_short)?;}
             let attached=self.attach_stream(SessionAttachRequest{session_id:chat.session_id().ok_or_else(||refusal(ErrorCode::Conflict,"The harness has not assigned a session yet"))?,after_seq:None,stream:None}).await?;
+            if let (Some(source), Some(continuation), Some((wire, _)))=(self.caller.as_deref(), request.continuation_id.as_deref(), seed.as_ref()) {
+                // The target's new chat reads the source chat's full turns over the link with handoff_read.
+                let prefix=format!("{}:",adapter.id());
+                let native=chat.session_id().map(|session|session.strip_prefix(&prefix).unwrap_or(&session).to_string());
+                let key=native.map_or_else(||format!("chat:{}",chat.chat_id),|native|format!("{}:{}",adapter.id(),native));
+                self.state.handoff_grants().add(crate::handoff_grants::HandoffGrant{
+                    key, source_harness:String::new(), source_native_id:String::new(), cwd:String::new(), from:wire.from.clone(), at:crate::security::now_ms(),
+                    source_computer:Some(source.to_string()), continuation_id:Some(continuation.to_string()),
+                });
+            }
             let response=SessionOpenResponse{chat_id:chat.chat_id.clone(),session_id:chat.session_id(),isolated:None,attach:attached.response};
             if !key.is_empty()&&!caller.is_empty() {
                 let mut opens=writes.opens.lock().unwrap_or_else(|error|error.into_inner());
@@ -956,6 +966,7 @@ impl LocalHost for LocalComputerHost {
     fn fs_write(&self,request:FsWriteRequest)->HostFuture<'_,FsWriteResponse>{Box::pin(async move{self.fs_write_call(request).await})}
     fn handoff_export(&self,request:HandoffExportRequest)->HostFuture<'_,HandoffExportResponse>{Box::pin(async move{self.handoff_export_call(request).await})}
     fn handoff_read(&self,request:HandoffReadRequest)->HostFuture<'_,HandoffReadResponse>{Box::pin(async move{self.handoff_read_call(request).await})}
+    fn handoff_source(&self,request:HandoffSourceRequest)->HostFuture<'_,HandoffSourceResponse>{Box::pin(async move{self.handoff_source_call(request).await})}
     fn handoff_begin(&self,request:HandoffBeginRequest)->HostFuture<'_,HandoffBeginResponse>{Box::pin(async move{self.handoff_begin_call(request).await})}
     fn handoff_chunk(&self,request:HandoffChunkRequest)->HostFuture<'_,EmptyResponse>{Box::pin(async move{self.handoff_chunk_call(request).await})}
     fn handoff_finish(&self,request:HandoffFinishRequest)->HostFuture<'_,HandoffFinishResponse>{Box::pin(async move{self.handoff_finish_call(request).await})}
@@ -1066,7 +1077,7 @@ impl LocalHost for LocalComputerHost {
             }
             let folders = self.folders();
             let folders = folders.into_iter().map(workspace_link).collect();
-            Ok(LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into(),"tasks".into(),SEED_FEATURE.into()], version: self.state.version().to_string(), name: self.name.as_ref().clone(), capabilities: self.grant.capabilities().to_vec(), folders, harnesses: self.harnesses(), roles: self.roles(), running, asking })
+            Ok(LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into(),"tasks".into(),SEED_FEATURE.into(),SOURCE_FEATURE.into()], version: self.state.version().to_string(), name: self.name.as_ref().clone(), capabilities: self.grant.capabilities().to_vec(), folders, harnesses: self.harnesses(), roles: self.roles(), running, asking })
         })
     }
 
