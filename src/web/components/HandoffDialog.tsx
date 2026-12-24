@@ -29,6 +29,7 @@ import {
 } from "../../shared/handoff.js";
 import type { HarnessStatus, ModelInfo, UsageLimits } from "../../shared/protocol.js";
 import { api, ApiError, errorText, idempotencyKey } from "../api.js";
+import { startAlignedTimer } from "../aligned-clock.js";
 import { load, save } from "../storage.js";
 import { Dialog } from "./Dialog.js";
 import { ModelPicker } from "./ModelPicker.js";
@@ -157,8 +158,7 @@ export function HandoffForm({ target, source, harnesses, workspaceId, running, d
   // The time a written handoff has taken: there is no stream to show, only the clock.
   useEffect(() => {
     if (!busy || since === null) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
+    return startAlignedTimer(() => setNow(Date.now()), 1000);
   }, [busy, since]);
 
   const blocked = handoffBlocked({ hasSession: source.hasSession, turns: source.turns, hasDraft: draft.trim() !== "" });

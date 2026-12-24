@@ -29,6 +29,7 @@ import { flushSync } from "react-dom";
 import { handoff, landTitle, viewTransition } from "./morph.js";
 import { boxOf } from "./measure.js";
 import { useLatestCallback, useLeave, usePane, useMediaQuery } from "./hooks.js";
+import { startAlignedTimer } from "./aligned-clock.js";
 import { useMenuKeys } from "./menu-focus.js";
 import type {
   SessionMarkState,
@@ -1876,8 +1877,8 @@ export function App() {
   const waitingOpinions = opinions.some((opinion) => opinion.report === null);
   useEffect(() => {
     if (!opinionChatId || !waitingOpinions) return;
-    const timer = window.setInterval(() => void loadOpinions(opinionChatId), 4000);
-    return () => window.clearInterval(timer);
+    // Pauses while the tab is hidden, and reads once on return.
+    return startAlignedTimer(() => void loadOpinions(opinionChatId), 4000);
   }, [opinionChatId, waitingOpinions, loadOpinions]);
 
   /**
