@@ -179,6 +179,8 @@ class OpenCodeChat implements LiveChat {
   private unsubscribe: (() => void) | null = null;
   private stopWatchingExit: (() => void) | null = null;
   private disposed = false;
+  /** Lease on the shared server from start until dispose has unregistered this chat's tools. */
+  private serverLease: (() => void) | null = null;
   /** The last tools failure said aloud: OpenCode refusing them every turn is one problem, not one per turn. */
   private toolsWarning: string | null = null;
 
@@ -204,33 +206,51 @@ class OpenCodeChat implements LiveChat {
     return this.adapter.server;
   }
 
+  /** Test hook: holds a lease on the shared server like an open chat (or releases it when disposed). */
+  leaseServerForTest(): () => void {
+    return this.server.lease();
+  }
+
   private emit(event: Parameters<HarnessEventListener>[0]): void {
     this.hub.emit(event);
   }
 
   async start(): Promise<void> {
+    // Hold the shared server before the first await, even for a chat with no session yet; released on dispose or startup failure.
+    this.serverLease ??= this.server.lease();
     this.stopWatchingExit = this.server.onExit((message) => {
       if (this.disposed || !this.unsubscribe) return;
       this.dialogs.cancelAll();
       this.emit({ type: "fatal", message });
     });
     if (!this.sessionId) return;
-    const info = await this.adapter.sessionInfo(this.sessionId);
-    if (!info || path.resolve(str(isObj(info.location) ? info.location.directory : "")) !== path.resolve(this.cwd)) {
-      throw new Error("Session not found in this project's OpenCode sessions");
+    try {
+      const info = await this.adapter.sessionInfo(this.sessionId);
+      if (!info || path.resolve(str(isObj(info.location) ? info.location.directory : "")) !== path.resolve(this.cwd)) {
+        throw new Error("Session not found in this project's OpenCode sessions");
+      }
+      this.sessionTitle = str(info.title) || null;
+      this.model = isObj(info.model) ? (info.model as unknown as ModelRef) : null;
+      this.agent = str(info.agent) || null;
+      this.takeUsage(info);
+      this.watch(this.sessionId);
+      const messages = await this.adapter.messages(this.sessionId).catch(() => []);
+      this.todos = latestTodos(messages);
+      this.lastTokens = contextTokens(messages);
+      this.usage.turns = promptIds(messages).length;
+      await this.wireTools(info);
+      // A request that waits from before this chat opened (another client, a restart of the page).
+      void this.reopenRequests();
+    } catch (error) {
+      this.releaseServerLease();
+      throw error;
     }
-    this.sessionTitle = str(info.title) || null;
-    this.model = isObj(info.model) ? (info.model as unknown as ModelRef) : null;
-    this.agent = str(info.agent) || null;
-    this.takeUsage(info);
-    this.watch(this.sessionId);
-    const messages = await this.adapter.messages(this.sessionId).catch(() => []);
-    this.todos = latestTodos(messages);
-    this.lastTokens = contextTokens(messages);
-    this.usage.turns = promptIds(messages).length;
-    await this.wireTools(info);
-    // A request that waits from before this chat opened (another client, a restart of the page).
-    void this.reopenRequests();
+  }
+
+  private releaseServerLease(): void {
+    const release = this.serverLease;
+    this.serverLease = null;
+    release?.();
   }
 
   /**
@@ -916,6 +936,7 @@ class OpenCodeChat implements LiveChat {
       }
     }
     this.hub.clear();
+    this.releaseServerLease();
   }
 }
 
