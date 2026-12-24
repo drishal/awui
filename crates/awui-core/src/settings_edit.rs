@@ -52,6 +52,14 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "normalizerAllowFreeText" => "normalizer.allow_free_text",
         "memoryEnabled" => "memory.enabled",
         "memoryDir" => "memory.dir",
+        "memoryWebEnabled" => "memory.web.enabled",
+        "memoryWebHarnesses" => "memory.web.harnesses",
+        "memoryCaptureEnabled" => "memory.capture.enabled",
+        "memoryCaptureModel" => "memory.capture.model",
+        "memoryCaptureBaseUrl" => "memory.capture.base_url",
+        "memoryCaptureApiKey" => "memory.capture.api_key",
+        "memoryCaptureMaxPerHour" => "memory.capture.max_per_hour",
+        "memoryCaptureTtlDays" => "memory.capture.ttl_days",
         "linkName" => "link.name",
         "linkReachableOn" => "link.reachable_on",
         "linkEnabled" => "link.enabled",
@@ -694,6 +702,31 @@ fn check_normalizer_patch(name: &str, value: &serde_json::Value) -> Result<(), S
         "memoryDir" => {
             if !value.as_str().is_some_and(|text| text.trim().chars().count() <= 2048) { return Err(schema()); }
         }
+        "memoryWebEnabled" | "memoryCaptureEnabled" => {
+            if !value.is_boolean() { return Err(schema()); }
+        }
+        "memoryWebHarnesses" => {
+            let Some(table) = value.as_object() else { return Err(schema()); };
+            if table.len() > 64 { return Err(schema()); }
+            for (id, choice) in table {
+                if !crate::user_config::valid_harness_ref(id.trim()) || !choice.as_str().is_some_and(|choice| matches!(choice, "auto" | "on" | "off")) { return Err(schema()); }
+            }
+        }
+        "memoryCaptureModel" => {
+            if !value.as_str().is_some_and(|text| text.trim().chars().count() <= 128) { return Err(schema()); }
+        }
+        "memoryCaptureBaseUrl" => {
+            if !value.as_str().is_some_and(|text| text.trim().chars().count() <= 2048) { return Err(schema()); }
+        }
+        "memoryCaptureApiKey" => {
+            if !value.as_str().is_some_and(|text| text.chars().count() <= 512) { return Err(schema()); }
+        }
+        "memoryCaptureMaxPerHour" => {
+            if !value.as_i64().is_some_and(|n| (1..=200).contains(&n)) { return Err(schema()); }
+        }
+        "memoryCaptureTtlDays" => {
+            if !value.as_i64().is_some_and(|n| (0..=3650).contains(&n)) { return Err(schema()); }
+        }
         "linkName" => {
             if !value.as_str().is_some_and(|text| !text.trim().is_empty() && text.chars().count()<=128) { return Err(schema()); }
         }
@@ -725,6 +758,80 @@ fn normalizer_problem(config: &crate::user_config::UserConfig) -> Option<String>
         );
     }
     None
+}
+
+/// Drop a nested section (`memory.web`, `memory.capture`) when it holds no keys; `set_path` already drops its parent when it is the last child.
+fn remove_empty_section(lines: &mut Vec<String>, parent: &str, child: &str) {
+    let Some((from, to)) = block_range(lines, parent) else { return };
+    let header = format!("  {child}:");
+    let Some(at) = (from + 1..to).find(|&at| lines[at].trim_end() == header) else { return };
+    let mut end = at + 1;
+    while end < to && (lines[end].starts_with("    ") || lines[end].trim().is_empty()) { end += 1; }
+    if lines[at + 1..end].iter().all(|line| line.trim().is_empty()) {
+        lines.drain(at..end);
+    }
+}
+
+/// A nested section's line range: its header at `indent` spaces inside [from, to), plus its indented body.
+fn nested_range(lines: &[String], from: usize, to: usize, indent: usize, name: &str) -> Option<(usize, usize)> {
+    let pad = " ".repeat(indent);
+    let header = format!("{pad}{name}:");
+    let at = (from..to).find(|&at| lines[at].trim_end() == header)?;
+    let mut end = at + 1;
+    while end < to && (lines[end].starts_with(&format!("{pad}  ")) || lines[end].trim().is_empty()) { end += 1; }
+    Some((at, end))
+}
+
+/// Remove one nested memory key (`memory.capture.model`, `memory.web.harnesses`), its indented block,
+/// and each parent section left empty, innermost first then `memory:`.
+fn remove_dotted(lines: &mut Vec<String>, key: &str) {
+    let parts: Vec<&str> = key.split('.').collect();
+    if parts.len() != 3 || parts[0] != "memory" { return; }
+    let Some((web_at, web_end)) = nested_range(lines, 0, lines.len(), 2, parts[1]) else { return };
+    let prefix = format!("    {}:", parts[2]);
+    let Some(at) = (web_at + 1..web_end).find(|&at| lines[at].trim_start().starts_with(&format!("{}:", parts[2])) && lines[at].starts_with("    ")) else { return };
+    let mut end = at + 1;
+    while end < web_end && (lines[end].starts_with("      ") || lines[end].trim().is_empty()) { end += 1; }
+    lines.drain(at..end);
+    // Drop the child section if it is now empty, then `memory:` if it is.
+    let (child_at, child_end) = nested_range(lines, 0, lines.len(), 2, parts[1]).unwrap_or((web_at, web_at));
+    if child_at < child_end && lines[child_at + 1..child_end].iter().all(|line| line.trim().is_empty()) {
+        lines.drain(child_at..child_end);
+    }
+    if let Some((from, to)) = block_range(lines, "memory")
+        && lines[from + 1..to].iter().all(|line| line.trim().is_empty())
+    {
+        lines.drain(from..to);
+    }
+    let _ = prefix;
+}
+
+/// Replace a nested memory section's key block (`memory.web.harnesses`, `memory.web.enabled`),
+/// creating the section headers when they are missing.
+fn replace_dotted_block(lines: &mut Vec<String>, section: &str, leaf: &str, block: Vec<String>) {
+    let Some((from, to)) = block_range(lines, "memory") else {
+        lines.push("memory:".to_string());
+        lines.push(format!("  {section}:"));
+        lines.extend(block);
+        return;
+    };
+    let (child_at, child_end) = match nested_range(lines, from, to, 2, section) {
+        Some(range) => range,
+        None => {
+            lines.splice(to..to, [format!("  {section}:")]);
+            let at = to + 1;
+            lines.splice(at..at, block);
+            return;
+        }
+    };
+    let prefix = format!("    {leaf}:");
+    if let Some(at) = (child_at + 1..child_end).find(|&at| lines[at].trim_end() == prefix || lines[at].starts_with(&format!("{prefix} "))) {
+        let mut end = at + 1;
+        while end < child_end && (lines[end].starts_with("      ") || lines[end].trim().is_empty()) { end += 1; }
+        lines.splice(at..end, block);
+    } else {
+        lines.splice(child_end..child_end, block);
+    }
 }
 
 /// Apply a Settings patch to config.yml and return the config as saved.
@@ -838,6 +945,58 @@ pub fn write_patch(
             replace_orchestration_roles(&mut lines, &roles)?;
             continue;
         }
+        if name == "memoryWebEnabled" {
+            let enabled = value.as_bool().ok_or_else(|| SettingsError::schema("memoryWebEnabled: must be a boolean"))?;
+            replace_dotted_block(&mut lines, "web", "enabled", vec![format!("    enabled: {enabled}")]);
+            continue;
+        }
+        if name == "memoryWebHarnesses" {
+            let table = value.as_object().ok_or_else(|| SettingsError::schema("memoryWebHarnesses: must be an object"))?;
+            let kept: serde_json::Map<String, serde_json::Value> = table.iter().filter(|(_, choice)| choice.as_str() != Some("auto")).map(|(id, choice)| (id.trim().to_string(), choice.clone())).collect();
+            if kept.is_empty() {
+                remove_dotted(&mut lines, "memory.web.harnesses");
+            } else {
+                let mut block = vec!["    harnesses:".to_string()];
+                for (id, choice) in &kept {
+                    block.push(format!("      {}: {}", yaml_scalar(&serde_json::Value::String(id.clone())).unwrap_or_else(|| id.clone()), yaml_scalar(choice).unwrap_or_default()));
+                }
+                replace_dotted_block(&mut lines, "web", "harnesses", block);
+            }
+            continue;
+        }
+        if let Some(key) = yaml_key(name).filter(|key| key.starts_with("memory.capture.")) {
+            let field = key.trim_start_matches("memory.capture.");
+            if name == "memoryCaptureApiKey" {
+                let text = value.as_str().ok_or_else(|| SettingsError::schema("memoryCaptureApiKey: must be a string"))?;
+                let trimmed = text.trim();
+                if trimmed == "-" {
+                    remove_dotted(&mut lines, key);
+                } else if !trimmed.is_empty() {
+                    replace_dotted_block(&mut lines, "capture", "api_key", vec![format!("    api_key: {}", serde_json::to_string(trimmed).map_err(|_| SettingsError::schema("memoryCaptureApiKey: invalid"))?)]);
+                }
+                continue;
+            }
+            if value.is_null() {
+                remove_dotted(&mut lines, key);
+                continue;
+            }
+            let rendered = match field {
+                "model" | "base_url" => {
+                    let text = value.as_str().ok_or_else(|| SettingsError::schema(format!("{name}: must be a string")))?;
+                    let trimmed = text.trim();
+                    Some(LineValue::Scalar(serde_json::to_string(trimmed).map_err(|_| SettingsError::schema(format!("{name}: invalid")))?))
+                }
+                "enabled" => Some(LineValue::Scalar(value.as_bool().ok_or_else(|| SettingsError::schema(format!("{name}: must be a boolean")))?.to_string())),
+                "max_per_hour" | "ttl_days" => Some(LineValue::Scalar(value.as_i64().ok_or_else(|| SettingsError::schema(format!("{name}: must be an integer")))?.to_string())),
+                _ => None,
+            };
+            match rendered {
+                Some(LineValue::Scalar(text)) if text == "\"\"" => remove_dotted(&mut lines, key),
+                Some(LineValue::Scalar(text)) => replace_dotted_block(&mut lines, "capture", field, vec![format!("    {field}: {text}")]),
+                _ => {}
+            }
+            continue;
+        }
         if let Some(key) = yaml_key(name).filter(|key| key.starts_with("voice.")) {
             let field = key.trim_start_matches("voice.");
             if field == "provider" && value.is_null() {
@@ -949,6 +1108,9 @@ pub fn write_patch(
         }
     }
     if let Some((from,to))=block_range(&lines,"harnesses") && !lines[from+1..to].iter().any(|line|!line.trim().is_empty()){lines.drain(from..to);}
+    // An empty memory.web or memory.capture block goes with its last key, then an empty memory block.
+    remove_empty_section(&mut lines, "memory", "web");
+    remove_empty_section(&mut lines, "memory", "capture");
     if let Some((from,to))=block_range(&lines,"memory") && !lines[from+1..to].iter().any(|line|!line.trim().is_empty()){lines.drain(from..to);}
     let mut body = lines.join("\n");
     body.push('\n');
@@ -1528,6 +1690,61 @@ mod tests {
         let saved = write_patch(&file, &empty).unwrap();
         assert!(saved.models.is_empty());
         assert!(!std::fs::read_to_string(&file).unwrap().contains("models:"));
+    }
+
+    #[test]
+    fn memory_web_and_capture_settings_round_trip_and_empty_blocks_vanish() {
+        use serde_json::json;
+        let file = scratch("memory-web-capture");
+        std::fs::write(&file, "theme: dark\n").unwrap();
+        let patch = json!({
+            "memoryEnabled": true,
+            "memoryWebEnabled": true,
+            "memoryWebHarnesses": {"claude": "off", "codex": "on", "hermes": "auto"},
+            "memoryCaptureEnabled": true,
+            "memoryCaptureModel": " m ",
+            "memoryCaptureBaseUrl": "https://api.example.com/v1",
+            "memoryCaptureApiKey": "secret-key",
+            "memoryCaptureMaxPerHour": 5,
+            "memoryCaptureTtlDays": 0
+        });
+        let saved = write_patch(&file, patch.as_object().unwrap()).unwrap();
+        let memory = saved.memory.as_ref().unwrap();
+        let web = memory.web.as_ref().unwrap();
+        assert_eq!(web.enabled, Some(true));
+        assert_eq!(web.harnesses.get("claude").map(String::as_str), Some("off"));
+        assert_eq!(web.harnesses.get("codex").map(String::as_str), Some("on"));
+        assert_eq!(web.harnesses.get("hermes"), None, "auto keeps no stored override");
+        let capture = memory.capture.as_ref().unwrap();
+        assert_eq!(capture.enabled, Some(true));
+        assert_eq!(capture.model.as_deref(), Some("m"));
+        assert_eq!(capture.base_url.as_deref(), Some("https://api.example.com/v1"));
+        assert_eq!(capture.api_key.as_deref(), Some("secret-key"));
+        assert_eq!(capture.max_per_hour, Some(5));
+        assert_eq!(capture.ttl_days, Some(0));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("capture:") && text.contains("harnesses:"), "{text}");
+        // A blank key keeps the stored one; "-" clears it; auto choices drop their override.
+        let blank = json!({"memoryCaptureApiKey": " ", "memoryCaptureModel": ""});
+        assert_eq!(write_patch(&file, blank.as_object().unwrap()).unwrap().memory.unwrap().capture.unwrap().api_key.as_deref(), Some("secret-key"));
+        let cleared = json!({"memoryCaptureApiKey": "-", "memoryWebHarnesses": {"claude": "auto"}, "memoryWebEnabled": false});
+        let after = write_patch(&file, cleared.as_object().unwrap()).unwrap();
+        assert_eq!(after.memory.as_ref().unwrap().capture.as_ref().unwrap().api_key, None);
+        assert!(after.memory.as_ref().unwrap().web.as_ref().unwrap().harnesses.is_empty());
+        // Clearing every key of the nested blocks removes the empty blocks and their memory header.
+        let fresh = scratch("memory-web-capture-empty");
+        std::fs::write(&fresh, "theme: dark\n").unwrap();
+        let add = json!({"memoryCaptureModel": "m", "memoryCaptureApiKey": "key", "memoryWebHarnesses": {"claude": "off"}});
+        write_patch(&fresh, add.as_object().unwrap()).unwrap();
+        let text = std::fs::read_to_string(&fresh).unwrap();
+        assert!(text.contains("memory:") && text.contains("capture:") && text.contains("web:"), "{text}");
+        let clear = json!({"memoryCaptureModel": "", "memoryCaptureApiKey": "-", "memoryWebHarnesses": {}});
+        let saved = write_patch(&fresh, clear.as_object().unwrap()).unwrap();
+        let text = std::fs::read_to_string(&fresh).unwrap();
+        assert!(!text.contains("memory:"), "{text}");
+        assert!(!text.contains("capture:"), "{text}");
+        assert!(!text.contains("web:"), "{text}");
+        assert_eq!(saved.theme.as_deref(), Some("dark"));
     }
 
     #[test]

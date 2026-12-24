@@ -280,6 +280,27 @@ pub struct SettingsValues {
     /// config.yml's `memory.dir`: blank follows pi-book's own book-root order.
     #[serde(default)]
     pub memory_dir: String,
+    /// config.yml's `memory.web.enabled`: the proxied pi-web-access tools are off unless this is on.
+    #[serde(default)]
+    pub memory_web_enabled: bool,
+    /// config.yml's `memory.web.harnesses`: per-harness `auto`, `on`, or `off`; absent harnesses are `auto`.
+    #[serde(default)]
+    pub memory_web_harnesses: BTreeMap<String, String>,
+    /// config.yml's `memory.capture:` block: automatic capture after a settled run.
+    #[serde(default)]
+    pub memory_capture_enabled: bool,
+    #[serde(default)]
+    pub memory_capture_model: String,
+    #[serde(default)]
+    pub memory_capture_base_url: String,
+    /// A key is set in config.yml or its environment variable. The value never leaves the server.
+    #[serde(default)]
+    pub memory_capture_has_key: bool,
+    #[serde(default)]
+    pub memory_capture_max_per_hour: u32,
+    /// 0 keeps journal digests forever.
+    #[serde(default)]
+    pub memory_capture_ttl_days: u32,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

@@ -227,12 +227,37 @@ impl NormalizerFileConfig {
     }
 }
 
+/// Per-harness web tool choice: auto follows the harness defaults, on/off force them.
+pub type WebHarnessChoice = String;
+
 /// config.yml's `memory:` block: the memory book is off unless `enabled: true`.
 /// `dir` is optional; blank follows PI_MEMORY_DIR, pi-book.json, then the pi agent dir's book.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryFileConfig {
     pub enabled: Option<bool>,
     pub dir: Option<String>,
+    pub web: Option<MemoryWebFileConfig>,
+    pub capture: Option<MemoryCaptureFileConfig>,
+}
+
+/// `memory.web:`: the proxied pi-web-access tools, off unless `enabled: true`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryWebFileConfig {
+    pub enabled: Option<bool>,
+    /// Per-harness overrides (`auto`/`on`/`off`); absent harnesses stay on auto.
+    pub harnesses: std::collections::BTreeMap<String, WebHarnessChoice>,
+}
+
+/// `memory.capture:`: automatic capture after a settled run. The key is a secret.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryCaptureFileConfig {
+    pub enabled: Option<bool>,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key_env: Option<String>,
+    pub api_key: Option<String>,
+    pub max_per_hour: Option<i64>,
+    pub ttl_days: Option<i64>,
 }
 
 /// config.yml's `link:` block. Identity, pins and grants never live in this file.
@@ -1442,8 +1467,8 @@ fn memory(file: &Path, doc: &Value) -> Result<Option<MemoryFileConfig>, UserConf
     let Some(block) = value.as_mapping() else {
         return Err(type_error(file, "memory", "Expected object"));
     };
-    if block.keys().any(|key| !matches!(key.as_str(), Some("enabled" | "dir"))) {
-        return Err(type_error(file, "memory", "Unrecognized key: use enabled and dir"));
+    if block.keys().any(|key| !matches!(key.as_str(), Some("enabled" | "dir" | "web" | "capture"))) {
+        return Err(type_error(file, "memory", "Unrecognized key: use enabled, dir, web and capture"));
     }
     let mut out = MemoryFileConfig::default();
     match block.get(Value::String("enabled".to_string())) {
@@ -1457,6 +1482,84 @@ fn memory(file: &Path, doc: &Value) -> Result<Option<MemoryFileConfig>, UserConf
         Some(Value::String(_)) => return Err(type_error(file, "memory", "dir: Expected string (at most 2048 characters)")),
         Some(_) => return Err(type_error(file, "memory", "dir: Expected string")),
     }
+    out.web = memory_web(file, block.get(Value::String("web".to_string())))?;
+    out.capture = memory_capture(file, block.get(Value::String("capture".to_string())))?;
+    Ok(Some(out))
+}
+
+fn memory_web(file: &Path, value: Option<&Value>) -> Result<Option<MemoryWebFileConfig>, UserConfigError> {
+    let Some(value) = value else { return Ok(None) };
+    if value.is_null() { return Ok(None); }
+    let Some(block) = value.as_mapping() else { return Err(type_error(file, "memory.web", "Expected object")) };
+    if block.keys().any(|key| !matches!(key.as_str(), Some("enabled" | "harnesses"))) {
+        return Err(type_error(file, "memory.web", "Unrecognized key: use enabled and harnesses"));
+    }
+    let mut out = MemoryWebFileConfig::default();
+    match block.get(Value::String("enabled".to_string())) {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(flag)) => out.enabled = Some(*flag),
+        Some(_) => return Err(type_error(file, "memory.web", "enabled: Expected boolean")),
+    }
+    match block.get(Value::String("harnesses".to_string())) {
+        None | Some(Value::Null) => {}
+        Some(Value::Mapping(table)) => {
+            if table.len() > 64 { return Err(type_error(file, "memory.web", "harnesses: at most 64 harness overrides")); }
+            for (key, choice) in table {
+                let Some(id) = key.as_str() else { return Err(type_error(file, "memory.web", "harnesses: keys are harness ids")) };
+                if !valid_harness_ref(id) { return Err(type_error(file, "memory.web", "harnesses: must be a harness id")); }
+                let Some(choice) = choice.as_str().filter(|choice| matches!(*choice, "auto" | "on" | "off")) else {
+                    return Err(type_error(file, "memory.web", "harnesses: choice must be auto, on, or off"));
+                };
+                out.harnesses.insert(id.to_string(), choice.to_string());
+            }
+        }
+        Some(_) => return Err(type_error(file, "memory.web", "harnesses: Expected object")),
+    }
+    Ok(Some(out))
+}
+
+/// The harness-id shape settings accept (`harnessRefSchema`): lowercase letters, digits and dashes, 1-64.
+pub fn valid_harness_ref(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit()) && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn memory_capture(file: &Path, value: Option<&Value>) -> Result<Option<MemoryCaptureFileConfig>, UserConfigError> {
+    let Some(value) = value else { return Ok(None) };
+    if value.is_null() { return Ok(None); }
+    let Some(block) = value.as_mapping() else { return Err(type_error(file, "memory.capture", "Expected object")) };
+    if block.keys().any(|key| !matches!(key.as_str(), Some("enabled" | "model" | "base_url" | "api_key_env" | "api_key" | "max_per_hour" | "ttl_days"))) {
+        return Err(type_error(file, "memory.capture", "Unrecognized key"));
+    }
+    let mut out = MemoryCaptureFileConfig::default();
+    match block.get(Value::String("enabled".to_string())) {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(flag)) => out.enabled = Some(*flag),
+        Some(_) => return Err(type_error(file, "memory.capture", "enabled: Expected boolean")),
+    }
+    let text = |key: &str, max: usize, trim: bool| -> Result<Option<String>, UserConfigError> {
+        match block.get(Value::String(key.to_string())) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) if value.chars().count() <= max => Ok(Some(if trim { value.trim().to_string() } else { value.clone() })),
+            Some(Value::String(_)) => Err(type_error(file, "memory.capture", &format!("{key}: Expected string (at most {max} characters)"))),
+            Some(_) => Err(type_error(file, "memory.capture", &format!("{key}: Expected string"))),
+        }
+    };
+    out.model = text("model", 128, true)?;
+    out.base_url = text("base_url", 2048, true)?;
+    out.api_key_env = text("api_key_env", 128, true)?;
+    out.api_key = text("api_key", 512, false)?;
+    let int = |key: &str, min: i64, max: i64| -> Result<Option<i64>, UserConfigError> {
+        match block.get(Value::String(key.to_string())) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Number(value)) => match value.as_f64().filter(|v| v.fract() == 0.0).map(|v| v as i64).filter(|v| (min..=max).contains(v)) {
+                Some(value) => Ok(Some(value)),
+                None => Err(type_error(file, "memory.capture", &format!("{key}: Expected integer {min}-{max}"))),
+            },
+            Some(_) => Err(type_error(file, "memory.capture", &format!("{key}: Expected number"))),
+        }
+    };
+    out.max_per_hour = int("max_per_hour", 1, 200)?;
+    out.ttl_days = int("ttl_days", 0, 3650)?;
     Ok(Some(out))
 }
 
@@ -1498,6 +1601,7 @@ pub fn read_user_config(dir: Option<&Path>) -> Result<Option<ReadUserConfig>, Us
         .as_ref()
         .is_some_and(|a| a.password.as_ref().is_some_and(|p| !p.is_empty()))
         || config.voice.as_ref().is_some_and(|voice| !voice.api_key.is_empty())
+        || config.memory.as_ref().and_then(|m| m.capture.as_ref()).and_then(|c| c.api_key.as_ref()).is_some_and(|key| !key.is_empty())
         || config.normalizer.as_ref().is_some_and(NormalizerFileConfig::has_key)
         || config.launch.iter().any(|(_, launch)| launch.env.as_ref().is_some_and(|env| !env.is_empty())) || config.instances.iter().any(|entry| entry.launch.env.as_ref().is_some_and(|env| !env.is_empty())) || config.acp_agents.iter().any(|agent| !agent.env.is_empty());
     if holds_secret {
