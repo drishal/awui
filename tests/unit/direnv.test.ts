@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { allowEnvrc, clearDirenvCache, direnvState, envForSpawn, findEnvrc, prepareSpawnEnv } from "../../src/server/direnv.js";
+import { allowEnvrc, clearDirenvCache, direnvState, direnvStateAsync, envForSpawn, findEnvrc, prepareSpawnEnv } from "../../src/server/direnv.js";
 import { IS_WINDOWS, spawnHarness } from "../../src/server/platform-win.js";
 
 const HAS_DIRENV = (() => {
@@ -126,6 +126,19 @@ describe.skipIf(!HAS_DIRENV)("direnv spawn env", () => {
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(existsSync(path.join(root, "ran"))).toBe(false);
     expect(direnvState(root)).toEqual({ blocked: false, rcPath: null, allowed: null });
+  });
+
+  it("reads the same state off the event loop, and re-reads it after an edit or an allow", async () => {
+    const root = makeProject();
+    const proj = path.join(root, "proj");
+    expect(await direnvStateAsync(proj)).toEqual({ blocked: true, rcPath: path.join(proj, ".envrc"), allowed: false });
+    expect(await direnvStateAsync(proj)).toEqual({ blocked: true, rcPath: path.join(proj, ".envrc"), allowed: false });
+    expect(allowEnvrc(proj)).toBe(true);
+    expect((await direnvStateAsync(proj)).allowed).toBe(true);
+    // An edit changes the stamp, so the next call asks direnv again (blocked again until allowed).
+    writeFileSync(path.join(proj, ".envrc"), "export AWUI_TEST_ENVRC=edited\nexport DIRENV_LOG_FORMAT=\n");
+    expect((await direnvStateAsync(proj)).blocked).toBe(true);
+    expect(await direnvStateAsync(root)).toEqual({ blocked: false, rcPath: null, allowed: null });
   });
 
   it("evaluates off the event loop and leaves the answer cached for the spawn", async () => {

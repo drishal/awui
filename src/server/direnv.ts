@@ -13,9 +13,8 @@
 // keyed on the envrc's mtime so an edit (and its re-allow) lands on the next
 // spawn without a server restart.
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, promises as fs, statSync } from "node:fs";
 import path from "node:path";
-
 /** direnv exists for POSIX; on Windows this whole module is a no-op. */
 const IS_WINDOWS = process.platform === "win32";
 
@@ -164,6 +163,73 @@ interface DirenvStatusJson {
   state?: { foundRC?: { allowed?: number } | null } | null;
 }
 
+/** The same look off the event loop: a request path (the git row, a workspace lookup) does not run direnv synchronously. */
+async function findEnvrcAsync(dir: string): Promise<string | null> {
+  let here = dir;
+  for (;;) {
+    const candidate = path.join(here, ".envrc");
+    if (await fs.access(candidate).then(() => true, () => false)) return candidate;
+    const parent = path.dirname(here);
+    if (parent === here) return null;
+    here = parent;
+  }
+}
+
+async function stampOfAsync(rcPath: string): Promise<string> {
+  try {
+    const s = await fs.stat(rcPath);
+    let stamp = `${rcPath}:${s.mtimeMs}:${s.size}`;
+    const dir = path.dirname(rcPath);
+    for (const name of RC_INPUTS) {
+      const input = await fs.stat(path.join(dir, name)).catch(() => null);
+      if (input) stamp += `|${name}:${input.mtimeMs}:${input.size}`;
+    }
+    return stamp;
+  } catch {
+    return "gone";
+  }
+}
+
+function direnvStatusAsync(dir: string): Promise<DirenvStatusJson | null> {
+  if (IS_WINDOWS) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile("direnv", ["status", "--json"], { cwd: dir, timeout: 5_000, maxBuffer: 1024 * 1024, encoding: "utf8" }, (error, stdout) => {
+      if (error) {
+        resolve(null);
+        return;
+      }
+      try {
+        resolve(JSON.parse(stdout) as DirenvStatusJson);
+      } catch {
+        resolve(null);
+      }
+    });
+  });
+}
+
+const stateAsyncCache = new Map<string, { at: number; stamp: string; state: Promise<DirenvState> }>();
+
+/**
+ * The async twin of `direnvState`, for request paths: the same cache, stamp check and
+ * answer, with the walk, stats and `direnv status --json` off the event loop. A burst of
+ * requests for one directory shares one probe.
+ */
+export async function direnvStateAsync(dir: string): Promise<DirenvState> {
+  const rcPath = await findEnvrcAsync(dir);
+  if (!rcPath) return { blocked: false, rcPath: null, allowed: null };
+  const stamped = await stampOfAsync(rcPath);
+  const hit = stateAsyncCache.get(dir);
+  if (hit && hit.stamp === stamped && Date.now() - hit.at < STATE_CACHE_MS) return hit.state;
+  const state = (async (): Promise<DirenvState> => {
+    const parsed = await direnvStatusAsync(dir);
+    const allowed = typeof parsed?.state?.foundRC?.allowed === "number" ? parsed.state.foundRC.allowed === 0 : null;
+    return { blocked: allowed === false, rcPath, allowed };
+  })();
+  stateAsyncCache.set(dir, { at: Date.now(), stamp: stamped, state });
+  state.catch(() => stateAsyncCache.delete(dir));
+  return state;
+}
+
 export function direnvState(dir: string): DirenvState {
   const rcPath = findEnvrc(dir);
   if (!rcPath) return { blocked: false, rcPath: null, allowed: null };
@@ -239,6 +305,7 @@ export function allowEnvrc(dir: string): boolean {
     cache.clear();
     // One allow can cover several folders under the same .envrc.
     stateCache.clear();
+    stateAsyncCache.clear();
     return true;
   } catch {
     return false;
@@ -249,4 +316,5 @@ export function allowEnvrc(dir: string): boolean {
 export function clearDirenvCache(): void {
   cache.clear();
   stateCache.clear();
+  stateAsyncCache.clear();
 }

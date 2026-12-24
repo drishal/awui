@@ -239,7 +239,7 @@ const SETUP_TIMEOUT_MS = 5 * 60_000;
 const SETUP_MAX_OUTPUT = 32_000;
 import { shellLine } from "./shell-line.js";
 import type { Workspaces } from "./workspaces.js";
-import { allowEnvrc, direnvState, prepareSpawnEnv } from "./direnv.js";
+import { allowEnvrc, direnvState, direnvStateAsync, prepareSpawnEnv } from "./direnv.js";
 import { ModelCatalog } from "./model-catalog.js";
 import { notePressure, overviewEvents } from "./overview-events.js";
 import { PressureMonitor } from "./pressure.js";
@@ -3852,7 +3852,7 @@ export async function createApp(deps: AppDeps) {
   // The project's git status (the composer's git row) and a listed file's diff.
   app.get("/api/chats/:id/git", requireGrant("chat.read"), async (req, res) => {
     const chat = manager.get(req.params.id);
-    res.json({ status: await cachedGitStatus(chat.workspace.path).catch(() => null), direnv: direnvState(chat.workspace.path) });
+    res.json({ status: await cachedGitStatus(chat.workspace.path).catch(() => null), direnv: await direnvStateAsync(chat.workspace.path) });
   });
   app.get("/api/chats/:id/git/diff", requireGrant("chat.read"), async (req, res) => {
     const chat = manager.get(req.params.id);
