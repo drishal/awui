@@ -196,7 +196,7 @@ export function rolloutItems(lines: Obj[]): Obj[] {
       // A response item user message is a real prompt unless it is context Codex injected.
       if (payload.type === "message" && str(payload.role) === "user") {
         const text = messageText(payload.content);
-        if (text && !/^(<(environment_context|user_instructions|permissions instructions)|# AGENTS\.md instructions for )/.test(text.trim())) items.push({ type: "userMessage", id: `${items.length}`, content: [{ type: "text", text }] });
+        if (text && !/^(<(environment_context|user_instructions|permissions instructions)|# AGENTS\.md instructions(?: for |\s*\n))/.test(text.trim())) items.push({ type: "userMessage", id: `${items.length}`, content: [{ type: "text", text }] });
         continue;
       }
       if (payload.type === "function_call_output" || payload.type === "custom_tool_call_output") {

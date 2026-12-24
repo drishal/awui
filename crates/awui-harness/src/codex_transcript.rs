@@ -170,7 +170,10 @@ pub fn rollout_items(lines: &[Value]) -> Vec<Value> {
             Some("response_item") => {
                 if payload.get("type").and_then(Value::as_str) == Some("message") && payload.get("role").and_then(Value::as_str) == Some("user") {
                     let message = message_text(payload.get("content"));
-                    let injected = ["<environment_context", "<user_instructions", "<permissions instructions", "# AGENTS.md instructions for "].iter().any(|prefix| message.trim_start().starts_with(prefix));
+                    // Codex 0.180 dropped " for <path>" from the AGENTS.md heading; both forms are its own injection.
+                    let trimmed = message.trim_start();
+                    let injected = ["<environment_context", "<user_instructions", "<permissions instructions", "# AGENTS.md instructions for "].iter().any(|prefix| trimmed.starts_with(prefix))
+                        || trimmed.strip_prefix("# AGENTS.md instructions").is_some_and(|rest| rest.trim_start_matches([' ', '\t', '\r']).starts_with('\n'));
                     if !saw_prompt && !message.is_empty() && !injected {
                         items.push(json!({ "type": "userMessage", "id": items.len().to_string(), "content": [{ "type": "text", "text": message }] }));
                     }
@@ -553,7 +556,7 @@ mod tests {
     #[test]
     fn injected_agents_md_is_not_a_prompt() {
         let user = |text: &str| json!({ "type": "response_item", "payload": { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": text }] } }).to_string();
-        let lines = parse_rollout(&[user("# AGENTS.md instructions for /w/proj\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>"), user("acp")].join("\n"));
+        let lines = parse_rollout(&[user("# AGENTS.md instructions for /w/proj\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>"), user("# AGENTS.md instructions\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>"), user("acp")].join("\n"));
         let items = items_to_chat_items(&rollout_items(&lines));
         assert_eq!(items.iter().map(|item| item["text"].as_str().unwrap_or_default()).collect::<Vec<_>>(), ["acp"]);
     }
