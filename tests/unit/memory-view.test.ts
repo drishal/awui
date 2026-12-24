@@ -32,6 +32,7 @@ describe("memory view", () => {
     expect(filterMemory(list, "appendices").chapters).toEqual([]);
     expect(filterMemory(list, "appendices").appendices).toHaveLength(2);
     expect(filterMemory(list, "user").appendices).toEqual([]);
+    expect(filterMemory(list, "project").appendices.map((a) => a.scope)).toEqual(["user", "project"]);
     expect(memoryQuery("project", "github-com-drishal-awui", "  compact  ")).toEqual({ scope: "project", project: "github-com-drishal-awui", query: "compact" });
     expect(memoryQuery("all", undefined, "x")).toEqual({});
   });

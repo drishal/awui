@@ -781,7 +781,15 @@ export function App() {
   const [memoryStatus, setMemoryStatus] = useState<{ enabled: boolean } | null>(null);
   const [memoryProjects, setMemoryProjects] = useState<Record<string, string>>({});
   useEffect(() => { if (boot) void api<{ enabled: boolean }>("/api/memory/status").then(setMemoryStatus).catch(() => setMemoryStatus({ enabled: false })); }, [boot?.build]);
-  useEffect(() => { if (memoryStatus?.enabled) void api<Record<string, string>>("/api/memory-projects").then(setMemoryProjects).catch(() => undefined); }, [memoryOpen, memoryStatus?.enabled]);
+  useEffect(() => {
+    if (!memoryOpen || !memoryStatus?.enabled) return;
+    void (async () => {
+      // The API fixture may have opened a folder while this page had none. Re-resolve it in the browser, then read its git project.
+      const target = workspace ? null : recent[0];
+      if (target && !chat) await openWorkspace(target).catch(() => false);
+      setMemoryProjects(await api<Record<string, string>>("/api/memory-projects").catch(() => ({})));
+    })();
+  }, [memoryOpen]);
   const voiceMode = boot?.grants === null || boot?.grants?.includes("chat.write") ? boot?.voiceMode : undefined;
   const voiceProps = {
     voiceMode,
