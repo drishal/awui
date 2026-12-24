@@ -617,10 +617,10 @@ describe("awui tern", () => {
     await until(() => labels().some((l) => l === "Send a summary · model writes it · Fake / Fake Echo") && labels().some((l) => l.startsWith("Model: Fake ")), "the catalog in the rows");
     // The same rows as atui: the two ways, a model-written summary (the chat's own harness and model write it), the
     // way to choose another writer, and the target's model.
-    expect(labels()).toEqual(["Copy the turns", "Send a summary", "Send a summary · model writes it · Fake / Fake Echo", "Send a summary · model writes it · choose…", expect.stringMatching(/^Model: .* ▸$/)]);
+    expect(labels()).toEqual(["Send it as it is", "Send it compacted", "Send a summary · model writes it · Fake / Fake Echo", "Send a summary · model writes it · choose…", expect.stringMatching(/^Model: .* ▸$/)]);
     expect(app.chat()?.harnessId === "fake").toBe(true);
-    // The summary row is picked by typing; Enter on the first row would copy, Fake B being able to.
-    tern.type("summary\r");
+    // The compacted row is picked by typing; Enter on the first row would copy, Fake B being able to.
+    tern.type("compacted\r");
     await until(() => app.chat()?.harnessId === "fake-b", "the chat in Fake B", 15_000);
     await until(() => tern.text("main").includes("Continued from Fake · summary of 1 turn"), "the line saying where it came from");
   });
@@ -683,7 +683,7 @@ describe("awui tern", () => {
     await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Model for Fake B" && labels().includes("Fake Slow"), "the model menu");
     tern.type("slow\r");
     await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B" && labels().some((l) => l === "Model: Fake Slow ▸"), "the choice on the model row");
-    tern.type("copy\r");
+    tern.type("as it is\r");
     await until(() => app.chat()?.harnessId === "fake-b", "the chat in Fake B", 15_000);
     await until(() => tern.text("main").includes("Continued from Fake · copied 1 turn · Fake Slow"), "the model in the line");
     expect(app.chat()?.config.model).toBe("fake/slow");

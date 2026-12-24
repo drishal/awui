@@ -24,7 +24,7 @@ afterEach(async () => {
   t = null;
 });
 
-const TOOL_NAMES = ["delegate_task", "resident_agent", "task_review", "task_status", "plan_workers", "task_cancel", "thread_send", "thread_read", "thread_wait", "set_status", "request_decision", "list_profiles", "pr_read", "ci_logs", "pr_watch", "pr_unwatch", "pr_create", "ci_rerun", "schedule_heartbeat", "memory_propose", "routine_propose"];
+const TOOL_NAMES = ["delegate_task", "resident_agent", "task_review", "task_status", "plan_workers", "task_cancel", "thread_send", "thread_read", "handoff_read", "thread_wait", "set_status", "request_decision", "list_profiles", "pr_read", "ci_logs", "pr_watch", "pr_unwatch", "pr_create", "ci_rerun", "schedule_heartbeat", "memory_propose", "routine_propose"];
 
 /**
  * The wake window these tests run with: the server's 2.5 s, cut so a test that waits past it does not idle. Still
@@ -552,6 +552,28 @@ function decisionRecords(app: TestApp): StoredDecisionRecord[] {
     return [];
   }
 }
+
+describe("handoff_read", () => {
+  it("reads a turn of the chat this one was handed off from, and refuses a chat that was not", async () => {
+    const { app, agent, chat, token } = await setup({ fakeBBriefOnly: true });
+    const source = app.manager.get(chat.chatId);
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "first tool question" });
+    await vi.waitFor(() => expect(source?.status).toBe("idle"), { timeout: 10_000 });
+    const moved = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", how: "copy", whole: true });
+    expect(moved.status).toBe(201);
+    const target = tokenOf(app, (moved.body as { snapshot: ChatSnapshot }).snapshot.chatId);
+
+    const turn = await call(agent, target, "handoff_read", { turn: 1 });
+    expect(turn.status).toBe(200);
+    expect(turn.body.text).toMatch(/^From Fake · turn 1/);
+    expect((turn.body.data.items as ChatItem[])[0]).toMatchObject({ kind: "user", text: "first tool question" });
+    expect((await call(agent, target, "handoff_read", { turn: 9 })).status).toBe(404);
+    // The chat it came from was handed nothing.
+    const refused = await call(agent, token, "handoff_read", {});
+    expect(refused.status).toBe(404);
+    expect(JSON.stringify(refused.body)).toContain("not_handed_off");
+  });
+});
 
 describe("thread_read", () => {
   it("reads a child's transcript just described, newest last and in pages", async () => {

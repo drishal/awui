@@ -144,7 +144,9 @@ src/server/
   harness/render-token.ts     render and orchestration tool names (MCP names from the catalogue); a render result's details.htmlRender → HtmlRenderRef, spoof-guarded.
   html-render.ts              Agent-rendered pages under the state folder, addressed by id, one owner chat each.
   pinned-pages.ts            Team page pins (bot or room), bounded versions, state-folder persistence; guests.ts also carries page-only links.
-  harness/handoff.ts          Cross-harness handoff: portable seed transcript and the briefing prompt.
+  harness/handoff.ts          Cross-harness handoff: portable seed transcript, the briefing prompt, and the whole copy (`wholeSeed`, the numbered
+                              `recordPrompt` a target that cannot store turns reads, `turnItems` for `handoff_read`).
+  handoff-grants.ts           Which source chat a handed-off chat may read with `handoff_read`, by session (state folder, newest 500).
   harness/deferred.ts         Resume-without-waiting: show the file's transcript while the harness starts.
   checkpoints.ts             Per-prompt work-tree snapshots in a shadow git repo; turn undo.
   workspaces.ts              Realpath confinement for folder browse and every project lookup, refusing outside-root replacements.

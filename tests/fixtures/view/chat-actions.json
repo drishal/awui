@@ -39,8 +39,8 @@
 {"fn":"stop","args":["compacting"],"out":{"chatId":"c1","status":"stopping","pending":[{"id":"q1"}],"items":[]}},
 {"fn":"answer","args":["q1",409],"out":{"chatId":"c1","status":"running","pending":[],"items":[]}},
 {"fn":"answer","args":["q1",500],"out":{"chatId":"c1","status":"running","pending":[{"id":"q1"}],"items":[]}},
-{"fn":"handoff","args":[" ","copy","model-1"],"out":{"harness":"claude","how":"copy","model":"model-1"}},
-{"fn":"handoff","args":["continue","copy","model-1"],"out":{"harness":"claude","how":"copy","model":"model-1","prompt":"continue"}},
+{"fn":"handoff","args":[" ","copy","model-1"],"out":{"harness":"claude","how":"copy","whole":true,"model":"model-1"}},
+{"fn":"handoff","args":["continue","copy","model-1"],"out":{"harness":"claude","how":"copy","whole":true,"model":"model-1","prompt":"continue"}},
 {"fn":"handoff","args":["continue","summary"],"out":{"harness":"claude","how":"summary","prompt":"continue"}},
 {"fn":"handoff","args":["continue","copy",null,{}],"out":{"harness":"claude","how":"summary","writer":{},"prompt":"continue"}},
 {"fn":"handoff","args":["continue","copy",null,{"harness":"pi","model":"x"}],"out":{"harness":"claude","how":"summary","writer":{"harness":"pi","model":"x"},"prompt":"continue"}}

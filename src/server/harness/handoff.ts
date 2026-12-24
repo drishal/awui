@@ -193,6 +193,53 @@ export function toSeed(
   return { title: opts.title ?? null, todos: opts.todos ?? [], turns: carryImages(turns, opts.images ?? storedAttachment), turnCount, summary };
 }
 
+/**
+ * The most a whole copy writes into a target's own store, in characters (about 100k tokens: 60 % of the common 200k
+ * window, the rest left for the work). Past it the oldest turns after the first fold to one line each, newest kept.
+ * shortcut: one fixed figure, not the target model's own window (unknown before the chat exists); read it from the
+ * catalog once every harness states its window.
+ */
+export const WHOLE_SEED_CHARS = 400_000;
+
+/** What a turn weighs in a seed: its words, outputs and diffs (pictures ride separately). */
+function turnChars(t: HandoffTurn): number {
+  return t.prompt.text.length + t.steps.reduce((n, s) => n + (s.kind === "tool" ? s.summary.length + s.output.length + s.diff.length : s.text.length + (s.kind === "text" ? (s.thinking?.length ?? 0) : 0)), 0);
+}
+
+/** Every turn of a chat as a seed (a copy sent as it is), folding the oldest only past `max` characters. */
+export function wholeSeed(items: ChatItem[], opts: Omit<Parameters<typeof toSeed>[1] & object, "recentTurns">, max = WHOLE_SEED_CHARS): HandoffSeed {
+  const all = toSeed(items, { ...opts, images: () => null, recentTurns: Number.MAX_SAFE_INTEGER });
+  let room = max - (all.turns[0] ? turnChars(all.turns[0]) : 0);
+  let recent = 0;
+  for (let i = all.turns.length - 1; i >= 1; i -= 1) {
+    room -= turnChars(all.turns[i] as HandoffTurn);
+    if (room < 0) break;
+    recent += 1;
+  }
+  return toSeed(items, { ...opts, recentTurns: recent === all.turns.length - 1 ? Number.MAX_SAFE_INTEGER : recent });
+}
+
+/**
+ * The items of one turn of a chat, counted the way a seed counts them (a "/" command is no turn, a note sent while
+ * the agent worked belongs to the turn it steered), for `handoff_read`. Empty when there is no such turn.
+ */
+export function turnItems(items: ChatItem[], turn: number): ChatItem[] {
+  let seen = 0;
+  let start = -1;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i] as ChatItem;
+    if (item.kind !== "user") continue;
+    if (item.command || (item.interjected && seen > 0)) {
+      if (item.command && start >= 0) return items.slice(start, i);
+      continue;
+    }
+    seen += 1;
+    if (seen === turn) start = i;
+    else if (start >= 0) return items.slice(start, i);
+  }
+  return start >= 0 ? items.slice(start) : [];
+}
+
 /** The open todo list as one plain block, or null when there is none. */
 export function todoText(todos: TodoItem[]): string | null {
   if (todos.length === 0) return null;
@@ -329,16 +376,17 @@ export function briefPrompt(seed: HandoffSeed, opts: { from: string; project: st
  * (a writer reads text) each turn says its pictures were not included. `extra` is more record (a side chat's
  * snapshot of the run in progress), placed after the turns so a cut takes it before the frame or the request.
  */
-function fitBrief(seed: HandoffSeed, opts: { from: string; head: string; tail: string; budget: number; pictures: boolean; extra?: string | null }): { text: string; images: ImageAttachment[] } {
+function fitBrief(seed: HandoffSeed, opts: { from: string; head: string; tail: string; budget: number; pictures: boolean; extra?: string | null; /** Every turn is in the seed (a whole record): each says its number, which `handoff_read` reads by. */ numbered?: boolean }): { text: string; images: ImageAttachment[] } {
   const { head, tail, budget } = opts;
   const extra = opts.extra?.trim() ? opts.extra : null;
   const earlier = seed.summary ? seed.summary.split("\n").slice(1) : [];
   let turns = seed.turns;
+  let numbers = turns.map((_, i) => i + 1);
   const render = (withOutput: boolean): string => {
     const body: string[] = [];
     let picture = 1;
     turns.forEach((t, i) => {
-      body.push(renderTurn(t, opts.from, withOutput, BRIEF_TOOL_OUTPUT_CHARS, opts.pictures ? { first: picture } : null));
+      body.push((opts.numbered ? `[Turn ${numbers[i]}]\n` : "") + renderTurn(t, opts.from, withOutput, BRIEF_TOOL_OUTPUT_CHARS, opts.pictures ? { first: picture } : null));
       picture += t.prompt.images.length;
       if (i === 0 && earlier.length > 0) body.push(`[Earlier turns, one line each]\n${earlier.join("\n")}`);
     });
@@ -351,8 +399,9 @@ function fitBrief(seed: HandoffSeed, opts: { from: string; head: string; tail: s
   if (text.length > budget) text = render(false);
   // Still over: the oldest verbatim turn after the first joins the one-line summary.
   while (text.length > budget && turns.length > 2) {
-    earlier.push(oneLine(turns[1] as HandoffTurn));
+    earlier.push(opts.numbered ? `- Turn ${numbers[1]}: ${oneLine(turns[1] as HandoffTurn).slice(2)}` : oneLine(turns[1] as HandoffTurn));
     turns = [turns[0] as HandoffTurn, ...turns.slice(2)];
+    numbers = [numbers[0] as number, ...numbers.slice(2)];
     text = render(false);
   }
   if (text.length <= budget) return done(text);
@@ -360,6 +409,24 @@ function fitBrief(seed: HandoffSeed, opts: { from: string; head: string; tail: s
   const room = Math.max(0, budget - head.length - tail.length - 80);
   const record = render(false).slice(head.length + 2, -(tail.length + 2));
   return { text: `${head}\n\n${record.slice(0, room)}${RECORD_CUT_NOTE}${tail}`, images: [] };
+}
+
+/** A whole record's first message: t3code's 16k-token default context block, as characters. */
+export const WHOLE_RECORD_CHARS = 64_000;
+
+/** What a whole record's opening adds: where a turn cut to one line can still be read. */
+export const HANDOFF_READ_NOTE = "If you have the handoff_read tool, it reads any turn of the original conversation in full by its number.";
+
+/**
+ * A copy sent as it is, for a harness that cannot store past turns: every turn, numbered, as one record in the first
+ * message, within WHOLE_RECORD_CHARS (more only for a long draft, never past the message limit). Over it, tool output
+ * goes first, then the oldest turns fold to one numbered line each, which `handoff_read` reads in full.
+ */
+export function recordPrompt(seed: HandoffSeed, opts: { from: string; project: string; draft: string | null }): { text: string; images: ImageAttachment[] } {
+  const frame = briefFrame(opts, seed.todos);
+  const head = `${frame.head}\n${HANDOFF_READ_NOTE}`;
+  const budget = Math.min(MAX_MESSAGE_CHARS, Math.max(WHOLE_RECORD_CHARS, head.length + frame.tail.length + BRIEF_MIN_RECORD_CHARS));
+  return fitBrief(seed, { from: opts.from, head, tail: frame.tail, budget, pictures: true, numbered: seed.summary === null });
 }
 
 /** What a briefing writer reads: more of the chat than a target's first message carries, still under the message limit with its frame. */

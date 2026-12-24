@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { ORCH_TOOL_GROUPS, ORCH_TOOLS, isReadOnlyPermissionMode, orchToolGroupOf, toolAllowedForCaller, toolsForCaller, type OrchToolGroup } from "../../src/server/orchestration/tools.js";
 
-const LEGACY_DISPATCHER = ["delegate_task", "plan_workers", "task_status", "task_review", "task_cancel", "thread_send", "thread_read", "thread_wait", "list_profiles", "set_status", "request_decision", "request_decision", "memory_propose", "routine_propose", "pr_read", "ci_logs", "pr_watch", "pr_unwatch"];
+const LEGACY_DISPATCHER = ["delegate_task", "plan_workers", "task_status", "task_review", "task_cancel", "thread_send", "thread_read", "handoff_read", "thread_wait", "list_profiles", "set_status", "request_decision", "request_decision", "memory_propose", "routine_propose", "pr_read", "ci_logs", "pr_watch", "pr_unwatch"];
 const OUTWARD = ["pr_create", "ci_rerun"];
 
 describe("the one orchestration tool group table", () => {

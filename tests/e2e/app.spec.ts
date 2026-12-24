@@ -1793,14 +1793,14 @@ test("composer harness chip hands the chat off to another harness", async ({ pag
   const targets = page.getByRole("listbox", { name: "Hand off to" });
   // The chat's own harness is listed but cannot be picked; a target says how it continues.
   await expect(targets.getByRole("option", { name: "Fake", exact: true })).toHaveAttribute("aria-disabled", "true");
-  await expect(targets.getByRole("option", { name: "Fake B", exact: true })).toContainText("Copies the turns");
+  await expect(targets.getByRole("option", { name: "Fake B", exact: true })).toContainText("Sends it as it is");
   await targets.getByRole("option", { name: "Fake B", exact: true }).click();
   // Picking only opens the dialog: the chat has not moved, and Hand off has the focus, so Enter is the fast path.
   const dialog = page.getByRole("dialog", { name: "Hand off to Fake B" });
   await expect(dialog).toBeVisible();
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
-  await expect(dialog.getByRole("radio", { name: /Copy the turns/ })).toBeChecked();
-  await expect(dialog.getByRole("radio", { name: /Send a summary/ })).not.toBeChecked();
+  await expect(dialog.getByRole("radio", { name: /Send it as it is/ })).toBeChecked();
+  await expect(dialog.getByRole("radio", { name: /Send it compacted/ })).not.toBeChecked();
   await expect(dialog.getByRole("button", { name: "Hand off", exact: true })).toBeFocused();
   // Fake B takes a model, so the dialog offers one; left alone, the new chat starts on its own default.
   await expect(dialog.getByTestId("model-picker")).toBeVisible();
@@ -1870,7 +1870,7 @@ test("the handoff dialog sends a summary and the draft to the model it was told"
   await page.getByRole("listbox", { name: "Hand off to" }).getByRole("option", { name: "Fake B", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Hand off to Fake B" });
   await expect(dialog.getByText("Your draft goes with it as the first request.")).toBeVisible();
-  await dialog.getByRole("radio", { name: /Send a summary/ }).check();
+  await dialog.getByRole("radio", { name: /Send it compacted/ }).check();
   await dialog.getByTestId("model-picker").click();
   await page.getByRole("dialog", { name: "Choose a model" }).getByRole("option", { name: /Fake Slow/ }).click();
   await expect(dialog.getByTestId("model-picker")).toContainText("Fake Slow");
@@ -1937,7 +1937,7 @@ test("the handoff dialog has a model write the summary, shows the time it takes,
   const write = dialog.getByRole("checkbox", { name: /Have a model write it/ });
   // Under the copy there is no such box, so a copy can never carry a writer.
   await expect(write).toHaveCount(0);
-  await dialog.getByRole("radio", { name: /Send a summary/ }).check();
+  await dialog.getByRole("radio", { name: /Send it compacted/ }).check();
   // Off until asked for, and the writer's pickers wait for the tick.
   await expect(write).not.toBeChecked();
   await expect(dialog.getByRole("group", { name: "Writer" })).toHaveCount(0);
@@ -1964,7 +1964,7 @@ test("a writer that fails falls back to the summary from code and the line says 
   await newChat(page);
   await sendAndWait(page, "brieffail please");
   const dialog = await openHandoffToFakeB(page);
-  await dialog.getByRole("radio", { name: /Send a summary/ }).check();
+  await dialog.getByRole("radio", { name: /Send it compacted/ }).check();
   await dialog.getByRole("checkbox", { name: /Have a model write it/ }).check();
   await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
@@ -1979,7 +1979,7 @@ test("Stop cancels a writer: no new chat, the reason in the dialog, and the dial
   await newChat(page);
   await sendAndWait(page, "briefslow please");
   const dialog = await openHandoffToFakeB(page);
-  await dialog.getByRole("radio", { name: /Send a summary/ }).check();
+  await dialog.getByRole("radio", { name: /Send it compacted/ }).check();
   await dialog.getByRole("checkbox", { name: /Have a model write it/ }).check();
   await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(dialog.getByRole("button", { name: /^Writing the summary… / })).toBeVisible();
@@ -2005,7 +2005,7 @@ test("a Stop that comes too late says so, and the handoff it could not cancel st
     return route.continue();
   });
   const dialog = await openHandoffToFakeB(page);
-  await dialog.getByRole("radio", { name: /Send a summary/ }).check();
+  await dialog.getByRole("radio", { name: /Send it compacted/ }).check();
   await dialog.getByRole("checkbox", { name: /Have a model write it/ }).check();
   await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
   await dialog.getByRole("button", { name: "Stop", exact: true }).click();
@@ -2032,7 +2032,7 @@ test("a copy handoff carries no writer, and a summary carries only the one that 
   });
   // A copy sends the how and nothing that names a writer.
   const copy = await openHandoffToFakeB(page);
-  await expect(copy.getByRole("radio", { name: /Copy the turns/ })).toBeChecked();
+  await expect(copy.getByRole("radio", { name: /Send it as it is/ })).toBeChecked();
   await copy.getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
   expect(bodies).toHaveLength(1);
@@ -2042,7 +2042,7 @@ test("a copy handoff carries no writer, and a summary carries only the one that 
   await newChat(page, "Fake");
   await sendAndWait(page, "first tool question");
   const summary = await openHandoffToFakeB(page);
-  await summary.getByRole("radio", { name: /Send a summary/ }).check();
+  await summary.getByRole("radio", { name: /Send it compacted/ }).check();
   await expect(summary.getByRole("checkbox", { name: /Have a model write it/ })).toBeChecked();
   await summary.getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
@@ -2052,7 +2052,7 @@ test("a copy handoff carries no writer, and a summary carries only the one that 
   await newChat(page, "Fake");
   await sendAndWait(page, "first tool question");
   const named = await openHandoffToFakeB(page);
-  await named.getByRole("radio", { name: /Send a summary/ }).check();
+  await named.getByRole("radio", { name: /Send it compacted/ }).check();
   await named.getByRole("group", { name: "Writer" }).getByRole("combobox", { name: "Writer harness" }).selectOption("fake-b");
   await named.getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
@@ -2069,7 +2069,7 @@ test("a limited chat hands the writing to the target, and says so", async ({ pag
     route.fulfill({ contentType: "application/json", body: JSON.stringify({ accounts: [{ id: "fake-acct", source: "Fake", provider: "fake", windows: [], limited: true, at: Date.now() }], errors: [] }) }),
   );
   const dialog = await openHandoffToFakeB(page);
-  await dialog.getByRole("radio", { name: /Send a summary/ }).check();
+  await dialog.getByRole("radio", { name: /Send it compacted/ }).check();
   await dialog.getByRole("checkbox", { name: /Have a model write it/ }).check();
   await expect(dialog.getByText("Fake is limited. Fake B writes it.")).toBeVisible();
   await expect(dialog.getByRole("combobox", { name: "Writer harness" })).toHaveValue("fake-b");
@@ -2083,23 +2083,22 @@ test("a limited chat hands the writing to the target, and says so", async ({ pag
     }),
   );
   const again = await openHandoffToFakeB(page);
-  await again.getByRole("radio", { name: /Send a summary/ }).check();
+  await again.getByRole("radio", { name: /Send it compacted/ }).check();
   await expect(again.getByRole("checkbox", { name: /Have a model write it/ })).toBeDisabled();
   await expect(again.getByText("Fake and Fake B have both reached a usage limit.")).toBeVisible();
 });
 
-test("a harness that cannot keep past turns offers only the summary, with the reason", async ({ page }) => {
+test("a harness that cannot keep past turns defaults to the compacted summary and still takes the whole chat", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "first tool question");
   await page.getByRole("button", { name: "Hand off from Fake to another harness", exact: true }).click();
   const menu = page.getByRole("listbox", { name: "Hand off to" });
-  await expect(menu.getByRole("option", { name: "OpenCode", exact: true })).toContainText("Sends a summary");
+  await expect(menu.getByRole("option", { name: "OpenCode", exact: true })).toContainText("Sends it compacted");
   await menu.getByRole("option", { name: "OpenCode", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Hand off to OpenCode" });
-  await expect(dialog.getByRole("radio", { name: /Copy the turns/ })).toBeDisabled();
-  await expect(dialog.getByText("OpenCode cannot take past turns.")).toBeVisible();
-  await expect(dialog.getByRole("radio", { name: /Send a summary/ })).toBeChecked();
+  await expect(dialog.getByRole("radio", { name: /Send it as it is/ })).toBeEnabled();
+  await expect(dialog.getByRole("radio", { name: /Send it compacted/ })).toBeChecked();
   await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(page.locator(".chat-sub .badge")).toHaveText("OpenCode");
   await expect(page.getByText(/^Continued from Fake · summary of 1 turn/)).toBeVisible();

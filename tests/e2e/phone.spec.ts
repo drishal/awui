@@ -249,7 +249,7 @@ test("a phone composer folds its pickers into one settings chip", async ({ page 
   await expect(sheet).toBeVisible();
   // The harness is inline (changing it is a handoff); the chat's own one is checked.
   await expect(sheet.getByRole("button", { name: /^Fake This chat/ })).toBeDisabled();
-  await expect(sheet.getByRole("button", { name: /Fake B/ })).toContainText("Copies the turns");
+  await expect(sheet.getByRole("button", { name: /Fake B/ })).toContainText("Sends it as it is");
   // A row opens that picker's own sheet over this one; picking closes both.
   await sheet.getByRole("button", { name: /Fake Echo/ }).click();
   const models = page.getByRole("listbox", { name: "Models" });
@@ -273,8 +273,8 @@ test("a handoff opens as a pane inside the settings sheet, and Back returns to i
   const pane = page.getByRole("dialog", { name: "Hand off to Fake B" });
   await expect(pane).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(1);
-  await expect(pane.getByRole("radio", { name: /Copy the turns/ })).toBeChecked();
-  await expect(pane.getByRole("radio", { name: /Send a summary/ })).toBeVisible();
+  await expect(pane.getByRole("radio", { name: /Send it as it is/ })).toBeChecked();
+  await expect(pane.getByRole("radio", { name: /Send it compacted/ })).toBeVisible();
   // Hand off is the sheet's full width, a thumb-sized row.
   const action = await pane.getByRole("button", { name: "Hand off", exact: true }).boundingBox();
   const body = await pane.locator(".handoff-form").boundingBox();
@@ -287,7 +287,7 @@ test("a handoff opens as a pane inside the settings sheet, and Back returns to i
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
   // Again, and this time hand off, picking the summary.
   await row.click();
-  await page.getByRole("dialog", { name: "Hand off to Fake B" }).getByRole("radio", { name: /Send a summary/ }).check();
+  await page.getByRole("dialog", { name: "Hand off to Fake B" }).getByRole("radio", { name: /Send it compacted/ }).check();
   await page.getByRole("dialog", { name: "Hand off to Fake B" }).getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
@@ -303,7 +303,7 @@ test("the handoff pane has the writer box, its pickers, the time it takes, and S
   await page.getByTestId("config-chip").click();
   await page.getByRole("dialog", { name: "Chat settings" }).getByRole("button", { name: /Fake B/ }).click();
   const pane = page.getByRole("dialog", { name: "Hand off to Fake B" });
-  await pane.getByRole("radio", { name: /Send a summary/ }).check();
+  await pane.getByRole("radio", { name: /Send it compacted/ }).check();
   const write = pane.getByRole("checkbox", { name: /Have a model write it/ });
   await expect(write).not.toBeChecked();
   await write.check();

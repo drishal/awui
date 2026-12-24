@@ -26,6 +26,7 @@ import type { AgentStatuses } from "../agent-status.js";
 import type { ModelCatalog } from "../model-catalog.js";
 import { modelAllowed, modelRefusal, type ModelPolicy } from "./model-policy.js";
 import { readPage } from "./read.js";
+import { turnItems } from "../harness/handoff.js";
 import { PlanStore, type PlanRecord } from "./plan-store.js";
 import type { z } from "zod";
 import type { Plan, PlanTask } from "./plans.js";
@@ -42,6 +43,7 @@ import {
   taskStatusSchema,
   planEditSchema,
   threadReadSchema,
+  handoffReadSchema,
   threadSendSchema,
   threadWaitSchema,
   requestDecisionSchema,
@@ -172,6 +174,11 @@ export interface OrchestratorDeps {
    * routines are not wired on this server.
    */
   saveRoutine?: (input: RoutineInput) => Promise<Routine>;
+  /**
+   * The conversation a chat was handed off from (handoff-grants.ts), read from the source session: null when it was
+   * not handed off, `gone` when its source can no longer be read. Absent leaves `handoff_read` saying it is not wired.
+   */
+  handoffSource?: (caller: Chat) => Promise<{ from: string; items: ChatItem[] } | "gone" | null>;
   /** Where `set_status` writes (agent-status.ts); absent leaves the tool saying it is not wired. */
   statuses?: AgentStatuses;
   /**
@@ -306,6 +313,8 @@ export class Orchestrator {
         return this.threadSend(caller, threadSendSchema.parse(args));
       case "thread_read":
         return this.threadRead(caller, threadReadSchema.parse(args));
+      case "handoff_read":
+        return this.handoffRead(caller, handoffReadSchema.parse(args));
       case "request_decision":
         return this.requestDecision(caller, requestDecisionSchema.parse(args));
       case "pr_read":
@@ -1018,6 +1027,19 @@ export class Orchestrator {
     }
     const page = readPage(items, args);
     return { text: `${head}\n\n${page.text}`, data: { task: viewOf(task), items: page.items, truncated: page.truncated } };
+  }
+
+  /** handoff_read: the source conversation of a handed-off chat, one turn or a page at a time. */
+  private async handoffRead(caller: Chat, args: { turn?: number; before?: number; limit?: number }): Promise<ToolOutput> {
+    if (!this.deps.handoffSource) throw denial(400, "unknown_tool", "handoff_read is not wired on this server yet");
+    const source = await this.deps.handoffSource(caller);
+    if (source === null) throw denial(404, "not_handed_off", "This chat was not handed off from another one");
+    if (source === "gone") throw denial(410, "source_gone", "The conversation this chat came from can no longer be read");
+    const items = args.turn === undefined ? source.items : turnItems(source.items, args.turn);
+    if (args.turn !== undefined && items.length === 0) throw denial(404, "no_such_turn", `The conversation has no turn ${args.turn}`);
+    const page = readPage(items, args);
+    const head = `From ${source.from}${args.turn !== undefined ? ` · turn ${args.turn}` : ""}`;
+    return { text: `${head}\n\n${page.text}`, data: { items: page.items, truncated: page.truncated } };
   }
 
   // ---- the decision gate ---------------------------------------------------

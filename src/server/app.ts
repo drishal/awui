@@ -173,10 +173,10 @@ import { Idempotency } from "./idempotency.js";
 import type { ChatManager } from "./chats/manager.js";
 import type { HarnessRegistry } from "./harness/registry.js";
 import type { HarnessAdapter, NativeSessionSummary } from "./harness/types.js";
-import { briefFrameChars, briefPrompt, isEmptySeed, sideBriefPrompt, sideCut, sideCutThrough, sideDigest, toSeed, turnBrief, WRITER_RECENT_TURNS, writerPrompt, writtenBriefPrompt, writtenBriefRoom, type HandoffSeed } from "./harness/handoff.js";
+import { briefFrameChars, briefPrompt, isEmptySeed, recordPrompt, wholeSeed, sideBriefPrompt, sideCut, sideCutThrough, sideDigest, toSeed, turnBrief, WRITER_RECENT_TURNS, writerPrompt, writtenBriefPrompt, writtenBriefRoom, type HandoffSeed } from "./harness/handoff.js";
 import { runWriter, writeBriefing, WRITER_TIMEOUT_MS } from "./handoff-writer.js";
 import { conversationNotes, gatherPrContext, parsePrDraft, prWriterPrompt } from "./pr-writer.js";
-import { BRIEFING_MIN_CHARS, defaultWriter, handoffModelName, handoffNotice, handoffWhere, howAllowed, howFor, type HandoffDone, type HandoffHow, type WriterChoice } from "../shared/handoff.js";
+import { BRIEFING_MIN_CHARS, copiesNatively, defaultWriter, handoffModelName, handoffNotice, handoffWhere, howAllowed, howFor, type HandoffDone, type HandoffHow, type WriterChoice } from "../shared/handoff.js";
 import { sniffImage } from "./images.js";
 import { deletePaste, resolvePaste, storePaste } from "./paste-store.js";
 import { prepareImages } from "./prompt-images.js";
@@ -199,6 +199,7 @@ import type { DeviceHost } from "./device-host.js";
 import { SessionMarks } from "./session-marks.js";
 import { Handovers } from "./handover.js";
 import { AgentStatuses } from "./agent-status.js";
+import { HandoffGrants } from "./handoff-grants.js";
 import { SessionOrder } from "./session-order.js";
 import { checkoutOf } from "./checkouts.js";
 import { AgentPresets } from "./agent-presets.js";
@@ -484,6 +485,8 @@ export async function createApp(deps: AppDeps) {
   const budgetNotes = deps.budgetNotes ?? (deps.stateDir ? await BudgetNotes.open(deps.stateDir) : BudgetNotes.inMemory());
   const claimBudgetLine = (key: string): boolean => budgetNotes.claim(key);
   const agentStatuses = deps.agentStatuses ?? AgentStatuses.inMemory();
+  // Where each handed-off chat came from, for its agent's handoff_read.
+  const handoffGrants = HandoffGrants.open(deps.stateDir ? path.join(deps.stateDir, "handoff-grants.json") : null);
   const projectTrust = deps.projectConfigTrust ?? ProjectConfigTrust.inMemory();
   const reviewThreads = deps.reviewThreads ?? ReviewThreads.inMemory();
   const secondOpinions = deps.secondOpinions ?? SecondOpinions.inMemory();
@@ -841,6 +844,15 @@ export async function createApp(deps: AppDeps) {
     // A person's Accept on a `routine_propose` card creates through the dialog's own save, below.
     saveRoutine: (input) => saveRoutine(input),
     statuses: agentStatuses,
+    // A handed-off chat reads where it came from: the source chat while it is open, else its session's file.
+    handoffSource: async (caller) => {
+      const g = (await handoffGrants).forChat({ chatId: caller.chatId, harnessId: caller.adapter.id, nativeId: caller.nativeId });
+      if (!g) return null;
+      const live = manager.liveChatFor(g.sourceHarness, g.sourceNativeId);
+      if (live) return { from: g.from, items: live.snapshot().items };
+      const read = await registry.get(g.sourceHarness)?.readTranscript?.({ cwd: g.cwd, nativeId: g.sourceNativeId }).catch(() => null);
+      return read ? { from: g.from, items: read.items } : "gone";
+    },
     // A bound resident's session is tagged with its bot (first tag wins, as bot threads are),
     // so it shows under that bot in Team; residents and bots keep their own stores.
     tagSession: (sessionId, botId) => {
@@ -3942,7 +3954,7 @@ export async function createApp(deps: AppDeps) {
   const handoffChat = async (
     chat: Chat,
     harness: string,
-    { through, prompt, how, model, writer }: { through?: number; prompt?: string; how?: HandoffHow; model?: string; writer?: { harness?: string | undefined; model?: string | undefined } } = {},
+    { through, prompt, how, whole, model, writer }: { through?: number; prompt?: string; how?: HandoffHow; whole?: boolean; model?: string; writer?: { harness?: string | undefined; model?: string | undefined } } = {},
   ): Promise<{ moved: Chat; how: HandoffDone; turns: number; writer?: WriterChoice; fallback: string | null }> => {
     // A Board room's bot or a peer's task runs under its owner's rules; a copy of it would carry on outside them.
     // The /api/chats/:id guard above already answers 404 for these; this is the check for a caller that never went through it (a chain step, a server without boards).
@@ -3964,7 +3976,9 @@ export async function createApp(deps: AppDeps) {
     if (model && !target.capabilities.supportsModelSelection) throw new ChatError(400, "model_unsupported", `${target.displayName} does not let a model be chosen`);
     if (handingOff.has(chat.chatId)) throw new ChatError(409, "handoff_running", "This chat is already being handed off");
     // A draft that cannot fit beside the briefing's frame is refused before the source is stopped: the stop cannot be undone.
-    if (chosen === "summary" && prompt?.trim() && briefFrameChars({ from: chat.adapter.displayName, project: chat.workspace.name, draft: prompt, todos: chat.snapshot().todos }) > MAX_MESSAGE_CHARS) throw tooLong();
+    // A copy into a harness that cannot store past turns goes as one record in the first message, like a summary.
+    const asRecord = chosen === "copy" && !copiesNatively(target);
+    if ((chosen === "summary" || asRecord) && prompt?.trim() && briefFrameChars({ from: chat.adapter.displayName, project: chat.workspace.name, draft: prompt, todos: chat.snapshot().todos }) > MAX_MESSAGE_CHARS) throw tooLong();
     // Recorded before the source is stopped, so a Stop pressed while the abort settles still reaches this handoff:
     // a writer is the only phase it can cancel, and that phase starts with the request.
     const running = { stop: new AbortController(), cancellable: writer !== undefined };
@@ -3974,7 +3988,9 @@ export async function createApp(deps: AppDeps) {
       // in aborted state so nothing is lost if seeding fails.
       if (chat.status === "running" || chat.status === "compacting" || chat.status === "stopping") await chat.abort();
       const snap = chat.snapshot();
-      const seed = toSeed(snap.items, { title: snap.title, todos: snap.todos, throughTurns: through });
+      const seedOpts = { title: snap.title, todos: snap.todos, ...(through !== undefined ? { throughTurns: through } : {}) };
+      // As it is: every turn (a record in the first message counts as whole too, since it is the only way it goes).
+      const seed = chosen === "copy" && (whole || asRecord) ? wholeSeed(snap.items, seedOpts) : toSeed(snap.items, seedOpts);
       const draft = prompt?.trim() ? prompt : null;
       if (isEmptySeed(seed) && !draft) throw new ChatError(400, "empty_handoff", "There is nothing to hand off yet");
       const turns = seed.turnCount;
@@ -4000,9 +4016,17 @@ export async function createApp(deps: AppDeps) {
           /* the source chat is gone */
         }
       };
-      if (chosen === "summary") {
-        // The record goes as the new chat's first prompt, framed as context.
-        const brief = briefPrompt(seed, { from: chat.adapter.displayName, project: chat.workspace.name, draft });
+      /** Let the new chat's agent read this one (handoff_read), by the new chat's session once it has one. */
+      const grant = (moved: Chat): void => {
+        const nativeId = chat.nativeId;
+        if (!nativeId) return;
+        void handoffGrants.then((grants) =>
+          grants.add({ key: moved.nativeId ? `${target.id}:${moved.nativeId}` : `chat:${moved.chatId}`, sourceHarness: chat.adapter.id, sourceNativeId: nativeId, cwd: chat.workspace.path, from: chat.adapter.displayName, at: Date.now() }),
+        );
+      };
+      if (chosen === "summary" || asRecord) {
+        // The record goes as the new chat's first prompt, framed as context: compacted, or every turn as it is.
+        const brief = asRecord ? recordPrompt(seed, { from: chat.adapter.displayName, project: chat.workspace.name, draft }) : briefPrompt(seed, { from: chat.adapter.displayName, project: chat.workspace.name, draft });
         // Checked before a chat is made: the record has already given way, so only the draft itself is too long.
         if (brief.text.length > MAX_MESSAGE_CHARS) throw tooLong();
         // A model writes the summary only when asked to (never for a chain step), after the source has stopped, so
@@ -4037,7 +4061,8 @@ export async function createApp(deps: AppDeps) {
         // The briefing has a chat now: a retry is a new handoff, not this one again.
         claim?.();
         await choose(moved);
-        announce(moved, { how: written ? "written" : "summary", turns, ...(written ? { writer: written } : {}), fallback });
+        const done: HandoffDone = asRecord ? "copied" : written ? "written" : "summary";
+        announce(moved, { how: done, turns, ...(written ? { writer: written } : {}), fallback });
         // The pictures ride along; a harness that refuses them still gets the record, without them.
         const sent = await moved.send(text, "normal", images, { origin: "agent" }).then(
           () => true,
@@ -4046,7 +4071,8 @@ export async function createApp(deps: AppDeps) {
         if (!sent && images.length > 0) await moved.send(text, "normal", [], { origin: "agent" }).catch(() => undefined);
         // After the send: some harnesses only have a session to name once the first prompt is in.
         if (seed.title && target.capabilities.supportsRename) await moved.rename(seed.title).catch(() => undefined);
-        return { moved, how: written ? "written" : "summary", turns, ...(written ? { writer: written } : {}), fallback };
+        grant(moved);
+        return { moved, how: done, turns, ...(written ? { writer: written } : {}), fallback };
       }
       let live;
       try {
@@ -4056,6 +4082,7 @@ export async function createApp(deps: AppDeps) {
       }
       const moved = await manager.seedOpen(target, chat.workspace, live, asBot);
       await choose(moved);
+      grant(moved);
       announce(moved, { how: "copied", turns, fallback: null });
       // The draft is the target's first real turn: sent, not just recorded.
       // A rejected send leaves its notice in the new chat, which still opens.
@@ -4080,8 +4107,8 @@ export async function createApp(deps: AppDeps) {
     res.status(202).json({ stopping: true });
   });
   app.post("/api/chats/:id/handoff", requireGrant("chat.write"), async (req, res) => {
-    const { harness, through, prompt, how, model, writer } = body(handoffSchema, req);
-    const done = await handoffChat(manager.get(req.params.id), harness, { ...(through ? { through } : {}), ...(prompt ? { prompt } : {}), ...(how ? { how } : {}), ...(model ? { model } : {}), ...(writer ? { writer } : {}) });
+    const { harness, through, prompt, how, whole, model, writer } = body(handoffSchema, req);
+    const done = await handoffChat(manager.get(req.params.id), harness, { ...(through ? { through } : {}), ...(prompt ? { prompt } : {}), ...(how ? { how } : {}), ...(whole ? { whole } : {}), ...(model ? { model } : {}), ...(writer ? { writer } : {}) });
     const result: HandoffResult = { chatId: done.moved.chatId, snapshot: done.moved.snapshot(), how: done.how, turns: done.turns, ...(done.writer ? { writer: done.writer } : {}), fallback: done.fallback };
     // A retry with this request's key gets these fields and the chat's snapshot as it is then, not a copy of this one.
     res.locals.idempotencyKeep = { kind: "handoff", chatId: result.chatId, how: result.how, turns: result.turns, fallback: result.fallback, ...(result.writer ? { writer: result.writer } : {}) };
