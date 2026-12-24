@@ -15,7 +15,10 @@ use awui_view::vim::VimKey;
 use crate::input::Action;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EditAction { History(bool), Newline, Indent(bool), Move(i32), Complete(bool), Dismiss, ToggleStyle }
+pub enum EditAction { History(bool), Newline, Indent(bool), Move(i32), Complete(bool), Dismiss, ToggleStyle, TakeSuggestion, DeclineSuggestion }
+
+/// The key that takes a suggested prompt, drawn after its words.
+const SUGGEST_KEY: &str = "  ⇥ Tab";
 
 /// Which composer key owns this press; the special entries here also appear in `input::bindings` for help.
 pub fn edit_action(app: &App, key: &VimKey) -> Option<Action> {
@@ -26,7 +29,12 @@ pub fn edit_action(app: &App, key: &VimKey) -> Option<Action> {
     let file = !app.composer.file_menu().is_empty();
     let slash = app.composer.slash_menu(false).is_some_and(|menu| !menu.is_empty());
     let outdent = key.shift || key.name == "backtab";
-    let action = if matches!(key.name.as_str(), "backtab" | "tab") && outdent && app.focus == crate::input::Focus::Composer && app.chat_config().is_some_and(|config| config.permission_modes.len() > 1) {
+    let suggested = !key.shift && app.suggestion().is_some();
+    let action = if suggested && matches!(key.name.as_str(), "tab" | "right") {
+        Action::Composer(EditAction::TakeSuggestion)
+    } else if suggested && key.name == "escape" {
+        Action::Composer(EditAction::DeclineSuggestion)
+    } else if matches!(key.name.as_str(), "backtab" | "tab") && outdent && app.focus == crate::input::Focus::Composer && app.chat_config().is_some_and(|config| config.permission_modes.len() > 1) {
         Action::CyclePermission
     } else if matches!(key.name.as_str(), "up" | "down") && !key.shift {
         if file || slash { Action::Composer(EditAction::Move(if key.name == "up" { -1 } else { 1 })) }
@@ -247,7 +255,12 @@ pub fn draw(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) 
     let after = &app.composer.draft.text[app.composer.draft.cursor.min(app.composer.draft.text.len())..];
     let ghost = app.composer.ghost();
     let mut cells = Vec::new();
-    if app.composer.draft.text.is_empty() { cells.push(span("Message the agent...", Role::Muted)); }
+    // The box shows one row of text, so a long suggestion is cut and the key that takes it never is.
+    let suggestion = app.suggestion().map(|words| clip_to_width(&words.split_whitespace().collect::<Vec<_>>().join(" "), (inner.width as usize).saturating_sub(2 + SUGGEST_KEY.chars().count())));
+    if let Some(words) = &suggestion {
+        cells.push(span(words, Role::Muted));
+        cells.push(span(SUGGEST_KEY, Role::Accent));
+    } else if app.composer.draft.text.is_empty() { cells.push(span("Message the agent...", Role::Muted)); }
     cells.push(span(before, Role::Text));
     if typing { cells.push(span(&ghost, Role::Muted)); }
     cells.push(span(after, Role::Text));
@@ -355,6 +368,38 @@ mod tests {
         let decision = decide(app.key_state(), &crate::key_name(event), match event.code { KeyCode::Char(character) => Some(character), _ => None }, event.modifiers.contains(KeyModifiers::CONTROL), app.status().working);
         app.focus = decision.focus;
         app.action(decision.action, 20);
+    }
+
+    #[test]
+    fn a_suggested_prompt_waits_in_the_empty_box_for_tab_or_escape() {
+        let (base, server) = fixture();
+        let session = awui_view::session::Session::open(&base, "compose").expect("real local chat snapshot");
+        let mut app = crate::app::App::recorded(serde_json::json!({"items":[],"status":"idle"}));
+        app.client = awui_client::Client::new(&base).expect("local fixture client");
+        app.set_session(session);
+        app.focus = crate::input::Focus::Composer;
+        let suggest = |app: &mut App, words: &str| app.session.as_mut().expect("a chat").value["suggestion"] = words.into();
+        let mut terminal = Terminal::new(TestBackend::new(100, 35)).expect("test terminal");
+        let mut shown = |app: &mut App| { terminal.draw(|frame| crate::view::draw(frame, app)).expect("draw"); screen(&terminal) };
+        assert!(shown(&mut app).contains("Message the agent..."));
+        suggest(&mut app, &format!("run the tests {}", "again ".repeat(40)));
+        let text = shown(&mut app);
+        assert!(text.contains("run the tests") && text.contains("⇥ Tab"), "a long one is cut, its key is not: {text}");
+        assert!(!text.contains("Message the agent..."), "{text}");
+
+        suggest(&mut app, "run the tests");
+        press(&mut app, &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(shown(&mut app).contains("Message the agent..."), "Escape puts it away");
+        press(&mut app, &KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(app.draft().text.is_empty(), "and Tab is Tab again");
+        app.focus = crate::input::Focus::Composer;
+
+        suggest(&mut app, "commit this");
+        press(&mut app, &KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!((app.draft().text.as_str(), app.draft().cursor), ("commit this", 11), "taken, not sent");
+        assert_eq!(app.focus, crate::input::Focus::Composer);
+        drop(app);
+        drop(server);
     }
 
     #[test]

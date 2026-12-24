@@ -40,7 +40,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         ("p", Action::OpenPicker(crate::picker::PickerKind::Permission), "Permission-mode picker (vim NORMAL, process list)"),
         ("e", Action::OpenPicker(crate::picker::PickerKind::Effort), "Effort picker (vim NORMAL, process list; when levels exist)"),
         ("?", Action::Help, "Open help"),
-        ("tab", Action::FocusNext, "Next pane"),
+        ("tab", Action::FocusNext, "Next pane; in an empty prompt, take the suggested one"),
         ("backtab", Action::CyclePermission, "Cycle permission mode; Shift+Tab elsewhere returns to composer"),
         ("up", Action::Previous(0), "Previous session / scroll up"),
         ("down", Action::Next(0), "Next session / scroll down"),
