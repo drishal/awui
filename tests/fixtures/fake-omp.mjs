@@ -232,6 +232,8 @@ if (args[0] === "acp") {
     remember("assistant", final.content.map((block) => block.text ?? "").join(""));
     out({ type: "message_end", messageId: "a", message: final });
     out({ type: "prompt_result", id, agentInvoked: true, status: aborted ? "aborted" : "completed", sessionSettled: true });
+    // "lagging" holds the process between the two ways omp says a run is over, so they reach awui in two reads.
+    if (/\blagging\b/.test(message)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60);
     out({ type: "session_settled" });
     running = false;
   }
