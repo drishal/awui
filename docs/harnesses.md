@@ -224,7 +224,7 @@ session awui did not open — a child session its own task tool creates, or one 
 server makes — is scoped too, with its parent chat's pair or the bare deny: OpenCode 2.2.7 allows
 every tool in a session with no rule, and a child copies its parent's rules when it is created. These
 are OpenCode's experimental routes, checked against OpenCode 2.2.7; an OpenCode without them costs
-only the tools — the chat runs on, and the server says why once, without a token.
+only the tools — the chat runs on, and the server says why once, without a token. Handoff seeding uses OpenCode 2.6.7's `POST /api/experimental/session/import` when `/openapi.json` lists `experimental.session.import` (checked once per server process); without it, or when the import answers 4xx, `seedChat` throws the handoff's unsupported marker and the handoff route sends its numbered prompt record instead. `supportsHandoff` is declared true because that route exists at runtime, and a seeded session is opened like any resumed chat without running a turn.
 
 Those six names are the only per-chat values a child gets (the render pair, the orchestration
 pair, and `AWUI_RENDER_TOOLS_FILE` / `AWUI_ORCH_TOOLS_FILE`, the catalogue paths the Pi/omp

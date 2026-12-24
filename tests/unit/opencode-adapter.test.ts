@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "../../src/server/chats/chat.js";
 import { OpenCodeAdapter } from "../../src/server/harness/opencode.js";
 import { liveOpenCodeServers } from "../../src/server/harness/opencode-server.js";
+import { HandoffUnsupportedError, toSeed } from "../../src/server/harness/handoff.js";
 import { contextTokens, formQuestions, formValue, primaryAgents, permissionCard, permissionReply, toModelInfo, transcriptOf, usageOf } from "../../src/server/harness/opencode-messages.js";
 import { historyToItems } from "../../src/server/harness/agent-events.js";
 import type { HarnessEvent, LiveChat } from "../../src/server/harness/types.js";
@@ -337,6 +338,55 @@ describe("opencode adapter (scripted server)", () => {
   it("refuses a session that is not this project's", async () => {
     await expect(adapter.openChat({ cwd: project, resumeNativeId: "ses_doesnotexist" })).rejects.toThrow(/not found/);
   });
+
+  it("seeds a chat natively through the import route and opens it without running a turn", async () => {
+    expect(adapter.capabilities.supportsHandoff).toBe(true);
+    const dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    const seed = toSeed(
+      [
+        { kind: "user", id: "u1", text: "look at this", imageCount: 1, images: [{ id: "img1", mimeType: "image/png" }], at: 1000 },
+        { kind: "assistant", id: "a1", text: "It is a dot.", thinking: "checking pixels", streaming: false, at: 1200 },
+        { kind: "tool", id: "t1", name: "read", args: "{}", status: "done", output: "out", truncated: false, category: "read", summary: "README.md", paths: [] },
+        { kind: "assistant", id: "a2", text: "Done.", thinking: "", streaming: false },
+      ],
+      { title: "Carried over", images: () => ({ mimeType: "image/png", data: dot }) },
+    );
+    const live = await adapter.seedChat({ cwd: project, seed });
+    open.push(live);
+    expect(live.nativeId).toMatch(/^ses_[A-Za-z0-9]+$/);
+    expect(live.title).toBe("Carried over");
+    const imported = fakeState().imports?.at(-1);
+    expect(imported).toBeDefined();
+    const messages = imported!.messages as Array<Record<string, unknown>>;
+    expect(messages.map((message) => message.type)).toEqual(["user", "assistant", "assistant", "assistant"]);
+    expect(messages[0]).toMatchObject({ text: "look at this", files: [{ mime: "image/png", source: { type: "inline" }, data: dot }] });
+    expect(messages[1]).toMatchObject({ content: [{ type: "reasoning", text: "checking pixels" }, { type: "text", text: "It is a dot." }], finish: "stop" });
+    expect(typeof (messages[1]!.time as { completed?: number }).completed).toBe("number");
+    expect(messages[2]?.content).toMatchObject([{ type: "text", text: expect.stringContaining("read: README.md") }]);
+    expect(messages.every((message) => typeof message.id === "string" && message.id.startsWith("msg_"))).toBe(true);
+    expect(new Set(messages.map((message) => message.id)).size).toBe(messages.length);
+    // No prompt was sent: seeding writes the transcript and runs no turn.
+    expect(fakeState().replies).toEqual([]);
+    const read = await adapter.readTranscript({ cwd: project, nativeId: live.nativeId as string });
+    expect(read?.title).toBe("Carried over");
+    expect(read?.items.some((item) => item.kind === "user" && item.text === "look at this" && item.imageCount === 1)).toBe(true);
+    expect(read?.items.some((item) => item.kind === "assistant" && item.text === "It is a dot." && item.thinking === "checking pixels")).toBe(true);
+    expect((await live.history()).length).toBeGreaterThan(0);
+  });
+
+  it("throws the handoff unsupported marker before creating a session when import is absent or refused", async () => {
+    for (const env of [{ FAKE_OPENCODE_NO_IMPORT: "1" }, { FAKE_OPENCODE_IMPORT_REFUSE: "1" }]) {
+      const own = new OpenCodeAdapter({ command: script, env: { ...process.env, FAKE_OPENCODE_STATE: state, ...env } });
+      const sessionCount = () => (existsSync(state) ? Object.keys((JSON.parse(readFileSync(state, "utf8")) as { sessions?: object }).sessions ?? {}).length : 0);
+      const sessionsBefore = sessionCount();
+      try {
+        await expect(own.seedChat({ cwd: project, seed: toSeed([{ kind: "user", id: "u", text: "hi" }]) })).rejects.toBeInstanceOf(HandoffUnsupportedError);
+        expect(sessionCount()).toBe(sessionsBefore);
+      } finally {
+        await own.shutdown();
+      }
+    }
+  });
 });
 
 describe("OpenCode's shapes", () => {
@@ -440,6 +490,8 @@ interface FakeState {
   modelSet?: number;
   mcpAdds?: Array<{ directory: string; server: string; config: { type: string; command: string[]; environment: Record<string, string>; codemode?: boolean } }>;
   mcpRemoves?: Array<{ directory: string; server: string }>;
+  imports?: Array<{ id: string; info: Record<string, unknown>; messages: unknown[]; location?: unknown }>;
+  replies?: Array<Record<string, unknown>>;
 }
 
 const fakeState = (): FakeState => JSON.parse(readFileSync(state, "utf8")) as FakeState;

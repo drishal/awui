@@ -49,6 +49,23 @@ export type SeedEntry =
   | { role: "assistant"; text: string; thinking?: string }
   | ({ role: "tool" } & HandoffTool);
 
+/**
+ * A harness declared `supportsHandoff` but the server behind it cannot import right now (an OpenCode
+ * server without the import route). The handoff route catches this marker and takes the prompt-record path.
+ */
+export class HandoffUnsupportedError extends Error {
+  readonly unsupported = true;
+  constructor(message: string) {
+    super(message);
+    this.name = "HandoffUnsupportedError";
+  }
+}
+
+/** Whether a seedChat failure is that marker, so the handoff falls back to the prompt record. */
+export function isHandoffUnsupported(error: unknown): boolean {
+  return error instanceof HandoffUnsupportedError || (typeof error === "object" && error !== null && (error as { unsupported?: unknown }).unsupported === true);
+}
+
 /** Verbatim turns kept at the tail; older turns collapse into `summary`. */
 const RECENT_TURNS = 10;
 /** An edit's diff in a tool record: enough to see the change, never a whole rewritten file. */
