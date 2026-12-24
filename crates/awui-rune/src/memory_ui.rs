@@ -4,7 +4,7 @@
 //! replaces a newer one. The web is the reference; this file draws the same rows and words.
 
 use std::sync::mpsc::{Receiver, Sender};
-use awui_client::{MemoryChapterRow, MemoryChapterText, MemoryChangeView, MemoryList};
+use awui_client::{MemoryChapterText, MemoryChangeView, MemoryList};
 use rune::{Color, El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 use awui_api::memory::MemoryStatus;
@@ -25,7 +25,7 @@ pub fn scope_index(scope: MemoryViewScope) -> usize {
     match scope { MemoryViewScope::All => 0, MemoryViewScope::User => 1, MemoryViewScope::Project => 2, MemoryViewScope::Appendices => 3 }
 }
 
-/// The book's listing as the state keeps it: the filtered rows, their folded groups and the raw chapters.
+/// The book's listing as the state keeps it: the filtered rows and their folded groups.
 pub struct MemoryState {
     pub open: bool,
     /// The book's id for the open project, from the git remote; empty while unknown.
@@ -33,7 +33,6 @@ pub struct MemoryState {
     pub scope: MemoryViewScope,
     pub query: TextEdit,
     pub list: Option<MemoryList>,
-    pub all_chapters: Vec<MemoryChapterRow>,
     pub loading: bool,
     pub error: Option<String>,
     pub selected: Option<String>,
@@ -48,7 +47,6 @@ pub struct MemoryState {
     pub adding: Option<AddState>,
     pub changes: std::collections::BTreeMap<String, MemoryChangeView>,
     pub changes_order: Vec<String>,
-    pub changes_open: bool,
     pub busy: bool,
     /// The Settings section's own read of `/api/memory/status`, and whether it has been asked.
     pub status: Option<MemoryStatus>,
@@ -60,9 +58,8 @@ pub struct MemoryState {
     /// The serial of the newest list read, and of its answer.
     pub read_serial: u64,
     pub answered_read: u64,
-    /// The serial of the newest chapter read, and of its answer.
+    /// The serial of the newest chapter read.
     pub chapter_serial: u64,
-    pub answered_chapter: u64,
     /// When a paused search is due on the poll clock (`s.now`).
     pub search_at: f64,
     /// Whether a worker is in flight; the window wakes only then.
@@ -73,7 +70,7 @@ pub struct MemoryState {
 
 impl Default for MemoryState {
     fn default() -> Self {
-        Self { open: false, project: String::new(), scope: MemoryViewScope::All, query: TextEdit::default(), list: None, all_chapters: Vec::new(), loading: false, error: None, selected: None, selected_title: String::new(), document: None, document_error: None, sections: Vec::new(), open_sections: Default::default(), pending_section: None, editing: None, adding: None, changes: Default::default(), changes_order: Vec::new(), changes_open: false, busy: false, status: None, status_error: None, status_read: false, toast: String::new(), pending_op: String::new(), read_serial: 0, answered_read: 0, chapter_serial: 0, answered_chapter: 0, search_at: 0.0, in_flight: 0, tx: None, rx: None }
+        Self { open: false, project: String::new(), scope: MemoryViewScope::All, query: TextEdit::default(), list: None, loading: false, error: None, selected: None, selected_title: String::new(), document: None, document_error: None, sections: Vec::new(), open_sections: Default::default(), pending_section: None, editing: None, adding: None, changes: Default::default(), changes_order: Vec::new(), busy: false, status: None, status_error: None, status_read: false, toast: String::new(), pending_op: String::new(), read_serial: 0, answered_read: 0, chapter_serial: 0, search_at: 0.0, in_flight: 0, tx: None, rx: None }
     }
 }
 
@@ -101,7 +98,6 @@ pub enum Reply {
     Status(Result<awui_client::MemoryStatus, String>),
     Project(Result<awui_api::memory::MemoryProject, String>),
     List { serial: u64, result: Result<MemoryList, String> },
-    All(Result<MemoryList, String>),
     Chapter { serial: u64, rel: String, result: Result<MemoryChapterText, String> },
     Changes(Result<awui_client::MemoryChanges, String>),
     Note(Result<awui_client::MemoryNoteResult, String>),
@@ -143,7 +139,6 @@ pub fn open(s: &mut State) {
     if s.base.is_none() { return; }
     refresh(s);
     refresh_changes(s);
-    refresh_all(s);
     let chat = s.session.as_ref().map(|session| session.chat_id.clone());
     let workspace = s.session.as_ref().map(|session| session.workspace_id()).filter(|id| !id.is_empty());
     if chat.is_some() || workspace.is_some() {
@@ -159,10 +154,6 @@ pub fn refresh(s: &mut State) {
     s.memory.loading = true;
     s.memory.error = None;
     spawn(s, move |client| Reply::List { serial, result: then(client, |c| c.memory_list(query.scope, query.project.as_deref(), query.query.as_deref())) });
-}
-
-pub fn refresh_all(s: &mut State) {
-    spawn(s, |client| Reply::All(then(client, |c| c.memory_list(None, None, None))));
 }
 
 pub fn refresh_changes(s: &mut State) {
@@ -214,10 +205,6 @@ pub fn apply(s: &mut State, reply: Reply) {
                 s.memory.answered_read = serial;
                 s.memory.loading = false;
             }
-        }
-        Reply::All(result) => {
-            s.memory.in_flight = s.memory.in_flight.saturating_sub(1);
-            if let Ok(list) = result { s.memory.all_chapters = list.chapters; }
         }
         Reply::Chapter { serial, rel, result } => {
             s.memory.in_flight = s.memory.in_flight.saturating_sub(1);
@@ -328,7 +315,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
         refresh(s);
         changed = true;
     }
-    if s.memory.in_flight > 0 { tx.wake_after(std::time::Duration::from_millis(16)); }
+    if s.memory.in_flight > 0 { crate::wake_again(tx, std::time::Duration::from_millis(33)); }
     changed
 }
 
@@ -378,10 +365,8 @@ fn chapter_button(s: &State, group: &awui_view::memory_view::MemoryChapterGroup,
     };
     let key = format!("memory-chapter-{}", group.rel);
     let open = move |s: &mut State| open_chapter(s, rel.clone(), title.clone(), None);
-    let mut b = row().key(key).w_full().px(10.0).py(8.0).gap(4.0).radius(8.0).role("button").label(name.clone()).focusable(true).fill(if active { t.active() } else { Color::TRANSPARENT }).hover(t.hover()).on_press(open)
-        .child(col().w_full().gap(2.0).child(text(name).font(theme::body_medium_13()).color(t.text).truncate().min_w(0.0)).child(text(meta).font(theme::label()).color(t.muted).truncate().min_w(0.0)));
-    b = b.w_full();
-    b
+    row().key(key).w_full().px(10.0).py(8.0).gap(4.0).radius(8.0).role("button").label(name.clone()).focusable(true).fill(if active { t.active() } else { Color::TRANSPARENT }).hover(t.hover()).on_press(open)
+        .child(col().w_full().gap(2.0).child(text(name).font(theme::body_medium_13()).color(t.text).truncate().min_w(0.0)).child(text(meta).font(theme::label()).color(t.muted).truncate().min_w(0.0)))
 }
 
 fn group(s: &State, id: &str, title: &str, rows: &[awui_view::memory_view::MemoryChapterGroup]) -> El {
@@ -402,18 +387,19 @@ fn group(s: &State, id: &str, title: &str, rows: &[awui_view::memory_view::Memor
     body
 }
 
-fn phone_layout() -> bool {
-    rune::memo::layout_with("memory-room", |r| r[2]).map_or(false, |width| width < 700.0)
-}
-
-fn toolbar(s: &State) -> El {
+/// `narrow` is the room a one-column dialog gives its toolbar: the tabs take a line of their own, as the web's phone rule does.
+fn toolbar(s: &State, narrow: Option<f32>) -> El {
     let t = &s.theme;
     let options: Vec<&str> = SCOPES.to_vec();
     let chosen = scope_index(s.memory.scope);
-    let scope = crate::settings_ui::segmented_fit(t, "memory-scope", &options, chosen, |s: &mut State, index| {
+    let pick = |s: &mut State, index| {
         s.memory.scope = scope_of(index);
         refresh(s);
-    });
+    };
+    let scope = match narrow {
+        Some(width) => crate::settings_ui::segmented_filling(t, "memory-scope", &options, chosen, width, pick),
+        None => crate::settings_ui::segmented(t, "memory-scope", &options, chosen, pick),
+    };
     let search = TextInput::new(&s.memory.query).plain().label("Search memory".to_string()).width(None).placeholder("Search memory".to_string())
         .on_edit(|s: &mut State| { crate::memory_ui::edit_query(s); &mut s.memory.query })
         .on_change(|s: &mut State, _tx: &mut rune::Tx| { crate::memory_ui::edit_query(s); })
@@ -427,15 +413,11 @@ fn toolbar(s: &State) -> El {
         s.memory.editing = None;
         s.memory.adding = Some(AddState { scope: scope.into(), project: s.memory.project.clone(), chapter: TextEdit::new("notes"), section: TextEdit::new("Notes"), text: TextEdit::default(), error: None });
     });
-    // On a narrow card the group, search and Add note share rows: the scope tabs stay whole.
-    let mut bar = if phone_layout() { col().key("memory-toolbar").w_full().gap(6.0) } else { row().key("memory-toolbar").w_full().gap(8.0).center_y() };
-    if phone_layout() {
-        bar = bar.child(row().w_full().gap(8.0).center_y().child(scope).child(add))
-            .child(search_row.w_full());
+    if narrow.is_some() {
+        col().key("memory-toolbar").w_full().gap(8.0).child(scope).child(row().w_full().gap(8.0).center_y().child(search_row).child(add))
     } else {
-        bar = bar.child(scope).child(search_row).child(add);
+        row().key("memory-toolbar").w_full().gap(8.0).center_y().child(scope).child(search_row).child(add)
     }
-    bar
 }
 
 fn small_button(s: &State, key: &str, label: &str, disabled: bool, act: impl Fn(&mut State) + 'static) -> El {
@@ -483,12 +465,7 @@ fn markdown(s: &State, key: String, source: &str) -> El {
     crate::markdown_ui::configure(rune_kit::Markdown::new(source)).selectable(true).build(&s.kit).key(key)
 }
 
-fn section_open(s: &State, key: &str) -> bool {
-    let heading = key.strip_prefix("memory-section-").unwrap_or(key);
-    s.memory.open_sections.contains(heading)
-}
-
-fn reader(s: &State, narrow: bool) -> El {
+fn reader(s: &State) -> El {
     let t = &s.theme;
     let Some(rel) = &s.memory.selected else {
         return col().key("memory-reader-empty").w_full().grow(1.0).gap(6.0).center().py(24.0)
@@ -497,11 +474,7 @@ fn reader(s: &State, narrow: bool) -> El {
     };
     let title = s.memory.selected_title.clone();
     let mut head = row().key("memory-reader-head").w_full().gap(8.0).center_y();
-    if narrow {
-        head = head.child(small_button(s, "memory-back", "All chapters", false, |s: &mut State| { s.memory.selected = None; s.memory.document = None; s.memory.sections.clear(); }));
-    } else {
-        head = head.child(small_button(s, "memory-back", "All chapters", false, |s: &mut State| { s.memory.selected = None; s.memory.document = None; s.memory.sections.clear(); }));
-    }
+    head = head.child(small_button(s, "memory-back", "All chapters", false, |s: &mut State| { s.memory.selected = None; s.memory.document = None; s.memory.sections.clear(); }));
     head = head.child(text(title).font(theme::body_medium_13()).color(t.text).truncate().grow(1.0).min_w(0.0));
     let mut body = col().key("memory-reader").w_full().grow(1.0).min_w(0.0).gap(8.0).child(head);
     if let Some(error) = &s.memory.document_error {
@@ -577,7 +550,7 @@ fn reader(s: &State, narrow: bool) -> El {
     body
 }
 
-fn add_form(s: &State) -> Option<El> {
+fn add_form(s: &State, narrow: bool) -> Option<El> {
     let adding = s.memory.adding.as_ref()?;
     let t = &s.theme;
     let mut form = col().key("memory-note-form").w_full().px(12.0).py(12.0).gap(8.0).radius(10.0).fill(t.hover()).border(1.0, t.hairline())
@@ -591,17 +564,19 @@ fn add_form(s: &State) -> Option<El> {
             adding.chapter = TextEdit::new("notes");
         }
     });
-    let chapter = TextInput::new(&adding.chapter).plain().label("Note chapter".to_string()).width(None).placeholder("notes")
+    let chapter = TextInput::new(&adding.chapter).label("Note chapter".to_string()).width(None).placeholder("notes")
         .on_edit(|s: &mut State| &mut s.memory.adding.as_mut().expect("add form").chapter).build(&s.kit).key("memory-note-chapter");
-    let section = TextInput::new(&adding.section).plain().label("Note section".to_string()).width(None).placeholder("Notes")
+    let section = TextInput::new(&adding.section).label("Note section".to_string()).width(None).placeholder("Notes")
         .on_edit(|s: &mut State| &mut s.memory.adding.as_mut().expect("add form").section).build(&s.kit).key("memory-note-section");
-    let text_area = rune_kit::TextArea::new(&adding.text).plain().label("Note text".to_string()).width(None).rows(5).placeholder("A useful fact, not a credential")
+    let text_area = rune_kit::TextArea::new(&adding.text).label("Note text".to_string()).width(None).rows(5).placeholder("A useful fact, not a credential")
         .on_edit(|s: &mut State| &mut s.memory.adding.as_mut().expect("add form").text).build(&s.kit).key("memory-note-text");
     let field = |key: &str, label: &str, control: El| col().key(key.to_string()).w_full().gap(4.0).child(text(label.to_string()).font(theme::label()).color(t.muted)).child(control);
-    form = form.child(row().w_full().gap(8.0).items_start()
-        .child(col().key("memory-note-scope-row").gap(4.0).child(text("Note scope").font(theme::label()).color(t.muted)).child(scope_pick))
-        .child(field("memory-note-chapter-row", "Chapter", chapter).grow(1.0).min_w(0.0))
-        .child(field("memory-note-section-row", "Section", section).grow(1.0).min_w(0.0)))
+    let fill = |field: El| if narrow { field } else { field.grow(1.0).min_w(0.0) };
+    let fields = if narrow { col().w_full().gap(8.0) } else { row().w_full().gap(8.0).items_start() };
+    form = form.child(fields
+        .child(col().key("memory-note-scope-row").gap(4.0).child(text("Note scope").font(theme::label()).color(t.muted)).child(row().child(scope_pick)))
+        .child(fill(field("memory-note-chapter-row", "Chapter", chapter)))
+        .child(fill(field("memory-note-section-row", "Section", section))))
         .child(field("memory-note-text-row", "Note text", text_area));
     if let Some(error) = &adding.error {
         form = form.child(text(error.clone()).font(theme::small()).color(t.danger).wrap().key("memory-note-error"));
@@ -647,25 +622,25 @@ fn changes_fold(s: &State) -> El {
 }
 
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
-    let width = 980.0;
+    let width = 980.0_f32;
     let narrow = window.0 < 700.0;
     let list = chapters(s);
     let layout = if narrow {
         if s.memory.selected.is_some() {
-            col().key("memory-layout").w_full().gap(10.0).child(reader(s, true)).children(add_form(s))
+            col().key("memory-layout").w_full().gap(10.0).child(reader(s)).children(add_form(s, true))
         } else {
-            col().key("memory-layout").w_full().gap(10.0).child(list).children(add_form(s))
+            col().key("memory-layout").w_full().gap(10.0).child(list).children(add_form(s, true))
         }
     } else {
         let mut columns = row().key("memory-layout").w_full().gap(14.0).items_start();
         columns = columns.child(col().key("memory-index-column").w(260.0).min_w(0.0).child(list));
-        let mut right = col().key("memory-reader-column").grow(1.0).min_w(0.0).gap(10.0).child(reader(s, false));
-        if let Some(form) = add_form(s) { right = right.child(form); }
+        let mut right = col().key("memory-reader-column").grow(1.0).min_w(0.0).gap(10.0).child(reader(s));
+        if let Some(form) = add_form(s, false) { right = right.child(form); }
         columns = columns.child(right);
         columns
     };
-    let body = col().key("memory-body").w_full().px(18.0).pt(12.0).pb(18.0).gap(10.0).child(toolbar(s)).child(layout).child(changes_fold(s));
-    crate::dialog::shell(s, "memory", "Memory", width, window, |s: &mut State| s.memory.open = false, body)
+    let body = col().key("memory-body").w_full().px(18.0).pt(12.0).pb(18.0).gap(10.0).child(toolbar(s, narrow.then(|| width.clamp(280.0, (window.0 - 32.0).max(280.0)) - 36.0))).child(layout).child(changes_fold(s));
+    crate::dialog::web_shell(s, "memory", "Memory", width, window, |s: &mut State| s.memory.open = false, body)
 }
 
 /// The shared book's note under the Settings section's name (`MemorySettings.tsx`).
@@ -689,7 +664,6 @@ pub fn settings_rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
     let open_enabled = editable && status.is_some_and(|status| status.enabled);
     let open = crate::ui::small_action(t, "memory-open", "Open memory", crate::ui::SmallTone::Neutral, open_enabled, None)
         .on_press(|s: &mut State| { s.settings.open = false; crate::memory_ui::open(s); });
-    let open = if open_enabled { open } else { open };
     let path = status.map(|status| if status.path.is_empty() { "Not active".to_string() } else { status.path.clone() }).unwrap_or_else(|| "Not active".into());
     let stored = match status {
         Some(status) => format!("{} · {} · {}", count_words(status.chapters as usize, "chapter"), count_words(status.notes as usize, "note"), count_words(status.appendices as usize, "appendix")),
@@ -741,24 +715,17 @@ pub fn scene(s: &mut State, light: bool, kind: &str) {
     s.memory.loading = false;
     s.memory.error = None;
     s.memory.status_read = true;
-    s.memory.status = Some(MemoryStatus { enabled: true, path: "/home/drishal/.pi/agent/book".into(), chapters: 3, notes: 5, appendices: 1, ..Default::default() });
+    s.memory.status = Some(MemoryStatus { enabled: true, path: "~/.pi/agent/book".into(), chapters: 3, notes: 5, appendices: 1, ..Default::default() });
     s.memory.changes_order = vec!["c1".into()];
-    let mut change = MemoryChangeView { id: "c1".into(), at: 1.0, kind: "edit".into(), rel: "user/preferences.md".into(), note: "Added: The owner opens the pictures.".into(), undone: false };
+    let change = MemoryChangeView { id: "c1".into(), at: 1.0, kind: "edit".into(), rel: "user/preferences.md".into(), note: "Added: The owner opens the pictures.".into(), undone: false };
     if kind == "memory-empty" {
         s.memory.list = Some(MemoryList::default());
         s.memory.changes_order.clear();
         s.memory.changes.clear();
         return;
     }
-    if kind == "memory-edit" || kind == "memory-add" {
-        change.undone = false;
-    }
     s.memory.changes.insert("c1".into(), change);
-    if kind == "memory-search" {
-        s.memory.query = TextEdit::new("concise");
-    } else if kind == "memory-empty" {
-        s.memory.query = TextEdit::new("zzzz");
-    }
+    if kind == "memory-search" { s.memory.query = TextEdit::new("concise"); }
     if kind != "memory-search" {
         s.memory.selected = Some("user/preferences.md".into());
         s.memory.selected_title = "Preferences".into();
@@ -791,11 +758,11 @@ pub fn scene_settings(s: &mut State, light: bool) {
     s.settings.draft = Some(crate::settings_ui::sample_draft());
     if let Some(draft) = s.settings.draft.as_mut() {
         draft.values.memory_enabled = true;
-        draft.values.memory_dir = "/home/drishal/.pi/agent/book".into();
+        draft.values.memory_dir = "~/.pi/agent/book".into();
     }
     s.settings.reseed();
     s.memory.status_read = true;
-    s.memory.status = Some(MemoryStatus { enabled: true, path: "/home/drishal/.pi/agent/book".into(), chapters: 3, notes: 5, appendices: 1, ..Default::default() });
+    s.memory.status = Some(MemoryStatus { enabled: true, path: "~/.pi/agent/book".into(), chapters: 3, notes: 5, appendices: 1, ..Default::default() });
 }
 
 #[cfg(test)]

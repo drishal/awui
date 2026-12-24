@@ -375,6 +375,37 @@ fn settings_draft_sends_only_what_changed() {
     assert_eq!(rt.state.settings.draft.as_ref().unwrap().patch(), serde_json::json!({"memoryEnabled": true, "memoryDir": "/moved"}));
 }
 
+#[test]
+fn a_saved_setting_reads_the_book_again() {
+    let (base, seen) = spawn_fake(Mode::Normal);
+    let mut s = memory_state(&base);
+    s.settings.open = true;
+    let draft = settings_ui::sample_draft();
+    let accepted = draft.view().server.clone();
+    s.settings.draft = Some(draft);
+    let (tx, rx) = mpsc::channel();
+    s.settings_rx = Some(rx);
+    tx.send(settings_ui::SettingsMsg::Saved(Ok(accepted))).unwrap();
+    let mut rt = runtime(s);
+    settle(&mut rt, "status after the save", |s| s.memory.status.is_some());
+    assert!(rt.state.memory_enabled, "Open memory and the palette follow the save");
+    assert!(drained(&seen).iter().any(|head| head.contains("/api/memory/status")));
+}
+
+#[test]
+fn a_phone_wide_screen_lights_only_the_chosen_scope() {
+    let mut s = State::new();
+    memory_ui::scene(&mut s, false, "memory-narrow");
+    let mut rt = rune::Runtime::new(s, crate::view, (400.0, 760.0), rune::Env::new(true, 1.0));
+    for _ in 0..60 { rt.frame(0.016); }
+    let rect = |key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is drawn")).rect;
+    let (pill, group, search, add, room) = (rect("memory-scope-pill"), rect("memory-scope"), rect("memory-search-row"), rect("memory-add"), rect("memory-room"));
+    assert!(pill[2] < group[2] / 3.0, "one tab wide: {pill:?} in {group:?}");
+    assert_eq!(group[0], search[0], "the tabs and the search share a left edge");
+    assert!((group[0] + group[2] - add[0] - add[2]).abs() < 1.0, "the tabs and Add note share a right edge: {group:?} {add:?}");
+    assert!(add[0] + add[2] <= room[0] + room[2] - 12.0, "Add note keeps the card's inset");
+}
+
 trait InFlight { fn in_flight_changes(&self) -> bool; }
 impl InFlight for memory_ui::MemoryState {
     fn in_flight_changes(&self) -> bool { self.in_flight > 0 }

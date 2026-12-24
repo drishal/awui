@@ -1,7 +1,7 @@
 //! The shared memory book's data model (`src/web/memory.ts`): chapter groups, the scope
 //! filter, search hits by chapter and section, and count wording. No drawing here; the
 //! native client draws these rows and sends the matching queries.
-use awui_client::{MemoryAppendixRow, MemoryChapterRow, MemoryChangeView, MemoryHitRow, MemoryList};
+use awui_client::{MemoryAppendixRow, MemoryChapterRow, MemoryChangeView, MemoryList};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryViewScope {
@@ -227,6 +227,7 @@ pub fn memory_document_rows(text: &str) -> Vec<MemorySectionView> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awui_client::MemoryHitRow;
 
     fn list() -> MemoryList {
         MemoryList {
