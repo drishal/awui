@@ -273,7 +273,7 @@ server.on("upgrade", (req, socket) => {
             profile_id: home,
             authority_epoch: 1,
             capabilities: ["session-authority-v1", "event-replay-v1"],
-            session_create: { sources: ["cli", "tui", "gui"], parameters: ["request_id", "source", "cwd", "title", "model", "provider", "reasoning", "toolsets", "skills", "max_turns", "client_env"] },
+            session_create: { sources: ["cli", "tui", "gui"], parameters: ["request_id", "source", "cwd", "title", "messages", "model", "provider", "reasoning", "toolsets", "skills", "max_turns", "client_env"] },
           },
         });
       case "session.create":
@@ -285,7 +285,7 @@ server.on("upgrade", (req, socket) => {
           session.generation += 1;
           send({ jsonrpc: "2.0", method: "event", params: { type: "message.start", session_id: session.sessionId, execution_generation: session.generation } });
         }
-        return callChild(id, "session.create", { cwd: params.cwd, title: params.title }, snapshot);
+        return callChild(id, "session.create", { cwd: params.cwd, title: params.title, ...(Array.isArray(params.messages) ? { messages: params.messages } : {}) }, snapshot);
       case "session.resume":
         // The real gateway's refusal for a session it lists but will not mount (source webui).
         if (params.session_id === "refused-webui") return send({ jsonrpc: "2.0", id, error: { code: 4001, message: "not_found", data: { reason: "not_found" } } });

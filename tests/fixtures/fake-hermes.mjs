@@ -57,6 +57,7 @@ const state = () => {
       busySubmits: Array.isArray(raw?.busySubmits) ? raw.busySubmits : [],
       sudoAnswers: Array.isArray(raw?.sudoAnswers) ? raw.sudoAnswers : [],
       attachments: Array.isArray(raw?.attachments) ? raw.attachments : [],
+      seededMessages: Array.isArray(raw?.seededMessages) ? raw.seededMessages : [],
       submits: Array.isArray(raw?.submits) ? raw.submits : [],
     };
   } catch {
@@ -72,6 +73,9 @@ const persist = (patch) => {
 };
 
 persist({ spawns: [...state().spawns, { cwd: process.cwd(), args: process.argv.slice(2) }] });
+
+for (const seeded of state().seededMessages) messages.push(seeded);
+if (messages.length > 0) rowIds = Math.max(rowIds, ...messages.map((row) => Number(row.row_id) || 0));
 
 // FAKE_HERMES_REFUSE: the home it names is owned by a running gateway, so this
 // entry point exits 1 with the refusal on stderr and nothing on stdout — the
@@ -274,12 +278,23 @@ rl.on("line", (line) => {
       return ok(id, { per_session_exclusive_submit: true });
     case "client.capabilities":
       return ok(id, { server_requests: ["approval", "clarify"], declines_not_shown: true });
-    case "session.create":
+    case "session.create": {
       runtimeId = "4242";
       title = params.title ?? title;
-      // The row keeps the session's folder, as the store does: a later connection resumes it.
-      persist({ cwd: params.cwd ?? process.cwd() });
-      return ok(id, { session_id: runtimeId, stored_session_id: storedId, message_count: 0, messages: [], info: { model, provider: "fake", reasoning_effort: effort, title, cwd: params.cwd ?? process.cwd(), stored_session_id: storedId, running: false, lazy: true } });
+      // session.create's seed rows (tui_gateway/session_history.py::_coerce_seed_history): roles user,
+      // assistant or system with non-empty string content (or the `text` alias) are kept in order.
+      const rows = (Array.isArray(params.messages) ? params.messages : []).flatMap((item) => {
+        if (!item || typeof item !== "object" || !["user", "assistant", "system"].includes(item.role)) return [];
+        const content = item.content !== undefined ? item.content : item.text;
+        if (typeof content !== "string" || !content.trim()) return [];
+        return [{ role: item.role, text: content, content, timestamp: Date.now() / 1000, row_id: ++rowIds }];
+      });
+      messages.length = 0;
+      messages.push(...rows);
+      // The row keeps the session's folder, as the store does, and its seed for a later connection to resume.
+      persist({ cwd: params.cwd ?? process.cwd(), seededMessages: rows });
+      return ok(id, { session_id: runtimeId, stored_session_id: storedId, message_count: messages.length, messages, info: { model, provider: "fake", reasoning_effort: effort, title, cwd: params.cwd ?? process.cwd(), stored_session_id: storedId, running: false, lazy: true } });
+    }
     case "session.resume": {
       // 0.22.2's contract refuses any key it does not declare (tui_gateway/contracts/registry.py).
       const extra = Object.keys(params).find((key) => !RESUME_PARAMS.has(key));

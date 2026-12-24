@@ -1,6 +1,6 @@
 import { noteChat, overviewEvents } from "../../src/server/overview-events.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { approvalAnswers } from "../../src/shared/approval.js";
@@ -8,6 +8,7 @@ import { MAX_MESSAGE_CHARS, type ChatSnapshot, type HandoffResult, type PushNote
 import { makeTestApp, openSse, signedIn, tempDir, type TestApp } from "../helpers/app.js";
 import type { FakeAdapter } from "../../src/server/harness/fake.js";
 import { CodexAdapter } from "../../src/server/harness/codex.js";
+import { HermesAdapter } from "../../src/server/harness/hermes.js";
 
 let t: TestApp | null = null;
 afterEach(async () => {
@@ -268,6 +269,49 @@ describe("chat lifecycle over HTTP + SSE", () => {
     expect((await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "nope" })).status).toBe(404);
     const fresh = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
     expect((await agent.post(`/api/chats/${fresh.chatId}/handoff`).send({ harness: "fake-b" })).status).toBe(400);
+  });
+
+  it("hands a chat off to Hermes natively, seeding its store and running only the draft", async () => {
+    const home = tempDir("awui-hermes-handoff-");
+    const launcher = path.join(home, "hermes");
+    writeFileSync(launcher, "#!/bin/sh\ncase \"$1\" in\n  --version) echo 'Hermes Agent v1.0.1' ;;\n  *) exit 1 ;;\nesac\n");
+    chmodSync(launcher, 0o755);
+    const fakeState = path.join(home, "state.json");
+    writeFileSync(fakeState, JSON.stringify({ spawns: [], rows: [] }));
+    const script = path.join(import.meta.dirname, "..", "fixtures", "fake-hermes.mjs");
+    const hermes = new HermesAdapter({ command: process.execPath, args: [script], launcher });
+    const saved = { HERMES_HOME: process.env.HERMES_HOME, FAKE_HERMES_STATE: process.env.FAKE_HERMES_STATE };
+    process.env.HERMES_HOME = home;
+    process.env.FAKE_HERMES_STATE = fakeState;
+    try {
+      const { agent, ws } = await setup({ extraHarnesses: [hermes] });
+      const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+      const sse = openSse(t as TestApp, chat.chatId, agent.cookie);
+      await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+      await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "first tool question" });
+      await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "status" && e.status === "idle"));
+      const moved = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "hermes", prompt: "continue there" });
+      expect(moved.status).toBe(201);
+      expect(moved.body).toMatchObject({ how: "copied", turns: 1, fallback: null });
+      const target = (t as TestApp).manager.get((moved.body as HandoffResult).snapshot.chatId);
+      await sse.waitFor(() => target.status === "idle" && target.snapshot().items.some((i) => i.kind === "assistant" && i.text.includes("hermes says continue there")));
+      const items = target.snapshot().items;
+      expect(items.filter((i) => i.kind === "user").map((i) => (i.kind === "user" ? i.text : ""))).toEqual(["first tool question", "continue there"]);
+      expect(items.some((i) => i.kind === "tool")).toBe(true);
+      expect(items.some((i) => i.kind === "notice" && i.text.startsWith("Continued from Fake · copied 1 turn"))).toBe(true);
+      // Hermes kept the seeded rows itself; only the draft was submitted as a turn.
+      const saved = JSON.parse(readFileSync(fakeState, "utf8")) as { seededMessages?: unknown[]; submits?: unknown[] };
+      expect(saved.seededMessages?.length).toBeGreaterThan(0);
+      expect(saved.submits).toEqual([{ type: "prompt", text: "continue there" }]);
+      sse.close();
+    } finally {
+      await t?.close();
+      t = null;
+      if (saved.HERMES_HOME === undefined) delete process.env.HERMES_HOME;
+      else process.env.HERMES_HOME = saved.HERMES_HOME;
+      if (saved.FAKE_HERMES_STATE === undefined) delete process.env.FAKE_HERMES_STATE;
+      else process.env.FAKE_HERMES_STATE = saved.FAKE_HERMES_STATE;
+    }
   });
 
   describe("a handoff's choices", () => {

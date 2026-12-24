@@ -253,6 +253,13 @@ export class CanonicalChatLink implements GatewayLink {
     if (cwd && described.parameters.includes("cwd")) request.cwd = cwd;
     const title = str(params.title);
     if (title && described.parameters.includes("title")) request.title = title;
+    const messages = params.messages;
+    // A seeded create carries its transcript rows as user/assistant text (the same creation, never a turn). Hermes 1.1's
+    // own gateway does not declare `messages` and would refuse it as unknown: say so plainly instead of a bare refusal.
+    if (Array.isArray(messages) && messages.length > 0) {
+      if (!described.parameters.includes("messages")) throw new Error("This Hermes gateway cannot start a session from a handed-off transcript");
+      request.messages = messages;
+    }
     return this.adopt(await this.socket.request<Obj>("session.create", request));
   }
 

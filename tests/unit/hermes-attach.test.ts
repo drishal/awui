@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Chat } from "../../src/server/chats/chat.js";
 import { HermesAdapter, liveHermesLinks } from "../../src/server/harness/hermes.js";
+import { toSeed } from "../../src/server/harness/handoff.js";
 import { gatewayVerdict } from "../../src/server/harness/hermes-gateway.js";
 import type { WorkspaceInfo } from "../../src/shared/protocol.js";
 import { tempDir } from "../helpers/app.js";
@@ -153,6 +154,34 @@ describe("a Hermes home whose gateway is running", () => {
     const submit = canonical().find((call) => call.name === "prompt.submit");
     expect(submit?.params).toMatchObject({ session_id: "4242", text: "hello there", queued: true });
     expect(submit?.params.input_id).toEqual(expect.any(String));
+  });
+
+  it("seeds a canonical session without a turn and keeps the rows on reopen", async () => {
+    const seed = toSeed(
+      [
+        { kind: "user", id: "u1", text: "first question" },
+        { kind: "tool", id: "t1", name: "bash", args: "{}", status: "done", output: "out", truncated: false, category: "command", summary: "ls", paths: [] },
+        { kind: "assistant", id: "a1", text: "answer", thinking: "thought", streaming: false },
+      ],
+      { title: "Seeded chat" },
+    );
+    const live = await adapter.seedChat({ cwd: project, seed });
+    const create = canonical().find((call) => call.name === "session.create");
+    expect(create?.params).toMatchObject({ source: "gui", cwd: project });
+    expect(create?.params.messages).toEqual([
+      { role: "user", content: "first question" },
+      { role: "assistant", content: "[Handed off from another harness] bash: ls\nout" },
+      { role: "assistant", content: "thought\n\nanswer" },
+    ]);
+    expect(live.title).toBe("Seeded chat");
+    expect((await live.history()).map((i) => i.kind)).toEqual(["user", "tool", "assistant"]);
+    expect(canonical().filter((call) => call.name === "prompt.submit")).toHaveLength(0);
+    const nativeId = live.nativeId as string;
+    await live.dispose();
+    const reopened = await adapter.openChat({ cwd: project, resumeNativeId: nativeId });
+    expect(reopened.nativeId).toBe(nativeId);
+    expect((await reopened.history()).map((i) => i.kind)).toEqual(["user", "tool", "assistant"]);
+    await reopened.dispose();
   });
 
   it("steers with session.steer, fenced to the running execution and with no input id", async () => {

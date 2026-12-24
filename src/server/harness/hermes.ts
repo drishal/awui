@@ -34,7 +34,7 @@ import {
   type SlashCommand,
   type TodoItem,
 } from "../../shared/protocol.js";
-import { boundText, commandOutputEvents, historyToItems, isObj, type Obj } from "./agent-events.js";
+import { boundText, commandOutputEvents, historyToItems, isObj, TOOL_RECORD_MARK, type Obj } from "./agent-events.js";
 import { PendingRequests, StderrTail, terminateChild } from "./child-process.js";
 import {
   GatewaySocket,
@@ -51,6 +51,7 @@ import {
 } from "./hermes-gateway.js";
 import { CanonicalChatLink } from "./hermes-canonical.js";
 import { resultDiff } from "./tool-diff.js";
+import { seedTranscript, toolRecordText, type HandoffSeed, type SeedEntry } from "./handoff.js";
 import { versionLabel } from "./version.js";
 import { EventHub } from "./event-hub.js";
 import type {
@@ -116,6 +117,35 @@ export function splitReasoningBlock(text: string, reasoning = ""): { text: strin
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** One seeded transcript row as Hermes's session.create takes it: text only, role user or assistant. */
+export interface HermesSeedMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/**
+ * A handoff seed as Hermes seed rows: prompts and answers as text, tool records
+ * flattened by toolRecordText (so they read back as tool rows), thinking kept as
+ * its own paragraph, and pictures as text placeholders (a seed row carries no
+ * image blocks). Empty rows are dropped, as Hermes's own coercer drops them.
+ */
+export function seedMessages(entries: SeedEntry[]): HermesSeedMessage[] {
+  const out: HermesSeedMessage[] = [];
+  for (const entry of entries) {
+    if (entry.role === "user") {
+      const images = (entry.images ?? []).map((image) => `[image: ${image.mimeType}]`).join("\n");
+      const content = [images, entry.text].filter((part) => part.trim() !== "").join("\n");
+      if (content) out.push({ role: "user", content });
+    } else if (entry.role === "assistant") {
+      const content = [entry.thinking ?? "", entry.text].filter((part) => part.trim() !== "").join("\n\n");
+      if (content) out.push({ role: "assistant", content });
+    } else {
+      out.push({ role: "assistant", content: toolRecordText(entry) });
+    }
+  }
+  return out;
+}
 
 /** Epoch seconds (gateway) to epoch ms. */
 const atMs = (v: unknown): number | undefined => {
@@ -570,7 +600,7 @@ function rowToMessages(row: Obj): unknown[] {
       const content: unknown[] = [];
       if (thinking) content.push({ type: "thinking", thinking });
       if (text) content.push({ type: "text", text });
-      return [{ role: "assistant", content, ...stamp }];
+      return [{ role: "assistant", content, ...(text.startsWith(TOOL_RECORD_MARK) ? { model: "handoff" } : {}), ...stamp }];
     }
     case "tool": {
       const id = str(row.tool_call_id) || randomUUID();
@@ -765,7 +795,7 @@ class HermesLiveChat implements LiveChat {
     return this.rpc;
   }
 
-  async start(resumeNativeId: string | null): Promise<void> {
+  async start(resumeNativeId: string | null, seed?: HermesSeedMessage[]): Promise<void> {
     const rpc = await this.adapter.openChatLink(this.cwd, (params) => this.onEvent(params), (frame) => this.onRequest(frame));
     this.rpc = rpc;
     rpc.onExit((message) => {
@@ -780,7 +810,7 @@ class HermesLiveChat implements LiveChat {
       result = resumeNativeId
         ? // The attached shim asks for display rows itself; a stdio gateway refuses keys it does not declare.
           await rpc.request<Obj>("session.resume", { session_id: resumeNativeId, source: "webui" })
-        : await rpc.request<Obj>("session.create", { cwd: this.cwd, source: "webui" });
+        : await rpc.request<Obj>("session.create", { cwd: this.cwd, source: "webui", ...(seed && seed.length > 0 ? { messages: seed } : {}) });
     } catch (error) {
       // Older awui chats are stored as source `webui`. The gateway lists them and then
       // refuses to mount that source (`not_found`); a bare code is not a reason.
@@ -1640,7 +1670,7 @@ export class HermesAdapter implements HarnessAdapter {
     supportsRename: true,
     supportsModelSelection: true,
     supportsFork: false,
-    supportsHandoff: false,
+    supportsHandoff: true,
     supportsRewind: true,
     supportsHtmlRender: false,
     // A steer lands in the running turn and a follow-up waits in Hermes's own queue, which awui cannot take back.
@@ -1673,12 +1703,20 @@ export class HermesAdapter implements HarnessAdapter {
   }
 
   /**
-   * The gateway has no way to record turns without running them: every
-   * `prompt.submit` is a live agent turn with tools, so replaying a transcript
-   * would re-run it. Its importer reads Claude Code and Codex stores only.
+   * A fresh gateway session seeded with the transcript (session.create's `messages`):
+   * Hermes persists the rows before the first prompt and runs no turn. The draft the
+   * caller sends afterwards is the chat's first real turn.
    */
-  async seedChat(): Promise<LiveChat> {
-    throw new Error("Hermes cannot take a handoff: it can only record turns by running them");
+  async seedChat(req: { cwd: string; seed: HandoffSeed; readOnly?: boolean }): Promise<LiveChat> {
+    const chat = new HermesLiveChat(this, req.cwd);
+    try {
+      await chat.start(null, seedMessages(seedTranscript(req.seed)));
+    } catch (error) {
+      await chat.dispose().catch(() => undefined);
+      throw error;
+    }
+    if (req.seed.title) await chat.rename(req.seed.title).catch(() => undefined);
+    return chat;
   }
 
   /**
