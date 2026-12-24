@@ -4,7 +4,7 @@
 // CLI instead of the pinned SDK means the user's `pi update` flows through and
 // no lockfile pin can skew the session format.
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
-import { applyPerChatToolEnv, execHarness, spawnHarness } from "../platform-win.js";
+import { applyPerChatToolEnv, execHarness, spawnHarness, spawnOwnedHarness } from "../platform-win.js";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -344,7 +344,7 @@ class PiRpc {
     });
     this.readyResolve = resolveReady;
     this.readyReject = rejectReady;
-    this.child = spawnHarness(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    this.child = spawnOwnedHarness(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     this.stderr = new StderrTail(this.child);
     const rl = readline.createInterface({ input: this.child.stdout, crlfDelay: Infinity });
     let up = false;

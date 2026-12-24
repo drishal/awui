@@ -5,7 +5,7 @@
 // files; this module translates its stream and control requests and reads its
 // session files (never writing one, except a new copy a fork or handoff makes).
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
-import { applyPerChatToolEnv, execHarness, spawnHarness } from "../platform-win.js";
+import { applyPerChatToolEnv, execHarness, spawnHarness, spawnOwnedHarness } from "../platform-win.js";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -245,7 +245,7 @@ class ClaudeRpc {
   readonly init: Promise<Obj>;
 
   constructor(command: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, onFrame: (frame: Obj) => void, suggest = false) {
-    this.child = spawnHarness(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    this.child = spawnOwnedHarness(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     this.stderr = new StderrTail(this.child);
     track(this.child);
     const rl = readline.createInterface({ input: this.child.stdout, crlfDelay: Infinity });

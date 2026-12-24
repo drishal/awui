@@ -3,7 +3,7 @@
 // pending-request bookkeeping behind each adapter's JSON-RPC dialect
 // (omp rpc-ui, omp acp, the hermes gateway).
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { killChildTree, terminateHarnessChild } from "../platform-win.js";
+import { killChildTree, ownedHarnessOf, terminateHarnessChild, terminateOwnedHarness } from "../platform-win.js";
 import type { Obj } from "./agent-events.js";
 
 /** How long `terminateChild` waits between SIGTERM and SIGKILL. */
@@ -17,9 +17,13 @@ const REQUEST_TIMEOUT_MS = 60_000;
  * (spawn failed, so no exit event will ever fire) counts as already gone.
  * A wedged child can leave even the SIGKILL timer's `exitCode`/`signalCode`
  * unset and its event hooks quiet, so settle on the timer too: the kill is
- * issued, and by then nothing more is ours to wait on.
+ * issued, and by then nothing more is ours to wait on. An owned harness child
+ * (spawnOwnedHarness) has no leader-only shortcut: its whole process group is
+ * terminated and awaited through terminateOwnedHarness, coalesced with any
+ * other request for the same child.
  */
 export function terminateChild(child: ChildProcessWithoutNullStreams, timeoutMs = KILL_TIMEOUT_MS): Promise<void> {
+  if (ownedHarnessOf(child)) return terminateOwnedHarness(child, timeoutMs);
   if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return Promise.resolve();
   let resolve!: () => void;
   const promise = new Promise<void>((r) => {

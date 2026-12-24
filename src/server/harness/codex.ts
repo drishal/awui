@@ -8,7 +8,7 @@
 // through the CLI's own API; transcripts and usage come from its rollout files,
 // which awui never writes.
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
-import { applyPerChatToolEnv, execHarness, spawnHarness } from "../platform-win.js";
+import { applyPerChatToolEnv, execHarness, spawnHarness, spawnOwnedHarness } from "../platform-win.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import readline from "node:readline";
@@ -220,7 +220,7 @@ class CodexRpc {
     cwd: string,
     private readonly onFrame: (frame: Obj) => void,
   ) {
-    this.child = spawnHarness(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    this.child = spawnOwnedHarness(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     this.stderr = new StderrTail(this.child);
     track(this.child);
     const rl = readline.createInterface({ input: this.child.stdout, crlfDelay: Infinity });
