@@ -47,6 +47,9 @@ pub struct MemoryState {
     pub changes_order: Vec<String>,
     pub changes_open: bool,
     pub busy: bool,
+    /// The toast posting an accepted note change shows, and which op it answered.
+    pub toast: String,
+    pub pending_op: String,
     /// The serial of the newest list read, and of its answer.
     pub read_serial: u64,
     pub answered_read: u64,
@@ -63,7 +66,7 @@ pub struct MemoryState {
 
 impl Default for MemoryState {
     fn default() -> Self {
-        Self { open: false, project: String::new(), scope: MemoryViewScope::All, query: TextEdit::default(), list: None, all_chapters: Vec::new(), loading: false, error: None, selected: None, selected_title: String::new(), document: None, document_error: None, sections: Vec::new(), open_sections: Default::default(), editing: None, adding: None, changes: Default::default(), changes_order: Vec::new(), changes_open: false, busy: false, read_serial: 0, answered_read: 0, chapter_serial: 0, answered_chapter: 0, search_at: 0.0, in_flight: 0, tx: None, rx: None }
+        Self { open: false, project: String::new(), scope: MemoryViewScope::All, query: TextEdit::default(), list: None, all_chapters: Vec::new(), loading: false, error: None, selected: None, selected_title: String::new(), document: None, document_error: None, sections: Vec::new(), open_sections: Default::default(), editing: None, adding: None, changes: Default::default(), changes_order: Vec::new(), changes_open: false, busy: false, toast: String::new(), pending_op: String::new(), read_serial: 0, answered_read: 0, chapter_serial: 0, answered_chapter: 0, search_at: 0.0, in_flight: 0, tx: None, rx: None }
     }
 }
 
@@ -228,24 +231,37 @@ pub fn apply(s: &mut State, reply: Reply) {
             match result {
                 Ok(answer) if answer.ok => {
                     s.memory.busy = false;
+                    let toast = s.memory.toast.clone();
                     let undo = answer.undo.clone();
                     let rel = answer.rel.clone();
-                    if let Some(change) = undo {
-                        s.toasts.push_with_action(&format!("memory-{}", change.id), "Memory note changed.", "Undo", s.now, move |s: &mut State| {
-                            undo_change(s, &change.id);
-                        });
+                    match undo {
+                        Some(change) => {
+                            let key = format!("memory-{}", change.id);
+                            s.toasts.push_with_action(&key, &toast, "Undo", s.now, move |s: &mut State| undo_change(s, &change.id));
+                        }
+                        None => s.toasts.push("memory-note", &toast, crate::toasts::Kind::Ok, s.now),
                     }
-                    if s.memory.selected.as_deref() == Some(rel.as_str()) { open_chapter(s, rel.clone(), s.memory.selected_title.clone(), None); }
+                    if s.memory.pending_op == "add" {
+                        let adding = s.memory.adding.take();
+                        let (title, section) = adding.map_or_else(|| ("Notes".to_string(), None), |a| (a.chapter.text.trim().to_string(), Some(a.section.text.trim().to_string()).filter(|section| !section.is_empty()).or_else(|| Some("Notes".to_string()))));
+                        s.memory.selected_title = title;
+                        open_chapter(s, answer.rel.clone(), s.memory.selected_title.clone(), section);
+                    } else {
+                        s.memory.editing = None;
+                        if s.memory.selected.as_deref() == Some(rel.as_str()) { open_chapter(s, rel.clone(), s.memory.selected_title.clone(), None); }
+                    }
                     refresh(s);
                     refresh_changes(s);
                 }
                 Ok(answer) => {
                     s.memory.busy = false;
-                    s.memory.error = Some(answer.note.clone());
+                    s.memory.error = None;
                     if let Some(edit) = &mut s.memory.editing {
                         if edit.rel == answer.rel { edit.error = Some(answer.note); }
                     } else if let Some(adding) = &mut s.memory.adding {
                         adding.error = Some(answer.note);
+                    } else {
+                        s.toasts.push("memory-refused", &answer.note, crate::toasts::Kind::Warn, s.now);
                     }
                 }
                 Err(error) => {
@@ -301,6 +317,8 @@ pub fn save_edit(s: &mut State) {
     let Some(edit) = &s.memory.editing else { return };
     let body = serde_json::json!({"op":"update","rel":edit.rel,"old":edit.old,"text":edit.text.text});
     s.memory.busy = true;
+    s.memory.toast = "Memory note updated.".into();
+    s.memory.pending_op = "update".into();
     spawn(s, move |client| Reply::Note(then(client, |c| c.memory_note(&body))));
 }
 
@@ -309,6 +327,8 @@ pub fn delete_note(s: &mut State, old: String) {
     let rel = document.rel.clone();
     let body = serde_json::json!({"op":"delete","rel":rel,"old":old});
     s.memory.busy = true;
+    s.memory.toast = "Memory note deleted.".into();
+    s.memory.pending_op = "delete".into();
     spawn(s, move |client| Reply::Note(then(client, |c| c.memory_note(&body))));
 }
 
@@ -317,6 +337,8 @@ pub fn add_note(s: &mut State) {
     let mut body = serde_json::json!({"op":"add","scope":adding.scope,"chapter":adding.chapter.text.trim(),"section":adding.section.text.trim(),"text":adding.text.text.trim()});
     if adding.scope == "project" { body["project"] = serde_json::json!(adding.project); }
     s.memory.busy = true;
+    s.memory.toast = "Memory note added.".into();
+    s.memory.pending_op = "add".into();
     spawn(s, move |client| Reply::Note(then(client, |c| c.memory_note(&body))));
 }
 
@@ -467,9 +489,46 @@ fn reader(s: &State, narrow: bool) -> El {
             let mut rows = col().w_full().gap(6.0);
             for (row_index, line) in section.rows.iter().enumerate() {
                 let note = line.note.clone().unwrap_or_else(|| line.label.clone());
-                let text = format!("- {note}");
-                rows = rows.child(row().key(format!("memory-note-{index}-{row_index}")).w_full().gap(8.0).items_start()
-                    .child(col().w_full().grow(1.0).min_w(0.0).child(markdown(s, format!("memory-note-md-{index}-{row_index}"), &text))));
+                let key = format!("memory-note-{index}-{row_index}");
+                let editing = s.memory.editing.as_ref().is_some_and(|edit| edit.rel == *rel && edit.section == section.heading && edit.old == note);
+                if editing {
+                    let edit = s.memory.editing.as_ref().expect("checked above");
+                    let key_input = format!("memory-edit-{index}-{row_index}");
+                    let field = TextInput::new(&edit.text).plain().label(format!("Edit note {}", line.label)).width(None).placeholder("Note text").read_only(s.memory.busy)
+                        .on_edit(|s: &mut State| &mut s.memory.editing.as_mut().expect("edit field").text)
+                        .on_key(|s: &mut State, event: &rune::KeyEvent, _tx: &mut rune::Tx| {
+                            match event.key {
+                                rune::Key::Enter => { save_edit(s); true }
+                                rune::Key::Escape => { s.memory.editing = None; true }
+                                _ => false,
+                            }
+                        })
+                        .build(&s.kit).key(key_input);
+                    let mut block = col().key(format!("{key}-edit")).w_full().gap(6.0)
+                        .child(row().w_full().h(34.0).px(10.0).center_y().radius(8.0).fill(t.bg).border(1.0, t.hairline_strong()).child(field))
+                        .child(row().w_full().gap(6.0).center_y().child(el().grow(1.0))
+                            .child(small_button(s, &format!("memory-edit-cancel-{index}-{row_index}"), "Cancel", s.memory.busy, |s: &mut State| s.memory.editing = None))
+                            .child(small_button(s, &format!("memory-edit-save-{index}-{row_index}"), "Save", s.memory.busy || edit.text.text.trim().is_empty(), save_edit)));
+                    if let Some(error) = &edit.error {
+                        block = block.child(text(error.clone()).font(theme::small()).color(t.danger).wrap().key(format!("memory-edit-error-{index}-{row_index}")));
+                    }
+                    rows = rows.child(block);
+                } else {
+                    let text = format!("- {note}");
+                    let rel_for_edit = rel.clone();
+                    let heading_for_edit = section.heading.clone();
+                    let edit_key = format!("memory-edit-button-{index}-{row_index}");
+                    let delete_key = format!("memory-delete-{index}-{row_index}");
+                    let delete_note_text = note.clone();
+                    let note_label = line.label.clone();
+                    rows = rows.child(row().key(format!("{key}")).w_full().gap(8.0).items_start()
+                        .child(col().w_full().grow(1.0).min_w(0.0).child(markdown(s, format!("memory-note-md-{index}-{row_index}"), &text)))
+                        .child(small_button(s, &edit_key, "Edit", s.memory.busy, move |s: &mut State| {
+                            s.memory.adding = None;
+                            s.memory.editing = Some(EditState { rel: rel_for_edit.clone(), section: heading_for_edit.clone(), old: note.clone(), text: TextEdit::new(&note), error: None });
+                        }).label(format!("Edit note {}", note_label)))
+                        .child(small_button(s, &delete_key, "Delete", s.memory.busy, move |s: &mut State| delete_note(s, delete_note_text.clone())).label(format!("Delete note {}", note_label))));
+                }
             }
             rows
         }));
@@ -481,20 +540,95 @@ fn reader(s: &State, narrow: bool) -> El {
     body
 }
 
+fn add_form(s: &State) -> Option<El> {
+    let adding = s.memory.adding.as_ref()?;
+    let t = &s.theme;
+    let mut form = col().key("memory-note-form").w_full().px(12.0).py(12.0).gap(8.0).radius(10.0).fill(t.hover()).border(1.0, t.hairline())
+        .child(text("Add note").font(theme::body_medium_13()).color(t.text));
+    let scopes: Vec<&str> = if s.memory.project.is_empty() { vec!["You"] } else { vec!["You", "This project"] };
+    let chosen = usize::from(adding.scope == "project" && !s.memory.project.is_empty());
+    let scope_pick = crate::settings_ui::segmented(t, "memory-note-scope", &scopes, chosen, |s: &mut State, index| {
+        if let Some(adding) = &mut s.memory.adding {
+            adding.scope = if index == 1 { "project".into() } else { "user".into() };
+            adding.project = s.memory.project.clone();
+            adding.chapter = TextEdit::new("notes");
+        }
+    });
+    let chapter = TextInput::new(&adding.chapter).plain().label("Note chapter".to_string()).width(None).placeholder("notes")
+        .on_edit(|s: &mut State| &mut s.memory.adding.as_mut().expect("add form").chapter).build(&s.kit).key("memory-note-chapter");
+    let section = TextInput::new(&adding.section).plain().label("Note section".to_string()).width(None).placeholder("Notes")
+        .on_edit(|s: &mut State| &mut s.memory.adding.as_mut().expect("add form").section).build(&s.kit).key("memory-note-section");
+    let text_area = rune_kit::TextArea::new(&adding.text).plain().label("Note text".to_string()).width(None).rows(5).placeholder("A useful fact, not a credential")
+        .on_edit(|s: &mut State| &mut s.memory.adding.as_mut().expect("add form").text).build(&s.kit).key("memory-note-text");
+    let field = |key: &str, label: &str, control: El| col().key(key.to_string()).w_full().gap(4.0).child(text(label.to_string()).font(theme::label()).color(t.muted)).child(control);
+    form = form.child(row().w_full().gap(8.0).items_start()
+        .child(col().key("memory-note-scope-row").gap(4.0).child(text("Note scope").font(theme::label()).color(t.muted)).child(scope_pick))
+        .child(field("memory-note-chapter-row", "Chapter", chapter).grow(1.0).min_w(0.0))
+        .child(field("memory-note-section-row", "Section", section).grow(1.0).min_w(0.0)))
+        .child(field("memory-note-text-row", "Note text", text_area));
+    if let Some(error) = &adding.error {
+        form = form.child(text(error.clone()).font(theme::small()).color(t.danger).wrap().key("memory-note-error"));
+    }
+    let save_disabled = s.memory.busy || adding.chapter.text.trim().is_empty() || adding.text.text.trim().is_empty();
+    form = form.child(row().w_full().gap(6.0).center_y().child(el().grow(1.0))
+        .child(small_button(s, "memory-note-cancel", "Cancel", false, |s: &mut State| s.memory.adding = None))
+        .child(small_button(s, "memory-note-save", "Save note", save_disabled, add_note)));
+    Some(form)
+}
+
+fn changes_fold(s: &State) -> El {
+    let t = &s.theme;
+    let key = "memory-changes";
+    let open = s.is_open(key);
+    let count = s.memory.changes_order.len();
+    let head = row().key(format!("{key}-head")).w_full().px(10.0).py(6.0).gap(8.0).center_y().role("button").label("Recent changes".to_string()).expanded(open).focusable(true).hover(t.hover())
+        .on_press({ let k = key.to_string(); move |s: &mut State, tx: &mut rune::Tx| { let was = s.is_open(&k); s.toggle(&k); if s.is_open(&k) != was { crate::fold_give::start(s, &k, !was, tx); } } })
+        .child(crate::chat_ui::fold_chevron(s, key, open, true))
+        .child(text("Recent changes".to_string()).font(theme::label()).color(t.text_2))
+        .child(el().grow(1.0))
+        .child(text(count_words(count, "change")).font(theme::label()).color(t.muted));
+    let mut fold = col().key(key.to_string()).w_full().growth(crate::fold_give::growth(s)).fold_glide(crate::fold_give::spring(s, open)).child(head);
+    fold = fold.child(crate::chat_ui::fold_body(s, key, open, None, || {
+        let mut list = col().key("memory-change-list").w_full().gap(4.0);
+        if s.memory.changes_order.is_empty() { list = list.child(text("No changes yet.").font(theme::small()).color(t.muted)); }
+        for id in &s.memory.changes_order {
+            let Some(change) = s.memory.changes.get(id) else { continue };
+            let words = awui_view::memory_view::memory_change_words(change);
+            let mut line = row().key(format!("memory-change-{id}")).w_full().gap(8.0).center_y()
+                .child(text(words.clone()).font(theme::small()).color(t.text_2).wrap().grow(1.0).min_w(0.0));
+            if change.undone {
+                line = line.child(text("Undone".to_string()).font(theme::label()).color(t.muted));
+            } else {
+                let id = id.clone();
+                line = line.child(small_button(s, &format!("memory-undo-{id}"), "Undo", s.memory.busy, move |s: &mut State| undo_change(s, &id)).label(format!("Undo {words}")));
+            }
+            list = list.child(line);
+        }
+        list
+    }));
+    fold
+}
+
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let width = 980.0;
     let narrow = window.0 < 700.0;
     let list = chapters(s);
     let layout = if narrow {
-        if s.memory.selected.is_some() { reader(s, true) } else { col().key("memory-layout").w_full().child(list) }
+        if s.memory.selected.is_some() {
+            col().key("memory-layout").w_full().gap(10.0).child(reader(s, true)).children(add_form(s))
+        } else {
+            col().key("memory-layout").w_full().gap(10.0).child(list).children(add_form(s))
+        }
     } else {
         let selected = s.memory.selected.is_some();
         let mut columns = row().key("memory-layout").w_full().gap(14.0).items_start();
-        if !selected || !narrow { columns = columns.child(col().key("memory-index-column").w(260.0).min_w(0.0).child(list)); }
-        columns = columns.child(reader(s, false));
+        if selected { columns = columns.child(col().key("memory-index-column").w(260.0).min_w(0.0).child(list)); }
+        let mut right = col().key("memory-reader-column").grow(1.0).min_w(0.0).gap(10.0).child(reader(s, false));
+        if let Some(form) = add_form(s) { right = right.child(form); }
+        columns = columns.child(right);
         columns
     };
-    let body = col().key("memory-body").w_full().px(18.0).pt(12.0).pb(18.0).gap(10.0).child(toolbar(s)).child(layout);
+    let body = col().key("memory-body").w_full().px(18.0).pt(12.0).pb(18.0).gap(10.0).child(toolbar(s)).child(layout).child(changes_fold(s));
     crate::dialog::shell(s, "memory", "Memory", width, window, |s: &mut State| s.memory.open = false, body)
 }
 
