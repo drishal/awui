@@ -621,7 +621,8 @@ describe("awui's tools in an OpenCode chat", () => {
   it("puts its deny and allow back in front of an allow the agent appends later", async () => {
     const { chat, live } = await openChat(undefined, tokens(1));
     await chat.send("alwaysallow please", "normal");
-    await until(() => (fakeState().sessions[live.nativeId as string]?.permissions?.length ?? 0) === 4);
+    // The rule lands before the turn ends, and a busy chat refuses a normal send.
+    await until(() => chat.status === "idle" && (fakeState().sessions[live.nativeId as string]?.permissions?.length ?? 0) === 4);
     await chat.send("hello", "normal");
     await until(() => chat.status === "idle" && answered(chat, "Echo: hello"));
     const [render, orchestrate] = toolsOf(1);
