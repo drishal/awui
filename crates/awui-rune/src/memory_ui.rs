@@ -420,9 +420,81 @@ fn chapters(s: &State) -> El {
     out
 }
 
+fn markdown(s: &State, key: String, source: &str) -> El {
+    crate::markdown_ui::configure(rune_kit::Markdown::new(source)).selectable(true).build(&s.kit).key(key)
+}
+
+fn section_open(s: &State, key: &str) -> bool {
+    let heading = key.strip_prefix("memory-section-").unwrap_or(key);
+    s.memory.open_sections.contains(heading)
+}
+
+fn reader(s: &State, narrow: bool) -> El {
+    let t = &s.theme;
+    let Some(rel) = &s.memory.selected else {
+        return col().key("memory-reader-empty").w_full().grow(1.0).gap(6.0).center().py(24.0)
+            .child(text("Choose a chapter to read it here.").font(theme::small()).color(t.text_2))
+            .child(text("Search from 2 characters. A hit opens its section.").font(theme::label()).color(t.muted));
+    };
+    let title = s.memory.selected_title.clone();
+    let mut head = row().key("memory-reader-head").w_full().gap(8.0).center_y();
+    if narrow {
+        head = head.child(small_button(s, "memory-back", "All chapters", false, |s: &mut State| { s.memory.selected = None; s.memory.document = None; s.memory.sections.clear(); }));
+    } else {
+        head = head.child(small_button(s, "memory-back", "All chapters", false, |s: &mut State| { s.memory.selected = None; s.memory.document = None; s.memory.sections.clear(); }));
+    }
+    head = head.child(text(title).font(theme::body_medium_13()).color(t.text).truncate().grow(1.0).min_w(0.0));
+    let mut body = col().key("memory-reader").w_full().grow(1.0).min_w(0.0).gap(8.0).child(head);
+    if let Some(error) = &s.memory.document_error {
+        body = body.child(text(error.clone()).font(theme::small()).color(t.danger).wrap());
+    } else if s.memory.document.is_none() && s.memory.adding.is_none() {
+        body = body.child(text("Loading chapter…").font(theme::small()).color(t.muted));
+    }
+    for (index, section) in s.memory.sections.iter().enumerate() {
+        let key = format!("memory-section-{}-{index}", rel);
+        let open = s.memory.open_sections.contains(&section.heading);
+        let note_count = count_words(section.rows.len(), "note");
+        let section_head = row().key(format!("{key}-head")).w_full().px(10.0).py(6.0).gap(6.0).center_y().role("button").label(section.heading.clone()).expanded(open).focusable(true).hover(t.hover())
+            .on_press({ let key = key.clone(); let heading = section.heading.clone(); move |s: &mut State, tx: &mut rune::Tx| { let was = s.memory.open_sections.contains(&heading); if was { s.memory.open_sections.remove(&heading); } else { s.memory.open_sections.insert(heading.clone()); } if was != s.memory.open_sections.contains(&heading) { crate::fold_give::start(s, &key, !was, tx); } } })
+            .child(crate::chat_ui::fold_chevron(s, &key, open, true))
+            .child(text(section.heading.clone()).font(theme::body_medium_13()).color(t.text).truncate().grow(1.0).min_w(0.0))
+            .child(text(if section.rows.is_empty() { String::new() } else { note_count }).font(theme::label()).color(t.muted));
+        let mut fold = col().key(key.clone()).w_full().growth(crate::fold_give::growth(s)).fold_glide(crate::fold_give::spring(s, open)).child(section_head);
+        let section_heading = section.heading.clone();
+        fold = fold.child(crate::chat_ui::fold_body(s, &key, open, None, || {
+            let section = s.memory.sections.iter().find(|candidate| candidate.heading == section_heading).cloned().unwrap_or_default();
+            if section.rows.is_empty() { return markdown(s, format!("memory-doc-{index}"), &section.text); }
+            let mut rows = col().w_full().gap(6.0);
+            for (row_index, line) in section.rows.iter().enumerate() {
+                let note = line.note.clone().unwrap_or_else(|| line.label.clone());
+                let text = format!("- {note}");
+                rows = rows.child(row().key(format!("memory-note-{index}-{row_index}")).w_full().gap(8.0).items_start()
+                    .child(col().w_full().grow(1.0).min_w(0.0).child(markdown(s, format!("memory-note-md-{index}-{row_index}"), &text))));
+            }
+            rows
+        }));
+        body = body.child(fold);
+    }
+    if s.memory.document.is_some() && s.memory.sections.is_empty() {
+        body = body.child(markdown(s, format!("memory-doc-{rel}"), &s.memory.document.as_ref().map(|d| d.text.as_str()).unwrap_or("")));
+    }
+    body
+}
+
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let width = 980.0;
-    let body = col().key("memory-body").w_full().px(18.0).pt(12.0).pb(18.0).gap(10.0).child(toolbar(s)).child(chapters(s));
+    let narrow = window.0 < 700.0;
+    let list = chapters(s);
+    let layout = if narrow {
+        if s.memory.selected.is_some() { reader(s, true) } else { col().key("memory-layout").w_full().child(list) }
+    } else {
+        let selected = s.memory.selected.is_some();
+        let mut columns = row().key("memory-layout").w_full().gap(14.0).items_start();
+        if !selected || !narrow { columns = columns.child(col().key("memory-index-column").w(260.0).min_w(0.0).child(list)); }
+        columns = columns.child(reader(s, false));
+        columns
+    };
+    let body = col().key("memory-body").w_full().px(18.0).pt(12.0).pb(18.0).gap(10.0).child(toolbar(s)).child(layout);
     crate::dialog::shell(s, "memory", "Memory", width, window, |s: &mut State| s.memory.open = false, body)
 }
 
