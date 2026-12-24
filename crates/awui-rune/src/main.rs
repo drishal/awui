@@ -3936,9 +3936,11 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.tab_lifecycle.drain(s.session.as_ref().map(|session| tab_state::canonical(session)).as_deref());
+    let mut session_changed = applied_native_offset;
     if let Some(session) = &mut s.session {
         if performance::drain(session) {
             changed = true;
+            session_changed = true;
             s.tab_lifecycle.sync_current(session);
             s.sync_tab_projection();
         }
@@ -3950,9 +3952,12 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     if s.remote.loading { tx.wake_after(Duration::from_millis(30)); }
     changed |= remote_ui::observe(s, wall_ms());
-    changed |= s.receive_queue();
+    if s.receive_queue() { changed = true; session_changed = true; }
     if s.queue_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
-    if changed && s.session.is_some() {
+    // Refold only when the record changed or a pending rotation's validity depends on the fold.
+    let rotation_busy = s.rotation.as_ref().is_some_and(|pending| s.session.as_ref().is_none_or(|session| pending.chat_id != session.chat_id || session.busy()));
+    let fold_stale = s.rotation.is_some() || s.session.as_ref().is_some_and(|session| session.busy() != s.working);
+    if changed && s.session.is_some() && (session_changed || rotation_busy || fold_stale) {
         s.apply_stream(tx);
         // Refresh a source once per live-chat content revision, not on every token delta.
         let chat_id = s.session.as_ref().map(|session| session.chat_id.clone());
