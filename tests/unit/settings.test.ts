@@ -92,6 +92,8 @@ describe("settings", () => {
       voiceProvider: null,
       voiceEndpoint: "",
       voiceModel: "",
+      voiceSpeakModel: "",
+      voiceSpeakVoice: "alloy",
       voiceWhisperModel: "",
       voiceLanguage: "auto",
       voiceShortcutMode: "hold",

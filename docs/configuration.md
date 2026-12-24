@@ -90,6 +90,11 @@ Use **Settings → Voice** on the machine running awui, or edit the optional
   endpoint requires a bearer key. Settings keeps a blank key and clears it
   when you enter a dash. awui stores the key in `config.yml` with mode 0600
   and only shows whether a key is saved.
+- `speak_model` turns on **Read aloud** on finished answers. With
+  `provider: openai-compatible`, `endpoint` and a `speak_model` set, awui POSTs
+  JSON `{model, voice, input, response_format: "mp3"}` to
+  `{endpoint}/audio/speech` and plays the audio. `speak_voice` defaults to
+  `alloy`. Leave `speak_model` empty to turn reading aloud off.
 - `provider: whisper-cli` needs `whisper_model` set to an absolute path to an
   installed model. The server finds `whisper-cli` and `ffmpeg` on its PATH.
   It converts audio to PCM in memory and passes it to Whisper over stdin.

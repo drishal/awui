@@ -211,6 +211,8 @@ const voiceSchema = z.object({
   provider: z.enum(VOICE_PROVIDERS).optional(),
   endpoint: voiceEndpointSchema.optional(),
   model: z.string().trim().max(128).optional(),
+  speak_model: z.string().trim().max(128).optional(),
+  speak_voice: z.string().trim().max(128).optional(),
   whisper_model: z.string().trim().max(4096).optional(),
   language: voiceLanguageSchema.optional(),
   shortcut_mode: z.enum(VOICE_MODES).optional(),

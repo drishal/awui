@@ -337,6 +337,8 @@ herdr: true
 #   provider: openai-compatible    # openai-compatible or whisper-cli
 #   endpoint: https://api.openai.com/v1
 #   model: whisper-1
+#   speak_model: tts-1             # Optional. Set to turn "Read aloud" on.
+#   speak_voice: alloy             # Optional. Defaults to alloy.
 #   api_key: ""                   # Optional. Stored server-side in config.yml.
 #   # whisper_model: /absolute/path/to/ggml-base.bin  # whisper-cli and ffmpeg must be on PATH
 #   shortcut_mode: hold           # hold or toggle

@@ -1,4 +1,4 @@
-import { transcribeVoice, voiceModeOf, voiceQuery } from "./voice.js";
+import { speak, speaks, transcribeVoice, voiceModeOf, voiceQuery } from "./voice.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, promises as fsp, readFileSync } from "node:fs";
 import path from "node:path";
@@ -12,6 +12,7 @@ import { bootHtml, bootThemeOf, compressedStatic, embeddedHandler, setStaticHead
 import {
   answerSchema,
   VOICE_MAX_BYTES,
+  speakVoiceSchema,
   workerPlanSaveSchema,
   workerPlanConfirmSchema,
   botCreateSchema,
@@ -1016,6 +1017,7 @@ export async function createApp(deps: AppDeps) {
           "img-src": ["'self'", "data:"],
           "font-src": ["'self'"],
           "connect-src": ["'self'"],
+          "media-src": ["'self'", "blob:"],
           "object-src": ["'none'"],
           "base-uri": ["'none'"],
           "form-action": ["'self'"],
@@ -1514,6 +1516,21 @@ export async function createApp(deps: AppDeps) {
     return (req.method === "POST" && /^\/(?:chats|rooms)\/[^/]+\/messages$/.test(req.path) ? messageJson : textJson)(req, res, next);
   });
 
+  app.post("/api/voice/speak", requireGrant("chat.write"), async (req, res) => {
+    const { text } = body(speakVoiceSchema, req);
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    res.once("close", abort);
+    try {
+      const { audio, type } = await speak(voiceConfig(), text, controller.signal);
+      res.setHeader("Content-Type", type);
+      res.setHeader("Cache-Control", "no-store");
+      res.send(audio);
+    } finally {
+      res.off("close", abort);
+    }
+  });
+
   // A retried request whose answer was lost (a phone on a train) must not run twice: an
   // `Idempotency-Key` on a mutating call replays the first answer (idempotency.ts). It comes
   // after the body parsers, since the body it hashes is the parsed one, and it belongs to the
@@ -1589,6 +1606,7 @@ export async function createApp(deps: AppDeps) {
       pairing: { urls: deps.pairingUrls },
       limits: { maxMessageChars: MAX_MESSAGE_CHARS },
       voiceMode: voiceModeOf(voiceConfig()),
+      ...(speaks(voiceConfig()) ? { voiceSpeak: true as const } : {}),
       // What an older terminal client may rely on: `/btw` and `/side` exist here.
       features: { sideChats: true },
     };
