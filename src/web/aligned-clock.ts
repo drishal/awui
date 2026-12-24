@@ -13,6 +13,11 @@ export function nextAlignedDelay(now: number, periodMs: number): number {
   return remainder === 0 ? periodMs : periodMs - remainder;
 }
 
+/** The same timer inverted: ticks only while the page is hidden, and once when it goes hidden. */
+export function hiddenAlignedTimer(deps: AlignedTimer = browserAlignedTimer()): AlignedTimer {
+  return { ...deps, visible: () => !deps.visible() };
+}
+
 export function browserAlignedTimer(): AlignedTimer {
   return {
     set: (callback, delay) => window.setTimeout(callback, delay),
