@@ -4304,7 +4304,7 @@ export async function createApp(deps: AppDeps) {
     // A prompt from another tab, a manual timer or a handoff takes precedence while discovery is pending.
     if (currentLimit(chat)?.id !== stop.id || chat.continueAt !== null || handingOff.has(chat.chatId)) return;
     if (!offer) {
-      waitForReset(chat, stop);
+      if (settings.on_limit !== "ask") waitForReset(chat, stop);
     } else if (settings.on_limit === "ask") {
       offers.set(chat, offer);
       chat.fallbackNotice(offerId(stop), "Usage limit reached", { target: offer.target, resetsAt: resetTime(stop) });
