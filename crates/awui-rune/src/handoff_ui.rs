@@ -5,8 +5,8 @@ use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 use crate::{State, dialog};
 use crate::theme::{self, Theme};
 
-/// The destination choice's hint: where the chat stays, and what a linked one needs.
-const CONTINUE_HERE_HINT: &str = ", where this chat is now.";
+/// The destination choice's hint: where the chat goes, and what a linked one needs.
+const CONTINUE_HERE_HINT: &str = ", in this chat's project.";
 const CONTINUE_REMOTE_HINT: &str = "A linked computer picks the repository.";
 
 /// `Handoff` derives `Default` by hand: its `TextEdit` fields need real editors, not `Default::default()`.
@@ -28,11 +28,12 @@ impl Default for Handoff {
             at: 0.0,
             late: false,
             error: None,
+            linked: false,
             computer: None,
             computers: Vec::new(),
             computers_read: false,
             remote_folders: Vec::new(),
-            remote_harness: String::new(),
+            remote_harnesses: None,
             target_repo: TextEdit::default(),
         }
     }
@@ -54,19 +55,31 @@ pub struct Handoff {
     pub at: f64,
     pub late: bool,
     pub error: Option<String>,
-    /// The destination: on this computer, or one linked one by id (its folders and harnesses read once).
+    /// Whether "Continue on…" is chosen; the computer rides separately, so the choice survives an unread list.
+    pub linked: bool,
+    /// The linked computer by id (its folders and harnesses are read once).
     pub computer: Option<String>,
     pub computers: Vec<awui_api::Computer>,
     pub computers_read: bool,
     pub remote_folders: Vec<awui_api::RemoteProject>,
-    pub remote_harness: String,
+    /// The harnesses that computer can start, or None until its catalogue is read.
+    pub remote_harnesses: Option<Vec<String>>,
     pub target_repo: TextEdit,
 }
 impl Handoff {
-    /// The continue-on body: a copy goes whole, a summary rides with the writer pick, and the harness the
-    /// target runs it on rides along when one was chosen from its catalogue.
+    /// The continue-on body: a copy goes whole, a summary rides with the writer pick, and the harness that
+    /// was picked runs it there.
     pub fn continue_body(&self, prompt: Option<&str>) -> serde_json::Value {
-        awui_view::handoff::continue_request_body_for(&self.options(), self.target_repo.text.as_str(), prompt, Some(self.remote_harness.as_str()))
+        awui_view::handoff::continue_request_body_for(&self.options(), self.target_repo.text.as_str(), prompt, self.target.as_ref().map(|target| target.id.as_str()))
+    }
+
+    /// The chat's own harness was picked: this computer already runs it, so only a linked one is offered.
+    pub fn own(&self) -> bool { self.target.as_ref().is_some_and(|target| target.id == self.source.harness_id) }
+
+    /// The picked harness is not on the chosen computer: said, never swapped for another one.
+    pub fn missing(&self) -> Option<String> {
+        let (target, there, known) = (self.target.as_ref()?, self.destination()?, self.remote_harnesses.as_ref()?);
+        (self.linked && !known.contains(&target.id)).then(|| awui_view::handoff::continue_harness_missing(&target.display_name, awui_view::computers::shown_name(there)))
     }
 
     /// The linked computer the dialog would transfer to, by the chosen id.
@@ -106,7 +119,15 @@ pub fn target_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let t = &s.theme;
     let own = s.session.as_ref().and_then(|session| session.value["harnessId"].as_str()).unwrap_or("");
     let mut body = col().w_full().px(20.0).py(16.0).gap(8.0)
-        .child(text("Continue this conversation in another harness.").font(theme::small()).color(t.muted).wrap());
+        .child(text("Continue this conversation in another harness, or on another computer.").font(theme::small()).color(t.muted).wrap());
+    // The chat's own harness can only take it to another computer.
+    if let Some(harness) = s.harnesses.iter().find(|harness| harness.id == own) {
+        let id = harness.id.clone();
+        body = body.child(dialog::choice(s, "handoff-target-own".into(), &harness.display_name, awui_view::handoff::CONTINUE_ELSEWHERE, false, false, move |s: &mut State| {
+            s.handoff.choosing_target = false;
+            s.open_handoff(id.clone());
+        }));
+    }
     for (i, harness) in s.harnesses.iter().filter(|harness| harness.id != own && !harness.capabilities.web_only).enumerate() {
         let target = harness.clone();
         body = body.child(dialog::choice(s, format!("handoff-target-{i}"), &harness.display_name, if harness.available { "Continue here" } else { harness.reason.as_deref().unwrap_or("Not available") }, false, !harness.available, move |s: &mut State| {
@@ -125,17 +146,18 @@ pub fn handoff_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let target = s.handoff.target.as_ref()?;
     let name = target.display_name.clone();
     let t = &s.theme;
-    let remote = s.handoff.computer.is_some();
+    let remote = s.handoff.linked;
+    let own = s.handoff.own();
     let mut form = col().key("handoff-form").w_full().px(20.0).py(16.0).gap(12.0)
-        .child(text(format!("Continue this conversation in {name}. Only Hand off changes it.")).font(theme::small()).color(t.muted).wrap());
-    form = form.child(text("Destination".to_uppercase()).key("handoff-destination-label").font(theme::label()).color(t.muted));
+        .child(text(if own { format!("Continue this conversation in {name} on a linked computer. Only {} changes it.", awui_view::handoff::CONTINUE_DESTINATION) } else { format!("Continue this conversation in {name}. Only Hand off changes it.") }).font(theme::small()).color(t.muted).wrap());
+    form = form.child(label(t, "Destination").key("handoff-destination-label"));
     // Where it continues: on this computer, or a linked one (its repository is named below).
     let here_hint = format!("{name}{CONTINUE_HERE_HINT}");
-    form = form.child(dialog::choice(s, "handoff-here".into(), awui_view::handoff::CONTINUE_THIS_HARNESS, &here_hint, !remote, false, |s: &mut State| s.handoff.computer = None));
+    if !own { form = form.child(dialog::choice(s, "handoff-here".into(), awui_view::handoff::CONTINUE_THIS_HARNESS, &here_hint, !remote, false, |s: &mut State| s.handoff.linked = false)); }
     let remote_hint = if !s.handoff.computers_read { "Reading the linked computers…".to_string() }
         else if s.handoff.computers.is_empty() { "No linked computer yet. Link one in Settings → Computers.".to_string() }
         else { CONTINUE_REMOTE_HINT.to_string() };
-    form = form.child(dialog::choice(s, "handoff-remote".into(), awui_view::handoff::CONTINUE_DESTINATION, &remote_hint, remote, s.handoff.computers_read && continue_destination(&s.handoff.computers).is_none(), |s: &mut State| s.open_continue_destinations()));
+    form = form.child(dialog::choice(s, "handoff-remote".into(), awui_view::handoff::CONTINUE_DESTINATION, &remote_hint, remote, !s.handoff.computers_read || continue_destination(&s.handoff.computers).is_none(), |s: &mut State| s.open_continue_destinations()));
     if remote {
         let mut revealed = col().w_full().gap(8.0).key("handoff-repository");
         // One linked computer by name; a refused one is listed with its reason and cannot be picked.
@@ -147,6 +169,7 @@ pub fn handoff_dialog(s: &State, window: (f32, f32)) -> Option<El> {
                 s.read_continue_catalog();
             }));
         }
+        revealed = revealed.child(label(t, "Repository"));
         let repo = TextInput::new(&s.handoff.target_repo).plain().label("Repository on the linked computer").width(None).height(36.0).placeholder("/home/you/project").on_edit(|s: &mut State| &mut s.handoff.target_repo).build(&s.kit).key("handoff-repo-input");
         revealed = revealed.child(row().key("handoff-repo-row").w_full().h(36.0).px(10.0).radius(8.0).center_y().fill(t.hover()).border(1.0, t.hairline()).child(repo));
         form = form.child(revealed);
@@ -158,19 +181,21 @@ pub fn handoff_dialog(s: &State, window: (f32, f32)) -> Option<El> {
             .child(text(model.to_string()).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0))
             .child(crate::ui::icon("handoff-model-arrow", crate::ui::icons::CHEVRON_RIGHT, 12.0, t.muted)));
     }
+    form = form.child(label(t, "How"));
     let copied = s.handoff.how == "copy";
     let capable = awui_view::handoff::can_copy(&serde_json::to_value(target).unwrap_or_default());
     form = form.child(dialog::choice(s, "handoff-copy".into(), awui_view::handoff::HANDOFF_LABELS[0].1, awui_view::handoff::HANDOFF_HINTS[0].1, copied, !capable, |s: &mut State| s.handoff.how = "copy".into()));
     form = form.child(dialog::choice(s, "handoff-summary".into(), awui_view::handoff::HANDOFF_LABELS[1].1, awui_view::handoff::HANDOFF_HINTS[1].1, !copied, false, |s: &mut State| s.handoff.how = "summary".into()));
     let writer = writer_state(s);
     if !copied {
-        form = form.child(dialog::choice(s, "handoff-written".into(), awui_view::handoff::HANDOFF_LABELS[2].1, &writer.1, s.handoff.written && !remote, writer.0.is_none() || remote, |s: &mut State| { s.handoff.written = !s.handoff.written; s.prefs.set_flag("handoffWrite", s.handoff.written); }));
+        form = form.child(dialog::choice(s, "handoff-written".into(), awui_view::handoff::HANDOFF_LABELS[2].1, &writer.1, s.handoff.written, writer.0.is_none(), |s: &mut State| { s.handoff.written = !s.handoff.written; s.prefs.set_flag("handoffWrite", s.handoff.written); }));
     }
     if !s.draft.text.trim().is_empty() { form = form.child(note(t, "Your draft goes with it as the first request.")); }
     if s.working { form = form.child(note(t, "This stops the current run. Open questions are cancelled.")); }
     if let Some(error) = &s.handoff.error { form = form.child(text(error.clone()).font(theme::small()).color(t.danger).wrap()); }
     if s.handoff.late { form = form.child(note(t, awui_view::handoff::HANDOFF_TOO_LATE)); }
-    let writing = s.handoff.busy && s.handoff.written && !remote;
+    if let Some(missing) = s.handoff.missing() { form = form.child(note(t, &missing)); }
+    let writing = s.handoff.busy && !copied && s.handoff.written && !remote;
     let submit = if s.handoff.busy {
         if remote { awui_view::handoff::CONTINUE_BUSY.into() }
         else if writing { awui_view::handoff::handoff_writing((s.now - s.handoff.at) * 1000.0) }
@@ -190,10 +215,10 @@ pub fn handoff_dialog(s: &State, window: (f32, f32)) -> Option<El> {
         }).build(&s.kit).key("handoff-stop")));
     }
     // A remote transfer needs a repository to land in; a local handoff needs a writer when one is asked for.
-    let remote_ready = !remote || s.handoff.destination().is_some_and(|d| awui_view::handoff::continue_destinations(std::slice::from_ref(d))[0].blocked.is_none()) && !s.handoff.target_repo.text.trim().is_empty();
-    let enabled = !s.handoff.busy && s.base.is_some() && remote_ready && awui_view::handoff::handoff_blocked(s.handoff.source.has_session, s.handoff.source.turns, !s.draft.text.trim().is_empty()).is_none() && (!s.handoff.written || remote || writer.0.is_some());
+    let remote_ready = !remote || s.handoff.missing().is_none() && s.handoff.destination().is_some_and(|d| awui_view::handoff::continue_destinations(std::slice::from_ref(d))[0].blocked.is_none()) && !s.handoff.target_repo.text.trim().is_empty();
+    let enabled = !s.handoff.busy && s.base.is_some() && remote_ready && awui_view::handoff::handoff_blocked(s.handoff.source.has_session, s.handoff.source.turns, !s.draft.text.trim().is_empty()).is_none() && (copied || !s.handoff.written || writer.0.is_some());
     form = form.child(dialog::foot(s, close_handoff, submit, enabled, |s: &mut State| s.start_handoff()));
-    Some(dialog::shell(s, "handoff", &format!("Hand off to {name}"), 560.0, window, close_handoff, form))
+    Some(dialog::shell(s, "handoff", &if own { awui_view::handoff::CONTINUE_ELSEWHERE.to_string() } else { format!("Hand off to {name}") }, 560.0, window, close_handoff, form))
 }
 
 pub fn handover_dialog(s: &State, window: (f32, f32)) -> Option<El> {
@@ -237,6 +262,7 @@ fn continue_destination(computers: &[awui_api::Computer]) -> Option<String> {
     awui_view::handoff::continue_destinations(computers).into_iter().find(|choice| choice.blocked.is_none()).map(|choice| choice.id)
 }
 
+fn label(t: &Theme, words: &str) -> El { text(words.to_uppercase()).font(theme::label()).color(t.muted) }
 fn note(t: &Theme, note: &str) -> El { text(note.to_string()).font(theme::small()).color(t.muted).wrap() }
 fn close_handoff(s: &mut State) { s.handoff.open = false; }
 fn close_handover(s: &mut State) { s.handover.pick = None; }
@@ -248,5 +274,24 @@ mod tests {
     fn written_summary_is_not_a_copy() {
         let state = super::Handoff { how: "summary".into(), written: true, ..Default::default() };
         assert_eq!(state.options(), serde_json::json!({"how":"summary","writer":{}}));
+        // The remembered writer box is hidden under a copy, so it must not turn that copy into a summary.
+        let copy = super::Handoff { how: "copy".into(), written: true, ..Default::default() };
+        assert_eq!(copy.options(), serde_json::json!({"how":"copy"}));
+    }
+
+    #[test]
+    fn a_continue_runs_the_picked_harness_and_says_when_it_is_missing_there() {
+        let mut state = crate::State::new();
+        crate::scene_handoff_continue(&mut state);
+        assert_eq!(state.handoff.continue_body(None)["harness"], "fake-b", "never the source's harness instead");
+        assert!(!state.handoff.own());
+        assert_eq!(state.handoff.missing(), None);
+        state.handoff.remote_harnesses = Some(vec!["fake".into()]);
+        assert!(state.handoff.missing().is_some_and(|words| words.starts_with("Fake B is not available on ")));
+        // The chat's own harness goes to another computer.
+        state.handoff.target = Some(state.harnesses[0].clone());
+        assert!(state.handoff.own());
+        assert_eq!(state.handoff.missing(), None);
+        assert_eq!(state.handoff.continue_body(None)["harness"], "fake");
     }
 }

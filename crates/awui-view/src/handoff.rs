@@ -204,12 +204,17 @@ pub fn handoff_stop_path(chat_id: &str) -> String { format!("/api/chats/{chat_id
 /// The continue-on choice words, the same ones the web's shared continue-on.ts carries.
 pub const CONTINUE_DESTINATION: &str = "Continue on…";
 pub const CONTINUE_THIS_HARNESS: &str = "This computer";
+/// The dialog for the chat's own harness, which can only go to another computer.
+pub const CONTINUE_ELSEWHERE: &str = "Continue on another computer";
 pub const CONTINUE_BUSY: &str = "Continuing on…";
 pub const CONTINUE_GRANT_REASON: &str = "Continue on requires full control with agent access on the linked computer";
 pub const BRING_BACK: &str = "Bring back";
 pub const BRING_BACK_BUSY: &str = "Bringing back…";
 /// The notice action a continued-on source chat carries (`NoticeAction`): its row offers "Bring back".
 pub const BRING_BACK_ACTION: &str = "bring-back";
+
+/// The picked harness cannot start on the chosen computer.
+pub fn continue_harness_missing(harness: &str, computer: &str) -> String { format!("{harness} is not available on {computer}.") }
 
 /// One linked computer the continue-on choice may offer, with why it cannot take the chat.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -238,8 +243,7 @@ pub fn continue_request_body(options: &Value, target_repo: &str, prompt: Option<
     continue_request_body_for(options, target_repo, prompt, None)
 }
 
-/// The same body with the harness the target runs the continued session on (the source harness where it is
-/// available there, else the target's first available one).
+/// The same body with the harness that runs the continued session there.
 pub fn continue_request_body_for(options: &Value, target_repo: &str, prompt: Option<&str>, harness: Option<&str>) -> Value {
     let writer = options.get("writer").filter(|writer| !writer.is_null());
     let how = if writer.is_some() { "summary" } else { options["how"].as_str().unwrap_or("copy") };

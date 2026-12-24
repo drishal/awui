@@ -144,8 +144,8 @@ impl State {
         self.handoff.error = None;
         // A linked destination transfers through the continue route instead: the tree crosses
         // as a verified bundle, the target opens its own session in the resulting worktree.
-        if let Some(computer) = self.handoff.computer.clone() {
-            if !self.handoff_computer_ready() { self.handoff.busy = false; return; }
+        if self.handoff.linked {
+            let Some(computer) = self.handoff.computer.clone().filter(|_| self.handoff_computer_ready()) else { self.handoff.busy = false; return };
             let body = self.handoff.continue_body(Some(&prompt));
             self.ops.spawn(move |out| {
                 let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.continue_on(&source, &computer, &body).map_err(|e| e.to_string()));
@@ -171,20 +171,23 @@ impl State {
     /// A remote transfer may start only when its chosen computer can take the chat and names a repository.
     fn handoff_computer_ready(&self) -> bool {
         self.handoff.destination().is_some_and(|d| awui_view::handoff::continue_destinations(std::slice::from_ref(d))[0].blocked.is_none())
-            && !self.handoff.target_repo.text.as_str().trim().is_empty()
+            && self.handoff.missing().is_none() && !self.handoff.target_repo.text.as_str().trim().is_empty()
     }
 
-    /// "Continue on…": list the linked computers this dialog can offer (read once per open).
+    /// The linked computers this dialog can offer, read each time it opens.
+    fn read_continue_computers(&mut self) {
+        let Some(session) = &self.session else { return };
+        let base = session.base.clone();
+        let source = session.chat_id.clone();
+        self.ops.spawn(move |out| {
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.computers().map_err(|e| e.to_string()));
+            let _ = out.send(Reply::ContinueComputers { source, result });
+        });
+    }
+
+    /// "Continue on…" was chosen.
     pub(crate) fn open_continue_destinations(&mut self) {
-        if !self.handoff.computers_read {
-            let Some(session) = &self.session else { return };
-            let base = session.base.clone();
-            let source = session.chat_id.clone();
-            self.ops.spawn(move |out| {
-                let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.computers().map_err(|e| e.to_string()));
-                let _ = out.send(Reply::ContinueComputers { source, result });
-            });
-        }
+        self.handoff.linked = true;
         // One first allowed computer, so the reveal shows a ready choice.
         if self.handoff.computer.is_none() {
             self.handoff.computer = awui_view::handoff::continue_destinations(&self.handoff.computers).into_iter().find(|choice| choice.blocked.is_none()).map(|choice| choice.id);
@@ -199,13 +202,13 @@ impl State {
         let Some(session) = &self.session else { return };
         let base = session.base.clone();
         let source = session.chat_id.clone();
-        let own = self.handoff.source.harness_id.clone();
         self.handoff_catalog_read_for = Some(computer.clone());
         self.handoff.remote_folders.clear();
+        self.handoff.remote_harnesses = None;
         self.handoff.target_repo.clear();
         self.ops.spawn(move |out| {
             let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.remote_catalog(&computer).map_err(|e| e.to_string()));
-            let _ = out.send(Reply::ContinueCatalog { source, computer, result: result.map(move |catalog| { let _ = &own; catalog }) });
+            let _ = out.send(Reply::ContinueCatalog { source, computer, result });
         });
     }
 
@@ -356,6 +359,12 @@ impl State {
                 let harnesses = serde_json::to_value(&self.harnesses).unwrap_or_default().as_array().cloned().unwrap_or_default();
                 let Some(chat) = self.session.as_ref().map(|s| s.value.clone()) else { return };
                 self.handoff.source = awui_view::handoff::handoff_source(&chat, &harnesses);
+                self.handoff.linked = self.handoff.own();
+                self.handoff.computer = None;
+                self.handoff.computers.clear();
+                self.handoff.computers_read = false;
+                self.handoff_catalog_read_for = None;
+                self.read_continue_computers();
                 self.handoff.models = models.ok().and_then(|value| serde_json::from_value(value["models"].clone()).ok()).unwrap_or_default();
                 let limited = awui_view::handoff::limited_harness_names(&self.handoff.limits);
                 if let awui_view::handoff::WriterPlan::Writer { writer_name, note, .. } = awui_view::handoff::plan_writer(&self.handoff.source, &self.handoff.limits, &target.id, &target.display_name, None, limited.iter().any(|name| name == &target.display_name), &harnesses, true) {
@@ -368,14 +377,11 @@ impl State {
                     Ok(answer) => {
                         self.handoff.computers = answer.computers;
                         self.handoff.computers_read = true;
-                        // Keep or pick one first allowed computer; its catalogue follows.
-                        let allowed = awui_view::handoff::continue_destinations(&self.handoff.computers).into_iter().find(|choice| choice.blocked.is_none()).map(|choice| choice.id);
-                        let changed = self.handoff.computer.as_ref().is_none_or(|current| self.handoff.computers.iter().all(|row| &row.id != current));
-                        if changed || self.handoff.computer.is_none() { self.handoff.computer = allowed.clone(); }
-                        self.handoff_catalog_read_for = None;
-                        self.read_continue_catalog();
+                        // Its catalogue is asked for only once a linked computer is the choice.
+                        if self.handoff.linked { self.open_continue_destinations(); }
                     }
-                    Err(error) => self.handoff.error = Some(error),
+                    // A server without linked computers offers none; the handoff on this computer still works.
+                    Err(_) => self.handoff.computers_read = true,
                 }
             }
             Reply::ContinueCatalog { source, computer, result } => {
@@ -383,10 +389,7 @@ impl State {
                 if self.handoff.computer.as_deref() != Some(computer.as_str()) { return; }
                 match result {
                     Ok(catalog) => {
-                        // The source harness first when the target runs it too; else its first available one.
-                        self.handoff.remote_harness = catalog.harnesses.iter().find(|h| h.id == self.handoff.source.harness_id && h.available).map(|h| h.id.clone())
-                            .or_else(|| catalog.harnesses.iter().find(|h| h.available).map(|h| h.id.clone()))
-                            .unwrap_or_else(|| self.handoff.source.harness_id.clone());
+                        self.handoff.remote_harnesses = Some(catalog.harnesses.into_iter().filter(|h| h.available).map(|h| h.id).collect());
                         if let Some(first) = catalog.folders.first() { self.handoff.target_repo = rune::TextEdit::new(&first.path); }
                         self.handoff.remote_folders = catalog.folders;
                     }
@@ -399,6 +402,7 @@ impl State {
                 match result {
                     Ok(made) => {
                         self.handoff.open = false;
+                        self.handoff.linked = false;
                         self.handoff.computer = None;
                         self.handoff.computers.clear();
                         self.handoff.computers_read = false;
@@ -732,7 +736,7 @@ pub fn endpoint(end: &End) -> String { match end { End::Turn(n) => n.to_string()
 pub fn options(how: &str, model: Option<&str>, written: bool) -> Value {
     let mut value = json!({"how":how});
     if let Some(model) = model { value["model"] = json!(model); }
-    if written { value["writer"] = json!({}); }
+    if written && how == "summary" { value["writer"] = json!({}); }
     value
 }
 
