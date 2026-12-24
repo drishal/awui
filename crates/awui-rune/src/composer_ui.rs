@@ -56,7 +56,7 @@ pub(crate) fn save_draft_now(s: &mut State) {
         return;
     }
     let text = s.draft.text.clone();
-    s.prefs.set_tab_draft(&key, if text.trim().is_empty() { None } else { Some(&text) });
+    s.prefs.type_tab_draft(&key, if text.trim().is_empty() { None } else { Some(&text) });
 }
 
 /// The band above the dock's first card, in points, as the web's `.conversation-wrap::after`: the transcript runs on under
@@ -1754,13 +1754,16 @@ mod tests {
         })));
         s.draft = rune::TextEdit::new("half-written");
         save_draft_now(&mut s);
+        s.prefs.flush();
         assert_eq!(crate::prefs::Prefs::at(path.clone()).tab_draft("chat-1").as_deref(), Some("half-written"), "saved with no capture call");
         // Typing more moves the saved words; a cleared composer forgets them.
         s.draft = rune::TextEdit::new("half-written, continued");
         save_draft_now(&mut s);
+        s.prefs.flush();
         assert_eq!(crate::prefs::Prefs::at(path.clone()).tab_draft("chat-1").as_deref(), Some("half-written, continued"));
         s.draft = rune::TextEdit::new("");
         save_draft_now(&mut s);
+        s.prefs.flush();
         assert_eq!(crate::prefs::Prefs::at(path).tab_draft("chat-1"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
