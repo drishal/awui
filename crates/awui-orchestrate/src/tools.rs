@@ -74,7 +74,7 @@ pub fn orchestration_mcp_tool_names() -> Vec<String> { orch_tools().iter().map(|
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrchCallerKind { Normal, ReadOnlyPermission, ReadOnlyHarness }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OrchToolGroup { Delegation, Threads, Status, PrRead, OutwardWrite, Proposals, Memory }
+pub enum OrchToolGroup { Delegation, Threads, Status, PrRead, OutwardWrite, Proposals, Memory, Web }
 #[derive(Debug, Clone, Copy)]
 pub struct OrchToolGroupInfo { pub id: OrchToolGroup, pub tools: &'static [&'static str], pub dispatcher: &'static [&'static str], pub outward_writes: &'static [&'static str] }
 pub const ORCH_TOOL_GROUPS: &[OrchToolGroupInfo] = &[
@@ -86,6 +86,8 @@ pub const ORCH_TOOL_GROUPS: &[OrchToolGroupInfo] = &[
     OrchToolGroupInfo { id: OrchToolGroup::Proposals, tools: &["request_decision", "memory_propose", "routine_propose"], dispatcher: &["request_decision", "memory_propose", "routine_propose"], outward_writes: &[] },
     // Reads for every caller that has these tools; what changes the book is refused to a read-only one by its action.
     OrchToolGroupInfo { id: OrchToolGroup::Memory, tools: &["memory"], dispatcher: &["memory"], outward_writes: &[] },
+    // Web reads through pi-web-access; listed only while memory.web is on and the harness has the package.
+    OrchToolGroupInfo { id: OrchToolGroup::Web, tools: &["web_search", "fetch_content", "get_search_content"], dispatcher: &["web_search", "fetch_content", "get_search_content"], outward_writes: &[] },
 ];
 pub fn orch_tool_group_of(name: &str) -> Option<&'static OrchToolGroupInfo> { ORCH_TOOL_GROUPS.iter().find(|group| group.tools.contains(&name)) }
 pub fn tool_allowed_for_caller(name: &str, kind: OrchCallerKind) -> bool {
@@ -102,8 +104,14 @@ pub fn known_but_refused_for_caller(name: &str, kind: OrchCallerKind) -> bool {
 pub fn is_read_only_permission_mode(mode: Option<&str>) -> bool {
     mode.is_some_and(|mode| matches!(mode.trim().to_ascii_lowercase().as_str(), "plan" | "read-only" | "read_only" | "read only" | "readonly"))
 }
-/// `memory` is listed only while config.yml turns it on: a tool that can only refuse costs every turn its description.
-pub fn tools_for_caller(kind: OrchCallerKind, memory: bool) -> Vec<OrchTool> { orch_tools().into_iter().filter(|tool| tool_allowed_for_caller(&tool.name, kind) && (memory || tool.name != "memory")).collect() }
+/// `memory` and the `web` group are listed only while config.yml (and the harness's package) allow them: a tool that can only refuse costs every turn its description.
+pub fn tools_for_caller(kind: OrchCallerKind, memory: bool, web: bool) -> Vec<OrchTool> {
+    orch_tools().into_iter().filter(|tool| {
+        tool_allowed_for_caller(&tool.name, kind)
+            && (memory || tool.name != "memory")
+            && (web || !matches!(tool.name.as_str(), "web_search" | "fetch_content" | "get_search_content"))
+    }).collect()
+}
 
 /// `thread_read` accepts the plan's offset/limit while keeping TypeScript's old `before` as an
 /// alias. Limit is a character budget for results, not the older transcript item count.
@@ -672,7 +680,7 @@ mod tests {
         let golden_registrations = expected["tools"].as_array().unwrap().iter().map(|tool| serde_json::json!({"name": tool["name"], "description": tool["description"], "parameters": tool["parameters"], "exposure": "direct"})).collect::<Vec<_>>();
         assert_eq!(serde_json::to_value(golden_registrations).unwrap(), serde_json::to_value(orch_tools().iter().map(OrchTool::registration).collect::<Vec<_>>()).unwrap());
         let tools = orch_tools();
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 26);
         assert!(tools.iter().all(|tool| tool.exposure == EXPOSURE_DIRECT));
         for tool in tools.iter().skip(3) { assert_eq!(tool.exposure, "direct"); assert!(tool.description.starts_with("awui: ")); }
         assert!(tools[0].description.starts_with(&format!("awui: {}", AWUI_FIRST_RULE)));
@@ -680,7 +688,7 @@ mod tests {
         assert!(tools[0].parameters["properties"]["access"]["enum"].as_array().unwrap().contains(&Value::String("read-only".into())));
         for tool in tools.iter().filter(|tool| tool.name == "thread_wait" || tool.name == "request_decision") { assert_eq!(tool.parameters["properties"]["waitMs"]["maximum"], serde_json::json!(25_000)); }
         assert!(instructions().len() < 4_000);
-        for tool in tools.iter().filter(|tool| tool.name != "memory") { assert!(instructions().contains(tool.name.as_str())); }
+        for tool in tools.iter().filter(|tool| tool.name != "memory" && !matches!(tool.name.as_str(), "web_search" | "fetch_content" | "get_search_content")) { assert!(instructions().contains(tool.name.as_str())); }
         assert!(!instructions().split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| word == "memory"));
         assert!(instructions().len() < 4_000);
         assert_eq!(serde_json::to_value(tools[0].registration()).unwrap()["exposure"], "direct");
@@ -706,10 +714,18 @@ mod tests {
         for tool in orch_tools() { assert_eq!(ORCH_TOOL_GROUPS.iter().filter(|group| group.tools.contains(&tool.name.as_str())).count(), 1, "{}", tool.name); }
         assert!(tool_allowed_for_caller("delegate_task", OrchCallerKind::ReadOnlyPermission));
         for tool in ["pr_create", "ci_rerun"] { assert!(!tool_allowed_for_caller(tool, OrchCallerKind::ReadOnlyPermission)); }
-        assert!(tools_for_caller(OrchCallerKind::Normal, true).len() > tools_for_caller(OrchCallerKind::ReadOnlyHarness, true).len());
-        let names: Vec<String> = tools_for_caller(OrchCallerKind::Normal, false).into_iter().map(|tool| tool.name).collect();
+        assert!(tools_for_caller(OrchCallerKind::Normal, true, false).len() > tools_for_caller(OrchCallerKind::ReadOnlyHarness, true, false).len());
+        let names: Vec<String> = tools_for_caller(OrchCallerKind::Normal, false, false).into_iter().map(|tool| tool.name).collect();
         assert!(!names.contains(&"memory".into()));
-        assert!(tools_for_caller(OrchCallerKind::Normal, true).iter().any(|tool| tool.name == "memory"));
+        assert!(!names.contains(&"web_search".into()));
+        assert!(tools_for_caller(OrchCallerKind::Normal, true, false).iter().any(|tool| tool.name == "memory"));
+        let with_web: Vec<String> = tools_for_caller(OrchCallerKind::Normal, true, true).into_iter().map(|tool| tool.name).collect();
+        for name in ["web_search", "fetch_content", "get_search_content"] {
+            assert!(!names.contains(&name.into()));
+            assert!(with_web.contains(&name.into()));
+            assert!(tool_allowed_for_caller(name, OrchCallerKind::ReadOnlyPermission));
+            assert!(tool_allowed_for_caller(name, OrchCallerKind::ReadOnlyHarness));
+        }
         assert!(is_read_only_permission_mode(Some("plan")));
         assert!(is_read_only_permission_mode(Some("read-only")));
         assert!(is_read_only_permission_mode(Some("read_only")));
@@ -719,7 +735,7 @@ mod tests {
     #[test]
     fn mcp_refusal_is_a_result_with_typed_structured_content() {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            let deps = McpDeps { tools: tools_for_caller(OrchCallerKind::Normal, true), instructions: instructions(), prompts: vec![], call: |_, _| async {
+            let deps = McpDeps { tools: tools_for_caller(OrchCallerKind::Normal, true, false), instructions: instructions(), prompts: vec![], call: |_, _| async {
                 OrchestrationError::new("too_many_calls", "The per-minute budget has been reached").into()
             } };
             let body = answer_mcp(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_profiles","arguments":{}}}), &deps).await.body.unwrap();
@@ -747,7 +763,7 @@ mod tests {
             let body = answer.body.unwrap();
             assert_eq!(answer.status, 200);
             let listed = body["result"]["tools"].as_array().unwrap();
-            assert_eq!(listed.len(), 23);
+            assert_eq!(listed.len(), 26);
             assert!(listed[0].get("inputSchema").is_some());
             assert!(listed[0].get("parameters").is_none());
             assert_eq!(answer_mcp(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}), &deps).await.status, 202);
