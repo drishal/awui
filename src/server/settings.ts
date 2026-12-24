@@ -7,7 +7,7 @@ import path from "node:path";
 import { parseDocument } from "yaml";
 import type { HarnessLaunchSettings, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch } from "../shared/protocol.js";
 import { ChatError } from "./chats/chat.js";
-import { acpAgents, agentProfiles, ConfigError, harnessPrefs, type HarnessPrefs, DEFAULT_PORT, expandHome, loadConfig, normalizeAuthority, USERNAME_PATTERN, type AcpAgentConfig } from "./config.js";
+import { acpAgents, agentProfiles, ConfigError, harnessPrefs, type HarnessPrefs, DEFAULT_PORT, expandHome, loadConfig, normalizeAuthority, USERNAME_PATTERN, voiceConfigOf, type AcpAgentConfig } from "./config.js";
 import { binEnvOf, checkUserConfig, CONFIG_FILE, configEnv, harnessInstances, modelPrefsOf, LAUNCH_HARNESS_IDS, launchSettings, UserConfigError, type LaunchHarnessId, type UserConfig } from "./user-config.js";
 import { normalizerConfigOf, type NormalizerConfig } from "./normalizer/config.js";
 
@@ -86,11 +86,19 @@ function credentialsUser(file: string): string | null {
 
 function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
   const stored = credentialsUser(ctx.credentialsFile);
+  const voice = voiceConfigOf(c);
   return {
     port: c.port ?? DEFAULT_PORT,
     host: c.host === "0.0.0.0" ? "0.0.0.0" : "127.0.0.1",
     username: c.auth?.username ?? stored ?? "",
     hasPassword: Boolean(c.auth?.password) || stored !== null,
+    voiceProvider: voice.provider,
+    voiceEndpoint: voice.endpoint,
+    voiceModel: voice.model,
+    voiceWhisperModel: voice.whisperModel,
+    voiceLanguage: voice.language,
+    voiceShortcutMode: voice.shortcutMode,
+    hasVoiceKey: Boolean(voice.apiKey),
     workspaceRoots: c.workspace_roots ?? [],
     allowedHosts: c.allowed_hosts ?? [],
     allowedTailscaleUsers: c.allowed_tailscale_users ?? [],
@@ -485,6 +493,22 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
   }
   const normalizerBlock = doc.getIn(["normalizer"]) as { items?: unknown[] } | undefined;
   if (normalizerBlock && Array.isArray(normalizerBlock.items) && normalizerBlock.items.length === 0) doc.deleteIn(["normalizer"]);
+
+  const voiceFields = {
+    voiceProvider: "provider",
+    voiceEndpoint: "endpoint",
+    voiceModel: "model",
+    voiceWhisperModel: "whisper_model",
+    voiceLanguage: "language",
+    voiceShortcutMode: "shortcut_mode",
+  } as const;
+  for (const field of Object.keys(voiceFields) as Array<keyof typeof voiceFields>) {
+    const value = patch[field];
+    if (value !== undefined) set(["voice", voiceFields[field]], value || null);
+  }
+  if (patch.voiceApiKey) set(["voice", "api_key"], patch.voiceApiKey === "-" ? null : patch.voiceApiKey);
+  const voiceBlock = doc.getIn(["voice"]) as { items?: unknown[] } | undefined;
+  if (voiceBlock?.items?.length === 0) doc.deleteIn(["voice"]);
 
   let next: UserConfig;
   try {

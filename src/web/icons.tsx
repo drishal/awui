@@ -308,6 +308,12 @@ export const IconImage = (p: IconProps) => (
     <path d="M2.5 11.5l3.25-3 2.5 2.25 2-1.75 3.25 2.75" />
   </Svg>
 );
+export const IconMic = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="5.75" y="1.75" width="4.5" height="8" rx="2.25" />
+    <path d="M3.75 7.75v.5a4.25 4.25 0 0 0 8.5 0v-.5M8 12.5v1.75m-2 0h4" />
+  </Svg>
+);
 export const IconScreen = (p: IconProps) => (
   <Svg {...p}>
     <rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5" />

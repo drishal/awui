@@ -74,6 +74,23 @@ The **Settings** dialog (gear left of the collapse button) edits the same file: 
 | `OMP_AGENT_DIR`, `OMP_SESSION_DIR` | Overrides for omp only (see [Config dirs](#config-dirs)). |
 | `XDG_STATE_HOME` | The cookie-signing secret lives in `awui/cookie-secret` (mode 0600). |
 
+## Voice
+
+Use **Settings → Voice** on the machine running awui, or edit the optional
+`voice:` block in `config.yml`. Changes apply without a server restart.
+
+- `provider: openai-compatible` needs an `endpoint` base URL such as
+  `https://api.openai.com/v1` and a `model` name. awui POSTs multipart audio to
+  the base URL followed by `/audio/transcriptions`. Set `api_key` when the
+  endpoint requires a bearer key. Settings keeps a blank key and clears it
+  when you enter a dash. awui stores the key in `config.yml` with mode 0600
+  and only shows whether a key is saved.
+- `provider: whisper-cli` needs `whisper_model` set to an absolute path to an
+  installed model. The server finds `whisper-cli` and `ffmpeg` on its PATH.
+  It converts audio to PCM in memory and passes it to Whisper over stdin.
+- `shortcut_mode` is `hold` by default, with `toggle` available. Set
+  `language` to `auto` or a tag such as `en` or `pt-BR`.
+
 ## Config dirs
 
 | | Pi | omp | Hermes | Claude Code | Codex | Grok Build |

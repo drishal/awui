@@ -10,6 +10,21 @@ import { defaultStateDir } from "./platform-win.js";
 
 export const DEFAULT_PORT = 4783;
 
+/** Re-resolve from the current Settings file so dictation changes apply without a restart. */
+export function voiceConfigOf(config: UserConfig | undefined) {
+  const voice = config?.voice;
+  return {
+    provider: voice?.provider ?? null,
+    endpoint: voice?.endpoint ?? "",
+    model: voice?.model ?? "",
+    whisperModel: voice?.whisper_model ?? "",
+    language: voice?.language ?? "auto",
+    shortcutMode: voice?.shortcut_mode ?? "hold" as const,
+    apiKey: voice?.api_key ?? "",
+  };
+}
+export type VoiceConfig = ReturnType<typeof voiceConfigOf>;
+
 export interface ServerConfig {
   port: number;
   /** Bind address: 127.0.0.1 (this machine, no sign-in) or 0.0.0.0 (LAN; other devices sign in). */

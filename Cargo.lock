@@ -207,6 +207,7 @@ dependencies = [
  "serde_norway",
  "sha2",
  "tokio",
+ "url",
 ]
 
 [[package]]

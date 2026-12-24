@@ -10,6 +10,7 @@ import { z } from "zod";
 import { BUILT_IN_HARNESS_IDS } from "../shared/acp-command.js";
 import { DEFAULT_BREAKDOWN_RULES, type BreakdownRules } from "../shared/breakdown.js";
 import { chatWidthSchema, densitySchema, followupModeSchema, INSTANCE_BASE_IDS, modelPrefsSchema, INSTANCE_FOLDER_VARS, NORMALIZER_BACKENDS, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type FollowupMode, type InstanceBaseId, type ModelPrefs, type Density, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
+import { VOICE_MODES, VOICE_PROVIDERS, voiceEndpointSchema, voiceKeySchema, voiceLanguageSchema } from "../shared/protocol.js";
 import { IS_WINDOWS, defaultConfigDir } from "./platform-win.js";
 
 export const CONFIG_FILE = "config.yml";
@@ -205,6 +206,16 @@ const normalizerSchema = z
   .strict();
 
 export type NormalizerFileConfig = z.infer<typeof normalizerSchema>;
+
+const voiceSchema = z.object({
+  provider: z.enum(VOICE_PROVIDERS).optional(),
+  endpoint: voiceEndpointSchema.optional(),
+  model: z.string().trim().max(128).optional(),
+  whisper_model: z.string().trim().max(4096).optional(),
+  language: voiceLanguageSchema.optional(),
+  shortcut_mode: z.enum(VOICE_MODES).optional(),
+  api_key: voiceKeySchema.optional(),
+}).strict();
 
 /**
  * The labels Claude Code itself uses for `CLAUDE_CODE_ENTRYPOINT`. Claiming one would pass awui off as that
@@ -417,6 +428,7 @@ const schema = z
      * this block; the three keys are write-only there (a blank save keeps the stored one).
      */
     normalizer: normalizerSchema.optional(),
+    voice: voiceSchema.optional(),
   })
   .strict();
 
@@ -470,7 +482,7 @@ export function readUserConfig(dir: string | null): { file: string; config: User
   });
   const acpVars = [...(config.harnesses?.acp ?? []), ...(config.harnesses?.instances ?? [])].some((entry) => Object.keys(entry.env ?? {}).length > 0);
   const holdsSecret =
-    Boolean(config.auth?.password) || harnessVars || acpVars || Boolean(config.normalizer && (config.normalizer.jev_api_key || config.normalizer.command_code_api_key || config.normalizer.cloudflare_api_token));
+    Boolean(config.auth?.password || config.voice?.api_key) || harnessVars || acpVars || Boolean(config.normalizer && (config.normalizer.jev_api_key || config.normalizer.command_code_api_key || config.normalizer.cloudflare_api_token));
   if (holdsSecret && (statSync(file).mode & 0o077) !== 0) {
     chmodSync(file, 0o600);
     tightened = true;

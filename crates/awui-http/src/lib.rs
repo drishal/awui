@@ -64,3 +64,5 @@ pub mod side_chats;
 pub mod static_web;
 pub mod terminal;
 pub mod terminal_sweep;
+
+mod voice;

@@ -413,6 +413,7 @@ pub struct UserConfig {
     pub agent_profiles: Vec<AgentProfile>,
     /// `normalizer:`: the optional tool-card normalizer's block, unresolved.
     pub normalizer: Option<NormalizerFileConfig>,
+    pub voice: Option<VoiceFileConfig>,
     /// `orchestration:`: delegation on or off, and its model globs.
     pub orchestration: Option<OrchestrationBlock>,
     /// `link:`: reachability for linked computers. Their trust records stay in the state folder.
@@ -575,6 +576,7 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.models = models(file, doc)?;
     config.agent_profiles = agent_profiles(file, doc)?;
     config.normalizer = normalizer(file, doc)?;
+    config.voice = voice_config(file, doc)?;
     config.orchestration = orchestration(file, doc)?;
     config.link = link(file, doc)?;
     config.mesh = doc.get("mesh").cloned().filter(|mesh| !mesh.is_null());
@@ -1226,6 +1228,67 @@ fn agent_profiles(file: &Path, doc: &Value) -> Result<Vec<AgentProfile>, UserCon
 
 const NORMALIZER_BACKENDS: [&str; 4] = ["local-clef-flash", "command-code-jev", "jev", "workers-ai-clef-flash"];
 
+/// Dictation settings with defaults. The key is server-side and has no debug representation.
+#[derive(Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VoiceFileConfig {
+    pub provider: Option<awui_api::VoiceProvider>,
+    pub endpoint: String,
+    pub model: String,
+    pub whisper_model: String,
+    pub language: Option<String>,
+    pub shortcut_mode: awui_api::VoiceMode,
+    pub api_key: String,
+}
+
+impl std::fmt::Debug for VoiceFileConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VoiceFileConfig").finish_non_exhaustive()
+    }
+}
+
+pub fn valid_voice_language(text: &str) -> bool {
+    let (language, region) = text.split_once('-').map_or((text, None), |(language, tag)| (language, Some(tag)));
+    (2..=3).contains(&language.len()) && language.bytes().all(|byte| byte.is_ascii_lowercase())
+        && region.is_none_or(|tag| (2..=8).contains(&tag.len()) && tag.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        || text == "auto"
+}
+
+pub fn valid_voice_text(field: &str, text: &str) -> bool {
+    let units = text.encode_utf16().count();
+    match field {
+        "endpoint" => units <= 2048 && (text.is_empty() || url::Url::parse(text).is_ok_and(|url| {
+            let lower = text.to_ascii_lowercase();
+            (lower.starts_with("http://") || lower.starts_with("https://"))
+                && url.username().is_empty() && url.password().is_none()
+                && url.query().is_none() && url.fragment().is_none()
+        })),
+        "model" => units <= 128,
+        "whisper_model" => units <= 4096,
+        "language" => valid_voice_language(text),
+        "api_key" => units <= 512 && text.bytes().all(|byte| byte.is_ascii_graphic()),
+        _ => false,
+    }
+}
+
+fn voice_config(file: &Path, doc: &Value) -> Result<Option<VoiceFileConfig>, UserConfigError> {
+    let Some(value) = doc.get("voice") else { return Ok(None); };
+    let mut voice: VoiceFileConfig = serde_norway::from_value(value.clone())
+        .map_err(|_| type_error(file, "voice", "Invalid voice settings"))?;
+    for (field, value) in [
+        ("endpoint", &mut voice.endpoint),
+        ("model", &mut voice.model),
+        ("whisper_model", &mut voice.whisper_model),
+        ("api_key", &mut voice.api_key),
+    ].into_iter().chain(voice.language.as_mut().map(|language| ("language", language))) {
+        *value = value.trim().to_string();
+        if !valid_voice_text(field, value) {
+            return Err(type_error(file, "voice", &format!("{field}: Invalid voice setting")));
+        }
+    }
+    Ok(Some(voice))
+}
+
 /// `normalizer:`: the tool-card normalizer's block, checked against the schema's types.
 fn normalizer(file: &Path, doc: &Value) -> Result<Option<NormalizerFileConfig>, UserConfigError> {
     let Some(value) = doc.get("normalizer") else {
@@ -1327,6 +1390,7 @@ pub fn read_user_config(dir: Option<&Path>) -> Result<Option<ReadUserConfig>, Us
         .auth
         .as_ref()
         .is_some_and(|a| a.password.as_ref().is_some_and(|p| !p.is_empty()))
+        || config.voice.as_ref().is_some_and(|voice| !voice.api_key.is_empty())
         || config.normalizer.as_ref().is_some_and(NormalizerFileConfig::has_key)
         || config.launch.iter().any(|(_, launch)| launch.env.as_ref().is_some_and(|env| !env.is_empty())) || config.instances.iter().any(|entry| entry.launch.env.as_ref().is_some_and(|env| !env.is_empty())) || config.acp_agents.iter().any(|agent| !agent.env.is_empty());
     if holds_secret {

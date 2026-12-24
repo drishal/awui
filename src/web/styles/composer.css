@@ -407,7 +407,8 @@
   display: none;
 }
 
-.composer-bar .composer-capture {
+.composer-bar .composer-capture,
+.composer-bar .composer-voice {
   width: var(--pill-h);
   height: var(--pill-h);
   border-radius: var(--r-control);
@@ -629,6 +630,7 @@
   }
   /* One compact row, with genuine 44px touch targets and no overlapping hit areas. */
   .composer-bar .composer-attach,
+  .composer-bar .composer-voice,
   .composer-bar .stash .icon-btn,
   .composer-bar .round-btn {
     width: 44px;
@@ -764,10 +766,10 @@
     display: contents;
   }
 
-  .composer-card.is-folded .composer-attach {
+  .composer-card.is-folded :is(.composer-attach, .composer-voice) {
     order: 0;
     margin-left: 0;
-    /* The filled round +, Send's counterpart at the row's head. */
+    /* The folded row keeps both capture controls the same shape as Send. */
     display: inline-grid;
     place-items: center;
     background: var(--surface-2);
@@ -775,7 +777,7 @@
     border-radius: 50%;
   }
 
-  .composer-card.is-folded .composer-attach:hover:not(:disabled) {
+  .composer-card.is-folded :is(.composer-attach, .composer-voice):hover:not(:disabled) {
     background: var(--hover);
   }
 

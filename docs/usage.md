@@ -175,6 +175,24 @@ A routine can also say when to stop: **Stop after** a date (no run starts whose 
 
 TUI-only slash commands are not emulated. New, Resume, Rename, Compact, model, thinking, and tools are the web actions.
 
+## Voice dictation
+
+Once a provider is configured in **Settings → Voice**, the mic appears beside
+**Attach images** in the web composer. In **Hold** mode, hold the mic while
+you speak and release it to transcribe. In **Toggle** mode, press once to
+start and again to transcribe. **Ctrl+Shift+D** (**⌘⇧D** on Mac) works the same
+way when the browser passes the shortcut to the page. Some browsers reserve
+it for bookmarking tabs.
+
+Use **Esc** or **Cancel dictation** to discard a recording or cancel the
+upload. Recordings stop after five minutes. The transcript lands at the
+caret in your draft. Review and edit it, then send it yourself.
+
+Microphone permission is requested when you start recording. The browser
+needs HTTPS or localhost for microphone access. Dictation uses browser
+MediaRecorder and the configured server provider. Browser Web Speech can
+send audio to Google or Apple in Chrome or Safari, so awui does not use it.
+
 ## The headless CLI
 
 `awui run` drives the server that is already running, so a script, a cron job, or an editor hook can use the agents without a browser:

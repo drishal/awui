@@ -32,6 +32,7 @@ pub const SHORTCUTS: &[ShortcutGroup] = &[
         Shortcut { id: "then", keys: &["Mod+Shift+Enter"], label: "While a run goes: send this once it is over (the chain)" },
         Shortcut { id: "indent", keys: &["Tab", "Shift+Tab"], label: "Indent or outdent a list item" },
         Shortcut { id: "recall", keys: &["↑", "↓"], label: "Recall the prompts sent in this chat" },
+        Shortcut { id: "dictate", keys: &["Mod+Shift+D"], label: "Dictate into the draft (Esc discards)" },
         Shortcut { id: "stash", keys: &["Alt+S"], label: "Stash the draft for later" },
         Shortcut { id: "commands", keys: &["/"], label: "The harness's commands (at the start)" },
         Shortcut { id: "skills", keys: &["$"], label: "The harness's skills (at the start)" },

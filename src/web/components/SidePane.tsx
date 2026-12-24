@@ -19,6 +19,7 @@ import { IconSearch, IconSwap, IconX, Spinner } from "../icons.js";
 import { sentAttachments } from "../images.js";
 import { isWorking } from "../session-groups.js";
 import { ago } from "../turns.js";
+import type { DictationProps } from "./Dictation.js";
 import { Composer } from "./Composer.js";
 import { Conversation } from "./Conversation.js";
 import { Dot, dotted } from "./Dot.js";
@@ -98,6 +99,7 @@ export function SidePane({
   onSignedOut,
   motion = "",
   resizer = null,
+  voice,
 }: {
   /** A chat to show at once (Open beside); none: the picker. */
   initial: ChatSnapshot | null;
@@ -123,6 +125,7 @@ export function SidePane({
   motion?: string;
   /** The handle on the pane's inner edge (App's PaneResizer). */
   resizer?: React.ReactNode;
+  voice?: DictationProps;
 }) {
   const { chat, setChat, conn } = useChatStream({ onSignedOut, hash: false });
   const [opening, setOpening] = useState<ProjectSession | null>(null);
@@ -294,6 +297,7 @@ export function SidePane({
             )}
             {actions ? (
               <Composer
+                {...voice}
                 key={chat.chatId}
                 draftTransfer={draftRef}
                 side

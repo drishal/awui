@@ -752,14 +752,14 @@
 }
 
 /* Use the form's usual single-line control width instead of shrinking to the chosen backend. */
-[data-settings-row="normalizer-backend"] > .form-control > .select-wrap,
-[data-settings-row="normalizer-backend"] > .form-control > .select-wrap > .select-trigger {
+:is([data-settings-row="normalizer-backend"], [data-settings-row="voice-provider"]) > .form-control > .select-wrap,
+:is([data-settings-row="normalizer-backend"], [data-settings-row="voice-provider"]) > .form-control > .select-wrap > .select-trigger {
   width: 240px;
 }
 
 @media (max-width: 640px) {
-  [data-settings-row="normalizer-backend"] > .form-control > .select-wrap,
-  [data-settings-row="normalizer-backend"] > .form-control > .select-wrap > .select-trigger {
+  :is([data-settings-row="normalizer-backend"], [data-settings-row="voice-provider"]) > .form-control > .select-wrap,
+  :is([data-settings-row="normalizer-backend"], [data-settings-row="voice-provider"]) > .form-control > .select-wrap > .select-trigger {
     width: 100%;
   }
 }

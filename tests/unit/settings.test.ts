@@ -87,6 +87,13 @@ describe("settings", () => {
       hasJevKey: false,
       hasCommandCodeKey: false,
       hasCloudflareToken: false,
+      voiceProvider: null,
+      voiceEndpoint: "",
+      voiceModel: "",
+      voiceWhisperModel: "",
+      voiceLanguage: "auto",
+      voiceShortcutMode: "hold",
+      hasVoiceKey: false,
     });
   });
 

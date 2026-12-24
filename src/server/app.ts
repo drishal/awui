@@ -1,3 +1,4 @@
+import { transcribeVoice, voiceModeOf, voiceQuery } from "./voice.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, promises as fsp, readFileSync } from "node:fs";
 import path from "node:path";
@@ -10,6 +11,7 @@ import { compressApi, gzipEventStream } from "./compress.js";
 import { bootHtml, bootThemeOf, compressedStatic, embeddedHandler, setStaticHeaders, type BootTheme } from "./static-web.js";
 import {
   answerSchema,
+  VOICE_MAX_BYTES,
   workerPlanSaveSchema,
   workerPlanConfirmSchema,
   botCreateSchema,
@@ -191,7 +193,7 @@ import { AcpAdapter } from "./harness/acp.js";
 import { commandsFound } from "./acp-command-detection.js";
 import { readAwuiConfig, writeAwuiConfig } from "./awui-settings.js";
 import { breakdownRules, modelPrefsOf, readUserConfig, uiSettings } from "./user-config.js";
-import { agentProfiles, orchestrationModelPolicy } from "./config.js";
+import { agentProfiles, orchestrationModelPolicy, voiceConfigOf } from "./config.js";
 import { gatherMcpInventory } from "./mcp-inventory.js";
 import type { ModelPolicy } from "./orchestration/model-policy.js";
 import { HerdrError, type Herdr } from "./herdr.js";
@@ -1384,6 +1386,31 @@ export async function createApp(deps: AppDeps) {
     });
     res.json(outcome);
   });
+  const voiceConfig = () => voiceConfigOf(
+    deps.settings?.configDir ? settingsFileConfig(deps.settings.configDir) : userConfig(),
+  );
+
+  // This route reads raw audio after authentication and before the JSON parsers.
+  const readVoiceAudio = express.raw({ type: () => true, limit: VOICE_MAX_BYTES, inflate: false });
+  app.post("/api/voice/transcribe", requireGrant("chat.write"), async (req, res) => {
+    const query = voiceQuery(req.query, req.get("content-type"));
+    await new Promise<void>((resolve, reject) => readVoiceAudio(req, res, (error?: { status?: number }) => {
+      if (!error) resolve();
+      else if (error.status === 413) reject(new ChatError(413, "audio_too_large", "Recordings can be up to 12 MB"));
+      else if (error.status === 415) reject(new ChatError(415, "unsupported_audio", "Unsupported audio type"));
+      else reject(new ChatError(400, "invalid_request", "Malformed recording upload"));
+    }));
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    res.once("close", abort);
+    try {
+      const audio = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      res.json(await transcribeVoice(voiceConfig(), audio, query, controller.signal));
+    } finally {
+      res.off("close", abort);
+    }
+  });
+
   // Only sending a message may carry images; every other body stays small.
   const textJson = express.json({ limit: `${Math.ceil((MAX_MESSAGE_CHARS * 4) / 1024) + 64}kb` });
   const messageJson = express.json({
@@ -1457,6 +1484,7 @@ export async function createApp(deps: AppDeps) {
       startHarness: registry.arranged() ? (registry.status().find((h) => h.enabled !== false && h.available)?.id ?? null) : null,
       pairing: { urls: deps.pairingUrls },
       limits: { maxMessageChars: MAX_MESSAGE_CHARS },
+      voiceMode: voiceModeOf(voiceConfig()),
       // What an older terminal client may rely on: `/btw` and `/side` exist here.
       features: { sideChats: true },
     };
@@ -1493,6 +1521,10 @@ export async function createApp(deps: AppDeps) {
   app.put("/api/settings", requireGrant("settings.manage"), async (req, res) => {
     const ctx = settingsCtx();
     const patch = body(settingsPatchSchema, req);
+    // Voice writes pick the trusted audio destination, executable model and provider credential.
+    if (Object.keys(patch).some((key) => key.startsWith("voice")) && !onThisMachine(req, res)) {
+      throw new ChatError(403, "local_only", "Voice settings can only be changed on the machine running the server");
+    }
     // A harness's command, arguments and environment, and an instance, are a program this server runs: the machine itself
     // only (Tailscale Serve arrives over loopback but is another device). writeSettings refuses it again for any other caller.
     if ((patch.harnessLaunch !== undefined || patch.harnessInstances !== undefined || patch.acpAgents !== undefined) && !onThisMachine(req, res)) {

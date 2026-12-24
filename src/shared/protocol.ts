@@ -1737,11 +1737,41 @@ export interface Bootstrap {
    */
   startHarness?: string | null;
   limits: { maxMessageChars: number };
+  /** Present when the server can transcribe audio. */
+  voiceMode?: VoiceMode;
   /**
    * What this server can do that a client of an older server must not assume it can. Absent means
    * an old server: the terminal clients then hide the commands it would refuse.
    */
   features?: { sideChats?: true };
+}
+
+export const VOICE_MAX_SECONDS = 300;
+export const VOICE_MAX_BYTES = 12 * 1024 * 1024;
+export const VOICE_MIME_TYPES = ["audio/webm", "audio/ogg", "audio/wav", "audio/mp4", "audio/mpeg"] as const;
+export const VOICE_PROVIDERS = ["openai-compatible", "whisper-cli"] as const;
+export type VoiceProvider = (typeof VOICE_PROVIDERS)[number];
+export const VOICE_MODES = ["hold", "toggle"] as const;
+export type VoiceMode = (typeof VOICE_MODES)[number];
+
+export const voiceLanguageSchema = z.string().trim().regex(/^(auto|[a-z]{2,3}(-[A-Za-z0-9]{2,8})?)$/, "Enter a language tag such as en or pt-BR");
+export const voiceEndpointSchema = z.string().trim().max(2048).refine((value) => {
+  if (!value) return true;
+  const url = URL.parse(value);
+  return url !== null && /^https?:\/\//i.test(value) && !url.username && !url.password && !/[?#]/.test(value);
+}, "Enter an HTTP or HTTPS base URL without credentials, query, or fragment");
+export const voiceKeySchema = z.string().trim().max(512).regex(/^[\x21-\x7e]*$/, "The voice key must contain visible ASCII characters only");
+
+export const transcribeVoiceQuerySchema = z.object({
+  mime: z.enum(VOICE_MIME_TYPES),
+  durationMs: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(VOICE_MAX_SECONDS * 1000)).optional(),
+  language: voiceLanguageSchema.optional(),
+}).strict();
+export type TranscribeVoiceQuery = z.infer<typeof transcribeVoiceQuerySchema>;
+
+export interface VoiceTranscript {
+  text: string;
+  provider: VoiceProvider;
 }
 
 export const MAX_MESSAGE_CHARS = 100_000;
@@ -2751,6 +2781,13 @@ export interface ServerSettingsValues {
   hasJevKey: boolean;
   hasCommandCodeKey: boolean;
   hasCloudflareToken: boolean;
+  voiceProvider: VoiceProvider | null;
+  voiceEndpoint: string;
+  voiceModel: string;
+  voiceWhisperModel: string;
+  voiceLanguage: string;
+  voiceShortcutMode: VoiceMode;
+  hasVoiceKey: boolean;
 }
 
 /**
@@ -3154,6 +3191,13 @@ export const settingsPatchSchema = z
     normalizerJevApiKey: z.string().max(512).optional(),
     normalizerCommandCodeApiKey: z.string().max(512).optional(),
     normalizerCloudflareApiToken: z.string().max(512).optional(),
+    voiceProvider: z.enum(VOICE_PROVIDERS).nullable().optional(),
+    voiceEndpoint: voiceEndpointSchema.optional(),
+    voiceModel: z.string().trim().max(128).optional(),
+    voiceWhisperModel: z.string().trim().max(4096).optional(),
+    voiceLanguage: voiceLanguageSchema.optional(),
+    voiceShortcutMode: z.enum(VOICE_MODES).optional(),
+    voiceApiKey: voiceKeySchema.optional(),
   })
   .strict();
 export type SettingsPatch = z.infer<typeof settingsPatchSchema>;

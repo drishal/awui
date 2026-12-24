@@ -809,6 +809,7 @@ pub fn build_app(
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/bootstrap", get(bootstrap))
+        .route("/api/voice/transcribe", post(crate::voice::transcribe))
         .route("/api/invites", get(list_invites).post(create_invite))
         .route(
             "/api/invites/{id}",
@@ -1688,6 +1689,9 @@ async fn bootstrap(State(state): State<AppState>, req: Request) -> Response {
         "features": { "sideChats": true },
     });
     let mut body = body;
+    if let Some(mode) = crate::voice::voice_mode(crate::voice::config(&state).as_ref()) {
+        body["voiceMode"] = json!(mode);
+    }
     // Where a save can land, the pickers get the saved prefs; nowhere else do they offer a star.
     if state.config().config_dir.is_some() {
         body["modelPrefs"] = model_prefs_json(&profile_config.models);
@@ -1943,12 +1947,21 @@ fn settings_values(state: &AppState) -> serde_json::Value {
     let roots = c.workspace_roots.clone().unwrap_or_default();
     let hosts = c.allowed_hosts.clone().unwrap_or_default();
     let users = c.allowed_tailscale_users.clone().unwrap_or_default();
+    let voice_default = Default::default();
+    let voice = c.voice.as_ref().unwrap_or(&voice_default);
     let normalizer = awui_harness::normalizer::config::normalizer_config_of(c.normalizer.as_ref(), &state.inner.options.env);
     let normalizer = awui_harness::normalizer::config::normalizer_public_values(&normalizer);
     json!({
         "port": ports,
         "host": host,
         "username": username,
+        "voiceProvider": voice.provider,
+        "voiceEndpoint": voice.endpoint,
+        "voiceModel": voice.model,
+        "voiceWhisperModel": voice.whisper_model,
+        "voiceLanguage": voice.language.as_deref().unwrap_or("auto"),
+        "voiceShortcutMode": voice.shortcut_mode,
+        "hasVoiceKey": !voice.api_key.is_empty(),
         "hasPassword": has_password,
         "workspaceRoots": roots,
         "allowedHosts": hosts,
@@ -3811,6 +3824,13 @@ async fn put_settings(State(state): State<AppState>, req: Request) -> Response {
         Ok(body) => body,
         Err(response) => return response,
     };
+    if body.as_object().is_some_and(|object| object.keys().any(|key| key.starts_with("voice"))) {
+        if let Some(refusal) = require_grant(&state, trusted.as_ref(), "settings.manage")
+            .or_else(|| require_this_machine(trusted.as_ref(), "Voice settings can only be changed on the machine running the server"))
+        {
+            return refusal;
+        }
+    }
     let touches_launch = ["harnessLaunch", "harnessInstances", "acpAgents"]
         .iter()
         .any(|key| body.get(*key).is_some());
@@ -4715,6 +4735,9 @@ async fn idempotent_run(
     // The target's closed command receipt deduplicates a linked retry. Reading a normal HTTP
     // idempotency body here would also reject a legitimate four-image upload before it crosses.
     if req.uri().path().strip_prefix("/api/chats/").and_then(|rest|rest.split('/').next()).is_some_and(|id|state.computers().is_some_and(|computers|computers.remotes.contains(id))) {
+        return Ok(next.run(req).await);
+    }
+    if req.uri().path() == "/api/voice/transcribe" {
         return Ok(next.run(req).await);
     }
     let Some(key) = req
