@@ -7,9 +7,20 @@ import path from "node:path";
 import type { BrowseResult, DirEntry, WorkspaceInfo } from "../shared/protocol.js";
 import { ChatError } from "./chats/chat.js";
 import { expandHome } from "./config.js";
-import { direnvState, findEnvrc } from "./direnv.js";
+import { direnvStateAsync } from "./direnv.js";
 
 const MAX_ENTRIES = 2000;
+/**
+ * The workspace with the direnv state riding along, so the composer and the start screen can
+ * offer to allow a blocked .envrc. Only the state is read, off the event loop: evaluating the
+ * .envrc here, for every folder the sidebar lists, once cost seconds per page load.
+ */
+async function withDirenv(info: WorkspaceInfo): Promise<WorkspaceInfo> {
+  const direnv = await direnvStateAsync(info.path);
+  if (direnv.rcPath) info.direnv = direnv;
+  return info;
+}
+
 /** Opened workspaces remembered by id. The listing routes re-touch theirs on
  *  every refresh, so the cap only ever drops projects nobody is looking at. */
 const MAX_OPENED = 512;
@@ -69,15 +80,11 @@ export class Workspaces {
   async open(input: string): Promise<WorkspaceInfo> {
     const real = await this.resolve(input);
     const id = createHash("sha256").update(real).digest("base64url").slice(0, 22);
-    return this.remember({ id, path: real, name: path.basename(real) || real });
+    return this.remember(await withDirenv({ id, path: real, name: path.basename(real) || real }));
   }
 
   /** Insert or refresh a workspace as most-recently-used, evicting past the cap. */
   private remember(info: WorkspaceInfo): WorkspaceInfo {
-    // The direnv state rides along so the composer and the start screen can
-    // offer to allow a blocked .envrc. Only the state is read (direnvState): evaluating the
-    // .envrc here, for every folder the sidebar lists, once cost seconds per page load.
-    if (findEnvrc(info.path)) info.direnv = direnvState(info.path);
     this.byId.delete(info.id);
     this.byId.set(info.id, info);
     if (this.byId.size > MAX_OPENED) {
@@ -101,7 +108,7 @@ export class Workspaces {
     if (!info) throw new ChatError(404, "unknown_workspace", "Open the workspace again");
     const real = await this.resolve(info.path);
     if (real !== info.path) throw new ChatError(403, "outside_roots", "The project folder changed; open its new location again");
-    return this.remember(info);
+    return this.remember(await withDirenv(info));
   }
 
   async browse(input?: string): Promise<BrowseResult> {
