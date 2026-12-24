@@ -229,3 +229,23 @@ fn a_notice_carries_its_chat_and_budget_links() {
     assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Raise budget: open the editor at its spend caps")), "the budget link is offered by its web name (the error notice stands under the answer)");
     assert!(has_text(&rt, "Open") && has_text(&rt, "Raise budget"));
 }
+
+#[test]
+fn a_continued_on_notice_offers_bring_back_on_its_row() {
+    // The source chat's notice after a continue-on: the server's action.kind is "bring-back" and its
+    // chatId is the remote proxy; the row offers the same quiet link the web draws, plus Open for the chat.
+    let snapshot = json!({"items":[
+        {"id":"u1","kind":"user","text":"go","at":1000u64},
+        {"id":"a1","kind":"assistant","text":"done","thinking":"","streaming":false,"at":1300u64,"endedAt":1600u64},
+        {"id":"n-cont","kind":"notice","level":"info","text":"Continued on Laptop · work in /home/desk/demo/.awui/worktrees/continue-abc","chatId":"r-desk1234-remote","action":{"kind":"bring-back"},"ambient":true,"at":2000u64}
+    ],"status":"idle","title":"continued","workspace":{"path":"/workspace/demo"}});
+    let mut rt = runtime_with_snapshot(snapshot);
+    settle(&mut rt, 12);
+    let labels: Vec<String> = rt.elements().iter().filter_map(|e| e.label.clone()).collect();
+    assert!(labels.iter().any(|l| l == "Bring back the work this chat did there as a ref"), "the row offers Bring back under its accessible name: {labels:?}");
+    assert!(labels.iter().any(|l| l == "Open the chat this one continued in"), "and still offers Open to the remote chat");
+    assert!(has_text(&rt, "Bring back") && has_text(&rt, "Open"));
+    let bring = rect(&rt, "notice-bring-back").expect("the Bring back link draws");
+    let dismiss = rect(&rt, "notice-dismiss").expect("the dismiss draws");
+    assert!(bring[0] + bring[2] <= dismiss[0] + 1.0, "Bring back sits left of the dismiss, inside the row");
+}
