@@ -80,8 +80,9 @@ test("selection glides and the session title lands in the header, without replay
   const target = row(page, "glide first session");
   await target.click();
   const header = page.locator(".chat-title h1");
-  await expect.poll(() => header.evaluate((el) => el.getAnimations().map((a) => a.id))).toContain("morph:sidebar-title");
+  // In the order they start: the wash moves on the click, the title lands once the chat has opened.
   await expect.poll(() => wash.evaluate((el) => el.getAnimations().map((a) => a.id))).toContain("morph:session-active");
+  await expect.poll(() => header.evaluate((el) => el.getAnimations().map((a) => a.id))).toContain("morph:sidebar-title");
   await expect.poll(async () => {
     const a = (await wash.boundingBox())?.y ?? -1000;
     const b = (await target.boundingBox())?.y ?? 1000;

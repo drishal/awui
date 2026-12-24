@@ -169,7 +169,9 @@ test("a notice raised on the start screen keeps its lane left of the rail once a
   await expect(page.locator(".context-panel.is-expanded")).toBeVisible();
   await expect.poll(async () => {
     const current = await page.getByTestId("toast-stack").boundingBox();
-    const railNow = (await page.locator(".context-panel.is-expanded").boundingBox())!;
+    const railNow = await page.locator(".context-panel.is-expanded").boundingBox();
+    // The rail can be between two mounts as the chat opens: ask again rather than read a box that is not there.
+    if (!railNow) return false;
     return current ? current.x + current.width <= railNow.x + 1 : true;
   }).toBe(true);
 });
