@@ -259,6 +259,8 @@ export interface LiveChat {
 
 export interface HarnessAdapter {
   readonly id: HarnessId;
+  /** Whether idle child release may opt in to this adapter (absent: no). */
+  readonly supportsIdleResume?: boolean;
   readonly displayName: string;
   readonly cliCommand: string;
   readonly capabilities: HarnessCapabilities;

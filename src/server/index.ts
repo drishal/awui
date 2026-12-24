@@ -236,7 +236,7 @@ async function main(): Promise<void> {
   });
   const active = await theme.get();
   console.log(`  theme: ${active.name ?? "built-in light/dark"}`);
-  const manager = new ChatManager();
+  const manager = new ChatManager(undefined, process.env.AWUI_REAP_INTERVAL_MS ? Number(process.env.AWUI_REAP_INTERVAL_MS) : undefined);
   // Chats' render tools always post back over loopback, even when the server
   // also serves the LAN: the page stays on the machine the project is on.
   manager.render = { baseUrl: `http://127.0.0.1:${config.port}`, catalogueFile: path.join(config.stateDir, "render", "tools.json") };
@@ -441,9 +441,11 @@ async function main(): Promise<void> {
     invites: new InviteStore(invitesFileOf(config.stateDir)),
     orchestrationLimits: orchLimits,
     orchestrationModelPolicy: orchLimits.modelPolicy,
-    // Finished chats nobody has looked at for this long get their harness child parked; opening
-    // the chat again resumes the same native session. 0 (config.yml unset) is off.
-    ...(config.hibernateAfterMinutes > 0 ? { hibernateAfterMs: config.hibernateAfterMinutes * 60_000 } : {}),
+    // Idle chats get their harness child released after this, chat kept open and next send wakes it.
+    // 0 disables automatic child parking; max live chats is the soft warm cap (0 disables it).
+    hibernateAfterMs: config.hibernateAfterMinutes > 0 ? (process.env.AWUI_HIBERNATE_AFTER_MS ? Number(process.env.AWUI_HIBERNATE_AFTER_MS) : config.hibernateAfterMinutes * 60_000) : 0,
+    hibernateAfterExplicit: config.hibernateAfterMinutesExplicit,
+    maxLiveChats: config.hibernateAfterMinutes === 0 ? 0 : config.maxLiveChats,
     terminals,
     settings: {
       configDir: config.configDir,

@@ -66,12 +66,16 @@ export interface ServerConfig {
    */
   settleAfterDays: number;
   /**
-   * config.yml's `hibernate_after_minutes`: the reaper parks (disposes) a chat that has stayed
-   * hidden — unviewed and unread — past this many minutes, and opening it again resumes the same
-   * native session from its transcript. 0 turns hibernation off (the plain 30-minute idle dispose
-   * still runs, as always).
+   * config.yml's `hibernate_after_minutes`: the reaper releases the child of a chat idle for this
+   * many minutes, keeping the chat, its id and transcript open; the next send wakes it. Absent:
+   * default 10. 0 disables automatic child parking (and wins over any `max_live_chats`).
+   * A positive explicit value with no max_live_chats defaults the cap to 0.
    */
   hibernateAfterMinutes: number;
+  /** Whether `hibernate_after_minutes` was explicitly present in config.yml (drives early removal). */
+  hibernateAfterMinutesExplicit: boolean;
+  /** config.yml's `max_live_chats`: soft warm cap (default 4, 0 disables pressure eviction; 0 hibernate minutes wins). */
+  maxLiveChats: number;
   home: string;
 }
 
@@ -333,7 +337,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, file?: UserConf
     fallbacks: fallbacksOf(file),
     claude: claudeSettings(file),
     settleAfterDays: file?.settle_after_days ?? 0,
-    hibernateAfterMinutes: file?.hibernate_after_minutes ?? 0,
+    hibernateAfterMinutes: file?.hibernate_after_minutes ?? 10,
+    hibernateAfterMinutesExplicit: file?.hibernate_after_minutes !== undefined,
+    maxLiveChats: file === undefined || file === null
+      ? 4
+      : file.max_live_chats !== undefined
+        ? file.max_live_chats
+        : file.hibernate_after_minutes !== undefined && file.hibernate_after_minutes > 0
+          ? 0
+          : 4,
     home,
   };
 }

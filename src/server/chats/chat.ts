@@ -1025,6 +1025,10 @@ export class Chat implements CheckpointHost {
   unviewedSince: number | null = Date.now();
   onSession?: (chat: Chat) => void;
   onDisposed?: (chat: Chat) => void;
+  /** A wake finished: the manager resets the chat's monotonic idle clock. */
+  onWoke?: (chat: Chat) => void;
+  /** An admitted child command ran: the manager resets the chat's monotonic idle clock. */
+  onCommand?: (chat: Chat) => void;
   /** The harness reported its subscription limits. */
   onLimits?: (account: LimitAccount) => void;
   /** A run finished or failed, or the agent asks for an answer: news for devices that want it. */
@@ -1523,6 +1527,7 @@ export class Chat implements CheckpointHost {
         this.attach();
         this.reducer.replaceConfig(await this.readConfigAfterWake(live));
         this.lastWakeError = null;
+        this.onWoke?.(this);
       } catch (error) {
         if (opened) {
           opened.abort();
@@ -2037,6 +2042,7 @@ export class Chat implements CheckpointHost {
   async send(text: string, mode: SendMode, images: ImageAttachment[] = [], options: { compactFirst?: boolean; /** The message is another agent's, the server's, or a guest's release (a delegation brief, a wake), so the item reads as one. */ origin?: "agent" | "guest" } = {}): Promise<void> {
     this.assertOpen();
     await this.ensureLive();
+    this.onCommand?.(this);
     const release = this.reserveWork();
     try {
       await this.sendInner(text, mode, images, options);
@@ -2269,6 +2275,7 @@ export class Chat implements CheckpointHost {
   async rewind(turn: number, text: string, images: ImageAttachment[] = []): Promise<void> {
     this.assertOpen();
     await this.ensureLive();
+    this.onCommand?.(this);
     await this.withReservedWork(() => this.rewindInner(turn, text, images));
   }
 
@@ -2349,6 +2356,7 @@ export class Chat implements CheckpointHost {
   async setConfig(patch: ConfigPatch): Promise<void> {
     this.assertOpen();
     await this.ensureLive();
+    this.onCommand?.(this);
     await this.withReservedWork(async () => {
     // While starting the change waits for the harness, which applies it before any run.
     const idle = this.status === "idle" || this.status === "error" || this.status === "starting";
@@ -2466,6 +2474,7 @@ export class Chat implements CheckpointHost {
     if (!this.adapter.capabilities.supportsCompact) throw new ChatError(400, "unsupported", "Compact is not supported");
     if (this.status !== "idle") throw new ChatError(409, "busy", "Compact only while idle");
     await this.ensureLive();
+    this.onCommand?.(this);
     await this.withReservedWork(async () => {
       this.setStatus("compacting");
       try {

@@ -91,6 +91,8 @@ export class ChatManager {
   private closing = new Map<string, Promise<void>>();
   /** The one sweep in flight: a second tick shares it instead of overlapping the first. */
   private sweep: Promise<void> | null = null;
+  /** Per-chat monotonic idle timestamp: initialized at successful open and reset on admitted commands, wake, run settle, work clearing. */
+  private idleSince = new Map<string, number>();
   private reaper: NodeJS.Timeout;
   /** Any chat's harness reported its subscription limits. */
   onLimits?: (account: LimitAccount) => void;
@@ -208,10 +210,23 @@ export class ChatManager {
    * native id stays, and opening it again resumes the same native session. The hook records the
    * parked mark (session-marks.ts), so lists can say why the live chat is gone.
    */
-  hibernate?: { afterMs: number; onParked?: (chat: Chat) => void };
+  hibernate?: {
+    /** Idle minutes threshold in epoch ms; 0 disables automatic child parking (and wins over maxLiveChats). */
+    afterMs: number;
+    /** Soft warm cap: release oldest safe idle children until this many remain (0 disables pressure eviction). */
+    maxLiveChats?: number;
+    /** Whether the minutes value was explicitly configured: allows early final removal at min(configured,30) min. */
+    hibernateAfterExplicit?: boolean;
+    /** Final automatic removal of a previously parked shell (or explicit early hibernation): sets the parked mark. */
+    onParked?: (chat: Chat) => void;
+  };
+  /** Test-only sweep instrumentation: reasons and counts per sweep (never exposed on the API). */
+  sweepStats?: Array<{ ageReleased: number; pressureReleased: number; finalRemoved: number }>;
+  /** Test-injectable clock (monotonic idle timestamp and sweep share it); default Date.now. */
+  clock: () => number = () => Date.now();
 
-  constructor(private readonly idleDisposeMs = IDLE_DISPOSE_MS) {
-    this.reaper = setInterval(() => void this.reap(), REAP_INTERVAL_MS);
+  constructor(private readonly idleDisposeMs = IDLE_DISPOSE_MS, private readonly reapIntervalMs = REAP_INTERVAL_MS) {
+    this.reaper = setInterval(() => void this.reap(), this.reapIntervalMs);
     this.reaper.unref();
   }
 
@@ -353,6 +368,7 @@ export class ChatManager {
 
   private register(chat: Chat): void {
     this.chats.set(chat.chatId, chat);
+    this.idleSince.set(chat.chatId, this.clock());
     chat.wakeFactory = () => this.openWake(chat);
     const dispose = chat.dispose.bind(chat);
     chat.dispose = (reason: string) => {
@@ -372,8 +388,11 @@ export class ChatManager {
     if (this.limitedSources) chat.limitedFor = (source) => this.limitedSources?.(source) ?? Promise.resolve([]);
     chat.onNews = (c, kind, body, request) => this.onNews?.(c, kind, body, request);
     chat.onSettled = (c) => {
+      this.noteActivity(c);
       if (!c.owner && !c.side && !c.purpose) this.onSettled?.(c);
     };
+    chat.onWoke = (c) => this.noteActivity(c);
+    chat.onCommand = (c) => this.noteActivity(c);
     chat.onDenied = (c, request, reason) => this.onDenied?.(c, request, reason);
     chat.onLimitSettled = (c) => this.onLimitSettled?.(c);
     chat.onRunStart = (c) => this.onRunStart?.(c);
@@ -430,6 +449,7 @@ export class ChatManager {
   private forget(chat: Chat): void {
     noteChatDisposed(chat);
     void closeRenderPages(chat.chatId);
+    this.idleSince.delete(chat.chatId);
     this.chats.delete(chat.chatId);
     this.sessionOf.delete(chat.chatId);
     for (const [k, id] of this.bySession) if (id === chat.chatId) this.bySession.delete(k);
@@ -643,53 +663,115 @@ export class ChatManager {
     return true;
   }
 
-  private async reapNow(): Promise<void> {
-    const now = Date.now();
-    for (const chat of [...this.chats.values()]) {
-      if (!this.isCurrent(chat)) continue;
-      const idle = chat.status === "idle" || chat.status === "error";
-      if (!idle || chat.subscriberCount > 0) continue;
-      // One predicate for every kind of work a close would lose: answers awaited, chain steps, a
-      // continuation, background jobs and subagents, delegated tasks, and a command in flight.
-      if (chat.hasOutstandingWork) continue;
-      if (now - chat.lastSeen <= this.idleDisposeMs) continue;
-      if (!this.isCurrent(chat) || chat.hasOutstandingWork) continue;
-      await chat.dispose("Closed after being idle with no viewers").catch(() => undefined);
-    }
-    await this.park();
+  private idleAgeOf(chat: Chat, now: number): number {
+    const since = this.idleSince.get(chat.chatId) ?? chat.createdAt;
+    return Math.max(0, now - since);
   }
 
-  /**
-   * Park one candidate: hidden long enough, idle, and resumable. Called from the reaper's own
-   * pass, so two ticks cannot race — the map no longer holds a chat once its dispose lands, and
-   * a chat re-registered in the same tick is a different, unhidden one by the time park runs.
-   */
-  private async park(): Promise<void> {
+  /** Reset a chat's monotonic idle timestamp (admitted child command, wake completion, actual run settle, work clearing). */
+  noteActivity(chat: Chat, at = this.clock()): void {
+    this.idleSince.set(chat.chatId, at);
+  }
+
+  /** Test helper: set a chat's monotonic idle timestamp. */
+  setIdleSinceForTest(chatId: string, at: number): void {
+    this.idleSince.set(chatId, at);
+  }
+
+  /** Refresh idle timestamps where outstanding work just cleared (checked each sweep, deterministic). */
+  private refreshIdleTimestamps(now: number): void {
+    for (const chat of this.chats.values()) {
+      if (chat.hasOutstandingWork) {
+        // While work is held, the idle clock is not running: keep the timestamp at now so the age starts when work ends.
+        this.idleSince.set(chat.chatId, now);
+      }
+    }
+  }
+
+  /** Whether automatic release/park may touch this chat at all (policy enabled, provenance and adapter opt-in). */
+  private parkEligible(chat: Chat): boolean {
+    if (chat.owner || chat.purpose || chat.side || chat.lineage || chat.routine) return false;
+    if (this.delegatedSession?.(chat.harnessId, chat.nativeId ?? "") === true) return false;
+    const adapter = chat.adapter as { supportsIdleResume?: boolean };
+    if (adapter.supportsIdleResume === false) return false;
+    return true;
+  }
+
+  private async reapNow(): Promise<void> {
+    const now = this.clock();
+    const stats = { ageReleased: 0, pressureReleased: 0, finalRemoved: 0 };
+    this.refreshIdleTimestamps(now);
     const surface = this.hibernate;
-    if (!surface || surface.afterMs <= 0) return;
-    const now = Date.now();
+    const minutesMs = surface?.afterMs ?? 0;
+    const policyOn = minutesMs > 0;
+
+    // 1. Age-based release (only when hibernate_after_minutes > 0): park eligible idle chats past the threshold.
+    if (policyOn) {
+      const candidates = [...this.chats.values()]
+        .filter((chat) => this.isCurrent(chat) && this.parkEligible(chat) && chat.status === "idle" && !chat.hasOutstandingWork && chat.hasLive && !chat.parked && this.idleAgeOf(chat, now) > minutesMs)
+        .sort((a, b) => this.idleAgeOf(b, now) - this.idleAgeOf(a, now) || a.chatId.localeCompare(b.chatId));
+      for (const chat of candidates) {
+        if (!this.isCurrent(chat)) continue;
+        const released = await chat.tryPark();
+        if (released) stats.ageReleased += 1;
+      }
+    }
+
+    // 2. Soft cap (only when policy enabled and maxLiveChats > 0; 0 hibernate minutes wins over any cap):
+    // count ordinary attached runtimes including busy ones, release oldest safe idle ones >= 60 s idle until cap remains.
+    const cap = surface?.maxLiveChats ?? 0;
+    if (policyOn && cap > 0) {
+      const ordinary = [...this.chats.values()].filter((chat) => this.isCurrent(chat) && !chat.owner && !chat.purpose && !chat.side && !chat.lineage && !chat.routine && chat.hasLive && !chat.parked);
+      let excess = ordinary.length - cap;
+      if (excess > 0) {
+        const oldest = ordinary
+          .filter((chat) => this.parkEligible(chat) && chat.status === "idle" && !chat.hasOutstandingWork && this.idleAgeOf(chat, now) >= 60_000)
+          .sort((a, b) => this.idleSince.get(a.chatId)! - this.idleSince.get(b.chatId)! || a.chatId.localeCompare(b.chatId));
+        for (const chat of oldest) {
+          if (excess <= 0) break;
+          if (!this.isCurrent(chat) || chat.hasOutstandingWork) continue;
+          const released = await chat.tryPark();
+          if (released) {
+            stats.pressureReleased += 1;
+            excess -= 1;
+          }
+        }
+      }
+    }
+
+    // 3. Final automatic removal: no subscribers continuously for 30 minutes since the later
+    // of last disconnect and work ending (unviewedSince, which suspend clears and leave sets).
+    // A parked shell starts no new 30-minute clock at park. Explicit positive minutes also permit
+    // early removal at min(configured, 30) min for verified parkable chats only. True removal
+    // sets the parked mark; a child release never does.
+    const retentionMs = this.idleDisposeMs;
+    const earlyMs = surface?.hibernateAfterExplicit && minutesMs > 0 ? Math.min(minutesMs, retentionMs) : retentionMs;
     for (const chat of [...this.chats.values()]) {
       if (!this.isCurrent(chat)) continue;
-      // The adapter must read the transcript back: parking a chat whose history lives only
-      // behind its process would reopen it empty. Real resume, or no park.
-      if (!chat.adapter.readTranscript) continue;
-      // Hidden means unviewed (no streams attached): a chat someone is watching is not
-      // this scheduler's to take away.
-      if (chat.unviewedSince === null) continue;
-      const idle = chat.status === "idle" || chat.status === "error";
-      if (!idle || chat.subscriberCount > 0) continue;
-      // Every outstanding kind of work keeps the child alive: a parked chat loses its child's work.
+      if (chat.status === "disposed" || chat.subscriberCount > 0) continue;
       if (chat.hasOutstandingWork) continue;
-      if (now - chat.lastSeen <= surface.afterMs) continue;
-      if (!this.isCurrent(chat) || chat.hasOutstandingWork) continue;
+      const unviewedFor = chat.unviewedSince === null ? 0 : now - chat.unviewedSince;
+      const idleFor = chat.status === "idle" || chat.status === "error";
+      // The earlier of continuous absence since the last disconnect and the idle age: the
+      // existing 30-minute abandoned cleanup measures from the last disconnect or quiet end.
+      const absenceMs = Math.min(unviewedFor, this.idleAgeOf(chat, now));
+      const ordinary = idleFor && absenceMs > retentionMs;
+      const early = idleFor && chat.parked && surface?.hibernateAfterExplicit === true && minutesMs > 0 && this.parkEligible(chat) && absenceMs > earlyMs;
+      if (!ordinary && !early) continue;
+      if (!this.isCurrent(chat) || chat.subscriberCount > 0 || chat.hasOutstandingWork) continue;
+      const wasParked = chat.parked;
       try {
-        await chat.dispose("Hibernated: parked after being idle, unviewed, and unread");
+        await chat.dispose("Closed after being idle with no viewers");
       } catch {
-        // A failed close is not a park: the mark must not claim the chat is gone.
         continue;
       }
-      surface.onParked?.(chat);
+      // Only true automatic removal of a parked shell / explicit early hibernation sets the mark.
+      if (wasParked || early) {
+        stats.finalRemoved += 1;
+        surface?.onParked?.(chat);
+      }
     }
+    this.sweepStats?.push(stats);
   }
 
   async shutdown(): Promise<void> {

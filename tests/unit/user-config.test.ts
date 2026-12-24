@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:f
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { configDir, configEnv, launchSettings, migrateConfigDir, readUserConfig, uiSettings, UserConfigError } from "../../src/server/user-config.js";
-import { claudeSettings, orchestrationLimits, orchestrationModelPolicy } from "../../src/server/config.js";
+import { claudeSettings, loadConfig, orchestrationLimits, orchestrationModelPolicy } from "../../src/server/config.js";
 import { DEFAULT_ORCHESTRATION_LIMITS } from "../../src/server/orchestration/limits.js";
 import { tempDir } from "../helpers/app.js";
 
@@ -167,5 +167,47 @@ herdr_socket: ~/run/herdr.sock
     // And a file that disappears is no config again.
     rmSync(file);
     expect(readUserConfig(dir)).toBeNull();
+  });
+
+  describe("idle policy keys", () => {
+    it("resolves hibernate_after_minutes and max_live_chats precedence", () => {
+      // Absent: default 10 minutes, cap 4.
+      const absent = readUserConfig(folder());
+      expect(absent).toBeNull();
+      const absentCfg = loadConfig({ HOME: tempDir("awui-home-"), AWUI_CONFIG_DIR: folder() });
+      expect(absentCfg.hibernateAfterMinutes).toBe(10);
+      expect(absentCfg.hibernateAfterMinutesExplicit).toBe(false);
+      expect(absentCfg.maxLiveChats).toBe(4);
+      
+
+      // Explicit 0 disables automatic child parking and wins over any cap.
+      const zero = readUserConfig(folder("hibernate_after_minutes: 0\nmax_live_chats: 9\n"));
+      expect(zero?.config.hibernate_after_minutes).toBe(0);
+      expect(zero?.config.max_live_chats).toBe(9);
+      expect(loadConfig({ HOME: tempDir("awui-home-"), AWUI_CONFIG_DIR: folder("hibernate_after_minutes: 0\nmax_live_chats: 9\n") }, zero?.config).hibernateAfterMinutes).toBe(0);
+
+      // Positive explicit legacy minutes with cap absent: cap defaults to 0.
+      const legacyFile = readUserConfig(folder("hibernate_after_minutes: 120\n"));
+      const legacy = loadConfig({ HOME: tempDir("awui-home-"), AWUI_CONFIG_DIR: folder("hibernate_after_minutes: 120\n") }, legacyFile?.config);
+      expect(legacy.hibernateAfterMinutes).toBe(120);
+      expect(legacy.hibernateAfterMinutesExplicit).toBe(true);
+      expect(legacy.maxLiveChats).toBe(0);
+
+      // Explicit cap with positive minutes keeps both.
+      const bothFile = readUserConfig(folder("hibernate_after_minutes: 5\nmax_live_chats: 7\n"));
+      const both = loadConfig({ HOME: tempDir("awui-home-"), AWUI_CONFIG_DIR: folder("hibernate_after_minutes: 5\nmax_live_chats: 7\n") }, bothFile?.config);
+      expect(both.hibernateAfterMinutes).toBe(5);
+      expect(both.maxLiveChats).toBe(7);
+
+      // Invalid bounds and fractions are refused.
+      expect(() => readUserConfig(folder("hibernate_after_minutes: -1\n"))).toThrow(UserConfigError);
+      expect(() => readUserConfig(folder("hibernate_after_minutes: 1.5\n"))).toThrow(UserConfigError);
+      expect(() => readUserConfig(folder("hibernate_after_minutes: 43201\n"))).toThrow(UserConfigError);
+      expect(() => readUserConfig(folder("max_live_chats: -1\n"))).toThrow(UserConfigError);
+      expect(() => readUserConfig(folder("max_live_chats: 1.5\n"))).toThrow(UserConfigError);
+      expect(() => readUserConfig(folder("max_live_chats: 1001\n"))).toThrow(UserConfigError);
+      expect(readUserConfig(folder("max_live_chats: 0\n"))?.config.max_live_chats).toBe(0);
+      expect(readUserConfig(folder("max_live_chats: 1000\n"))?.config.max_live_chats).toBe(1000);
+    });
   });
 });

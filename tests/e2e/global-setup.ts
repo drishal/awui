@@ -7,7 +7,7 @@ import { startFakeWhisper } from "../fixtures/fake-whisper.mjs";
 import { startFakeHerdr } from "../helpers/fake-herdr.js";
 
 /** Start a fake-harness server without changing the caller's fixture environment. */
-export async function launchFixture(port: number, shared = false, voiceEnabled = false) {
+export async function launchFixture(port: number, shared = false, voiceEnabled = false, extraEnv: Record<string, string> = {}) {
   const base = mkdtempSync(path.join(tmpdir(), "awui-e2e-"));
   const root = path.join(base, "workspaces");
   for (const name of ["alpha", "beta", ".hidden-proj"]) mkdirSync(path.join(root, name), { recursive: true });
@@ -88,6 +88,7 @@ export async function launchFixture(port: number, shared = false, voiceEnabled =
       WORKSPACE_ROOTS: root,
       XDG_STATE_HOME: path.join(base, "state"),
       THEME_FILE: themeFile,
+      ...extraEnv,
   };
   const server: ChildProcess = rustServer
     ? spawn(rustServer, [], {
