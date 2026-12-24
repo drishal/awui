@@ -387,9 +387,21 @@ fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessSta
     // The reference's accent palette, one per harness in order.
     const ACCENTS: [&str; 7] = ["link", "thinking", "orange", "info", "rare", "brown", "ok"];
     let mut rows = Vec::new();
+    // Startup probes each harness's CLI; one thread per adapter keeps a slow CLI from stalling the others.
+    let probes: Vec<Option<&Arc<dyn Adapter>>> = ids.iter().map(|id| adapters.iter().find(|adapter| adapter.id() == id.as_str())).collect();
+    let mut statuses: Vec<Option<HarnessStatus>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = probes.iter().map(|probe| {
+            let probe = *probe;
+            std::thread::Builder::new().spawn_scoped(scope, move || probe.map(|adapter| adapter.status())).ok()
+        }).collect();
+        handles.into_iter().zip(&probes).map(|(handle, probe)| match handle {
+            Some(handle) => handle.join().unwrap_or_else(|_| probe.map(|adapter| adapter.status())),
+            None => probe.map(|adapter| adapter.status()),
+        }).collect()
+    });
     for (index, id) in ids.iter().enumerate() {
-        if let Some(adapter) = adapters.iter().find(|adapter| adapter.id() == id.as_str()) {
-            let mut status = adapter.status();
+        if let Some(mut status) = statuses[index].take() {
+            let adapter = probes[index].expect("a status belongs to a probed adapter");
             status.display_name = match adapter.id() {
                 "fake" => "Fake".to_string(),
                 "fake-b" => "Fake B".to_string(),
