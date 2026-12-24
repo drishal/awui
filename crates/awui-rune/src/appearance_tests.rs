@@ -109,11 +109,14 @@ fn appearance_controls_edit_and_save_the_exact_web_patch_and_apply_live() {
             else if text.starts_with("GET /api/chats/appearance-fixture/second-opinion ") { reply(&mut socket, &serde_json::json!([]).to_string()); }
             else if text.starts_with("GET /api/chats/appearance-fixture/side ") { reply(&mut socket, &serde_json::json!([]).to_string()); }
             else if text.starts_with("GET /api/races ") { reply(&mut socket, &serde_json::json!([]).to_string()); }
+            else if text.starts_with("GET /api/memory/status ") { reply(&mut socket, &serde_json::json!({"enabled":false,"path":"","chapters":0,"notes":0,"appendices":0}).to_string()); }
             else { panic!("unsupported read route: {text}"); }
         }
-        let (mut socket, _) = listener.accept().unwrap();
-        let text = request(&mut socket);
-        if text.starts_with("GET /api/theme ") { reply(&mut socket, &theme_json()); }
+        // The save re-reads the theme and the memory book, in either order.
+        loop {
+            let (mut socket, _) = listener.accept().unwrap();
+            if request(&mut socket).starts_with("GET /api/theme ") { reply(&mut socket, &theme_json()); break; }
+        }
     });
     let mut s = state(&base);
     s.open_settings();
