@@ -378,9 +378,8 @@ impl AppState {
                 awui_harness::chats::ChatLifecycle::Started => {
                     if chat.side_id().is_some() || chat.bot_identity().is_some() || chat.is_hidden() { return; }
                     let Some(session) = chat.session_id() else { return };
-                    state.session_marks().unsettle(&session);
-                    state.session_marks().set(&session, &crate::session_marks::MarkChange { parked: Some(false), ..Default::default() });
-                    state.session_marks().note_worked(&session);
+                    // One memory update and one off-worker write, not three full-file rewrites.
+                    state.session_marks().start_run(&session);
                 }
                 awui_harness::chats::ChatLifecycle::Asked(request) => {
                     if chat.bot_identity().is_some() && chat.side_id().is_none() { return; }
@@ -403,8 +402,10 @@ impl AppState {
                     state.notifier().notify(crate::notify::NewNote::new(kind, &chat.chat_id, chat.session_id(), if title.is_empty() { "New chat" } else { &title }, body.as_deref().unwrap_or("Finished")), None);
                 }
             }
-            if wake && let Some(session) = chat.session_id()
-            { state.session_marks().wake(&session); }
+            if wake && let Some(session) = chat.session_id() {
+                let marks = state.session_marks().clone();
+                tokio::task::spawn_blocking(move || marks.wake(&session));
+            }
         } }));
         self.chats().set_settled_hook(Arc::new({ let inner = Arc::downgrade(&opposite); move |chat| {
             let Some(inner) = inner.upgrade() else { return };
@@ -2234,7 +2235,7 @@ async fn set_session_mark(State(state): State<AppState>, req: Request) -> Respon
     if let Some(refusal) = future_snooze(&change) {
         return refusal;
     }
-    Json(state.session_marks().set(&session_id, &change)).into_response()
+    Json(state.session_marks().set_async(&session_id, &change).await).into_response()
 }
 
 /// `POST /api/sessions/marks/bulk { ids, … }`: one change, one write, for a selection.
@@ -2267,7 +2268,7 @@ async fn set_session_marks(State(state): State<AppState>, req: Request) -> Respo
     if let Some(refusal) = future_snooze(&change) {
         return refusal;
     }
-    Json(json!({ "marks": state.session_marks().set_many(&ids, &change) })).into_response()
+    Json(json!({ "marks": state.session_marks().set_many_async(&ids, &change).await })).into_response()
 }
 
 /// A snooze is a time to come: one in the past would hide a row that is already due.
@@ -3298,7 +3299,7 @@ pub(crate) async fn send_message(
     // there, so a session found on disk is browsed rather than listed until someone
     // works in it (session-marks.ts's `noteWorked`).
     if let Some(session_id) = chat.session_id() {
-        state.session_marks().note_worked(&session_id);
+        state.session_marks().note_worked_async(&session_id).await;
     }
     // Steering and a follow-up are prompts inside or after a run, not new turns: a chat takes
     // them through its own queue, and a harness without one says so.
@@ -7224,7 +7225,7 @@ async fn send_review_threads(
         }
     };
     if let Some(session_id) = target.session_id() {
-        state.session_marks().note_worked(&session_id);
+        state.session_marks().note_worked_async(&session_id).await;
     }
     target.send(&prompt);
     state.chats().announce(&target);

@@ -79,9 +79,7 @@ pub async fn run_now(state: &AppState, routine: &Routine, prompt: &str) -> Resul
     let bot_title=chat.bot_identity();
     tokio::spawn(async move {
         crate::routine_runner::observe_sessions(&emitted,&records,&run_id,|session|{
-            follow.session_marks().set_origin(session,"routine");
-            if let Some(bot)=&bot_title{follow.session_marks().set_bot(session,&bot.0)}
-            follow.invalidate_sessions();
+            follow.session_marks().set_origin_bot(session,"routine",bot_title.as_ref().map(|bot|bot.0.as_str()));
         }).await;
         let (outcome,detail)=crate::routine_runner::settle(&emitted,&records,&run_id).await;
         follow.routines().lock().await.mark_outcome(&routine.id,outcome,detail.as_deref(),now_ms()).await;
