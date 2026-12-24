@@ -77,9 +77,11 @@ pub struct FakeAdapter {
     pub permission_modes: Option<Vec<serde_json::Value>>,
     /// Stand-in render tool's private state root, set by the fixture as the extension's server does.
     pub render_root: Option<std::path::PathBuf>,
-    /// Test fault injection for idle parking: "fail" refuses the park check, "missing" hides the
-    /// saved session from a wake's store lookup, "wrong" opens a different native id.
+    /// Test fault injection for waking a parked chat: "missing" hides the saved session, "held" has another
+    /// program on it, "wrong" opens a different native id.
     pub park_failure: Option<String>,
+    /// How many children were opened, for a test that counts them.
+    pub opened: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Default for FakeAdapter {
@@ -95,6 +97,7 @@ impl Default for FakeAdapter {
             permission_modes: None,
             render_root:None,
             park_failure: None,
+            opened: Default::default(),
         }
     }
 }
@@ -141,6 +144,7 @@ impl FakeAdapter {
             permission_modes: None,
             render_root:None,
             park_failure: None,
+            opened: Default::default(),
         }
     }
 
@@ -429,12 +433,8 @@ impl Adapter for FakeAdapter {
     fn hide_session(&self, native_id: &str) {
         FakeAdapter::hide_session(self, native_id);
     }
-    /// What this session has said, so a restart of it reads the conversation back instead of an
-    /// empty chat. The reference's fake keeps `this.sessions` for the same reason.
     fn held_elsewhere(&self, _native_id: &str) -> Result<bool, String> {
-        if self.park_failure.as_deref() == Some("held") { return Ok(true); }
-        if self.park_failure.as_deref() == Some("probe_error") { return Err("probe timed out".into()); }
-        Ok(false)
+        Ok(self.park_failure.as_deref() == Some("held"))
     }
     fn transcript_shared(&self, cwd: &std::path::Path, native_id: &str) -> Option<std::sync::Arc<Vec<serde_json::Value>>> {
         if self.park_failure.as_deref() == Some("missing") { return None; }
@@ -519,6 +519,7 @@ impl Adapter for FakeAdapter {
         cwd: &std::path::Path,
         options: crate::types::OpenChat,
     ) -> (Box<dyn LiveChat>, mpsc::UnboundedReceiver<HarnessEvent>) {
+        self.opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(recorder)=&self.credential_recorder
             && let Ok(mut observed)=recorder.lock() { observed.push(options.tool_env.clone().unwrap_or_default()); }
         if options.read_only {
@@ -567,7 +568,6 @@ impl FakeChat {
 
 impl LiveChat for FakeChat {
     fn can_park(&self, cwd: &std::path::Path) -> bool {
-        if self.adapter.park_failure.as_deref() == Some("fail") { return false; }
         let meta = self.adapter.meta.lock().ok();
         let in_folder = meta.as_ref().and_then(|meta| meta.get(&self.native_id)).is_some_and(|(folder, _)| std::path::Path::new(folder) == cwd);
         // The stand-in has a saved session in this folder and nothing waiting in its own queue.

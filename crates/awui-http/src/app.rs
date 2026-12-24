@@ -262,7 +262,7 @@ impl AppState {
                     tokio::select! {
                         _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {
                             let Some(chats) = weak.upgrade() else { break };
-                            let (_, _, _) = chats.sweep_idle(age_ms, cap, 30 * 60_000, early).await;
+                            let _ = tokio::task::spawn_blocking(move || chats.sweep_idle(age_ms, cap, 30 * 60_000, early)).await;
                         }
                         _ = stopping.changed() => break,
                     }
@@ -3178,10 +3178,8 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     if adapter.hidden_session_ids().contains(native) {
         return error_response(StatusCode::NOT_FOUND, "session_not_found", "Session not found in this harness's own store", None);
     }
-    if let Some(chat) = state.chats().live_for(harness_id, native) {
-        // A parked shell returns without paying for a history read or lease probe; an awake one
-        // simply attaches. Either way a wake checks held_elsewhere itself.
-        let _ = &chat;
+    if let Some(chat) = state.chats().live_for(harness_id, native).filter(|chat| !chat.is_closing()) {
+        // A parked chat attaches too, with no history read or lease probe: its wake checks those itself.
         resume_after_explicit_open(&state, &chat);
         return Json(chat.snapshot_json()).into_response();
     }

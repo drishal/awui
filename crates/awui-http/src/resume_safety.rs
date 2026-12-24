@@ -68,16 +68,6 @@ pub fn side_record(state: &AppState, adapter: &dyn Adapter, session_id: &str) ->
     check_side(record.as_ref(), state.side_chats().owns_session(session_id), adapter.capabilities().supports_read_only_open, adapter.display_name())
 }
 
-/// A wake always asks whether another writer holds the native session, even though the parked
-/// shell is in the live map: an unanswered probe refuses (a check with no answer is not "none").
-pub fn check_for_wake(state: &AppState, adapter: &dyn Adapter, native_id: &str) -> Result<(), Refusal> {
-    match adapter.held_elsewhere(native_id) {
-        Ok(false) => Ok(()),
-        Ok(true) => Err(refusal(409, "session_held", format!("This session is open in another {}: close that one first, or opening it here would run a second {} on the same session", adapter.display_name(), adapter.display_name()))),
-        Err(_) => Err(refusal(409, "session_held", format!("Could not check whether this session is open in another {}", adapter.display_name()))),
-    }
-}
-
 /// A Board-owned session never attaches to a server's ordinary list or creates a second writer.
 pub fn check_lease(state: &AppState, adapter: &dyn Adapter, native_id: &str) -> Result<(), Refusal> {
     if state.chats().live_for(adapter.id(), native_id).is_none() && adapter.held_elsewhere(native_id).unwrap_or(false) {

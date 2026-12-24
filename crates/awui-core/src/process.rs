@@ -3,6 +3,7 @@
 use std::io::{Read, Result as IoResult};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// One pipe can't retain more than this without dropping later bytes.
@@ -131,8 +132,11 @@ const GROUP_GRACE: Duration = Duration::from_secs(3);
 #[derive(Debug)]
 pub struct OwnedChild {
     child: std::sync::Mutex<Option<std::process::Child>>,
-    /// The group id (the leader's pid), when POSIX gave the child a private group.
-    group: Option<i32>,
+    /// The group id (the leader's pid), when POSIX gave the child a private group; 0 once it is empty, since
+    /// the system may give the number to someone else then.
+    group: std::sync::atomic::AtomicI32,
+    /// The leader was seen gone and its group was told to follow.
+    exited: std::sync::atomic::AtomicBool,
 }
 
 impl OwnedChild {
@@ -145,10 +149,10 @@ impl OwnedChild {
         }
         let child = spawn_kept(command)?;
         #[cfg(unix)]
-        let group = i32::try_from(child.id()).ok().filter(|pid| *pid > 1);
+        let group = i32::try_from(child.id()).unwrap_or(0);
         #[cfg(not(unix))]
-        let group = None;
-        Ok(Self { child: std::sync::Mutex::new(Some(child)), group })
+        let group = 0;
+        Ok(Self { child: std::sync::Mutex::new(Some(child)), group: group.into(), exited: false.into() })
     }
 
     pub fn id(&self) -> Option<u32> {
@@ -175,7 +179,8 @@ impl OwnedChild {
         let status = child.try_wait()?;
         if status.is_some() {
             // The leader went on its own; inherited pipes held by its group must not survive it.
-            self.signal_group(libc_term());
+            if !self.exited.swap(true, Ordering::SeqCst) { self.signal_group(libc_term()); }
+            if !self.group_alive() { self.group.store(0, Ordering::SeqCst); }
         }
         Ok(status)
     }
@@ -197,15 +202,15 @@ impl OwnedChild {
             }
             // A group member that outlived the leader is gone after the kill above; confirm it.
             if self.group_alive() { self.signal_group(libc_kill()); }
+            self.group.store(0, Ordering::SeqCst);
         }
     }
 
     fn signal_group(&self, signal: i32) {
         #[cfg(unix)]
-        if let Some(group) = self.group {
-            if group > 1 && group != current_pgid() {
-                unsafe { libc::kill(-group, signal); }
-            }
+        {
+            let group = self.group.load(Ordering::SeqCst);
+            if group > 1 && group != current_pgid() { unsafe { libc::kill(-group, signal); } }
         }
         #[cfg(not(unix))]
         { let _ = signal; }
@@ -213,9 +218,11 @@ impl OwnedChild {
 
     fn group_alive(&self) -> bool {
         #[cfg(unix)]
-        if let Some(group) = self.group {
-            return group > 1 && group != current_pgid() && unsafe { libc::kill(-group, 0) } == 0;
+        {
+            let group = self.group.load(Ordering::SeqCst);
+            group > 1 && group != current_pgid() && unsafe { libc::kill(-group, 0) } == 0
         }
+        #[cfg(not(unix))]
         false
     }
 }
@@ -261,7 +268,7 @@ mod tests {
             if owned.try_wait().ok().flatten().is_some() { break; }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let group = owned.group.unwrap();
+        let group = owned.group.load(Ordering::SeqCst);
         assert!(unsafe { libc::kill(-group, 0) } == 0, "the background child holds the group");
         owned.terminate();
         assert!(unsafe { libc::kill(-group, 0) } != 0, "the group is gone after terminate");

@@ -25,6 +25,10 @@ impl Connection {
     fn alive(&self) -> bool {
         self.child.lock().ok().and_then(|mut child| child.as_mut().map(|child| matches!(child.try_wait(), Ok(None)))).unwrap_or(true)
     }
+    /// End the child, when it is ours.
+    fn stop(&self) {
+        if let Ok(mut child) = self.child.lock() && let Some(child) = child.take() { child.terminate(); }
+    }
     fn catalog(&self, cwd: &str) -> Result<Value, String> {
         let location = location_query(cwd);
         let raw_models = self.call("GET", &format!("/api/model?{location}"), None)?.get("data").cloned().unwrap_or_else(|| json!([]));
@@ -120,9 +124,7 @@ pub struct OpenCodeAdapter {
 impl OpenCodeAdapter {
     pub fn new() -> Self {
         let program = std::env::var("OPENCODE_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "opencode".to_string());
-        let server = Arc::new(Server::default());
-        let _ = server.me.set(Arc::downgrade(&server));
-        let adapter = Self { id:"opencode".to_string(), display_name:"OpenCode".to_string(), program, server, env: Default::default() };
+        let adapter = Self { id:"opencode".to_string(), display_name:"OpenCode".to_string(), program, server: Arc::new(Server::default()), env: Default::default() };
         adapter.server.set_program(adapter.program.clone());
         adapter
     }
@@ -147,8 +149,12 @@ impl OpenCodeAdapter {
     /// The shared server's working directory, as the reference's home folder is.
     pub fn with_launch_dir(self, dir: impl Into<std::path::PathBuf>) -> Self { self.server.set_launch_dir(dir); self }
     fn set_program(&mut self, program: String) { self.program = program.clone(); self.server.set_program(program); }
-    /// The one OpenCode server, attached or started once, restarted when its child died.
-    fn connect(&self, cwd: &std::path::Path) -> Option<Connection> { self.server.current(cwd) }
+    /// The one OpenCode server, attached or started once, restarted when its child died. Asking for it starts its
+    /// idle minute over: a list read with no chat open must not leave a server behind.
+    fn connect(&self, cwd: &std::path::Path) -> Option<Connection> {
+        let _lease = self.server.acquire();
+        self.server.current(cwd)
+    }
 }
 
 /// The one `opencode serve` every chat shares. Its runtime MCP set and its sessions live in the
@@ -156,8 +162,6 @@ impl OpenCodeAdapter {
 /// stale session finds it again in the restarted server's own store.
 #[derive(Default)]
 struct Server {
-    /// The server's own weak handle, for the lease timer that must not keep it alive.
-    me: std::sync::OnceLock<std::sync::Weak<Server>>,
     /// The last start and how long a background retry waits after it.
     starts: Mutex<Option<(std::time::Instant,std::time::Duration)>>,
     /// What the last start that failed said on its way out, for the chat that asked for it.
@@ -173,12 +177,7 @@ struct Server {
     /// Whether the one created-session observer has been started. With no tools on the server there
     /// is nothing to refuse, so it starts with the first tooled chat.
     watching: std::sync::atomic::AtomicBool,
-    /// Open chats holding this shared server alive: the last release starts a 60 s retirement deadline.
-    leases: std::sync::atomic::AtomicUsize,
-    /// Bumped when a lease or a start cancels a pending retirement timer.
-    generation: std::sync::atomic::AtomicU64,
-    /// Whether an owned server is stopping (an arriving call waits for it, then starts once).
-    stopping: std::sync::atomic::AtomicBool,
+    leases: Mutex<Leases>,
     /// Whether that observer's stream is attached now. A prompt waits for it: OpenCode replays nothing,
     /// so a child created before it listens would keep no rule and could call any chat's tools.
     observing: Attached,
@@ -206,41 +205,52 @@ const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 const RESTART_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 /// A start this long ago says nothing about the next one.
 const RESTART_FORGET: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-/// One open chat's claim on the shared OpenCode server; the last release arms its retirement.
+/// How long the server outlives its last open chat.
+const IDLE_STOP: std::time::Duration = std::time::Duration::from_secs(60);
+/// Who holds the shared server, and since when nobody does.
+#[derive(Default)]
+struct Leases { held: usize, idle_since: Option<std::time::Instant>, timed: bool }
+/// One open chat's claim on the shared OpenCode server.
 struct Lease { server: Arc<Server> }
 impl Drop for Lease {
-    fn drop(&mut self) { self.server.release(); }
+    fn drop(&mut self) { Server::release(&self.server); }
 }
 
 impl Server {
     fn acquire(self: &Arc<Self>) -> Lease {
-        self.leases.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut leases)=self.leases.lock() { leases.held+=1; }
         Lease { server: Arc::clone(self) }
     }
-    fn release(&self) {
-        let previous = self.leases.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        if previous <= 1 {
-            self.leases.store(0, std::sync::atomic::Ordering::SeqCst);
-            self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let armed = self.generation.load(std::sync::atomic::Ordering::SeqCst);
-            if let Some(weak) = self.me.get().cloned() {
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(60));
-                    let Some(server) = weak.upgrade() else { return };
-                    // Recheck: a new lease or start since the timer was armed cancels retirement.
-                    if server.generation.load(std::sync::atomic::Ordering::SeqCst) != armed { return; }
-                    if server.leases.load(std::sync::atomic::Ordering::SeqCst) > 0 { return; }
-                    if server.stopping.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
-                    let sessions_empty = server.sessions.lock().is_ok_and(|sessions| sessions.is_empty());
-                    let owned = server.connection.lock().ok().and_then(|slot| slot.as_ref().map(|c| c.child.lock().ok().map(|child| child.is_some()).unwrap_or(false))).unwrap_or(false);
-                    if sessions_empty && owned { server.shutdown(); if let Ok(mut slot) = server.connection.lock() { *slot = None; } }
-                    server.stopping.store(false, std::sync::atomic::Ordering::SeqCst);
-                });
+    fn release(server: &Arc<Self>) {
+        let Ok(mut leases)=server.leases.lock() else { return };
+        leases.held-=1;
+        if leases.held>0 { return }
+        leases.idle_since=Some(std::time::Instant::now());
+        // One timer, however often the server is let go in that minute.
+        if std::mem::replace(&mut leases.timed,true) { return }
+        let weak=Arc::downgrade(server);
+        std::thread::spawn(move || {
+            let mut wait=Some(IDLE_STOP);
+            while let Some(left)=wait {
+                std::thread::sleep(left);
+                let Some(server)=weak.upgrade() else { return };
+                wait=server.retire(std::time::Instant::now());
             }
-        }
+        });
     }
-    fn self_ref(&self) -> Option<Arc<Server>> { self.me.get().and_then(std::sync::Weak::upgrade) }
+    /// Stop our own server once nobody has held it for the grace; Some is how long to wait before looking again.
+    /// The connection is taken under the lease lock, so a chat opening meanwhile starts another one.
+    fn retire(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        let mut leases=self.leases.lock().ok()?;
+        let left=(leases.idle_since?+IDLE_STOP).saturating_duration_since(now);
+        if leases.held==0 && !left.is_zero() { return Some(left) }
+        leases.timed=false;
+        if leases.held>0 { return None }
+        let idle=self.connection.lock().ok()?.take_if(|connection|connection.child.lock().is_ok_and(|child|child.is_some()))?;
+        drop(leases);
+        idle.stop();
+        None
+    }
     /// The connection for a watcher in the background. It starts a server too, so an open chat outlives a crash, but at a
     /// growing pace: a missing or broken `opencode` was spawned again every 200 ms for as long as a chat was open. A person's
     /// own action goes through `current`, which never waits, and the watcher finds what it started at its next look.
@@ -261,13 +271,7 @@ impl Server {
     fn set_env(&self, env: awui_core::user_config::EnvMap) { if let Ok(mut own)=self.env.lock() { *own=env; } }
     fn set_launch_dir(&self, dir: impl Into<std::path::PathBuf>) { let dir=dir.into(); if let Ok(mut slot)=self.launch_dir.lock() { *slot=Some(dir); } }
     fn shutdown(&self) {
-        if let Ok(slot)=self.connection.lock()
-            && let Some(connection)=slot.as_ref()
-            && let Ok(mut child)=connection.child.lock()
-            && let Some(child)=child.take()
-        {
-            child.terminate();
-        }
+        if let Ok(slot)=self.connection.lock() && let Some(connection)=slot.as_ref() { connection.stop(); }
     }
     fn note_session(self: &Arc<Self>, session_id: &str, rules: Option<Vec<Value>>) {
         let tooled = rules.is_some();
@@ -384,7 +388,6 @@ impl Server {
             child.terminate();
             return None;
         };
-        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let connection = Connection { child: Arc::new(Mutex::new(Some(child))), base, password };
         *slot = Some(connection.clone());
         Some(connection)
@@ -418,11 +421,6 @@ fn poll_catalog(connection:&Connection,cwd:&str,within:std::time::Duration)->Res
     }
 }
 fn wait_catalog(connection:&Connection, cwd:&str)->Option<Value> { poll_catalog(connection,cwd,std::time::Duration::from_secs(25)).ok() }
-
-impl OpenCodeAdapter {
-    /// Stop the owned shared server, if this adapter owns one.
-    pub fn shutdown_server(&self) { self.server.shutdown(); }
-}
 
 impl Adapter for OpenCodeAdapter {
     fn supports_idle_resume(&self) -> bool { true }
@@ -534,6 +532,8 @@ impl Adapter for OpenCodeAdapter {
     }
     fn open(&self, resume: Option<&str>, cwd: &std::path::Path, options: crate::types::OpenChat) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (events,rx) = tokio::sync::mpsc::unbounded_channel();
+        // Held before connecting: an idle server is never stopped between the two.
+        let lease = self.server.acquire();
         let Some(conn) = self.connect(cwd) else {
             let why = self.server.failure.lock().ok().and_then(|why| why.clone()).map(|why| format!(" ({why})")).unwrap_or_default();
             let message = format!("OpenCode could not start{why}. Check the CLI and workspace, then reopen this chat.");
@@ -541,7 +541,6 @@ impl Adapter for OpenCodeAdapter {
             let _ = events.send(HarnessEvent::Settled);
             return (Box::new(crate::types::DeadChat { message, events }),rx);
         };
-        let lease = self.server.acquire();
         let directory = cwd.to_string_lossy().to_string();
         let catalog = retry_catalog(&conn,&directory,events.clone());
         let record = resume.and_then(|id| conn.call("GET",&format!("/api/session/{id}"),None).ok()?.get("data").cloned()).unwrap_or_else(|| fresh_record(&catalog));
@@ -1569,26 +1568,39 @@ mod tests {
         let one = scene.chat(None);
         let two = scene.chat(None);
         let server = Arc::clone(&scene.adapter.server);
-        assert_eq!(server.leases.load(std::sync::atomic::Ordering::SeqCst), 2, "both open chats hold a lease");
+        assert_eq!(server.leases.lock().unwrap().held, 2, "both open chats hold a lease");
         // Release the first chat's lease: the sibling keeps the owned server alive.
         one.dispose("done");
-        assert_eq!(server.leases.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(server.leases.lock().unwrap().held, 1);
         assert!(server.connection.lock().unwrap().as_ref().is_some_and(|c| c.child.lock().unwrap().is_some()), "first release keeps the sibling usable");
         // The last release arms the 60 s retirement deadline; no child is killed immediately.
         two.dispose("done");
-        assert_eq!(server.leases.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(server.leases.lock().unwrap().held, 0);
         assert!(server.connection.lock().unwrap().as_ref().is_some_and(|c| c.child.lock().unwrap().is_some()));
+        // A chat that comes back in time keeps it, and an idle minute stops it.
+        let since = || server.leases.lock().unwrap().idle_since.unwrap();
+        let back = scene.chat(None);
+        assert!(server.retire(since() + IDLE_STOP).is_none(), "a held server is never stopped");
+        assert!(server.connection.lock().unwrap().is_some());
+        back.dispose("done");
+        assert!(server.retire(since()).is_some(), "too early: look again later");
+        assert!(server.connection.lock().unwrap().is_some());
+        assert!(server.retire(since() + IDLE_STOP).is_none());
+        assert!(server.connection.lock().unwrap().is_none(), "nobody held it for a minute");
+        // The next chat simply starts another.
+        let next = scene.chat(None);
+        assert!(server.connection.lock().unwrap().as_ref().is_some_and(|c| c.alive()));
+        next.dispose("done");
         server.shutdown();
-        assert!(server.connection.lock().unwrap().as_ref().is_some_and(|c| c.child.lock().unwrap().is_none()));
     }
 
     #[tokio::test]
     async fn attached_server_is_never_killed_and_lease_is_held_by_each_open() {
         let scene = Scene::new("opencode-attached");
         let chat = scene.chat(None);
-        assert_eq!(scene.adapter.server.leases.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(scene.adapter.server.leases.lock().unwrap().held, 1);
         chat.dispose("done");
-        assert_eq!(scene.adapter.server.leases.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(scene.adapter.server.leases.lock().unwrap().held, 0);
         // The attached server is an external child (None): shutdown never kills it.
         scene.adapter.server.shutdown();
         assert!(scene.adapter.server.connection.lock().unwrap().as_ref().is_some_and(|c| c.child.lock().unwrap().is_none()));
