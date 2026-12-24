@@ -421,6 +421,19 @@ impl AppState {
         if let Some(service) = self.orchestration() { service.set_status_hook(invalidate); }
         for adapter in self.adapters() { self.chats().install_adapter(adapter); }
         let opposite = self.inner.clone();
+        // Server-owned work the idle cleanup must not take away: a handed-off session lock, a
+        // fallback offer or summary writer in flight, and orchestration records still expecting this chat.
+        {
+            let inner = std::sync::Arc::downgrade(&opposite);
+            self.chats().set_busy_hook(std::sync::Arc::new(move |chat| {
+                let Some(inner) = inner.upgrade() else { return false };
+                let state = AppState { inner };
+                if let Some(session) = chat.session_id() && state.handovers().has(&session) { return true; }
+                if state.inner.fallback_offers.lock().is_ok_and(|offers| offers.contains_key(&chat.chat_id)) { return true; }
+                if state.inner.handoff_writers.lock().is_ok_and(|writers| writers.contains_key(&chat.chat_id)) { return true; }
+                state.orchestration().is_some_and(|service| service.chat_busy(chat))
+            }));
+        }
         self.chats().set_lifecycle_hook(std::sync::Arc::new({ let inner = std::sync::Arc::downgrade(&opposite); move |chat, lifecycle| {
             let Some(inner) = inner.upgrade() else { return };
             let state = AppState { inner };

@@ -23,6 +23,8 @@ pub type ChatSettledHook = Arc<dyn Fn(&Arc<Chat>) + Send + Sync>;
 /// Earlier notes for a prompt (the memory book's recallFor), never failing; "" when there are none.
 pub type ChatRecallHook = Arc<dyn Fn(&Chat, &str) -> String + Send + Sync>;
 pub type ChatLifecycleHook = Arc<dyn Fn(&Arc<Chat>, ChatLifecycle) + Send + Sync>;
+/// Server-owned work that still needs this chat (a handover lock, a fallback offer, an ownership guard).
+pub type ChatBusyHook = Arc<dyn Fn(&Chat) -> bool + Send + Sync>;
 pub type DelegateHook = Arc<dyn Fn(&Arc<Chat>, DelegateRequest) + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -131,6 +133,42 @@ impl Frame {
     }
 }
 
+/// A chat's live frame receiver. Its drop records when the last viewer left, so the idle
+/// reaper's clock starts at the disconnect rather than at the last message or event.
+#[derive(Debug)]
+pub struct Subscription {
+    inner: Option<broadcast::Receiver<Frame>>,
+    tx: Option<broadcast::Sender<Frame>>,
+    chat: Option<std::sync::Weak<Chat>>,
+}
+
+impl Subscription {
+    /// A receiver for a channel with no owning chat (an offline external view): dropping it records nothing.
+    pub fn detached_with(inner: broadcast::Receiver<Frame>) -> Self {
+        Self { inner: Some(inner), tx: None, chat: None }
+    }
+}
+
+impl std::ops::Deref for Subscription {
+    type Target = broadcast::Receiver<Frame>;
+    fn deref(&self) -> &Self::Target { self.inner.as_ref().expect("receiver until drop") }
+}
+
+impl std::ops::DerefMut for Subscription {
+    fn deref_mut(&mut self) -> &mut Self::Target { self.inner.as_mut().expect("receiver until drop") }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        // Drop the inner receiver first: receiver_count must see this disconnect before the clock records it.
+        let _ = self.inner.take();
+        if let (Some(tx), Some(chat)) = (&self.tx, self.chat.as_ref().and_then(std::sync::Weak::upgrade))
+            && tx.receiver_count() == 0
+        {
+            chat.note_viewer_left();
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Idle,
@@ -244,6 +282,29 @@ struct State {
     recalled_in: Option<String>,
 }
 
+impl State {
+    /// Side-effect-free: whether this chat still holds work that closing it would lose.
+    fn has_outstanding_work(&self) -> bool {
+        if matches!(self.status, Status::Starting | Status::Running | Status::Compacting) { return true; }
+        if self.run_started_at.is_some() || self.awaiting_replay { return true; }
+        if !self.tool_args.is_empty() || !self.pending.is_empty() { return true; }
+        if !self.queue.0.is_empty() || !self.queue.1.is_empty() || !self.steer_images.is_empty() { return true; }
+        if self.continue_at.is_some() || !self.chain.is_empty() { return true; }
+        if self.delegated.iter().any(|task| matches!(task.get("state").and_then(Value::as_str), Some("working" | "waiting_for_user" | "waiting_for_children"))) { return true; }
+        self.items.iter().any(|item| {
+            if item.get("kind").and_then(Value::as_str) != Some("tool") { return false; }
+            let job_running = item.get("jobs").and_then(Value::as_array).is_some_and(|jobs| jobs.iter().any(|job| job.get("status").and_then(Value::as_str) == Some("running")));
+            let run_live = item.get("subagents").and_then(|info| info.get("runs")).and_then(Value::as_array).is_some_and(|runs| runs.iter().any(|run| matches!(run.get("status").and_then(Value::as_str), Some("running" | "pending"))));
+            job_running || run_live
+        })
+    }
+
+    /// A fallback offer still waiting for the person's answer, after the newest prompt.
+    fn has_pending_fallback_offer(&self) -> bool {
+        self.items.iter().rev().take_while(|item| item.get("kind").and_then(Value::as_str) != Some("user")).any(|item| item.get("fallback").is_some_and(Value::is_object))
+    }
+}
+
 #[derive(Debug)]
 struct Log {
     frames: std::collections::VecDeque<Frame>,
@@ -317,6 +378,26 @@ pub struct Chat {
     owned: std::sync::atomic::AtomicBool,
     /// True when the server opened this chat for its own work (a briefing or PR writer).
     purpose: std::sync::atomic::AtomicBool,
+    /// Short-lived owner operations (a send, a close, a handoff): work the idle cleanup must not take.
+    reservations: std::sync::atomic::AtomicUsize,
+    /// When the last viewer left; None while someone is watching.
+    unviewed_since: std::sync::atomic::AtomicI64,
+    /// The close in flight or done: a repeated close waits for it instead of starting another teardown.
+    closing: Mutex<Option<Arc<CloseGate>>>,
+}
+
+/// One explicit close's completion, shared by every caller that asks while it runs.
+#[derive(Default)]
+struct CloseGate {
+    done: Mutex<bool>,
+    wake: std::sync::Condvar,
+}
+
+/// A short-lived owner operation holding a chat from the idle reaper; dropping it releases the hold.
+pub struct WorkClaim(Arc<Chat>);
+
+impl Drop for WorkClaim {
+    fn drop(&mut self) { self.0.reservations.fetch_sub(1, std::sync::atomic::Ordering::SeqCst); }
 }
 
 pub struct HandoffClaim<'a>(&'a Chat);
@@ -1222,11 +1303,11 @@ impl Chat {
         true
     }
 
+    /// Checks that do not reacquire State while it is held: the handoff claim and a waiting fallback offer.
+    fn fallback_busy_claim(&self) -> bool { self.fallback_handoff.lock().is_ok_and(|busy| *busy) }
+
     fn keep_for_fallback(&self) -> bool {
-        self.fallback_handoff.lock().is_ok_and(|busy| *busy)
-            || self.state.lock().is_ok_and(|state| state.continue_at.is_some()
-                || state.items.iter().rev().take_while(|item| item["kind"] != "user")
-                    .any(|item| item["fallback"].is_object()))
+        self.fallback_busy_claim() || self.state.lock().is_ok_and(|state| state.continue_at.is_some() || state.has_pending_fallback_offer())
     }
 
     pub fn fallback_notice(&self, id: &str, text: &str, fallback: Option<Value>, chat_id: Option<&str>) {
@@ -1274,6 +1355,27 @@ impl Chat {
         self.publish(json!({ "type": "item", "item": item }));
     }
 
+
+    /// Hold a chat from the reaper for one owner operation. Dropping the claim is idempotent.
+    pub fn reserve_work(self: &Arc<Self>) -> WorkClaim {
+        self.reservations.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        WorkClaim(Arc::clone(self))
+    }
+
+    fn reserved(&self) -> bool { self.reservations.load(std::sync::atomic::Ordering::SeqCst) > 0 }
+
+    /// Whether this chat still holds work that closing it would lose (the reference's hasOutstandingWork).
+    pub fn has_outstanding_work(&self) -> bool {
+        self.state.lock().is_ok_and(|state| state.has_outstanding_work())
+    }
+
+
+    /// When the last viewer left, or None while one is watching: the abandoned cleanup's clock start.
+    fn unviewed_since(&self) -> Option<i64> {
+        let at = self.unviewed_since.load(std::sync::atomic::Ordering::SeqCst);
+        (self.viewers() == 0 && at >= 0).then_some(at)
+    }
+
     /// How many streams hold this chat open right now.
     pub fn viewers(&self) -> usize {
         self.tx.receiver_count()
@@ -1306,7 +1408,25 @@ impl Chat {
         self.last_seen.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Claim the one close of this chat. False when another close already claimed it or it is disposed.
+    fn claim_close(&self) -> Option<Arc<CloseGate>> {
+        let mut closing = self.closing.lock().ok()?;
+        if closing.is_some() || self.status() == Status::Disposed { return None; }
+        let gate = Arc::new(CloseGate::default());
+        *closing = Some(Arc::clone(&gate));
+        Some(gate)
+    }
+
+    /// Close the chat once: concurrent and repeated calls share one teardown and wait for it.
     pub fn dispose(&self, reason: &str) {
+        match self.claim_close() {
+            Some(gate) => self.finish_close(gate, reason),
+            None => self.await_close(),
+        }
+    }
+
+    /// The single teardown for a claimed close.
+    fn finish_close(&self, gate: Arc<CloseGate>, reason: &str) {
         // A closed chat keeps no timer.
         self.clear_continue(false);
         if let Ok(mut state) = self.state.lock() {
@@ -1320,23 +1440,54 @@ impl Chat {
         }
         self.publish(json!({ "type": "disposed", "reason": reason }));
         self.changed();
+        if let Ok(mut done) = gate.done.lock() { *done = true; }
+        gate.wake.notify_all();
+    }
+    /// Whether a close is in flight or done.
+    fn is_closing(&self) -> bool {
+        self.closing.lock().is_ok_and(|closing| closing.is_some()) || self.status() == Status::Disposed
+    }
+
+    /// Wait for a close in progress (or done) to finish its teardown.
+    pub fn await_close(&self) {
+        let gate = self.closing.lock().ok().and_then(|closing| closing.clone());
+        if let Some(gate) = gate {
+            let mut done = gate.done.lock().unwrap_or_else(|error| error.into_inner());
+            while !*done { done = gate.wake.wait(done).unwrap_or_else(|error| error.into_inner()); }
+        }
+    }
+
+    /// Record the moment the last viewer disconnected: the abandoned cleanup measures from here.
+    fn note_viewer_left(&self) {
+        let at = now_ms();
+        self.last_seen.store(at, std::sync::atomic::Ordering::SeqCst);
+        self.unviewed_since.store(at, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The frames a stream resumes from, the live stream, and whether `last` was a cursor
     /// still inside the replay window. A cursor that is not (no cursor at all, one past the
     /// newest event, or one older than the window) replays nothing: the caller sends a fresh
     /// snapshot instead, which stands for every frame before it.
-    pub fn subscribe(&self, last: Option<u64>) -> (Vec<Frame>, broadcast::Receiver<Frame>, bool) {
+    pub fn subscribe(&self, last: Option<u64>) -> (Vec<Frame>, Subscription, bool) {
         self.last_seen.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
-        let Ok(log) = self.log.lock() else { return (Vec::new(), self.tx.subscribe(), false) };
+        self.unviewed_since.store(-1, std::sync::atomic::Ordering::SeqCst);
+        let Ok(log) = self.log.lock() else { return (Vec::new(), self.detached_subscription(), false) };
         // Joined under the log's lock, as `publish` sends: the replay and the live frames meet with no gap and no repeat.
-        let live = self.tx.subscribe();
+        let live = self.subscription();
         match last {
             Some(last) if in_window(&log, last) => (log.frames.iter().filter(|frame| frame.id > last).cloned().collect(), live, true),
             // No cursor, or one this log cannot resume: the caller opens with its own snapshot, which
             // stands for every frame before it (the web's EventLog.subscribe replays nothing too).
             _ => (Vec::new(), live, false),
         }
+    }
+
+    fn subscription(&self) -> Subscription {
+        Subscription { inner: Some(self.tx.subscribe()), tx: Some(self.tx.clone()), chat: self.self_ref.get().cloned().filter(|weak| weak.strong_count() > 0) }
+    }
+
+    fn detached_subscription(&self) -> Subscription {
+        Subscription { inner: Some(self.tx.subscribe()), tx: None, chat: None }
     }
 
     /// The newest event id in this chat's log (the snapshot's `lastEventId`).
@@ -3285,6 +3436,8 @@ pub struct Chats {
     settled_hooks: Mutex<Vec<ChatSettledHook>>,
     recall_hook: std::sync::OnceLock<ChatRecallHook>,
     suggestions_hook: std::sync::OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Server-owned checks (handover locks, fallback offers) that keep a chat out of automatic cleanup.
+    busy_hook: std::sync::OnceLock<ChatBusyHook>,
 }
 
 /// The metadata-only overview stream and its replay window: one per server, shared by
@@ -3335,6 +3488,7 @@ impl Chats {
             settled_hooks: Mutex::new(Vec::new()),
             recall_hook: std::sync::OnceLock::new(),
             suggestions_hook: std::sync::OnceLock::new(),
+            busy_hook: std::sync::OnceLock::new(),
         }
     }
 
@@ -3409,6 +3563,8 @@ impl Chats {
     pub fn set_recall_hook(&self, hook: ChatRecallHook) { let _ = self.recall_hook.set(hook); }
     /// Told whether chats offer a suggested next prompt (config.yml's `prompt_suggestions`, read per run and per open).
     pub fn set_suggestions_hook(&self, hook: Arc<dyn Fn() -> bool + Send + Sync>) { let _ = self.suggestions_hook.set(hook); }
+    /// Server-owned work that keeps a chat out of automatic cleanup (a handover lock, a fallback offer).
+    pub fn set_busy_hook(&self, hook: ChatBusyHook) { let _ = self.busy_hook.set(hook); }
     fn suggestions_on(&self) -> bool { self.suggestions_hook.get().is_some_and(|hook| hook()) }
 
     /// Bind the exact reserved token to the registry's own chat id after registration.
@@ -3448,7 +3604,11 @@ impl Chats {
     /// a native session never gets two writers. `true` says this call created the chat.
     pub fn attach_or_create(&self, adapter: &dyn Adapter, workspace: WorkspaceInfo, native: &str, history: Vec<Value>, options: Option<crate::types::OpenChat>) -> (Arc<Chat>, bool) {
         let _open = self.open_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = self.live_for(adapter.id(), native).filter(|chat| chat.status() != Status::Disposed) { return (existing, false); }
+        if let Some(existing) = self.live_for(adapter.id(), native).filter(|chat| !chat.is_closing()) {
+            // A close in progress still maps this chat: wait for its teardown, then look again.
+            existing.await_close();
+            if !existing.is_closing() { return (existing, false); }
+        }
         (self.create_with_options(adapter, workspace, Some(native), history, options), true)
     }
 
@@ -3456,7 +3616,12 @@ impl Chats {
     /// replaced or given work since the caller looked: there is nothing idle left to restart.
     pub fn replace(&self, old: &Arc<Chat>, adapter: &dyn Adapter, native: &str, history: Vec<Value>) -> Option<Arc<Chat>> {
         let _open = self.open_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.get(&old.chat_id)?;
+        let held = self.get(&old.chat_id)?;
+        if !Arc::ptr_eq(&held, old) { return None; }
+        if old.is_closing() {
+            old.await_close();
+            return None;
+        }
         if !matches!(old.status(), Status::Idle | Status::Error) { return None; }
         old.dispose("Restarted");
         self.remove(&old.chat_id);
@@ -3553,6 +3718,9 @@ impl Chats {
             suggestions: self.suggestions_hook.get().cloned(),
             owned: std::sync::atomic::AtomicBool::new(false),
             purpose: std::sync::atomic::AtomicBool::new(false),
+            reservations: std::sync::atomic::AtomicUsize::new(0),
+            unviewed_since: std::sync::atomic::AtomicI64::new(-1),
+            closing: Mutex::new(None),
             checkpoints: checkpoints.clone(),
             refreshed: std::sync::atomic::AtomicBool::new(false),
             viewers_said: std::sync::atomic::AtomicUsize::new(0),
@@ -3617,6 +3785,7 @@ impl Chats {
             tx,
         });
         let _ = chat.self_ref.set(Arc::downgrade(&chat));
+        chat.unviewed_since.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
         // What the session already said. Seeded before the chat is handed out, so its first
         // snapshot is the whole record and no subscriber has to replay into an empty one; the
         // seed also names the chat from its last prompt, as a reopened tab is expected to be.
@@ -3711,32 +3880,44 @@ impl Chats {
     /// an answer, and one still running, are never taken.
     pub fn reap_idle(&self, max_idle_ms: i64) -> usize {
         let now = now_ms();
-        let doomed: Vec<Arc<Chat>> = self
-            .by_id
-            .lock()
-            .map(|chats| {
-                chats
-                    .iter()
-                    .filter(|chat| {
-                        matches!(chat.status(), Status::Idle | Status::Error)
-                            && chat.viewers() == 0
-                            && now - chat.last_seen() > max_idle_ms
-                            && !chat.keep_for_fallback()
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        let count = doomed.len();
-        for chat in doomed {
+        // Snapshot the registry, then release it before any chat work: no registry lock over adapter calls.
+        let candidates = self.list();
+        let mut count = 0;
+        for chat in candidates {
+            if !self.is_current(&chat) || !self.reap_candidate(&chat, now, max_idle_ms) { continue; }
+            // Atomically claim the one close; a send, viewer or work that arrived meanwhile keeps the chat.
+            let Some(gate) = chat.claim_close() else { continue };
             if let Some(hook) = self.dispose_hook.get() { hook(&chat.chat_id); }
-            chat.dispose("Closed after being idle with no viewers");
+            chat.finish_close(gate, "Closed after being idle with no viewers");
             if let Ok(mut chats) = self.by_id.lock() {
                 chats.retain(|held| held.chat_id != chat.chat_id);
             }
             self.overview.emit_gone(&chat.chat_id);
+            count += 1;
         }
         count
+    }
+
+    /// Whether a chat may still be closed by the abandoned cleanup, checked without await or adapter calls.
+    fn reap_candidate(&self, chat: &Chat, now: i64, max_idle_ms: i64) -> bool {
+        if !matches!(chat.status(), Status::Idle | Status::Error) { return false; }
+        if chat.viewers() != 0 || chat.closing.lock().is_ok_and(|closing| closing.is_some()) { return false; }
+        if chat.reserved() || chat.keep_for_fallback() { return false; }
+        if self.busy_hook.get().is_some_and(|hook| hook(chat)) { return false; }
+        if chat.state.lock().is_ok_and(|state| state.has_outstanding_work()) { return false; }
+        let unviewed = chat.unviewed_since();
+        // Never watched, or the last viewer left more than max_idle_ms ago.
+        unviewed.is_some_and(|since| now - since > max_idle_ms)
+    }
+
+    /// Whether `chat` is still the one mapped for its chat id and native session.
+    fn is_current(&self, chat: &Arc<Chat>) -> bool {
+        let Some(held) = self.get(&chat.chat_id) else { return false };
+        if !Arc::ptr_eq(&held, chat) { return false; }
+        match chat.session_id() {
+            Some(session) => session.split_once(':').is_some_and(|(harness, native)| self.live_for(harness, native).is_some_and(|live| Arc::ptr_eq(&live, chat))),
+            None => true,
+        }
     }
 
     /// Announce a room on the overview stream. A sidebar learns about a new room from this
@@ -4650,7 +4831,73 @@ mod tests {
         assert_eq!(jobs[1][0]["durationMs"], 4200);
     }
 
+    fn ask(chat: &Chat, id: &str) {
+        chat.publish_orchestration_event(crate::types::HarnessEvent::Request(crate::types::InteractionRequest { id: id.into(), kind: "confirm".into(), title: "Allow".into(), message: None, options: None, option_details: None, secret: None, created_at: 0 }));
+    }
+
     #[tokio::test]
+    async fn idle_request_survives_reap_and_is_answerable() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        ask(&chat, "req-1");
+        assert_eq!(chat.status(), Status::Idle);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(chats.reap_idle(1), 0, "a chat waiting on an answer is kept");
+        assert!(chat.answer("req-1", json!({"kind":"confirm","confirmed":true}), None).is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(chats.reap_idle(1), 1, "once answered it is reaped");
+    }
+
+    #[tokio::test]
+    async fn each_deferred_work_kind_vetoes_reap() {
+        let kinds: Vec<(&str, Box<dyn Fn(&Chat)>)> = vec![
+            ("queue", Box::new(|chat| { chat.state.lock().unwrap().queue.1.push("next".into()); })),
+            ("continueAt", Box::new(|chat| { chat.state.lock().unwrap().continue_at = Some(now_ms() + 60_000); })),
+            ("chain", Box::new(|chat| { chat.set_chain(vec![json!({"text":"then"})], false); })),
+            ("tool job", Box::new(|chat| { chat.state.lock().unwrap().items.push(json!({"kind":"tool","id":"t1","jobs":[{"id":"j1","status":"running"}]})); })),
+            ("subagent", Box::new(|chat| { chat.state.lock().unwrap().items.push(json!({"kind":"tool","id":"t2","subagents":{"runs":[{"id":"r1","status":"pending"}]}})); })),
+            ("delegated", Box::new(|chat| { chat.add_delegated(json!({"id":"d1","state":"working"})); })),
+        ];
+        for (name, mark) in kinds {
+            let chats = Chats::new();
+            let chat = chats.create(&FakeAdapter::default(), workspace());
+            mark(&chat);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert_eq!(chats.reap_idle(1), 0, "{name} keeps the chat");
+            assert!(chats.get(&chat.chat_id).is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn last_drop_starts_absence() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        let viewer = chat.subscribe(None).1;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(chats.reap_idle(1), 0, "a viewer holds the chat");
+        drop(viewer);
+        assert_eq!(chats.reap_idle(1), 0, "the clock starts at the last disconnect");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(chats.reap_idle(1), 1);
+    }
+
+    #[tokio::test]
+    async fn owner_release_allows_cleanup() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        let held = chat.reserve_work();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(chats.reap_idle(1), 0, "a reservation keeps the chat while an operation runs");
+        // A viewer joining while a candidate was scanned but before the close keeps the chat.
+        let viewer = chat.subscribe(None).1;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(chats.reap_idle(1), 0, "a subscriber prevents removal");
+        drop(viewer);
+        // Dropping the reservation lets the next sweep take it.
+        drop(held);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(chats.reap_idle(1), 1, "owner release allows cleanup");
+    }
     async fn an_idle_unwatched_chat_is_reaped_and_a_watched_one_is_not() {
         let chats = Chats::new();
         let watched = chats.create(&FakeAdapter::default(), workspace());

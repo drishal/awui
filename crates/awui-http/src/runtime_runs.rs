@@ -60,6 +60,8 @@ pub async fn run_now(state: &AppState, routine: &Routine, prompt: &str) -> Resul
     };
     let options=state.chats().unattended_options(adapter.as_ref(),&workspace);
     let chat=state.chats().create_with_options(adapter.as_ref(),workspace,None,Vec::new(),Some(options));
+    // The routine drives this chat from open through settle: the idle cleanup must not take it between open and send.
+    let work=chat.reserve_work();
     chat.hide();
     let run=state.routine_runs().lock().await.start(routine,now_ms()).await.map_err(|message|crate::app::error_response(axum::http::StatusCode::CONFLICT,"routine_failed",&message,None))?;
     state.routine_runs().lock().await.attach(&run.id,&chat.chat_id,chat.session_id().as_deref()).await;
@@ -83,6 +85,7 @@ pub async fn run_now(state: &AppState, routine: &Routine, prompt: &str) -> Resul
             follow.session_marks().set_origin_bot(session,"routine",bot_title.as_ref().map(|bot|bot.0.as_str()));
         }).await;
         let (outcome,detail)=crate::routine_runner::settle(&emitted,&records,&run_id).await;
+        drop(work);
         follow.routines().lock().await.mark_outcome(&routine.id,outcome,detail.as_deref(),now_ms()).await;
         if outcome==Outcome::Posted&&let Some(text)=detail{follow.notifier().notify(crate::notify::NewNote::done(&emitted.chat_id,emitted.session_id(),&routine.name,&text),None);}
     });
