@@ -411,3 +411,142 @@ fn a_symlinked_project_folder_is_refused_for_add_appendix_and_undo() {
     assert!(matches!(error.code, "bad_rel" | "changed_since"), "{}", error.message);
     assert!(std::fs::read_to_string(saved.0.join("prefs.md")).unwrap().contains("Keep me."));
 }
+
+#[test]
+fn a_chapter_over_64k_keeps_the_edit_without_undo() {
+    let temp = Temp::new("awui-big");
+    let mut store = BookStore::with_today(&temp.0, Some(temp.0.join("changes.json")), fixed_today);
+    let big: String = {
+        let mut text = String::from("---\nsummary: Big\n---\n# Big\n\n## Notes\n");
+        for i in 0..1300 {
+            text.push_str(&format!("- 2026-01-01 · Fact number {i} {}\n", "x".repeat(20)));
+        }
+        text
+    };
+    assert!(big.len() > 64 * 1024);
+    store.ensure().unwrap();
+    std::fs::write(temp.0.join("user/big.md"), &big).unwrap();
+    let (applied, change, _) = store.apply_note("add", Some(Scope::User), "", Some("big"), None, Some("Notes"), None, Some("Added to the big chapter.")).unwrap();
+    assert!(applied.ok);
+    assert!(applied.note.ends_with("(too large to undo)"), "{}", applied.note);
+    assert!(change.is_none());
+    let after = std::fs::read_to_string(temp.0.join("user/big.md")).unwrap();
+    assert!(after.starts_with(big.trim_end()));
+    assert!(after.contains("Added to the big chapter."));
+    assert!(store.list_changes().unwrap().is_empty());
+}
+
+#[test]
+fn the_log_is_camel_case_and_rooted_so_another_book_hides_old_changes() {
+    let first = Temp::new("awui-root-a");
+    let second = Temp::new("awui-root-b");
+    let state = Temp::new("awui-state-log");
+    let log = state.0.join("book-changes.json");
+    let mut a = BookStore::with_today(&first.0, Some(log.clone()), fixed_today);
+    let (_, change, _) = a.apply_note("add", Some(Scope::User), "", Some("prefs"), None, Some("Work"), None, Some("Use tabs.")).unwrap();
+    let change = change.unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&log).unwrap()).unwrap();
+    let entry = &saved["changes"][0];
+    assert!(entry.get("prevText").is_some(), "{entry}");
+    assert!(entry.get("postHash").is_some(), "{entry}");
+    assert!(entry.get("prev_text").is_none(), "{entry}");
+    assert_eq!(entry["root"], std::fs::canonicalize(&first.0).unwrap().to_string_lossy().as_ref());
+    let mut b = BookStore::with_today(&second.0, Some(log.clone()), fixed_today);
+    assert!(b.list_changes().unwrap().is_empty());
+    let error = b.undo(&change.id).unwrap_err();
+    assert_eq!(error.code, "no_change");
+    assert!(b.read_chapter("user/prefs.md").unwrap().is_none());
+    assert!(std::fs::read_to_string(first.0.join("user/prefs.md")).unwrap().contains("Use tabs."));
+}
+
+#[test]
+fn rel_picks_one_of_two_identical_notes() {
+    let temp = Temp::new("awui-rel");
+    let mut store = BookStore::with_today(&temp.0, None, fixed_today);
+    store.ensure().unwrap();
+    for name in ["first", "second"] {
+        std::fs::write(temp.0.join(format!("user/{name}.md")), format!("---\nsummary: {name}\n---\n# {name}\n\n## Work\n- 2026-12-01 · Same fact.\n")).unwrap();
+    }
+    let (refused, _, _) = store.apply_note("delete", None, "", None, None, None, Some("Same"), None).unwrap();
+    assert!(!refused.ok);
+    assert!(refused.note.starts_with("refused: 2 notes contain that"), "{}", refused.note);
+    let (picked, _, _) = store.apply_note("delete", None, "", None, Some("user/second.md"), None, Some("Same"), None).unwrap();
+    assert!(picked.ok, "{}", picked.note);
+    assert!(std::fs::read_to_string(temp.0.join("user/first.md")).unwrap().contains("Same fact."));
+    assert!(!std::fs::read_to_string(temp.0.join("user/second.md")).unwrap().contains("Same fact."));
+}
+
+/// The shared change-log fixture: a Node-written change (camelCase keys) is read and undone by Rust.
+#[test]
+fn the_shared_change_log_fixture_is_undone_by_rust() {
+    let temp = Temp::new("awui-shared-log");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/book");
+    let book = temp.0.join("book");
+    copy_dir(&fixture, &book);
+    let state = Temp::new("awui-shared-state");
+    let log = state.0.join("book-changes.json");
+    let fixture_log = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/book-changes/book-changes.json");
+    let root = std::fs::canonicalize(&book).unwrap().to_string_lossy().to_string();
+    let raw = std::fs::read_to_string(&fixture_log).unwrap().replace("/awui-book-changes-fixture", &root.replace('\\', "\\\\"));
+    std::fs::write(&log, raw).unwrap();
+    let mut store = BookStore::with_today(&book, Some(log.clone()), fixed_today);
+    let changes = store.list_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].id, "11111111-1111-4111-8111-111111111111");
+    let (rel, _text, change) = store.undo("11111111-1111-4111-8111-111111111111").unwrap();
+    assert_eq!(rel, "user/preferences.md");
+    assert!(change.undone);
+    let after = std::fs::read_to_string(book.join("user/preferences.md")).unwrap();
+    assert!(!after.contains("Prefers short answers"), "prevText was restored: {after}");
+    assert!(after.contains("Uses Neovim"));
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&log).unwrap()).unwrap();
+    assert_eq!(saved["changes"][0]["undone"], true);
+}
+
+/// Both directions through the shared log: Node (TS store) writes and Rust undoes; Rust writes and Node undoes.
+#[test]
+fn node_and_rust_undo_each_other_through_the_shared_log() {
+    let ws = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let node = ws.join("node_modules/.bin/tsx");
+    let ts_store = ws.join("src/server/book/store.ts");
+    if !Path::new(&ts_store).exists() || !node.exists() {
+        return;
+    }
+    let temp = Temp::new("awui-cross");
+    let state = Temp::new("awui-cross-state");
+    let log = state.0.join("book-changes.json");
+    let book = temp.0.join("book");
+    std::fs::create_dir_all(&book).unwrap();
+    // 1. Node writes an add; Rust undoes it.
+    let script = format!(
+        "import {{ BookStore }} from {};\nconst store = new BookStore({}, {{ changesFile: {} }});\nconst out = store.applyNote({{ op: 'add', scope: 'user', chapter: 'prefs', section: 'Work', text: 'From Node.', project: '' }});\nconsole.log(JSON.stringify({{ ok: out.applied.ok, id: out.change?.id }}));\n",
+        serde_json::to_string(&ts_store.to_string_lossy().to_string()).unwrap(),
+        serde_json::to_string(&book.to_string_lossy().to_string()).unwrap(),
+        serde_json::to_string(&log.to_string_lossy().to_string()).unwrap(),
+    );
+    let output = Command::new(&node).args(["--eval", &script]).output().unwrap();
+    assert!(output.status.success(), "node writer failed: {}", String::from_utf8_lossy(&output.stderr));
+    let printed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(printed["ok"], true, "{printed}");
+    let node_change = printed["id"].as_str().unwrap().to_string();
+    let mut store = BookStore::with_today(&book, Some(log.clone()), fixed_today);
+    assert!(store.read_chapter("user/prefs.md").unwrap().unwrap().0.contains("From Node."));
+    store.undo(&node_change).unwrap();
+    assert!(!book.join("user/prefs.md").exists(), "Rust undo removed Node-created chapter");
+    // 2. Rust writes an add; Node undoes it.
+    let (_, rust_change, _) = store.apply_note("add", Some(Scope::User), "", Some("prefs"), None, Some("Work"), None, Some("From Rust.")).unwrap();
+    let rust_change = rust_change.unwrap();
+    let script = format!(
+        "import {{ BookStore }} from {};\nconst store = new BookStore({}, {{ changesFile: {} }});\nstore.undo({});\nconsole.log('ok');\n",
+        serde_json::to_string(&ts_store.to_string_lossy().to_string()).unwrap(),
+        serde_json::to_string(&book.to_string_lossy().to_string()).unwrap(),
+        serde_json::to_string(&log.to_string_lossy().to_string()).unwrap(),
+        serde_json::to_string(&rust_change.id).unwrap(),
+    );
+    let output = Command::new(&node).args(["--eval", &script]).output().unwrap();
+    assert!(output.status.success(), "node undo failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(!book.join("user/prefs.md").exists(), "Node undo removed Rust-created chapter");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&log).unwrap()).unwrap();
+    let entries = saved["changes"].as_array().unwrap();
+    assert!(entries.iter().all(|c| c["undone"] == true), "{saved}");
+}

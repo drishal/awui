@@ -326,7 +326,10 @@ impl BookStore {
                 "update" | "delete" => {
                     let old = old.unwrap_or("");
                     let make = || if op == "update" { Op::Update { old: old.into(), text: text.unwrap_or("").into() } } else { Op::Delete { old: old.into() } };
-                    let hits: Vec<_> = book.resolve(old, &projects).into_iter().filter(|h| rel_filter.map(|r| h.rel == r).unwrap_or(true)).collect();
+                    let hits = match rel_filter {
+                        Some(rel) => book.resolve_in(old, &projects, rel),
+                        None => book.resolve(old, &projects),
+                    };
                     if hits.is_empty() {
                         outcome = Some((Applied { op: make(), ok: false, note: "no matching note".into() }, None, String::new()));
                         return Ok(());

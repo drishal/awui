@@ -6,15 +6,13 @@
  * nothing is created on disk until a write happens while it is on.
  */
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { ChatError } from "../chats/chat.js";
-import { BOOK_REL, MAX_BOOK_REL, MAX_MEMORY_CHAPTERS, MAX_MEMORY_CHANGES, MAX_MEMORY_HITS, expandHomePath, type MemoryAppendixRow, type MemoryChangeView, type MemoryChapterRow, type MemoryChapterText, type MemoryHitRow, type MemoryList, type MemoryNoteResult, type MemoryScope, type MemoryStatus, type MemoryUndoResult } from "../../shared/memory.js";
+import { BOOK_REL, MAX_BOOK_REL, MAX_MEMORY_CHAPTERS, MAX_MEMORY_HITS, expandHomePath, type MemoryAppendixRow, type MemoryChangeView, type MemoryChapterRow, type MemoryChapterText, type MemoryHitRow, type MemoryList, type MemoryNoteResult, type MemoryScope, type MemoryStatus, type MemoryUndoResult } from "../../shared/memory.js";
 import type { UserConfig } from "../user-config.js";
 import { BookStore, BookStoreError, confine } from "./store.js";
 import { bulletUnits, chunkSections, KeywordIndex } from "./search.js";
 import { JOURNAL } from "./book.js";
-import { writeJsonChecked } from "../state-file.js";
 
 export interface BookServiceOptions {
   /** config.yml as it is now (re-read per request); undefined when no settings folder. */
@@ -24,6 +22,8 @@ export interface BookServiceOptions {
   home: string;
   /** awui's own state folder, for the UI change log; null keeps it in memory. */
   stateDir: string | null;
+  /** Where a failed change-log save is reported; the server's logger when absent. */
+  log?: (message: string) => void;
 }
 
 export interface ResolvedBook {
@@ -40,6 +40,35 @@ function readPiBookDir(agentDir: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** Chapters over 64 KB under the book: listed as a count, never cut. */
+function countOversized(dir: string): number {
+  let count = 0;
+  const scan = (sub: string) => {
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(path.join(dir, sub)).filter((n) => n.endsWith(".md"));
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      try {
+        if (fs.statSync(path.join(dir, sub, name)).size > 64 * 1024) count++;
+      } catch {
+        // A vanished file is not oversized.
+      }
+    }
+  };
+  scan("user");
+  let projects: string[] = [];
+  try {
+    projects = fs.readdirSync(path.join(dir, "projects"));
+  } catch {
+    // No projects yet.
+  }
+  for (const id of projects) scan(`projects/${id}`);
+  return count;
 }
 
 /** The book root, by pi-book's loadConfig order (read-only; never creates anything). */
@@ -72,7 +101,10 @@ export class BookService {
     let store = this.stores.get(dir);
     if (!store) {
       // Clear the cached instance when the file is gone (a deleted temp folder in a test).
-      store = new BookStore(dir, { changesFile: this.options.stateDir ? path.join(this.options.stateDir, "book-changes.json") : null });
+      store = new BookStore(dir, {
+        changesFile: this.options.stateDir ? path.join(this.options.stateDir, "book-changes.json") : null,
+        ...(this.options.log ? { log: this.options.log } : {}),
+      });
       this.stores.set(dir, store);
     }
     return store;
@@ -82,6 +114,13 @@ export class BookService {
     if (!this.enabled()) throw new ChatError(409, "memory_off", "Memory is off. Turn it on in config.yml (memory.enabled: true).");
     const dir = this.resolve().dir;
     return { dir, store: this.storeFor(dir) };
+  }
+
+  /** A store error as the wire's ChatError; a lock timeout/missing flock is 503 memory_busy. */
+  private static wire(error: unknown): ChatError | null {
+    if (error instanceof BookStoreError) return new ChatError(error.status, error.code, error.message);
+    if (error instanceof Error && (error as { code?: unknown }).code === "memory_busy") return new ChatError(503, "memory_busy", error.message);
+    return null;
   }
 
   private checkProject(project: string | undefined): string | undefined {
@@ -111,14 +150,15 @@ export class BookService {
       web: { enabled: false },
     };
     if (!enabled) {
-      return { ...base, path: "", chapters: 0, notes: 0, journalDigests: 0, appendices: 0 };
+      return { ...base, path: "", oversized: 0, chapters: 0, notes: 0, journalDigests: 0, appendices: 0 };
     }
     const store = this.storeFor(dir);
     const chapters = fs.existsSync(dir) ? store.chapters() : [];
     const appendices = fs.existsSync(dir) ? store.appendices() : [];
     const notes = chapters.reduce((n, c) => n + c.sections.reduce((m, s) => m + s.text.split("\n").slice(1).filter((l) => l.startsWith("- ")).length, 0), 0);
     const journalDigests = chapters.filter((c) => c.chapter === JOURNAL && c.scope === "project").reduce((n, c) => n + c.sections.length, 0);
-    return { ...base, path: dir, chapters: chapters.length, notes, journalDigests, appendices: appendices.length };
+    const oversized = countOversized(dir);
+    return { ...base, path: dir, oversized, chapters: chapters.length, notes, journalDigests, appendices: appendices.length };
   }
 
   list(input: { project?: string; scope?: "user" | "project" | "all"; query?: string }): MemoryList {
@@ -168,8 +208,7 @@ export class BookService {
     try {
       file = store.readChapter(rel);
     } catch (error) {
-      if (error instanceof BookStoreError) throw new ChatError(error.status, error.code, error.message);
-      throw error;
+      throw BookService.wire(error) ?? error;
     }
     if (!file) throw new ChatError(404, "no_chapter", "No such chapter or appendix");
     return { rel, text: file.text, hash: file.hash };
@@ -177,10 +216,12 @@ export class BookService {
 
   note(input: { op: "add" | "update" | "delete"; rel?: string; scope?: MemoryScope; project?: string; chapter?: string; section?: string; old?: string; text?: string }): MemoryNoteResult {
     const { store } = this.active();
-    const project = this.checkProject(input.project) ?? "";
+    let project = this.checkProject(input.project) ?? "";
     if (input.rel !== undefined) {
       this.checkRel(input.rel);
       if (!/^(?:user|projects\/[a-z0-9-]+)\/[a-z0-9-]+\.md$/.test(input.rel)) throw new ChatError(400, "bad_rel", "A note lives in a chapter, not an appendix or the index");
+      // A rel pins the chapter: its scope and project come from the path, not the caller's fields.
+      if (input.op !== "add") project = input.rel.startsWith("projects/") ? (input.rel.split("/")[1] ?? "") : "";
       // Confine the target before the store takes the lock.
       store.ensure();
       confine(store.root, input.rel);
@@ -196,8 +237,7 @@ export class BookService {
         undo: change ? { id: change.id, at: change.at, kind: change.kind, rel: change.rel, note: change.note, undone: change.undone } : null,
       };
     } catch (error) {
-      if (error instanceof BookStoreError) throw new ChatError(error.status, error.code, error.message);
-      throw error;
+      throw BookService.wire(error) ?? error;
     }
   }
 
@@ -209,8 +249,7 @@ export class BookService {
       const change = result.change;
       return { ok: result.ok, rel: result.rel, note: result.note, changeId: change?.id ?? null, undo: change ? { id: change.id, at: change.at, kind: change.kind, rel: change.rel, note: change.note, undone: change.undone } : null };
     } catch (error) {
-      if (error instanceof BookStoreError) throw new ChatError(error.status, error.code, error.message);
-      throw error;
+      throw BookService.wire(error) ?? error;
     }
   }
 
@@ -224,8 +263,7 @@ export class BookService {
       const change = result.change!;
       return { ok: true, note: result.note, changeId: change.id, undo: { id: change.id, at: change.at, kind: change.kind, rel: change.rel, note: change.note, undone: change.undone } };
     } catch (error) {
-      if (error instanceof BookStoreError) throw new ChatError(error.status, error.code, error.message);
-      throw error;
+      throw BookService.wire(error) ?? error;
     }
   }
 
@@ -242,8 +280,7 @@ export class BookService {
       const c = result.change;
       return { ok: true, rel: result.rel, text: result.text, state: { id: c.id, at: c.at, kind: c.kind, rel: c.rel, note: c.note, undone: c.undone } };
     } catch (error) {
-      if (error instanceof BookStoreError) throw new ChatError(error.status, error.code, error.message);
-      throw error;
+      throw BookService.wire(error) ?? error;
     }
   }
 }
@@ -253,7 +290,3 @@ export function bookPathsFor(service: BookService): { path: string; enabled: boo
   const resolved = service.resolve();
   return { path: resolved.enabled ? resolved.dir : "", enabled: resolved.enabled };
 }
-
-void os;
-void writeJsonChecked;
-void MAX_MEMORY_CHANGES;

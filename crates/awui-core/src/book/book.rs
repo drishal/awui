@@ -539,6 +539,19 @@ impl Book {
         all.into_iter().filter(|b| b.norm.contains(&target)).collect()
     }
 
+    /// resolve(), narrowed to one chapter: the same exact-then-substring rule inside it.
+    pub fn resolve_in(&self, old: &str, projects: &[String], rel: &str) -> Vec<Bullet> {
+        let target = normalize(&clean_fact(old));
+        if target.is_empty() {
+            return Vec::new();
+        }
+        let all: Vec<Bullet> = self.bullets(Some(projects)).into_iter().filter(|b| b.rel == rel).collect();
+        if let Some(exact) = all.iter().find(|b| b.norm == target) {
+            return vec![exact.clone()];
+        }
+        all.into_iter().filter(|b| b.norm.contains(&target)).collect()
+    }
+
     /// Replace (or with text None, delete) one resolved bullet; returns the chapter touched.
     pub fn change(&mut self, hit: &Bullet, text: Option<&str>) -> Result<Option<String>, StoreError> {
         if self.saved.is_none() {

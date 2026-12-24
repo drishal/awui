@@ -137,6 +137,9 @@ export function projectId(cwd: string): string {
 
 const JOURNAL_HEAD = /^(\d{4}-\d{2}-\d{2}) · (.*?)\s*\[s:([\w-]+)\]$/;
 
+/** A chapter larger than this is left out of listings so its undo copy always fits. */
+export const MAX_CHAPTER_FILE = 64 * 1024;
+
 export class Book {
   root: string;
   /** Chapters already backed up in the current batch (see batch()). */
@@ -383,7 +386,11 @@ export class Book {
       } catch (error) {
         const stderr = (error as { stderr?: Buffer | string }).stderr;
         const detail = stderr ? String(stderr).trim().split("\n")[0] : (error as Error).message;
-        throw new Error(`Could not lock the memory book (${path.join(this.root, ".write.lock")}): ${detail || "flock is missing or timed out after 3 s"}`);
+        // ENOENT from execFileSync means there is no flock(1) binary to run.
+        const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+        const message = missing ? "Could not lock the memory book: the flock command is not installed (install util-linux)" : `Could not lock the memory book: another writer holds the lock (${detail || "timed out after 3 s"})`;
+        const busy = Object.assign(new Error(message), { code: "memory_busy" });
+        throw busy;
       }
       this.saved = new Set();
       return fn();
@@ -421,6 +428,15 @@ export class Book {
     const target = normalize(cleanFact(old));
     if (!target) return [];
     const all = this.bullets(projects);
+    const exact = all.find((b) => b.norm === target);
+    return exact ? [exact] : all.filter((b) => b.norm.includes(target));
+  }
+
+  /** resolve(), narrowed to one chapter: the same exact-then-substring rule inside it. */
+  resolveIn(old: string, projects: string[], rel: string): Array<{ rel: string; line: string; norm: string }> {
+    const target = normalize(cleanFact(old));
+    if (!target) return [];
+    const all = this.bullets(projects).filter((b) => b.rel === rel);
     const exact = all.find((b) => b.norm === target);
     return exact ? [exact] : all.filter((b) => b.norm.includes(target));
   }
