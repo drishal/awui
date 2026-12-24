@@ -367,12 +367,16 @@ describe("chat lifecycle over HTTP + SSE", () => {
       sse.close();
     });
 
-    it("refuses to copy the turns into a target that cannot keep them, and still summarises for it", async () => {
+    it("copies every turn into a target that cannot keep them as one numbered record, and still summarises for it", async () => {
       const { sse, handoff, open } = await oneTurn({ fakeBBriefOnly: true });
-      const refused = await handoff({ how: "copy" });
-      expect(refused.status).toBe(400);
-      expect(refused.body.error?.code ?? refused.body.code).toBe("cannot_copy");
-      expect((t as TestApp).manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(0);
+      const copied = await handoff({ how: "copy", whole: true });
+      expect(copied.status).toBe(201);
+      expect(copied.body).toMatchObject({ how: "copied", turns: 1 });
+      const record = open(copied.body as HandoffResult).snapshot().items.filter((i) => i.kind === "user");
+      expect(record).toHaveLength(1);
+      const text = record[0]?.kind === "user" ? record[0].text : "";
+      expect(text).toContain("[Turn 1]");
+      expect(text).toContain("handoff_read");
       // Said nothing, or said summary: the same briefing.
       for (const how of [undefined, "summary"] as const) {
         const moved = await handoff(how ? { how } : {});

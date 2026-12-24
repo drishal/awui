@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { MAX_MESSAGE_CHARS, type ChatItem, type ImageAttachment, type ImageRef } from "../../src/shared/protocol.js";
 import { BRIEFING_HEADINGS, BRIEFING_MAX_CHARS } from "../../src/shared/handoff.js";
-import { BRIEF_MAX_CHARS, WRITER_PROMPT_OPENING, WRITER_RECORD_CHARS, briefingProblem, cutBriefing, writerPrompt, writtenBriefPrompt, writtenBriefRoom, TOOL_FAILED_NOTE, briefFrameChars, TOOL_STOPPED_NOTE, answerOf, briefPrompt, isEmptySeed, seedTranscript, toSeed, toolRecordText, toolsOf } from "../../src/server/harness/handoff.js";
+import { BRIEF_MAX_CHARS, WRITER_PROMPT_OPENING, WRITER_RECORD_CHARS, briefingProblem, cutBriefing, writerPrompt, writtenBriefPrompt, writtenBriefRoom, TOOL_FAILED_NOTE, briefFrameChars, TOOL_STOPPED_NOTE, answerOf, briefPrompt, isEmptySeed, recordPrompt, turnItems, wholeSeed, HANDOFF_READ_NOTE, seedTranscript, toSeed, toolRecordText, toolsOf } from "../../src/server/harness/handoff.js";
 import { historyToItems, NO_RESULT_TEXT } from "../../src/server/harness/agent-events.js";
 import { seedSessionText } from "../../src/server/harness/session-files.js";
 
@@ -367,5 +367,35 @@ describe("a seeded session read back", () => {
     const again = toSeed(first);
     expect(toolsOf(again.turns[0]!).map((t) => t.name)).toEqual(["read", "bash"]);
     expect(answerOf(again.turns[0]!)?.text).toBe("a");
+  });
+});
+
+describe("a whole copy", () => {
+  const chat = (n: number, size = 10): ChatItem[] => Array.from({ length: n }, (_, i) => [user(`q${i + 1}`), assistant(`${"a".repeat(size)}${i + 1}`)]).flat();
+
+  it("carries every turn when it fits, and folds the oldest past the budget", () => {
+    const all = wholeSeed(chat(30), {});
+    expect(all.turns).toHaveLength(30);
+    expect(all.summary).toBeNull();
+    // 30 turns of ~1 000 characters in a 10 000 budget: the first and the newest few stay, the rest fold.
+    const cut = wholeSeed(chat(30, 1_000), {}, 10_000);
+    expect(cut.turns.length).toBeLessThan(30);
+    expect(cut.turns[0]?.prompt.text).toBe("q1");
+    expect(cut.turns.at(-1)?.prompt.text).toBe("q30");
+    expect(cut.summary).toContain("q2");
+  });
+
+  it("sends a record numbered by turn, naming handoff_read", () => {
+    const { text } = recordPrompt(wholeSeed(chat(3), {}), { from: "Fake", project: "proj", draft: null });
+    expect(text).toContain(HANDOFF_READ_NOTE);
+    for (const n of [1, 2, 3]) expect(text).toContain(`[Turn ${n}]`);
+    expect(text.indexOf("[Turn 1]")).toBeLessThan(text.indexOf("[Turn 3]"));
+  });
+
+  it("finds one turn's items the way the seed counts turns", () => {
+    const items = [user("q1"), assistant("a1"), { ...user("/compact"), command: true } as ChatItem, user("q2"), { ...user("steer"), interjected: true } as ChatItem, assistant("a2")];
+    expect(turnItems(items, 1).map((i) => i.id)).toEqual(["u-q1", "a-a1"]);
+    expect(turnItems(items, 2).map((i) => i.id)).toEqual(["u-q2", "u-steer", "a-a2"]);
+    expect(turnItems(items, 3)).toEqual([]);
   });
 });

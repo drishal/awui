@@ -2322,6 +2322,8 @@ export const handoffSchema = z.object({
   prompt: z.string().max(MAX_MESSAGE_CHARS).optional(),
   /** Absent: copy where the target can, else summary (today's behaviour; a chain step uses this). */
   how: z.enum(["copy", "summary"]).optional(),
+  /** With a copy: every turn (as it is), not the first and latest ten. Clients always send it with a copy; absent keeps the compact copy. */
+  whole: z.boolean().optional(),
   /** The target's model, set before its first message runs. */
   model: z.string().min(1).max(512).optional(),
   /** Only with a summary (400 `writer_needs_summary` otherwise). {} = the server's default writer. Accepted now and not used yet. */

@@ -162,6 +162,10 @@ export const threadReadSchema = z
   .object({ taskId, before: z.number().int().min(0).max(10_000).optional(), limit: z.number().int().min(1).max(200).optional() })
   .strict();
 
+export const handoffReadSchema = z
+  .object({ turn: z.number().int().min(1).max(100_000).optional(), before: z.number().int().min(0).max(100_000).optional(), limit: z.number().int().min(1).max(200).optional() })
+  .strict();
+
 export const threadWaitSchema = z
   .object({ taskIds: z.array(taskId).min(1).max(MAX_WAIT_TASKS), waitMs: z.number().int().min(0).max(MAX_WAIT_MS).optional() })
   .strict();
@@ -342,6 +346,17 @@ const DEFINED_TOOLS: OrchTool[] = [
       },
       ["taskId"],
     ),
+  },
+  {
+    name: "handoff_read",
+    description:
+      "Read the conversation this chat was handed off from, newest last: one turn in full by its number (the record you were given numbers them), " +
+      "or the whole conversation a page at a time. Use it for a turn the record cut to one line, or a tool output it cut. Images are left out.",
+    parameters: object({
+      turn: { type: "integer", minimum: 1, description: "The turn to read in full. Absent: the whole conversation." },
+      before: { type: "integer", minimum: 0, description: "Skip that many of the newest items, to page backwards." },
+      limit: { type: "integer", minimum: 1, maximum: 200, description: "Items to return (default 40)." },
+    }),
   },
   {
     name: "thread_wait",
@@ -537,7 +552,7 @@ export interface OrchToolGroupInfo {
 /** One table owns membership and access: a new tool joins one group once, never another hand-kept allowlist. */
 export const ORCH_TOOL_GROUPS: readonly OrchToolGroupInfo[] = [
   { id: "delegation", tools: ["delegate_task", "plan_workers"], readOnlyPermission: true, dispatcher: ["delegate_task", "plan_workers"] },
-  { id: "threads", tools: ["resident_agent", "task_review", "task_status", "task_cancel", "thread_send", "thread_read", "thread_wait"], readOnlyPermission: true, dispatcher: ["task_status", "task_review", "task_cancel", "thread_send", "thread_read", "thread_wait"] },
+  { id: "threads", tools: ["resident_agent", "task_review", "task_status", "task_cancel", "thread_send", "thread_read", "thread_wait", "handoff_read"], readOnlyPermission: true, dispatcher: ["task_status", "task_review", "task_cancel", "thread_send", "thread_read", "thread_wait", "handoff_read"] },
   { id: "status", tools: ["list_profiles", "set_status", "schedule_heartbeat"], readOnlyPermission: true, dispatcher: ["list_profiles", "set_status"] },
   { id: "pr-read", tools: ["pr_read", "ci_logs", "pr_watch", "pr_unwatch"], readOnlyPermission: true, dispatcher: ["pr_read", "ci_logs", "pr_watch", "pr_unwatch"] },
   { id: "outward-write", tools: ["pr_create", "ci_rerun"], readOnlyPermission: true, outwardWrites: ["pr_create", "ci_rerun"] },
