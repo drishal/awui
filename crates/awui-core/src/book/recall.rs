@@ -234,12 +234,6 @@ pub fn recall(book: &Book, prompt: &str, project: &str, opts: &RecallOptions) ->
         .filter(|e| opts.sid.as_deref() != Some(e.sid.as_str()))
         .rev()
         .take(2)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
         .collect();
     if chapters.is_empty() && recent.is_empty() {
         return String::new();

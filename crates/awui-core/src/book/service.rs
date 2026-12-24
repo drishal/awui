@@ -179,13 +179,14 @@ impl BookService {
     }
 
     fn project_of(&self, cwd: &str) -> String {
-        let mut projects = self.shared.projects.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some((id, at)) = projects.get(cwd)
+        if let Some((id, at)) = self.shared.projects.lock().unwrap_or_else(|error| error.into_inner()).get(cwd)
             && at.elapsed() < Duration::from_millis(PROJECT_TTL_MS)
         {
             return id.clone();
         }
+        // Outside the lock: git on one slow folder must not hold up every other chat's prompt.
         let id = project_id(cwd);
+        let mut projects = self.shared.projects.lock().unwrap_or_else(|error| error.into_inner());
         if projects.len() > 500 {
             projects.clear();
         }

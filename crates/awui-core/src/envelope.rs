@@ -67,6 +67,12 @@ pub fn title_without_memory(title: &str) -> String {
     }
 }
 
+/// `visible_items` over a shared, cached transcript: copied only when a prompt in it hides something.
+pub fn visible_shared(items: std::sync::Arc<Vec<Value>>) -> std::sync::Arc<Vec<Value>> {
+    let hides = |item: &Value| item["kind"] == "user" && item["text"].as_str().is_some_and(|text| text.contains(MEMORY_BEGIN) || text.contains(ENVELOPE_BEGIN));
+    if items.iter().any(hides) { std::sync::Arc::new(visible_items(items.to_vec())) } else { items }
+}
+
 /// A stored transcript's items with each prompt as the person wrote it, for a reader that opens
 /// no chat.
 pub fn visible_items(items: Vec<Value>) -> Vec<Value> {

@@ -499,7 +499,7 @@ async fn entries_of(texts: &SearchTexts, row: &SessionRowView) -> (Option<Arc<Ve
     // The cached transcript is shared; the search only borrows it and never deep-clones.
     match tokio::task::spawn_blocking(move || adapter.search_shared(&cwd, &native_id)).await {
         Ok(Some(items)) => {
-            let items = awui_core::envelope::visible_items(items.to_vec());
+            let items = awui_core::envelope::visible_shared(items);
             let model = assistant_model(&items);
             let entries = Arc::new(search_entries(&items));
             // A read that failed looks like an empty session, so nothing is kept for one.
@@ -864,8 +864,8 @@ pub async fn sessions_preview(State(state): State<AppState>, req: Request) -> Re
     let live = state
         .chats()
         .live_for(adapter.id(), native_id);
-    let items: Option<Vec<Value>> = if let Some(chat) = &live {
-        Some(chat.items())
+    let items: Option<std::sync::Arc<Vec<Value>>> = if let Some(chat) = &live {
+        Some(std::sync::Arc::new(chat.items()))
     } else if adapter.is_acp() {
         None
     } else {
@@ -876,7 +876,7 @@ pub async fn sessions_preview(State(state): State<AppState>, req: Request) -> Re
             .await
             .ok()
             .flatten()
-            .map(|items| awui_core::envelope::visible_items(items.to_vec()))
+            .map(awui_core::envelope::visible_shared)
     };
     let Some(items) = items else {
         return error_response(StatusCode::NOT_FOUND, "no_preview", "That session cannot be read without opening it", None);
