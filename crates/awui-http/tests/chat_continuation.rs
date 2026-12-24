@@ -65,7 +65,8 @@ async fn rotate_writes_a_distinct_native_seed_and_keeps_the_source(){
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn copy_summary_and_a_read_only_writer_reach_different_targets(){
     let app=fixture(false).await;let source=chat(&app,"fake").await;let id=source["chatId"].as_str().unwrap();send(&app,id,"hand the complete conversation over").await;
-    let(status,copy)=call(&app.base,"POST",&format!("/api/chats/{id}/handoff"),Some(json!({"harness":"fake-copy","how":"copy"}))).await;assert_eq!(status,201,"{copy}");assert_eq!(copy["how"],"copied");
+    let(status,copy)=call(&app.base,"POST",&format!("/api/chats/{id}/handoff"),Some(json!({"harness":"fake-copy","how":"copy","model":"fake/slow"}))).await;assert_eq!(status,201,"{copy}");assert_eq!(copy["how"],"copied");
+    assert_eq!(copy["snapshot"]["config"]["model"],"fake/slow","the copy opens on the model that was picked");
     let copied=app.state.chats().get(copy["chatId"].as_str().unwrap()).unwrap();assert_ne!(copied.session_id(),source["sessionId"].as_str().map(str::to_string));
     let source=chat(&app,"fake").await;let id=source["chatId"].as_str().unwrap();send(&app,id,"summary for the next harness").await;
     let(status,summary)=call(&app.base,"POST",&format!("/api/chats/{id}/handoff"),Some(json!({"harness":"fake-copy","how":"summary"}))).await;assert_eq!(status,201,"{summary}");assert_eq!(summary["how"],"summary");

@@ -7286,6 +7286,9 @@ async fn handoff_chat(
     perform_handoff(&state, &source, &body, None).await
 }
 
+/// How long a handoff's new chat may take to open before its model is chosen anyway, and refused if it still starts.
+const OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 async fn perform_handoff(
     state: &AppState,
     source: &Arc<Chat>,
@@ -7356,12 +7359,20 @@ async fn perform_handoff(
     let lineage = fallback_offer.map(|offer| offer.lineage.clone()).or_else(|| {
         state.handoff_grants().for_chat(&source.chat_id, &source.harness_id, source_native.as_deref()).and_then(|grant| grant.fallback)
     });
-    let choose = |fresh: &Chat| {
-        if let Some(model) = body.get("model").and_then(Value::as_str) {
+    let choose = async |fresh: &Chat| {
+        let model = body.get("model").and_then(Value::as_str);
+        let thinking = fallback_offer.and_then(|offer| offer.entry.thinking.as_deref());
+        if model.is_none() && thinking.is_none() { return Ok(()); }
+        // A copied session opens like a resumed one: until its harness is up the chat is starting and refuses a model.
+        let opened = tokio::time::Instant::now() + OPEN_WAIT;
+        while fresh.status() == awui_harness::chats::Status::Starting && tokio::time::Instant::now() < opened {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        if let Some(model) = model {
             let selected = fresh.set_config(&json!({ "model": model }));
             if fallback_offer.is_some() { selected?; }
         }
-        if let Some(thinking) = fallback_offer.and_then(|offer| offer.entry.thinking.as_deref()) {
+        if let Some(thinking) = thinking {
             fresh.set_config(&json!({ "thinkingLevel": thinking }))?;
         }
         Ok::<(), (u16, &'static str)>(())
@@ -7396,7 +7407,7 @@ async fn perform_handoff(
     if how=="copy"&&!as_record {
         let native=match target.seed_session(std::path::Path::new(&source.workspace.path),&seed){Ok(native)=>native,Err(error)=>return error_response(StatusCode::BAD_GATEWAY,"handoff_failed",&format!("{} could not take this session: {error}",target.display_name()),None)};
         fresh=state.chats().create_seeded(target.as_ref(),source.workspace.clone(),&native,false);
-        if let Err((status, code)) = choose(&fresh) {
+        if let Err((status, code)) = choose(&fresh).await {
             fresh.dispose("The fallback settings were rejected");
             return error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), code, "The fallback settings were rejected", None);
         }
@@ -7425,7 +7436,7 @@ async fn perform_handoff(
         }
         if prompt.chars().count()>awui_harness::handoff::MAX_MESSAGE_CHARS{return error_response(StatusCode::PAYLOAD_TOO_LARGE,"message_too_long",&format!("The request leaves no room for the handoff's record ({} characters at most)",awui_harness::handoff::MAX_MESSAGE_CHARS),None);}
         fresh=state.chats().create(target.as_ref(),source.workspace.clone());
-        if let Err((status, code)) = choose(&fresh) {
+        if let Err((status, code)) = choose(&fresh).await {
             fresh.dispose("The fallback settings were rejected");
             return error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), code, "The fallback settings were rejected", None);
         }
