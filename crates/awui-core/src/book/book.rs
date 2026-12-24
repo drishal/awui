@@ -914,7 +914,10 @@ pub fn counts(book: &Book) -> BookCounts {
 
 
 fn git_sync(args: &[&str], cwd: &Path) -> Option<String> {
-    let output = std::process::Command::new("git")
+    let mut command = std::process::Command::new("git");
+    // GIT_DIR and its kin would answer for another repository (git.rs drops them too).
+    for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_")) { command.env_remove(name); }
+    let output = command
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
         .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0"])

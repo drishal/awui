@@ -109,9 +109,7 @@ impl ChatHost for ServerChatHost {
                 let (token,url)=service.mint();
                 let mut options=adapter.open_options(Path::new(&workspace.path));
                 options.read_only=launch.read_only;
-                let mut tool_env=vec![("AWUI_ORCH_TOKEN".into(),token),("AWUI_ORCH_URL".into(),url),("AWUI_ORCH_TOOLS_FILE".into(),service.catalogue_file().to_string_lossy().into_owned())];
-                if service.memory_enabled() { tool_env.push(("PI_BOOK".into(),"off".into())); }
-                options.tool_env=Some(tool_env);
+                options.tool_env=Some(vec![("AWUI_ORCH_TOKEN".into(),token),("AWUI_ORCH_URL".into(),url),("AWUI_ORCH_TOOLS_FILE".into(),service.catalogue_file().to_string_lossy().into_owned())]);
                 let child=self.chats.create_with_options(adapter.as_ref(),workspace.clone(),None,Vec::new(),Some(options));
                 service.register_chat(&child.chat_id);
                 child

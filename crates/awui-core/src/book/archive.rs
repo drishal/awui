@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use super::book::project_id;
@@ -42,7 +42,7 @@ struct Window {
 #[derive(Default)]
 struct Cache {
     ids: HashMap<String, String>,
-    files: Vec<(PathBuf, SystemTime, Vec<Window>)>,
+    files: Vec<(PathBuf, SystemTime, Arc<Vec<Window>>)>,
 }
 
 /// The archive over one sessions folder; its parsed-file cache and cwd-to-project map live
@@ -114,12 +114,12 @@ impl Archive {
         out.into_iter().map(|(file, _)| file).collect()
     }
 
-    fn load(cache: &mut Cache, file: &Path) -> Option<Vec<Window>> {
+    fn load(cache: &mut Cache, file: &Path) -> Option<Arc<Vec<Window>>> {
         let stat = fs::metadata(file).ok()?;
         let mtime = stat.modified().ok()?;
         if let Some(at) = cache.files.iter().position(|(path, stamp, _)| path == file && *stamp == mtime) {
             let entry = cache.files.remove(at);
-            let windows = entry.2.clone();
+            let windows = Arc::clone(&entry.2);
             cache.files.push(entry);
             return Some(windows);
         }
@@ -192,10 +192,11 @@ impl Archive {
             buf.push(piece);
         }
         flush(&mut buf, &mut size, &date, &mut windows);
+        let windows = Arc::new(windows);
         if let Some(at) = cache.files.iter().position(|(path, _, _)| path == file) {
             cache.files.remove(at);
         }
-        cache.files.push((file.to_path_buf(), mtime, windows.clone()));
+        cache.files.push((file.to_path_buf(), mtime, Arc::clone(&windows)));
         while cache.files.len() > CACHED_FILES {
             cache.files.remove(0);
         }
@@ -214,19 +215,18 @@ impl Archive {
             return Vec::new();
         }
         let files = self.files(project, exclude);
-        let mut all: Vec<(PathBuf, Window)> = Vec::new();
+        let mut read: Vec<(PathBuf, Arc<Vec<Window>>)> = Vec::new();
         let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
         for file in files {
             if deadline.is_some_and(|limit| Instant::now() > limit) {
                 break;
             }
             if let Some(windows) = Self::load(&mut cache, &file) {
-                for window in windows {
-                    all.push((file.clone(), window));
-                }
+                read.push((file, windows));
             }
         }
         drop(cache);
+        let all: Vec<(&PathBuf, &Window)> = read.iter().flat_map(|(file, windows)| windows.iter().map(move |window| (file, window))).collect();
         if all.is_empty() {
             return Vec::new();
         }

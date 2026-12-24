@@ -7734,6 +7734,7 @@ async fn run_handoff_writer(
     if !adapter.capabilities().supports_read_only_open { return WriterOutcome::Failed(format!("{} cannot write a summary read-only",adapter.display_name())); }
     let writer = state.chats().create_read_only(adapter.as_ref(), source.workspace.clone());
     writer.hide();
+    writer.mark_purpose();
     if let Some(native)=writer.session_id().and_then(|id|id.strip_prefix(&format!("{}:",writer_harness)).map(str::to_string)){adapter.hide_session(&native);state.invalidate_sessions();}
     if let Some(model) = writer_model && adapter.capabilities().supports_model_selection { let _=writer.set_config(&json!({"model":model})); }
     let writer_seed=awui_harness::handoff::to_seed(&source.items(),seed.title.clone(),seed.todos.clone(),None,Some(awui_harness::handoff::WRITER_RECENT_TURNS),false);

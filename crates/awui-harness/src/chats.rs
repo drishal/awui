@@ -421,6 +421,37 @@ fn first_user_text(items: &[Value]) -> String {
         .map(|text| crate::history::cut_utf16(awui_core::envelope::visible_of_prompt(text).as_str(), 80)).unwrap_or_default()
 }
 
+/// The row that shows what a prompt brought from the memory book. Named by its prompt: a reload draws the same
+/// row, and no counted id is taken from the harness's own.
+fn recall_row(user_id: &str, sent: &str, at: Option<i64>) -> Option<Value> {
+    let block = awui_core::envelope::memory_block_of(sent)?;
+    let (title, text, detail, markdown) = crate::history::extension_message(None, Some(&Value::String(block)))?;
+    let mut row = json!({ "kind": "notice", "id": format!("{user_id}-memory"), "level": "info", "title": title, "text": text, "detail": detail });
+    if markdown { row["detailFormat"] = json!("markdown"); }
+    if let Some(at) = at { row["at"] = json!(at); }
+    Some(row)
+}
+
+/// A stored transcript with each prompt as the person wrote it and its recalled notes as a row after it, and the
+/// last prompt that carried any.
+fn split_recall(items: Vec<Value>) -> (Vec<Value>, Option<String>) {
+    let mut loaded = Vec::with_capacity(items.len());
+    let mut recalled = None;
+    for mut item in items {
+        let mut row = None;
+        if item["kind"] == "user" && let Some(raw) = item["text"].as_str().map(str::to_string) {
+            if let Some(id) = item["id"].as_str() {
+                row = recall_row(id, &raw, item["at"].as_i64());
+                if row.is_some() { recalled = Some(id.to_string()); }
+            }
+            item["text"] = json!(awui_core::envelope::visible_of_prompt(&raw));
+        }
+        loaded.push(item);
+        loaded.extend(row);
+    }
+    (loaded, recalled)
+}
+
 /// `/^\/[\w:-]+(?:\s|$)/`: a slash command opens the line and never recalls.
 fn is_slash_command(words: &str) -> bool {
     let Some(rest) = words.strip_prefix('/') else { return false };
@@ -1600,13 +1631,8 @@ impl Chat {
     /// Show what a prompt brought from the memory book, as pi-book's own recall row is shown:
     /// sets the chat's recalled marker to the prompt's item and appends the notice row.
     fn note_recall_into(&self, state: &mut State, user_id: &str, sent: &str, at: Option<i64>) -> Option<Value> {
-        let block = awui_core::envelope::memory_block_of(sent)?;
-        let (title, text, detail, markdown) = crate::history::extension_message(None, Some(&Value::String(block)))?;
+        let row = recall_row(user_id, sent, at)?;
         state.recalled_in = Some(user_id.to_string());
-        // Named by its prompt: a reload draws the same row, and no counted id is taken from the harness's own.
-        let mut row = json!({ "kind": "notice", "id": format!("{user_id}-memory"), "level": "info", "title": title, "text": text, "detail": detail });
-        if markdown { row["detailFormat"] = json!("markdown"); }
-        if let Some(at) = at { row["at"] = json!(at); }
         state.items.push(row.clone());
         Some(row)
     }
@@ -1617,11 +1643,11 @@ impl Chat {
     fn with_recall(&self, text: &str) -> String {
         let Some(recall) = &self.recall else { return text.to_string() };
         if self.state.lock().ok().and_then(|state| state.recalled_in.clone()).is_some() { return text.to_string(); }
-        if self.is_owned() || self.side_id().is_some() || self.has_purpose() || self.is_hidden() { return text.to_string(); }
+        if self.is_owned() || self.side_id().is_some() || self.has_purpose() { return text.to_string(); }
         let visible = awui_core::envelope::visible_of_envelope(text);
         let words = visible.trim();
         if words.is_empty() || is_slash_command(words) { return text.to_string(); }
-        let block = recall(self, words);
+        let block = blocking(|| recall(self, words));
         if block.is_empty() { text.to_string() } else { format!("{text}\n\n{block}") }
     }
 
@@ -1630,34 +1656,10 @@ impl Chat {
     pub fn seed(&self, mut items: Vec<Value>) {
         if !self.capabilities.jobs_survive_restart { stop_loaded_jobs(&mut items); }
         if let Ok(mut state) = self.state.lock() {
-            let mut loaded: Vec<Value> = Vec::new();
-            state.recalled_in = None;
-            for mut item in items.drain(..) {
-                let mut notice = None;
-                if item["kind"] == "user" {
-                    let raw = item["text"].as_str().unwrap_or("").to_string();
-                    let visible = awui_core::envelope::visible_of_prompt(&raw);
-                    if let Some(fields) = item.as_object_mut() { fields.insert("text".into(), Value::String(visible)); }
-                    if let Some(id) = item["id"].as_str().map(str::to_string) {
-                        // note_recall pushes into state.items; collect first, then assemble.
-                        if let Some(block) = awui_core::envelope::memory_block_of(&raw) {
-                            let at = item["at"].as_i64();
-                            if let Some((title, text, detail, markdown)) = crate::history::extension_message(None, Some(&Value::String(block))) {
-                                state.recalled_in = Some(id.clone());
-                                let mut row = json!({ "kind": "notice", "id": format!("{id}-memory"), "level": "info", "title": title, "text": text, "detail": detail });
-                                if markdown { row["detailFormat"] = json!("markdown"); }
-                                if let Some(at) = at { row["at"] = json!(at); }
-                                notice = Some(row);
-                            }
-                        }
-                    }
-                }
-                loaded.push(item);
-                if let Some(row) = notice { loaded.push(row); }
-            }
+            let (loaded, recalled) = split_recall(items);
+            state.recalled_in = recalled;
             state.next_item = loaded.len() as u64;
-            let fallback = first_user_text(&loaded);
-            state.title = fallback;
+            state.title = first_user_text(&loaded);
             let newest = loaded.iter().filter_map(|item| {
                 item.get("at").and_then(Value::as_i64).or_else(|| item.get("endedAt").and_then(Value::as_i64))
             }).max().filter(|at| *at > 0);
@@ -1682,27 +1684,8 @@ impl Chat {
             // Only a chat opened without a stored transcript takes a replay; a second one is the same record.
             if !std::mem::take(&mut state.awaiting_replay) { return; }
             let fallback = first_user_text(&state.items);
-            let mut loaded: Vec<Value> = Vec::new();
-            for mut item in items.drain(..) {
-                let mut notice = None;
-                if item["kind"] == "user" {
-                    let raw = item["text"].as_str().unwrap_or("").to_string();
-                    let visible = awui_core::envelope::visible_of_prompt(&raw);
-                    if let Some(fields) = item.as_object_mut() { fields.insert("text".into(), Value::String(visible)); }
-                    if let Some(id) = item["id"].as_str().map(str::to_string)
-                        && let Some(block) = awui_core::envelope::memory_block_of(&raw)
-                        && let Some((title, text, detail, markdown)) = crate::history::extension_message(None, Some(&Value::String(block)))
-                    {
-                        state.recalled_in = Some(id.clone());
-                        let mut row = json!({ "kind": "notice", "id": format!("{id}-memory"), "level": "info", "title": title, "text": text, "detail": detail });
-                        if markdown { row["detailFormat"] = json!("markdown"); }
-                        if let Some(at) = item["at"].as_i64() { row["at"] = json!(at); }
-                        notice = Some(row);
-                    }
-                }
-                loaded.push(item);
-                if let Some(row) = notice { loaded.push(row); }
-            }
+            let (mut loaded, recalled) = split_recall(items);
+            if recalled.is_some() { state.recalled_in = recalled; }
             state.next_item += loaded.len() as u64;
             if state.title.is_empty() || state.title == fallback { state.title = first_user_text(&loaded); }
             let shift = loaded.len();
