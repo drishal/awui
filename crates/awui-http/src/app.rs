@@ -5719,7 +5719,13 @@ async fn room_add_member(State(state):State<AppState>,axum::extract::Path(id):ax
     let body=match object_body(req,64*1024).await{Ok(body)=>body,Err(response)=>return response};
     let Some(bot_id)=body["botId"].as_str()else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","botId is required",None);};
     let Some(handle)=body["handle"].as_str()else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","handle is required",None);};
-    let valid_harness=state.boards().bot(bot_id).and_then(|bot|state.adapter_for(&bot.harness_id)).is_some_and(|adapter|adapter.status().available);
+    let valid_harness = match state.boards().bot(bot_id).and_then(|bot| state.adapter_for(&bot.harness_id)) {
+        Some(adapter) => match tokio::task::spawn_blocking(move || adapter.status().available).await {
+            Ok(available) => available,
+            Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR,"internal","Internal error",None),
+        },
+        None => false,
+    };
     if !valid_harness {return error_response(StatusCode::UNPROCESSABLE_ENTITY,"harness_unavailable","This bot's harness is unavailable",None);}
     let patch=body.as_object().cloned().unwrap_or_default();
     match state.boards().add_member(&id,bot_id,handle,&patch) {
@@ -8140,7 +8146,11 @@ async fn harness_check(
     let Some(adapter) = state.adapter_for(&id) else {
         return error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None);
     };
-    let mut fresh = adapter.status();
+    let probe = adapter.clone();
+    let mut fresh = match tokio::task::spawn_blocking(move || probe.status()).await {
+        Ok(status) => status,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Internal error", None),
+    };
     fresh.display_name = cached.display_name;
     fresh.accent = cached.accent;
 
