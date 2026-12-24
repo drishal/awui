@@ -140,6 +140,8 @@ struct State {
     stream_item: Option<usize>,
     /// The model `assistant_start` named, so the item it creates later carries it.
     current_model: Option<String>,
+    /// The model picked for the chat. `current_model` is one step's and is cleared when that step ends.
+    picked_model: Option<String>,
     /// The mode the composer's permission picker shows, and the thinking level beside it. Held here
     /// because a change must survive the next snapshot, not only the frame that announced it.
     permission_mode: String,
@@ -1273,6 +1275,7 @@ impl Chat {
         if let Some(model) = patch.get("model").and_then(Value::as_str) {
             if let Ok(mut state) = self.state.lock() {
                 state.current_model = Some(model.to_string());
+                state.picked_model = Some(model.to_string());
             }
         }
         if (wants_model || wants_thinking || wants_agent || changed_mode) && !blocking(|| self.live.set_config(patch)) {
@@ -1971,6 +1974,7 @@ impl Chat {
                 if let Ok(mut state) = self.state.lock() {
                     if let Some(model) = current.get("model").and_then(Value::as_str) {
                         state.current_model = Some(model.to_string());
+                        state.picked_model = Some(model.to_string());
                     }
                     if let Some(level) = current.get("thinkingLevel").and_then(Value::as_str) {
                         state.thinking_level = level.to_string();
@@ -2751,7 +2755,7 @@ fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
             let Ok(state) = self.state.lock() else {
                 return json!({});
             };
-            (state.current_model.clone(), state.thinking_level.clone(), state.permission_mode.clone())
+            (state.picked_model.clone().or_else(|| state.current_model.clone()), state.thinking_level.clone(), state.permission_mode.clone())
         };
         json!({
             "model": model.unwrap_or_else(|| FAKE_MODEL.to_string()),
@@ -3293,6 +3297,7 @@ impl Chats {
                 next_item: 0,
                 stream_item: None,
                 current_model: None,
+                picked_model: None,
                 permission_mode: "default".to_string(),
                 thinking_level: "low".to_string(),
                 queue: (Vec::new(), Vec::new()),
