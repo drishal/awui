@@ -331,7 +331,6 @@ fn book_worker_child() {
 #[cfg(unix)]
 #[test]
 fn write_failure_leaves_original_intact_and_failed_backup_stops_delete() {
-    use std::os::unix::fs::PermissionsExt;
     let temp = Temp::new("awui-write-fail");
     let mut store = BookStore::with_today(&temp.0, None, fixed_today);
     store.apply_note("add", Some(Scope::User), "", Some("prefs"), None, Some("Work"), None, Some("First fact.")).unwrap();
