@@ -62,6 +62,11 @@ impl Reconnect {
     }
 
     pub fn last_event_id(&self) -> Option<u64> { self.cursor }
+    /// Advance the replay cursor, never backwards: a stale or reordered frame id cannot move it
+    /// behind a frame already seen (a snapshot may reset it).
+    fn advance_cursor(&mut self, id: u64) {
+        if self.cursor.is_none_or(|current| id > current) { self.cursor = Some(id); }
+    }
     pub fn disposed(&self) -> bool { self.disposed }
     pub fn stop(&mut self) { self.disposed = true; self.parser.reset(); }
     pub fn bytes_remaining(&self) -> usize { self.parser.bytes_remaining() }
@@ -87,17 +92,18 @@ impl Reconnect {
                         continue;
                     }
                     if frame.event != "chat" {
-                        if let Some(id) = id { self.cursor = Some(id); }
+                        if let Some(id) = id { self.advance_cursor(id); }
                         self.pending.push_back(Ok(StreamEvent::Event { id, event: Box::new(ChatEvent::Other(serde_json::json!({ "event": frame.event, "data": frame.data }))) }));
                         continue;
                     }
                     match serde_json::from_str::<ChatEvent>(&frame.data) {
                         Ok(ChatEvent::Snapshot { snapshot }) => {
+                            // A snapshot is the server's coherent cursor and may reset it; events only move forward.
                             self.cursor = Some(snapshot.last_event_id);
                             self.pending.push_back(Ok(StreamEvent::Snapshot { id, snapshot }));
                         }
                         Ok(event) => {
-                            if let Some(id) = id { self.cursor = Some(id); }
+                            if let Some(id) = id { self.advance_cursor(id); }
                             if matches!(&event, ChatEvent::Disposed { .. }) { self.disposed = true; }
                             self.pending.push_back(Ok(StreamEvent::Event { id, event: Box::new(event) }));
                         }
@@ -130,6 +136,7 @@ impl Reconnect {
         self.retry_ms = self.retry_ms.saturating_mul(2).min(MAX_RETRY_MS);
         StreamEvent::Reconnecting { delay: Duration::from_millis(delay) }
     }
+
 }
 
 #[cfg(test)]
@@ -180,5 +187,17 @@ mod tests {
         assert_eq!(core.last_event_id(), None);
         assert!(!core.heartbeat_expired(45_000));
         assert!(core.heartbeat_expired(45_001));
+    }
+
+    #[test]
+    fn an_out_of_order_event_id_cannot_move_the_cursor_back() {
+        let mut core = Reconnect::new("chat", Some(5));
+        core.push(&title(9));
+        assert!(matches!(core.next(), Ok(Some(StreamEvent::Event { .. }))));
+        assert_eq!(core.last_event_id(), Some(9));
+        // A stale, reordered frame: apply it, but never resume behind a frame already seen.
+        core.push(&title(4));
+        assert!(matches!(core.next(), Ok(Some(StreamEvent::Event { .. }))));
+        assert_eq!(core.last_event_id(), Some(9));
     }
 }

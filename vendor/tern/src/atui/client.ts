@@ -128,7 +128,11 @@ export function followChat(server: Server, chatId: string, from: number | null, 
             // Leave lastId untouched so a reconnect replays this frame.
             continue;
           }
-          if (message.id) lastId = Number(message.id);
+          if (message.id) {
+            const id = Number(message.id);
+            // A snapshot may reset the server's cursor; an event only moves it forward.
+            lastId = event.type === "snapshot" ? id : Math.max(lastId ?? 0, id);
+          }
           handlers.onEvent(event);
           if (event.type === "disposed") {
             stopped = true;
