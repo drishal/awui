@@ -480,3 +480,18 @@ describe("how a turn ended", () => {
     expect(endingOf([answer("a1", { error: "Provider refused" })], "running")).toBeNull();
   });
 });
+
+describe("buildTurns memo", () => {
+  const items: ChatItem[] = [
+    { kind: "user", id: "u1", text: "hello", at: 1 },
+    { kind: "assistant", id: "a1", text: "hi", thinking: "", at: 2, streaming: false },
+  ];
+  it("returns the same array for the same items array and arguments", () => {
+    expect(buildTurns(items, "idle")).toBe(buildTurns(items, "idle"));
+    expect(buildTurns(items, "running", 10)).toBe(buildTurns(items, "running", 10));
+  });
+  it("recomputes for different arguments or a different array", () => {
+    expect(buildTurns(items, "idle")).not.toBe(buildTurns(items, "running"));
+    expect(buildTurns(items, "idle")).not.toBe(buildTurns([...items], "idle"));
+  });
+});

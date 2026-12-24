@@ -149,6 +149,27 @@ export function isPreamble(turn: Turn): boolean {
  * group is the run's, as before.
  */
 export function buildTurns(items: ChatItem[], status: ChatStatus, runStartedAt: number | null = null): Turn[] {
+  // Conversation, the review panel, and the composer recap each build the same items' turns; one
+  // WeakMap entry per items array keyed by the other two arguments gives them the one result,
+  // and lets the entry go when the array does. Callers read the turns and never mutate them.
+  const variant = `${status}|${runStartedAt ?? ""}`;
+  let byVariant = turnCache.get(items);
+  if (!byVariant) {
+    byVariant = new Map();
+    turnCache.set(items, byVariant);
+  }
+  const kept = byVariant.get(variant);
+  // A caller that appends to its array in place (a test, or an incremental fold) makes a new tail.
+  const tail = items[items.length - 1];
+  if (kept !== undefined && kept.length === items.length && kept.tail === tail) return kept.turns;
+  const turns = computeTurns(items, status, runStartedAt);
+  byVariant.set(variant, { length: items.length, tail, turns });
+  return turns;
+}
+
+const turnCache = new WeakMap<ChatItem[], Map<string, { length: number; tail: ChatItem | undefined; turns: Turn[] }>>();
+
+function computeTurns(items: ChatItem[], status: ChatStatus, runStartedAt: number | null): Turn[] {
   const groups: ChatItem[][] = [];
   let current: ChatItem[] = [];
   for (const item of items) {
