@@ -14,6 +14,7 @@ mod composer_images;
 mod composer_keys;
 mod composer_send;
 mod voice_capture;
+mod voice_ui;
 mod running_send_menu;
 mod composer_pulse;
 mod sliding_indicator;
@@ -616,6 +617,8 @@ struct State {
     composer_focus: bool,
     /// The composer's staged attachments, send mode helpers, and last-attempt bookkeeping (`composer_send.rs`).
     composer: composer_send::ComposerSend,
+    /// Voice dictation: the composer mic button, recording strip, upload and Settings → Voice rows (`voice_ui.rs`).
+    voice: voice_ui::VoiceState,
     /// ↑/↓ prompt-recall state (`awui-view::prompt_history`), and whether the composer is open for list continuation.
     recall: Option<awui_view::prompt_history::Recall>,
     /// The `@`/`#`/`/`/`$` menu state for the composer (mention_ui.rs).
@@ -1064,6 +1067,7 @@ impl State {
             draft,
             composer_focus: false,
             composer: Default::default(),
+            voice: Default::default(),
             recall: None,
             fixture_steer: false,
             fixture_serial: 0,
@@ -3612,6 +3616,11 @@ impl State {
         });
     }
 }
+/// The saved voice fields after a Settings save, read before the draft is reseeded.
+fn draft_values(s: &State) -> awui_api::SettingsValues {
+    s.settings.draft.as_ref().map(|draft| draft.values.clone()).unwrap_or_else(|| serde_json::from_value(serde_json::json!({})).unwrap_or_else(|_| unreachable!()))
+}
+
 /// Settings metadata needs no live chat or workspace. Falling back to the named server also
 /// lets the start screen restore the same Appearance values as an existing conversation.
 pub(crate) fn metadata_client(s: &State) -> Option<awui_client::Client> {
@@ -4285,8 +4294,10 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Ok(message) => {
                 match message {
                     settings_ui::SettingsMsg::Loaded(Ok(draft)) => {
+                        let values = draft.values.clone();
                         s.settings.draft = Some(draft);
                         s.settings.reseed();
+                        crate::voice_ui::apply_values(s, &values, None);
                         s.settings.load_error = None;
                         appearance_ui::apply(s, tx);
                         if settings_ui::on_awui_section(s) && s.settings.awui.snapshot.is_none() && !s.settings.awui.busy {
@@ -4306,7 +4317,9 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                                         desktop::KEEP_RUNNING.store(draft.values.desktop_background, Ordering::Relaxed);
                                     }
                                 }
+                                let values = draft_values(s);
                                 s.settings.reseed();
+                                crate::voice_ui::apply_values(s, &values, None);
                                 s.settings.saved = true;
                                 appearance_ui::apply(s, tx);
                             }
@@ -4639,6 +4652,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The focus pulse's bounded clock (composer_pulse.rs): the ring settles, then no frame is asked for.
     composer_pulse::tick(t, tx);
     changed |= composer_pulse::active();
+    changed |= crate::voice_ui::poll(s, tx);
     changed |= sliding_indicator::tick(tx);
     changed |= picker_ui::tick(s, t, tx);
     // The composer's context ring sweeps to the figure this frame brought.
@@ -4654,6 +4668,8 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    // A running recording or upload owns Escape (the web's capture listener cancels it first).
+    if key.key == Key::Escape && crate::voice_ui::escape(s) { return true; }
     // The picture viewer owns Escape and the arrows while it is up (the web's lightbox keydown).
     if key.key == Key::Escape && s.worker_plan_menu.is_some() { s.worker_plan_menu = None; return true; }
     if image_store::viewer_key(s, &key.key) { return true; }
@@ -4681,6 +4697,9 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         _ => {
+            if crate::voice_ui::key_down(s, key) {
+                return true;
+            }
             if key.is_command('p') {
                 code_ui::open_search(s);
                 return true;
@@ -5126,7 +5145,7 @@ fn inv_grants() -> Vec<String> {
 fn scene_computers(s: &mut State) {
     s.load_fixture("showcase");
     s.settings.open = true;
-    s.settings.section = 8;
+    s.settings.section = 9;
     s.settings.draft = Some(settings_ui::sample_draft());
     s.settings.reseed();
     computers_ui::set_data(s, fixture::computers());
@@ -5137,7 +5156,7 @@ fn scene_computers(s: &mut State) {
 fn scene_connectors(s: &mut State) {
     s.load_fixture("showcase");
     s.settings.open = true;
-    s.settings.section = 6;
+    s.settings.section = 7;
     s.settings.draft = Some(settings_ui::sample_draft());
     s.settings.reseed();
     s.settings.mcp = serde_json::from_value(serde_json::json!({
@@ -7096,6 +7115,11 @@ fn main() {
             ("rendered-page-base16", |s| { crate::render_ui::scene(s, crate::render_ui::Still::Drawn); base16_ocean(s); }),
             ("pinned-page", |s| crate::pinned_page_ui::scene(s)),
             ("pinned-page-light", |s| { crate::pinned_page_ui::scene(s); s.set_scheme(true); }),
+            ("composer-voice-recording", |s| crate::voice_ui::scene_recording(s)),
+            ("composer-voice-transcribing", |s| crate::voice_ui::scene_transcribing(s, false)),
+            ("composer-voice-transcribing-light", |s| crate::voice_ui::scene_transcribing(s, true)),
+            ("settings-voice", |s| crate::voice_ui::scene_settings(s, false)),
+            ("settings-voice-light", |s| crate::voice_ui::scene_settings(s, true)),
             ("composer-stash", |s| crate::stash_ui::scene(s)),
             ("composer-stash-base16", |s| { crate::stash_ui::scene(s); base16_ocean(s); }),
             ("composer-stash-note", |s| crate::stash_ui::scene_note(s)),
@@ -7539,7 +7563,7 @@ fn main() {
             ("ripple", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 4;
+                s.settings.section = 5;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 if let Some(d) = s.settings.draft.as_mut() {
@@ -7772,7 +7796,7 @@ fn main() {
             ("settings-agents", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 4;
+                s.settings.section = 5;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.set_harness_enabled("grok", false);
@@ -7784,7 +7808,7 @@ fn main() {
             ("settings-agents-lower", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 4;
+                s.settings.section = 5;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.set_harness_enabled("grok", false);
@@ -7797,7 +7821,7 @@ fn main() {
             ("settings-acp", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 5;
+                s.settings.section = 6;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.values.acp_agents = settings_acp_agents();
@@ -7807,7 +7831,7 @@ fn main() {
             ("settings-acp-add", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 5;
+                s.settings.section = 6;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 s.settings.acp.add_open = true;
@@ -7818,7 +7842,7 @@ fn main() {
             ("settings-awui", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 10;
+                s.settings.section = 11;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 s.settings.awui = awui_harness_ui::AwuiState::sample();
@@ -7826,7 +7850,7 @@ fn main() {
             ("settings-launch", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 4;
+                s.settings.section = 5;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 s.settings.launch_open = Some("claude".into());
@@ -7837,7 +7861,7 @@ fn main() {
             ("settings-roles", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 4;
+                s.settings.section = 5;
                 s.settings.draft = Some(settings_ui::sample_draft_with(2));
                 s.settings.reseed();
                 s.settings.role_open = Some(0);
@@ -7845,7 +7869,7 @@ fn main() {
             ("settings-roles-b", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 4;
+                s.settings.section = 5;
                 s.settings.draft = Some(settings_ui::sample_draft_with(0));
                 s.settings.reseed();
                 s.settings.role_open = Some(1);
@@ -8023,7 +8047,7 @@ fn main() {
             ("settings-instances", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 4;
+                s.settings.section = 5;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 s.settings.add.base = Some("codex".into());
@@ -8033,7 +8057,7 @@ fn main() {
             ("settings-instances-lower", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 4;
+                s.settings.section = 5;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.instances = crate::instances_ui::seed(&[awui_client::HarnessInstanceSettings { id: "claude-work".into(), of: "claude".into(), name: "Claude (work)".into(), ..Default::default() }]);
                 s.settings.reseed();
@@ -8043,14 +8067,14 @@ fn main() {
             ("settings-network", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 7;
+                s.settings.section = 8;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
             }),
             ("settings-access", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 9;
+                s.settings.section = 10;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.values.workspace_roots = vec!["~/projects".into(), "~/work/clients".into()];
@@ -8141,6 +8165,7 @@ fn main() {
         ..AppSpec::new("awui spike (rune)", (1280.0, 800.0), start_state, view)
     })
     .args(rune_args)
+    .on_key_up_capture(crate::voice_ui::key_up)
     .on_frame_observation_when(performance::FRAME_GATE.clone(), performance::frame_observation);
     // A desktop launch lives in the tray: the close button hides the window (or quits, with desktop_background off).
     if shell.is_some() {
@@ -8220,6 +8245,9 @@ fn start_state() -> State {
                 if let Some(boot) = boot.as_ref() {
                     s.appearance.server_version = boot.version.clone();
                     s.harnesses = boot.harnesses.clone();
+                    // The web gates the mic on `chat.write` and shows it only when the server resolved a provider.
+                    s.voice.can_write = boot.grants.as_ref().is_none_or(|grants| grants.iter().any(|grant| grant == "chat.write"));
+                    s.voice.mode = if s.voice.can_write { boot.voice_mode } else { None };
                     let place = boot.extra.get("ui").and_then(|ui| ui.get("statusPlace")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::StatusPlace>>(v).ok()).flatten().unwrap_or(s.status_place.clone());
                     s.place_status(place);
                     s.followup_mode = boot.extra.get("ui").and_then(|ui| ui.get("followupMode")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::FollowupMode>>(v).ok()).flatten().or(s.followup_mode.take());

@@ -188,7 +188,8 @@ it for bookmarking tabs.
 
 Use **Esc** or **Cancel dictation** to discard a recording or cancel the
 upload. Recordings stop after five minutes. The transcript lands at the
-caret in your draft. Review and edit it, then send it yourself.
+caret in your draft. Review and edit it, then send it yourself. Rune shows the same mic button,
+recording strip and shortcut in its composer.
 
 Microphone permission is requested when you start recording. The browser
 needs HTTPS or localhost for microphone access. Dictation uses browser

@@ -81,6 +81,7 @@ pub fn wav_pcm16(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
 }
 
 /// The recording's duration in milliseconds, clamped to the server's 1..=300000 window.
+#[allow(dead_code)]
 pub fn duration_ms(sample_rate: u32, samples: usize) -> u32 {
     let ms = (samples as u64 * 1000 / u64::from(sample_rate.max(1))) as u32;
     ms.clamp(1, MAX_SECONDS * 1000)
@@ -123,6 +124,7 @@ impl Recorder {
     }
 
     /// How long this recording has run, from the captured samples.
+    #[allow(dead_code)]
     pub fn elapsed_ms(&self) -> u32 {
         let len = self.samples.lock().map(|s| s.len()).unwrap_or(0);
         duration_ms(self.sample_rate.load(Ordering::Relaxed), len)

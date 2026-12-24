@@ -91,7 +91,8 @@ Use **Settings → Voice** on the machine running awui, or edit the optional
   installed model. The server finds `whisper-cli` and `ffmpeg` on its PATH.
   It converts audio to PCM in memory and passes it to Whisper over stdin.
 - `shortcut_mode` is `hold` by default, with `toggle` available. Set
-  `language` to `auto` or a tag such as `en` or `pt-BR`.
+  `language` to `auto` or a tag such as `en` or `pt-BR`. The same
+  section edits these fields in Rune's Settings, and the stored key is never shown again.
 
 ## Config dirs
 

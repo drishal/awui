@@ -30,6 +30,7 @@ const SECTIONS: &[(&str, &str, Glyph)] = &[
     ("look", "Appearance", icons::PALETTE),
     ("layout", "Layout", icons::SIDEBAR),
     ("tools", "Tool cards", icons::TOOL),
+    ("voice", "Voice", icons::MIC),
     ("agents", "Agents", icons::AGENTS),
     ("acp", "ACP agents", icons::LINK),
     ("connectors", "Connectors", icons::LINK),
@@ -136,6 +137,12 @@ pub struct Fields {
     pub cc_key: TextEdit,
     pub cf_token: TextEdit,
     pub check_minutes: TextEdit,
+    /// Settings → Voice text fields (`voice_ui`); the API key is write-only and never seeded from the server.
+    pub voice_endpoint: TextEdit,
+    pub voice_model: TextEdit,
+    pub voice_whisper_model: TextEdit,
+    pub voice_language: TextEdit,
+    pub voice_key: TextEdit,
 }
 
 impl Fields {
@@ -161,6 +168,11 @@ impl Fields {
             cc_key: TextEdit::default(),
             cf_token: TextEdit::default(),
             check_minutes: TextEdit::new(d.harness_check_minutes.clone()),
+            voice_endpoint: TextEdit::new(v.voice_endpoint.clone()),
+            voice_model: TextEdit::new(v.voice_model.clone()),
+            voice_whisper_model: TextEdit::new(v.voice_whisper_model.clone()),
+            voice_language: TextEdit::new(v.voice_language.clone()),
+            voice_key: TextEdit::default(),
         }
     }
 
@@ -184,6 +196,10 @@ impl Fields {
         v.normalizer_jev_base_url = self.jev_url.text.clone();
         v.normalizer_jev_model = self.jev_model.text.clone();
         v.normalizer_cloudflare_account_id = self.cf_account.text.clone();
+        v.voice_endpoint = self.voice_endpoint.text.clone();
+        v.voice_model = self.voice_model.text.clone();
+        v.voice_whisper_model = self.voice_whisper_model.text.clone();
+        v.voice_language = self.voice_language.text.clone();
     }
 }
 
@@ -248,7 +264,7 @@ impl SettingsState {
     /// The credentials typed since the last read, as the patch names them (the web's `normalizerJevApiKey` and kin).
     pub fn secrets(&self) -> Vec<(&'static str, String)> {
         let f = &self.fields;
-        [("normalizerJevApiKey", &f.jev_key), ("normalizerCommandCodeApiKey", &f.cc_key), ("normalizerCloudflareApiToken", &f.cf_token)]
+        [("normalizerJevApiKey", &f.jev_key), ("normalizerCommandCodeApiKey", &f.cc_key), ("normalizerCloudflareApiToken", &f.cf_token), ("voiceApiKey", &f.voice_key)]
             .into_iter()
             .filter(|(_, e)| !e.text.trim().is_empty())
             .map(|(k, e)| (k, e.text.trim().to_string()))
@@ -325,7 +341,8 @@ pub fn sample_draft_with(harnesses: usize) -> SettingsDraft {
             "normalizerJevBaseUrl": "", "normalizerJevModel": "", "normalizerCloudflareAccountId": "",
             "normalizerMinChoiceProbability": 0.7, "normalizerMinNoul": 0.7, "normalizerCache": true,
             "normalizerTimeoutMs": null, "normalizerAllowFreeText": false,
-            "hasJevKey": false, "hasCommandCodeKey": false, "hasCloudflareToken": false
+            "hasJevKey": false, "hasCommandCodeKey": false, "hasCloudflareToken": false,
+            "voiceProvider": null, "voiceEndpoint": "", "voiceModel": "", "voiceWhisperModel": "", "voiceLanguage": "auto", "voiceShortcutMode": "hold", "hasVoiceKey": false
         }
     }"#)
     .expect("a sample settings document");
@@ -996,6 +1013,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
             ]);
             rows
         }
+        "voice" => crate::voice_ui::settings_rows(s),
         "network" => {
             let everywhere = values.host.as_str() == "0.0.0.0";
             let editable = view.editable && view.writable;
@@ -1131,6 +1149,10 @@ fn section(s: &State) -> El {
         "network" => body = body.child(note(t, "Takes effect when the server restarts.")),
         "access" => body = body.child(note(t, "One per line. Takes effect when the server restarts.")),
         "invites" => body = body.child(note(t, "A limited sign-in can only do what its invitation names. Revoke to cut a session off at once.")),
+        "voice" => {
+            let editable = view.editable && view.writable && view.server.launch_editable.unwrap_or(view.editable);
+            body = body.child(note(t, &format!("Dictation puts the transcript in your draft. Recordings go to the selected provider and awui does not save the audio.{}", if editable { "" } else { " Voice settings can only be edited on the machine running the server." })));
+        }
         _ => {}
     }
     if let Some(error) = &s.settings.load_error {
