@@ -12,7 +12,9 @@ use sha2::{Digest, Sha256};
 
 use super::book::{Appendix, Book, Chapter, Scope};
 use super::privacy::{looks_secret, redact};
-use super::text::{apply_ops_in, clean_fact, kebab, today, Applied, Op, MAX_APPENDIX, MAX_SUMMARY};
+use super::book::JournalEntry;
+use super::capture::expired_digests;
+use super::text::{apply_ops_in, clean_fact, kebab, today, Applied, Op, MAX_APPENDIX, MAX_OPS, MAX_SUMMARY};
 
 pub const MAX_BOOK_REL: usize = 200;
 pub const MAX_CHANGES: usize = 20;
@@ -414,6 +416,97 @@ impl BookStore {
         Ok(outcome.expect("appendix removed"))
     }
 
+    /// Write one capture: note ops and, when given, the session's rewritten digest,
+    /// all under one lock. Each touched chapter gets one undoable change entry.
+    pub fn apply_capture(&mut self, project: &str, ops: &[Op], journal: Option<CaptureJournal<'_>>, date: Option<&str>) -> Result<CaptureApplied, StoreError> {
+        let date = date.map(str::to_string).unwrap_or_else(|| self.date());
+        let mut outcome: Option<CaptureApplied> = None;
+        self.locked(|book, log, root| {
+            let mut before: std::collections::BTreeMap<String, Option<String>> = std::collections::BTreeMap::new();
+            let projects: Vec<String> = if project.is_empty() { Vec::new() } else { vec![project.to_string()] };
+            for chapter in book.chapters(if projects.is_empty() { None } else { Some(&projects) }) {
+                before.insert(chapter.rel.clone(), Some(chapter.raw.clone()));
+            }
+            if !project.is_empty() {
+                let rel = book.journal_rel(project);
+                before.insert(rel.clone(), book.read_text(&rel));
+            }
+            let applied = apply_ops_in(book, ops, project, Some(&date), Some(MAX_OPS), None)?;
+            let mut touched: Vec<(String, String)> = Vec::new();
+            for entry in &applied {
+                if !entry.ok { continue; }
+                // An add's note is "<rel> › <section>"; every other accepted op's note is the rel that changed.
+                let rel = if matches!(entry.op, Op::Add { .. }) { entry.note.split(" › ").next().unwrap_or("").to_string() } else { entry.note.clone() };
+                if !rel.is_empty() && !touched.iter().any(|(seen, _)| seen == &rel) { touched.push((rel, entry.note.clone())); }
+            }
+            let mut journal_bullets = 0usize;
+            if let Some(journal) = &journal
+                && !project.is_empty()
+            {
+                book.set_journal(project, journal.sid, journal.date, journal.title, journal.bullets)?;
+                book.write_index()?;
+                journal_bullets = journal.bullets.len();
+                let rel = book.journal_rel(project);
+                if !touched.iter().any(|(seen, _)| seen == &rel) {
+                    let note = if journal.bullets.is_empty() { "journal digest cleared".to_string() } else { format!("journal digest: {} bullet{}", journal.bullets.len(), if journal.bullets.len() == 1 { "" } else { "s" }) };
+                    touched.push((rel, note));
+                }
+            }
+            let mut changes: Vec<StoredChange> = Vec::new();
+            for (rel, note) in &touched {
+                let prev_text = before.get(rel).cloned().flatten();
+                let now = book.read_text(rel);
+                if now == prev_text { continue; }
+                if prev_text.as_ref().is_some_and(|text| text.len() > MAX_CHANGE_TEXT) { continue; }
+                let change = Self::record(log, book, root, "edit", rel, note, prev_text.as_deref());
+                changes.push(change);
+            }
+            outcome = Some(CaptureApplied { applied, journal_bullets, changes });
+            Ok(())
+        })?;
+        Ok(outcome.expect("capture applied"))
+    }
+
+    /// Drop journal digests older than ttl_days under the lock, with one undo entry.
+    /// `expect` is the snapshot promotion read: if the journal changed since, the drop is
+    /// skipped and `conflict` is true (pi-book's retained-for-retry rule).
+    pub fn expire_journal(&mut self, project: &str, ttl_days: i64, now: SystemTime, expect: Option<&[JournalEntry]>) -> Result<ExpireResult, StoreError> {
+        let mut outcome: Option<ExpireResult> = None;
+        self.locked(|book, log, root| {
+            if ttl_days == 0 || project.is_empty() {
+                outcome = Some(ExpireResult { expired: 0, conflict: false, change: None });
+                return Ok(());
+            }
+            let current = expired_digests(&book.journal(project), |entry| entry.date.clone(), ttl_days, now);
+            if current.is_empty() {
+                outcome = Some(ExpireResult { expired: 0, conflict: false, change: None });
+                return Ok(());
+            }
+            if let Some(expect) = expect
+                && current != expect
+            {
+                outcome = Some(ExpireResult { expired: 0, conflict: true, change: None });
+                return Ok(());
+            }
+            let rel = book.journal_rel(project);
+            let prev_text = book.read_text(&rel);
+            let dropped = book.expire_journal(project, ttl_days, now)?;
+            if dropped.is_empty() {
+                outcome = Some(ExpireResult { expired: 0, conflict: false, change: None });
+                return Ok(());
+            }
+            book.write_index()?;
+            let mut change: Option<StoredChange> = None;
+            if prev_text.as_ref().is_some_and(|text| text.len() <= MAX_CHANGE_TEXT) {
+                let note = format!("expired {} journal digest{}", dropped.len(), if dropped.len() == 1 { "" } else { "s" });
+                change = Some(Self::record(log, book, root, "edit", &rel, &note, prev_text.as_deref()));
+            }
+            outcome = Some(ExpireResult { expired: dropped.len(), conflict: false, change });
+            Ok(())
+        })?;
+        Ok(outcome.expect("journal expiring read"))
+    }
+
     /// Move a chapter to another project; "" when it is missing or the target already has one.
     /// Moving it back is the undo.
     pub fn move_chapter(&mut self, rel: &str, to: &str) -> Result<String, StoreError> {
@@ -497,6 +590,28 @@ impl BookStore {
     }
 }
 
+/// The rewritten digest a capture writes alongside its note ops.
+pub struct CaptureJournal<'a> {
+    pub sid: &'a str,
+    pub title: &'a str,
+    pub date: &'a str,
+    pub bullets: &'a [String],
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptureApplied {
+    pub applied: Vec<Applied>,
+    pub journal_bullets: usize,
+    pub changes: Vec<StoredChange>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExpireResult {
+    pub expired: usize,
+    pub conflict: bool,
+    pub change: Option<StoredChange>,
+}
+
 fn chapter_scope(rel: &str) -> Option<(Scope, Option<String>)> {
     if !is_chapter_rel(rel) {
         return None;
@@ -506,5 +621,70 @@ fn chapter_scope(rel: &str) -> Option<(Scope, Option<String>)> {
         ["user", _] => Some((Scope::User, None)),
         ["projects", project, _] if !project.is_empty() => Some((Scope::Project, Some((*project).to_string()))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use crate::book::capture::read_capture;
+    use std::time::Duration;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("awui-store-{}-{name}-{}", std::process::id(), rand::random::<u64>()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn apply_capture_writes_notes_and_the_journal_with_one_undo_entry_each() {
+        let dir = scratch("capture");
+        let changes = dir.join("changes.json");
+        let mut store = BookStore::new(&dir, Some(changes.clone()));
+        store.ensure().unwrap();
+        let read = read_capture(r#"{"ops":[{"op":"add","scope":"user","chapter":"preferences","section":"Storage","text":"The user wants the flock kept on .write.lock.","quote":"flock on .write.lock"},{"op":"add","scope":"project","chapter":"gotchas","section":"Storage","text":"The store keeps the flock on .write.lock."}],"journal":["Done: added the flock helper","Next: port the store"]}"#, true, true, "User: Please keep the flock on .write.lock", None, None);
+        let journal: Vec<String> = read.journal.clone().unwrap();
+        let written = store.apply_capture("proj-1", &read.ops, Some(CaptureJournal { sid: "abcd1234", title: "Store lock chat", date: "2026-02-03", bullets: &journal }), Some("2026-02-03")).unwrap();
+        assert_eq!(written.applied.iter().filter(|a| a.ok).count(), 2);
+        assert_eq!(written.journal_bullets, 2);
+        let rels: Vec<&str> = written.changes.iter().map(|c| c.rel.as_str()).collect();
+        assert!(rels.contains(&"user/preferences.md"), "{rels:?}");
+        assert!(rels.contains(&"projects/proj-1/gotchas.md"), "{rels:?}");
+        assert!(rels.contains(&"projects/proj-1/journal.md"), "{rels:?}");
+        let text = fs::read_to_string(dir.join("projects/proj-1/journal.md")).unwrap();
+        assert!(text.contains("Done: added the flock helper"));
+        assert!(text.contains("[s:abcd1234]"));
+        // Undo of the journal change puts the file back.
+        let journal_change = written.changes.iter().find(|c| c.rel == "projects/proj-1/journal.md").unwrap();
+        let (rel, text, change) = store.undo(&journal_change.id).unwrap();
+        assert_eq!(rel, "projects/proj-1/journal.md");
+        assert!(change.undone);
+        assert!(text.as_ref().is_none_or(|text| !text.contains("Done: added the flock helper")), "{text:?}");
+    }
+
+    #[test]
+    fn expire_journal_drops_old_digests_records_an_entry_and_refuses_a_conflict() {
+        let dir = scratch("expire");
+        let mut store = BookStore::new(&dir, None);
+        let journal = vec!["2020-01-01 · Done: old work.".to_string()];
+        store.apply_capture("proj-1", &[], Some(CaptureJournal { sid: "old00001", title: "Old session", date: "2020-01-01", bullets: &journal }), Some("2020-01-01")).unwrap();
+        let now = UNIX_EPOCH + Duration::from_secs(1_769_904_000); // 2026-02-01
+        // A mismatched snapshot is a conflict with nothing dropped.
+        let before = store.book.journal("proj-1");
+        let bogus = vec![JournalEntry { heading: "## 2020-01-01 · Other [s:x]".into(), date: "2020-01-01".into(), sid: "x".into(), bullets: vec![] }];
+        let conflict = store.expire_journal("proj-1", 30, now, Some(&bogus)).unwrap();
+        assert!(conflict.conflict);
+        assert_eq!(conflict.expired, 0);
+        let result = store.expire_journal("proj-1", 30, now, Some(&before)).unwrap();
+        assert_eq!(result.expired, 1);
+        assert!(!result.conflict);
+        let change = result.change.expect("undo entry");
+        assert_eq!(change.note, "expired 1 journal digest");
+        assert!(store.book.journal("proj-1").is_empty());
+        // ttl 0 keeps everything.
+        let keep = store.expire_journal("proj-1", 0, now, None).unwrap();
+        assert_eq!(keep.expired, 0);
+        assert!(!keep.conflict);
     }
 }
