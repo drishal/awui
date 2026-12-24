@@ -209,7 +209,7 @@ send audio to Google or Apple in Chrome or Safari, so awui does not use it.
 When **Settings → Voice** has an OpenAI-compatible provider, an endpoint, and
 a **Read aloud model**, each finished reply gets a **Read aloud** button beside
 **Copy reply**. Press it to hear the reply; the button becomes **Stop reading**.
-A second press, sending a prompt, or switching chat stops the reading. Code
+A second press, sending a prompt, switching chat, or starting to dictate stops it. Code
 blocks are read as the words "code block" and Markdown marks are dropped. Long
 replies are sent in pieces of at most 4000 characters and the next piece is
 fetched while the current one plays. Audio is played from memory and is not

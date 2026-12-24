@@ -73,9 +73,6 @@ pub(super) fn answer(s: &State, t: &Turn) -> El {
     col_
 }
 
-/// The one Retry at a turn's end (`Conversation.tsx` `retryTurn` + `TurnEndRetry`): the last turn,
-/// idle and unasked, with a prompt, ending in an error the person can continue past — never a user
-/// stop, and never where a usage-limit stop already offers its own continue card.
 /// Read aloud beside Copy reply: shown only when the server can speak and the reply is finished.
 /// A speaker mark while idle; Stop reading with the closed inset ring (web `.ghost-icon.is-on`)
 /// while this reply plays.
@@ -88,9 +85,8 @@ fn read_aloud_button(s: &State, t: &Turn) -> Option<El> {
     let label = if reading { "Stop reading" } else { "Read aloud" };
     let id = t.id.clone();
     let markdown = t.answer.clone();
-    // The key carries the reading state: a transcript row is memoized by turn, so this is what swaps the face.
-    let control = el()
-        .key(format!("speak-{}-{reading}", t.id))
+    Some(el()
+        .key(format!("speak-{}", t.id))
         .role("button")
         .label(label)
         .checked(reading)
@@ -102,10 +98,12 @@ fn read_aloud_button(s: &State, t: &Turn) -> Option<El> {
         .fill(if reading { th.header_tool_on() } else { rune::Color::TRANSPARENT })
         .border(if reading { 1.0 } else { 0.0 }, th.hairline_strong())
         .child(icon("glyph", if reading { icons::STOP } else { icons::SPEAKER }, 16.0, if reading { th.text } else { th.muted }))
-        .on_press(move |s: &mut State| crate::voice_ui::toggle_reading(s, &id, &markdown));
-    Some(control)
+        .on_press(move |s: &mut State| crate::voice_ui::toggle_reading(s, &id, &markdown)))
 }
 
+/// The one Retry at a turn's end (`Conversation.tsx` `retryTurn` + `TurnEndRetry`): the last turn,
+/// idle and unasked, with a prompt, ending in an error the person can continue past — never a user
+/// stop, and never where a usage-limit stop already offers its own continue card.
 fn turn_end_retry(s: &State, t: &Turn) -> bool {
     s.session.is_some()
         && !s.working

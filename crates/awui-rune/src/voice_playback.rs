@@ -1,13 +1,11 @@
-//! Rune's read-aloud playback: a WAV from the server's speech endpoint plays on the default output
-//! device through cpal, on its own thread, so the UI thread never blocks on the audio device. Dropping
-//! the player stops the sound at once (the callback sees the stop flag on its next buffer). `Player::fake`
-//! is for tests and scenes and never opens a device. WAV parsing is split out so its rules stay tested
-//! without audio hardware: 16-bit PCM, mono or stereo, any rate; a streamed file may say 0 or
-//! 0xFFFFFFFF as its data size, so the bytes that are there are played.
+//! Rune's read-aloud playback: a WAV from the server's speech endpoint, played on the default output device through
+//! cpal. 16-bit PCM, mono or stereo, any rate; a streamed file may say 0 or 0xFFFFFFFF as its data size, so the
+//! bytes that are there are played.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Sample, SampleFormat};
@@ -111,195 +109,112 @@ pub fn parse_wav(bytes: &[u8]) -> Result<Wav, PlayError> {
     Ok(Wav { sample_rate, channels, samples })
 }
 
-/// Linearly resamples one channel to `target`, and opens stereo back to mono by averaging.
-fn resample(mono: &[f32], source: u32, target: u32) -> Vec<f32> {
-    if mono.is_empty() || source == 0 || target == 0 {
-        return Vec::new();
-    }
-    if source == target {
-        return mono.to_vec();
-    }
-    let ratio = f64::from(target) / f64::from(source);
-    let frames = ((mono.len() as f64) * ratio).ceil() as usize;
-    let mut out = Vec::with_capacity(frames);
-    for i in 0..frames {
-        let at = i as f64 / ratio;
-        let index = at.floor() as usize;
-        let frac = (at - index as f64) as f32;
-        let a = mono.get(index).copied().unwrap_or(0.0);
-        let b = mono.get(index + 1).copied().unwrap_or(a);
-        out.push(a + (b - a) * frac);
-    }
-    out
+/// One WAV on its way to a device: read at the device's rate as it is asked for, so a long piece is never unpacked whole.
+struct Source {
+    wav: Wav,
+    /// Where the next output frame falls in the file, in frames, and how far each one moves.
+    at: f64,
+    step: f64,
 }
 
-struct PlaybackSource {
-    /// Interleaved stereo frames at the device's rate, between -1 and 1.
-    frames: Vec<f32>,
-    at: usize,
-}
-fn source_of(wav: &Wav, device_rate: u32) -> Vec<f32> {
-    let channels = usize::from(wav.channels.max(1));
-    let frames = wav.samples.len() / channels;
-    let mut mono = Vec::with_capacity(frames);
-    for frame in wav.samples.chunks_exact(channels) {
-        let mean = frame.iter().map(|sample| f32::from(*sample) / 32768.0).sum::<f32>() / channels as f32;
-        mono.push(mean);
+impl Source {
+    fn new(wav: Wav, device_rate: u32) -> Source {
+        let step = f64::from(wav.sample_rate) / f64::from(device_rate.max(1));
+        Source { wav, at: 0.0, step }
     }
-    let resampled = resample(&mono, wav.sample_rate, device_rate);
-    let mut stereo = Vec::with_capacity(resampled.len() * 2);
-    for sample in resampled {
-        stereo.push(sample);
-        stereo.push(sample);
+
+    /// One frame of the file as mono between -1 and 1.
+    fn mono(&self, frame: usize) -> Option<f32> {
+        let channels = usize::from(self.wav.channels);
+        let samples = self.wav.samples.get(frame * channels..(frame + 1) * channels)?;
+        Some(samples.iter().map(|sample| f32::from(*sample) / 32768.0).sum::<f32>() / channels as f32)
     }
-    stereo
+
+    /// Fill a device buffer, the same sound in every channel and silence past the end; `true` once the file is played out.
+    fn fill<T: Sample + cpal::FromSample<f32>>(&mut self, buffer: &mut [T], channels: usize) -> bool {
+        let mut ended = false;
+        for frame in buffer.chunks_mut(channels) {
+            let index = self.at as usize;
+            let value = self.mono(index).map(|here| here + (self.mono(index + 1).unwrap_or(here) - here) * self.at.fract() as f32);
+            ended |= value.is_none();
+            frame.fill(T::from_sample(value.unwrap_or(0.0)));
+            self.at += self.step;
+        }
+        ended
+    }
 }
 
-/// A running playback: the stream lives on its own thread and is dropped when the thread ends.
+/// A piece being played. Its device is opened, fed and closed on its own thread, which never makes the window wait.
 pub struct Player {
     stop: Arc<AtomicBool>,
-    finished: Arc<AtomicBool>,
-    handle: Option<JoinHandle<()>>,
-    /// A fake player's clock runs from its WAV's own duration instead of a device.
-    fake_ms: Option<u64>,
-    started: std::time::Instant,
+    thread: Option<JoinHandle<Result<(), PlayError>>>,
 }
 
 impl Player {
-    /// Play one WAV on the default output device. The parser runs here, so a bad file fails before any
-    /// device is touched; the device and stream are opened on the player's own thread.
-    pub fn start(bytes: Vec<u8>) -> Result<Player, PlayError> {
-        let wav = parse_wav(&bytes)?;
+    pub fn start(bytes: Vec<u8>) -> Player { Player::on_thread(move |stop| play(parse_wav(&bytes)?, stop)) }
+
+    /// A silent player for tests: as long as its WAV, with no device.
+    pub fn fake(bytes: Vec<u8>) -> Player {
+        Player::on_thread(move |stop| {
+            let until = Instant::now() + Duration::from_millis(parse_wav(&bytes)?.duration_ms());
+            while Instant::now() < until && !stop.load(Ordering::Relaxed) { std::thread::sleep(TICK); }
+            Ok(())
+        })
+    }
+
+    fn on_thread(work: impl FnOnce(&Arc<AtomicBool>) -> Result<(), PlayError> + Send + 'static) -> Player {
         let stop = Arc::new(AtomicBool::new(false));
-        let finished = Arc::new(AtomicBool::new(false));
-        let (ready, ready_rx) = std::sync::mpsc::channel::<Result<(), PlayError>>();
-        let (s, f) = (stop.clone(), finished.clone());
-        let handle = std::thread::spawn(move || {
-            if let Err(error) = play(wav, s.clone(), f.clone(), Some(&ready)) {
-                let _ = ready.send(Err(error));
-            }
-        });
-        match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Player { stop, finished, handle: Some(handle), fake_ms: None, started: std::time::Instant::now() }),
-            Ok(Err(error)) => { let _ = handle.join(); Err(error) }
-            // The thread ended before reporting ready: it finished playing an empty file at once.
-            Err(_) => Ok(Player { stop, finished, handle: Some(handle), fake_ms: None, started: std::time::Instant::now() }),
-        }
+        let seen = stop.clone();
+        Player { stop, thread: Some(std::thread::spawn(move || work(&seen))) }
     }
 
-    /// A silent player for tests and scenes: finishes after the WAV's own duration and never opens a device.
-    pub fn fake(bytes: &[u8]) -> Player {
-        let duration = parse_wav(bytes).map(|wav| wav.duration_ms()).unwrap_or(0);
-        Player { stop: Arc::new(AtomicBool::new(false)), finished: Arc::new(AtomicBool::new(false)), handle: None, fake_ms: Some(duration), started: std::time::Instant::now() }
-    }
-
-    /// Whether the piece has played out or been stopped.
-    pub fn finished(&self) -> bool {
-        if let Some(ms) = self.fake_ms {
-            return self.stop.load(Ordering::SeqCst) || self.started.elapsed() >= std::time::Duration::from_millis(ms);
-        }
-        self.finished.load(Ordering::SeqCst) || self.stop.load(Ordering::SeqCst)
+    /// `None` while it plays, then how it ended.
+    pub fn ended(&mut self) -> Option<Result<(), PlayError>> {
+        if self.thread.as_ref().is_some_and(|thread| !thread.is_finished()) { return None; }
+        Some(self.thread.take().map_or(Ok(()), |thread| thread.join().unwrap_or_else(|_| Err(PlayError::Failed("the player stopped".into())))))
     }
 }
 
 impl Drop for Player {
-    /// Dropping the player stops the sound at once: the callback sees `stop` on its next buffer.
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.handle.take() { let _ = handle.join(); }
-    }
+    /// The device's next buffer is silent, and the thread closes it.
+    fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); }
 }
 
-fn play(wav: Wav, stop: Arc<AtomicBool>, finished: Arc<AtomicBool>, ready: Option<&std::sync::mpsc::Sender<Result<(), PlayError>>>) -> Result<(), PlayError> {
-    if wav.samples.is_empty() {
-        finished.store(true, Ordering::SeqCst);
-        if let Some(ready) = ready { let _ = ready.send(Ok(())); }
-        return Ok(());
-    }
-    let host = cpal::default_host();
-    let device = host.default_output_device().ok_or(PlayError::NoDevice)?;
-    let supported = device.default_output_config().map_err(|error| PlayError::Failed(error.to_string()))?;
-    let sample_rate = supported.sample_rate();
-    let channels = usize::from(supported.channels().max(1));
-    let format = supported.sample_format();
-    let frames = source_of(&wav, sample_rate);
-    let source = Arc::new(Mutex::new(PlaybackSource { frames, at: 0 }));
-    let config = cpal::StreamConfig { channels: supported.channels(), sample_rate, buffer_size: cpal::BufferSize::Default };
-    let callback_source = source.clone();
-    let callback_stop = stop.clone();
-    let callback_finished = finished.clone();
-    let callback = move |data: &mut cpal::Data, _info: &cpal::OutputCallbackInfo| {
-        let mut source = callback_source.lock().unwrap_or_else(|e| e.into_inner());
-        write_output(data, &mut source, channels, &callback_stop, &callback_finished);
+const TICK: Duration = Duration::from_millis(10);
+/// How long a device may still be sounding the last buffer it was given.
+const DRAIN: Duration = Duration::from_millis(200);
+
+fn play(wav: Wav, stop: &Arc<AtomicBool>) -> Result<(), PlayError> {
+    let failed = |error: cpal::Error| PlayError::Failed(error.to_string());
+    let device = cpal::default_host().default_output_device().ok_or(PlayError::NoDevice)?;
+    let supported = device.default_output_config().map_err(failed)?;
+    let (config, format, channels) = (supported.config(), supported.sample_format(), usize::from(supported.channels().max(1)));
+    let mut source = Source::new(wav, config.sample_rate);
+    let played = Arc::new(AtomicBool::new(false));
+    let broken = Arc::new(Mutex::new(None));
+    let (silent, done, fault) = (stop.clone(), played.clone(), broken.clone());
+    let callback = move |data: &mut cpal::Data, _: &cpal::OutputCallbackInfo| {
+        if silent.load(Ordering::Relaxed) { source.at = f64::MAX; }
+        macro_rules! fill { ($($name:ident $sample:ty),*) => { match format {
+            $(SampleFormat::$name => data.as_slice_mut::<$sample>().is_none_or(|buffer| source.fill(buffer, channels)),)*
+            _ => true,
+        } } }
+        if fill!(F32 f32, F64 f64, I8 i8, I16 i16, I32 i32, I64 i64, U8 u8, U16 u16, U32 u32, U64 u64) { done.store(true, Ordering::Relaxed); }
     };
-    let error_stop = stop.clone();
-    let stream = device
-        .build_output_stream_raw(config, format, callback, move |_error: cpal::Error| error_stop.store(true, Ordering::SeqCst), None)
-        .map_err(|error| PlayError::Failed(error.to_string()))?;
-    stream.play().map_err(|error| PlayError::Failed(error.to_string()))?;
-    if let Some(ready) = ready { let _ = ready.send(Ok(())); }
-    while !stop.load(Ordering::SeqCst) && !finished.load(Ordering::SeqCst) {
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    // An underrun or a rerouted device plays on; only a lost stream ends the reading.
+    let on_error = move |error: cpal::Error| {
+        use cpal::ErrorKind::{DeviceNotAvailable, HostUnavailable, StreamInvalidated};
+        if matches!(error.kind(), DeviceNotAvailable | HostUnavailable | StreamInvalidated) { *fault.lock().unwrap_or_else(|e| e.into_inner()) = Some(error.to_string()); }
+    };
+    let stream = device.build_output_stream_raw(config, format, callback, on_error, None).map_err(failed)?;
+    stream.play().map_err(failed)?;
+    let mut drained = None;
+    while !stop.load(Ordering::Relaxed) && drained.is_none_or(|until| Instant::now() < until) {
+        if let Some(reason) = broken.lock().unwrap_or_else(|e| e.into_inner()).take() { return Err(PlayError::Failed(reason)); }
+        if drained.is_none() && played.load(Ordering::Relaxed) { drained = Some(Instant::now() + DRAIN); }
+        std::thread::sleep(TICK);
     }
-    // Dropping the stream before returning releases the output device with its thread.
-    drop(stream);
-    finished.store(true, Ordering::SeqCst);
     Ok(())
-}
-
-/// Fill one device buffer from the stereo source in the device's channel count, writing silence once
-/// the frames run out. Sets `finished` when the last frame has been handed over.
-fn write_output(data: &mut cpal::Data, source: &mut PlaybackSource, channels: usize, stop: &AtomicBool, finished: &AtomicBool) {
-    let mut write = |slice: &mut [f32]| {
-        let mut ended = true;
-        for frame in slice.chunks_mut(channels) {
-            for (channel, cell) in frame.iter_mut().enumerate() {
-                let (l, r) = if stop.load(Ordering::SeqCst) { (0.0, 0.0) } else { source.frame(source.at) };
-                *cell = if channels == 1 { (l + r) * 0.5 } else if channel % 2 == 0 { l } else { r };
-            }
-            if !stop.load(Ordering::SeqCst) {
-                if source.next() { ended = false; }
-            }
-        }
-        if ended { finished.store(true, Ordering::SeqCst); }
-    };
-    let format = data.sample_format();
-    macro_rules! fill {
-        ($t:ty) => {
-            if let Some(slice) = data.as_slice_mut::<$t>() {
-                let mut scratch = vec![0.0f32; slice.len()];
-                write(&mut scratch);
-                for (cell, value) in slice.iter_mut().zip(scratch) { *cell = Sample::from_sample(value); }
-            }
-        };
-    }
-    match format {
-        SampleFormat::F32 => fill!(f32),
-        SampleFormat::F64 => fill!(f64),
-        SampleFormat::I16 => fill!(i16),
-        SampleFormat::U16 => fill!(u16),
-        SampleFormat::I32 => fill!(i32),
-        SampleFormat::U32 => fill!(u32),
-        SampleFormat::I8 => fill!(i8),
-        SampleFormat::U8 => fill!(u8),
-        SampleFormat::I64 => fill!(i64),
-        SampleFormat::U64 => fill!(u64),
-        _ => {}
-    }
-}
-
-
-impl PlaybackSource {
-    fn frame(&self, at: usize) -> (f32, f32) {
-        let l = self.frames.get(at * 2).copied().unwrap_or(0.0);
-        let r = self.frames.get(at * 2 + 1).copied().unwrap_or(0.0);
-        (l, r)
-    }
-    /// Advance one frame; true while frames remain.
-    fn next(&mut self) -> bool {
-        self.at += 1;
-        self.at * 2 < self.frames.len()
-    }
 }
 
 #[cfg(test)]
@@ -370,22 +285,27 @@ mod tests {
     }
 
     #[test]
-    fn resamples_linearly_and_averages_stereo_to_mono() {
-        let wav = Wav { sample_rate: 4, channels: 2, samples: vec![100, 300, -100, -300, 0, 0, 0, 0] };
-        let source = source_of(&wav, 8);
-        assert_eq!(source.len(), 16, "double the frames at double the rate, stereo spread");
-        assert!((source[0] - 200.0 / 32768.0).abs() < 1e-5);
-        assert!((source[1] - source[0]).abs() < 1e-6, "mono is spread over both channels");
-        let same = source_of(&wav, 4);
-        assert_eq!(same.len(), 8);
+    fn a_source_follows_the_device_rate_and_says_when_it_is_played_out() {
+        let stereo = Wav { sample_rate: 4, channels: 2, samples: vec![100, 300, -100, -300] };
+        let mut source = Source::new(stereo, 8);
+        let mut buffer = [0.0f32; 6];
+        assert!(!source.fill(&mut buffer, 2), "two frames at half the rate are four");
+        assert_eq!(buffer.map(|value| (value * 32768.0).round() as i32), [200, 200, 0, 0, -200, -200]);
+        assert!(source.fill(&mut buffer, 2));
+        assert_eq!(buffer[2..], [0.0; 4], "silence past the end");
+        source.at = f64::MAX;
+        assert!(source.fill(&mut [0i16; 4], 1), "a stopped source is played out");
     }
 
     #[test]
-    fn a_fake_player_finishes_by_its_wav_duration_without_a_device() {
-        let bytes = wav_bytes(1_000, 1, 16, 1, &[0; 20]);
-        let player = Player::fake(&bytes);
-        assert!(!player.finished());
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        assert!(player.finished());
+    fn a_player_ends_with_its_wav_or_says_why_it_could_not_play() {
+        let wait = |mut player: Player| loop {
+            if let Some(ended) = player.ended() { break ended; }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let started = Instant::now();
+        assert_eq!(wait(Player::fake(wav_bytes(1_000, 1, 16, 1, &[0; 30]))), Ok(()));
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        assert!(matches!(wait(Player::start(b"not a wav".to_vec())), Err(PlayError::BadWav(_))));
     }
 }

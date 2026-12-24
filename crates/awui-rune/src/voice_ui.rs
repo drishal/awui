@@ -54,7 +54,6 @@ pub struct VoiceState {
     pub speak: bool,
     /// The reply being read aloud now, if any.
     pub reading: Option<Reading>,
-    read_serial: u64,
     /// The drop on its way between the mic, the island and the prompt.
     flight: Option<Flight>,
     /// The drop has reached the island, which is dictation's face from then until it ends.
@@ -74,42 +73,26 @@ pub(crate) enum Way { Rise, Words, Home }
 
 struct Flight { way: Way, since: Option<f64> }
 
-/// One answer from a reading's worker: the serial of the reading it belongs to, and its audio or refusal.
-type ReadMsg = (u64, Result<Vec<u8>, String>);
-
-/// One reply being read aloud: pieces of its speech text fetched in order on a worker thread,
-/// played one at a time on the audio device, the next piece fetched while the current one plays.
+/// One reply being read aloud: pieces of its text, fetched one ahead (`Client::read_aloud`) and played one at a time.
 pub struct Reading {
     /// The turn whose reply is being read: its button shows Stop reading while this is set.
     pub turn: String,
     /// The chat the reading began in; a chat switch stops it.
     chat: Option<String>,
-    /// The reading serial; an answer from any other reading is dropped.
-    serial: u64,
-    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    rx: std::sync::mpsc::Receiver<ReadMsg>,
-    /// A test's injecting sender, kept open so the reading stays live without a worker.
-    keep: Option<std::sync::mpsc::Sender<ReadMsg>>,
-    queued: std::collections::VecDeque<Vec<u8>>,
+    pieces: std::sync::mpsc::Receiver<Result<Vec<u8>, String>>,
     playing: Option<crate::voice_playback::Player>,
-    /// The worker has finished sending every piece.
-    done: bool,
 }
 
 impl Reading {
-    /// A reading held open for a scene or a test: no worker, no sound, the button just shows Stop reading.
-    pub fn staged(turn: &str, chat: Option<String>) -> Reading {
-        let (tx, rx) = std::sync::mpsc::channel();
-        Reading { turn: turn.to_string(), chat, serial: u64::MAX, stopped: Default::default(), rx, keep: Some(tx), queued: Default::default(), playing: None, done: false }
-    }
-    /// Inject one answer on the reading's channel as its worker would (a test stands in for it).
-    pub fn send(&self, serial: u64, audio: Result<Vec<u8>, String>) {
-        if let Some(keep) = &self.keep { let _ = keep.send((serial, audio)); }
+    /// A reading for a scene or a test, and the sender its pieces come from; it reads for as long as that is held.
+    pub fn staged(turn: &str, chat: Option<String>) -> (Reading, std::sync::mpsc::Sender<Result<Vec<u8>, String>>) {
+        let (tx, pieces) = std::sync::mpsc::channel();
+        (Reading { turn: turn.to_string(), chat, pieces, playing: None }, tx)
     }
 }
 
 impl Default for VoiceState {
-    fn default() -> Self { Self { active: None, mode: None, language: String::new(), provider_select: Default::default(), can_write: true, chord_held: false, pointer_held: false, fake: false, speak: false, reading: None, read_serial: 0, flight: None, landed: false, bars: Default::default(), beat: 0, due: 0.0, settled: None, face: [0.0; 4] } }
+    fn default() -> Self { Self { active: None, mode: None, language: String::new(), provider_select: Default::default(), can_write: true, chord_held: false, pointer_held: false, fake: false, speak: false, reading: None, flight: None, landed: false, bars: Default::default(), beat: 0, due: 0.0, settled: None, face: [0.0; 4] } }
 }
 
 impl VoiceState {
@@ -200,6 +183,8 @@ pub fn key_down(s: &mut State, ev: &KeyEvent) -> bool {
 /// Start a capture: the fake recorder for scenes/tests, otherwise cpal on its own thread.
 pub fn start(s: &mut State) {
     if s.voice.active.is_some() { return; }
+    // The microphone would hear it.
+    stop_reading(s);
     let recorder = if s.voice.fake { Recorder::fake() } else { Recorder::start() };
     let draft = crate::composer_ui::draft_key(s);
     s.voice.active = Some(Active { phase: DictationPhase::Recording, started_at: Instant::now(), recorder: Some(recorder), rx: None, draft });
@@ -329,123 +314,49 @@ pub fn toggle_reading(s: &mut State, turn_id: &str, markdown: &str) {
     }
 }
 
-/// Start reading one reply aloud, replacing any reply already being read. The text becomes pieces of
-/// at most the server's bound; a worker thread fetches them in order and sends each as it arrives.
-pub fn start_reading(s: &mut State, turn_id: &str, markdown: &str) {
-    let text = awui_view::read_aloud::speech_text(markdown);
-    let chunks = awui_view::read_aloud::speech_chunks_default(&text);
-    if chunks.is_empty() {
-        return;
-    }
-    stop_reading(s);
-    let chat = s.session.as_ref().map(|session| session.chat_id.clone());
+/// Start reading one reply aloud, replacing any reply already being read.
+fn start_reading(s: &mut State, turn_id: &str, markdown: &str) {
+    let pieces = awui_view::read_aloud::speech_chunks_default(&awui_view::read_aloud::speech_text(markdown));
+    if pieces.is_empty() { return; }
     let Some(client) = crate::metadata_client(s) else { return };
-    s.voice.read_serial = s.voice.read_serial.wrapping_add(1);
-    let serial = s.voice.read_serial;
-    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (tx, rx) = std::sync::mpsc::channel::<ReadMsg>();
-    let stop_flag = stopped.clone();
-    s.voice.reading = Some(Reading { turn: turn_id.to_string(), chat, serial, stopped, rx, keep: None, queued: Default::default(), playing: None, done: false });
-    std::thread::spawn(move || {
-        for chunk in chunks {
-            if stop_flag.load(std::sync::atomic::Ordering::SeqCst) { break; }
-            let audio = client.speak(&chunk).map_err(|error| api_message(&error));
-            let failed = audio.is_err();
-            if tx.send((serial, audio)).is_err() || failed { break; }
-        }
-    });
+    let chat = s.session.as_ref().map(|session| session.chat_id.clone());
+    s.voice.reading = Some(Reading { turn: turn_id.to_string(), chat, pieces: client.read_aloud(pieces), playing: None });
 }
 
-/// The server's own sentence for a refused read, never a status code and wire name.
-fn api_message(error: &awui_api::ApiError) -> String {
-    match error {
-        awui_api::ApiError::Http { message, .. } => message.clone(),
-        other => other.to_string(),
-    }
-}
+/// Stop the reading, if any: its player falls silent and its worker asks for no more.
+pub fn stop_reading(s: &mut State) { s.voice.reading = None; }
 
-/// Stop the reading (if any) and drop its player at once, so the sound stops.
-pub fn stop_reading(s: &mut State) {
-    if let Some(reading) = s.voice.reading.take() {
-        reading.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        s.voice.read_serial = s.voice.read_serial.wrapping_add(1);
-    }
-}
-
-/// Whether a reply is being read aloud because its chat closed or changed under it: the web stops
-/// a reading on a chat switch or close, as a send does.
+/// A reading ends with its chat: the web stops it on a switch or a close, as a send does.
 pub fn stop_reading_for_chat(s: &mut State) {
-    let current = s.session.as_ref().map(|session| session.chat_id.clone());
-    let stale = s.voice.reading.as_ref().is_some_and(|reading| reading.chat != current);
-    if stale { stop_reading(s); }
+    let current = s.session.as_ref().map(|session| &session.chat_id);
+    if s.voice.reading.as_ref().is_some_and(|reading| reading.chat.as_ref() != current) { stop_reading(s); }
 }
 
-/// Drain the reading's answer channel, queue the pieces as they arrive, and keep one playing.
-/// Only answers for the current reading's serial are kept; a stopped or replaced reading's late
-/// answer is dropped. `true` when anything the screen draws changed.
-pub fn poll_reading(s: &mut State, tx: &mut Tx) -> bool {
-    let mut changed = false;
-    loop {
-        let Some(reading) = s.voice.reading.as_ref() else { return changed };
-        let mine = reading.serial;
-        // Collect before borrowing mutably: an answer can end or replace the reading.
-        let (message, disconnected) = match reading.rx.try_recv() {
-            Ok(message) => (Some(message), false),
-            Err(std::sync::mpsc::TryRecvError::Empty) => break,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => (None, true),
-        };
-        let Some(reading) = s.voice.reading.as_mut() else { return true };
-        if let Some((serial, result)) = message {
-            if serial != mine { continue; }
-            changed = true;
-            match result {
-                Ok(bytes) => reading.queued.push_back(bytes),
-                Err(error) => {
-                    let turn = reading.turn.clone();
-                    let now = s.now;
-                    stop_reading(s);
-                    s.toasts.push(&format!("read-aloud-{turn}"), &error, crate::toasts::Kind::Warn, now);
-                    return true;
-                }
-            }
-        }
-        if disconnected {
-            reading.done = true;
-            break;
-        }
-    }
-    let playing_fake = s.voice.fake;
-    let Some(reading) = s.voice.reading.as_mut() else { return changed };
-    // A staged reading has no worker to close its channel: it stays reading until stopped.
-    if reading.keep.is_some() {
-        return changed;
-    }
-    // The current piece has played out (or was never started): start the next queued one.
-    let finished = reading.playing.as_ref().is_none_or(|player| player.finished());
-    if finished {
+/// Keep one piece playing. `true` when the reading ended, which is all of it the screen draws.
+fn poll_reading(s: &mut State, tx: &mut Tx) -> bool {
+    use std::sync::mpsc::TryRecvError;
+    let Some(reading) = s.voice.reading.as_mut() else { return false };
+    let mut failure = None;
+    if let Some(ended) = reading.playing.as_mut().and_then(crate::voice_playback::Player::ended) {
         reading.playing = None;
-        if let Some(bytes) = reading.queued.pop_front() {
-            let started = if playing_fake { Ok(crate::voice_playback::Player::fake(&bytes)) } else { crate::voice_playback::Player::start(bytes) };
-            match started {
-                Ok(player) => reading.playing = Some(player),
-                Err(error) => {
-                    let turn = reading.turn.clone();
-                    let now = s.now;
-                    stop_reading(s);
-                    s.toasts.push(&format!("read-aloud-{turn}"), &error.message(), crate::toasts::Kind::Warn, now);
-                    return true;
-                }
-            }
-            changed = true;
+        failure = ended.err().map(|error| error.message());
+    }
+    if failure.is_none() && reading.playing.is_none() {
+        match reading.pieces.try_recv() {
+            Ok(Ok(bytes)) => reading.playing = Some(if s.voice.fake { crate::voice_playback::Player::fake(bytes) } else { crate::voice_playback::Player::start(bytes) }),
+            Ok(Err(error)) => failure = Some(error),
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => { stop_reading(s); return true; }
         }
     }
-    let all_done = reading.done && reading.queued.is_empty() && reading.playing.as_ref().is_none_or(|player| player.finished());
-    if all_done {
+    if let Some(failure) = failure {
         stop_reading(s);
+        let now = s.now;
+        s.toasts.push("read-aloud", &failure, crate::toasts::Kind::Warn, now);
         return true;
     }
-    tx.wake_after(Duration::from_millis(25));
-    changed
+    crate::wake_again(tx, Duration::from_millis(25));
+    false
 }
 
 /// How much sound one bar holds, in seconds (the web's `BAR_MS`), and with no motion how often they change place.
@@ -1182,32 +1093,30 @@ mod tests {
         assert!(!speaks(&values));
     }
 
-    #[test]
-    fn an_old_readings_answer_is_dropped_and_a_new_one_replaces_it() {
+    fn a_reading() -> (State, Tx, std::sync::mpsc::Sender<Result<Vec<u8>, String>>) {
         let mut s = State::new();
         s.prefs = crate::prefs::Prefs::memory();
         s.voice.fake = true;
-        s.base = Some("http://127.0.0.1:1".into());
-        let mut tx = Tx::default();
-        // A reading whose worker answers with an older serial: the answer is not queued for the current one.
-        s.voice.reading = Some(Reading::staged("u1", None));
-        {
-            let reading = s.voice.reading.as_ref().expect("reading");
-            reading.send(u64::MAX - 1, Ok(vec![1, 2, 3]));
-        }
-        assert!(!poll(&mut s, &mut tx), "the current reading is not done and the old serial changes nothing");
-        assert!(s.voice.reading.is_some(), "still reading");
-        // A new reading replaces the old one and bumps the serial; stopping clears it at once.
-        stop_reading(&mut s);
-        s.voice.read_serial = 4;
-        toggle_reading(&mut s, "u1", "Hello there.");
-        assert!(s.voice.reading.is_some(), "a fake reading starts");
-        toggle_reading(&mut s, "u1", "Hello there.");
-        assert!(s.voice.reading.is_none(), "a second press on the same reply stops it");
-        toggle_reading(&mut s, "u1", "Hello there.");
-        toggle_reading(&mut s, "u2", "Another reply.");
-        assert_eq!(s.voice.reading.as_ref().map(|r| r.turn.as_str()), Some("u2"), "another reply replaces the reading");
-        // A changed chat stops the reading.
+        let (reading, pieces) = Reading::staged("u1", None);
+        s.voice.reading = Some(reading);
+        (s, Tx::default(), pieces)
+    }
+
+    #[test]
+    fn a_refused_piece_ends_the_reading_and_says_why() {
+        let (mut s, mut tx, pieces) = a_reading();
+        assert!(!poll_reading(&mut s, &mut tx) && s.voice.reading.is_some(), "waiting for the first piece");
+        pieces.send(Err("The speech provider refused".into())).unwrap();
+        assert!(poll_reading(&mut s, &mut tx) && s.voice.reading.is_none());
+        assert!(s.toasts.toasts.iter().any(|toast| toast.text.contains("refused")));
+    }
+
+    #[test]
+    fn a_reading_ends_after_its_last_piece_and_with_its_chat() {
+        let (mut s, mut tx, pieces) = a_reading();
+        drop(pieces);
+        assert!(poll_reading(&mut s, &mut tx) && s.voice.reading.is_none(), "no more pieces");
+        let (mut s, _, _pieces) = a_reading();
         stop_reading_for_chat(&mut s);
         assert!(s.voice.reading.is_some(), "the same chat keeps reading");
         s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "other-chat", serde_json::json!({"chatId":"other-chat"})));

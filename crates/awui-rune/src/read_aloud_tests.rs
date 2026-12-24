@@ -173,7 +173,8 @@ fn pressing_read_aloud_fetches_the_reply_as_wav_and_pressing_again_stops_it() {
 #[test]
 fn sending_a_prompt_stops_the_reading() {
     let mut s = state("http://127.0.0.1:1", true);
-    s.voice.reading = Some(crate::voice_ui::Reading::staged("u1", Some("chat-read".into())));
+    let (reading, _pieces) = crate::voice_ui::Reading::staged("u1", Some("chat-read".into()));
+    s.voice.reading = Some(reading);
     s.draft = rune::TextEdit::new("next question");
     let mut tx = rune::Tx::default();
     s.send_mode(crate::composer_send::SendMode::Normal, &mut tx);
