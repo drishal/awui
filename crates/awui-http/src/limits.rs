@@ -153,21 +153,22 @@ fn account_rows(raw: Value, harness: &str, display: &str) -> Vec<Value> {
 }
 
 async fn read_adapters(adapters: &[Arc<dyn awui_harness::types::Adapter>]) -> LimitsView {
-    let readers = adapters.iter().filter(|adapter| adapter.status().available).map(|adapter| {
+    let readers = adapters.iter().map(|adapter| {
         let name = adapter.display_name().to_string();
         let adapter = adapter.clone();
         (name, tokio::task::spawn_blocking(move || {
             let status = adapter.status();
-            if !status.available { return Err(format!("{}: {}", adapter.display_name(), status.reason.unwrap_or_else(|| "not available".to_string()))); }
-            Ok::<_, String>(adapter.usage_limits().map(|value| {
+            if !status.available { return Ok(None); }
+            Ok::<_, String>(Some(adapter.usage_limits().map(|value| {
                 account_rows(value, adapter.id(), adapter.display_name())
-            }).unwrap_or_default())
+            }).unwrap_or_default()))
         }))
     }).collect::<Vec<_>>();
     let mut response = LimitsView::default();
     for (name, task) in readers {
         match task.await {
-            Ok(Ok(accounts)) => response.accounts.extend(accounts),
+            Ok(Ok(Some(accounts))) => response.accounts.extend(accounts),
+            Ok(Ok(None)) => {}
             Ok(Err(error)) => response.errors.push(error),
             Err(error) => response.errors.push(format!("{}: {}", name, error.to_string().lines().next().unwrap_or("read failed"))),
         }
@@ -279,5 +280,32 @@ mod tests {
         assert_eq!(store.get_rest([].into()).await.accounts.len(), 0);
         let (left, right) = tokio::join!(store.get_refresh([].into(), true), store.get_refresh([].into(), false));
         assert_eq!(left.accounts, right.accounts);
+    }
+
+    #[derive(Clone)]
+    struct Unavailable { calls: Arc<std::sync::atomic::AtomicUsize> }
+    impl awui_harness::types::Adapter for Unavailable {
+        fn id(&self) -> &str { "off" }
+        fn display_name(&self) -> &str { "Off" }
+        fn capabilities(&self) -> awui_harness::types::Capabilities { Default::default() }
+        fn status(&self) -> awui_harness::types::HarnessStatus {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            awui_harness::types::HarnessStatus {
+                id: "off".to_string(), display_name: "Off".to_string(), base_id: None, available: false,
+                version: None, version_detail: None, reason: Some("missing".to_string()),
+                warnings: Vec::new(), capabilities: Default::default(), overrides: Default::default(), accent: "link".to_string(),
+            }
+        }
+        fn open(&self, _: Option<&str>, _: &std::path::Path, _: awui_harness::types::OpenChat) -> (Box<dyn awui_harness::types::LiveChat>, tokio::sync::mpsc::UnboundedReceiver<awui_harness::types::HarnessEvent>) { unreachable!() }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unavailable_adapter_is_probed_once_and_yields_no_row_or_error() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let adapter = Arc::new(Unavailable { calls: calls.clone() }) as Arc<dyn awui_harness::types::Adapter>;
+        let view = read_adapters(&[adapter]).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(view.accounts.is_empty());
+        assert!(view.errors.is_empty());
     }
 }
