@@ -161,6 +161,7 @@ struct Inner {
     computers: std::sync::OnceLock<std::sync::Arc<crate::computers::Computers>>,
     /// The memory book's cross-request caches (project ids and parsed session files).
     book_shared: std::sync::Arc<awui_core::book::service::BookShared>,
+    web: std::sync::Arc<crate::web_tools::WebTools>,
 }
 
 /// The router's shared state.
@@ -294,6 +295,20 @@ impl AppState {
             }
         }
         let canonical_roots: Vec<std::path::PathBuf> = options.config.workspace_roots.iter().filter_map(|root| std::fs::canonicalize(root).ok()).collect();
+        // The web tools: one lazy pi-web-access MCP child shared by every chat, config re-read per request.
+        let web = std::sync::Arc::new(crate::web_tools::WebTools::new({
+            let config_dir = options.config.config_dir.clone();
+            let initial_config = options.user_config.clone().map(|read| read.config);
+            let env = options.env.clone();
+            let home = options.config.home.clone();
+            let log = options.log.clone();
+            crate::web_tools::WebToolsOptions {
+                config: std::sync::Arc::new(move || {
+                    awui_core::user_config::read_user_config(config_dir.as_deref()).ok().flatten().map(|read| read.config).or_else(|| initial_config.clone())
+                }),
+                env, home, log: Some(log), timeout_ms: None, init_timeout_ms: None, batch_timeout_ms: None,
+            }
+        }));
         let state = Self {
             inner: Arc::new(Inner {                options,
                 adapters: std::sync::RwLock::new(initial_adapters),
@@ -345,6 +360,7 @@ impl AppState {
                 opinions: crate::second_opinions::SecondOpinions::open(&state_dir),
                 computers: std::sync::OnceLock::new(),
                 book_shared: std::sync::Arc::new(awui_core::book::service::BookShared::default()),
+                web,
             }),
         };
         state.ensure_pr_watch_polling();
@@ -361,6 +377,7 @@ impl AppState {
         if let Some(service)=state.orchestration(){
             let hook_state=state.clone();
             service.configure_memory(std::sync::Arc::new(move || crate::book_routes::book_service(&hook_state)));
+            service.configure_web(state.inner.web.clone());
             service.configure_handoff_grants(state.inner.handoff_grants.clone());service.configure_operations(crate::operations::Operations{runner:state.github().clone(),trees:state.inner.options.trees.clone(),board:state.inner.boards.clone(),pr_watches:state.inner.pr_watches.clone(),wake_pr_watches:Arc::new({let inner=std::sync::Arc::downgrade(&state.inner);move||{if let Some(inner)=inner.upgrade(){AppState{inner}.pr_watch_signal();}}})});}
         state
     }
@@ -494,6 +511,7 @@ impl AppState {
 
     pub fn build(&self) -> &str { &self.inner.build }
     pub fn orchestration(&self) -> Option<&crate::orchestration::OrchestrationService> { self.inner.orchestration.as_ref() }
+    pub fn web_tools(&self) -> &std::sync::Arc<crate::web_tools::WebTools> { &self.inner.web }
     /// The build id: a short hash of the served index.html. "dev" when nothing is built.
 
     pub fn web(&self) -> &WebAssets {

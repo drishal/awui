@@ -68,6 +68,11 @@ impl Env {
     pub fn contains(&self, key: &str) -> bool {
         self.0.contains_key(key)
     }
+
+    /// Every variable as (name, value), sorted by name.
+    pub fn pairs(&self) -> Vec<(String, String)> {
+        self.0.iter().map(|(key, value)| (key.clone(), value.clone())).collect()
+    }
 }
 
 /// Bind address: this machine only, or the LAN with a sign-in.

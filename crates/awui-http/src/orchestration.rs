@@ -210,6 +210,7 @@ struct Inner {
     status_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     handoff_grants: Mutex<Option<Arc<crate::handoff_grants::HandoffGrants>>>,
     book_hook: Mutex<Option<crate::app::BookHook>>,
+    web: Mutex<Option<Arc<crate::web_tools::WebTools>>>,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -233,7 +234,7 @@ impl OrchestrationService {
             pr: OnceLock::new(),
             proposals: OnceLock::new(),
             memory:OnceLock::new(),
-            host, router, computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), status_hook:Mutex::new(None), handoff_grants:Mutex::new(None), book_hook:Mutex::new(None), log,
+            host, router, computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), status_hook:Mutex::new(None), handoff_grants:Mutex::new(None), book_hook:Mutex::new(None), web:Mutex::new(None), log,
         });
         let service = Self { inner };
         let _=service.inner.host.service.set(service.clone());
@@ -271,6 +272,32 @@ impl OrchestrationService {
     pub fn configure_handoff_grants(&self, grants: Arc<crate::handoff_grants::HandoffGrants>) { *self.inner.handoff_grants.lock().unwrap_or_else(|error| error.into_inner()) = Some(grants); }
     /// The memory book service, read at each use so config.yml's `memory.enabled` applies at once.
     pub fn configure_memory(&self, hook: crate::app::BookHook) { *self.inner.book_hook.lock().unwrap_or_else(|error| error.into_inner()) = Some(hook); }
+    /// The pi-web-access proxy behind web_search, fetch_content and get_search_content; shared with the app (same instance).
+    pub fn configure_web(&self, web: Arc<crate::web_tools::WebTools>) { *self.inner.web.lock().unwrap_or_else(|error| error.into_inner()) = Some(web); }
+    pub fn web_tools(&self) -> Option<Arc<crate::web_tools::WebTools>> { self.inner.web.lock().ok().and_then(|held| held.clone()) }
+    /// A key awui knows by value: the chat's typed secrets and the server's environment credentials.
+    pub fn holds_known_secret(text: &str, chat: &Chat) -> bool {
+        chat.secret_values().iter().any(|value| value.len() >= 8 && text.contains(value.as_str()))
+            || std::env::vars().any(|(name, value)| {
+                value.len() >= 8 && {
+                    let upper = name.to_ascii_uppercase();
+                    upper.contains("KEY") || upper.contains("TOKEN") || upper.contains("SECRET") || upper.contains("PASSWORD") || (upper.contains("PAT") && !upper.contains("PATH"))
+                } && text.contains(&value)
+            })
+    }
+    /// The three proxied web tools (web_tools.rs), for the calling chat's harness. The proxy adds its own result bound.
+    async fn web_call(&self, chat: Arc<Chat>, name: &str, arguments: Value) -> Result<ToolOutput, OrchestrationError> {
+        let Some(web) = self.web_tools() else { return Err(OrchestrationError::new("unsupported", "Web tools are off (config.yml's memory.web.enabled)")); };
+        let raw = arguments.to_string();
+        if Self::holds_known_secret(&raw, &chat) {
+            return Err(OrchestrationError::new("secret_refused", "The request holds a secret awui knows, so it was not sent to the web"));
+        }
+        let harness = chat.harness_id.clone();
+        let chat_id = chat.chat_id.clone();
+        let tool = name.to_string();
+        let text = web.call(&chat_id, &harness, &tool, arguments).await.map_err(|error| OrchestrationError::new(error.code, error.message))?;
+        Ok(ToolOutput { text, data: json!({ "tool": name }), truncated: false })
+    }
     pub fn memory(&self) -> Option<awui_core::book::service::BookService> { self.inner.book_hook.lock().ok().and_then(|held| held.clone()).map(|hook| hook()) }
     pub fn memory_enabled(&self) -> bool { self.memory().is_some_and(|book| book.enabled()) }
     /// `memory`: the shared book (book/tool.rs), for the project this chat is in. The book checks a
@@ -362,6 +389,9 @@ impl OrchestrationService {
     pub fn write_catalogue(&self) -> Result<(), String> {
         let mut document = tools::catalogue();
         if !self.memory_enabled() { document.tools.retain(|tool| tool.name != "memory"); }
+        // The catalogue file is one reserved token's tool list: web tools show only while memory.web is on and the package is installed.
+        let web_listed = self.web_tools().is_some_and(|web| web.enabled() && web.find().is_some() && !web.is_disposed());
+        if !web_listed { document.tools.retain(|tool| !matches!(tool.name.as_str(), "web_search" | "fetch_content" | "get_search_content")); }
         let content = serde_json::to_vec(&document).map_err(|error| error.to_string())?;
         let directory = self.inner.catalogue.parent().ok_or_else(|| "catalogue has no folder".to_string())?;
         std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
@@ -416,7 +446,8 @@ impl OrchestrationService {
         self.caller(token).map_or_else(|| tools::tools_for_caller(OrchCallerKind::Normal, memory_on(), false), |chat| {
             let link_origin=chat.lineage().unwrap_or_else(||json!({})).get("linkOrigin").and_then(Value::as_str).is_some();
             let linked=self.inner.profiles.lock().unwrap_or_else(|error|error.into_inner()).iter().map(|profile|format!("{} ({}; harnesses {}; roles {})",profile.name,if profile.online{"online"}else{"offline"},profile.harnesses.join("/"),profile.roles.join("·"))).collect::<Vec<_>>().join(", ");
-            tools::tools_for_caller(self.caller_kind(&chat), memory_on(), false).into_iter().map(|mut tool|{
+            let web_on = self.web_tools().is_some_and(|web| web.listed(&chat.harness_id));
+            tools::tools_for_caller(self.caller_kind(&chat), memory_on(), web_on).into_iter().map(|mut tool|{
                 if tool.name=="delegate_task"
                     && let Some(properties)=tool.parameters.get_mut("properties").and_then(Value::as_object_mut){
                     if link_origin {properties.remove("computer");properties.remove("folder");tool.description.push_str(" Only this computer's local delegation is available to a link-origin child.");}
@@ -582,6 +613,7 @@ impl OrchestrationService {
             return self.memory_tools()?.propose(chat,bot,secret,arguments).await;
         }
         if name=="memory" { return self.memory_call(chat, arguments).await; }
+        if matches!(name.as_str(), "web_search" | "fetch_content" | "get_search_content") { return self.web_call(chat, &name, arguments).await; }
         if name=="request_decision" && chat.lineage().unwrap_or_else(||json!({})).get("linkOrigin").and_then(Value::as_str).is_some(){
             return self.forward_remote_decision(chat,arguments).await;
         }
