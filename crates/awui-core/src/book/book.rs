@@ -953,9 +953,6 @@ pub fn project_id(cwd: &str) -> String {
         return String::new();
     }
     let dir = Path::new(cwd);
-    if !dir.exists() {
-        return String::new();
-    }
     if let Some(url) = git_sync(&["remote", "get-url", "origin"], dir).filter(|url| !url.is_empty()) {
         let without_scheme = match url.find("://") {
             Some(at) if url[..at].chars().all(|c| c.is_ascii_lowercase() || c == '+') => &url[at + 3..],

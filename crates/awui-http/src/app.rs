@@ -162,6 +162,7 @@ struct Inner {
     /// The memory book's cross-request caches (project ids and parsed session files).
     book_shared: std::sync::Arc<awui_core::book::service::BookShared>,
     web: std::sync::Arc<crate::web_tools::WebTools>,
+    capture: std::sync::Arc<crate::capture::CaptureQueue>,
 }
 
 /// The router's shared state.
@@ -172,6 +173,11 @@ pub struct AppState {
 
 /// Reads the current memory book service (config.yml's `memory.enabled` applies at each use).
 pub type BookHook = std::sync::Arc<dyn Fn() -> awui_core::book::service::BookService + Send + Sync>;
+
+/// The native session id after its harness prefix, for the capture digest tag.
+fn short_native(session: &str, prefix: &str) -> Option<String> {
+    Some(session.strip_prefix(prefix).unwrap_or(session).to_string())
+}
 
 /// The trust decision for the request being handled, and its headers.
 #[derive(Clone, Debug)]
@@ -309,6 +315,22 @@ impl AppState {
                 env, home, log: Some(log), timeout_ms: None, init_timeout_ms: None, batch_timeout_ms: None,
             }
         }));
+        // Automatic capture runs beside the book service: on each settled run, and once per project for old digests.
+        let capture_shared = std::sync::Arc::new(awui_core::book::service::BookShared::default());
+        let capture = crate::capture::CaptureQueue::new(crate::capture::CaptureQueueOptions {
+            user_config: {
+                let config_dir = options.config.config_dir.clone();
+                let initial_config = options.user_config.clone().map(|read| read.config);
+                std::sync::Arc::new(move || awui_core::user_config::read_user_config(config_dir.as_deref()).ok().flatten().map(|read| read.config).or_else(|| initial_config.clone()))
+            },
+            env: options.env.clone(),
+            home: options.config.home.clone(),
+            state_dir: options.config.state_dir.clone(),
+            shared: capture_shared.clone(),
+            timeout_ms: std::env::var("AWUI_CAPTURE_TIMEOUT_MS").ok().and_then(|value| value.parse().ok()),
+            retry_delay_ms: std::env::var("AWUI_CAPTURE_RETRY_MS").ok().and_then(|value| value.parse().ok()),
+            log: Some(options.log.clone()),
+        });
         let state = Self {
             inner: Arc::new(Inner {                options,
                 adapters: std::sync::RwLock::new(initial_adapters),
@@ -359,8 +381,9 @@ impl AppState {
                 heartbeats,
                 opinions: crate::second_opinions::SecondOpinions::open(&state_dir),
                 computers: std::sync::OnceLock::new(),
-                book_shared: std::sync::Arc::new(awui_core::book::service::BookShared::default()),
+                book_shared: capture_shared,
                 web,
+                capture,
             }),
         };
         state.ensure_pr_watch_polling();
@@ -440,6 +463,24 @@ impl AppState {
             let Some(inner) = inner.upgrade() else { return };
             tokio::spawn(crate::fallbacks::recover(AppState { inner }, chat.clone()));
         } }));
+        // Memory capture: a run that settled from running (or stopping) to idle, never a refused prompt,
+        // a Board, side or purpose chat; a delegated child and a routine's chat are captured.
+        self.chats().add_settled_hook(Arc::new({ let inner = Arc::downgrade(&opposite); move |chat| {
+            let Some(inner) = inner.upgrade() else { return };
+            if chat.status() != awui_harness::chats::Status::Idle { return; }
+            if chat.is_owned() || chat.side_id().is_some() || chat.has_purpose() { return; }
+            let prefix = format!("{}:", chat.harness_id);
+            let sid = chat.session_id().and_then(|session| short_native(&session, &prefix));
+            let work = crate::capture::SettledWork {
+                chat_id: chat.chat_id.clone(),
+                cwd: chat.workspace.path.clone(),
+                items: chat.items(),
+                title: chat.title(),
+                sid,
+                secret_values: chat.secret_values(),
+            };
+            AppState { inner }.capture_queue().note_settled(work);
+        } }));
         self.chats().set_structural_hook(std::sync::Arc::new({ let inner = std::sync::Arc::downgrade(&opposite); move |weak| {
             let (Some(chat), Some(inner)) = (weak.upgrade(), inner.upgrade()) else { return };
             if let Some(session) = chat.session_id()
@@ -500,18 +541,23 @@ impl AppState {
         // A chat's first prompt carries the book's matching notes; the book service is read at each send.
         self.chats().set_recall_hook(std::sync::Arc::new(move |chat, prompt| {
             let Some(inner) = inner.upgrade() else { return String::new() };
-            let book = crate::book_routes::book_service(&AppState { inner });
+            let service = AppState { inner: inner.clone() };
+            let book = crate::book_routes::book_service(&service);
             if !book.enabled() { return String::new(); }
             let prefix = format!("{}:", chat.harness_id);
             let native = chat.session_id();
             let native = native.as_deref().map(|session| session.strip_prefix(&prefix).unwrap_or(session));
-            book.recall_for(prompt, &awui_core::book::service::MemoryCaller { cwd: &chat.workspace.path, native_id: native })
+            let project = book.project_for(&chat.workspace.path);
+            let answer = book.recall_for(prompt, &awui_core::book::service::MemoryCaller { cwd: &chat.workspace.path, native_id: native });
+            if !project.is_empty() { service.capture_queue().expire_once(&project); }
+            answer
         }));
     }
 
     pub fn build(&self) -> &str { &self.inner.build }
     pub fn orchestration(&self) -> Option<&crate::orchestration::OrchestrationService> { self.inner.orchestration.as_ref() }
     pub fn web_tools(&self) -> &std::sync::Arc<crate::web_tools::WebTools> { &self.inner.web }
+    pub fn capture_queue(&self) -> &std::sync::Arc<crate::capture::CaptureQueue> { &self.inner.capture }
     /// The build id: a short hash of the served index.html. "dev" when nothing is built.
 
     pub fn web(&self) -> &WebAssets {
@@ -2060,6 +2106,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
     let normalizer = awui_harness::normalizer::config::normalizer_config_of(c.normalizer.as_ref(), &state.inner.options.env);
     let normalizer = awui_harness::normalizer::config::normalizer_public_values(&normalizer);
     let memory = crate::book_routes::settings_memory_values(Some(&c));
+    let capture = awui_core::book::capture::capture_config_of(c.memory.as_ref().and_then(|memory| memory.capture.as_ref()), &state.inner.options.env);
     json!({
         "port": ports,
         "host": host,
@@ -2122,12 +2169,12 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "memoryDir": memory["memoryDir"],
         "memoryWebEnabled": memory["memoryWebEnabled"],
         "memoryWebHarnesses": memory["memoryWebHarnesses"],
-        "memoryCaptureEnabled": false,
-        "memoryCaptureModel": "",
-        "memoryCaptureBaseUrl": "",
-        "memoryCaptureHasKey": false,
-        "memoryCaptureMaxPerHour": 30,
-        "memoryCaptureTtlDays": 30,
+        "memoryCaptureEnabled": capture.enabled,
+        "memoryCaptureModel": capture.model,
+        "memoryCaptureBaseUrl": capture.base_url,
+        "memoryCaptureHasKey": capture.api_key.is_some(),
+        "memoryCaptureMaxPerHour": capture.max_per_hour,
+        "memoryCaptureTtlDays": capture.ttl_days,
     })
 }
 
@@ -3992,6 +4039,14 @@ async fn put_settings(State(state): State<AppState>, req: Request) -> Response {
     if body.as_object().is_some_and(|object| object.keys().any(|key| key.starts_with("voice"))) {
         if let Some(refusal) = require_grant(&state, trusted.as_ref(), "settings.manage")
             .or_else(|| require_this_machine(trusted.as_ref(), "Voice settings can only be changed on the machine running the server"))
+        {
+            return refusal;
+        }
+    }
+    // Memory capture settings pick an outbound endpoint and its key: this machine only.
+    if body.as_object().is_some_and(|object| object.keys().any(|key| key.starts_with("memoryCapture"))) {
+        if let Some(refusal) = require_grant(&state, trusted.as_ref(), "settings.manage")
+            .or_else(|| require_this_machine(trusted.as_ref(), "Memory capture settings can only be changed on the machine running the server"))
         {
             return refusal;
         }

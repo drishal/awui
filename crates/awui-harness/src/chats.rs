@@ -506,6 +506,7 @@ impl Chat {
     /// A routine's QUIET answer still settles; its own run reports the verdict.
     fn is_quiet(&self) -> bool { self.state.lock().is_ok_and(|state| state.quiet) }
 
+
     /// Accept a prompt: it returns once accepted, the run streams as events.
 
     pub fn send(&self, text: &str) {
@@ -1037,6 +1038,7 @@ impl Chat {
         blocking(|| self.live.stop());
         self.clear_continue(true);
         let mut stopped = None;
+        let settled_here = self.status() == Status::Running;
         if let Ok(mut state) = self.state.lock()
             && state.status == Status::Running
         {
@@ -1060,6 +1062,13 @@ impl Chat {
         // A harness can take the stop and never say the run is over: no row spins on an idle chat. A result
         // that still comes is the call's own answer and replaces this.
         self.close_open_rows();
+        // A stopped run settles at once here (idle without a later settled frame): capture still sees it.
+        if settled_here && let Some(registry) = self.registry.as_ref().and_then(std::sync::Weak::upgrade)
+            && let Some(this) = self.self_ref.get().and_then(std::sync::Weak::upgrade)
+        {
+            if !self.is_hidden() && let Some(callback) = registry.settled_hook.get() { callback(&this); }
+            for callback in registry.settled_hooks.lock().unwrap_or_else(|error| error.into_inner()).iter() { callback(&this); }
+        }
         // A stop pauses what is left of the chain; Resume is the person's own press.
         let paused = if let Ok(mut state) = self.state.lock() {
             if state.chain.is_empty() {
@@ -1897,11 +1906,14 @@ impl Chat {
         let user_message = matches!(event, HarnessEvent::UserMessage { .. });
         self.apply_event(event);
         let after = self.status();
-        if settled && matches!(after, Status::Idle | Status::Error) && !self.is_hidden() && !self.is_quiet()
+        if settled && matches!(after, Status::Idle | Status::Error) && !self.is_quiet()
             && let Some(registry) = self.registry.as_ref().and_then(std::sync::Weak::upgrade)
-            && let Some(callback) = registry.settled_hook.get()
             && let Some(this) = self.self_ref.get().and_then(std::sync::Weak::upgrade)
-        { callback(&this); }
+        {
+            if !self.is_hidden() && let Some(callback) = registry.settled_hook.get() { callback(&this); }
+            // Memory capture sees hidden delegated children and routine runs, not only listed chats.
+            for callback in registry.settled_hooks.lock().unwrap_or_else(|error| error.into_inner()).iter() { callback(&this); }
+        }
         let lifecycle = if requesting {
             Some(ChatLifecycle::Asked(request))
         } else if user_message && started {
@@ -3236,6 +3248,7 @@ pub struct Chats {
     structural_hook: Mutex<Option<ChatStructuralHook>>,
     lifecycle_hook: Mutex<Option<ChatLifecycleHook>>,
     settled_hook: std::sync::OnceLock<ChatSettledHook>,
+    settled_hooks: Mutex<Vec<ChatSettledHook>>,
     recall_hook: std::sync::OnceLock<ChatRecallHook>,
 }
 
@@ -3284,6 +3297,7 @@ impl Chats {
             structural_hook: Mutex::new(None),
             lifecycle_hook: Mutex::new(None),
             settled_hook: std::sync::OnceLock::new(),
+            settled_hooks: Mutex::new(Vec::new()),
             recall_hook: std::sync::OnceLock::new(),
         }
     }
@@ -3350,6 +3364,10 @@ impl Chats {
     }
     pub fn set_settled_hook(&self, hook: ChatSettledHook) {
         let _ = self.settled_hook.set(hook);
+    }
+    /// A second settled consumer (memory capture): the first slot stays with fallbacks.
+    pub fn add_settled_hook(&self, hook: ChatSettledHook) {
+        self.settled_hooks.lock().unwrap_or_else(|error| error.into_inner()).push(hook);
     }
     /// Earlier notes for a prompt; installed once by the server when memory is wired.
     pub fn set_recall_hook(&self, hook: ChatRecallHook) { let _ = self.recall_hook.set(hook); }
