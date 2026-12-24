@@ -195,6 +195,8 @@ struct State {
     links: queue_links::Links,
     /// The harness's own status lines, by key: a provider wait, a retry, a compaction.
     extension_status: std::collections::BTreeMap<String, String>,
+    /// The next prompt offered for the empty composer, until anything else starts.
+    suggestion: Option<String>,
     /// The last context reading (what the ring draws) and the recent ones (the sparkline).
     context: Option<Value>,
     context_history: Vec<Value>,
@@ -309,6 +311,8 @@ pub struct Chat {
     registry: Option<std::sync::Weak<Chats>>,
     /// Earlier notes for a prompt, installed by the server when memory is wired.
     recall: Option<ChatRecallHook>,
+    /// Whether chats offer a suggested next prompt; read per run.
+    suggestions: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// True when a Board room owns this chat (hidden from ordinary routes, never recalls).
     owned: std::sync::atomic::AtomicBool,
     /// True when the server opened this chat for its own work (a briefing or PR writer).
@@ -553,6 +557,7 @@ impl Chat {
         }
         drop(handoff);
         if let Some(at) = started {
+            self.clear_suggestion();
             self.publish(json!({ "type": "status", "status": "running", "runStartedAt": at }));
             self.announce_row();
         }
@@ -932,6 +937,7 @@ impl Chat {
         // The stream reports the run's own start instant, not a fresh one: the snapshot and
         // the event must name the same moment, or a client comparing a prompt's time with
         // `runStartedAt` decides the live turn belongs to a different run.
+        self.clear_suggestion();
         self.publish(json!({ "type": "status", "status": "running", "runStartedAt": self.state.lock().ok().and_then(|state| state.run_started_at) }));
         self.publish(json!({ "type": "title", "title": title, "sessionId": session_id }));
         // The ring and the context panel are drawn while the run goes, not only once it settles:
@@ -1015,6 +1021,7 @@ impl Chat {
         if let Ok(mut state) = self.state.lock() && state.status != Status::Disposed {
             state.status = Status::Compacting;
         }
+        self.clear_suggestion();
         self.publish(json!({ "type": "status", "status": "compacting", "runStartedAt": Value::Null }));
         if !self.live.compact(instructions) {
             if let Ok(mut state) = self.state.lock() && state.status == Status::Compacting {
@@ -1705,6 +1712,16 @@ impl Chat {
     }
 
     /// Recorded and sent in one step: a viewer that joins between the two would miss the frame or get it twice.
+    /// Whether this chat offers a next prompt: the setting, and that a person is the one who writes here.
+    fn suggests(&self) -> bool {
+        !self.is_owned() && !self.has_purpose() && self.side_id().is_none() && self.lineage().is_none() && self.suggestions.as_ref().is_some_and(|on| on())
+    }
+
+    /// Whatever starts now was not what the last suggestion was guessed for.
+    fn clear_suggestion(&self) {
+        if self.state.lock().is_ok_and(|mut state| state.suggestion.take().is_some()) { self.publish(json!({ "type": "suggestion", "text": null })); }
+    }
+
     fn publish(&self, event: Value) {
         let Ok(mut log) = self.log.lock() else { return };
         log.next += 1;
@@ -1912,6 +1929,8 @@ impl Chat {
             // Memory capture sees hidden delegated children and routine runs too, but only a run: not a refused prompt or a compaction.
             if before == Status::Running && !rejected { for callback in registry.settled_hooks.lock().unwrap_or_else(|error| error.into_inner()).iter() { callback(&this); } }
         }
+        if settled && before == Status::Running && !rejected && after == Status::Idle && !self.is_quiet() && self.viewers() > 0
+            && self.state.lock().is_ok_and(|state| state.chain.is_empty()) && self.suggests() { self.live.suggest_prompt(); }
         let lifecycle = if requesting {
             Some(ChatLifecycle::Asked(request))
         } else if user_message && started {
@@ -2174,6 +2193,17 @@ impl Chat {
                     }
                 }
                 self.publish(json!({ "type": "config", "config": current }));
+            }
+            HarnessEvent::PromptSuggestion { text } => {
+                // Kept only where it can be used: the chat is still resting and nothing else is due to run.
+                if !self.suggests() { return; }
+                let Some(text) = crate::suggestion::offerable(&text) else { return };
+                let offered = self.state.lock().is_ok_and(|mut state| {
+                    let free = state.status == Status::Idle && state.pending.is_empty() && state.chain.is_empty();
+                    if free { state.suggestion = Some(text.clone()); }
+                    free
+                });
+                if offered { self.publish(json!({ "type": "suggestion", "text": text })); }
             }
             HarnessEvent::ExtensionStatus { key, text } => {
                 if let Ok(mut state) = self.state.lock() {
@@ -2507,6 +2537,7 @@ impl Chat {
                 // Nothing is left to take an answer: a card still asking would be a dead end.
                 self.cancel_requests();
                 self.apply(HarnessEvent::Notice { level:NoticeLevel::Error,text:message });
+                self.clear_suggestion();
                 self.publish(json!({"type":"status","status":"error","runStartedAt":null}));
             }
             HarnessEvent::RequestCancelled { request_id, outcome } => {
@@ -2624,6 +2655,7 @@ impl Chat {
                         restored = Some(state.status);
                     }
                 }
+                self.clear_suggestion();
                 self.publish(json!({ "type": "status", "status": self.status().as_str(), "runStartedAt": self.state.lock().ok().and_then(|s| s.run_started_at) }));
                 if restored.is_some() {
                     self.refresh_context();
@@ -2637,6 +2669,7 @@ impl Chat {
                     state.run_started_at = Some(now_ms());
                     let at = state.run_started_at;
                     drop(state);
+                    self.clear_suggestion();
                     self.publish(json!({"type":"status","status":"running","runStartedAt":at}));
                 }
             }
@@ -3104,6 +3137,9 @@ impl serde::Serialize for SnapshotBorrowed<'_> {
         wire.serialize_field("config", &self.config)?;
         wire.serialize_field("capabilities", &self.chat.capabilities)?;
         wire.serialize_field("extensionStatus", &state.extension_status)?;
+        if let Some(suggestion) = &state.suggestion {
+            wire.serialize_field("suggestion", suggestion)?;
+        }
         wire.serialize_field("context", &state.context)?;
         wire.serialize_field("delegated", &state.delegated)?;
         wire.serialize_field("lineage", &state.lineage)?;
@@ -3248,6 +3284,7 @@ pub struct Chats {
     settled_hook: std::sync::OnceLock<ChatSettledHook>,
     settled_hooks: Mutex<Vec<ChatSettledHook>>,
     recall_hook: std::sync::OnceLock<ChatRecallHook>,
+    suggestions_hook: std::sync::OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 /// The metadata-only overview stream and its replay window: one per server, shared by
@@ -3297,6 +3334,7 @@ impl Chats {
             settled_hook: std::sync::OnceLock::new(),
             settled_hooks: Mutex::new(Vec::new()),
             recall_hook: std::sync::OnceLock::new(),
+            suggestions_hook: std::sync::OnceLock::new(),
         }
     }
 
@@ -3369,6 +3407,9 @@ impl Chats {
     }
     /// Earlier notes for a prompt; installed once by the server when memory is wired.
     pub fn set_recall_hook(&self, hook: ChatRecallHook) { let _ = self.recall_hook.set(hook); }
+    /// Told whether chats offer a suggested next prompt (config.yml's `prompt_suggestions`, read per run and per open).
+    pub fn set_suggestions_hook(&self, hook: Arc<dyn Fn() -> bool + Send + Sync>) { let _ = self.suggestions_hook.set(hook); }
+    fn suggestions_on(&self) -> bool { self.suggestions_hook.get().is_some_and(|hook| hook()) }
 
     /// Bind the exact reserved token to the registry's own chat id after registration.
 
@@ -3434,6 +3475,7 @@ impl Chats {
         let history=blocking(|| adapter.history(std::path::Path::new(&workspace.path),native));
         let mut options=blocking(|| adapter.open_options(std::path::Path::new(&workspace.path)));
         options.read_only=read_only&&adapter.capabilities().supports_read_only_open;
+        options.suggest=!read_only&&self.suggestions_on();
         self.attach_or_create(adapter,workspace,native,history,Some(options)).0
     }
 
@@ -3445,6 +3487,18 @@ impl Chats {
     /// How every side chat opens, new or saved.
     pub fn side_options(adapter: &dyn Adapter) -> crate::types::OpenChat {
         crate::types::OpenChat { read_only: adapter.capabilities().supports_read_only_open, ..Default::default() }
+    }
+
+    /// How an ordinary chat opens when nobody is at its composer (a routine's run, a room's bot): no next prompt is suggested.
+    pub fn unattended_options(&self, adapter: &dyn Adapter, workspace: &WorkspaceInfo) -> crate::types::OpenChat {
+        let mut options = blocking(|| adapter.open_options(std::path::Path::new(&workspace.path)));
+        if let Some(hook) = self.tool_env_hook.get().and_then(|hook| hook()) {
+            let env = options.tool_env.get_or_insert_with(Vec::new);
+            for (name, value) in hook {
+                if let Some(existing) = env.iter_mut().find(|(own, _)| own == &name) { existing.1 = value; } else { env.push((name, value)); }
+            }
+        }
+        options
     }
 
     /// One native-session writer and pump for every kind of open, including a bare owned child.
@@ -3459,16 +3513,7 @@ impl Chats {
         // Explicit open options carry read-only and per-chat tool credentials. Ordinary callers
         // still use the adapter's defaults; no handler can accidentally turn a child writable.
         let chat_id = crate::chats::uuid_v4();
-        let mut options = options.unwrap_or_else(|| {
-            let mut options = blocking(|| adapter.open_options(std::path::Path::new(&workspace.path)));
-            if let Some(hook) = self.tool_env_hook.get().and_then(|hook| hook()) {
-                let env = options.tool_env.get_or_insert_with(Vec::new);
-                for (name, value) in hook {
-                    if let Some(existing) = env.iter_mut().find(|(own, _)| own == &name) { existing.1 = value; } else { env.push((name, value)); }
-                }
-            }
-            options
-        });
+        let mut options = options.unwrap_or_else(|| crate::types::OpenChat { suggest: self.suggestions_on(), ..self.unattended_options(adapter, &workspace) });
         if let Some(hook)=self.render_env_hook.get().and_then(|hook|hook(&chat_id)) {
             let env=options.tool_env.get_or_insert_with(Vec::new);
             for (name,value) in hook {if let Some(existing)=env.iter_mut().find(|(own,_)|own==&name){existing.1=value}else{env.push((name,value));}}
@@ -3505,6 +3550,7 @@ impl Chats {
             fallback_handoff: Mutex::new(false),
             seen_fallback: Mutex::new(None),
             recall: self.recall_hook.get().cloned(),
+            suggestions: self.suggestions_hook.get().cloned(),
             owned: std::sync::atomic::AtomicBool::new(false),
             purpose: std::sync::atomic::AtomicBool::new(false),
             checkpoints: checkpoints.clone(),
@@ -3539,6 +3585,7 @@ impl Chats {
                 queue: (Vec::new(), Vec::new()),
                 links: Default::default(),
                 extension_status: std::collections::BTreeMap::new(),
+                suggestion: None,
                 context: None,
                 context_history: Vec::new(),
                 pending: Vec::new(),

@@ -188,6 +188,7 @@ impl FakeAdapter {
                 steps: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 priced: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 cold_cache: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                last_prompt: Default::default(),
                 usagevary: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 run_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 model: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -379,6 +380,8 @@ pub struct FakeChat {
     run_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// The model the picker chose, reported on the answer as a harness reports its own.
     model: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// What was asked last: "nextup" in it has a next prompt to suggest.
+    last_prompt: std::sync::Arc<std::sync::Mutex<String>>,
     /// How many turns this chat has run, which its scripted context reading counts messages from.
     turns: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Where the chat works: a delegation's transcripts are files inside it.
@@ -539,6 +542,13 @@ impl FakeChat {
 }
 
 impl LiveChat for FakeChat {
+    /// "nextup" in the last prompt: the model has a next prompt to suggest ("nextup long": one that wraps).
+    fn suggest_prompt(&self) {
+        let said = self.last_prompt.lock().map(|text| text.to_ascii_lowercase()).unwrap_or_default();
+        if !said.contains("nextup") { return; }
+        let text = if said.contains("nextup long") { "Good, now add a test for the empty case too, run the whole suite, and commit it if everything passes" } else { "Yes, run the tests and commit it" };
+        let _ = self.tx.send(HarnessEvent::PromptSuggestion { text: text.to_string() });
+    }
     /// The stand-in's own session reading (`fake.ts`'s `getUsage`): counts of assistant records
     /// and prompts, with the reference's per-model figures and pricing.
     fn usage(&self) -> Option<serde_json::Value> {
@@ -776,6 +786,7 @@ impl FakeChat {
         if lower.contains("coldcache") {
             self.cold_cache.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        if let Ok(mut last) = self.last_prompt.lock() { *last = text.clone(); }
         let steps = std::sync::Arc::clone(&self.steps);
         // A harness command answered without a model call is no assistant record: the panel's
         // token sections stay empty, as the reference's session reading leaves them.

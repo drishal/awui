@@ -30,6 +30,7 @@ pub mod output_facts;
 pub mod history;
 pub mod handoff;
 pub mod subagents;
+pub mod suggestion;
 pub mod pi;
 pub mod pi_events;
 pub mod pi_rpc;

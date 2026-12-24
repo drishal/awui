@@ -82,7 +82,7 @@ impl TwoComputers {
         service.write_catalogue().unwrap();
         let adapter=state.adapters().into_iter().next().expect("fake adapter");
         let workspace=adapter_workspace(&self.root,"a/workspace");
-        state.chats().create_with_options(&*adapter,workspace,None,Vec::new(),Some(awui_harness::types::OpenChat{read_only:false,deferred:false,tool_env:Some(vec![("AWUI_ORCH_TOKEN".into(),token),("AWUI_ORCH_URL".into(),url),("AWUI_ORCH_TOOLS_FILE".into(),service.catalogue_file().to_string_lossy().into_owned())])}))
+        state.chats().create_with_options(&*adapter,workspace,None,Vec::new(),Some(awui_harness::types::OpenChat{read_only:false,suggest:false,deferred:false,tool_env:Some(vec![("AWUI_ORCH_TOKEN".into(),token),("AWUI_ORCH_URL".into(),url),("AWUI_ORCH_TOOLS_FILE".into(),service.catalogue_file().to_string_lossy().into_owned())])}))
     }
     async fn tool(&self,side:&Server,chat:std::sync::Arc<awui_harness::chats::Chat>,name:&str,args:Value)->awui_orchestrate::tools::ToolOutput{
         self.tool_call(side,chat,name,args).await.unwrap()

@@ -58,7 +58,8 @@ pub async fn run_now(state: &AppState, routine: &Routine, prompt: &str) -> Resul
         Ok(bot)=>bot,
         Err(reason)=>return Err(fail_new_run(state,routine,reason).await),
     };
-    let chat=state.chats().create_with(adapter.as_ref(),workspace,None,Vec::new());
+    let options=state.chats().unattended_options(adapter.as_ref(),&workspace);
+    let chat=state.chats().create_with_options(adapter.as_ref(),workspace,None,Vec::new(),Some(options));
     chat.hide();
     let run=state.routine_runs().lock().await.start(routine,now_ms()).await.map_err(|message|crate::app::error_response(axum::http::StatusCode::CONFLICT,"routine_failed",&message,None))?;
     state.routine_runs().lock().await.attach(&run.id,&chat.chat_id,chat.session_id().as_deref()).await;

@@ -233,6 +233,10 @@ pub enum HarnessEvent {
     Rejected {
         message: String,
     },
+    /// The model's guess at the person's next prompt, sent after the run settled.
+    PromptSuggestion {
+        text: String,
+    },
     /// A compaction the harness started (`active`) or finished. A finished one is followed by
     /// the harness's own notice, which is the lasting boundary in the transcript.
     Compacting {
@@ -533,6 +537,8 @@ pub struct OpenChat {
     /// never sufficient to load an extension that publishes to another chat.
     pub tool_env: Option<Vec<(String, String)>>,
     pub deferred: bool,
+    /// Ask a harness that writes its own next-prompt suggestions (Claude Code) for them: a person's chat, with the setting on.
+    pub suggest: bool,
 }
 
 /// The chat an adapter hands back when its child or server never started. A prompt to it still
@@ -577,6 +583,9 @@ pub trait LiveChat: Send + Sync {
     /// Rewind through the loaded /rewind-to extension, then send `text`. False means no such
     /// extension exists; it is never silently sent as a plain model prompt.
     fn rewind(&self, _turn: u64, _text: String, _images: Vec<serde_json::Value>) -> bool { false }
+    /// Ask the model for the person's next prompt, read off this session without adding to it. It costs one
+    /// (cached) request; the answer comes as `PromptSuggestion`, and only while no newer turn has begun.
+    fn suggest_prompt(&self) {}
     /// Ask the harness to stop the run it is doing. A no-op where it cannot.
     fn stop(&self);
     /// How full the context window is, when the harness can say: what the ring draws and what the

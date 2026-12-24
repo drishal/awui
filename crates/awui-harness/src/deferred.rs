@@ -46,6 +46,7 @@ impl LiveChat for DeferredChat {
         if restarting && self.chat.follow_up_with_images(text.clone(), images.clone()) { return }
         self.chat.prompt_with_images(text, source, images);
     }
+    fn suggest_prompt(&self) { self.chat.suggest_prompt(); }
     fn stop(&self) { self.chat.stop(); }
     fn steer(&self, text: String) -> bool { self.wait(); self.chat.steer(text) }
     fn compact(&self, instructions: Option<&str>) -> bool { self.wait(); self.chat.compact(instructions) }
