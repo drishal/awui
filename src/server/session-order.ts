@@ -4,7 +4,7 @@
 // group a session is in is always its last activity. Bounded: a project keeps
 // its 500 first ids, and the 300 projects arranged most recently.
 import path from "node:path";
-import { isObj, readJson, writeJson } from "./state-file.js";
+import { CoalescedJson, isObj, readJson } from "./state-file.js";
 
 const MAX_IDS = 500;
 const MAX_KEYS = 300;
@@ -12,8 +12,11 @@ const MAX_KEYS = 300;
 export class SessionOrder {
   /** Insertion order is recency: a key set again moves to the end. */
   private readonly orders = new Map<string, string[]>();
+  private readonly writer: CoalescedJson;
 
-  private constructor(private readonly file: string | null) {}
+  private constructor(private readonly file: string | null) {
+    this.writer = new CoalescedJson(file, () => this.all());
+  }
 
   static inMemory(): SessionOrder {
     return new SessionOrder(null);
@@ -44,8 +47,13 @@ export class SessionOrder {
       if (oldest === undefined) break;
       this.orders.delete(oldest);
     }
-    await writeJson(this.file, this.all());
+    this.writer.save();
     return order;
+  }
+
+  /** Write any queued order now (a clean shutdown does), resolving once it is on disk. */
+  flush(): Promise<void> {
+    return this.writer.flush();
   }
 }
 

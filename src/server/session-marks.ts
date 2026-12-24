@@ -12,7 +12,7 @@
 // because nobody has touched them for days (config.yml's settle_after_days).
 import path from "node:path";
 import type { SessionMarkState, SessionOrigin } from "../shared/protocol.js";
-import { isObj, readJson, writeJson } from "./state-file.js";
+import { CoalescedJson, isObj, readJson } from "./state-file.js";
 
 /** A mark as the file keeps it: a place (or none), seen or not, and how it began. */
 export interface SessionMark extends SessionMarkState {
@@ -77,8 +77,11 @@ export function staleSessions(sessions: readonly SweepCandidate[], marks: Sessio
 
 export class SessionMarks {
   private readonly marks = new Map<string, SessionMark>();
+  private readonly writer: CoalescedJson;
 
-  private constructor(private readonly file: string | null) {}
+  private constructor(private readonly file: string | null) {
+    this.writer = new CoalescedJson(file, () => Object.fromEntries(this.marks));
+  }
 
   static inMemory(): SessionMarks {
     return new SessionMarks(null);
@@ -213,6 +216,7 @@ export class SessionMarks {
    * One change applied to a whole selection, with one write: a loop of `set`
    * would rewrite the file per row and race its own snapshots.
    */
+  /** One change applied to a whole selection, scheduled as one write with any other change in the burst. */
   async setMany(sessionIds: string[], change: MarkChange): Promise<Record<string, SessionMark>> {
     const out: Record<string, SessionMark> = {};
     for (const id of sessionIds) {
@@ -222,7 +226,7 @@ export class SessionMarks {
       out[id] = next;
     }
     this.onChange?.();
-    await writeJson(this.file, Object.fromEntries(this.marks));
+    this.writer.save();
     return out;
   }
 
@@ -256,6 +260,12 @@ export class SessionMarks {
     if (empty(mark)) this.marks.delete(sessionId);
     else this.marks.set(sessionId, mark);
     this.onChange?.();
-    return writeJson(this.file, Object.fromEntries(this.marks)).then(() => mark);
+    this.writer.save();
+    return Promise.resolve(mark);
+  }
+
+  /** Write any queued change now (a clean shutdown does), resolving once it is on disk. */
+  flush(): Promise<void> {
+    return this.writer.flush();
   }
 }
