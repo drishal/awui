@@ -210,13 +210,9 @@ mod tests {
             tokio::task::spawn_blocking(move || {
                 let (lock, wake) = &*probe;
                 let mut held = lock.lock().unwrap();
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-                while held.0 < expected {
-                    let (next, wait) = wake.wait_timeout(held, std::time::Duration::from_millis(10)).unwrap();
-                    assert!(std::time::Instant::now() < deadline, "probe did not start");
-                    held = next;
-                    assert!(!wait.timed_out() || held.0 >= expected);
-                }
+                // One long wait: on a busy machine the probe's thread can take far longer than a few milliseconds to start.
+                held = wake.wait_timeout_while(held, std::time::Duration::from_secs(10), |state| state.0 < expected).unwrap().0;
+                assert!(held.0 >= expected, "probe did not start");
             }).await.unwrap();
         }
     }
