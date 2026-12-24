@@ -32,6 +32,10 @@ async function seed(request: Page["request"], path: string, count: number, prefi
     const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
     await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text: `${prefix} ${String(i + 1).padStart(2, "0")}`, mode: "normal" } });
   }
+  // A chat still answering is listed under Working, not in its folder: the counts hold once every run has ended.
+  await expect
+    .poll(async () => ((await (await request.get("/api/sessions")).json()) as { sessions: { workspaceId: string; status?: string }[] }).sessions.filter((s) => s.workspaceId === ws.id && s.status !== undefined && s.status !== "idle" && s.status !== "error").length, { timeout: 20_000 })
+    .toBe(0);
 }
 
 test("a folder that is not the current one opens with 4 rows, and each Show more adds 20", async ({ page, request }) => {
