@@ -7,14 +7,15 @@ import { countWords } from "../memory.js";
 import { FormRow } from "./FormRow.js";
 import { Switch } from "./Switch.js";
 
-export function MemorySettings({ enabled, dir, editable, onChange, onOpen }: { enabled: boolean; dir: string; editable: boolean; onChange: (change: { memoryEnabled?: boolean; memoryDir?: string }) => void; onOpen: () => void }) {
+/** `saved` is the settings as last saved: the server reads another book after a save, so its status is read again. */
+export function MemorySettings({ enabled, dir, saved, editable, onChange, onOpen }: { enabled: boolean; dir: string; saved: unknown; editable: boolean; onChange: (change: { memoryEnabled?: boolean; memoryDir?: string }) => void; onOpen: () => void }) {
   const [status, setStatus] = useState<MemoryStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     api<MemoryStatus>("/api/memory/status").then((loaded) => { if (live) { setStatus(loaded); setError(null); } }).catch((e) => { if (live) setError(errorText(e)); });
     return () => { live = false; };
-  }, [enabled, dir]);
+  }, [saved]);
   return <section className="form-section" id="settings-panel-memory" role="tabpanel" aria-labelledby="settings-memory">
     <h3 id="settings-memory">Memory</h3>
     <p className="form-note">The shared Markdown book: facts about you and your projects, kept on this machine. Turning it on enables keyword recall and the Memory screen. Web search and automatic capture are set in config.yml.</p>
