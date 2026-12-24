@@ -402,6 +402,10 @@ fn group(s: &State, id: &str, title: &str, rows: &[awui_view::memory_view::Memor
     body
 }
 
+fn phone_layout() -> bool {
+    rune::memo::layout_with("memory-room", |r| r[2]).map_or(false, |width| width < 700.0)
+}
+
 fn toolbar(s: &State) -> El {
     let t = &s.theme;
     let options: Vec<&str> = SCOPES.to_vec();
@@ -423,7 +427,15 @@ fn toolbar(s: &State) -> El {
         s.memory.editing = None;
         s.memory.adding = Some(AddState { scope: scope.into(), project: s.memory.project.clone(), chapter: TextEdit::new("notes"), section: TextEdit::new("Notes"), text: TextEdit::default(), error: None });
     });
-    row().key("memory-toolbar").w_full().gap(8.0).center_y().child(scope).child(search_row).child(add)
+    // On a narrow card the group, search and Add note share rows: the scope tabs stay whole.
+    let mut bar = if phone_layout() { col().key("memory-toolbar").w_full().gap(6.0) } else { row().key("memory-toolbar").w_full().gap(8.0).center_y() };
+    if phone_layout() {
+        bar = bar.child(row().w_full().gap(8.0).center_y().child(scope).child(add))
+            .child(search_row.w_full());
+    } else {
+        bar = bar.child(scope).child(search_row).child(add);
+    }
+    bar
 }
 
 fn small_button(s: &State, key: &str, label: &str, disabled: bool, act: impl Fn(&mut State) + 'static) -> El {
@@ -694,10 +706,86 @@ pub fn settings_rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
     ]
 }
 
-/// The Settings scene: the sample draft with `memoryEnabled` on and a resolved path and counts.
+/// The sample book the `memory*` scenes draw (never a server read): You and one long project.
+pub fn scene_list() -> MemoryList {
+    use awui_client::{MemoryAppendixRow, MemoryChapterRow, MemoryHitRow};
+    MemoryList {
+        chapters: vec![
+            MemoryChapterRow { rel: "user/preferences.md".into(), scope: "user".into(), chapter: "preferences".into(), title: "Preferences".into(), summary: "How you work".into(), sections: vec!["Style".into(), "Environment".into()], notes: 2, ..Default::default() },
+            MemoryChapterRow { rel: "projects/github-com-drishal-awui/decisions.md".into(), scope: "project".into(), project: Some("github-com-drishal-awui".into()), chapter: "decisions".into(), title: "Decisions".into(), summary: "Choices the owner made".into(), sections: vec!["UI".into()], notes: 2, ..Default::default() },
+            MemoryChapterRow { rel: "projects/github-com-drishal-awui/gotchas.md".into(), scope: "project".into(), project: Some("github-com-drishal-awui".into()), chapter: "gotchas".into(), title: "Gotchas".into(), summary: "Things that cost hours".into(), sections: vec!["Rune".into()], notes: 1, ..Default::default() },
+        ],
+        appendices: vec![MemoryAppendixRow { rel: "user/appendix/ui-proof.md".into(), scope: "user".into(), summary: "Memory screen proof".into(), date: "2026-12-25".into(), ..Default::default() }],
+        hits: Some(vec![
+            MemoryHitRow { rel: "user/preferences.md".into(), section: "Style".into(), text: "- 2026-12-24 · Be concise, one idea per sentence".into(), score: 4.0 },
+            MemoryHitRow { rel: "user/preferences.md".into(), section: "Environment".into(), text: "- NixOS with devenv; shell tools are in the system configuration".into(), score: 2.0 },
+        ]),
+    }
+}
+
+/// The sample chapter text: three sections, one long note that wraps past the reader's width.
+pub fn scene_text() -> String {
+    "# Preferences\n\n## Style\n- 2026-12-24 · Be concise, one idea per sentence\n- Name the neighbour screen and the components reused; tokens only, no raw colour or one-off radius, and pictures in dark and light, opened before calling the work done.\n- Nothing sits on a card's edge: every child is inset by the same 12 px as its header row.\n\n## Environment\n- NixOS with devenv; shell tools are in the system configuration\n- Tests never touch the real home folder\n\n## Working agreements\n- The owner opens the pictures.\n".into()
+}
+
+/// A scene (`memory`, `memory-light`, `memory-search`, `memory-edit`, `memory-add`, `memory-narrow`):
+/// the sample book with the state each picture shows. `narrow` is the phone width flag the caller passes.
+pub fn scene(s: &mut State, light: bool, kind: &str) {
+    s.load_fixture("showcase");
+    if light { s.set_scheme(true); } else { s.set_scheme(false); }
+    s.prefs = crate::prefs::Prefs::memory();
+    s.memory.open = true;
+    s.memory.project = if kind == "memory-empty" { String::new() } else { "github-com-drishal-awui".into() };
+    s.memory.scope = MemoryViewScope::All;
+    s.memory.list = Some(scene_list());
+    s.memory.loading = false;
+    s.memory.error = None;
+    s.memory.status_read = true;
+    s.memory.status = Some(MemoryStatus { enabled: true, path: "/home/drishal/.pi/agent/book".into(), chapters: 3, notes: 5, appendices: 1, ..Default::default() });
+    s.memory.changes_order = vec!["c1".into()];
+    let mut change = MemoryChangeView { id: "c1".into(), at: 1.0, kind: "edit".into(), rel: "user/preferences.md".into(), note: "Added: The owner opens the pictures.".into(), undone: false };
+    if kind == "memory-empty" {
+        s.memory.list = Some(MemoryList::default());
+        s.memory.changes_order.clear();
+        s.memory.changes.clear();
+        return;
+    }
+    if kind == "memory-edit" || kind == "memory-add" {
+        change.undone = false;
+    }
+    s.memory.changes.insert("c1".into(), change);
+    if kind == "memory-search" {
+        s.memory.query = TextEdit::new("concise");
+    } else if kind == "memory-empty" {
+        s.memory.query = TextEdit::new("zzzz");
+    }
+    if kind != "memory-search" {
+        s.memory.selected = Some("user/preferences.md".into());
+        s.memory.selected_title = "Preferences".into();
+        s.memory.document = Some(MemoryChapterText { rel: "user/preferences.md".into(), text: scene_text(), hash: String::new() });
+        s.memory.sections = memory_sections(&scene_text());
+        s.memory.open_sections.insert("Style".into());
+        s.memory.open_sections.insert("Environment".into());
+        s.memory.open_sections.insert("Working agreements".into());
+    }
+    if kind == "memory-edit" {
+        let old = "2026-12-24 · Be concise, one idea per sentence";
+        let mut edit = EditState { rel: "user/preferences.md".into(), section: "Style".into(), old: old.into(), text: TextEdit::new(old), error: None };
+        edit.text.focused = true;
+        s.memory.editing = Some(edit);
+    }
+    if kind == "memory-add" {
+        s.memory.adding = Some(AddState { scope: "project".into(), project: "github-com-drishal-awui".into(), chapter: TextEdit::new("notes"), section: TextEdit::new("Notes"), text: TextEdit::new("A useful fact, not a credential"), error: None });
+    }
+    if !s.is_open("memory-group-you") { s.toggle("memory-group-you"); }
+    if !s.is_open("memory-group-project-github-com-drishal-awui") { s.toggle("memory-group-project-github-com-drishal-awui"); }
+}
+
+/// The Settings section's scene: the memory sample draft and its live status.
 pub fn scene_settings(s: &mut State, light: bool) {
     s.load_fixture("showcase");
     if light { s.set_scheme(true); } else { s.set_scheme(false); }
+    s.prefs = crate::prefs::Prefs::memory();
     s.settings.open = true;
     s.settings.section = crate::settings_ui::section_at("memory");
     s.settings.draft = Some(crate::settings_ui::sample_draft());
@@ -707,7 +795,7 @@ pub fn scene_settings(s: &mut State, light: bool) {
     }
     s.settings.reseed();
     s.memory.status_read = true;
-    s.memory.status = Some(MemoryStatus { enabled: true, path: "/home/drishal/.pi/agent/book".into(), chapters: 6, notes: 41, appendices: 2, ..Default::default() });
+    s.memory.status = Some(MemoryStatus { enabled: true, path: "/home/drishal/.pi/agent/book".into(), chapters: 3, notes: 5, appendices: 1, ..Default::default() });
 }
 
 #[cfg(test)]
