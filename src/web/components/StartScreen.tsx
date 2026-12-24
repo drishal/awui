@@ -312,7 +312,7 @@ export function StartScreen({
           {heading.project ? (
             <>
               {heading.before}
-              <span className="hero-project">{heading.project}</span>
+              <span className="hero-project"><IconFolder size={32} className="hero-project-icon" />{heading.project}</span>
               {heading.after}
             </>
           ) : (

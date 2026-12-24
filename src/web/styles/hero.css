@@ -116,6 +116,16 @@
 
 .hero-project {
   color: var(--accent);
+  white-space: nowrap;
+}
+
+/* A folder before the name, so "in pi" reads as a place even when the folder shares a harness's name. */
+.hero-project-icon {
+  display: inline-block;
+  width: 0.78em;
+  height: 0.78em;
+  margin-right: 0.16em;
+  vertical-align: -0.06em;
 }
 
 .hero-sub {

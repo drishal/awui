@@ -694,7 +694,11 @@ pub fn view(s: &State, layer: &mut Vec<El>) -> El {
     let mut title_row = row().w_full().justify_center().items_center().flex_wrap();
     title_row = title_row.child(text(title.before.clone()).font(display).color(t.text).wrap());
     if let Some(project) = title.project {
-        title_row = title_row.child(text(project).font(display).color(t.accent).wrap());
+        // A folder before the name, as the web's `.hero-project-icon`: "in pi" reads as a place even when it shares a harness's name.
+        let size = if phone { 20.0 } else { 40.0 * start_font(width) };
+        title_row = title_row.child(row().key("start-project").items_center().gap(size * 0.16)
+            .child(icon("start-project-icon", icons::FOLDER, size * 0.78, t.accent))
+            .child(text(project).font(display).color(t.accent).wrap()));
     }
     title_row = title_row.child(text(title.after).font(display).color(t.text).wrap());
     if title.before.is_empty() {
