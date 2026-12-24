@@ -184,7 +184,7 @@ test("the view control keeps its name and target at the narrowest supported widt
   expect((await input.boundingBox())!.width, "the placeholder keeps room beside it").toBeGreaterThanOrEqual(80);
   await view.click();
   await page.getByRole("menuitemradio", { name: "Projects", exact: true }).click();
-  const projects = sidebar.getByRole("button", { name: "Sidebar view: Projects" }).locator("span");
+  const projects = sidebar.getByRole("button", { name: "Sidebar view: Projects" }).locator("span").first();
   await expect(projects).toHaveText("Projects");
   await fits(projects, "Projects");
   const control = sidebar.locator(".sidebar-view-control");
