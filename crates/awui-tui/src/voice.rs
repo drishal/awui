@@ -48,8 +48,8 @@ pub fn find_recorder(path: &OsStr) -> Option<(&'static str, PathBuf)> {
 
 /// A recording is private to this process and is removed on every exit path.
 pub struct Recorder {
-    directory: PathBuf,
-    file: PathBuf,
+    pub directory: PathBuf,
+    pub file: PathBuf,
     child: Option<Child>,
     pub started_at: Instant,
 }
@@ -175,7 +175,10 @@ impl Default for State {
 
 impl State {
     pub fn phase(&self) -> DictationPhase { self.active.as_ref().map_or(DictationPhase::Idle, |active| active.phase) }
+    pub fn recording(&self) -> bool { self.phase() == DictationPhase::Recording }
 }
+
+pub fn recording(app: &App) -> bool { app.voice.recording() }
 
 pub fn mode(app: &App) -> Option<VoiceMode> { app.boot.as_ref().and_then(|boot| boot.voice_mode) }
 

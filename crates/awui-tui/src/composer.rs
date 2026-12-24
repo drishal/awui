@@ -263,11 +263,12 @@ pub fn draw(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) 
     let context: Option<ContextUsage> = app.session.as_ref().and_then(|session| session.value.get("context").cloned()).and_then(|value| serde_json::from_value(value).ok());
     let sizing = app.composer.size(context.as_ref()).map(|size| size.label).unwrap_or_default();
     let hint = if mode && app.vim.normal() { crate::vim::VIM_HELP.into() } else { sizing };
-    let words = clip_to_width(&hint, inner.width.saturating_sub(2) as usize);
+    let voice = crate::voice::status(app);
+    let words = clip_to_width(voice.as_ref().map_or(&hint, |(words, _)| words), inner.width.saturating_sub(2) as usize);
     let chips = ratatui::layout::Rect { x: area.x + 1, width: area.width.saturating_sub(2), y: area.y + area.height.saturating_sub(2), height: 1, ..area };
     chip_row(frame, app, chips);
     // Draft estimates and navigation hints belong beside the input, not on the border-mounted mode.
-    if !words.is_empty() { frame.render_widget(Paragraph::new(line(&app.theme, &[span(&words, app.composer.size_role(context.as_ref()))])), ratatui::layout::Rect { y: chips.y.saturating_sub(1), height: 1, ..inner }); }
+    if !words.is_empty() { frame.render_widget(Paragraph::new(line(&app.theme, &[span(&words, voice.map_or_else(|| app.composer.size_role(context.as_ref()), |(_, role)| role))])), ratatui::layout::Rect { y: chips.y.saturating_sub(1), height: 1, ..inner }); }
     completion(frame, app, area);
 }
 
