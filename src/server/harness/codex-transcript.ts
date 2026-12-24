@@ -6,7 +6,7 @@
 // Codex adds line types between versions, and unknown ones are skipped.
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { boundText, editShape, isObj, toolCategory, toolPaths, toolSummary, type Obj } from "./agent-events.js";
+import { boundText, editShape, handoffRecordParts, isObj, toolCategory, toolPaths, toolSummary, type Obj } from "./agent-events.js";
 import { htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "./render-token.js";
 import { codexExecShape, codexExecSource } from "./codex-exec.js";
 import { argsDiff, resultDiff } from "./tool-diff.js";
@@ -144,13 +144,13 @@ function normalizedFromResponseItem(payload: Obj): Obj | null {
 /**
  * A rollout folded into the item shapes the app-server reports, so one mapper
  * draws a resumed chat and a live one. User prompts come from `user_message`
- * events (`response_item` user messages also carry injected context), answers
- * and calls from `response_item`, and a call's result is joined by call_id.
+ * events and injected response items, answers and calls from `response_item`,
+ * and a call's result is joined by call_id. Context items Codex injects itself
+ * are left out.
  */
 export function rolloutItems(lines: Obj[]): Obj[] {
   const items: Obj[] = [];
   const byCall = new Map<string, Obj>();
-  const sawPrompt = lines.some((line) => line.type === "event_msg" && isObj(line.payload) && line.payload.type === "user_message");
   for (const line of lines) {
     const payload = isObj(line.payload) ? line.payload : null;
     if (!payload) continue;
@@ -193,12 +193,10 @@ export function rolloutItems(lines: Obj[]): Obj[] {
       continue;
     }
     if (line.type === "response_item") {
-      // A prompt is the event above; a user message here carries injected context too.
+      // A response item user message is a real prompt unless it is context Codex injected.
       if (payload.type === "message" && str(payload.role) === "user") {
-        if (!sawPrompt) {
-          const text = messageText(payload.content);
-          if (text && !/^(<(environment_context|user_instructions|permissions instructions)|# AGENTS\.md instructions for )/.test(text.trim())) items.push({ type: "userMessage", id: `${items.length}`, content: [{ type: "text", text }] });
-        }
+        const text = messageText(payload.content);
+        if (text && !/^(<(environment_context|user_instructions|permissions instructions)|# AGENTS\.md instructions for )/.test(text.trim())) items.push({ type: "userMessage", id: `${items.length}`, content: [{ type: "text", text }] });
         continue;
       }
       if (payload.type === "function_call_output" || payload.type === "custom_tool_call_output") {
@@ -257,6 +255,11 @@ export function itemsToChatItems(items: Obj[]): ChatItem[] {
       case "agentMessage": {
         const text = str(item.text);
         if (!text) break;
+        const record = handoffRecordParts(text);
+        if (record) {
+          out.push({ kind: "tool", id: `t:h${n++}`, name: record.name, args: "{}", status: "done", output: record.output, truncated: false, category: toolCategory(record.name), summary: record.summary, paths: [], ...stamp });
+          break;
+        }
         out.push({ kind: "assistant", id: `ha${n++}`, text, thinking: "", streaming: false, ...stamp });
         break;
       }

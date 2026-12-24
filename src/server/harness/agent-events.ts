@@ -809,29 +809,37 @@ export const NO_RESULT_TEXT = "No result: the run ended before this call answere
 /** The opening of a handed-off tool record (handoff.ts writes them; a foreign call cannot be stored as a call). */
 export const TOOL_RECORD_MARK = "[Handed off from another harness] ";
 
+/** A handed-off tool record's name, summary and body, or null when the text is not one. */
+export function handoffRecordParts(text: string): { name: string; summary: string; output: string } | null {
+  if (!text.startsWith(TOOL_RECORD_MARK)) return null;
+  const firstLine = text.indexOf("\n");
+  const head = text.slice(TOOL_RECORD_MARK.length, firstLine < 0 ? undefined : firstLine);
+  const colon = head.indexOf(": ");
+  const name = colon < 0 ? head : head.slice(0, colon);
+  if (!name) return null;
+  return { name, summary: colon < 0 ? name : head.slice(colon + 2), output: firstLine < 0 ? "" : text.slice(firstLine + 1) };
+}
+
 /**
  * A seeded assistant message that is a tool record, as the row it came from: drawn
  * as prose it is a wall of raw output, and a second handoff would read it as the
  * turn's answer. Only a message the seed wrote ("handoff" model) qualifies.
  */
 function handoffRecord(raw: Obj, text: string, thinking: string, id: () => string): ToolItem | null {
-  if (raw.model !== "handoff" || thinking || !text.startsWith(TOOL_RECORD_MARK)) return null;
-  const firstLine = text.indexOf("\n");
-  const head = text.slice(TOOL_RECORD_MARK.length, firstLine < 0 ? undefined : firstLine);
-  const colon = head.indexOf(": ");
-  const name = colon < 0 ? head : head.slice(0, colon);
-  if (!name) return null;
+  if (raw.model !== "handoff" || thinking) return null;
+  const parts = handoffRecordParts(text);
+  if (!parts) return null;
   const at = typeof raw.timestamp === "number" ? { at: raw.timestamp } : {};
   return {
     kind: "tool",
     id: id(),
-    name,
+    name: parts.name,
     args: "{}",
     status: "done",
-    output: firstLine < 0 ? "" : text.slice(firstLine + 1),
+    output: parts.output,
     truncated: false,
-    category: toolCategory(name),
-    summary: colon < 0 ? name : head.slice(colon + 2),
+    category: toolCategory(parts.name),
+    summary: parts.summary,
     paths: [],
     ...at,
   };

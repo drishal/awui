@@ -43,6 +43,7 @@ import {
 } from "./codex-transcript.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
 import { codexExecShape, codexExecSource } from "./codex-exec.js";
+import { seedTranscript, toolRecordText, type HandoffSeed } from "./handoff.js";
 import { HTML_RENDER_MCP_SERVER, splitRenderMarker } from "./render-token.js";
 import { resultDiff } from "./tool-diff.js";
 import { planFromDetails } from "./plans.js";
@@ -119,6 +120,26 @@ function modeOf(approval: unknown, sandbox: unknown): string {
   if (type === "readOnly") return "read-only";
   if (type === "dangerFullAccess") return "full-access";
   return "auto";
+}
+
+/**
+ * A handoff seed as Codex's Responses-API items: user and assistant messages, with each
+ * tool record flattened to an assistant message by toolRecordText and thinking as a
+ * reasoning item. Pictures are left behind.
+ */
+function seedItems(seed: HandoffSeed): Obj[] {
+  const out: Obj[] = [];
+  for (const entry of seedTranscript(seed)) {
+    if (entry.role === "user") {
+      if (entry.text) out.push({ type: "message", role: "user", content: [{ type: "input_text", text: entry.text }] });
+    } else if (entry.role === "assistant") {
+      if (entry.thinking) out.push({ type: "reasoning", summary: [{ type: "summary_text", text: entry.thinking }], content: [] });
+      if (entry.text) out.push({ type: "message", role: "assistant", content: [{ type: "output_text", text: entry.text }] });
+    } else {
+      out.push({ type: "message", role: "assistant", content: [{ type: "output_text", text: toolRecordText(entry) }] });
+    }
+  }
+  return out;
 }
 
 /**
@@ -452,6 +473,12 @@ class CodexLiveChat implements LiveChat {
       await rpc.kill().catch(() => undefined);
       throw error;
     }
+  }
+
+  /** Add model-visible history items to a fresh thread (Codex writes them into its own rollout). */
+  async injectItems(items: Obj[]): Promise<void> {
+    if (items.length === 0) return;
+    await this.live.request("thread/inject_items", { threadId: this.threadId, items }, READY_TIMEOUT_MS);
   }
 
   /**
@@ -951,12 +978,12 @@ class CodexLiveChat implements LiveChat {
   }
 
   async history(): Promise<ChatItem[]> {
-    // A thread with no turns yet (a brand-new one) makes 0.167 fail
-    // `thread/read includeTurns` with "list_turns is not supported yet", so a
-    // throw here falls back to the rollout file — empty for a new thread, and
-    // still the whole conversation if a version cannot page turns at all.
+    // A seeded thread keeps its injected items only in the rollout: `thread/read`
+    // lists no turns for them (and an empty turn list on 0.180 where 0.167 failed).
+    const transcript = await this.adapter.readTranscript({ cwd: this.cwd, nativeId: this.threadId }).catch(() => null);
+    if (transcript && transcript.items.length > 0) return transcript.items;
     const read = await this.live.request<Obj>("thread/read", { threadId: this.threadId, includeTurns: true }, READY_TIMEOUT_MS).catch(() => null);
-    if (!read) return (await this.adapter.readTranscript({ cwd: this.cwd, nativeId: this.threadId }).catch(() => null))?.items ?? [];
+    if (!read) return [];
     const thread = isObj(read.thread) ? read.thread : {};
     const turns = Array.isArray(thread.turns) ? thread.turns.filter(isObj) : [];
     const items: Obj[] = [];
@@ -1243,9 +1270,9 @@ export class CodexAdapter implements HarnessAdapter {
     supportsRename: true,
     supportsModelSelection: true,
     supportsFork: true,
-    // A handoff seeds a session with a portable transcript; Codex's only
-    // transcript writer is its own rollout format, and awui does not write one.
-    supportsHandoff: false,
+    // A handoff seeds a thread through Codex's own `thread/inject_items`;
+    // the items live in its rollout, and awui never writes the file itself.
+    supportsHandoff: true,
     // `thread/revert` rewrites the thread's persisted history; it does not bring
     // the work tree back, so "Edit and retry" would leave files as they were.
     supportsRewind: false,
@@ -1499,8 +1526,22 @@ export class CodexAdapter implements HarnessAdapter {
     return { nativeId: id };
   }
 
-  async seedChat(): Promise<LiveChat> {
-    throw new Error("Codex cannot take a handoff: awui does not write its rollout files");
+  async seedChat(req: { cwd: string; seed: HandoffSeed; readOnly?: boolean }): Promise<LiveChat> {
+    // Same start as a new chat, then the seed goes in through the app-server's
+    // own thread/inject_items; no turn is started here.
+    const probe = await this.probeModels(req.cwd).catch(() => null);
+    const configured = probe?.configuredModel ?? "";
+    const usable = probe && configured && !probe.models.some((m) => m.key === configured) ? probe.defaultModel.model : null;
+    const chat = new CodexLiveChat(this, req.cwd, null, probe?.models ?? [], undefined, probe?.defaultModel.model ?? null, usable, req.readOnly === true);
+    try {
+      await chat.start();
+      await chat.injectItems(seedItems(req.seed));
+      if (req.seed.title) await chat.rename(req.seed.title).catch(() => undefined);
+    } catch (error) {
+      await chat.dispose().catch(() => undefined);
+      throw error;
+    }
+    return chat;
   }
 
   /** The plan's windows, asked of Codex itself (`account/rateLimits/read`), at most every few minutes. */
