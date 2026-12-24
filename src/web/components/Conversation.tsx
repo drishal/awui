@@ -7,6 +7,7 @@ import { createContext, Fragment, memo, startTransition, useCallback, useContext
 import { BRING_BACK } from "../../shared/continue-on.js";
 import type { AssistantItem, ChatItem, ChatStatus, ImageRef, NoticeAction, NoticeItem, RequestItem, SecondOpinion, ToolCategory, ToolItem, UserItem } from "../../shared/protocol.js";
 import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconClock, IconCopy, IconEdit, IconFile, IconFork, IconImage, IconInfo, IconLink, IconMore, IconRefresh, IconSearch, IconSidebar, IconSpark, IconTool, IconUndo, IconWarning, IconX, RaySpinner, Spinner, ToolIcon } from "../icons.js";
+import { api, errorText } from "../api.js";
 import { promptLink } from "../prompt-link.js";
 import { findOffsets, foldsToOpen, stepMatch } from "../find.js";
 import { useToolStyle } from "../tool-style.js";
@@ -404,6 +405,39 @@ function CompactionLive() {
   );
 }
 
+function FallbackCard({ id, fallback }: { id: string; fallback: NonNullable<NoticeItem["fallback"]> }) {
+  const chatId = useContext(ChatIdContext);
+  const openChat = useContext(OpenChatContext);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const now = useNow(fallback.resetsAt !== null, 1000);
+  const canWait = fallback.resetsAt !== null && fallback.resetsAt > now;
+  const answer = async (action: "handoff" | "wait") => {
+    if (!chatId || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const reply = await api<{ chatId?: string }>(`/api/chats/${encodeURIComponent(chatId)}/fallback`, { body: { id, action } });
+      if (reply.chatId) openChat?.(reply.chatId);
+    } catch (error) {
+      setError(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="approval-card fallback-card" aria-label="Usage limit reached">
+      <header className="approval-strip"><IconWarning size={14} /> Usage limit reached</header>
+      {!canWait ? <p className="approval-message">No upcoming reset time is known.</p> : null}
+      {error ? <p className="approval-message" role="alert">{error}</p> : null}
+      <div className="approval-actions">
+        <button type="button" className="btn approval-deny" disabled={!canWait || busy} onClick={() => void answer("wait")}>Wait until reset</button>
+        <button type="button" className="btn btn-primary approval-approve" disabled={busy} onClick={() => void answer("handoff")}>Continue with {fallback.target}</button>
+      </div>
+    </section>
+  );
+}
+
 function NoticeRow({ item }: { item: NoticeItem }) {
   const openChat = useContext(OpenChatContext);
   const raiseBudget = useContext(RaiseBudgetContext);
@@ -413,6 +447,7 @@ function NoticeRow({ item }: { item: NoticeItem }) {
   // hook after `return null` made React throw "rendered fewer hooks", which blanked the whole app.
   const arrival = useArrival(item.id);
   // Hide this row only for the current view; never mutate the harness transcript.
+  if (item.fallback) return <FallbackCard id={item.id} fallback={item.fallback} />;
   if (isCompactionNotice(item)) return <CompactionDivider item={item} />;
   if (dismissed) return null;
   const icon = item.level === "error" ? <IconWarning size={14} /> : item.level === "warning" ? <IconWarning size={14} /> : <IconInfo size={14} />;

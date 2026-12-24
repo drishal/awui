@@ -82,6 +82,8 @@ src/web/styles/` finds a class's rules.
 The question to ask of every new rule: which existing rule would a person
 expect this to look like, and why is it not that rule?
 
+**Fallbacks** uses the Agents section’s form rows and inset list rows. Its transcript card uses the approval card’s actions and insets. The web has the fallback editor and the interactive limit card. Rune currently uses the server’s fallback settings through `config.yml` or the web app.
+
 ## 1. Wrong data, or wrong drawing?
 
 The server decides **what** is shown; the web UI only decides **how**.

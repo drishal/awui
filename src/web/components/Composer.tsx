@@ -1029,7 +1029,10 @@ export function Composer({
   const imageHint = "Sent as a file: this model can't see images";
   const pending = closed ? [] : chat.pending;
   const harnessName = harnesses.find((h) => h.id === chat.harnessId)?.displayName ?? chat.harnessId;
-  const stopped = useMemo(() => limitStop(chat.items, chat.status, limits ?? null, harnessName), [chat.items, chat.status, limits, harnessName]);
+  const stopped = useMemo(() => {
+    const stop = limitStop(chat.items, chat.status, limits ?? null, harnessName);
+    return stop && !chat.items.some((item) => item.kind === "notice" && (item.fallback || item.chatId) && item.id === `fallback:${stop.id}`) ? stop : null;
+  }, [chat.items, chat.status, limits, harnessName]);
   // The subagent/job strip above the composer: live while any delegated run is.
   const jobs = useMemo(() => jobProgress(chat.items, busy), [chat.items, busy]);
   // Background jobs (a backgrounded command, a waited-on task): the running ones, and one that just ended for a moment.

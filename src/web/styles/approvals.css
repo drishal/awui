@@ -520,3 +520,11 @@
     z-index: 61;
   }
 }
+
+
+/* A configured model key can be longer than the phone's decision row. */
+.fallback-card .approval-actions .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

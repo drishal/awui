@@ -62,6 +62,39 @@ test.describe("shared look in config.yml", () => {
   /** Open a section of the two-pane dialog: the rail on the left is its list. */
   const openSection = (settings: Locator, name: string) => settings.getByRole("tab", { name, exact: true }).click();
 
+  test("saves an ordered fallback chain and continues a rate-limited chat", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
+    const { id: workspaceId } = await (await page.request.post(`${base}/api/workspaces/open`, { data: { path: project } })).json();
+    const { chatId } = await (await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId } })).json();
+    try {
+      await page.goto(`${base}/?settings=fallbacks#chat=${chatId}`);
+      const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+      const section = settings.getByRole("tabpanel", { name: "Fallbacks" });
+      await section.getByRole("button", { name: "Add fallback" }).click();
+      await section.getByRole("button", { name: "Add fallback" }).click();
+      await section.getByRole("button", { name: "Move fallback 2 up" }).click();
+      await expect(section.getByRole("button", { name: "Fallback 1 harness" })).toContainText("Fake B");
+      await section.getByRole("button", { name: "Remove fallback 2" }).click();
+      await section.getByRole("switch", { name: "Copy full transcript" }).click();
+      await settings.getByRole("button", { name: "Save", exact: true }).click();
+      await expect.poll(() => existsSync(configFile) ? parseYaml(readFileSync(configFile, "utf8")).fallbacks : undefined).toMatchObject({
+        how: "copy", chain: [{ harness: "fake-b" }],
+      });
+      await page.keyboard.press("Escape");
+      await expect(settings).toBeHidden();
+      const message = page.getByRole("textbox", { name: "Message", exact: true });
+      await message.fill("ratelimit");
+      await message.press("Enter");
+      const card = page.getByRole("region", { name: "Usage limit reached" });
+      await expect(card.getByRole("button", { name: "Wait until reset" })).toBeEnabled();
+      await card.getByRole("button", { name: "Continue with Fake B" }).click();
+      await expect(page.getByRole("log").getByText("Continue the task.", { exact: true })).toBeVisible();
+    } finally {
+      await page.request.put(`${base}/api/settings`, { data: { fallbacks: { chain: [] } } });
+    }
+  });
+
   test("auto-resume is a shared setting and can be turned back on", async ({ page, browser }) => {
     const { base, configFile } = ctx as NonNullable<typeof ctx>;
     const label = "Auto-resume interrupted runs";

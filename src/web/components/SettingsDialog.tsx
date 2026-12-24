@@ -13,8 +13,8 @@
 // section with a way back.
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
-import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, FollowupMode, HarnessInstanceSettings, HarnessLaunchSettings, HarnessStatus, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, StatusPlace, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
-import { asHarnessId } from "../../shared/protocol.js";
+import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, FallbackSettings as FallbackValues, FollowupMode, HarnessInstanceSettings, HarnessLaunchSettings, HarnessStatus, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, StatusPlace, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
+import { asHarnessId, fallbacksSchema } from "../../shared/protocol.js";
 import { launchChanged, launchDraftOf, launchIssue, launchPatchOf, type LaunchDraft } from "../launch-draft.js";
 import { instanceLaunchDraft, instancesIssue } from "../instance-draft.js";
 import { InstanceList } from "./InstanceList.js";
@@ -33,6 +33,7 @@ import { TEXT_SCALES } from "./Sidebar.js";
 import { useUnifiedNavigation } from "../unified-navigation.js";
 import { IconPlus, IconRefresh, IconX } from "../icons.js";
 import { arrangeHarnesses, setHarnessOn } from "../agent-order.js";
+import { FallbackSettings } from "./FallbackSettings.js";
 import { AgentList } from "./AgentList.js";
 import { ComputersPanel } from "./ComputersPanel.js";
 import { InvitationsPanel } from "./InvitationsPanel.js";
@@ -82,6 +83,7 @@ const SECTIONS = [
   { id: "normalizer", label: "Tool cards" },
   { id: "voice", label: "Voice" },
   { id: "agents", label: "Agents" },
+  { id: "fallbacks", label: "Fallbacks" },
   { id: "acp", label: "ACP agents" },
   { id: "connectors", label: "Connectors" },
   { id: "desktop", label: "Desktop app" },
@@ -221,6 +223,7 @@ interface Draft {
   acpAgents: AcpAgentRow[];
   /** config.yml's `agent_profiles` entries as the form edits them. */
   agentProfiles: AgentProfileRow[];
+  fallbacks: FallbackValues;
   /** config.yml's `harnesses.order` (empty: never arranged) and `harnesses.disabled`. */
   harnessOrder: string[];
   harnessesOff: string[];
@@ -290,6 +293,7 @@ function draftOf(v: ServerSettingsValues): Draft {
     desktopBackground: v.desktopBackground,
     acpAgents: v.acpAgents.map(settingsToAcpRow),
     agentProfiles: agentProfileRowsOf(v.agentProfiles),
+    fallbacks: v.fallbacks ?? fallbacksSchema.parse({}),
     harnessOrder: v.harnessOrder ?? [],
     harnessesOff: v.harnessesOff ?? [],
     harnessCheckMinutes: String(v.harnessCheckMinutes ?? 0),
@@ -366,6 +370,8 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (JSON.stringify(d.acpAgents) !== JSON.stringify(v.acpAgents.map(settingsToAcpRow))) p.acpAgents = d.acpAgents.map(acpRowToPatch);
   // Shared agent profiles compare the same way: the form's empty fields are its own spelling.
   if (JSON.stringify(d.agentProfiles) !== JSON.stringify(agentProfileRowsOf(v.agentProfiles))) p.agentProfiles = agentProfilePatchOf(d.agentProfiles);
+  const fallbacks = fallbacksSchema.safeParse(d.fallbacks);
+  if (fallbacks.success && JSON.stringify(fallbacks.data) !== JSON.stringify(v.fallbacks ?? fallbacksSchema.parse({}))) p.fallbacks = fallbacks.data;
   if (!same(d.harnessOrder, v.harnessOrder ?? [])) p.harnessOrder = d.harnessOrder;
   if (!same(d.harnessesOff, v.harnessesOff ?? [])) p.harnessesOff = d.harnessesOff;
   const every = d.harnessCheckMinutes.trim() === "" ? 0 : Number(d.harnessCheckMinutes);
@@ -833,6 +839,10 @@ export function SettingsDialog({
     } })).find(Boolean);
     const named = draft.orchestrationRoles.find((role, index, all) => roleIssue(role, all, { policy: { allowedModels: draft.orchestrationAllowedModels.length > 0 ? draft.orchestrationAllowedModels : undefined, deniedModels: draft.orchestrationDeniedModels } }));
     if (issue) issues.agents ??= `${named?.name.trim() || "New role"}: ${issue}`;
+  }
+  if (draft && editable) {
+    const result = fallbacksSchema.safeParse(draft.fallbacks);
+    if (!result.success) issues.fallbacks = "Check the fallback harness, model and thinking level.";
   }
   if (draft && editable && draft.agentProfiles.length > 1) {
     const names = draft.agentProfiles.map((row) => row.name.trim().toLowerCase()).filter(Boolean);
@@ -1590,6 +1600,11 @@ export function SettingsDialog({
                   </button>
                 </div>
               </div>
+            </section>
+
+            <section className="form-section" id="settings-panel-fallbacks" role="tabpanel" aria-labelledby="settings-tab-fallbacks" hidden={current !== "fallbacks"}>
+              <FallbackSettings values={draft.fallbacks} harnesses={harnesses} workspaceId={workspaceId} editable={editable} active={current === "fallbacks"}
+                shows={(row) => shows("fallbacks", row)} onChange={(fallbacks) => update({ fallbacks })} />
             </section>
 
             <section className="form-section" id="settings-panel-acp" role="tabpanel" aria-labelledby="settings-acp" hidden={current !== "acp"}>
