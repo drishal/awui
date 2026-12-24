@@ -10,7 +10,7 @@ import * as path from "node:path";
 import { ChatError } from "../chats/chat.js";
 import { BOOK_REL, MAX_BOOK_REL, MAX_MEMORY_CHAPTERS, MAX_MEMORY_HITS, expandHomePath, type MemoryAppendixRow, type MemoryChangeView, type MemoryChapterRow, type MemoryChapterText, type MemoryHitRow, type MemoryList, type MemoryNoteResult, type MemoryScope, type MemoryStatus, type MemoryUndoResult } from "../../shared/memory.js";
 import type { UserConfig } from "../user-config.js";
-import { BookStore, BookStoreError, confine } from "./store.js";
+import { BookStore, BookStoreError } from "./store.js";
 import { bulletUnits, chunkSections, KeywordIndex } from "./search.js";
 import { JOURNAL } from "./book.js";
 
@@ -222,9 +222,6 @@ export class BookService {
       if (!/^(?:user|projects\/[a-z0-9-]+)\/[a-z0-9-]+\.md$/.test(input.rel)) throw new ChatError(400, "bad_rel", "A note lives in a chapter, not an appendix or the index");
       // A rel pins the chapter: its scope and project come from the path, not the caller's fields.
       if (input.op !== "add") project = input.rel.startsWith("projects/") ? (input.rel.split("/")[1] ?? "") : "";
-      // Confine the target before the store takes the lock.
-      store.ensure();
-      confine(store.root, input.rel);
     }
     try {
       const result = store.applyNote({ ...input, project });
@@ -260,8 +257,8 @@ export class BookService {
     try {
       const result = store.removeAppendix(rel);
       if (!result.ok) throw new ChatError(404, "no_appendix", "No such appendix");
-      const change = result.change!;
-      return { ok: true, note: result.note, changeId: change.id, undo: { id: change.id, at: change.at, kind: change.kind, rel: change.rel, note: change.note, undone: change.undone } };
+      const change = result.change;
+      return { ok: true, note: result.note, changeId: change?.id ?? null, undo: change ? { id: change.id, at: change.at, kind: change.kind, rel: change.rel, note: change.note, undone: change.undone } : null };
     } catch (error) {
       throw BookService.wire(error) ?? error;
     }
@@ -283,10 +280,4 @@ export class BookService {
       throw BookService.wire(error) ?? error;
     }
   }
-}
-
-/** Resolve the book directory for a chat's project id, exposed for callers that only read. */
-export function bookPathsFor(service: BookService): { path: string; enabled: boolean } {
-  const resolved = service.resolve();
-  return { path: resolved.enabled ? resolved.dir : "", enabled: resolved.enabled };
 }

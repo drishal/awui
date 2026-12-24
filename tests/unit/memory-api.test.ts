@@ -304,6 +304,18 @@ describe("memory API behaviour", () => {
     expect(after).toContain("Added to the big chapter.");
   });
 
+  it("deletes a >64 KB appendix and says it cannot be undone", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "awui-big-"));
+    dirs.push(dir);
+    mkdirSync(path.join(dir, "user/appendix"), { recursive: true });
+    writeFileSync(path.join(dir, "user/appendix/log.md"), `---\nsummary: Log\n---\n${"line\n".repeat(14_000)}`);
+    vi.stubEnv("PI_MEMORY_DIR", dir);
+    const { agent } = await settingsApp("memory:\n  enabled: true\n");
+    const res = await agent.delete("/api/memory/appendix").send({ rel: "user/appendix/log.md" }).expect(200);
+    expect(res.body).toMatchObject({ ok: true, changeId: null, undo: null });
+    expect(String(res.body.note)).toContain("(too large to undo)");
+  });
+
   it("changing memory.dir hides old changes and refuses their undo", async () => {
     const first = copyBookFixture();
     const second = copyBookFixture();

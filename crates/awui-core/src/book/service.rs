@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use super::book::{counts, Book, Scope};
 use super::search::{bullet_units, chunk_sections, KeywordIndex};
-use super::store::{confine, is_chapter_rel, BookStore, StoreError, StoredChange};
-use super::text::{Applied, MAX_FACT};
+use super::store::{is_chapter_rel, BookStore, StoreError, StoredChange};
+use super::text::Applied;
 
 pub const MAX_QUERY: usize = 500;
 pub const MAX_CHAPTERS: usize = 100;
@@ -164,13 +164,6 @@ impl BookService {
         BookStore::new(dir, Some(changes))
     }
 
-    /// The book root this service resolves to, realpath when it exists: stored on
-    /// each change so a later memory.dir change cannot undo into another book.
-    pub fn root_key(&self) -> String {
-        let dir = self.resolve_dir();
-        fs::canonicalize(&dir).unwrap_or(dir).to_string_lossy().to_string()
-    }
-
     fn active(&self) -> Result<BookStore, StoreError> {
         if !self.enabled() {
             return Err(StoreError::new("memory_off", "Memory is off. Turn it on in config.yml (memory.enabled: true).", 409));
@@ -296,8 +289,6 @@ impl BookService {
             if !is_chapter_rel(rel) {
                 return Err(StoreError::new("bad_rel", "A note lives in a chapter, not an appendix or the index", 400));
             }
-            store.ensure()?;
-            confine(store.root(), rel)?;
         }
         if text.is_some_and(|t| t.chars().count() > 600) || old.is_some_and(|o| o.chars().count() > 600) || chapter.is_some_and(|c| c.chars().count() > 64) || section.is_some_and(|s| s.chars().count() > 120) {
             return Err(StoreError::new("too_long", "A note field is too long", 400));
@@ -340,9 +331,4 @@ impl BookService {
         let (rel, text, change) = store.undo(id)?;
         Ok((rel, text, ChangeView::from(&change)))
     }
-}
-
-/// Bound check used by route validation.
-pub fn fact_limit() -> usize {
-    MAX_FACT
 }
