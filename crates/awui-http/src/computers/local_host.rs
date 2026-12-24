@@ -448,8 +448,13 @@ impl LocalComputerHost {
     }
 
     async fn attach_live(&self, chat: Arc<Chat>, record: &SessionRecord, request: SessionAttachRequest, handed: bool) -> Result<ChatAttachment, LinkError> {
-        let (replay, live, resumable) = chat.subscribe(request.after_seq);
-        let live_head = chat.subscribe(None).0.last().map(|frame|frame.id).unwrap_or(0);
+        // A cursor-less attach still wants the buffered transcript events beside its reset
+        // snapshot, while subscribe(None) is the SSE contract of snapshot only, no replay.
+        let (replay, live, resumable) = match request.after_seq {
+            None => { let (_, live, _) = chat.subscribe(None); (chat.buffered_frames(), live, false) }
+            Some(_) => chat.subscribe(request.after_seq),
+        };
+        let live_head = chat.last_event_id();
         let resumed = request.after_seq.is_some() && resumable;
         // Replay is complete on its own. It may begin mid-turn, so it must not be folded into a
         // fabricated transcript snapshot; `items` stays empty until the first snapshot resets it.
@@ -1156,14 +1161,15 @@ impl LocalHost for LocalComputerHost {
                 return Ok(SessionHistoryResponse { session_id, history: ChatHistory { items: snapshot.items.clone(), truncated: snapshot.extra.get("truncated").and_then(Value::as_bool).unwrap_or(false), reset: true, seq: 0, extra: BTreeMap::new() }, snapshot });
             };
             if chat.status()==awui_harness::chats::Status::Disposed { return Err(refusal(ErrorCode::NotFound,"Session not found")); }
-            let events = chat.subscribe(None).0;
+            // The head cursor before the snapshot below: the snapshot stands for every frame before it.
+            let head = chat.last_event_id();
             let mut raw = chat.snapshot();
             let raw_items = raw.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
             let (raw_items,truncated)=head_tail_chars(raw_items,request.head_chars,request.tail_chars,request.tail);
             raw["items"]=json!(raw_items);
             // Bounding items happens before previewing the snapshot below; the output-cap check is
             // repeated at return because the snapshot's own metadata also occupies the payload.
-            let seq=raw.get("lastEventId").and_then(Value::as_u64).unwrap_or_else(||if request.tail {events.last().map(|event|event.id).unwrap_or(0)} else {0});
+            let seq=raw.get("lastEventId").and_then(Value::as_u64).unwrap_or(head);
             let snapshot=self.bounded_snapshot(&mut raw,self.grant.allows(Capability::SessionsWrite),self.state.handovers().has(&session_id))?;
             Ok(SessionHistoryResponse { session_id, history: ChatHistory { items:snapshot.items.clone(),truncated,reset:false,seq,extra:BTreeMap::new() },snapshot })
         })
