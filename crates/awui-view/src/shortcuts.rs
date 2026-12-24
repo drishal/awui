@@ -102,10 +102,15 @@ fn matches(shortcut: &Shortcut, words: &[&str], mac: bool) -> bool {
 }
 /// Filter the table without losing group order. An empty query returns the whole table as owned views.
 pub fn filter_shortcuts(query: &str, mac: bool) -> Vec<ShortcutGroupView> {
+    filter_shortcut_groups(SHORTCUTS, query, mac)
+}
+
+/// Apply the shared filter to a client's own shortcut groups.
+pub fn filter_shortcut_groups(groups: &[ShortcutGroup], query: &str, mac: bool) -> Vec<ShortcutGroupView> {
     let query = query.trim().to_lowercase();
-    if query.is_empty() { return shortcuts(); }
+    if query.is_empty() { return groups.iter().map(Into::into).collect(); }
     let words = query.split_whitespace().collect::<Vec<_>>();
-    SHORTCUTS.iter().filter_map(|group| {
+    groups.iter().filter_map(|group| {
         let items = group.items.iter().filter(|shortcut| matches(shortcut, &words, mac)).copied().collect::<Vec<_>>();
         (!items.is_empty()).then_some(ShortcutGroupView { title: group.title.into(), items: items.iter().map(Into::into).collect() })
     }).collect()

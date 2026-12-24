@@ -198,7 +198,7 @@ fn the_phone_start_chips_keep_the_web_row_order_and_left_edges() {
     // permission and folder chips into a full-width second row. The attach button alone is pulled
     // 4px into the card gutter for its 44px touch target; the other chips start at the card inset.
     let mut rt = runtime_sized(false, 390.0, 800.0);
-    rt.state.show_start();
+    rt.update(|s, _| s.show_start());
     // As in the truncation test below: at phone width the swap into the start screen needs far more than 40 frames to settle.
     settle(&mut rt, 160);
     let attach = rect_of(&rt, "start-attach");
@@ -223,7 +223,7 @@ fn the_start_choice_chips_truncate_inside_their_pills_at_narrow_widths() {
     // width); on a phone Send leads above the choices and no longer reserves a share of that row.
     for width in [320.0, 390.0, 500.0] {
         let mut rt = runtime_sized(false, width, 800.0);
-        rt.state.show_start();
+        rt.update(|s, _| s.show_start());
         // At the narrowest width the surface takes longer to settle into the start screen; 160 frames
         // (2.6 s) is ample at every width and keeps the samples off the swap itself.
         settle(&mut rt, 160);

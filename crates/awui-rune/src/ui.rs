@@ -2462,41 +2462,94 @@ fn morph_card(s: &State) -> El {
 
 fn overlay(s: &State, cx: &mut rune::Cx<State>) -> El {
     let t = &s.theme;
-    let (w, _) = cx.window_size();
+    let (w, h) = cx.window_size();
+    let stats = &s.performance;
+    let frame = &stats.frames;
+    let right = w - if s.spike_open { SPIKE_W } else { 0.0 }
+        - if s.ctx_open && !narrow() { crate::context_ui::PANEL_W } else { 0.0 };
+    let inset = 12.0;
+    let width = (right - 2.0 * inset).clamp(0.0, 376.0);
     let scale = s.scale_hint;
-    let stats = &s.stats;
-    let refresh = stats.refresh_hz.map(|hz| format!("{hz:.0} Hz")).unwrap_or_else(|| "refresh ?".into());
-    let physical = format!("{:.0}×{:.0} pt · {:.0}×{:.0} px", w, cx.window_size().1, w * scale, cx.window_size().1 * scale);
+    let pair = |[p50, p95]: [f64; 2]| format!("{p50:.2} / {p95:.2} ms");
+    let figure = |value: Option<f64>, unit| value.map_or_else(|| "n/a".into(), |n| format!("{n:.1}{unit}"));
+    let frame_rate = (frame.frames > 0).then_some(frame.avg_fps);
+    let refresh = frame.refresh_hz.map_or_else(|| "n/a".into(), |hz| format!("{hz:.0} Hz"));
+    let frame_times = if frame.frames > 0 {
+        format!("{:.1} / {:.1} / {:.1} / {:.1} ms", frame.p50_ms, frame.p95_ms, frame.p99_ms, frame.max_ms)
+    } else {
+        "n/a".into()
+    };
     let lines = [
-        format!("{:.0} fps  ·  {}  ·  scale {scale:.2}", stats.avg_fps, refresh),
-        format!("p50 {:.1}  p95 {:.1}  max {:.1} ms", stats.p50_ms, stats.p95_ms, stats.max_ms),
-        format!("missed {}  ·  {}", stats.missed, physical),
-        format!(
-            "{}  ·  {}",
-            if s.player.paused { "stream paused (F10)" } else { "streaming" },
-            if s.reduced { "reduced motion (F11)" } else { "motion on (F11)" }
-        ),
+        ("Frame rate / display", format!("{} / {refresh}", figure(frame_rate, " fps"))),
+        ("Frame p50/95/99/max", frame_times),
+        ("Missed frames", frame.missed.to_string()),
+        ("Process CPU", figure(stats.cpu, "%")),
+        ("Process RSS", figure(stats.rss_mib, " MiB")),
+        ("Chat SSE events/s", format!("{:.1}", stats.sse_per_second)),
+        ("SSE reconnect attempts", stats.reconnects.to_string()),
+        ("Fold p50 / p95", pair(frame.fold_ms)),
+        ("View build p50 / p95", pair(frame.view_ms)),
+        ("Idle redraws/s", figure(stats.idle_per_second, "")),
+        ("Viewport · scale", format!("{:.0}×{:.0} px · {scale:.2}×", w * scale, h * scale)),
     ];
+
+    let mut header = row().key("performance-header").w_full().center_y().justify_between().gap(12.0)
+        .child(text(crate::performance::LABEL).font(theme::body_medium_13()).color(t.text).min_w(0.0).truncate());
+    if width >= 230.0 {
+        if let Some(sparkline) = frame_sparkline(frame, t) {
+            header = header.child(sparkline);
+        }
+    }
     let mut panel = col()
         .key("overlay")
-        // Below the tab strip and the chat header, over the transcript's top-right corner: the
-        // header's own toolbar stays reachable while the HUD is on.
-        .absolute((w - if s.spike_open { SPIKE_W } else { 0.0 } - if s.ctx_open { crate::context_ui::PANEL_W } else { 0.0 } - 244.0).max(8.0), HEADER_H + TAB_H + 8.0)
-        .w(236.0)
-        .padding(8.0)
-        .gap(2.0)
-        .radius(8.0)
-        .fill(t.card().alpha(0.94))
-        .border(1.0, t.hairline());
-    for (i, line) in lines.iter().enumerate() {
-        panel = panel.child(
-            text(line.as_str())
-                .key(format!("overlay-line-{i}"))
-                .font(theme::mono_small())
-                .color(if i == 0 { t.text } else { t.text_2 }),
-        );
+        .role("group").label(crate::performance::LABEL)
+        // Below the tab strip so the header toolbar stays reachable.
+        .absolute(right - width - inset, HEADER_H + TAB_H + inset)
+        .w(width)
+        .padding(inset)
+        .gap(3.0)
+        .radius(12.0)
+        .fill(t.card())
+        .border(1.0, t.hairline())
+        .child(header);
+    panel = if s.reduced_motion() {
+        panel.transition(Transition::none())
+    } else {
+        panel.transition(Transition::opacity())
+            .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+            .transition_opacity_motion(theme::SPRING_ANIM, theme::LEAVE)
+    };
+    for (label, value) in lines {
+        panel = panel.child(row().key(label).w_full().center_y().justify_between().gap(12.0)
+            .child(text(label).font(theme::small()).color(t.text_2).min_w(0.0).truncate())
+            .child(text(value).key("value").font(theme::mono_small()).color(t.text).min_w(0.0).truncate()));
     }
     panel
+}
+
+fn frame_sparkline(frame: &crate::frames::Snapshot, t: &Theme) -> Option<El> {
+    let intervals = &frame.intervals_ms;
+    if intervals.len() < 2 { return None; }
+    let buckets = intervals.chunks(intervals.len().div_ceil(32));
+    let last = (buckets.len() - 1) as f64;
+    let width = 70.0;
+    let height = 18.0;
+    let budget = frame.refresh_hz.map_or(1000.0 / 60.0, |hz| 1000.0 / hz);
+    let top = frame.max_ms.max(budget * 1.5);
+    let mut path = String::new();
+    for (i, bucket) in buckets.enumerate() {
+        use std::fmt::Write as _;
+        // Keep spikes visible when many frames share one pixel-wide sample.
+        let peak = bucket.iter().copied().fold(0.0, f64::max);
+        let x = 1.0 + (width - 2.0) * i as f64 / last;
+        let y = height - 1.0 - (height - 2.0) * peak / top;
+        let command = if i == 0 { 'M' } else { 'L' };
+        let _ = write!(path, "{command}{x:.2} {y:.2}");
+    }
+    let path = Path::from_svg(&path);
+    let shape = Shape::new().view_box(width as f32, height as f32).stroke_path(&path, 1.4, LineCap::Round, t.accent);
+    Some(el().key("performance-sparkline").role("img").label("Frame times over two seconds")
+        .size(width as f32, height as f32).shape(shape))
 }
 
 #[cfg(test)]

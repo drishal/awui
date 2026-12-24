@@ -219,7 +219,7 @@ impl TabLifecycle {
         }
     }
     pub fn drain(&mut self, foreground: Option<&str>) -> bool {
-                let changed = self.readers.iter_mut().filter(|(native, _)| foreground != Some(native.as_str())).fold(false, |updated, (_, reader)| reader.drain() || updated);
+                let changed = self.readers.iter_mut().filter(|(native, _)| foreground != Some(native.as_str())).fold(false, |updated, (_, reader)| crate::performance::drain(reader) || updated);
                 self.rekey_readers();
                 changed
     }

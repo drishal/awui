@@ -97,11 +97,17 @@ impl Session {
 
     /// Apply what arrived since the last frame; true when the record changed.
     pub fn drain(&mut self) -> bool {
+        self.drain_observed(|_| {})
+    }
+
+    /// Inspect each message from the transport before folding it into the chat record.
+    pub fn drain_observed(&mut self, mut observe: impl FnMut(&StreamEvent)) -> bool {
         // A recorded fixture's synthetic stream is not a live chat's connection. Its source is
         // inert by contract; draining its endpoint error would manufacture an Offline transcript.
         if self.recorded { return false; }
         let mut changed = false;
         while let Ok(event) = self.rx.try_recv() {
+            observe(&event);
             match event {
                 StreamEvent::Snapshot { snapshot, .. } => {
                     self.live = true;

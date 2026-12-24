@@ -36,6 +36,9 @@ awui-link = { path = "../awui-link" }
 # Single instance, the in-process server and notifications: the desktop shell's services, toolkit-free.
 awui-desktop = { path = "../awui-desktop" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.28", features = ["feature"] }
+
 # Cargo does not inherit [patch.crates-io] from a git dependency, so Rune's patched
 # platform and GPU crates stay at the direct dependencies' revision.
 [patch.crates-io]
