@@ -27,3 +27,27 @@ describe("sidebar placement", () => {
     expect(placementKey([row({})], "running", "idle", 123)).not.toBe(placementKey([row({})], "needs", "idle", 123));
   });
 });
+
+describe("placement clock", () => {
+  const midnight = new Date(2026, 5, 10, 0, 0, 0, 0).getTime();
+  const minute = 60_000;
+
+  it("does not change the key on a minute tick without a placement boundary", () => {
+    const rows = [row({ updatedAt: new Date(midnight + 10 * 3_600_000).toISOString() })];
+    expect(placementKey(rows, null, null, midnight + 12 * 3_600_000)).toBe(placementKey(rows, null, null, midnight + 12 * 3_600_000 + minute));
+  });
+
+  it("changes the key when a snooze ends at its moment", () => {
+    const end = midnight + 12 * 3_600_000 + 30_000;
+    const rows = [row({ snoozedUntil: end })];
+    expect(placementKey(rows, null, null, end - 1000)).not.toBe(placementKey(rows, null, null, end));
+  });
+
+  it("changes the key when a quiet session turns sleeping and at midnight", () => {
+    const at = midnight + 3 * 3_600_000;
+    const rows = [row({ updatedAt: new Date(at).toISOString() })];
+    const SLEEP = 24 * 3_600_000;
+    expect(placementKey(rows, null, null, at + SLEEP - 1000)).not.toBe(placementKey(rows, null, null, at + SLEEP));
+    expect(placementKey(rows, null, null, midnight + 86_399_000)).not.toBe(placementKey(rows, null, null, midnight + 86_400_000));
+  });
+});

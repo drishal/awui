@@ -11,6 +11,18 @@ import { startAlignedTimer } from "./aligned-clock.js";
 /** How often the session list refreshes while a herdr pane reports work. */
 const HERDR_POLL_MS = 3000;
 
+/** The fields a settle refresh reads for a chat; a tab switch to a chat whose values are unchanged refreshes nothing. */
+export function settleKeyOf(chat: { chatId: string; status: string; title: string; sessionId: string | null } | null): string {
+  return chat ? `${chat.chatId}:${chat.status === "idle" ? "idle" : "busy"}:${chat.title}:${chat.sessionId}` : "";
+}
+
+/** Whether this chat's settle key changed since the last refresh it caused; records the new key when it did. */
+export function settleChanged(seen: Map<string, string>, chatId: string, key: string): boolean {
+  if (!key || seen.get(chatId) === key) return false;
+  seen.set(chatId, key);
+  return true;
+}
+
 /** The App shares one event stream: its callback ref updates this overview and useRooms' summary list. */
 export function useSessions({ boot, workspace, chat }: { boot: Bootstrap | null; workspace: WorkspaceInfo | null; chat: ChatState | null }) {
   const [overview, setOverview] = useState<SessionsOverview>({ workspaces: [], sessions: [], errors: [] });
@@ -52,17 +64,20 @@ export function useSessions({ boot, workspace, chat }: { boot: Bootstrap | null;
     void refreshSessions();
   }, [refreshSessions]);
 
-  // Refresh the list when a run settles or the title changes.
-  const settleKey = chat ? `${chat.chatId}:${chat.status === "idle" ? "idle" : "busy"}:${chat.title}:${chat.sessionId}` : "";
+  // Refresh the list when a run settles or the title changes. A tab switch back to a chat whose own
+  // values did not move refreshes nothing: the map remembers the last key each chat already triggered.
+  const settled = useRef(new Map<string, string>());
+  const settleKey = settleKeyOf(chat);
+  const settleChat = chat?.chatId ?? "";
   const refreshTimer = useRef<number | null>(null);
   useEffect(() => {
-    if (!settleKey) return;
+    if (!settleKey || !settleChanged(settled.current, settleChat, settleKey)) return;
     if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
     refreshTimer.current = window.setTimeout(() => void refreshSessions(), 600);
     return () => {
       if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
     };
-  }, [settleKey, refreshSessions]);
+  }, [settleKey, settleChat, refreshSessions]);
 
   // The overview stream carries awui's own chats, not herdr's panes: poll while
   // one is working so its sidebar mark follows what herdr reports.
