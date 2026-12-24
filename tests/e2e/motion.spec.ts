@@ -1,7 +1,7 @@
 // Gentle motion: a turn that arrives live rises in (a loaded history does not),
 // and none of it runs when the system asks for reduced motion.
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { newChat, openContext, openIsland, send, sendAndWait, signInAndOpen } from "./helpers.js";
+import { newChat, openContext, openIsland, send, sendAndWait, signInAndOpen, slowMotion } from "./helpers.js";
 
 const animation = (el: Locator) => el.evaluate((node) => ({ name: getComputedStyle(node).animationName, duration: getComputedStyle(node).animationDuration }));
 
@@ -149,7 +149,8 @@ const surfaceFrames = (page: Page, button: string, surface: string) =>
       const frames: (number | null)[] = [read()];
       target.click();
       const start = performance.now();
-      while (performance.now() - start < 500) {
+      // Half a second, then on until it has landed or left (a slowed or busy page takes longer).
+      for (let at = 0; at < 500 || (at < 6_000 && ![1, null].includes(frames.at(-1) ?? null)); at = performance.now() - start) {
         await new Promise((r) => requestAnimationFrame(r));
         frames.push(read());
       }
@@ -165,6 +166,7 @@ test("every surface the chat header opens arrives and leaves with motion, and cu
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "a chat for the header's surfaces");
+  await slowMotion(page);
   const head = ".chat-header .head-actions";
   const surfaces = [
     // usePane animates the outer slot, whose child DocumentReader keeps its own opacity at 1.

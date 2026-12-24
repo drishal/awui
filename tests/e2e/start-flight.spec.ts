@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { sendAndWait, signInAndOpen } from "./helpers.js";
+import { sendAndWait, signInAndOpen, slowMotion } from "./helpers.js";
 
 /**
  * The start card's flights (morph.ts): the composer card keeps one identity between the dock and
@@ -12,15 +12,18 @@ interface FlightSamples {
   card: number[];
   bubble: number[];
   answer: number[];
+  /** Frames in a row in which nothing sampled moved. */
+  still: number;
 }
 
 /** Record the card's, the sent prompt's and the answer's painted tops every frame until stopped. */
 async function installSampler(page: Page, bubbleText: string): Promise<void> {
   await page.evaluate((text) => {
     const w = window as unknown as { __flight: FlightSamples | null; __flightOn: boolean };
-    w.__flight = { card: [], bubble: [], answer: [] };
+    w.__flight = { card: [], bubble: [], answer: [], still: 0 };
     w.__flightOn = true;
     const top = (el: Element | null) => (el ? el.getBoundingClientRect().top : null);
+    let last = "";
     const grab = () => {
       if (!w.__flightOn) return;
       const out = w.__flight as FlightSamples;
@@ -32,6 +35,9 @@ async function installSampler(page: Page, bubbleText: string): Promise<void> {
       const answers = document.querySelectorAll('[data-testid="answer"]');
       const answerTop = top(answers.length ? (answers[answers.length - 1] ?? null) : null);
       if (answerTop !== null) out.answer.push(answerTop);
+      const now = [cardTop, bubbleTop, answerTop].map((y) => (y === null ? "" : y.toFixed(1))).join();
+      out.still = now === last ? out.still + 1 : 0;
+      last = now;
       requestAnimationFrame(grab);
     };
     requestAnimationFrame(grab);
@@ -39,6 +45,8 @@ async function installSampler(page: Page, bubbleText: string): Promise<void> {
 }
 
 async function readSampler(page: Page): Promise<FlightSamples> {
+  // The flights are over once nothing sampled has moved for thirty frames (slowed ones, or a busy machine, take longer).
+  await page.waitForFunction(() => (window as unknown as { __flight: FlightSamples }).__flight.still > 30);
   return page.evaluate(() => {
     const w = window as unknown as { __flight: FlightSamples; __flightOn: boolean };
     w.__flightOn = false;
@@ -63,6 +71,7 @@ async function startWithChat(page: Page, prompt: string): Promise<{ dockTop: num
 
 test("a new tab flies the dock card up to the start slot", async ({ page }) => {
   const { dockTop } = await startWithChat(page, "Flight probe one");
+  await slowMotion(page);
   await installSampler(page, "Flight probe one");
   await page.getByRole("button", { name: "New chat in a new tab" }).click();
   await expect(page.getByRole("heading", { name: /^What should / })).toBeVisible();
@@ -82,6 +91,7 @@ test("returning to an open tab flies the card back down into the dock", async ({
   await expect(page.getByRole("heading", { name: /^What should / })).toBeVisible();
   await page.waitForTimeout(900);
   const startTop = await topOf(page.locator(".composer-card"));
+  await slowMotion(page);
   await installSampler(page, "Flight probe two");
   await page.getByRole("tab", { name: /Flight probe two/ }).click();
   await page.waitForTimeout(1200);
@@ -100,6 +110,7 @@ test("the first send drops the card, lifts the prompt into its bubble and rises 
   await page.getByRole("textbox", { name: "Message" }).fill(text);
   await page.waitForTimeout(300);
   const startTop = await topOf(page.locator(".composer-card"));
+  await slowMotion(page);
   await installSampler(page, text);
   await page.getByRole("button", { name: "Send", exact: true }).click();
   const turn = page.getByTestId("turn").last();
