@@ -520,7 +520,6 @@ impl App {
     pub fn recompute(&mut self, force: bool) {
         let mut changed = force | self.images.drain();
         let mut background = false;
-        self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)));
         let mut settled = Vec::new();
         for live in self.live.values_mut() {
             let was_working = live.session.value.get("status").and_then(serde_json::Value::as_str).is_some_and(|status| matches!(status, "starting" | "running" | "stopping" | "compacting"));
@@ -535,7 +534,11 @@ impl App {
             changed |= session.drain();
             if !session.note.is_empty() { note = Some(session.note.clone()); }
         }
-        if changed { self.folded = self.session.as_ref().map(|session| fold(&session.value)); self.dirty = true; }
+        if changed {
+            self.folded = self.session.as_ref().map(|session| fold(&session.value));
+            self.dirty = true;
+            self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)));
+        }
         // Another tab's chat streaming changes the tab row, never this chat's fold.
         if changed || background { crate::delegated::refresh(self); self.dirty = true; }
         if let Some(note) = note { if self.notice != note { self.notice = note; self.dirty = true; } }
