@@ -21,6 +21,7 @@ pub(crate) mod terms;
 pub mod remote_chats;
 pub mod remote_host;
 pub(crate) mod remote_terms;
+pub(crate) mod wire_seed;
 pub mod sessions_merge;
 mod nearby;
 

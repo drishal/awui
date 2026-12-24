@@ -1,0 +1,48 @@
+{
+  "harnessId": "fake",
+  "workspaceId": "awui",
+  "workspacePath": "/work/awui",
+  "prompt": "carry on",
+  "model": null,
+  "thinkingLevel": null,
+  "permissionMode": null,
+  "readOnly": false,
+  "clientRequestId": "open-seed-1",
+  "continuedUploadId": "upload-1",
+  "continuationId": "ho_0123456789abcdef",
+  "seed": {
+    "from": "Fake",
+    "project": "awui",
+    "title": "Fix the parser",
+    "todos": [
+      {
+        "text": "Ship it",
+        "status": "in_progress"
+      }
+    ],
+    "count": 1,
+    "turns": [
+      {
+        "prompt": "Fix the parser",
+        "steps": [
+          {
+            "kind": "text",
+            "text": "Done"
+          },
+          {
+            "kind": "steer",
+            "text": "Also test"
+          },
+          {
+            "kind": "tool",
+            "name": "edit",
+            "summary": "src/lib.rs",
+            "output": "ok",
+            "diff": "+line",
+            "status": "failed"
+          }
+        ]
+      }
+    ]
+  }
+}

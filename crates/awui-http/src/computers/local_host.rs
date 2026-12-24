@@ -803,10 +803,30 @@ impl LocalHost for LocalComputerHost {
             if workspace.id!=request.workspace_id{return Err(refusal(ErrorCode::InvalidParams,"workspaceId does not name the granted folder"));}
             if let Some(continued)=continued.as_deref() && folder!=continued{return Err(refusal(ErrorCode::Forbidden,"The continued worktree is not in the granted folders"));}
             if request.read_only&&!adapter.capabilities().supports_read_only_open{return Err(refusal(ErrorCode::Unsupported,"This harness cannot open read-only"));}
+            if let Some(seed)=request.seed.as_ref() { seed.validate()?; }
             if let Some(prompt)=request.prompt.as_deref() {bounded_required(prompt,MAX_BRIEF_CHARS,"prompt")?;}
             self.require_permission_mode(request.permission_mode.as_deref())?;
-            let mut options=adapter.open_options(&folder);options.read_only=request.read_only;
-            let chat=self.state.chats().create_with_options(adapter.as_ref(),workspace,None,Vec::new(),Some(options));
+            let seed=request.seed.as_ref().map(|wire|(wire, super::wire_seed::into_seed(wire)));
+            let native=match &seed {
+                Some((_, seed)) if !seed.is_empty() && adapter.capabilities().supports_handoff =>
+                    Some(adapter.seed_session(Path::new(&folder), seed).map_err(|error|refusal(ErrorCode::InternalError,format!("{} could not start a session from this transcript: {error}", adapter.display_name())))?),
+                _ => None,
+            };
+            let record=match &seed {
+                Some((wire, seed)) if native.is_none() && !seed.is_empty() => {
+                    let (text, images)=awui_harness::handoff::record_prompt(seed, &wire.from, &wire.project, request.prompt.as_deref());
+                    if text.chars().count()>awui_harness::handoff::MAX_MESSAGE_CHARS { return Err(refusal(ErrorCode::Limit,"The handoff record exceeds the message limit")); }
+                    Some((text, images))
+                },
+                _ => None,
+            };
+            let chat=if let Some(native)=native.as_deref() {
+                self.state.chats().create_seeded(adapter.as_ref(), workspace, native, request.read_only)
+            } else {
+                let mut options=adapter.open_options(&folder);options.read_only=request.read_only;
+                self.state.chats().create_with_options(adapter.as_ref(), workspace, None, Vec::new(), Some(options))
+            };
+            if let Some((_, seed))=seed.as_ref() && adapter.capabilities().supports_rename && let Some(title)=seed.title.clone() { let _=chat.rename(&title); }
             let mut patch=serde_json::Map::new();
             for (field,entry) in [("model",request.model.clone()),("thinkingLevel",request.thinking_level.clone()),("permissionMode",request.permission_mode.clone())] {if let Some(value)=entry{patch.insert(field.into(),json!(value));}}
             if !patch.is_empty() {chat.set_config(&Value::Object(patch)).map_err(|(_,code)|refusal(ErrorCode::InvalidParams,code))?;}
@@ -816,7 +836,8 @@ impl LocalHost for LocalComputerHost {
                 if continued.is_some() { lineage["continuedWorktree"]=json!(request.workspace_path.clone());lineage["continuationId"]=json!(request.continuation_id.clone()); }
                 chat.set_lineage(lineage);
             }
-            if let Some(prompt)=request.prompt.as_deref() {chat.send_mode(prompt,"normal").await.map_err(command_error_short)?;}
+            if let Some((text,images))=record { chat.send_with_images(&text,images); }
+            else if let Some(prompt)=request.prompt.as_deref() {chat.send_mode(prompt,"normal").await.map_err(command_error_short)?;}
             let attached=self.attach_stream(SessionAttachRequest{session_id:chat.session_id().ok_or_else(||refusal(ErrorCode::Conflict,"The harness has not assigned a session yet"))?,after_seq:None,stream:None}).await?;
             let response=SessionOpenResponse{chat_id:chat.chat_id.clone(),session_id:chat.session_id(),isolated:None,attach:attached.response};
             if !key.is_empty()&&!caller.is_empty() {
@@ -1045,7 +1066,7 @@ impl LocalHost for LocalComputerHost {
             }
             let folders = self.folders();
             let folders = folders.into_iter().map(workspace_link).collect();
-            Ok(LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into(),"tasks".into()], version: self.state.version().to_string(), name: self.name.as_ref().clone(), capabilities: self.grant.capabilities().to_vec(), folders, harnesses: self.harnesses(), roles: self.roles(), running, asking })
+            Ok(LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into(),"tasks".into(),SEED_FEATURE.into()], version: self.state.version().to_string(), name: self.name.as_ref().clone(), capabilities: self.grant.capabilities().to_vec(), folders, harnesses: self.harnesses(), roles: self.roles(), running, asking })
         })
     }
 

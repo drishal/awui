@@ -27,6 +27,10 @@ pub const MAX_HANDOFF_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_TERM_INPUT_BYTES: usize = 64 * 1024;
 pub const MAX_TERMINALS_PER_COMPUTER: usize = 4;
 pub const MAX_PROJECT_REMOTE_URLS: usize = 4;
+/// The most bytes a whole chat seed may take on the wire, leaving room for the rest of a session.open inside one 1 MiB frame.
+pub const MAX_SEED_BYTES: usize = 640 * 1024;
+/// Feature string a target advertises when session.open may carry a whole chat seed.
+pub const SEED_FEATURE: &str = "handoff.seed";
 pub const MAX_PROJECT_CANDIDATES: usize = 8;
 
 /// Counts characters rather than UTF-8 bytes because the wire bounds are specified in characters.
@@ -727,6 +731,61 @@ pub enum InteractionAnswer {
     Cancel,
 }
 
+/// One step of a turn as Continue on carries it: what the agent said, a note that steered it, or a tool call's record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SeedStep {
+    Text { text: String, #[serde(default, skip_serializing_if = "String::is_empty")] thinking: String },
+    Steer { text: String },
+    Tool { name: String, summary: String, #[serde(default, skip_serializing_if = "String::is_empty")] output: String, #[serde(default, skip_serializing_if = "String::is_empty")] diff: String, #[serde(default, skip_serializing_if = "Option::is_none")] status: Option<String> },
+}
+
+/// One prompt turn of a whole chat seed: the prompt, its attached pictures, and the steps it ran.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeedTurn {
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<SeedStep>,
+}
+
+/// A whole chat offered by Continue on: the target seeds it natively where its harness stores turns, else sends the numbered record.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WholeSeed {
+    /// The source harness's display name and project name, for the record's opening frame.
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub turns: Vec<SeedTurn>,
+}
+
+impl WholeSeed {
+    pub fn is_empty(&self) -> bool { self.turns.is_empty() }
+    /// The seed's encoded JSON size, which the frame bound is measured in.
+    pub fn encoded_bytes(&self) -> usize { serde_json::to_vec(self).map_or(usize::MAX, |bytes| bytes.len()) }
+    /// Re-checks the wire seed's shape and size on arrival, before a target creates any chat or session file.
+    pub fn validate(&self) -> Result<(), LinkError> {
+        if self.count != self.turns.len() { return Err(LinkError::new(ErrorCode::InvalidParams, "seed.count must equal its number of turns")); }
+        if !chars_bounded(&self.from, MAX_TITLE_CHARS) || !chars_bounded(&self.project, MAX_TITLE_CHARS) { return Err(LinkError::new(ErrorCode::InvalidParams, "seed.from and seed.project must be short names")); }
+        if self.title.as_deref().is_some_and(|title| !valid_title(title)) { return Err(LinkError::new(ErrorCode::InvalidParams, "seed.title is too long")); }
+        if self.encoded_bytes() > MAX_SEED_BYTES { return Err(LinkError::new(ErrorCode::Limit, "The seed exceeds its link size bound")); }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionOpenRequest {
@@ -746,6 +805,9 @@ pub struct SessionOpenRequest {
     /// The target's continuation id, recorded for a later ref-only Bring changes back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation_id: Option<String>,
+    /// The whole chat when this is Continue on and the target advertises SEED_FEATURE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<WholeSeed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

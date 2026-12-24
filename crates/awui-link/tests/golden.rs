@@ -110,7 +110,7 @@ fn every_v1_method_has_a_request_and_response_golden() {
     cases!(task_cancel, TaskCancelRequest { remote_task_id: "task-1".into() }, EmptyResponse {});
     cases!(task_decision, TaskDecisionRequest { remote_task_id: "task-1".into(), decision: decision() }, TaskDecisionResponse { decision_id: "approach".into(), answer: decision_answer(), outcome: Some("keep".into()), denial_reason: None });
     cases!(task_decision_answer, TaskDecisionAnswerRequest { remote_task_id: "task-1".into(), decision_id: "approach".into(), answer: decision_answer(), outcome: Some("keep".into()), denial_reason: None }, EmptyResponse {});
-    cases!(session_open, SessionOpenRequest { harness_id: "fake".into(), workspace_id: "awui".into(), workspace_path: "/work/awui".into(), prompt: Some("Fix the parser".into()), model: Some("fake/test".into()), thinking_level: Some("high".into()), permission_mode: Some("auto-edit".into()), read_only: false, client_request_id: Some("open-1".into()), continued_upload_id: None, continuation_id: None }, SessionOpenResponse { chat_id: "desk-chat-1".into(), session_id: Some("fake:one".into()), isolated: None, attach: attach() });
+    cases!(session_open, SessionOpenRequest { harness_id: "fake".into(), workspace_id: "awui".into(), workspace_path: "/work/awui".into(), prompt: Some("Fix the parser".into()), model: Some("fake/test".into()), thinking_level: Some("high".into()), permission_mode: Some("auto-edit".into()), read_only: false, client_request_id: Some("open-1".into()), continued_upload_id: None, continuation_id: None, seed: None }, SessionOpenResponse { chat_id: "desk-chat-1".into(), session_id: Some("fake:one".into()), isolated: None, attach: attach() });
     cases!(session_command, SessionCommandRequest { remote_chat_id: "desk-chat-1".into(), command: SessionCommand::Answer { request_id: "approval-1".into(), answer: InteractionAnswer::Confirm { confirmed: true }, denial_reason: None }, idempotency_key: "command-1".into() }, AnswerAccepted { outcome: json!("answered") });
     cases!(session_upload, SessionUploadRequest { remote_chat_id: "desk-chat-1".into(), name: "screen.png".into(), mime: "image/png".into(), bytes: "AAEC".into(), upload_id: "upload-1".into(), index: 0, total_bytes: 3, last_chunk: true }, SessionUploadResponse { id: "image-1".into(), mime_type: "image/png".into() });
     cases!(fs_stat, FsPathRequest { path: "/work/awui/src/lib.rs".into() }, FsStatResponse { kind: FsEntryType::File, size: 4, mtime_ms: 1_700_000_000_000, mode: 0o100644 });
@@ -138,6 +138,45 @@ fn every_v1_method_has_a_request_and_response_golden() {
         [format!("{name}-request.json"), format!("{name}-response.json")]
     }).collect::<std::collections::BTreeSet<_>>();
     assert_eq!(names, expected, "fixture directory must have exactly one request and response for every method");
+}
+
+/// The whole-chat seed is optional and additive: a session_open without it still decodes exactly as before.
+#[test]
+fn session_open_accepts_and_emits_the_whole_seed() {
+    let old: SessionOpenRequest = serde_json::from_value(json!({"harnessId":"fake","workspaceId":"awui","workspacePath":"/work/awui","prompt":"Fix the parser","model":null,"thinkingLevel":null,"permissionMode":null,"readOnly":false,"clientRequestId":"open-1"})).unwrap();
+    assert_eq!(old.seed, None);
+    assert!(!serde_json::to_value(&old).unwrap().as_object().unwrap().contains_key("seed"), "an absent seed adds no field");
+    let seed = WholeSeed {
+        from: "Fake".into(), project: "awui".into(), title: Some("Fix the parser".into()), todos: vec![json!({"text":"Ship it","status":"in_progress"})], summary: None, count: 1,
+        turns: vec![SeedTurn { prompt: "Fix the parser".into(), images: vec![json!({"id":"img-1","mimeType":"image/png"})], steps: vec![SeedStep::Text { text: "Done".into(), thinking: "Thought".into() }, SeedStep::Steer { text: "Also test".into() }, SeedStep::Tool { name: "edit".into(), summary: "src/lib.rs".into(), output: "ok".into(), diff: "+line".into(), status: Some("failed".into()) }] }],
+    };
+    let request = SessionOpenRequest { seed: Some(seed.clone()), ..old };
+    let value = serde_json::to_value(&request).unwrap();
+    assert_eq!(value["seed"], serde_json::to_value(&seed).unwrap());
+    assert_eq!(serde_json::from_value::<SessionOpenRequest>(value).unwrap(), request);
+    seed.validate().expect("a small seed is valid");
+    let mut broken = seed.clone(); broken.count = 2;
+    assert_eq!(broken.validate().unwrap_err().code, ErrorCode::InvalidParams);
+    let mut huge = seed; huge.turns[0].prompt = "x".repeat(MAX_SEED_BYTES + 1);
+    assert_eq!(huge.validate().unwrap_err().code, ErrorCode::Limit);
+}
+
+/// The same session_open request with a whole-chat seed is held in its own checked-in fixture.
+#[test]
+fn session_open_with_a_whole_seed_has_a_stable_shape() {
+    let request = SessionOpenRequest {
+        harness_id: "fake".into(), workspace_id: "awui".into(), workspace_path: "/work/awui".into(), prompt: Some("carry on".into()), model: None, thinking_level: None, permission_mode: None, read_only: false, client_request_id: Some("open-seed-1".into()),
+        continued_upload_id: Some("upload-1".into()), continuation_id: Some("ho_0123456789abcdef".into()),
+        seed: Some(WholeSeed {
+            from: "Fake".into(), project: "awui".into(), title: Some("Fix the parser".into()), todos: vec![json!({"text":"Ship it","status":"in_progress"})], summary: None, count: 1,
+            turns: vec![SeedTurn { prompt: "Fix the parser".into(), images: Vec::new(), steps: vec![SeedStep::Text { text: "Done".into(), thinking: String::new() }, SeedStep::Steer { text: "Also test".into() }, SeedStep::Tool { name: "edit".into(), summary: "src/lib.rs".into(), output: "ok".into(), diff: "+line".into(), status: Some("failed".into()) }] }],
+        }),
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden_seed/session_open-request.json");
+    let stored: Value = serde_json::from_slice(&std::fs::read(&path).expect("the seed fixture is checked in")).unwrap();
+    assert_eq!(stored, serde_json::to_value(&request).unwrap(), "the seed request shape drifted");
+    let decoded: SessionOpenRequest = serde_json::from_value(stored).unwrap();
+    assert_eq!(decoded, request);
 }
 
 #[test]

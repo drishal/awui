@@ -154,6 +154,19 @@ pub fn whole_seed(items: &[Value], title: Option<String>, todos: Vec<Value>, thr
     seed_impl(items, title, todos, through, Some(if recent == last { usize::MAX } else { recent }), running, false, true)
 }
 
+/// Fold the oldest turns after the first into the one-line summary until `fits` accepts the seed,
+/// as `whole_seed` trims past its character budget. The first and latest turns stay word for word.
+pub fn fold_seed(seed: &Seed, mut fits: impl FnMut(&Seed) -> bool) -> Seed {
+    let mut out = seed.clone();
+    while out.turns.len() > 2 && !fits(&out) {
+        let line = one_line(&out.turns[1]);
+        let summary = out.summary.get_or_insert_with(|| "Earlier in this conversation (continued from another harness):".to_string());
+        summary.push('\n');
+        summary.push_str(&line);
+        out.turns.remove(1);
+    }
+    out
+}
 /// The items of one turn of a chat, counted the way a seed counts them (a "/" command is no turn, a note sent while
 /// the agent worked belongs to the turn it steered), for `handoff_read`. Empty when there is no such turn.
 pub fn turn_items(items: &[Value], turn: usize) -> Vec<Value> {
@@ -407,6 +420,12 @@ mod tests {
         assert_eq!(cut.turns[0].prompt, "q1");
         assert_eq!(cut.turns.last().unwrap().prompt, "q30");
         assert!(cut.summary.as_deref().unwrap_or("").contains("q2"));
+
+        let one = whole_seed(&chat(5, 10), None, vec![], None, false, WHOLE_SEED_CHARS);
+        let folded = fold_seed(&one, |candidate| candidate.turns.len() <= 2);
+        assert_eq!(folded.turns.len(), 2);
+        assert_eq!(folded.turns[0].prompt, "q1");assert_eq!(folded.turns[1].prompt, "q5");
+        assert!(folded.summary.as_deref().unwrap_or("").contains("- User: q2"), "{:?}", folded.summary);
 
         let seed = whole_seed(&chat(3, 10), None, vec![], None, false, WHOLE_SEED_CHARS);
         let (text, _) = record_prompt(&seed, "Fake", "proj", None);
