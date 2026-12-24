@@ -2822,6 +2822,15 @@ export interface ServerSettingsValues {
   memoryWebEnabled: boolean;
   /** config.yml's `memory.web.harnesses`: per-harness `auto`, `on`, or `off`; absent harnesses are `auto`. */
   memoryWebHarnesses: Record<string, "auto" | "on" | "off">;
+  /** config.yml's `memory.capture:` block: automatic capture after a settled run. Off by default; it costs money. */
+  memoryCaptureEnabled: boolean;
+  memoryCaptureModel: string;
+  memoryCaptureBaseUrl: string;
+  /** A key is set in config.yml or its environment variable. The value never leaves the server. */
+  memoryCaptureHasKey: boolean;
+  memoryCaptureMaxPerHour: number;
+  /** 0 keeps journal digests forever. */
+  memoryCaptureTtlDays: number;
 }
 
 /**
@@ -3234,7 +3243,6 @@ export const settingsPatchSchema = z
     voiceShortcutMode: z.enum(VOICE_MODES).optional(),
     voiceApiKey: voiceKeySchema.optional(),
     // The memory book (config.yml's `memory:` block): off unless turned on; a blank dir uses pi-book's order.
-    // The memory book (config.yml's `memory:` block): off unless turned on; a blank dir uses pi-book's order.
     memoryEnabled: z.boolean().optional(),
     memoryDir: z.string().trim().max(2048).optional(),
     // The proxied web tools (config.yml's `memory.web:`): off unless turned on; absent entries stay on auto.
@@ -3243,6 +3251,14 @@ export const settingsPatchSchema = z
       .record(z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/), z.enum(["auto", "on", "off"]))
       .refine((table) => Object.keys(table).length <= 64, "at most 64 harness overrides")
       .optional(),
+    // Automatic memory capture (config.yml's `memory.capture:` block). The key is write-only: "" keeps
+    // the stored one and "-" clears it, exactly like the normalizer's keys.
+    memoryCaptureEnabled: z.boolean().optional(),
+    memoryCaptureModel: z.string().trim().max(128).optional(),
+    memoryCaptureBaseUrl: z.string().trim().max(2048).optional(),
+    memoryCaptureApiKey: z.string().max(512).optional(),
+    memoryCaptureMaxPerHour: z.number().int().min(1).max(200).optional(),
+    memoryCaptureTtlDays: z.number().int().min(0).max(3650).optional(),
   })
   .strict();
 export type SettingsPatch = z.infer<typeof settingsPatchSchema>;

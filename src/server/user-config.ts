@@ -231,15 +231,29 @@ const memoryWebSchema = z
     harnesses: memoryWebHarnessSchema.optional(),
   })
   .strict();
+const memoryCaptureSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    model: z.string().trim().max(128).optional(),
+    base_url: z.string().trim().max(2048).optional(),
+    api_key_env: z.string().trim().max(128).optional(),
+    api_key: z.string().max(512).optional(),
+    max_per_hour: z.number().int().min(1).max(200).optional(),
+    ttl_days: z.number().int().min(0).max(3650).optional(),
+  })
+  .strict();
+
 const memorySchema = z
   .object({
     enabled: z.boolean().optional(),
     dir: z.string().trim().max(2048).optional(),
     web: memoryWebSchema.optional(),
+    capture: memoryCaptureSchema.optional(),
   })
   .strict();
 
 export type MemoryFileConfig = z.infer<typeof memorySchema>;
+export type MemoryCaptureFileConfig = z.infer<typeof memoryCaptureSchema>;
 
 /**
  * The labels Claude Code itself uses for `CLAUDE_CODE_ENTRYPOINT`. Claiming one would pass awui off as that
@@ -530,7 +544,7 @@ export function readUserConfig(dir: string | null): { file: string; config: User
   });
   const acpVars = [...(config.harnesses?.acp ?? []), ...(config.harnesses?.instances ?? [])].some((entry) => Object.keys(entry.env ?? {}).length > 0);
   const holdsSecret =
-    Boolean(config.auth?.password || config.voice?.api_key) || harnessVars || acpVars || Boolean(config.normalizer && (config.normalizer.jev_api_key || config.normalizer.command_code_api_key || config.normalizer.cloudflare_api_token));
+    Boolean(config.auth?.password || config.voice?.api_key || config.memory?.capture?.api_key) || harnessVars || acpVars || Boolean(config.normalizer && (config.normalizer.jev_api_key || config.normalizer.command_code_api_key || config.normalizer.cloudflare_api_token));
   if (holdsSecret && (stat.mode & 0o077) !== 0) {
     chmodSync(file, 0o600);
     tightened = true;

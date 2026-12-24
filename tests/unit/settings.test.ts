@@ -100,6 +100,12 @@ describe("settings", () => {
       memoryDir: "",
       memoryWebEnabled: false,
       memoryWebHarnesses: {},
+      memoryCaptureEnabled: false,
+      memoryCaptureModel: "",
+      memoryCaptureBaseUrl: "",
+      memoryCaptureHasKey: false,
+      memoryCaptureMaxPerHour: 30,
+      memoryCaptureTtlDays: 30,
     });
   });
 
