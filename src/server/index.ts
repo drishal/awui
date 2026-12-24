@@ -534,6 +534,7 @@ async function main(): Promise<void> {
     if (settleTimer) clearInterval(settleTimer);
     server.close();
     if (app.locals.prWatchStore) await app.locals.prWatchStore.stop();
+    if (app.locals.webTools) await app.locals.webTools.dispose();
     terminals.shutdown();
     for (const socket of sockets) socket.destroy();
     try {

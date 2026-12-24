@@ -192,6 +192,7 @@ import { makeRequireGrant, InviteStore, invitesFileOf, isGrant, GRANTS, type Gra
 import type { ThemeStore } from "./theme.js";
 import { normalizerSettings, readSettings, savedAcpAgent, savedAcpAgents, savedHarnessPrefs, writeSettings, type Requester, type SettingsContext } from "./settings.js";
 import { BookService } from "./book/service.js";
+import { WebTools } from "./web-tools.js";
 import { titleWithoutMemory, visibleItems } from "./envelope.js";
 import { memoryAppendixBodySchema, memoryAppendixDeleteSchema, memoryChapterQuerySchema, memoryNoteSchema, memoryQuerySchema } from "../shared/protocol.js";
 import { NormalizerService } from "./normalizer/service.js";
@@ -350,6 +351,8 @@ export interface AppDeps {
   normalizer?: NormalizerService;
   /** The memory book service; built over this server's config and state folder when absent. */
   book?: BookService;
+  /** The pi-web-access proxy; built over this server's config and environment when absent. */
+  web?: WebTools;
   /** Herdr's panes, to mark the sessions they run; none when absent (tests that do not ask for it). */
   herdr?: Herdr;
   /** Device hosts (emulators/simulators, device-host.ts); none when absent — the route answers 404. */
@@ -797,6 +800,9 @@ export async function createApp(deps: AppDeps) {
     log,
   });
   manager.memory = book;
+  // The web tools: one lazy pi-web-access MCP child, shared by every chat, proxied through the catalogue.
+  const web = deps.web ?? new WebTools({ config: () => userConfig(), env: process.env, home: deps.home, log });
+  manager.web = web;
   const prWatchesPromise = deps.prWatches ?? Promise.resolve(PrWatches.open(deps.stateDir ?? null, async (watch, report) => {
     const ws = await workspaces.get(watch.workspaceId);
     const nativeId = watch.nativeId.startsWith(`${watch.harnessId}:`) ? watch.nativeId.slice(watch.harnessId.length + 1) : watch.nativeId;
@@ -894,6 +900,7 @@ export async function createApp(deps: AppDeps) {
     saveRoutine: (input) => saveRoutine(input),
     statuses: agentStatuses,
     memory: book,
+    web,
     // A handed-off chat reads where it came from: the source chat while it is open, else its session's file.
     handoffSource: async (caller) => {
       const g = (await handoffGrants).forChat({ chatId: caller.chatId, harnessId: caller.adapter.id, nativeId: caller.nativeId });
@@ -960,6 +967,7 @@ export async function createApp(deps: AppDeps) {
   });
 
   const app = express();
+  app.locals.webTools = web;
   app.disable("x-powered-by");
   app.set("etag", false);
   // The render-doc page serves its own CSP header (see the route below); the global
@@ -1125,7 +1133,7 @@ export async function createApp(deps: AppDeps) {
       // from a starting child has no chat to classify yet and receives the ordinary bridge catalogue.
       // The gateway and both bridges derive their catalogue from the caller's current actual mode.
       const caller = manager.chatForOrchToken(token);
-      const tools = toolsForCaller(false, caller ? callerKind(caller) : "normal", book.enabled());
+      const tools = toolsForCaller(false, caller ? callerKind(caller) : "normal", book.enabled(), web.listed(caller?.adapter.id ?? ""));
       res.json({ tools: tools.map(({ name, description, parameters }) => ({ name, description, parameters })), instructions: ORCH_INSTRUCTIONS });
     } catch (error) {
       if (!orchFailed(res, error)) throw error;
@@ -1215,7 +1223,7 @@ export async function createApp(deps: AppDeps) {
     try {
       const chat = orchMcpCaller(req, isToolCall(req.body));
       const answered = await answerMcp(req.body, {
-        tools: () => toolsForCaller(false, chat ? callerKind(chat) : "normal", book.enabled()),
+        tools: () => toolsForCaller(false, chat ? callerKind(chat) : "normal", book.enabled(), web.listed(chat?.adapter.id ?? "")),
         instructions: ORCH_INSTRUCTIONS,
         prompts: orchestrationSkills,
         call: async (name, args) => {

@@ -230,6 +230,7 @@ export async function makeTestApp(options: {
   manager.render = { baseUrl: `http://127.0.0.1:${port}`, catalogueFile: path.join(stateDir, "render", "tools.json") };
   manager.orchestration = { baseUrl: `http://127.0.0.1:${port}`, enabled: () => orchLimits.enabled, catalogueFile: path.join(stateDir, "orchestration", "tools.json") };
   const close = async () => {
+    await (app.locals.webTools as { dispose?: () => Promise<void> } | undefined)?.dispose?.();
     terminals?.shutdown();
     await boards.shutdown();
     await manager.shutdown();

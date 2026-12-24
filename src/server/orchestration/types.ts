@@ -292,6 +292,8 @@ export const ORCH_DENIAL_CODES = [
   "no_pr",
   "no_watch",
   "no_failure",
+  "web_failed",
+  "web_timeout",
 ] as const;
 export type OrchDenialCode = (typeof ORCH_DENIAL_CODES)[number];
 
