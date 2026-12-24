@@ -93,14 +93,17 @@ pub fn logo_key(workspace_id: &str) -> String {
 /// Ask for the logos of every project whose icon names one, once each. Called while polling: the store
 /// dedupes, and a lost logo stays lost until a new overview arrives with a new mount.
 pub fn request_logos(s: &mut State) {
-    let Some(client) = s.start_client() else { return };
-    let ids: Vec<String> = s
+    let wanted: Vec<String> = s
         .sessions
         .icons
         .iter()
-        .filter_map(|(id, value)| parse_icon(value).filter(|icon| icon.logo == Some(true)).map(|_| id.clone()))
+        .filter(|(id, value)| s.images.state(&logo_key(id)).is_none() && parse_icon(value).is_some_and(|icon| icon.logo == Some(true)))
+        .map(|(id, _)| id.clone())
         .collect();
-    for id in ids {
+    // Asked from every poll, so a client is made only when a logo is still unread.
+    if wanted.is_empty() { return; }
+    let Some(client) = s.start_client() else { return };
+    for id in wanted {
         s.images.request(&logo_key(&id), crate::image_store::Source::ProjectLogo { client: client.clone(), id });
     }
 }
