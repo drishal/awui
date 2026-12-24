@@ -213,6 +213,7 @@ mod room_request_ui;
 mod room_actions_ui;
 mod room_members_ui;
 mod routines_ui;
+mod memory_ui;
 mod rename_ui;
 mod compare_ui;
 mod race_ui;
@@ -938,6 +939,10 @@ struct State {
     bot_rx: Option<std::sync::mpsc::Receiver<team_ui::BotReply>>,
     routines: routines_ui::RoutinesState,
     routine_rx: Option<std::sync::mpsc::Receiver<routines_ui::Reply>>,
+    /// The shared memory book's dialog (`memory_ui.rs`): its one worker channel and serials.
+    memory: memory_ui::MemoryState,
+    /// `/api/memory/status` said the book is on; the palette hides Memory until then.
+    memory_enabled: bool,
     start: start_ui::StartState,
     opening: Option<start_ui::Opening>,
     /// The loading screen over a chat that is still being opened.
@@ -1258,6 +1263,8 @@ impl State {
             bot_rx: None,
             routines: routines_ui::RoutinesState::default(),
             routine_rx: None,
+            memory: memory_ui::MemoryState::default(),
+            memory_enabled: false,
             start: start_ui::StartState::default(),
             opening: None,
             splash: None,
@@ -3891,6 +3898,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     for reply in answers(&mut s.bot_rx, tx) { team_ui::apply_bot_reply(s, reply); changed = true; }
     for reply in answers(&mut s.routine_rx, tx) { routines_ui::apply(s, reply); changed = true; }
     for reply in answers(&mut s.room_rx, tx) { changed |= crate::room_ui::apply(s, reply); }
+    changed |= memory_ui::poll(s, t, tx);
     if s.tray_acts.is_none() && DESKTOP.load(Ordering::Relaxed) {
         s.tray_acts = desktop::TRAY_ACTS.lock().ok().and_then(|mut slot| slot.take());
     }

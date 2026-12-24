@@ -378,6 +378,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if let Some(face) = crate::starter_team_ui::dialog(s, cx.window_size()) { frame = frame.child(face); }
     if s.room_ui.editor.open { frame = frame.child(crate::room_ui::editor_dialog(s,cx.window_size())); }
     if s.routines.open { frame = frame.child(crate::routines_ui::dialog(s, cx.window_size())); }
+    if s.memory.open { frame = frame.child(crate::memory_ui::dialog(s, cx.window_size())); }
     if s.shortcuts_open {
         frame = frame.child(crate::shortcuts_ui::dialog(s, cx.window_size()));
     }
