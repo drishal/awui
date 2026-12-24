@@ -13,6 +13,7 @@ mod request_ui;
 mod composer_images;
 mod composer_keys;
 mod composer_send;
+mod voice_capture;
 mod running_send_menu;
 mod composer_pulse;
 mod sliding_indicator;
