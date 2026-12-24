@@ -124,12 +124,14 @@ impl TabLifecycle {
         true
     }
 
-    pub fn capture(&mut self, session: Session, draft: &str) {
+    pub fn capture(&mut self, mut session: Session, draft: &str) {
             self.rekey_readers();
             let native = canonical(&session);
             if native.is_empty() { return; }
             self.pending_drafts.insert(native.clone(), draft.into());
             self.register(&session);
+            // A background tab keeps its record and cursor but no live SSE thread.
+            session.pause();
             self.readers.insert(native, session);
         }
 
@@ -149,8 +151,11 @@ impl TabLifecycle {
             let at = self.index_of(native)?;
             self.state.active = at as i64;
             let chat_key = self.state.tabs.get(at).and_then(|tab| tab.chat_id.clone());
-            self.readers.remove(native).or_else(|| chat_key.and_then(|key| self.readers.remove(&key)))
-        }
+            let mut session = self.readers.remove(native).or_else(|| chat_key.and_then(|key| self.readers.remove(&key)))?;
+            // Foregrounding resumes the stream from its cursor (a replay, or a fresh snapshot).
+            session.unpause();
+            Some(session)
+    }
 
     pub(crate) fn restore_native(&mut self, base: &str, tab: &Tab, overview: &[ProjectSession]) -> Result<Session, String> {
         let Some(native) = tab.session_id.as_deref() else { return Err("That session has no native identity.".into()) };
@@ -213,8 +218,10 @@ impl TabLifecycle {
     pub fn take_current(&mut self) -> Option<Session> {
             self.rekey_readers();
             let native = self.current_id()?;
-            self.readers.remove(&native)
-        }
+            let mut session = self.readers.remove(&native)?;
+            session.unpause();
+            Some(session)
+    }
     pub fn take_draft(&self, native: &str) -> Option<String> { self.pending_drafts.get(native).cloned() }
     fn rekey_readers(&mut self) {
         let moved: Vec<(String, String)> = self.readers.iter().filter_map(|(key, session)| {
@@ -307,6 +314,9 @@ impl TabLifecycle {
             {
                 continue;
             }
+            // Restored tabs sit in the background: keep the record and cursor, no live stream.
+            let mut session = session;
+            session.pause();
             self.readers.insert(raw.to_string(), session);
         }
         self.state = saved;

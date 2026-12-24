@@ -18,7 +18,11 @@ pub struct Session {
     pub chat_id: String,
     client: Client,
     rx: Receiver<StreamEvent>,
-    _stop: StopHandle,
+    _stop: Option<StopHandle>,
+    /// The stream's replay cursor: a snapshot's event id, then the newest frame id applied.
+    cursor: Option<u64>,
+    /// A background tab stops its SSE thread; its snapshot and cursor stay.
+    paused: bool,
     /// The chat as the server's JSON: `items`, `pending`, `status`, `title`, `queue`, `config`.
     pub value: Value,
     /// Why the stream is not live ("reconnecting in 2s"), for a notice; empty while it is.
@@ -40,12 +44,17 @@ impl Session {
         Self::open_with_stream(base, chat_id, serde_json::to_value(&snapshot).map_err(|e| e.to_string())?)
     }
 
-    /// Existing saved remote history already includes the proxy's live link metadata.
+    /// Existing saved remote history already includes the proxy's live link metadata. The stream resumes
+    /// after the snapshot's own cursor so the server replays only what arrived since it.
     fn open_with_stream(base: &str, chat_id: &str, value: Value) -> Result<Session, String> {
         let client = Client::new(base).map_err(|e| e.to_string())?;
-        let (rx, stop) = spawn_chat_stream(base, chat_id, None);
-        Ok(Session { base: base.to_string(), chat_id: chat_id.to_string(), client, rx, _stop: stop, value, note: String::new(), live: false, recorded: false })
+        let cursor = value.get("lastEventId").and_then(Value::as_u64);
+        let (rx, stop) = spawn_chat_stream(base, chat_id, cursor);
+        Ok(Session { base: base.to_string(), chat_id: chat_id.to_string(), client, rx, _stop: Some(stop), cursor, paused: false, value, note: String::new(), live: false, recorded: false })
     }
+
+    /// The replay cursor of the chat this session holds.
+    pub fn cursor(&self) -> Option<u64> { self.cursor }
 
     /// A new chat on the server's start harness in the first project: what the sidebar's plus does.
     pub fn create(base: &str, workspace_id: &str) -> Result<Session, String> {
@@ -109,15 +118,22 @@ impl Session {
         while let Ok(event) = self.rx.try_recv() {
             observe(&event);
             match event {
-                StreamEvent::Snapshot { snapshot, .. } => {
+                StreamEvent::Snapshot { id, snapshot } => {
                     self.live = true;
+                    // The snapshot is the server's coherent cursor: resume after it.
+                    self.cursor = Some(snapshot.last_event_id);
+                    let _ = id;
                     changed |= apply_snapshot(&mut self.value, &snapshot);
                 }
-                StreamEvent::Event { event, .. } if matches!(&*event, ChatEvent::Other(other) if other.get("type").and_then(Value::as_str) == Some("computer_status")) => {
+                StreamEvent::Event { id, event } if matches!(&*event, ChatEvent::Other(other) if other.get("type").and_then(Value::as_str) == Some("computer_status")) => {
                     let ChatEvent::Other(other) = &*event else { unreachable!() };
+                    if let Some(id) = id { self.cursor = Some(self.cursor.map_or(id, |current| current.max(id))); }
                     changed |= link_lost(&mut self.value, &other);
                 }
-                StreamEvent::Event { event, .. } => changed |= apply(&mut self.value, &event),
+                StreamEvent::Event { id, event } => {
+                    if let Some(id) = id { self.cursor = Some(self.cursor.map_or(id, |current| current.max(id))); }
+                    changed |= apply(&mut self.value, &event);
+                }
                 StreamEvent::Connected { .. } => { self.live = true; self.note.clear() }
                 StreamEvent::Reconnecting { delay } => { self.live = false; self.note = format!("reconnecting in {}s", delay.as_secs().max(1)) }
                 StreamEvent::Error(e) => { self.live = false; self.note = e.to_string() }
@@ -126,6 +142,31 @@ impl Session {
         }
         changed
     }
+
+    /// Stop a background tab's SSE thread, keeping its snapshot and cursor. A paused session
+    /// resumes from its cursor when it returns to the foreground (a replay, or a fresh snapshot
+    /// when the cursor left the server's replay window).
+    pub fn pause(&mut self) {
+        if self.recorded || self.paused { return; }
+        self.paused = true;
+        self._stop = None;
+        self.live = false;
+        self.note.clear();
+    }
+
+    /// Whether this session's stream is paused while it sits in a background tab.
+    pub fn is_paused(&self) -> bool { self.paused }
+
+    /// Resume a paused session's stream from its last applied cursor; true when it was paused.
+    pub fn unpause(&mut self) -> bool {
+        if !self.paused || self.recorded { return false; }
+        self.paused = false;
+        let (rx, stop) = spawn_chat_stream(&self.base, &self.chat_id, self.cursor);
+        self.rx = rx;
+        self._stop = Some(stop);
+        true
+    }
+
     /// Only the cloneable HTTP handle leaves the UI thread; the live stream does not.
     pub fn file_client(&self) -> Option<(Client, String)> {
         let workspace = self.value.get("workspace").and_then(|w| w.get("id")).and_then(Value::as_str)?.to_string();
@@ -276,7 +317,7 @@ impl Session {
         let client = Client::new(base).expect("test client");
         // No live chat is meant to feed this fixture; the action server follows no SSE transport.
         let (rx, _stop) = spawn_chat_stream("http://127.0.0.1:9", chat_id, None);
-        Session { base: base.into(), chat_id: chat_id.into(), client, rx, _stop, value, note: String::new(), live: false, recorded: true }
+        Session { base: base.into(), chat_id: chat_id.into(), client, rx, _stop: Some(_stop), cursor: None, paused: false, value, note: String::new(), live: false, recorded: true }
     }
 
     /// Whether this session is a fixture record rather than a live open (see `recorded`).
@@ -585,5 +626,60 @@ mod tests {
     fn cancel_dismissal_uses_the_cancel_answer() {
         let bodies = answered(json!({"id":"q1","kind":"input","title":"Name?","createdAt":1}), vec![Answer::Cancel]);
         assert_eq!(bodies[0], r#"{"answer":{"kind":"cancel"}}"#);
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// One SSE reply carrying a snapshot at `last`, then leaving the socket open until dropped.
+    fn serve_once(listener: TcpListener, last: u64, seen: mpsc::Sender<String>) {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut header = [0u8; 4096];
+        let count = socket.read(&mut header).unwrap();
+        seen.send(String::from_utf8_lossy(&header[..count]).to_string()).unwrap();
+        let snapshot = format!("id: {last}\nevent: chat\ndata: {{\"type\":\"snapshot\",\"snapshot\":{{\"chatId\":\"c1\",\"lastEventId\":{last},\"items\":[],\"status\":\"idle\"}}}}\n\n");
+        let body = format!("retry: 2000\n\n{snapshot}");
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}").unwrap();
+        // Hold the connection until the client goes away (the snapshot was already delivered).
+        let mut sink = [0u8; 64];
+        let _ = socket.set_read_timeout(Some(Duration::from_millis(400)));
+        let _ = socket.read(&mut sink);
+    }
+
+    #[test]
+    fn a_session_stream_starts_at_the_snapshot_cursor_and_pauses_its_background_stream() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || serve_once(listener, 7, seen_tx));
+        let mut session = Session::open_with_stream(&format!("http://{address}"), "c1", json!({"lastEventId": 3, "items": [], "status": "idle"})).unwrap();
+        let first = seen_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(first.to_ascii_lowercase().contains("last-event-id: 3"), "the stream resumes after the first read's snapshot: {first}");
+        // The stream's snapshot replaces the cursor with the server's coherent one.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while session.cursor() != Some(7) { assert!(std::time::Instant::now() < deadline, "snapshot never applied"); session.drain(); std::thread::sleep(Duration::from_millis(5)); }
+        worker.join().unwrap();
+
+        // A paused background tab drops its SSE thread but keeps its cursor and value.
+        session.pause();
+        assert!(session.is_paused());
+        assert_eq!(session.cursor(), Some(7), "pausing keeps the replay cursor");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        session.base = format!("http://{address}");
+        session.chat_id = "c1".into();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let worker2 = std::thread::spawn(move || serve_once(listener, 7, seen_tx));
+        assert!(session.unpause(), "a foreground tab resumes its stream");
+        assert!(!session.is_paused());
+        let resumed = seen_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(resumed.to_ascii_lowercase().contains("last-event-id: 7"), "resuming replays from the last applied cursor: {resumed}");
+        worker2.join().unwrap();
     }
 }
