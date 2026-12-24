@@ -253,6 +253,8 @@ interface Draft {
   voiceProvider: VoiceProvider | "";
   voiceEndpoint: string;
   voiceModel: string;
+  voiceSpeakModel: string;
+  voiceSpeakVoice: string;
   voiceWhisperModel: string;
   voiceLanguage: string;
   voiceShortcutMode: VoiceMode;
@@ -310,6 +312,8 @@ function draftOf(v: ServerSettingsValues): Draft {
     voiceProvider: v.voiceProvider ?? "",
     voiceEndpoint: v.voiceEndpoint ?? "",
     voiceModel: v.voiceModel ?? "",
+    voiceSpeakModel: v.voiceSpeakModel ?? "",
+    voiceSpeakVoice: v.voiceSpeakVoice ?? "alloy",
     voiceWhisperModel: v.voiceWhisperModel ?? "",
     voiceLanguage: v.voiceLanguage ?? "auto",
     voiceShortcutMode: v.voiceShortcutMode ?? "hold",
@@ -402,6 +406,8 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (d.voiceProvider !== (v.voiceProvider ?? "")) p.voiceProvider = d.voiceProvider || null;
   if (d.voiceEndpoint.trim() !== (v.voiceEndpoint ?? "")) p.voiceEndpoint = d.voiceEndpoint.trim();
   if (d.voiceModel.trim() !== (v.voiceModel ?? "")) p.voiceModel = d.voiceModel.trim();
+  if (d.voiceSpeakModel.trim() !== (v.voiceSpeakModel ?? "")) p.voiceSpeakModel = d.voiceSpeakModel.trim();
+  if ((d.voiceSpeakVoice.trim() || "alloy") !== (v.voiceSpeakVoice ?? "alloy")) p.voiceSpeakVoice = d.voiceSpeakVoice.trim() || "alloy";
   if (d.voiceWhisperModel.trim() !== (v.voiceWhisperModel ?? "")) p.voiceWhisperModel = d.voiceWhisperModel.trim();
   if ((d.voiceLanguage.trim() || "auto") !== (v.voiceLanguage ?? "auto")) p.voiceLanguage = d.voiceLanguage.trim() || "auto";
   if (d.voiceShortcutMode !== (v.voiceShortcutMode ?? "hold")) p.voiceShortcutMode = d.voiceShortcutMode;
@@ -1281,6 +1287,12 @@ export function SettingsDialog({
                   </FormRow>
                   <FormRow row="voice-model" hidden={!shows("voice", "voice-model")} label="Model" desc="The transcription model name on that endpoint.">
                     <input className="input" aria-label="Voice model" placeholder="whisper-1" value={draft.voiceModel} maxLength={128} disabled={!voiceEditable} onChange={(e) => update({ voiceModel: e.target.value })} />
+                  </FormRow>
+                  <FormRow row="voice-speak-model" hidden={!shows("voice", "voice-speak-model")} label="Read aloud model" desc="Leave empty to turn reading aloud off.">
+                    <input className="input" aria-label="Read aloud model" placeholder="tts-1" value={draft.voiceSpeakModel} maxLength={128} disabled={!voiceEditable} onChange={(e) => update({ voiceSpeakModel: e.target.value })} />
+                  </FormRow>
+                  <FormRow row="voice-speak-voice" hidden={!shows("voice", "voice-speak-voice")} label="Read aloud voice" desc="The voice name on that endpoint.">
+                    <input className="input" aria-label="Read aloud voice" placeholder="alloy" value={draft.voiceSpeakVoice} maxLength={128} disabled={!voiceEditable} onChange={(e) => update({ voiceSpeakVoice: e.target.value })} />
                   </FormRow>
                   <FormRow row="voice-api-key" hidden={!shows("voice", "voice-api-key")} label="API key" desc="Stored in config.yml on the server. Leave blank to keep the key or enter a dash to clear it.">
                     <input className="input" type="password" aria-label="Voice API key" autoComplete="off" placeholder={server?.values.hasVoiceKey ? "Key saved" : "Optional"} value={draft.voiceApiKey} maxLength={512} disabled={!voiceEditable} onChange={(e) => update({ voiceApiKey: e.target.value })} />

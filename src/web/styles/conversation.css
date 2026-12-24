@@ -1870,6 +1870,14 @@
   height: 15px;
 }
 
+/* Read aloud while it plays: the same closed inset ring the header's pressed icons wear, so the stop face reads as
+   the answer's state rather than a hover. */
+.answer-actions .ghost-icon.is-on {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+
 /* The ⋯ list rises from the row (a reply's actions sit at the bottom of a conversation, so a menu below them would
    open over the composer). Same list, same items, as the sidebar's row menus. */
 .answer-menu-list {

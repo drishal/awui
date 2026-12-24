@@ -160,3 +160,68 @@ test("with reduced motion the island is dictation's face at once, and nothing fl
   await page.keyboard.press("Escape");
   await expect(face).toHaveCount(0);
 });
+
+test("reads a finished reply aloud, stops on a second press, and matches Copy reply's geometry", async ({ page, request }) => {
+  const workspace = await request.post(`${fixture.baseURL}/api/workspaces/open`, { data: { path: path.join(fixture.root, "alpha") } });
+  expect(workspace.ok()).toBe(true);
+  const created = await request.post(`${fixture.baseURL}/api/chats`, { data: { harnessId: "fake", workspaceId: (await workspace.json()).id } });
+  expect(created.ok()).toBe(true);
+  const { chatId } = await created.json();
+  // A long reply is split into chunks; one short reply is one request and plays a WAV the fake advances to its end.
+  await request.post(`${fixture.baseURL}/api/chats/${chatId}/messages`, { data: { text: "hello", mode: "normal" } });
+  await page.goto(`${fixture.baseURL}/#chat=${chatId}`);
+  const reply = page.getByTestId("answer").last();
+  await expect(reply.getByRole("button", { name: "Copy reply" })).toBeVisible({ timeout: 20_000 });
+  const read = reply.getByRole("button", { name: "Read aloud", exact: true });
+  await expect(read).toBeVisible();
+  const copy = reply.getByRole("button", { name: "Copy reply", exact: true });
+  const geometry = async (button: typeof read) => button.evaluate((element) => {
+    const { width, height } = element.getBoundingClientRect();
+    const { borderRadius, padding, fontSize } = getComputedStyle(element);
+    return { width, height, borderRadius, padding, fontSize };
+  });
+  expect(await geometry(read)).toEqual(await geometry(copy));
+  const before = fixture.voice!.speechCalls.length;
+  await read.click();
+  const stop = reply.getByRole("button", { name: "Stop reading", exact: true });
+  await expect(stop).toHaveAttribute("aria-pressed", "true");
+
+  await expect.poll(() => fixture.voice!.speechCalls.length).toBeGreaterThan(before + 1);
+  const spoken = fixture.voice!.speechCalls.slice(before).map((call) => call.input).join(" ");
+  expect(spoken).toContain("Echo: hello");
+  expect(spoken).toContain("line 1 with markdown");
+  expect(spoken).not.toContain("**");
+  expect(spoken).not.toContain("- ");
+  const sent = fixture.voice!.speechCalls.at(-1)!;
+  expect(sent.model).toBe("fake-tts");
+  expect(sent.voice).toBe("alloy");
+  expect(sent.response_format).toBe("mp3");
+  // A second press stops the reading at once.
+  await stop.click();
+  await expect(reply.getByRole("button", { name: "Read aloud", exact: true })).toHaveAttribute("aria-pressed", "false");
+  await expect(reply.getByRole("button", { name: "Stop reading", exact: true })).toHaveCount(0);
+  // Sending a prompt stops the reading too.
+  await read.click();
+  await expect(reply.getByRole("button", { name: "Stop reading", exact: true })).toBeVisible();
+
+  await page.getByRole("textbox", { name: "Message" }).fill("next");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(reply.getByRole("button", { name: "Read aloud", exact: true })).toHaveCount(1);
+  await expect(reply.getByRole("button", { name: "Stop reading", exact: true })).toHaveCount(0);
+});
+
+test("hides Read aloud when the server has no speak model", async ({ page, request }) => {
+  const workspace = await request.post(`${fixture.baseURL}/api/workspaces/open`, { data: { path: path.join(fixture.root, "alpha") } });
+  const created = await request.post(`${fixture.baseURL}/api/chats`, { data: { harnessId: "fake", workspaceId: (await workspace.json()).id } });
+  const { chatId } = await created.json();
+  await request.post(`${fixture.baseURL}/api/chats/${chatId}/messages`, { data: { text: "hello", mode: "normal" } });
+  await request.put(`${fixture.baseURL}/api/settings`, { data: { voiceSpeakModel: "" } });
+  try {
+    await page.goto(`${fixture.baseURL}/#chat=${chatId}`);
+    const reply = page.getByTestId("answer").last();
+    await expect(reply.getByRole("button", { name: "Copy reply" })).toBeVisible({ timeout: 20_000 });
+    await expect(reply.getByRole("button", { name: "Read aloud", exact: true })).toHaveCount(0);
+  } finally {
+    await request.put(`${fixture.baseURL}/api/settings`, { data: { voiceSpeakModel: "fake-tts" } });
+  }
+});

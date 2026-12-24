@@ -61,6 +61,7 @@ import type {
 import { broughtBackText, BRING_BACK, BRING_BACK_BUSY, continuedRemoteChat } from "../shared/continue-on.js";
 import { api, ApiError, errorText, idempotencyKey } from "./api.js";
 import { handoffRequestBody, type HandoffOptions } from "../shared/handoff.js";
+import { setReadAloudFailure, setSpeakAvailable, stopReading } from "./read-aloud.js";
 import { checkForNewBuild, rememberBuild, reloadApp, watchForNewBuild } from "./app-update.js";
 import { useBanner } from "./banner.js";
 import { useBootstrap } from "./bootstrap.js";
@@ -713,6 +714,10 @@ export function App() {
   }, [conn]);
   const chatId = chat?.chatId ?? null;
   const chatStatus = chat?.status ?? null;
+  // Another chat, a closed chat, or a room: whatever reply of the old one was still being read stops.
+  useEffect(() => {
+    stopReading();
+  }, [chatId, room.roomId]);
 
   // ---- session tabs ---------------------------------------------------------------------
 
@@ -786,6 +791,14 @@ export function App() {
     voiceShortcutBlocked: settingsOpen || paletteOpen || drawerOpen,
     onVoiceError: (text: string) => toasts.push({ key: "dictation", text, ms: 8000, kind: "warn" }),
   };
+  // Read aloud stays hidden on a server without a speech model, or for a session that may only read.
+  const speakAllowed = boot?.voiceSpeak === true && (boot.grants === null || boot.grants?.includes("chat.write") === true);
+  useEffect(() => setSpeakAvailable(speakAllowed), [speakAllowed]);
+  useEffect(() => {
+    setReadAloudFailure((text) => toasts.push({ key: "read-aloud", text, ms: 8000, kind: "warn" }));
+    return () => setReadAloudFailure(null);
+  }, [toasts.push]);
+  useEffect(() => () => stopReading(), []);
 
   // The server's own machine (pressure.ts): one quiet toast when it runs hot for a while,
   // one when it eases. A single event each, so nothing chatters.
@@ -1372,6 +1385,7 @@ export function App() {
     await loadStartModels(harnessId, workspace, true);
   };
   const startSend = async (text: string, images: PendingImage[]): Promise<boolean> => {
+    stopReading();
     // Two quick presses (a double Enter) must make one chat: the ref guards before state can re-render.
     if (!harnessId || startingRef.current) return false;
     startingRef.current = true;
@@ -2097,6 +2111,7 @@ export function App() {
   // The server skips a notification for a chat or room some tab visibly focuses (src/server/presence.ts).
   usePresenceReporting(Boolean(boot), room.roomId ? null : chatId, room.roomId ?? null);
   const send = async (text: string, mode: SendMode, images: ImageAttachment[] = [], options: { compactFirst?: boolean; attachments?: string[]; idempotencyKey?: string } = {}): Promise<boolean> => {
+    stopReading();
     if (!chat) return false;
     // A side-chat command comes before the send mode, the images, and the attachments: a `/btw` typed
     // while this chat runs must start a side chat, never be steered into this one (B2).
@@ -3125,8 +3140,8 @@ export function App() {
           onToggleNotify={toggleNotify}
           onTestNotify={testNotify}
           onVoiceSaved={() => {
-            void api<Bootstrap>("/api/bootstrap").then(({ voiceMode }) => {
-              setBoot((b) => b ? { ...b, voiceMode } : b);
+            void api<Bootstrap>("/api/bootstrap").then(({ voiceMode, voiceSpeak }) => {
+              setBoot((b) => b ? { ...b, voiceMode, voiceSpeak: voiceSpeak ? true : undefined } : b);
             }).catch(fail);
           }}
           onUiSaved={(ui) => setBoot((b) => (b ? { ...b, ui: { ...b.ui, ...ui } } : b))}

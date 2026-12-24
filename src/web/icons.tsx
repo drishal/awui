@@ -173,6 +173,12 @@ export const IconCopy = (p: IconProps) => (
     <path d="M10.75 5.25V3.75a1.5 1.5 0 00-1.5-1.5h-5a1.5 1.5 0 00-1.5 1.5v5a1.5 1.5 0 001.5 1.5h1.5" />
   </Svg>
 );
+export const IconSpeaker = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M2.75 6.25h2.5L8.25 3.5v9L5.25 9.75h-2.5z" />
+    <path d="M10.75 6a2.75 2.75 0 010 4M12.25 4.25a5 5 0 010 7.5" />
+  </Svg>
+);
 /** Wrapped lines: the second line bends down with an arrowhead onto the third. */
 export const IconWrap = (p: IconProps) => (
   <Svg {...p}>

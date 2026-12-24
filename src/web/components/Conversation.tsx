@@ -6,7 +6,7 @@
 import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BRING_BACK } from "../../shared/continue-on.js";
 import type { AssistantItem, ChatItem, ChatStatus, ImageRef, NoticeAction, NoticeItem, RequestItem, SecondOpinion, ToolCategory, ToolItem, UserItem } from "../../shared/protocol.js";
-import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconClock, IconCopy, IconEdit, IconFile, IconFork, IconImage, IconInfo, IconLink, IconMore, IconRefresh, IconSearch, IconSidebar, IconSpark, IconTool, IconUndo, IconWarning, IconX, RaySpinner, Spinner, ToolIcon } from "../icons.js";
+import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconClock, IconCopy, IconEdit, IconFile, IconFork, IconImage, IconInfo, IconLink, IconMore, IconRefresh, IconSearch, IconSidebar, IconSpark, IconSpeaker, IconStop, IconTool, IconUndo, IconWarning, IconX, RaySpinner, Spinner, ToolIcon } from "../icons.js";
 import { api, errorText } from "../api.js";
 import { promptLink } from "../prompt-link.js";
 import { findOffsets, foldsToOpen, stepMatch } from "../find.js";
@@ -74,6 +74,7 @@ import { IMPLEMENT_TEXT, PlanCard } from "./PlanCard.js";
 import { TurnTiming } from "./TurnTiming.js";
 import { MIN_PROMPTS, watchTurns, sameTurnReading, type TurnReading } from "../turn-spy.js";
 import { isModKey } from "../shortcuts.js";
+import { toggleReading, useReading, useSpeakAvailable } from "../read-aloud.js";
 
 const PIN_DISTANCE_PX = 96;
 /**
@@ -898,6 +899,10 @@ function Answer({
 }) {
 
   const copyTurn = () => navigator.clipboard?.writeText(turnMarkdown?.() ?? "");
+  const readingId = useReading();
+  const canSpeak = useSpeakAvailable();
+  const speaking = canSpeak && readingId === item.id;
+  const toggleSpeak = () => toggleReading(item.id, item.text);
   const [sheet, setSheet] = useState(false);
   const press = useLongPress(() => {
     if (!item.streaming && item.text) setSheet(true);
@@ -906,6 +911,7 @@ function Answer({
   const arrival = useArrival(item.id);
   const sheetActions: SheetAction[] = [
     { label: "Copy", icon: <IconCopy size={16} />, run: () => void navigator.clipboard?.writeText(item.text) },
+    ...(canSpeak ? [{ label: speaking ? "Stop reading" : "Read aloud", icon: speaking ? <IconStop size={16} /> : <IconSpeaker size={16} />, run: toggleSpeak }] : []),
     ...(turnMarkdown ? [{ label: "Copy turn as Markdown", icon: <IconFile size={16} />, run: () => void copyTurn() }] : []),
     // Selecting a passage to quote is fiddly on a phone; this quotes the whole reply.
     { label: "Quote in message", icon: <IconEdit size={16} />, run: () => addToDraft(asQuote(item.text)) },
@@ -943,6 +949,19 @@ function Answer({
       {!item.streaming && item.text ? (
         <div className="answer-actions">
           <CopyButton label="Copy reply" icon={<IconCopy size={14} />} onCopy={() => navigator.clipboard?.writeText(item.text)} />
+          {canSpeak ? (
+            <button
+              type="button"
+              className={`ghost-icon${speaking ? " is-on" : ""}`}
+              aria-label={speaking ? "Stop reading" : "Read aloud"}
+              aria-pressed={speaking}
+              title={speaking ? "Stop reading" : "Read aloud"}
+              onClick={toggleSpeak}
+            >
+              {speaking ? <IconStop size={14} /> : <IconSpeaker size={14} />}
+            </button>
+          ) : null}
+          <span className="visually-hidden" role="status">{speaking ? "Reading aloud" : ""}</span>
           {turnMarkdown ? (
             <CopyButton
               label="Copy turn as Markdown"

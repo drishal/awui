@@ -204,6 +204,17 @@ needs HTTPS or localhost for microphone access. Dictation uses browser
 MediaRecorder and the configured server provider. Browser Web Speech can
 send audio to Google or Apple in Chrome or Safari, so awui does not use it.
 
+## Read aloud
+
+When **Settings → Voice** has an OpenAI-compatible provider, an endpoint, and
+a **Read aloud model**, each finished reply gets a **Read aloud** button beside
+**Copy reply**. Press it to hear the reply; the button becomes **Stop reading**.
+A second press, sending a prompt, or switching chat stops the reading. Code
+blocks are read as the words "code block" and Markdown marks are dropped. Long
+replies are sent in pieces of at most 4000 characters and the next piece is
+fetched while the current one plays. Audio is played from memory and is not
+saved. A phone gets the same action in the reply's long-press sheet.
+
 ## The headless CLI
 
 `awui run` drives the server that is already running, so a script, a cron job, or an editor hook can use the agents without a browser:
