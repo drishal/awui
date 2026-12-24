@@ -442,7 +442,16 @@ fn apply_live_summary(value: &mut Value, chat: &Arc<Chat>) {
 /// A saved session's searchable text, kept under the version (`updatedAt`) it was read at, as the
 /// reference's searcher does: the text is what a search needs, a small part of a parsed transcript.
 #[derive(Default)]
-pub struct SearchTexts(std::sync::Mutex<HashMap<String, SearchText>>);
+pub struct SearchTexts(std::sync::Mutex<HeldTexts>);
+
+/// The kept texts, with their total size and the next insert's number beside them: a cold search stores thousands,
+/// and counting the whole map for each one adds up.
+#[derive(Default)]
+struct HeldTexts {
+    texts: HashMap<String, SearchText>,
+    bytes: usize,
+    next: u64,
+}
 
 #[derive(Clone)]
 struct SearchText {
@@ -458,18 +467,19 @@ const SEARCH_TEXT_SESSIONS: usize = 5000;
 
 impl SearchTexts {
     fn get(&self, id: &str, version: &str) -> Option<SearchText> {
-        self.0.lock().ok()?.get(id).filter(|text| text.version == version).cloned()
+        self.0.lock().ok()?.texts.get(id).filter(|text| text.version == version).cloned()
     }
 
     fn put(&self, id: &str, version: String, entries: Arc<Vec<SearchEntry>>, model: Option<String>) {
         let Ok(mut held) = self.0.lock() else { return };
-        let stored = held.values().map(|text| text.stored + 1).max().unwrap_or(0);
         let size = entries.iter().map(|entry| entry.text.len()).sum();
-        held.insert(id.to_string(), SearchText { version, entries, model, size, stored });
-        let mut total: usize = held.values().map(|text| text.size).sum();
-        while held.len() > 1 && (held.len() > SEARCH_TEXT_SESSIONS || total > SEARCH_TEXT_BYTES) {
-            let Some(oldest) = held.iter().min_by_key(|(_, text)| text.stored).map(|(id, _)| id.clone()) else { break };
-            total -= held.remove(&oldest).map_or(0, |text| text.size);
+        let stored = held.next;
+        held.next += 1;
+        held.bytes += size;
+        if let Some(old) = held.texts.insert(id.to_string(), SearchText { version, entries, model, size, stored }) { held.bytes -= old.size; }
+        while held.texts.len() > 1 && (held.texts.len() > SEARCH_TEXT_SESSIONS || held.bytes > SEARCH_TEXT_BYTES) {
+            let Some(oldest) = held.texts.iter().min_by_key(|(_, text)| text.stored).map(|(id, _)| id.clone()) else { break };
+            if let Some(gone) = held.texts.remove(&oldest) { held.bytes -= gone.size; }
         }
     }
 }
