@@ -134,6 +134,8 @@ pub struct App {
     pub dirty: bool,
     pub last_draw: Instant,
     pub transcript_cache: RefCell<Option<TranscriptCache>>,
+    pub git_rx: Option<std::sync::mpsc::Receiver<(String, Option<awui_view::git_words::GitStatus>)>>,
+    pub rows_rx: Option<std::sync::mpsc::Receiver<Result<SessionsOverview, String>>>,
 }
 
 impl App {
@@ -185,7 +187,7 @@ impl App {
         let rows = crate::sidebar_nav::rows(&overview, &awui_view::session_groups::GroupOptions { current_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), harness_id: overview.sessions.first().map(|session| session.harness_id.clone()), ..Default::default() }, &HashSet::new());
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
         let chat_width = None;
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), transcript_cache: RefCell::new(None) }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), transcript_cache: RefCell::new(None), git_rx: None, rows_rx: None }
     }
 
     pub fn open_work_pane(&mut self, kind: WorkPaneKind) {
@@ -256,19 +258,52 @@ impl App {
         app
     }
 
-    fn refresh_rows(&mut self) -> Result<(), String> {
-        self.overview = self.client.sessions().map_err(|error| error.to_string())?;
-        self.rows = crate::sidebar::rows(self);
-        self.selected = crate::sidebar_nav::selected(&self.rows, self.selected_session.as_deref());
-        self.remember_selection();
-        self.dirty = true;
-        Ok(())
+    /// Start one session-list read on a worker when none is in flight.
+    pub fn refresh_rows(&mut self) {
+        if self.rows_rx.is_some() { return; }
+        let client = self.client.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || { let _ = sender.send(client.sessions().map_err(|error| error.to_string())); });
+        self.rows_rx = Some(receiver);
+    }
+
+    /// Apply the workers' answers on the UI thread. An answer for a chat that is no longer shown is dropped.
+    fn apply_background(&mut self) {
+        if let Some(receiver) = &self.rows_rx {
+            match receiver.try_recv() {
+                Ok(Ok(overview)) => {
+                    self.rows_rx = None;
+                    self.overview = overview;
+                    self.rows = crate::sidebar::rows(self);
+                    self.selected = crate::sidebar_nav::selected(&self.rows, self.selected_session.as_deref());
+                    self.remember_selection();
+                    self.dirty = true;
+                }
+                Ok(Err(error)) => { self.rows_rx = None; if self.notice != error { self.notice = error; self.dirty = true; } }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.rows_rx = None,
+            }
+        }
+        if let Some(receiver) = &self.git_rx {
+            match receiver.try_recv() {
+                Ok((chat_id, status)) => {
+                    self.git_rx = None;
+                    if self.session.as_ref().is_some_and(|session| session.chat_id == chat_id) && self.git != status {
+                        self.git = status;
+                        self.dirty = true;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.git_rx = None,
+            }
+        }
     }
 
     pub fn tick(&mut self) {
         if crate::handoff::tick(self) { self.dirty = true; }
         if crate::voice::tick(self) { self.dirty = true; }
         self.recompute(false);
+        self.apply_background();
         match self.work_pane.take() {
             Some(WorkPane::Review(mut state)) => {
                 if state.last_read.is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(1)) {
@@ -291,7 +326,7 @@ impl App {
         if self.last_list.elapsed() >= Duration::from_secs(4) {
             self.last_list = Instant::now();
             self.refresh_git();
-            if let Err(error) = self.refresh_rows() { self.notice = error; }
+            self.refresh_rows();
         }
     }
 
@@ -829,6 +864,7 @@ impl App {
         let Some(mut live) = self.live.remove(&tab.key) else { self.session = None; self.folded = None; return };
         self.folded = Some(fold(&live.session.value));
         self.invalidate_transcript();
+        self.git_rx = None;
         self.session = Some(live.session);
         self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)));
         self.git = None;
@@ -1269,6 +1305,33 @@ mod tests {
         app.find.as_mut().unwrap().query = "done".into();
         assert!(crate::find::refresh(&mut app), "a real query updates matches");
         assert_eq!(app.find.as_ref().unwrap().matches.len(), 1);
+    }
+
+    #[test]
+    fn background_answers_apply_on_the_tick_and_a_git_answer_for_another_chat_is_dropped() {
+        let mut app = idle_app();
+        app.last_list = Instant::now();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.git_rx = Some(receiver);
+        let status: awui_view::git_words::GitStatus = serde_json::from_value(serde_json::json!({"branch":"other"})).unwrap();
+        sender.send(("another-chat".into(), Some(status))).unwrap();
+        app.tick();
+        assert!(app.git.is_none(), "a stale chat's git answer is dropped");
+        assert!(app.git_rx.is_none());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.git_rx = Some(receiver);
+        let status: awui_view::git_words::GitStatus = serde_json::from_value(serde_json::json!({"branch":"master"})).unwrap();
+        sender.send(("recorded".into(), Some(status))).unwrap();
+        app.tick();
+        assert_eq!(app.git.as_ref().and_then(|git| git.branch.as_deref()), Some("master"));
+        assert!(app.dirty);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.rows_rx = Some(receiver);
+        let overview: SessionsOverview = serde_json::from_value(serde_json::json!({"sessions":[{"id":"fresh","harnessId":"fake","title":"Fresh"}]})).unwrap();
+        sender.send(Ok(overview)).unwrap();
+        app.tick();
+        assert_eq!(app.overview.sessions.len(), 1);
+        assert!(app.rows_rx.is_none());
     }
 
     #[test]
