@@ -2574,19 +2574,22 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
     }
     let path = query_param(&req, "path").filter(|path| !path.is_empty());
     let computers = query_param(&req, "computers").as_deref() == Some("1");
-    let key = format!("{}:{}:{}", if computers { "1" } else { "0" }, path.as_deref().unwrap_or(""), if state.herdr().is_some() { "h" } else { "-" });
+    let key = format!("{}:{}", path.as_deref().unwrap_or(""), if state.herdr().is_some() { "h" } else { "-" });
     let herdr = state.herdr().is_some();
     let state_for_build = state.clone();
-    let value = state
-        .sessions_cache()
-        .get_or_build(&key, herdr, move || async move { build_list_sessions(&state_for_build, path.as_deref(), computers).await })
-        .await;
-    Json((*value).clone()).into_response()
+    let local = state.sessions_cache().get_or_build(&key, herdr, move || async move { build_list_sessions(&state_for_build, path.as_deref()).await });
+    let Some(linked) = state.computers().filter(|_| computers) else { return Json((*local.await).clone()).into_response() };
+    // Linked computers' rows are asked for each time, never cached here: an unlink, a pause, a grant or
+    // a change over there does not pass through this server's own invalidation.
+    let (local, (remote, workspaces, errors)) = tokio::join!(local, crate::computers::sessions_merge::sessions(linked));
+    let mut body = (*local).clone();
+    crate::computers::sessions_merge::append_sessions(&mut body, remote, workspaces, errors);
+    Json(body).into_response()
 }
 
 /// The uncached listing body: live chats, every harness's saved sessions, and the marks,
 /// status lines, handovers and project badges a row draws.
-async fn build_list_sessions(state: &AppState, path: Option<&str>, computers: bool) -> Value {
+async fn build_list_sessions(state: &AppState, path: Option<&str>) -> Value {
     // `?path=` names the folder the page is in. It heads the project list even when the
     // folder has no session yet: a project navigation drawn only from rows would not
     // show the empty project a person just opened (atui's `n` needs that group).
@@ -2759,7 +2762,7 @@ async fn build_list_sessions(state: &AppState, path: Option<&str>, computers: bo
             icons.insert(project.id.clone(), value);
         }
     }
-    let mut body=json!({
+    let body=json!({
         "workspaces": projects,
         "sessions": sessions,
         "errors": [],
@@ -2767,12 +2770,6 @@ async fn build_list_sessions(state: &AppState, path: Option<&str>, computers: bo
         "orders": state.session_orders(),
         "icons": Value::Object(icons),
     });
-    if computers
-        && let Some(computers)=state.computers()
-    {
-        let (remote,workspaces,errors)=crate::computers::sessions_merge::sessions(computers).await;
-        crate::computers::sessions_merge::append_sessions(&mut body,remote,workspaces,errors);
-    }
     body
 }
 
