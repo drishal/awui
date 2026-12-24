@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -19,10 +20,19 @@ use serde_json::Value;
 /// whose places are remembered — bounded the way the web's own storage is.
 const MAX_DRAFT: usize = 100_000;
 const MAX_FOLDS: usize = 64;
+/// How long typed words may wait for the disk: the file is written whole, too much for every key.
+const DRAFT_WAIT: Duration = Duration::from_millis(400);
+
+/// As much of a draft as is kept.
+fn kept(text: &str) -> &str {
+    text.char_indices().nth(MAX_DRAFT).map_or(text, |(at, _)| &text[..at])
+}
 
 pub struct Prefs {
     path: Option<PathBuf>,
     values: BTreeMap<String, Value>,
+    /// Since when typed words are only in memory.
+    unsaved: Option<Instant>,
 }
 
 impl Prefs {
@@ -43,13 +53,13 @@ impl Prefs {
 
     /// An in-memory store that never touches disk, for stills and tests.
     pub fn memory() -> Prefs {
-        Prefs { path: None, values: BTreeMap::new() }
+        Prefs { path: None, values: BTreeMap::new(), unsaved: None }
     }
 
     /// A store at an explicit file, read once (tests, a second profile); never the device's own.
     pub fn at(path: PathBuf) -> Prefs {
         let values = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        Prefs { path: Some(path), values }
+        Prefs { path: Some(path), values, unsaved: None }
     }
 
     pub fn flag(&self, key: &str) -> bool {
@@ -104,7 +114,7 @@ impl Prefs {
     pub fn tab_draft_is(&self, id: &str, text: &str) -> bool {
         if id.is_empty() { return true; }
         match self.values.get(&format!("draft.{id}")).and_then(Value::as_str) {
-            Some(stored) => stored == text,
+            Some(stored) => stored == kept(text),
             None => text.trim().is_empty(),
         }
     }
@@ -113,15 +123,31 @@ impl Prefs {
     /// resurrect old words). Over-long text is cut on save, never refused.
     pub fn set_tab_draft(&mut self, id: &str, text: Option<&str>) {
         if id.is_empty() { return; }
+        self.type_tab_draft(id, text);
+        let _ = self.save();
+    }
+
+    /// Typing's own save: in memory at once, on disk by the next `settle` or `flush`.
+    pub fn type_tab_draft(&mut self, id: &str, text: Option<&str>) {
         let key = format!("draft.{id}");
         match text.filter(|text| !text.trim().is_empty()) {
-            Some(text) => {
-                let cut = text.char_indices().nth(MAX_DRAFT).map(|(at, _)| at).unwrap_or(text.len());
-                self.values.insert(key, Value::String(text[..cut].to_string()));
-            }
+            Some(text) => { self.values.insert(key, Value::String(kept(text).to_string())); }
             None => { self.values.remove(&key); }
         }
-        let _ = self.save();
+        self.unsaved.get_or_insert_with(Instant::now);
+    }
+
+    /// Write typed words that have waited long enough, or say how much longer they may wait.
+    pub fn settle(&mut self) -> Option<Duration> {
+        let left = DRAFT_WAIT.saturating_sub(self.unsaved?.elapsed());
+        if !left.is_zero() { return Some(left); }
+        self.flush();
+        None
+    }
+
+    /// Write typed words now (the window is going).
+    pub fn flush(&mut self) {
+        if self.unsaved.is_some() { let _ = self.save(); }
     }
 
     /// A tab's open cards, calls and thoughts (`folds.<id>`), keyed by its stable session id.
@@ -222,7 +248,8 @@ impl Prefs {
         let _ = self.save();
     }
 
-    fn save(&self) -> std::io::Result<()> {
+    fn save(&mut self) -> std::io::Result<()> {
+        self.unsaved = None;
         let Some(path) = &self.path else { return Ok(()) };
         let dir = path.parent().unwrap_or(path);
         std::fs::create_dir_all(dir)?;
@@ -245,6 +272,29 @@ fn throwaway(args: impl IntoIterator<Item = String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_words_reach_the_disk_once_after_a_wait_or_when_the_window_goes() {
+        let dir = std::env::temp_dir().join(format!("awui-rune-typed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("prefs.json");
+        let mut prefs = Prefs::at(path.clone());
+        prefs.type_tab_draft("c1", Some("hel"));
+        prefs.type_tab_draft("c1", Some("hello"));
+        assert!(prefs.tab_draft_is("c1", "hello") && !path.exists(), "in memory, not on disk yet");
+        assert!(prefs.settle().is_some_and(|left| left <= DRAFT_WAIT) && !path.exists());
+        prefs.unsaved = Instant::now().checked_sub(DRAFT_WAIT);
+        assert_eq!(prefs.settle(), None);
+        assert_eq!(Prefs::at(path.clone()).tab_draft("c1").as_deref(), Some("hello"));
+        prefs.type_tab_draft("c1", Some("hello there"));
+        prefs.flush();
+        assert_eq!(Prefs::at(path).tab_draft("c1").as_deref(), Some("hello there"));
+        assert_eq!(prefs.settle(), None, "nothing left to write");
+        let long = "x".repeat(MAX_DRAFT + 10);
+        prefs.type_tab_draft("c1", Some(&long));
+        assert!(prefs.tab_draft_is("c1", &long), "an over-long draft is not written again on every look");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn scenes_stills_and_the_demo_never_keep_their_choices() {
@@ -322,10 +372,10 @@ mod tests {
     fn a_flag_survives_a_reload_and_a_missing_file_is_empty() {
         let dir = std::env::temp_dir().join(format!("awui-rune-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut prefs = Prefs { path: Some(dir.join("prefs.json")), values: BTreeMap::new() };
+        let mut prefs = Prefs { path: Some(dir.join("prefs.json")), values: BTreeMap::new(), unsaved: None };
         assert!(!prefs.flag("coldResumeOff"));
         prefs.set_flag("coldResumeOff", true);
-        let again = Prefs { path: Some(dir.join("prefs.json")), values: serde_json::from_slice(&std::fs::read(dir.join("prefs.json")).unwrap()).unwrap() };
+        let again = Prefs::at(dir.join("prefs.json"));
         assert!(again.flag("coldResumeOff"));
         let _ = std::fs::remove_dir_all(&dir);
     }

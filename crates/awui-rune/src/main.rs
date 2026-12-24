@@ -3700,8 +3700,9 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.draft.text.len() < s.draft_text_seen { s.dock_shrink_seen = true; }
     else if s.draft.text.len() > s.draft_text_seen { s.dock_shrink_seen = false; }
     s.draft_text_seen = s.draft.text.len();
-    // The web saves the draft on every change, so a quit needs no capture to keep it.
+    // Kept on every change, as the web does; the disk gets it within half a second, or as the window goes (`on_quit`).
     crate::composer_ui::save_draft_now(s);
+    if let Some(left) = s.prefs.settle() { tx.wake_after(left); }
     crate::context_ui::sync_autopen(s);
     s.take_operations(tx);
     if let Some(rx) = &s.worker_plan.models_rx {
@@ -8215,6 +8216,7 @@ fn main() {
     })
     .args(rune_args)
     .on_key_up_capture(crate::voice_ui::key_up)
+    .on_quit(|s: &mut State, _tx: &mut Tx| s.prefs.flush())
     .on_frame_observation_when(performance::FRAME_GATE.clone(), performance::frame_observation);
     // A desktop launch lives in the tray: the close button hides the window (or quits, with desktop_background off).
     if shell.is_some() {
