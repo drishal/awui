@@ -97,6 +97,8 @@ struct Inner {
     about: Mutex<AboutYou>,
     bots: tokio::sync::Mutex<HashMap<String, BotState>>,
     proposals: tokio::sync::Mutex<Vec<MemoryProposal>>,
+    /// Serializes file writes so two writers cannot land on disk out of order; taken before the data locks.
+    disk: tokio::sync::Mutex<()>,
     refusals: Mutex<HashMap<String, String>>,
     changed: Notify,
 }
@@ -149,7 +151,7 @@ impl MemoryStore {
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .and_then(|raw| raw.get("proposals")?.as_array().cloned())
             .unwrap_or_default().into_iter().filter_map(|raw| serde_json::from_value(raw).ok()).collect();
-        Self { inner: Arc::new(Inner { dir, about: Mutex::new(about), bots: tokio::sync::Mutex::new(HashMap::new()), proposals: tokio::sync::Mutex::new(proposals), refusals: Mutex::new(HashMap::new()), changed: Notify::new() }) }
+        Self { inner: Arc::new(Inner { dir, about: Mutex::new(about), bots: tokio::sync::Mutex::new(HashMap::new()), proposals: tokio::sync::Mutex::new(proposals), disk: tokio::sync::Mutex::new(()), refusals: Mutex::new(HashMap::new()), changed: Notify::new() }) }
     }
     pub fn memory() -> Self { Self::open(None) }
     fn bot_file(&self, id: &str) -> Result<Option<PathBuf>, OrchestrationError> {
@@ -176,13 +178,16 @@ impl MemoryStore {
         Self::save_json(self.changes_file(id).as_deref(), &serde_json::json!({"changes":changes})).await
     }
     async fn update<R>(&self, id: &str, update: impl FnOnce(&mut BotState) -> Result<R, OrchestrationError>) -> Result<R, OrchestrationError> {
-        let mut bots = self.inner.bots.lock().await;
-        let state = match bots.get(id) { Some(state) => state.clone(), None => self.read_bot(id).await? };
-        let mut next = state.clone();
-        let result = update(&mut next)?;
+        let _disk = self.inner.disk.lock().await;
+        let (next, result) = {
+            let bots = self.inner.bots.lock().await;
+            let state = match bots.get(id) { Some(state) => state.clone(), None => self.read_bot(id).await? };
+            let mut next = state.clone();
+            let result = update(&mut next)?;
+            (next, result)
+        };
         self.persist_bot(id, &next).await?;
-        bots.insert(id.to_string(), next);
-        drop(bots);
+        self.inner.bots.lock().await.insert(id.to_string(), next);
         self.inner.changed.notify_waiters();
         Ok(result)
     }
@@ -344,20 +349,25 @@ impl MemoryStore {
     }
 
     pub async fn propose(&self, bot_id:&str, kind:RowKind, text:&str, chat_id:&str, session_id:Option<String>) -> Result<MemoryProposal, OrchestrationError> {
-        let mut proposals = self.inner.proposals.lock().await;
-        if proposals.iter().filter(|proposal|proposal.bot_id == bot_id && proposal.state == "pending").count() >= MAX_PENDING_PER_BOT { return Err(error("too_many_proposals", format!("That bot already has {MAX_PENDING_PER_BOT} unanswered memory proposals: answer or decline one before proposing again"))); }
-        let proposal = MemoryProposal {id:uuid(),bot_id:bot_id.into(),kind,text:text.into(),chat_id:chat_id.into(),session_id,created_at:now_ms(),state:"pending".into()};
-        proposals.push(proposal.clone());
-        let pending = proposals.iter().filter(|proposal|proposal.state == "pending").cloned().collect::<Vec<_>>();
-        let settled = proposals.iter().filter(|proposal|proposal.state != "pending").cloned().rev().take(MAX_PROPOSALS).collect::<Vec<_>>();
-        let mut bounded = settled.into_iter().rev().collect::<Vec<_>>(); bounded.extend(pending);
-        if bounded.len() > MAX_PROPOSALS*2 { bounded = bounded[bounded.len()-MAX_PROPOSALS*2..].to_vec(); }
+        let _disk = self.inner.disk.lock().await;
+        let (proposal, bounded) = {
+            let mut proposals = self.inner.proposals.lock().await;
+            if proposals.iter().filter(|proposal|proposal.bot_id == bot_id && proposal.state == "pending").count() >= MAX_PENDING_PER_BOT { return Err(error("too_many_proposals", format!("That bot already has {MAX_PENDING_PER_BOT} unanswered memory proposals: answer or decline one before proposing again"))); }
+            let proposal = MemoryProposal {id:uuid(),bot_id:bot_id.into(),kind,text:text.into(),chat_id:chat_id.into(),session_id,created_at:now_ms(),state:"pending".into()};
+            proposals.push(proposal.clone());
+            let pending = proposals.iter().filter(|proposal|proposal.state == "pending").cloned().collect::<Vec<_>>();
+            let settled = proposals.iter().filter(|proposal|proposal.state != "pending").cloned().rev().take(MAX_PROPOSALS).collect::<Vec<_>>();
+            let mut bounded = settled.into_iter().rev().collect::<Vec<_>>(); bounded.extend(pending);
+            if bounded.len() > MAX_PROPOSALS*2 { bounded = bounded[bounded.len()-MAX_PROPOSALS*2..].to_vec(); }
+            (proposal, bounded)
+        };
         Self::save_json(self.inner.dir.as_deref().map(|dir|dir.join("proposals.json")).as_deref(),&serde_json::json!({"proposals":bounded})).await?;
-        *proposals = bounded; drop(proposals); self.inner.changed.notify_waiters(); Ok(proposal)
+        *self.inner.proposals.lock().await = bounded; self.inner.changed.notify_waiters(); Ok(proposal)
     }
     pub async fn proposal(&self, id: &str) -> Option<MemoryProposal> { self.inner.proposals.lock().await.iter().find(|proposal|proposal.id == id).cloned() }
     pub async fn pending_for(&self, chat_id:&str, session_id:Option<&str>) -> Vec<MemoryProposal> { self.inner.proposals.lock().await.iter().filter(|proposal|proposal.state == "pending" && (proposal.chat_id == chat_id || session_id.is_some() && proposal.session_id.as_deref() == session_id)).cloned().collect() }
     pub async fn set_proposal_state(&self, id:&str, state:&str) -> Option<MemoryProposal> {
+        let _disk = self.inner.disk.lock().await;
         let mut proposals = self.inner.proposals.lock().await;
         let proposal = proposals.iter_mut().find(|proposal|proposal.id == id)?;
         if proposal.state != "pending" && state != "declined" { return Some(proposal.clone()); }
@@ -374,6 +384,7 @@ impl MemoryStore {
         }
     }
     pub async fn forget_bot(&self, id:&str) -> Result<(), OrchestrationError> {
+        let _disk = self.inner.disk.lock().await;
         let mut bots = self.inner.bots.lock().await; bots.remove(id); drop(bots);
         if let Some(root) = self.inner.dir.as_deref() { for file in [root.join(format!("{id}.json")),root.join("changes").join(format!("{id}.json"))] { tokio::fs::remove_file(file).await.ok(); } }
         let mut proposals = self.inner.proposals.lock().await; let mut changed = false;
