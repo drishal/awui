@@ -25,6 +25,11 @@ const ROLLOUT = [
 ].join("\n");
 
 describe("codex rollout files", () => {
+  it("names each reply's model, so a reopened chat still marks where it changed", () => {
+    const turn = (model: string, text: string) => [{ type: "turn_context", payload: { model } }, { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] } }];
+    expect(itemsToChatItems(rolloutItems([...turn("fake-1", "one"), ...turn("fake-2", "two")])).map((i) => (i.kind === "assistant" ? i.model : null))).toEqual(["fake-1", "fake-2"]);
+  });
+
   it("reads the id and folder from session_meta, and survives a torn last line", () => {
     const lines = parseRollout(`${ROLLOUT}\n{"timestamp":"2026-11-09T10:00:01.000Z","type":"resp`);
     expect(lines).toHaveLength(14);

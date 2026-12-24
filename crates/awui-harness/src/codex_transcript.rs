@@ -135,10 +135,13 @@ fn normalized_from_response_item(payload: &Value) -> Option<Value> {
 pub fn rollout_items(lines: &[Value]) -> Vec<Value> {
     let mut items = Vec::new();
     let mut by_call: HashMap<String, usize> = HashMap::new();
+    let mut model = String::new();
     let saw_prompt = lines.iter().any(|line| line.get("type").and_then(Value::as_str) == Some("event_msg") && line.get("payload").and_then(|payload| payload.get("type")).and_then(Value::as_str) == Some("user_message"));
     for line in lines {
         let Some(payload) = line.get("payload").filter(|payload| payload.is_object()) else { continue };
         match line.get("type").and_then(Value::as_str) {
+            // Each turn names its model first; its replies carry it, so a reopened chat still marks where the model changed.
+            Some("turn_context") => { let named = text(payload.get("model")); if !named.is_empty() { model = named; } }
             Some("event_msg") => match payload.get("type").and_then(Value::as_str) {
                 Some("user_message") => {
                     let images = payload.get("images").and_then(Value::as_array).map_or(0, Vec::len) + payload.get("local_images").and_then(Value::as_array).map_or(0, Vec::len);
@@ -185,9 +188,10 @@ pub fn rollout_items(lines: &[Value]) -> Vec<Value> {
                     }
                     continue;
                 }
-                if let Some(row) = normalized_from_response_item(payload) {
+                if let Some(mut row) = normalized_from_response_item(payload) {
                     let id = text(row.get("id"));
                     if !id.is_empty() { by_call.insert(id, items.len()); }
+                    if !model.is_empty() && row["type"] == "agentMessage" { row["model"] = json!(model); }
                     items.push(row);
                 }
             }
@@ -261,7 +265,9 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
             "agentMessage" => {
                 let text = text(item.get("text"));
                 if text.is_empty() { continue; }
-                json!({ "kind": "assistant", "id": format!("ha{n}"), "text": text, "thinking": "", "streaming": false })
+                let mut row = json!({ "kind": "assistant", "id": format!("ha{n}"), "text": text, "thinking": "", "streaming": false });
+                if let Some(model) = item.get("model") { row["model"] = model.clone(); }
+                row
             }
             "reasoning" => {
                 let thinking = reasoning_text(item);
@@ -525,6 +531,13 @@ pub fn read_rollout(file: &Path, cwd: &Path) -> Option<(RolloutMeta, Vec<Value>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reopened_chats_replies_name_the_model_of_their_turn() {
+        let turn = |model: &str, reply: &str| format!("{}\n{}\n", json!({"type":"turn_context","payload":{"model":model}}), json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":reply}]}}));
+        let rows = items_to_chat_items(&rollout_items(&parse_rollout(&(turn("fake-1","one") + &turn("fake-2","two")))));
+        assert_eq!(rows.iter().map(|row| row["model"].as_str().unwrap()).collect::<Vec<_>>(), ["fake-1", "fake-2"]);
+    }
 
     #[test]
     fn arguments_are_text_with_numbers_as_the_reference_writes_them() {
