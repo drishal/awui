@@ -205,7 +205,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
             tx.animated();
             changed = true;
         } else {
-            tx.wake_after(Duration::from_secs_f64(((s.island.clock.until - now) / 1000.0).max(0.001)));
+            crate::wake_again(tx, Duration::from_secs_f64(((s.island.clock.until - now) / 1000.0).max(0.001)));
         }
     }
     if let Some((_, since, _)) = s.island.row {
@@ -281,7 +281,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
         }
     }
     if let Some(at) = s.island.settle_at {
-        tx.wake_after(Duration::from_secs_f64(((at - now) / 1000.0).max(0.001)));
+        crate::wake_again(tx, Duration::from_secs_f64(((at - now) / 1000.0).max(0.001)));
     }
     changed
 }

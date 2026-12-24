@@ -314,7 +314,7 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
         changed = true;
     }
     if s.computers.pairing.open && s.computers.pairing.code.is_some() {
-        tx.wake_after(std::time::Duration::from_millis(500));
+        crate::wake_again(tx, std::time::Duration::from_millis(500));
         changed = true;
     }
     changed

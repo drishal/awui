@@ -208,7 +208,7 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
         changed |= s.git_ui.busy.is_some() && !was_rx;
     }
     if s.git_ui.rx.is_some() {
-        tx.wake_after(std::time::Duration::from_millis(50));
+        crate::wake_again(tx, std::time::Duration::from_millis(50));
     }
     changed
 }
