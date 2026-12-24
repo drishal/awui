@@ -299,11 +299,14 @@ async function runTurn(m) {
     num_turns: 1,
     session_id: sessionId,
   });
+  if (suggests && !interrupted && !error) setTimeout(() => out({ type: "prompt_suggestion", suggestion: "run the tests", uuid: randomUUID(), session_id: sessionId }), 20);
   write({ type: "cost-state", totalCostUSD: 0.01, modelUsage: {} });
   busy = false;
   const next = followUps.shift() ?? steering.shift();
   if (next) void runTurn(next);
 }
+
+let suggests = false;
 
 // ---- control ---------------------------------------------------------------------
 function control(frame) {
@@ -313,6 +316,8 @@ function control(frame) {
   switch (request.subtype) {
     case "initialize":
       record("inits", process.cwd());
+      // The real CLI (2.1.301) sends suggestions only with both the field and the variable.
+      suggests = request.promptSuggestions === true && process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION === "true";
       return ok({
         commands: [{ name: "review", description: "Review the change", argumentHint: "[focus]" }],
         models: MODELS,

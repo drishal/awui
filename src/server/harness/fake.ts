@@ -74,6 +74,7 @@
 //   "roomtwice"     a short answer naming the bot, so two addressed bots differ
 //   "roomwork"      a thought, a rendered page, a read and a command, then a reply with its own thinking (a run as a chat turn)
 //   "priced"        every call is priced ($0.014 each), so a turn's spend shows (atui's Σ line)
+//   "nextup"        the model suggests a next prompt once the run is over ("nextup long": one that wraps)
 //   "usagevary"     different token counts per model, and a null cost for fake/slow
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -783,6 +784,13 @@ class FakeLiveChat implements LiveChat {
     if (this.renameDelayMs > 0) await sleep(this.renameDelayMs);
     this.session.title = name;
     this.emit({ type: "title", title: name });
+  }
+
+  /** "nextup" in the last prompt: the model has a next prompt to suggest ("nextup long": one that wraps). */
+  async suggestPrompt(): Promise<string | null> {
+    const last = this.session.messages.findLast((m) => isObj(m) && m.role === "user" && typeof m.content === "string") as { content: string } | undefined;
+    if (!last || !/\bnextup\b/i.test(last.content)) return null;
+    return /\bnextup long\b/i.test(last.content) ? "Good, now add a test for the empty case too, run the whole suite, and commit it if everything passes" : "Yes, run the tests and commit it";
   }
 
   async compact(instructions?: string): Promise<void> {

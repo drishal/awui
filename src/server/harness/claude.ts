@@ -244,7 +244,7 @@ class ClaudeRpc {
   /** The initialize response: commands, models, account, permission mode. */
   readonly init: Promise<Obj>;
 
-  constructor(command: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, onFrame: (frame: Obj) => void) {
+  constructor(command: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, onFrame: (frame: Obj) => void, suggest = false) {
     this.child = spawnHarness(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     this.stderr = new StderrTail(this.child);
     track(this.child);
@@ -271,7 +271,7 @@ class ClaudeRpc {
     };
     this.child.once("error", (error) => onExit(`could not start claude (${error.message})`));
     this.child.once("exit", (code, signal) => onExit(`claude exited (${signal ?? `code ${code}`})`));
-    this.init = this.request<Obj>({ subtype: "initialize" }, READY_TIMEOUT_MS).then((r) => (isObj(r) ? r : {}));
+    this.init = this.request<Obj>({ subtype: "initialize", ...(suggest ? { promptSuggestions: true } : {}) }, READY_TIMEOUT_MS).then((r) => (isObj(r) ? r : {}));
     this.init.catch(() => undefined);
   }
 
@@ -424,6 +424,8 @@ class ClaudeLiveChat implements LiveChat {
     private readonly delegated = false,
     /** Opened read-only: in plan mode from the first frame (claudePermissionArgs). */
     private readonly readOnly = false,
+    /** Ask the CLI for its own next-prompt suggestions. */
+    private readonly suggest = false,
   ) {
     this.sessionId = resumeId ?? randomUUID();
   }
@@ -455,6 +457,8 @@ class ClaudeLiveChat implements LiveChat {
    */
   private childEnv(): NodeJS.ProcessEnv {
     const env = applyPerChatToolEnv({ ...this.adapter.childEnv() }, this.toolEnv);
+    // Outside its own terminal UI the CLI needs this as well as the initialize field; one the user set stays.
+    if (this.suggest) env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION ??= "true";
     const ttl = this.adapter.subagentPromptCacheTtl;
     if (!this.delegated || !ttl || env.CLAUDE_CODE_PROMPT_CACHE_TTL !== undefined) return env;
     return { ...env, CLAUDE_CODE_PROMPT_CACHE_TTL: ttl };
@@ -462,7 +466,7 @@ class ClaudeLiveChat implements LiveChat {
 
   async start(): Promise<void> {
     const args = [...STREAM_ARGS, ...toolsMcpArgs(this.toolEnv), ...claudePermissionArgs(this.adapter.extraArgs, this.readOnly), ...(this.resumeId ? ["--resume", this.resumeId] : ["--session-id", this.sessionId])];
-    const rpc = new ClaudeRpc(this.adapter.cliCommand, args, this.childEnv(), this.cwd, (frame) => this.onFrame(frame));
+    const rpc = new ClaudeRpc(this.adapter.cliCommand, args, this.childEnv(), this.cwd, (frame) => this.onFrame(frame), this.suggest);
     this.rpc = rpc;
     rpc.onExit((message) => {
       if (this.disposed) return;
@@ -540,6 +544,10 @@ class ClaudeLiveChat implements LiveChat {
         return;
       case "control_cancel_request":
         this.onCancelRequest(str(frame.request_id));
+        return;
+      case "prompt_suggestion":
+        // It follows the result by a second or two; a message sent meanwhile makes it stale.
+        if (!this.running) this.emit({ type: "prompt_suggestion", text: str(frame.suggestion) });
         return;
       case "rate_limit_event": {
         const info = isObj(frame.rate_limit_info) ? frame.rate_limit_info : {};
@@ -1323,7 +1331,7 @@ export class ClaudeAdapter implements HarnessAdapter {
    * shape (see seedSessionText), then opened like any resumed session; the title
    * goes through the CLI's rename_session. No turn runs until the caller sends.
    */
-  async seedChat(req: { cwd: string; seed: HandoffSeed; readOnly?: boolean }): Promise<LiveChat> {
+  async seedChat(req: { cwd: string; seed: HandoffSeed; readOnly?: boolean; suggest?: boolean }): Promise<LiveChat> {
     const dir = await this.resolveSessionDir(req.cwd);
     await fs.mkdir(dir, { recursive: true });
     const id = randomUUID();
@@ -1333,7 +1341,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     await fs.writeFile(tmp, body, { mode: 0o600 });
     await fs.rename(tmp, target);
     // Read-only rides on the open that follows, so the seeded chat starts in Claude Code's plan mode.
-    const chat = await this.openChat({ cwd: req.cwd, resumeNativeId: id, ...(req.readOnly ? { readOnly: true } : {}) });
+    const chat = await this.openChat({ cwd: req.cwd, resumeNativeId: id, ...(req.readOnly ? { readOnly: true } : {}), ...(req.suggest ? { suggest: true } : {}) });
     if (req.seed.title) await chat.rename(req.seed.title).catch(() => undefined);
     return chat;
   }
@@ -1377,7 +1385,7 @@ export class ClaudeAdapter implements HarnessAdapter {
   }
 
   async openChat(req: OpenChatRequest): Promise<LiveChat> {
-    const chat = new ClaudeLiveChat(this, req.cwd, req.resumeNativeId ?? null, req.toolEnv, req.delegated === true, req.readOnly === true);
+    const chat = new ClaudeLiveChat(this, req.cwd, req.resumeNativeId ?? null, req.toolEnv, req.delegated === true, req.readOnly === true, req.suggest === true);
     await chat.start();
     return chat;
   }

@@ -219,6 +219,7 @@ import { Routines } from "./routines.js";
 import { Heartbeats, viewOf as heartbeatViewOf } from "./heartbeats.js";
 import { RoutineRuns } from "./routine-runs.js";
 import { MAX_SIDE_CHATS, MAX_SIDE_CHATS_PER_PARENT, SideChats, type SideChatRecord } from "./side-chats.js";
+import { promptSuggestionsEnabled } from "./suggestion.js";
 import { autoResumeEnabled, RESUME_TEXT, ResumeIntents } from "./resume-intent.js";
 import { failRoutineRun, resolveRoutineTarget, routineNote, runRoutine } from "./routine-runner.js";
 import { cadenceProblem } from "../shared/routine-schedule.js";
@@ -807,6 +808,7 @@ export async function createApp(deps: AppDeps) {
     log,
   });
   manager.memory = book;
+  manager.suggestions = () => promptSuggestionsEnabled(deps.settings?.configDir ?? deps.configDir ?? null);
   // The web tools: one lazy pi-web-access MCP child, shared by every chat, proxied through the catalogue.
   const web = deps.web ?? new WebTools({ config: () => userConfig(), env: process.env, home: deps.home, log });
   manager.web = web;
@@ -4220,7 +4222,7 @@ export async function createApp(deps: AppDeps) {
       let live: LiveChat | null = null;
       if (chosen === "copy" && !asRecord) {
         try {
-          live = await target.seedChat({ cwd: chat.workspace.path, seed });
+          live = await target.seedChat({ cwd: chat.workspace.path, seed, suggest: manager.suggestions?.() === true });
         } catch (error) {
           if (!isHandoffUnsupported(error)) throw new ChatError(502, "handoff_failed", `${target.displayName} could not take this session: ${errorMessage(error)}`);
           // Declared supportsHandoff, but this running server lacks import (an older OpenCode):
@@ -4438,7 +4440,7 @@ export async function createApp(deps: AppDeps) {
     if (isEmptySeed(seed)) throw new ChatError(400, "empty_seed", "There is nothing to carry over yet");
     let live;
     try {
-      live = await chat.adapter.seedChat({ cwd: chat.workspace.path, seed });
+      live = await chat.adapter.seedChat({ cwd: chat.workspace.path, seed, suggest: manager.suggestions?.() === true });
     } catch (error) {
       throw new ChatError(502, "rotate_failed", `${chat.adapter.displayName} could not start a session from this transcript: ${errorMessage(error)}`);
     }

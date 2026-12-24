@@ -95,6 +95,71 @@ test.describe("shared look in config.yml", () => {
     }
   });
 
+  test("the suggested next prompt waits in the empty box: Tab takes it, Escape puts it away", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
+    const { id: workspaceId } = await (await page.request.post(`${base}/api/workspaces/open`, { data: { path: project } })).json();
+    const { chatId } = await (await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId } })).json();
+    await page.goto(`${base}/#chat=${chatId}`);
+    await openSettings(page);
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await openSection(settings, "Agents");
+    const toggle = settings.getByRole("switch", { name: "Suggest the next prompt" });
+    await expect(toggle).not.toBeChecked();
+    await toggle.click();
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => (existsSync(configFile) ? parseYaml(readFileSync(configFile, "utf8")).prompt_suggestions : undefined)).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(settings).toBeHidden();
+    const message = page.getByRole("textbox", { name: "Message", exact: true });
+    const say = async (words: string) => {
+      await message.fill(words);
+      await message.press("Enter");
+      await expect(page.getByText(`Echo: ${words}`, { exact: true })).toBeVisible();
+    };
+    const draft = () => expect.poll(() => message.evaluate((el) => el.textContent));
+    await say("nextup");
+    const take = page.getByRole("button", { name: "Use suggested prompt" });
+    await expect(take).toBeVisible();
+    // The words sit where the draft will: taking them moves nothing.
+    const ghost = page.getByText("Yes, run the tests and commit it", { exact: true });
+    const before = await ghost.boundingBox();
+    const height = (await message.boundingBox())?.height;
+    await message.focus();
+    await page.keyboard.press("Tab");
+    await draft().toBe("Yes, run the tests and commit it");
+    await expect(message).toBeFocused();
+    await expect(take).toHaveCount(0);
+    const after = await message.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const r = range.getBoundingClientRect();
+      return { x: r.x, y: r.y, height: el.getBoundingClientRect().height };
+    });
+    expect(Math.abs(after.x - (before?.x ?? 0))).toBeLessThan(1);
+    expect(Math.abs(after.y - (before?.y ?? 0))).toBeLessThan(2);
+    expect(Math.abs(after.height - (height ?? 0))).toBeLessThan(1);
+    // It is a draft like any other: emptied, the offer is back; typing hides it.
+    await message.fill("");
+    await expect(take).toBeVisible();
+    await page.keyboard.type("n");
+    await expect(take).toHaveCount(0);
+    await page.keyboard.press("Backspace");
+    await expect(take).toBeVisible();
+    // Escape puts it away for good, a reload aside, and gives Tab back to the page.
+    await page.keyboard.press("Escape");
+    await expect(take).toHaveCount(0);
+    await expect(message).toHaveAttribute("data-placeholder", /Message/);
+    await page.keyboard.press("Tab");
+    await expect(message).not.toBeFocused();
+    // The next run brings a new one, and a click takes it as Tab does.
+    await say("nextup long");
+    await take.click();
+    await draft().toContain("Good, now add a test for the empty case too");
+    await expect(message).toBeFocused();
+    await page.request.put(`${base}/api/settings`, { data: { promptSuggestions: false } });
+  });
+
   test("auto-resume is a shared setting and can be turned back on", async ({ page, browser }) => {
     const { base, configFile } = ctx as NonNullable<typeof ctx>;
     const label = "Auto-resume interrupted runs";

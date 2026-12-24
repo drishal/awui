@@ -121,6 +121,8 @@ export class ChatManager {
   orchestration?: { baseUrl: string; enabled?: () => boolean; catalogueFile?: string };
   /** The memory book (book/service.ts): a chat's first prompt recalls from it. The service knows whether it is on. */
   memory?: BookService;
+  /** Whether chats offer a suggested next prompt (suggestion.ts); read per run, and at each spawn for a harness that writes its own. */
+  suggestions?: () => boolean;
   /** The pi-web-access proxy (web-tools.ts): its three web tools are listed per harness at each spawn. */
   web?: WebTools;
   /** Any chat finished a run, failed, or asks for an answer. */
@@ -373,6 +375,7 @@ export class ChatManager {
     // Board-owned chats take no ordinary per-prompt checkpoints (a room-level design comes later),
     // and neither does a side thread: it is a look at one block, not a run whose files go back.
     if (this.normalizer) chat.normalizer = this.normalizer;
+    chat.suggests = () => !chat.owner && !chat.side && !chat.purpose && !chat.lineage && this.suggestions?.() === true;
     chat.recall = (prompt) => this.memory?.recallFor(prompt, { cwd: chat.workspace.path, nativeId: chat.nativeId }) ?? "";
     if (this.checkpoints && !chat.owner && !chat.side && !chat.purpose) {
       chat.checkpoints = new ChatCheckpoints(this.checkpoints.service, chat, this.checkpoints.sessionsDir);
@@ -416,7 +419,7 @@ export class ChatManager {
   }
 
 
-  async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer" | "pr-writer"; /** Opened so it cannot change anything (OpenChatRequest.readOnly); only for an adapter that says supportsReadOnlyOpen. */ readOnly?: boolean; /** The chat is a side chat: attached before it is registered, and never given awui's tools. */ side?: SideAttachment; /** The chat starts as this bot profile: stamped before it is registered, so its session is tagged as it appears. */ bot?: BotAttachment }): Promise<Chat> {
+  async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Nobody is at the composer (a routine's run): no next prompt is suggested. */ unattended?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer" | "pr-writer"; /** Opened so it cannot change anything (OpenChatRequest.readOnly); only for an adapter that says supportsReadOnlyOpen. */ readOnly?: boolean; /** The chat is a side chat: attached before it is registered, and never given awui's tools. */ side?: SideAttachment; /** The chat starts as this bot profile: stamped before it is registered, so its session is tagged as it appears. */ bot?: BotAttachment }): Promise<Chat> {
     const problem = adapter.workspaceProblem(workspace.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
     // A bare or side chat gets neither tool family. A Board room gets render only;
@@ -424,11 +427,12 @@ export class ChatManager {
     const tools = owner?.kind === "room" ? this.renderTools(adapter) : owner || spawn?.bare || spawn?.side ? undefined : this.toolsFor(adapter, { dispatcher: spawn?.bot?.dispatcher === true });
     // Read-only is a harness's own mode, so only an adapter that declares it is ever opened with it.
     const readOnly = (spawn?.readOnly === true || spawn?.side?.readOnly === true) && adapter.capabilities.supportsReadOnlyOpen;
+    const suggest = !owner && !spawn?.delegated && !spawn?.bare && !spawn?.side && !spawn?.unattended && this.suggestions?.() === true;
     let live;
     try {
       // The project's .envrc is evaluated off the event loop first; the spawn then finds it cached.
       await prepareSpawnEnv(workspace.path);
-      live = await adapter.openChat({ cwd: workspace.path, toolEnv: toolEnvFor(tools, this.memory?.enabled() ?? false), ...(spawn?.delegated ? { delegated: true } : {}), ...(readOnly ? { readOnly: true } : {}) });
+      live = await adapter.openChat({ cwd: workspace.path, toolEnv: toolEnvFor(tools, this.memory?.enabled() ?? false), ...(spawn?.delegated ? { delegated: true } : {}), ...(readOnly ? { readOnly: true } : {}), ...(suggest ? { suggest: true } : {}) });
     } catch (error) {
       throw new ChatError(502, "harness_init_failed", `${adapter.displayName} failed to start: ${errorMessage(error)}`);
     }
@@ -507,7 +511,7 @@ export class ChatManager {
       const delegated = this.delegatedSession?.(adapter.id, nativeId) === true;
       // Read-only is re-applied on every open, deferred included: only an adapter that declares it gets it.
       const readOnly = side?.readOnly === true && adapter.capabilities.supportsReadOnlyOpen;
-      const req = { cwd: workspace.path, resumeNativeId: nativeId, toolEnv: toolEnvFor(tools, this.memory?.enabled() ?? false), ...(delegated ? { delegated: true } : {}), ...(readOnly ? { readOnly: true } : {}) };
+      const req = { cwd: workspace.path, resumeNativeId: nativeId, toolEnv: toolEnvFor(tools, this.memory?.enabled() ?? false), ...(delegated ? { delegated: true } : {}), ...(readOnly ? { readOnly: true } : {}), ...(!owner && !options?.bare && !side && !delegated && this.suggestions?.() ? { suggest: true } : {}) };
       // From the file when the adapter can read it: the chat shows now and the
       // harness starts behind it; the file read also proves the session is this project's.
       const transcript = adapter.readTranscript ? await adapter.readTranscript({ cwd: workspace.path, nativeId }).catch(() => null) : null;

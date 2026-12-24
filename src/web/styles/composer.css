@@ -463,6 +463,60 @@
   pointer-events: none;
 }
 
+/* The box and the suggested next prompt share one cell, so the row grows to whichever is taller; with nothing
+   suggested the wrapper is not there for layout at all. */
+.composer-write {
+  display: contents;
+}
+
+.composer-write.has-ghost {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-write.has-ghost > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+/* The suggestion sits exactly where it lands when taken: the box's own padding, size and leading. */
+.composer-ghost {
+  /* Over the empty box, which is positioned: the key takes a click, everything else falls through to the box. */
+  position: relative;
+  padding: 4px 2px;
+  font-size: calc(15px * var(--chat-scale));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  color: var(--muted-text);
+  pointer-events: none;
+  animation: fade-in var(--dur-enter) var(--ease-out);
+}
+
+.has-ghost.is-leaving .composer-ghost {
+  animation: fade-out var(--dur-quick) var(--ease-out) forwards;
+}
+
+/* The air before the key belongs to the words, so a key that wraps starts at the line's own edge. */
+.ghost-words {
+  padding-right: 4px;
+}
+
+.keycap.ghost-take {
+  gap: 4px;
+  height: 20px;
+  font-size: 11px;
+  vertical-align: 1px;
+  color: var(--muted-text);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.keycap.ghost-take:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
 .composer-input[aria-disabled="true"] {
   cursor: default;
   opacity: 0.6;
@@ -760,6 +814,35 @@
 
   .composer-card.is-folded .composer-input.is-empty::before {
     inset: 6px auto auto 2px;
+  }
+
+  /* Folded, the suggestion keeps the row one line: its words are cut, the arrow that takes it never is. */
+  .composer-card.is-folded .composer-write.has-ghost {
+    order: 1;
+  }
+
+  .composer-card.is-folded .composer-ghost {
+    display: flex;
+    align-items: center;
+    padding: 0 2px;
+  }
+
+  .composer-card.is-folded .ghost-words {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* A finger's target around the small arrow. */
+  .keycap.ghost-take {
+    position: relative;
+    flex: none;
+  }
+
+  .keycap.ghost-take::after {
+    content: "";
+    position: absolute;
+    inset: -12px;
   }
 
   .composer-card.is-folded .composer-bar {

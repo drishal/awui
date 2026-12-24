@@ -57,6 +57,7 @@ import type { ChatCheckpoints, CheckpointHost } from "../checkpoints.js";
 import { REWIND_COMMAND } from "../harness/rewind-extension.js";
 import { SIDE_READ_ONLY_LINE } from "../harness/handoff.js";
 import { CONTINUE_TEXT } from "../../shared/limit-stop.js";
+import { offerableSuggestion } from "../suggestion.js";
 import { ENVELOPE_BEGIN, memoryBlockOf, titleWithoutMemory, visibleOfEnvelope, visibleOfPrompt } from "../envelope.js";
 import { approvalTimeoutReason, isDenial } from "../../shared/approval.js";
 import { GATE_REQUEST_PREFIX } from "../orchestration/decisions.js";
@@ -1321,6 +1322,7 @@ export class Chat implements CheckpointHost {
       config: this.reducer.config,
       capabilities: { ...this.adapter.capabilities, supportsAccountSelection: !!this.live.pinAccount },
       extensionStatus: { ...this.reducer.extensionStatus },
+      ...(this.suggestion !== null ? { suggestion: this.suggestion } : {}),
       context: this.context,
       usage: this.usage,
       todos: [...this.todos],
@@ -1439,6 +1441,10 @@ export class Chat implements CheckpointHost {
       }
       return;
     }
+    if (event.type === "prompt_suggestion") {
+      this.offerSuggestion(event.text);
+      return;
+    }
     if (event.type === "request") this.onNews?.(this, "ask", event.request.title, event.request);
     // Viewing must not promote the chat: only real conversation (a prompt sent
     // or a turn finished) counts as activity for sidebar ordering. Replay on
@@ -1486,10 +1492,15 @@ export class Chat implements CheckpointHost {
     this.reducer.emit({ type: "checkpoints", turns: [...turns] });
   }
 
+  /** Runs started here: what tells an answer about an earlier run from one about this run. */
+  private runs = 0;
+
   private setStatus(status: ChatStatus): void {
     if (this.status === status || this.status === "disposed") return;
     const before = this.status;
     this.status = status;
+    // Whatever comes after this run was guessed from the one before it.
+    if (status !== "idle") this.setSuggestion(null);
     // Nothing runs once it settles; an unknown start (a harness's own busy report) stays unknown.
     if (status === "idle" || status === "error" || status === "disposed") this.runStartedAt = null;
     this.reducer.emit({ type: "status", status, runStartedAt: this.runStartedAt });
@@ -1500,12 +1511,14 @@ export class Chat implements CheckpointHost {
     if (status === "running") this.reducer.runPromptSeen = false;
     if (status === "running") {
       this.ranHere = true;
+      this.runs += 1;
       this.awaitingSettle = true;
       this.onRunStart?.(this);
     }
     // A run that ends on its own moves the chain on; one that fails stops it until you say.
     if (!this.quiet && before === "running" && status === "idle") void this.settleChain();
     else if (status === "error" && before !== "starting") this.pauseChain("The run failed");
+    if (!this.quiet && before === "running" && status === "idle") void this.askSuggestion();
     // A run that ends on its own is news; one stopped from here is not.
     if (!this.quiet && before === "running" && status === "idle") this.onNews?.(this, "done", this.lastLine("assistant") ?? "Finished");
     else if (!this.quiet && status === "error" && before !== "starting") this.onNews?.(this, "error", this.lastLine("notice") ?? "Failed");
@@ -1516,6 +1529,32 @@ export class Chat implements CheckpointHost {
       this.settleWaiters = [];
       for (const w of waiters) w();
     }
+  }
+
+  /** Whether this chat suggests a next prompt: the setting, and that a person is the one who writes here (the manager stamps it). */
+  suggests?: () => boolean;
+  /** The next prompt offered for the empty composer, until anything else starts. */
+  private suggestion: string | null = null;
+
+  private setSuggestion(text: string | null): void {
+    if (text === this.suggestion) return;
+    this.suggestion = text;
+    this.reducer.emit({ type: "suggestion", text });
+  }
+
+  /** Keep a suggestion only where it can be used: the chat is still resting and nothing else is due to run. */
+  private offerSuggestion(raw: string): void {
+    if (this.status !== "idle" || this.pendingCount > 0 || this.chain.length > 0 || !this.suggests?.()) return;
+    const text = offerableSuggestion(raw);
+    if (text) this.setSuggestion(text);
+  }
+
+  /** Ask a harness that can sample its own session, only while someone has the chat open: the request is on their plan. */
+  private async askSuggestion(): Promise<void> {
+    if (!this.live.suggestPrompt || this.log.subscriberCount === 0 || this.chain.length > 0 || !this.suggests?.()) return;
+    const started = this.runs;
+    const text = await this.live.suggestPrompt().catch(() => null);
+    if (text && started === this.runs) this.offerSuggestion(text);
   }
 
   private async settleChain(): Promise<void> {

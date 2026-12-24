@@ -307,6 +307,8 @@ const schema = z
     followup_mode: followupModeSchema.optional(),
     /** Send one continuation prompt when a session interrupted by shutdown is reopened. */
     auto_resume: z.boolean().optional(),
+    /** One extra model call after each run, to suggest the next prompt in the empty composer. */
+    prompt_suggestions: z.boolean().optional(),
     /** The web UI's type: the bundled font (the same on every machine), or each device's system font. */
     font: uiFontSchema.optional(),
     /** Work with herdr (herdr.ts, atui/herdr.ts); on unless false. */
