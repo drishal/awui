@@ -1,0 +1,329 @@
+//! The book format against the one shared golden fixture: read then serialize
+//! gives identical bytes (unknown lines included), every parsed shape matches,
+//! privacy vectors refuse/redact, note ops report the same refusals, and two
+//! processes adding notes to one book lose none.
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use awui_core::book::book::{counts, Book, Scope};
+use awui_core::book::privacy::{looks_secret, redact};
+use awui_core::book::search::{bullet_units, chunk_sections, KeywordIndex};
+use awui_core::book::store::{confine, valid_rel, BookStore};
+use awui_core::book::text::{apply_ops, clean_fact, kebab, normalize, overlap, parse_journal, parse_ops, quoted, Op};
+
+/// The one fixture both suites read: TS tests/fixtures/book relative to the repo root.
+fn fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/book")
+}
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn copy_fixture() -> Self {
+        let dir = Self::new("awui-book-fixture");
+        copy_dir(&fixture(), &dir.0);
+        dir
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+fn fixed_today() -> String {
+    "2026-12-01".to_string()
+}
+
+#[test]
+fn golden_fixture_round_trips_byte_for_byte() {
+    let temp = Temp::copy_fixture();
+    let book = Book::new(&temp.0);
+    let cases = [
+        ("user/preferences.md", Scope::User, None),
+        ("user/hand-edited.md", Scope::User, None),
+        ("projects/awui/decisions.md", Scope::Project, Some("awui")),
+        ("projects/awui/journal.md", Scope::Project, Some("awui")),
+    ];
+    for (rel, scope, project) in cases {
+        let bytes = std::fs::read(temp.0.join(rel)).unwrap();
+        let chapter = book.parse(rel, scope, project).unwrap_or_else(|| panic!("{rel} parses"));
+        assert_eq!(chapter.serialize().as_bytes(), bytes.as_slice(), "{rel} must serialize to identical bytes");
+    }
+    let hand = book.read_text("user/hand-edited.md").unwrap();
+    assert!(hand.contains("<!-- keep this comment verbatim -->"));
+    assert!(hand.contains("  continuation line kept as written"));
+}
+
+#[test]
+fn parses_chapters_sections_journal_and_appendices() {
+    let temp = Temp::copy_fixture();
+    let book = Book::new(&temp.0);
+    let chapters = book.chapters(None);
+    let rels: Vec<&str> = chapters.iter().map(|c| c.rel.as_str()).collect();
+    assert_eq!(rels, vec!["user/hand-edited.md", "user/preferences.md", "projects/awui/decisions.md", "projects/awui/journal.md"]);
+    let prefs = book.parse("user/preferences.md", Scope::User, None).unwrap();
+    assert_eq!(prefs.summary, "How the user likes to work");
+    assert_eq!(prefs.title, "Preferences");
+    let headings: Vec<&str> = prefs.sections.iter().map(|s| s.heading.as_str()).collect();
+    assert_eq!(headings, vec!["Workflow", "Editor"]);
+    assert!(prefs.sections[0].text.contains("- 2026-10-30 · Uses bg_task"));
+    let hand = book.parse("user/hand-edited.md", Scope::User, None).unwrap();
+    let hand_heads: Vec<&str> = hand.sections.iter().map(|s| s.heading.as_str()).collect();
+    assert_eq!(hand_heads, vec!["Notes", "Trailing"]);
+    let journal = book.journal("awui");
+    let rows: Vec<(String, String, usize)> = journal.iter().map(|e| (e.date.clone(), e.sid.clone(), e.bullets.len())).collect();
+    assert_eq!(rows, vec![("2026-11-20".into(), "abc12345".into(), 2), ("2026-11-21".into(), "def67890".into(), 2)]);
+    let apps = book.appendices(None);
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].rel, "user/appendix/debug-session.md");
+    assert_eq!(apps[0].summary, "A debug session about a stale cache");
+    assert_eq!(apps[0].date, "2026-11-22");
+    assert_eq!(apps[0].session, "abc12345");
+    assert!(apps[0].body.contains("The cache key was stale"));
+    let c = counts(&book);
+    assert_eq!(c.chapters, 4);
+    assert_eq!(c.appendices, 1);
+    assert_eq!(c.journal_digests, 2);
+}
+
+#[test]
+fn privacy_vectors_refuse_and_redact_as_pi_book_does() {
+    let secrets = [
+        format!("Bearer {}", "x".repeat(24)),
+        format!("sk-{}", "a".repeat(16)),
+        format!("ghp_{}", "A".repeat(20)),
+        format!("github_pat_{}", "A".repeat(20)),
+        format!("AKIA{}", "0".repeat(16)),
+        "xoxb-1234567890".to_string(),
+        "-----BEGIN RSA PRIVATE KEY-----".to_string(),
+        format!("eyJ{}.{}", "a".repeat(20), "b".repeat(10)),
+        "a".repeat(40),
+        "api_key: abcdefgh".to_string(),
+        "password=abcdefgh".to_string(),
+    ];
+    for secret in &secrets {
+        assert!(looks_secret(secret), "{secret} must look like a credential");
+    }
+    assert!(!looks_secret("Prefers short answers with file paths named."));
+    assert!(!looks_secret("The password is stored in your keychain, never here."));
+    let token = format!("Use Bearer {}", "x".repeat(24));
+    assert_eq!(redact(&token), "Use [redacted]");
+    assert_eq!(redact(&format!("token={}", "y".repeat(10))), "[redacted]");
+    let commit = format!("commit {}", "a".repeat(40));
+    assert_eq!(redact(&commit), commit);
+    assert!(!looks_secret(&redact(&token)));
+}
+
+#[test]
+fn pure_wording_rules_match_the_typescript_port() {
+    assert_eq!(clean_fact("- 2026-10-30 · Uses tabs."), "Uses tabs.");
+    assert_eq!(clean_fact("  one   line  "), "one line");
+    assert_eq!(kebab("How it — Works"), "how-it-works");
+    assert_eq!(kebab("!!!"), "notes");
+    assert_eq!(normalize("- 2026-10-30 · Uses tabs."), "uses tabs");
+    let ops = parse_ops(r#"prose {"ops":[{"op":"add","scope":"user","chapter":"x","section":"Y","text":"z"},{"op":"nope"}]} tail"#);
+    assert_eq!(ops.len(), 1);
+    assert!(parse_ops("not json").is_empty());
+    assert_eq!(parse_journal(r#"{"journal":["Done: x","","Done: y"]}"#), Some(vec!["Done: x".to_string(), "Done: y".to_string()]));
+    assert_eq!(parse_journal(r#"{"journal":null}"#), None);
+    assert_eq!(parse_journal("{}"), None);
+    assert!((overlap("uses tabs for indentation", "uses tabs") - 2.0 / 3.0).abs() < 1e-9);
+    let transcript = "User: I prefer tabs over spaces in this repo.\nAssistant: Done.";
+    assert!(quoted("tabs over spaces", transcript));
+    assert!(!quoted("always use tabs", transcript));
+}
+
+fn notes_book() -> (Temp, Book) {
+    let temp = Temp::new("awui-book-ops");
+    let mut book = Book::new(&temp.0);
+    book.ensure().unwrap();
+    book.add(Scope::User, "preferences", "Workflow", "Use bg_task for long jobs instead of sleep polling.", awui_core::book::book::AddOptions { date: Some("2026-10-30"), ..Default::default() });
+    book.add(Scope::User, "preferences", "Workflow", "Never write sleep polling loops in bash.", awui_core::book::book::AddOptions { date: Some("2026-10-30"), ..Default::default() });
+    (temp, book)
+}
+
+#[test]
+fn resolve_prefers_the_exact_note_and_lists_every_substring_match() {
+    let (_temp, book) = notes_book();
+    let projects = vec!["awui".to_string()];
+    let ambiguous = book.resolve("sleep polling", &projects);
+    assert_eq!(ambiguous.len(), 2);
+    assert_eq!(ambiguous[0].rel, "user/preferences.md");
+    assert_eq!(ambiguous[1].rel, "user/preferences.md");
+    let exact = book.resolve("Use bg_task for long jobs instead of sleep polling.", &projects);
+    assert_eq!(exact.len(), 1);
+    assert!(exact[0].line.contains("bg_task"));
+}
+
+#[test]
+fn ambiguous_delete_and_reword_are_refused_with_the_same_wording() {
+    let (_temp, mut book) = notes_book();
+    let out = apply_ops(&mut book, &[Op::Delete { old: "sleep polling".into() }], "awui", None, None);
+    assert!(!out[0].ok);
+    assert!(out[0].note.starts_with("refused: 2 notes contain that"));
+    assert!(out[0].note.contains("user/preferences.md › Use bg_task for long jobs"));
+    assert!(out[0].note.contains("user/preferences.md › Never write sleep polling"));
+    assert_eq!(book.bullets(Some(&["awui".to_string()])).len(), 2);
+    let reword = apply_ops(&mut book, &[Op::Update { old: "Never write sleep polling loops in bash.".into(), text: "Never write in bash sleep polling loops.".into() }], "awui", None, None);
+    assert!(!reword[0].ok);
+    assert_eq!(reword[0].note, "refused: only rewords the note");
+    let done = apply_ops(&mut book, &[Op::Delete { old: "Never write sleep polling loops in bash.".into() }], "awui", None, None);
+    assert!(done[0].ok);
+    let norms: Vec<String> = book.bullets(Some(&["awui".to_string()])).into_iter().map(|b| b.norm).collect();
+    assert_eq!(norms, vec!["use bg_task for long jobs instead of sleep polling"]);
+}
+
+#[test]
+fn refusals_cover_credentials_long_facts_empty_text_and_missing_project() {
+    let (_temp, mut book) = notes_book();
+    let ops = vec![
+        Op::Add { scope: Scope::User, chapter: "preferences".into(), section: "Workflow".into(), text: format!("Bearer {}", "x".repeat(24)), summary: None, quote: None },
+        Op::Add { scope: Scope::User, chapter: "preferences".into(), section: "Workflow".into(), text: "x".repeat(301), summary: None, quote: None },
+        Op::Add { scope: Scope::User, chapter: "preferences".into(), section: "Workflow".into(), text: "  ".into(), summary: None, quote: None },
+        Op::Add { scope: Scope::Project, chapter: "notes".into(), section: "Notes".into(), text: "No project here.".into(), summary: None, quote: None },
+    ];
+    let out = apply_ops(&mut book, &ops, "", None, None);
+    let notes: Vec<&str> = out.iter().map(|a| a.note.as_str()).collect();
+    assert_eq!(notes, vec!["refused: looks like a credential", "refused: over 300 chars", "refused: empty", "refused: no project here (temp directory)"]);
+}
+
+#[test]
+fn keyword_search_finds_notes_and_skips_secret_queries() {
+    let temp = Temp::copy_fixture();
+    let book = Book::new(&temp.0);
+    let sections: Vec<_> = book.chapters(None).into_iter().flat_map(|c| c.sections).collect();
+    let mut chunks = chunk_sections(&sections);
+    chunks.extend(bullet_units(&sections));
+    let index = KeywordIndex;
+    let hits = index.search(&chunks, "Neovim dotfiles", 10);
+    assert!(hits.iter().any(|h| h.chunk.section.rel == "user/preferences.md" && h.chunk.section.heading == "Editor"));
+    assert!(index.search(&chunks, &format!("Bearer {}", "x".repeat(24)), 10).is_empty());
+}
+
+#[test]
+fn store_ops_undo_backup_and_conflict_refusal() {
+    let temp = Temp::new("awui-store");
+    let mut store = BookStore::with_today(&temp.0, None, fixed_today);
+    let (applied, change, rel) = store.apply_note("add", Some(Scope::User), "", Some("prefs"), Some("Work"), None, Some("Use tabs."));
+    assert!(applied.ok);
+    assert_eq!(rel, "user/prefs.md");
+    let change = change.unwrap();
+    assert_eq!(change.rel, "user/prefs.md");
+    let text = store.read_chapter("user/prefs.md").unwrap().unwrap().0;
+    assert!(text.contains("- 2026-12-01 · Use tabs."));
+    // Undo removes the created chapter.
+    store.undo(&change.id).unwrap();
+    assert!(store.read_chapter("user/prefs.md").unwrap().is_none());
+    // Second undo refuses.
+    assert_eq!(store.undo(&change.id).unwrap_err().code, "already_undone");
+    // Undo after a later edit refuses rather than overwriting.
+    let (_, first, _) = store.apply_note("add", Some(Scope::User), "", Some("prefs"), Some("Work"), None, Some("Use tabs."));
+    let (_, _second, _) = store.apply_note("add", Some(Scope::User), "", Some("prefs"), Some("Other"), None, Some("A second fact."));
+    let conflict = store.undo(&first.unwrap().id).unwrap_err();
+    assert_eq!(conflict.code, "changed_since");
+    assert!(conflict.message.contains("changed since"));
+}
+
+#[test]
+fn store_appendix_redacts_and_undo_restores() {
+    let temp = Temp::new("awui-store-app");
+    let mut store = BookStore::with_today(&temp.0, None, fixed_today);
+    let (ok, note, rel, _change) = store.save_appendix(Scope::User, "", "Debug log", "A stale cache", &format!("token: {}", "a".repeat(12)));
+    assert!(ok, "{note}");
+    assert_eq!(rel, "user/appendix/debug-log.md");
+    let text = store.read_chapter(&rel).unwrap().unwrap().0;
+    assert!(text.contains("[redacted]"));
+    let (removed, _, change) = store.remove_appendix(&rel);
+    assert!(removed);
+    assert!(store.read_chapter(&rel).unwrap().is_none());
+    store.undo(&change.unwrap().id).unwrap();
+    assert!(store.read_chapter(&rel).unwrap().is_some());
+    let (ok, note, _, _) = store.save_appendix(Scope::User, "", "Key", "A key", "-----BEGIN RSA PRIVATE KEY-----");
+    assert!(!ok);
+    assert_eq!(note, "refused: looks like a credential");
+}
+
+#[test]
+fn path_confinement_refuses_dotdot_absolute_symlink_nul_and_long_names() {
+    let temp = Temp::new("awui-confine");
+    let store = BookStore::new(&temp.0, None);
+    store.ensure().unwrap();
+    let outside = Temp::new("awui-outside");
+    std::fs::write(outside.0.join("secret.md"), "outside").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.0.join("secret.md"), temp.0.join("user/link.md")).unwrap();
+    let rejects = ["../outside.md", "user/../user/a.md", "/etc/passwd", "/INDEX.md", "user\\prefs.md", "user/prefs.txt", "projects/A/prefs.md", "user/name\0.md", &format!("user/{}.md", "a".repeat(201))];
+    for rel in rejects {
+        assert!(!valid_rel(rel), "{rel}");
+        assert!(confine(&temp.0, rel).is_err(), "{rel}");
+    }
+    let long_name = format!("user/{}.md", "a".repeat(198));
+    assert!(confine(&temp.0, &long_name).is_err());
+    assert!(confine(&temp.0, &format!("user/{}.md", "a".repeat(61))).is_ok());
+    let error = store.read_chapter("user/link.md").unwrap_err();
+    assert_eq!(error.code, "bad_rel");
+    assert!(error.message.contains("leaves the book"));
+    assert!(store.read_chapter("INDEX.md").unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn store_modes_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = Temp::new("awui-modes");
+    let mut store = BookStore::with_today(&temp.0, None, fixed_today);
+    store.apply_note("add", Some(Scope::User), "", Some("prefs"), Some("Work"), None, Some("Fact."));
+    let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(temp.0.clone()), 0o700);
+    assert_eq!(mode(temp.0.join("user/prefs.md")), 0o600);
+    assert_eq!(mode(temp.0.join(".write.lock")), 0o600);
+}
+
+/// Run the two-writer test by spawning this test binary itself with an argument:
+/// one child adds notes through the Rust store, the other (the parent) adds through
+/// the same store, so two real processes touch one book.
+#[test]
+fn two_processes_adding_notes_lose_none_20_times() {
+    let exe = std::env::current_exe().unwrap();
+    for run in 0..20 {
+        let temp = Temp::new("awui-parallel");
+        let dir = temp.0.clone();
+        let child = Command::new(&exe).args(["--exact", "book_worker_child", "--nocapture", "--ignored"]).env("AWUI_BOOK_WORKER", dir.to_str().unwrap()).spawn().unwrap();
+        let mut store = BookStore::new(&dir, None);
+        for i in 0..8 {
+            store.apply_note("add", Some(Scope::User), "", Some("parallel"), Some("Tasks"), None, Some(&format!("rust worker item {i}")));
+        }
+        let status = child.wait_with_output().unwrap();
+        assert!(status.status.success(), "child failed: {}", String::from_utf8_lossy(&status.stderr));
+        let chapters = store.chapters(None);
+        let chapter = chapters.iter().find(|c| c.rel == "user/parallel.md").unwrap_or_else(|| panic!("run {run}: no chapter"));
+        let bullets: usize = chapter.sections.iter().map(|s| s.text.split('\n').skip(1).filter(|l| l.starts_with("- ")).count()).sum();
+        assert_eq!(bullets, 16, "run {run}: bullets lost");
+    }
+}
+
+#[test]
+#[ignore]
+fn book_worker_child() {
+    let Ok(dir) = std::env::var("AWUI_BOOK_WORKER") else { return };
+    let mut store = BookStore::new(&dir, None);
+    for i in 0..8 {
+        store.apply_note("add", Some(Scope::User), "", Some("parallel"), Some("Tasks"), None, Some(&format!("child worker item {i}")));
+    }
+}
