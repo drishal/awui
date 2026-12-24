@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { asHarnessId, MAX_DELEGATED_TASKS, type ChatSnapshot, type DelegatedTaskView, type SideChatStatus } from "../../src/shared/protocol.js";
 import { applyEvents } from "../../src/web/chat-state.js";
 
@@ -91,5 +91,86 @@ describe("the side chats fold", () => {
     expect(next?.sideChats?.map((s) => [s.id, s.status])).toEqual([["b", "done"]]);
     // An empty list is a real answer: every child was discarded.
     expect(applyEvents(next, [{ type: "side_chats", sideChats: [] }])?.sideChats).toEqual([]);
+  });
+});
+
+describe("the batched items copy", () => {
+  it("copies the items list once for a batch of deltas and concatenates them", () => {
+    const base = applyEvents(null, [{ type: "snapshot", snapshot: { ...(snapshot() as object), items: [{ kind: "assistant", id: "a1", text: "", thinking: "", streaming: true }] } as ChatSnapshot }]);
+    let copies = 0;
+    const items = new Proxy(base!.items, { get(target, key, receiver) { if (key === "slice") copies += 1; return Reflect.get(target, key, receiver); } });
+    const state = { ...base!, items };
+    const next = applyEvents(state, [
+      { type: "delta", itemId: "a1", field: "text", append: "he" },
+      { type: "delta", itemId: "a1", field: "text", append: "llo" },
+      { type: "delta", itemId: "a1", field: "text", append: "!" },
+    ]);
+    expect(copies).toBe(1);
+    expect((next?.items[0] as { text: string }).text).toBe("hello!");
+    expect(next?.items).not.toBe(state.items);
+  });
+
+  it("keeps item events and deltas in one copy and respects a snapshot in the batch", () => {
+    const base = applyEvents(null, [{ type: "snapshot", snapshot: { ...(snapshot() as object), items: [{ kind: "assistant", id: "a1", text: "x", thinking: "", streaming: true }] } as ChatSnapshot }]);
+    const next = applyEvents(base, [
+      { type: "item", item: { kind: "assistant", id: "a2", text: "new", thinking: "", streaming: true } },
+      { type: "delta", itemId: "a2", field: "text", append: "+" },
+    ]);
+    expect(next?.items.map((i) => (i as { text?: string }).text)).toEqual(["x", "new+"]);
+    // The input item was not mutated in place.
+    expect((base?.items[0] as { text: string }).text).toBe("x");
+  });
+});
+
+describe("the stream batcher", () => {
+  it("applies once per animation frame while visible", async () => {
+    const { createBatcher } = await import("../../src/web/chat-stream.js");
+    const calls: unknown[][] = [];
+    const frames: Array<() => void> = [];
+    vi.stubGlobal("document", { hidden: false });
+    vi.stubGlobal("window", {
+      requestAnimationFrame: (fn: () => void) => { frames.push(fn); return frames.length; },
+      cancelAnimationFrame: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    });
+    const batcher = createBatcher((events) => calls.push(events));
+    batcher.push({ type: "status", status: "running", runStartedAt: 1 } as never);
+    batcher.push({ type: "title", title: "T", sessionId: null } as never);
+    expect(calls).toHaveLength(0);
+    frames.shift()?.();
+    expect(calls).toHaveLength(1);
+    expect((calls[0] as unknown[]).length).toBe(2);
+    vi.unstubAllGlobals();
+  });
+
+  it("coalesces hidden events into one bounded timer and flushes at once when shown", async () => {
+    const { createBatcher, HIDDEN_FLUSH_MS } = await import("../../src/web/chat-stream.js");
+    const calls: number[] = [];
+    const timers: Array<{ fn: () => void; ms: number }> = [];
+    let hidden = true;
+    vi.stubGlobal("document", { get hidden() { return hidden; } });
+    vi.stubGlobal("window", {
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+      setTimeout: (fn: () => void, ms: number) => { timers.push({ fn, ms }); return timers.length; },
+      clearTimeout: () => {},
+    });
+    const batcher = createBatcher((events) => calls.push(events.length));
+    batcher.push({ type: "status", status: "running", runStartedAt: 1 } as never);
+    batcher.push({ type: "title", title: "T", sessionId: null } as never);
+    batcher.push({ type: "status", status: "idle", runStartedAt: null } as never);
+    expect(timers).toHaveLength(1);
+    expect(timers[0]?.ms).toBe(HIDDEN_FLUSH_MS);
+    timers.shift()?.fn();
+    expect(calls).toEqual([3]);
+    // A second batch schedules a new timer, and showing the page flushes the waiting one early.
+    batcher.push({ type: "title", title: "T2", sessionId: null } as never);
+    expect(timers).toHaveLength(1);
+    hidden = false;
+    batcher.shown();
+    expect(calls).toEqual([3, 1]);
+    batcher.stop();
+    vi.unstubAllGlobals();
   });
 });
