@@ -415,6 +415,15 @@ impl Rpc {
         tail.reason(crate::stderr_tail::GRACE)
     }
 
+    /// A startup failure in the child's own words. The handshake can lose the race to the exit watcher
+    /// ("claude is not running") and then claims the one death notice, so it carries the stderr itself.
+    fn startup_failure(&self, error: String) -> String {
+        match self.reason() {
+            Some(reason) if !error.contains(&reason) => format!("{error}: {reason}"),
+            _ => error,
+        }
+    }
+
     fn died(&self, detail: String) {
         // Read before the exit is announced: whoever sees `exited` finds the whole message soon after.
         let reason = self.reason();
@@ -1239,6 +1248,7 @@ impl Adapter for ClaudeAdapter {
                 match start(rpc.as_ref(), fold.as_ref(), &session) {
                     Ok(()) => fold.emit(HarnessEvent::Config { config: fold.with(State::config) }),
                     Err(error) => {
+                        let error = rpc.startup_failure(error);
                         if !rpc.death_told.swap(true, Ordering::SeqCst) { fold.emit(HarnessEvent::Fatal { message: error }); }
                         rpc.kill();
                     }
@@ -1250,6 +1260,7 @@ impl Adapter for ClaudeAdapter {
         }
         if let Err(error) = start(rpc.as_ref(), fold.as_ref(), &session) {
             // Startup refused (or the child died): report before disposal, or the fatal notice is lost.
+            let error = rpc.startup_failure(error);
             if !rpc.death_told.swap(true, Ordering::SeqCst) { let _ = events.send(HarnessEvent::Fatal { message: error.clone() }); }
             let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error });
             chat.dispose();
