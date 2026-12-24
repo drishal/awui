@@ -31,6 +31,8 @@ pub struct HandoffGrant {
     pub source_computer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fallback: Option<crate::fallbacks::Lineage>,
 }
 
 pub struct HandoffGrants {
@@ -56,17 +58,15 @@ impl HandoffGrants {
 
     /// Record a handoff (a later one for the same chat replaces it).
     pub fn add(&self, grant: HandoffGrant) {
-        let snapshot = {
-            let Ok(mut grants) = self.grants.lock() else { return };
-            grants.retain(|existing| existing.key != grant.key);
-            grants.push(grant);
-            if grants.len() > MAX_GRANTS {
-                let overflow = grants.len() - MAX_GRANTS; grants.drain(..overflow);
-            }
-            grants.clone()
-        };
+        let Ok(mut grants) = self.grants.lock() else { return };
+        grants.retain(|existing| existing.key != grant.key);
+        grants.push(grant);
+        if grants.len() > MAX_GRANTS {
+            let overflow = grants.len() - MAX_GRANTS;
+            grants.drain(..overflow);
+        }
         if let Some(file) = &self.file {
-            let _ = awui_core::state::write_json_sync(file, &snapshot);
+            let _ = awui_core::state::write_json_sync(file, &*grants);
         }
     }
 
@@ -96,7 +96,7 @@ mod tests {
     use super::*;
 
     fn grant(key: &str, at: i64) -> HandoffGrant {
-        HandoffGrant { key: key.into(), source_harness: "fake".into(), source_native_id: "source-native".into(), cwd: "/project".into(), from: "Fake".into(), at, source_computer: None, continuation_id: None }
+        HandoffGrant { key: key.into(), source_harness: "fake".into(), source_native_id: "source-native".into(), cwd: "/project".into(), from: "Fake".into(), at, source_computer: None, continuation_id: None, fallback: None }
     }
 
     #[test]

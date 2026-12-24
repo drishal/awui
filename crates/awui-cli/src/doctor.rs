@@ -565,7 +565,7 @@ mod tests {
             login: None, workspace_roots: vec![PathBuf::from("/tmp")], allowed_hosts: Vec::new(), allowed_tailscale_users: Vec::new(),
             harnesses: vec!["fake".into()], launch: Vec::new(), acp_agents: Vec::new(), instances: Vec::new(), config_dir: None, theme_file: PathBuf::from("/tmp/theme.yml"), theme_file_explicit: false,
             state_dir: PathBuf::from("/tmp"), home: PathBuf::from("/tmp"),
-            orchestration: Default::default(), roles: Vec::new(),
+            orchestration: Default::default(), roles: Vec::new(), fallbacks: Default::default(),
         }
     }
 

@@ -365,6 +365,69 @@ pub fn orchestration_limits(config: Option<&UserConfig>) -> awui_orchestrate::li
     config.and_then(|config| config.orchestration.as_ref()).map_or_else(awui_orchestrate::limits::OrchestrationLimits::default, OrchestrationBlock::effective_limits)
 }
 
+pub const MAX_FALLBACK_HOPS: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FallbackEntry {
+    pub harness: String,
+    #[serde(default, deserialize_with = "fallback_string", skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, deserialize_with = "fallback_string", skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+}
+
+fn fallback_string<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(source).map(Some)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FallbackHow { Copy, Summary }
+
+impl FallbackHow {
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Copy => "copy", Self::Summary => "summary" }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FallbackMode { Handoff, Wait, Ask }
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FallbackSettings {
+    pub chain: Vec<FallbackEntry>,
+    pub how: FallbackHow,
+    pub on_limit: FallbackMode,
+    pub max_hops: usize,
+}
+
+impl Default for FallbackSettings {
+    fn default() -> Self {
+        Self { chain: Vec::new(), how: FallbackHow::Summary, on_limit: FallbackMode::Ask, max_hops: 2 }
+    }
+}
+
+impl FallbackSettings {
+    pub(crate) fn checked(mut self) -> Result<Self, &'static str> {
+        if self.max_hops > MAX_FALLBACK_HOPS { return Err("max_hops must be an integer between 0 and 16"); }
+        if self.chain.len() > 32 { return Err("chain must contain at most 32 entries"); }
+        for entry in &mut self.chain {
+            entry.harness = entry.harness.trim().to_owned();
+            if !is_harness_id(&entry.harness) { return Err("invalid harness id"); }
+            for (value, max) in [(&mut entry.model, 512), (&mut entry.thinking, 128)] {
+                if let Some(text) = value {
+                    *text = text.trim().to_owned();
+                    if text.is_empty() || text.encode_utf16().count() > max { return Err("invalid model or thinking level"); }
+                }
+            }
+        }
+        Ok(self)
+    }
+}
+
 /// What the server reads out of config.yml so far.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UserConfig {
@@ -411,6 +474,7 @@ pub struct UserConfig {
     pub models: std::collections::BTreeMap<String, ModelPrefs>,
     /// `agent_profiles:`: the shared profiles, in the file's own order.
     pub agent_profiles: Vec<AgentProfile>,
+    pub fallbacks: FallbackSettings,
     /// `normalizer:`: the optional tool-card normalizer's block, unresolved.
     pub normalizer: Option<NormalizerFileConfig>,
     pub voice: Option<VoiceFileConfig>,
@@ -558,6 +622,11 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.status_place = optional_string(file, doc, "status_place")?;
     config.followup_mode = optional_string(file, doc, "followup_mode")?;
     config.auto_resume = optional_bool(file, doc, "auto_resume")?;
+    if let Some(value) = doc.get("fallbacks") {
+        config.fallbacks = serde_norway::from_value::<FallbackSettings>(value.clone())
+            .map_err(|error| type_error(file, "fallbacks", &error.to_string()))?
+            .checked().map_err(|message| type_error(file, "fallbacks", message))?;
+    }
     if config.followup_mode.as_deref().is_some_and(|value| !matches!(value, "steer" | "queue")) { return Err(type_error(file, "followup_mode", "Expected 'steer' or 'queue'")); }
     config.font = optional_string(file, doc, "font")?;
     config.herdr = optional_bool(file, doc, "herdr")?;

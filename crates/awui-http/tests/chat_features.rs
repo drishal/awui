@@ -14,7 +14,7 @@ async fn fixture() -> Fixture {
     let root = std::env::temp_dir().join(format!("awui-chat-features-{}", rand::random::<u64>()));
     let project = root.join("repo");
     for dir in [&project, &root.join("home"), &root.join("state")] { std::fs::create_dir_all(dir).unwrap(); }
-    let env = Env::from_pairs(&[("HOME", root.join("home").to_str().unwrap()), ("AWUI_CONFIG_DIR", ""), ("AWUI_STATE_DIR", root.join("state").to_str().unwrap()), ("WORKSPACE_ROOTS", project.to_str().unwrap()), ("AWUI_HERDR", "0"), ("AWUI_FAKE_DELAY_MS", "0")]);
+    let env = Env::from_pairs(&[("HOME", root.join("home").to_str().unwrap()), ("AWUI_CONFIG_DIR", root.join("config").to_str().unwrap()), ("AWUI_STATE_DIR", root.join("state").to_str().unwrap()), ("WORKSPACE_ROOTS", project.to_str().unwrap()), ("AWUI_HERDR", "0"), ("AWUI_FAKE_DELAY_MS", "0")]);
     let config = load_config(&env, None).unwrap();
     let (workspaces, warnings) = Workspaces::create(&[project.clone()], root.join("home")).await;
     assert!(warnings.is_empty());
@@ -233,4 +233,81 @@ async fn concurrent_resumes_of_one_session_attach_to_one_writer() {
     assert_eq!(a.1["chatId"], b.1["chatId"], "both resumes name the one chat");
     let live = f.state.chats().list().into_iter().filter(|chat| chat.session_id().as_deref() == Some(session.as_str())).count();
     assert_eq!(live, 1, "one live writer for the native session");
+}
+
+async fn set_fallbacks(f: &Fixture, mode: &str, max_hops: u8) {
+    let (status, result) = request(f, "PUT", "/api/settings", Some(json!({
+        "fallbacks": { "on_limit": mode, "how": "copy", "max_hops": max_hops, "chain": [
+            { "harness": "missing" },
+            { "harness": "fake-b", "model": "fake/slow", "thinking": "high" },
+            { "harness": "fake", "model": "fake/slow" }
+        ] }
+    }))).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["values"]["fallbacks"]["on_limit"], mode);
+}
+
+async fn eventually<T>(mut read: impl FnMut() -> Option<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            if let Some(value) = read() { return value; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("fallback did not settle")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fallback_skips_unavailable_entries_and_waits_at_the_hop_cap() {
+    let f = fixture().await;
+    set_fallbacks(&f, "handoff", 1).await;
+    let source = chat(&f).await;
+    let id = source["chatId"].as_str().unwrap();
+    send(&f, id, "ratelimit").await;
+    let moved = eventually(|| f.state.chats().list().into_iter().find(|chat| {
+        chat.harness_id == "fake-b" && chat.status() == Status::Idle
+            && chat.items().iter().any(|item| item["kind"] == "user" && item["text"] == "Continue the task.")
+    })).await;
+    assert_eq!(moved.config_json()["model"], "fake/slow");
+    assert_eq!(moved.config_json()["thinkingLevel"], "high");
+    assert!(moved.items().iter().any(|item| item["text"].as_str().is_some_and(|text| text.starts_with("Continued from Fake"))));
+    send(&f, &moved.chat_id, "ratelimit").await;
+    eventually(|| moved.snapshot()["continueAt"].as_i64()).await;
+    assert_eq!(f.state.chats().list().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fallback_wait_uses_the_server_timer() {
+    let f = fixture().await;
+    set_fallbacks(&f, "wait", 2).await;
+    let source = chat(&f).await;
+    let id = source["chatId"].as_str().unwrap();
+    send(&f, id, "ratelimit").await;
+    let live = f.state.chats().get(id).unwrap();
+    let at = eventually(|| live.snapshot()["continueAt"].as_i64()).await;
+    assert!(at > awui_http::security::now_millis());
+    assert_eq!(f.state.chats().list().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fallback_ask_accepts_each_choice_once() {
+    let f = fixture().await;
+    set_fallbacks(&f, "ask", 2).await;
+    for action in ["wait", "handoff"] {
+        let source = chat(&f).await;
+        let id = source["chatId"].as_str().unwrap();
+        send(&f, id, "ratelimit").await;
+        let live = f.state.chats().get(id).unwrap();
+        let card = eventually(|| live.items().into_iter().find(|item| item["fallback"].is_object())).await;
+        assert_eq!(card["fallback"]["target"], "Other · fake/slow");
+        let body = json!({ "id": card["id"], "action": action });
+        let route = format!("/api/chats/{id}/fallback");
+        let (status, result) = request(&f, "POST", &route, Some(body.clone())).await;
+        assert_eq!(status, 200, "{result}");
+        if action == "wait" {
+            assert_eq!(result["continueAt"], live.snapshot()["continueAt"]);
+        } else {
+            assert!(f.state.chats().get(result["chatId"].as_str().unwrap()).is_some());
+        }
+        assert_eq!(request(&f, "POST", &route, Some(body)).await.0, 409);
+    }
 }
