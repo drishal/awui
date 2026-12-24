@@ -48,7 +48,7 @@ pub fn find_recorder(path: &OsStr) -> Option<(&'static str, PathBuf)> {
 
 /// A recording is private to this process and is removed on every exit path.
 pub struct Recorder {
-    pub directory: PathBuf,
+    directory: PathBuf,
     pub file: PathBuf,
     child: Option<Child>,
     pub started_at: Instant,
@@ -166,7 +166,7 @@ pub struct Active {
     pub started_at: Instant,
     pub recorder: Option<Recorder>,
     pub receiver: Option<Receiver<Result<awui_client::VoiceTranscript, String>>>,
-    pub tab_id: String,
+    pub chat_id: String,
 }
 
 impl Default for State {
@@ -184,7 +184,7 @@ pub fn mode(app: &App) -> Option<VoiceMode> { app.boot.as_ref().and_then(|boot| 
 
 pub fn availability(app: &App) -> Option<String> {
     if mode(app).is_none() { return Some("Voice is off in Settings".into()); }
-    find_recorder(&app.voice.path).map(|_| ()).ok_or_else(|| "Install pw-record, parecord or arecord".into()).err()
+    if find_recorder(&app.voice.path).is_none() { Some("Install pw-record, parecord or arecord".into()) } else { None }
 }
 
 pub fn press(app: &mut App) {
@@ -202,7 +202,7 @@ fn start(app: &mut App) {
     match Recorder::start(&app.voice.path) {
         Ok(recorder) => {
             let started_at = recorder.started_at;
-            app.voice.active = Some(Active { phase: DictationPhase::Recording, started_at, recorder: Some(recorder), receiver: None, tab_id: app.tab_id.clone() });
+            app.voice.active = Some(Active { phase: DictationPhase::Recording, started_at, recorder: Some(recorder), receiver: None, chat_id: app.session.as_ref().map_or_else(|| app.tab_id.clone(), |session| session.chat_id.clone()) });
             app.notice.clear();
         }
         Err(error) => app.notice = error,
@@ -226,8 +226,8 @@ fn stop(app: &mut App) {
 
 pub fn cancel(app: &mut App) {
     let Some(active) = app.voice.active.take() else { return };
-    // Signal and reaping can wait two seconds; keep that wait out of the frame loop.
-    if let Some(recorder) = active.recorder { drop(recorder); }
+    // Stopping can briefly flush the WAV, but no HTTP work belongs on this thread.
+    if let Some(recorder) = active.recorder { let _ = recorder.finish(); }
 }
 
 pub fn escape(app: &mut App) -> bool {
@@ -236,7 +236,7 @@ pub fn escape(app: &mut App) -> bool {
     true
 }
 
-/// Apply one completed upload to the composer belonging to its original tab, not the newly open chat.
+/// Apply one completed upload only to the chat that was open when recording started.
 pub fn tick(app: &mut App) {
     if app.voice.active.as_mut().is_some_and(|active| active.phase == DictationPhase::Recording && active.recorder.as_mut().is_some_and(Recorder::ended)) { stop(app); }
     let Some(active) = app.voice.active.as_ref().filter(|active| active.phase == DictationPhase::Transcribing) else { return };
@@ -249,9 +249,9 @@ pub fn tick(app: &mut App) {
     let Some(active) = app.voice.active.take() else { return };
     match result {
         Ok(transcript) if !transcript.text.trim().is_empty() => {
-            if app.tab_id == active.tab_id {
+            if app.session.as_ref().is_some_and(|session| session.chat_id == active.chat_id) {
                 insert(app, &transcript.text);
-            } else if let Some(live) = app.live.get_mut(&active.tab_id) {
+            } else if let Some(live) = app.live.values_mut().find(|live| live.session.chat_id == active.chat_id) {
                 let draft = awui_view::voice::insert_voice(&live.composer.draft.text, live.composer.caret(), &transcript.text);
                 live.composer.set_text(draft.text);
                 live.composer.draft.cursor = awui_view::strings::utf16_to_byte(&live.composer.draft.text, draft.caret);
@@ -276,6 +276,14 @@ pub fn status(app: &App) -> Option<(String, crate::theme::Role)> {
         DictationPhase::Idle => None,
         DictationPhase::Recording => app.voice.active.as_ref().map(|active| (format!("● rec {} · Enter stops · Esc discards", voice_elapsed(active.started_at.elapsed().as_secs_f64() * 1000.0)), crate::theme::Role::Danger)),
         DictationPhase::Transcribing => Some(("Transcribing…".into(), crate::theme::Role::Muted)),
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        // A terminal quit cannot rely on a later tick to release its microphone or private file.
+        let Some(active) = self.active.take() else { return };
+        if let Some(recorder) = active.recorder { let _ = recorder.finish(); }
     }
 }
 

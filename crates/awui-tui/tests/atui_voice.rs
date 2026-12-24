@@ -184,6 +184,16 @@ fn voice_off_palette_has_the_reason_and_never_runs_a_recorder() {
 }
 
 #[test]
+fn enabled_voice_without_a_recorder_says_what_to_install() {
+    let mut ui = mount_scene(Scene::Plain);
+    voice_enabled(&mut ui.app);
+    ui.app.voice.path = "/definitely/no/recorder".into();
+    ui.alt('d');
+    assert_eq!(ui.app.notice, "Install pw-record, parecord or arecord");
+    assert!(ui.app.voice.active.is_none());
+}
+
+#[test]
 fn quitting_reaps_the_recorder_and_removes_speech() {
     let mut ui = mount_scene(Scene::Plain);
     voice_enabled(&mut ui.app);
@@ -205,13 +215,11 @@ fn transcription_is_delivered_to_the_tab_that_was_open_when_spoken() {
     voice_enabled(&mut ui.app);
     ui.app.set_recorded_transport(&base);
     let original = ui.app.tab_id.clone();
-    let fixtures = [Scene::Plain, Scene::Showcase];
-    for scene in fixtures {
-        let mut app = awui_tui::shot::app(scene, false).expect("other chat");
-        let session = app.session.take().expect("session");
-        ui.app.set_session_in_tab(session, true);
-    }
+    let mut app = awui_tui::shot::app(Scene::Showcase, false).expect("other chat");
+    ui.app.set_session_in_tab(app.session.take().expect("session"), true);
+    ui.app.composer.draft.text = "another chat's draft".into();
     ui.app.switch_tab(ui.app.tabs.tabs.iter().position(|tab| tab.key == original).expect("original tab"));
+    ui.app.composer.clear();
     let fixture = recorder();
     start_recording(&mut ui, &fixture);
     ui.enter();
@@ -219,27 +227,54 @@ fn transcription_is_delivered_to_the_tab_that_was_open_when_spoken() {
     ui.app.switch_tab(other);
     assert_ne!(ui.app.tab_id, original);
     settle(&mut ui);
-    assert!(!ui.app.draft().text.contains("original chat only"));
+    assert_eq!(ui.app.live.values().filter(|live| live.composer.draft.text.contains("original chat only")).count(), 1);
     assert_eq!(ui.app.live.get(&original).expect("original live tab").composer.draft.text, "original chat only");
+    assert_eq!(ui.app.live.get(&original).expect("original live tab").composer.draft.cursor, "original chat only".len());
     assert!(requests.lock().expect("requests").len() == 1);
     server.join().expect("voice transport");
 }
 
 #[test]
+fn a_chat_closed_during_transcription_drops_the_words_with_a_notice() {
+    let (_requests, server, base) = transcript(r#"{"text":"nowhere to go","provider":"openai-compatible"}"#, "200 OK");
+    let mut ui = mount_scene(Scene::Plain);
+    voice_enabled(&mut ui.app);
+    ui.app.set_recorded_transport(&base);
+    let original = ui.app.tab_id.clone();
+    let mut other = awui_tui::shot::app(Scene::Showcase, false).expect("other chat");
+    ui.app.set_session_in_tab(other.session.take().expect("session"), true);
+    ui.app.switch_tab(ui.app.tabs.tabs.iter().position(|tab| tab.key == original).expect("original tab"));
+    let fixture = recorder();
+    start_recording(&mut ui, &fixture);
+    ui.enter();
+    let original_tab = ui.app.tabs.tabs.iter().position(|tab| tab.key == original).expect("source tab");
+    ui.app.tabs.active = original_tab as i64;
+    ui.app.close_tab();
+    settle(&mut ui);
+    assert!(ui.app.notice.contains("closed; the words were discarded"), "{}", ui.app.notice);
+    server.join().expect("voice transport");
+}
+
+#[test]
 fn recording_and_transcribing_status_fit_the_composers_status_row() {
-    let directory = temporary("frames");
+    let directory = PathBuf::from("/tmp/tui-voice");
+    let _ = std::fs::create_dir_all(&directory);
     let mut ui = mount_scene(Scene::Plain);
     resize(&mut ui, 80, 40);
     voice_enabled(&mut ui.app);
+    std::fs::write(directory.join("normal.txt"), ui.text()).expect("normal frame");
+    std::fs::write(directory.join("normal.json"), serde_json::to_string_pretty(&awui_tui::shot::frame(&ui.terminal)).expect("normal cells")).expect("normal json");
     let fixture = recorder();
     start_recording(&mut ui, &fixture);
     let recording = ui.row("● rec");
     assert!(recording.contains("Enter stops · Esc discards"));
     std::fs::write(directory.join("recording.txt"), ui.text()).expect("recording frame");
+    std::fs::write(directory.join("recording.json"), serde_json::to_string_pretty(&awui_tui::shot::frame(&ui.terminal)).expect("recording cells")).expect("recording json");
     ui.enter();
     let transcribing = ui.row("Transcribing…");
     assert_eq!(transcribing.find("Transcribing…"), recording.find("● rec"));
     std::fs::write(directory.join("transcribing.txt"), ui.text()).expect("transcribing frame");
+    std::fs::write(directory.join("transcribing.json"), serde_json::to_string_pretty(&awui_tui::shot::frame(&ui.terminal)).expect("transcribing cells")).expect("transcribing json");
     assert!(transcribing.find("Transcribing…").is_some_and(|x| x > 0));
     ui.esc();
 }
