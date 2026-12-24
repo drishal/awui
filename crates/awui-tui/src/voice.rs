@@ -46,6 +46,125 @@ pub fn find_recorder(path: &OsStr) -> Option<(&'static str, PathBuf)> {
     None
 }
 
+/// The four player CLIs take one WAV path and play it until it ends.
+pub fn player_command(name: &str, file: &Path) -> Vec<String> {
+    let file = file.to_string_lossy().into_owned();
+    match name {
+        "pw-play" | "paplay" | "aplay" | "afplay" => vec![file],
+        _ => Vec::new(),
+    }
+}
+
+/// Search the injected PATH for a WAV player, in the same order a recording finds its recorder.
+pub fn find_player(path: &OsStr) -> Option<(&'static str, PathBuf)> {
+    for name in ["pw-play", "paplay", "aplay", "afplay"] {
+        for folder in std::env::split_paths(path) {
+            let candidate = folder.join(name);
+            if executable(&candidate) { return Some((name, candidate)); }
+        }
+    }
+    None
+}
+
+/// One piece of a reading playing through an external player: the private folder holds the WAV
+/// while the piece plays, and dropping the player kills the child and removes the folder.
+pub struct Piece {
+    directory: PathBuf,
+    child: Option<Child>,
+    finished: bool,
+}
+
+impl Piece {
+    pub fn start(path: &OsStr, bytes: &[u8]) -> Result<Self, String> {
+        let (name, program) = find_player(path).ok_or_else(|| "Install pw-play, paplay, aplay or afplay".to_string())?;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!("awui-tui-reading-{}-{serial}", std::process::id()));
+        std::fs::create_dir_all(&directory).map_err(|error| format!("Could not create a private audio folder: {error}"))?;
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(error) = std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)) {
+                let _ = std::fs::remove_dir_all(&directory);
+                return Err(format!("Could not protect the audio folder: {error}"));
+            }
+        }
+        let file = directory.join("reading.wav");
+        if let Err(error) = std::fs::write(&file, repair_wav(bytes.to_vec())) {
+            let _ = std::fs::remove_dir_all(&directory);
+            return Err(format!("Could not save the reading: {error}"));
+        }
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+        }
+        let child = Command::new(&program).args(player_command(name, &file)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        match child {
+            Ok(child) => Ok(Self { directory, child: Some(child), finished: false }),
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&directory);
+                Err(format!("Could not start {}: {error}", program.display()))
+            }
+        }
+    }
+
+    /// Whether the player exited (the piece ended, failed, or was killed).
+    pub fn ended(&mut self) -> bool {
+        if self.finished { return true; }
+        if self.child.as_mut().is_some_and(|child| child.try_wait().ok().flatten().is_some()) {
+            self.finished = true;
+            self.cleanup();
+            return true;
+        }
+        false
+    }
+
+    fn cleanup(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+impl Drop for Piece {
+    fn drop(&mut self) { self.cleanup(); }
+}
+
+/// One answer from a reading's worker: the serial it belongs to, and its WAV or refusal.
+pub type ReadMsg = (u64, Result<Vec<u8>, String>);
+
+/// A reply being read aloud, piece by piece: the worker fetches the next piece while the current
+/// one plays through the external player; an answer from any other reading's serial is dropped.
+pub struct Reading {
+    pub serial: u64,
+    pub chat_id: String,
+    /// The worker checks this between pieces; dropping the reading stops the next fetch.
+    pub stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub receiver: Option<Receiver<ReadMsg>>,
+    pub queued: std::collections::VecDeque<Vec<u8>>,
+    pub piece: Option<Piece>,
+    pub done: bool,
+    /// A test's stand-in for the player's clock: the current piece ends when this instant passes.
+    pub fake_ms: Option<u64>,
+    pub piece_started: Option<Instant>,
+}
+
+impl Reading {
+    pub fn ended(&mut self) -> bool {
+        if self.piece.as_mut().is_some_and(Piece::ended) { self.piece = None; return true; }
+        if let (Some(ms), Some(started)) = (self.fake_ms, self.piece_started) {
+            if started.elapsed() >= Duration::from_millis(ms) { self.piece = None; self.piece_started = None; return true; }
+        }
+        false
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) { self.stopped.store(true, std::sync::atomic::Ordering::SeqCst); }
+}
+
+
 /// A recording is private to this process and is removed on every exit path.
 pub struct Recorder {
     directory: PathBuf,
@@ -159,6 +278,12 @@ pub struct State {
     pub active: Option<Active>,
     pub path: std::ffi::OsString,
     pub language: String,
+    /// The reply being read aloud, if any.
+    pub reading: Option<Reading>,
+    /// The reading serial; a larger serial replaces an older answer.
+    pub serial: u64,
+    /// Tests use a fake player's clock: each piece lasts a fixed time and nothing is spawned.
+    pub fake_clock: bool,
 }
 
 pub struct Active {
@@ -170,7 +295,7 @@ pub struct Active {
 }
 
 impl Default for State {
-    fn default() -> Self { Self { active: None, path: std::env::var_os("PATH").unwrap_or_default(), language: String::new() } }
+    fn default() -> Self { Self { active: None, path: std::env::var_os("PATH").unwrap_or_default(), language: String::new(), reading: None, serial: 0, fake_clock: false } }
 }
 
 impl State {
@@ -183,6 +308,131 @@ pub fn mode(app: &App) -> Option<VoiceMode> { app.boot.as_ref().and_then(|boot| 
 pub fn availability(app: &App) -> Option<String> {
     if mode(app).is_none() { return Some("Voice is off in Settings".into()); }
     if find_recorder(&app.voice.path).is_none() { Some("Install pw-record, parecord or arecord".into()) } else { None }
+}
+
+// ---- read aloud --------------------------------------------------------------
+
+/// Whether the server has a speech model and this session may write the chat (`voiceSpeak` + `chat.write`).
+pub fn speaks(app: &App) -> bool {
+    let Some(boot) = app.boot.as_ref() else { return false };
+    boot.voice_speak == Some(true) && boot.grants.as_ref().is_none_or(|grants| grants.iter().any(|grant| grant == "chat.write"))
+}
+
+/// Why reading the last reply is unavailable now, or `None` when the palette may run it.
+pub fn read_availability(app: &App) -> Option<String> {
+    if !speaks(app) { return Some("Reading aloud is off in Settings".into()); }
+    if crate::conversation_ops::last_done(app).is_none() { return Some("No finished reply to read".into()); }
+    if find_player(&app.voice.path).is_none() && app.voice.reading.is_none() { Some("Install pw-play, paplay, aplay or afplay".into()) } else { None }
+}
+
+/// The chat the reading started in and the server's pieces for its last finished reply.
+fn last_reply(app: &App) -> Option<(String, Vec<String>)> {
+    let turn = crate::conversation_ops::last_done(app)?;
+    let answer = turn.answer.as_ref()?.text.clone();
+    let text = awui_view::read_aloud::speech_text(&answer);
+    let chunks = awui_view::read_aloud::speech_chunks_default(&text);
+    let chat = app.session.as_ref().map_or_else(|| app.tab_id.clone(), |session| session.chat_id.clone());
+    (!chunks.is_empty()).then_some((chat, chunks))
+}
+
+/// The palette's "Read the last reply aloud" / "Stop reading" toggle.
+pub fn toggle_read(app: &mut App) {
+    if app.voice.reading.is_some() { stop_reading(app); return; }
+    let Some((chat_id, chunks)) = last_reply(app) else { return };
+    if find_player(&app.voice.path).is_none() {
+        app.notice = "Install pw-play, paplay, aplay or afplay".into();
+        return;
+    }
+    start_reading(app, chat_id, chunks);
+}
+
+fn start_reading(app: &mut App, chat_id: String, chunks: Vec<String>) {
+    app.voice.serial = app.voice.serial.wrapping_add(1);
+    let serial = app.voice.serial;
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let client = app.client.clone();
+    let flag = stopped.clone();
+    std::thread::spawn(move || {
+        for chunk in chunks {
+            if flag.load(std::sync::atomic::Ordering::SeqCst) { break; }
+            let audio = client.speak(&chunk).map_err(|error| error.to_string());
+            let failed = audio.is_err();
+            if sender.send((serial, audio)).is_err() || failed { break; }
+        }
+    });
+    app.voice.reading = Some(Reading { serial, chat_id, stopped, receiver: Some(receiver), queued: Default::default(), piece: None, done: false, fake_ms: None, piece_started: None });
+    app.notice.clear();
+}
+
+/// Stop the reading at once: dropping the reading kills its player and removes the private WAV folder.
+pub fn stop_reading(app: &mut App) {
+    if let Some(reading) = app.voice.reading.take() {
+        reading.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        app.voice.serial = app.voice.serial.wrapping_add(1);
+    }
+}
+
+/// A read stops when the open chat changes, closes, or a prompt is sent.
+pub fn stop_reading_for_chat(app: &mut App) {
+    let current = app.session.as_ref().map(|session| session.chat_id.clone());
+    let stale = app.voice.reading.as_ref().is_some_and(|reading| Some(&reading.chat_id) != current.as_ref());
+    if stale { stop_reading(app); }
+}
+
+/// Drain the reading's answers, keep one piece playing, and start the next queued one. `true`
+/// when the screen changed (a piece started or ended, or a reading stopped).
+pub fn tick_read(app: &mut App) -> bool {
+    let mut changed = false;
+    loop {
+        let Some(reading) = app.voice.reading.as_ref() else { return changed };
+        let mine = reading.serial;
+        let message = match reading.receiver.as_ref().map(Receiver::try_recv) {
+            Some(Ok(message)) => Some(message),
+            Some(Err(TryRecvError::Empty)) => None,
+            Some(Err(TryRecvError::Disconnected)) | None => {
+                if let Some(reading) = app.voice.reading.as_mut() { reading.done = true; }
+                break;
+            }
+        };
+        if let Some((serial, result)) = message {
+            if serial != mine { continue; }
+            changed = true;
+            match result {
+                Ok(bytes) => { if let Some(reading) = app.voice.reading.as_mut() { reading.queued.push_back(bytes); } }
+                Err(error) => {
+                    stop_reading(app);
+                    app.notice = error;
+                    return true;
+                }
+            }
+        }
+    }
+    let fake = app.voice.fake_clock;
+    let path = app.voice.path.clone();
+    let Some(reading) = app.voice.reading.as_mut() else { return changed };
+    if reading.ended() { changed = true; }
+    if reading.piece.is_none() && reading.piece_started.is_none() {
+        if let Some(bytes) = reading.queued.pop_front() {
+            if fake {
+                // A test stand-in for the player's clock: each piece plays for 300 ms, silent.
+                reading.fake_ms = Some(300);
+                reading.piece_started = Some(Instant::now());
+            } else {
+                match Piece::start(&path, &bytes) {
+                    Ok(piece) => reading.piece = Some(piece),
+                    Err(error) => { stop_reading(app); app.notice = error; return true; }
+                }
+            }
+            changed = true;
+        }
+    }
+    let all_done = reading.done && reading.queued.is_empty() && reading.piece.is_none() && reading.piece_started.is_none();
+    if all_done {
+        stop_reading(app);
+        return true;
+    }
+    changed
 }
 
 pub fn press(app: &mut App) {
@@ -266,7 +516,9 @@ fn insert(app: &mut App, words: &str) {
 }
 
 /// The composer status uses its normal text inset and only the theme's danger/muted colours.
+/// A reading aloud owns the line while it plays; dictation's phase otherwise.
 pub fn status(app: &App) -> Option<(String, crate::theme::Role)> {
+    if app.voice.reading.is_some() { return Some(("Reading aloud".into(), crate::theme::Role::Accent)); }
     match app.voice.phase() {
         DictationPhase::Idle => None,
         DictationPhase::Recording => app.voice.active.as_ref().map(|active| (format!("● rec {} · Enter stops · Esc discards", voice_elapsed(active.started_at.elapsed().as_secs_f64() * 1000.0)), crate::theme::Role::Danger)),
@@ -327,6 +579,25 @@ mod tests {
         let recording = recorder.directory.clone();
         drop(recorder);
         assert!(!recording.exists());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn players_are_found_in_the_injected_path_order() {
+        assert_eq!(player_command("pw-play", Path::new("a.wav")), ["a.wav"]);
+        assert_eq!(player_command("aplay", Path::new("a.wav")), ["a.wav"]);
+        let (directory, path) = fixture("exit 0");
+        assert_eq!(find_player(&path), None, "pw-record is not a player");
+        std::fs::write(directory.join("aplay"), "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(directory.join("pw-play"), "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(directory.join("pw-play"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(directory.join("aplay"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(find_player(&path).unwrap().0, "pw-play", "pw-play comes before aplay");
+        std::fs::remove_file(directory.join("pw-play")).unwrap();
+        assert_eq!(find_player(&path).unwrap().0, "aplay");
         std::fs::remove_dir_all(directory).unwrap();
     }
 

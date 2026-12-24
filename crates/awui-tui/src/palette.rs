@@ -19,7 +19,7 @@ pub enum PaletteAction {
     Stop, Compact, Picker(PickerKind), PickModel(String), PickThinking(String), PickHarness(String),
     Find, ClearFind, BrowseSessions, ToggleSidebar, ToggleWork, ToggleStyle, ToggleThoughts, ToggleIcons, Quit,
     History, ShowFailedCall, RenameDraft, CycleWidth, SetWidth(awui_view::chat_width::ChatWidth),
-    OpenSession(String), Dictate, Delegated, Board, Team, Undo, PutBack, Handoff,
+    OpenSession(String), Dictate, ReadAloud, Delegated, Board, Team, Undo, PutBack, Handoff,
     WorkPane(crate::app::WorkPaneKind),
     /// A server-backed command this module and a key both route.
     Run(Command),
@@ -138,7 +138,7 @@ pub fn leader_bindings() -> Vec<KeyBinding> {
 
 fn group(id: &str) -> &'static str {
     match id {
-        "dictate" | "new" | "new-tab" | "next-tab" | "prev-tab" | "close-tab" | "history" | "find" | "queue" | "timing" | "copy-answer" | "copy-turn" | "sessions" | "retry" | "edit" | "undo" | "fork" | "branches" | "put-back" | "quote" | "search-chats" => "Chats",
+        "dictate" | "read-aloud" | "new" | "new-tab" | "next-tab" | "prev-tab" | "close-tab" | "history" | "find" | "queue" | "timing" | "copy-answer" | "copy-turn" | "sessions" | "retry" | "edit" | "undo" | "fork" | "branches" | "put-back" | "quote" | "search-chats" => "Chats",
         "stop" | "review" | "board" | "rooms" | "team" | "delegated" | "active-work" | "run" | "compact" | "model" | "thinking" | "permission" | "refresh-models" | "handoff" | "harness" | "presets" => "Agent",
         "sidebar" | "panel" | "work" | "thoughts" | "keybinds" | "glass" | "icons" => "View",
         "git" | "github" | "usage" | "compare" | "race" | "open-file" | "refresh" => "Project",
@@ -173,6 +173,11 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     command(&mut items, "new", "New chat", "C-x n", PaletteAction::New, None);
     command(&mut items, "new-tab", "New chat in a new tab", "C-x a", PaletteAction::NewTab, None);
     command(&mut items, "dictate", "Dictate", "alt+d", PaletteAction::Dictate, crate::voice::availability(app));
+    // Offered only when the server can speak (bootstrap's voiceSpeak and the chat.write grant).
+    if crate::voice::speaks(app) {
+        let label = if app.voice.reading.is_some() { "Stop reading" } else { "Read the last reply aloud" };
+        command(&mut items, "read-aloud", label, "speak voice wav tts", PaletteAction::ReadAloud, crate::voice::read_availability(app));
+    }
     let open = &app.tabs.tabs;
     if open.len() >= 2 {
         command(&mut items, "next-tab", "Next tab", "C-x ]", PaletteAction::StepTab(1), None);
@@ -459,6 +464,7 @@ pub fn execute(app: &mut App, action: PaletteAction) {
         PaletteAction::PutBack => crate::undo::put_back(app),
         PaletteAction::Handoff => crate::handoff::open(app),
         PaletteAction::Dictate => crate::voice::press(app),
+        PaletteAction::ReadAloud => crate::voice::toggle_read(app),
         PaletteAction::New => app.make_chat(false, None),
         PaletteAction::OpenSession(id) => app.open_session_by_id(&id, false),
         PaletteAction::WorkPane(kind) => app.open_work_pane(kind),
