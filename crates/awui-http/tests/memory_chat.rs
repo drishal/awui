@@ -290,6 +290,22 @@ async fn recall_shows_the_persons_words_and_the_notes_as_a_row_of_their_own() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recall_reaches_a_hidden_chat_but_not_the_servers_own_writer() {
+    let built = prepare(true);
+    let f = build(&built);
+    // A delegated child or a routine run is only left out of the lists.
+    let child = open_chat(&f, "fake").await;
+    f.state.chats().get(&child).unwrap().hide();
+    say(&f, &child, "which palette do I like").await;
+    let writer = open_chat(&f, "fake").await;
+    f.state.chats().get(&writer).unwrap().mark_purpose();
+    say(&f, &writer, "which palette do I like").await;
+    let prompts = sent(&f);
+    assert!(prompts[0].contains("marmoset palette"), "{:?}", prompts[0]);
+    assert_eq!(prompts[1], "which palette do I like");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recall_returns_when_the_prompt_that_carried_it_is_replaced() {
     let built = prepare(true);
     let f = build(&built);
