@@ -8,7 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ChatError } from "../chats/chat.js";
-import { BOOK_REL, MAX_BOOK_REL, MAX_MEMORY_CHAPTERS, MAX_MEMORY_HITS, expandHomePath, type MemoryAppendixRow, type MemoryChangeView, type MemoryChapterRow, type MemoryChapterText, type MemoryHitRow, type MemoryList, type MemoryNoteResult, type MemoryScope, type MemoryStatus, type MemoryUndoResult } from "../../shared/memory.js";
+import { BOOK_REL, MAX_BOOK_REL, MAX_MEMORY_CHAPTERS, MAX_MEMORY_HITS, expandHomePath, type MemoryAppendixRow, type MemoryCaptureStatus, type MemoryChangeView, type MemoryChapterRow, type MemoryChapterText, type MemoryHitRow, type MemoryList, type MemoryNoteResult, type MemoryScope, type MemoryStatus, type MemoryUndoResult } from "../../shared/memory.js";
 import type { UserConfig } from "../user-config.js";
 import { BookStore, BookStoreError } from "./store.js";
 import { bulletUnits, chunkSections, KeywordIndex } from "./search.js";
@@ -27,6 +27,8 @@ export interface BookServiceOptions {
   stateDir: string | null;
   /** Where a failed change-log save is reported; the server's logger when absent. */
   log?: (message: string) => void;
+  /** The capture queue's status, or absent when capture is not wired (tests). */
+  captureStatus?: () => MemoryCaptureStatus;
 }
 
 export interface ResolvedBook {
@@ -104,8 +106,14 @@ export class BookService {
   private projects = new Map<string, { id: string; at: number }>();
   private archive: Archive | null = null;
   private index = new KeywordIndex();
+  /** Called after a project's first recall while memory is on: the expiry pass hangs here. */
+  onProjectUsed?: (project: string) => void;
+  /** The capture queue's status, wired by the app after both exist. */
+  captureStatus?: () => MemoryCaptureStatus;
 
-  constructor(private options: BookServiceOptions) {}
+  constructor(private options: BookServiceOptions) {
+    this.captureStatus = options.captureStatus;
+  }
 
   /** Memory is off unless config.yml turns it on. */
   enabled(): boolean {
@@ -144,6 +152,23 @@ export class BookService {
     return id;
   }
 
+  /** A chat folder's project id, cached like every other caller's. */
+  projectFor(cwd: string): string {
+    return this.projectOf(cwd);
+  }
+
+  /** The store and project a capture for this folder writes to; null while memory is off. */
+  captureAccess(cwd: string): { store: BookStore; project: string } | null {
+    if (!this.enabled()) return null;
+    return { store: this.storeFor(this.resolve().dir), project: this.projectOf(cwd) };
+  }
+
+  /** The book store the expiry pass works on; null while memory is off. */
+  captureStore(): BookStore | null {
+    if (!this.enabled()) return null;
+    return this.storeFor(this.resolve().dir);
+  }
+
   /** The `memory` tool, for one chat. What the book refuses comes back as a sentence the model can act on. */
   tool(args: MemoryArgs, caller: MemoryCaller): string {
     const { store } = this.active();
@@ -162,8 +187,10 @@ export class BookService {
     try {
       if (!this.enabled()) return "";
       const { dir, store } = this.active();
+      const project = this.projectOf(caller.cwd);
+      if (project) this.onProjectUsed?.(project);
       if (!fs.existsSync(dir)) return "";
-      return recall(store.book, prompt, this.projectOf(caller.cwd), caller.nativeId ? { sid: caller.nativeId } : {});
+      return recall(store.book, prompt, project, caller.nativeId ? { sid: caller.nativeId } : {});
     } catch (error) {
       this.options.log?.(`memory: recall failed: ${(error as Error).message}`);
       return "";
@@ -200,7 +227,7 @@ export class BookService {
       enabled,
       embeddings: { enabled: false as const, reason: "embeddings are not part of this phase (BM25 keywords only)" },
       recall: { enabled: true, budgetTokens: 600, maxChars: 4800 },
-      capture: { enabled: false },
+      capture: this.captureStatus?.() ?? { available: false, reason: "Automatic memory capture is off.", usedThisHour: 0 },
       web: { enabled: false },
     };
     if (!enabled) {

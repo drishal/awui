@@ -9,8 +9,9 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { BOOK_REL, MAX_BOOK_REL, MAX_MEMORY_CHANGE_TEXT, MAX_MEMORY_CHANGES, type MemoryChangeView } from "../../shared/memory.js";
-import { Book, type Appendix, type Chapter, type Scope } from "./book.js";
-import { applyOps, cleanFact, kebab, MAX_APPENDIX, MAX_FACT, MAX_SUMMARY, today, type Applied, type Op } from "./text.js";
+import { Book, type Appendix, type Chapter, type JournalEntry, type Scope } from "./book.js";
+import { applyOps, cleanFact, kebab, MAX_APPENDIX, MAX_FACT, MAX_OPS, MAX_SUMMARY, today, type Applied, type Op } from "./text.js";
+import { expiredDigests } from "./capture.js";
 import { looksSecret, REDACT } from "./privacy.js";
 
 /** A change the service asks for that cannot be made. */
@@ -261,6 +262,53 @@ export class BookStore {
     return change;
   }
 
+  /**
+   * Write one capture: note ops and, when given, the session's rewritten digest,
+   * all under one lock. Each touched chapter gets one undoable change entry.
+   */
+  applyCapture(input: {
+    project: string;
+    ops: Op[];
+    journal?: { sid: string; title: string; date: string; bullets: string[] };
+    date?: string;
+  }): { applied: Applied[]; journalBullets: number; changes: StoredChange[] } {
+    const root = this.root;
+    return this.locked(() => {
+      const before = new Map<string, string | null>();
+      for (const c of this.book.chapters(input.project ? [input.project] : [])) before.set(c.rel, c.raw);
+      const journalRel = input.project ? this.book.journalRel(input.project) : "";
+      if (journalRel) before.set(journalRel, this.book.readText(journalRel) ?? null);
+
+      const applied = applyOps(this.book, input.ops, input.project, { date: input.date ?? this.clock(), maxOps: MAX_OPS });
+      const touched: Array<{ rel: string; note: string }> = [];
+      for (const a of applied) {
+        if (!a.ok) continue;
+        // An add's note is "<rel> › <section>"; every other accepted op's note is the rel that changed.
+        const rel = a.op.op === "add" ? a.note.split(" › ")[0] ?? "" : a.note;
+        if (rel && !touched.some((t) => t.rel === rel)) touched.push({ rel, note: a.note });
+      }
+      let journalBullets = 0;
+      if (input.journal && input.project) {
+        this.book.setJournal(input.project, input.journal.sid, input.journal.date, input.journal.title, input.journal.bullets);
+        this.book.writeIndex();
+        journalBullets = input.journal.bullets.length;
+        const rel = this.book.journalRel(input.project);
+        if (!touched.some((t) => t.rel === rel)) touched.push({ rel, note: input.journal.bullets.length ? `journal digest: ${input.journal.bullets.length} bullet${input.journal.bullets.length === 1 ? "" : "s"}` : "journal digest cleared" });
+      }
+
+      const changes: StoredChange[] = [];
+      for (const t of touched) {
+        const prevText = before.get(t.rel) ?? null;
+        const now = this.book.readText(t.rel) ?? null;
+        if (now === prevText) continue;
+        if (prevText !== null && Buffer.byteLength(prevText, "utf8") > MAX_MEMORY_CHANGE_TEXT) continue;
+        const change = this.record(root, "edit", t.rel, t.note, prevText);
+        if (change) changes.push(change);
+      }
+      return { applied, journalBullets, changes };
+    });
+  }
+
   /** Save an appendix; refusals come back as a sentence. */
   saveAppendix(input: { scope: Scope; project?: string; title: string; summary: string; body: string }): { ok: boolean; note: string; rel: string; change: StoredChange | null } {
     const project = input.project ?? "";
@@ -314,6 +362,32 @@ export class BookStore {
       }
       const change = this.record(this.root, "appendix-delete", rel, `deleted ${rel}`, prevText);
       return { ok: true, note: `deleted ${rel}`, change };
+    });
+  }
+
+  /**
+   * Drop journal digests older than ttlDays under the lock, with one undo entry.
+   * `expect` is the snapshot promotion read: if the journal changed since, the
+   * drop is skipped and `conflict` is true (pi-book's retained-for-retry rule).
+   */
+  expireJournal(project: string, ttlDays: number, opts: { now?: Date; expect?: JournalEntry[] } = {}): { expired: number; conflict: boolean; change: StoredChange | null } {
+    const root = this.root;
+    return this.locked(() => {
+      if (!ttlDays || !project) return { expired: 0, conflict: false, change: null };
+      const now = opts.now ?? new Date();
+      const current = expiredDigests(this.book.journal(project), ttlDays, now);
+      if (!current.length) return { expired: 0, conflict: false, change: null };
+      if (opts.expect && JSON.stringify(current) !== JSON.stringify(opts.expect)) return { expired: 0, conflict: true, change: null };
+      const rel = this.book.journalRel(project);
+      const prevText = this.book.readText(rel) ?? null;
+      const dropped = this.book.expireJournal(project, ttlDays, now);
+      if (!dropped.length) return { expired: 0, conflict: false, change: null };
+      this.book.writeIndex();
+      let change: StoredChange | null = null;
+      if (prevText !== null && Buffer.byteLength(prevText, "utf8") <= MAX_MEMORY_CHANGE_TEXT) {
+        change = this.record(root, "edit", rel, `expired ${dropped.length} journal digest${dropped.length === 1 ? "" : "s"}`, prevText);
+      }
+      return { expired: dropped.length, conflict: false, change };
     });
   }
 
