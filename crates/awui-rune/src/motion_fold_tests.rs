@@ -55,7 +55,7 @@ pub(crate) fn turn() -> Turn {
     steps.push(Step::Notice(Notice {
         id: "n1".into(), level: "info".into(), text: "MoA reference advice".into(), title: Some("MoA · glm (1/2)".into()),
         detail: Some("## Advice one\n\nUse `cache` for repeats.\n\nA second paragraph of advice.".into()), detail_markdown: true,
-        chat_id: None, budget_bot: None, budget_room: None,
+        chat_id: None, budget_bot: None, budget_room: None, bring_back: false,
     }));
     for i in 1..5 {
         steps.push(Step::Tool(ToolCall::new(&format!("t{i}"), Kind::Read, "Read", "README.md")));

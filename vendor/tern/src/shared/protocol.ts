@@ -1150,7 +1150,7 @@ export type InteractionFormData = Record<string, InteractionFormValue>;
  * caps, which is the only way to change a cap. A room's own cap names the room; a bot's names the bot.
  */
 export interface NoticeAction {
-  kind: "raise-budget";
+  kind: "raise-budget" | "bring-back";
   botId?: string;
   roomId?: string;
 }
