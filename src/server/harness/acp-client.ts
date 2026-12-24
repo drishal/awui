@@ -5,7 +5,7 @@
 // command line, the app's own update vocabulary, its session files) stays in
 // each adapter.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { spawnHarness } from "../platform-win.js";
+import { spawnOwnedHarness } from "../platform-win.js";
 import { isObj, type Obj } from "./agent-events.js";
 import { PendingRequests, StderrTail, terminateChild } from "./child-process.js";
 
@@ -108,7 +108,7 @@ export class AcpClient {
       },
       (frame) => this.write(frame),
     );
-    this.child = spawnHarness(options.command, options.args, { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
+    this.child = spawnOwnedHarness(options.command, options.args, { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
     this.stderr = new StderrTail(this.child);
     track(this.child, options.key);
     // Split by hand rather than through `readline`, which buffers a line of any length: a frame past

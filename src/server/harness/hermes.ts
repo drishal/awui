@@ -14,7 +14,7 @@
 // answered with ordinary JSON-RPC responses.
 import { DatabaseSync } from "node:sqlite";
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
-import { applyPerChatToolEnv, execHarness, spawnHarness } from "../platform-win.js";
+import { applyPerChatToolEnv, execHarness, spawnHarness, spawnOwnedHarness } from "../platform-win.js";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
@@ -375,7 +375,7 @@ class HermesRpc implements GatewayLink {
     private readonly onEvent: (params: Obj) => void,
     private readonly onRequest: (frame: GatewayFrame) => void,
   ) {
-    this.child = spawnHarness(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    this.child = spawnOwnedHarness(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     this.stderr = new StderrTail(this.child);
     this.ready = new Promise((resolve, reject) => {
       this.readyResolve = resolve;

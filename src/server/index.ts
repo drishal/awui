@@ -13,6 +13,7 @@ import { ConfigError, loadConfig, migrateStateDir, orchestrationLimits, orchestr
 import type { OrchestrationLimits } from "./orchestration/limits.js";
 import type { ModelPolicy } from "./orchestration/model-policy.js";
 import { liveOmpChildren } from "./harness/omp.js";
+import { drainOwnedHarnesses } from "./platform-win.js";
 import { HarnessRegistry } from "./harness/registry.js";
 import { hashPassword, loadCredentials, PasswordAuth } from "./auth.js";
 import { cachedLanHosts, sampleLanHosts } from "./network.js";
@@ -551,6 +552,9 @@ async function main(): Promise<void> {
       app.locals.captureQueue?.dispose?.();
       await manager.shutdown();
       await registry.shutdown();
+      // Owned harness process groups drain here too: grandchildren that stayed in a
+      // child's group (MCP servers, tool processes) go with the leader, not left behind.
+      await drainOwnedHarnesses().catch(() => undefined);
       await flushFoldStores().catch(() => undefined);
       await Promise.all([marks.flush(), order.flush(), modelCatalog.flush()]).catch(() => undefined);
       // A shell that ignored the hang-up still gets its SIGKILL: wait out the grace (it ran alongside the work above).

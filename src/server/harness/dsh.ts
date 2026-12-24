@@ -37,6 +37,7 @@ import {
   type TodoItem,
 } from "../../shared/protocol.js";
 import { AcpClient, killAcpChildren, liveAcpChildren } from "./acp-client.js";
+import { terminateChild } from "./child-process.js";
 import { boundText, isObj, type Obj } from "./agent-events.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
 import {
@@ -153,7 +154,7 @@ class DshRpc extends AcpClient {
       said = (said + chunk.toString("utf8")).slice(-4_000);
       if (!FLOW_FAILED.test(said)) return;
       this.flowFailed = true;
-      this.child.kill("SIGKILL");
+      void terminateChild(this.child).catch(() => undefined);
     });
   }
 }

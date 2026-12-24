@@ -20,7 +20,7 @@
 // additive and stay quiet; an older build or a new major line is reported by
 // ompVersionWarning().
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
-import { applyPerChatToolEnv, execHarness, spawnHarness } from "../platform-win.js";
+import { applyPerChatToolEnv, execHarness, spawnHarness, spawnOwnedHarness } from "../platform-win.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -189,7 +189,7 @@ class LineProcess {
   private exitListeners = new Set<(message: string) => void>();
 
   constructor(command: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, onLine: (frame: Obj) => void) {
-    this.child = spawnHarness(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    this.child = spawnOwnedHarness(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     this.stderr = new StderrTail(this.child);
     track(this.child);
     const rl = readline.createInterface({ input: this.child.stdout, crlfDelay: Infinity });
