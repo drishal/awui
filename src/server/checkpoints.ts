@@ -19,11 +19,16 @@ const MAX_TURNS_KEPT = 200;
 const TREE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 /** A comparison lists at most this many files with their lines; the rest are counted. */
 const COMPARE_FILES = 60;
+/** A preview GET reuses the last snapshot for this long, so a dialog's repeated opens do not re-snapshot the work tree. */
+const PREVIEW_CACHE_MS = 1_500;
 
 export interface Snapshot {
   /** The repository's top level: the work tree that was captured. */
   repo: string;
   tree: string;
+}
+interface TimedSnapshot extends Snapshot {
+  at: number;
 }
 
 export class Checkpoints {
@@ -92,6 +97,8 @@ export class Checkpoints {
         if (!/error: |warning: /.test(String(error))) throw error;
       });
       const tree = (await this.run(repo, shadow, ["write-tree"])).trim();
+      // Any snapshot taken (a prompt, a restore, a comparison) makes a cached preview tree stale.
+      this.previewSnapshots.delete(repo);
       return { repo, tree };
     });
   }
@@ -102,10 +109,25 @@ export class Checkpoints {
     return Promise.race([snap, new Promise<null>((r) => setTimeout(() => r(null), SNAPSHOT_WAIT_MS).unref())]);
   }
 
+  /** The last preview's snapshot per repository: a preview GET within PREVIEW_CACHE_MS reuses it. */
+  private previewSnapshots = new Map<string, TimedSnapshot>();
+
+  /** The work tree's current tree for a preview: snapshots it, or reuses one a preview just took. */
+  private async currentTree(repo: string): Promise<string> {
+    const cached = this.previewSnapshots.get(repo);
+    if (cached && Date.now() - cached.at < PREVIEW_CACHE_MS) return cached.tree;
+    const snap = await this.snapshot(repo);
+    this.previewSnapshots.set(repo, { ...snap, at: Date.now() });
+    return snap.tree;
+  }
+
   /** What restoring `then` over the files as they are now would do, file by file. */
   async preview(repo: string, then: string): Promise<{ now: string; files: CheckpointFile[] }> {
     if (!TREE.test(then)) throw new Error("Not a checkpoint");
-    const { tree: now } = await this.snapshot(repo);
+    // Capture the work tree as it stands now, then compare: an index diff alone would miss
+    // untracked files and a stale index entry from a file removed since the last snapshot.
+    const now = await this.currentTree(repo);
+    if (now === then) return { now, files: [] };
     const shadow = await this.shadow(repo);
     const out = await this.run(repo, shadow, ["diff-tree", "-r", "-z", "--no-renames", "--name-status", then, now]);
     const parts = out.split("\0").filter(Boolean);
@@ -131,9 +153,14 @@ export class Checkpoints {
       if (change) listed.push({ path: parts[i + 1] as string, change });
     }
     const files: CheckpointCompareFile[] = [];
-    for (const f of listed.slice(0, COMPARE_FILES)) {
-      // Literal: a file named like pathspec magic is that file.
-      const patch = await this.run(repo, shadow, ["--literal-pathspecs", "diff-tree", "-p", "--no-color", "--no-ext-diff", from, to, "--", f.path]).catch(() => "");
+    const shown = listed.slice(0, COMPARE_FILES);
+    // One patch for every listed file, split at its "diff --git" headers; literal pathspecs keep
+    // names like ":(glob)*" literal, and the arguments are in the listing's own order.
+    const pathspecs = shown.flatMap((f) => ["--", f.path]);
+    const combined = shown.length > 0 ? await this.run(repo, shadow, ["--literal-pathspecs", "diff-tree", "-p", "--no-color", "--no-ext-diff", "--no-renames", from, to, ...pathspecs]).catch(() => "") : "";
+    const chunks = splitPatches(combined);
+    for (const f of shown) {
+      const patch = chunks.get(f.path) ?? "";
       const diff = parseUnified(patch);
       files.push(diff ? { ...f, diff } : { ...f, diff: null, note: /^Binary files /m.test(patch) ? "Binary file" : "No line changes (its mode only)" });
     }
@@ -159,8 +186,72 @@ export class Checkpoints {
         await fs.rm(file, { force: true });
       }
     });
+    // A restore put files back as `then`: the cached "current" tree is stale, so the next preview snapshots again.
+    this.previewSnapshots.delete(repo);
     return { undo: now, files: chosen };
   }
+}
+/**
+ * One patch per listed path from a combined `diff-tree -p` output, keyed by the
+ * destination path. Git prints a header line per file in the listing's own order
+ * (`diff --git a/<p> b/<p>`; spaces are unquoted, other odd bytes are C-quoted).
+ */
+function splitPatches(patch: string): Map<string, string> {
+  const chunks = new Map<string, string>();
+  const lines = patch.split("\n");
+  let current: string[] = [];
+  let path: string | null = null;
+  const flush = () => {
+    if (path !== null && current.length > 0) chunks.set(path, current.join("\n"));
+  };
+  /** A C-quoted path ("…" with \ooo octal bytes and \n-style escapes) as its UTF-8 string. */
+  const unquote = (text: string): { value: string; length: number } | null => {
+    const m = /^"((?:[^"\\]|\\.)*)"/.exec(text);
+    if (!m) return null;
+    const bytes: number[] = [];
+    const body = m[1] as string;
+    const simple: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '"': 34, "\\": 92 };
+    for (let i = 0; i < body.length; ) {
+      if (body[i] === "\\") {
+        const oct = /^[0-7]{3}/.exec(body.slice(i + 1));
+        if (oct) {
+          bytes.push(parseInt(oct[0], 8));
+          i += 4;
+          continue;
+        }
+        const next = body[i + 1] ?? "";
+        bytes.push(simple[next] ?? next.charCodeAt(0));
+        i += 2;
+      } else {
+        bytes.push(body.charCodeAt(i));
+        i += 1;
+      }
+    }
+    return { value: Buffer.from(bytes).toString("utf8"), length: m[0].length };
+  };
+  const headerPath = (line: string): string | null => {
+    const rest = line.slice("diff --git ".length);
+    // The same path twice: "a/<p> b/<p>", a space between; a path with odd bytes is C-quoted.
+    if (rest.startsWith('"')) {
+      const a = unquote(rest);
+      const b = a && rest[a.length] === " " ? unquote(rest.slice(a.length + 1)) : null;
+      if (!b) return null;
+      return b.value.startsWith("b/") ? b.value.slice(2) : b.value;
+    }
+    const half = (rest.length - 1) / 2;
+    if (rest[half] === " " && rest.startsWith("a/") && rest.slice(half + 1, half + 3) === "b/") return rest.slice(half + 3);
+    const at = rest.indexOf(" b/");
+    return at >= 0 ? rest.slice(at + 3) : null;
+  };
+  for (const line of lines) {
+    if (line.startsWith("diff --git ")) {
+      flush();
+      path = headerPath(line);
+      current = [line];
+    } else current.push(line);
+  }
+  flush();
+  return chunks;
 }
 
 interface TurnCheckpoint {
