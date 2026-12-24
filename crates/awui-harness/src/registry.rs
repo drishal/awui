@@ -158,6 +158,12 @@ impl Adapter for Instance {
     fn search_history(&self, cwd: &Path, native_id: &str) -> Vec<serde_json::Value> {
         if self.refusal.is_some() { Vec::new() } else { self.adapter.search_history(cwd, native_id) }
     }
+    fn search_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<serde_json::Value>>> {
+        if self.refusal.is_some() { None } else { self.adapter.search_shared(cwd, native_id) }
+    }
+    fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<serde_json::Value>>> {
+        if self.refusal.is_some() { None } else { self.adapter.transcript_shared(cwd, native_id) }
+    }
     fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> {
         if self.refusal.is_some() { None } else { self.adapter.stored_title(cwd, native_id) }
     }
