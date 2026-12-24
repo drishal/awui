@@ -6723,6 +6723,9 @@ async fn run_pr_writer(
     prompt: &str,
 ) -> Result<(awui_core::pr_writer::PrDraft, Option<String>), (&'static str, String)> {
     let writer = state.chats().create_read_only(adapter, source.workspace.clone());
+    // The person may stop waiting (the web aborts its fetch, a native client drops the connection): axum then drops this
+    // future at any await below, and the guard stops and removes the hidden writer, as the TS server's close handler does.
+    let _guard = WriterGuard { chats: state.chats().clone(), writer: writer.clone() };
     writer.hide();
     if let Some(native_id) = writer.session_id().and_then(|session| session.strip_prefix(&format!("{}:", adapter.id())).map(str::to_string)) {
         adapter.hide_session(&native_id);
@@ -6733,9 +6736,6 @@ async fn run_pr_writer(
     if let Some(model) = source.config_json().get("model").and_then(Value::as_str) {
         let _ = writer.set_config(&json!({ "model": model }));
     }
-    // The person may stop waiting (the web aborts its fetch, a native client drops the connection): axum then drops this
-    // future mid-loop, and the guard stops and removes the hidden writer, as the TS server's close handler does.
-    let _guard = WriterGuard { chats: state.chats().clone(), writer: writer.clone() };
     writer.send_as(prompt, Some("agent"));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     let result = loop {
