@@ -70,6 +70,7 @@ mod bot_team_tests;
 mod room_members_tests;
 #[cfg(test)]
 mod routines_more_tests;
+#[cfg(test)]
 mod memory_tests;
 #[cfg(test)]
 mod overflow_geometry_tests;
@@ -4371,6 +4372,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                                 s.settings.reseed();
                                 crate::voice_ui::apply_values(s, &values, None);
                                 s.settings.saved = true;
+                                memory_ui::read_status(s);
                                 appearance_ui::apply(s, tx);
                             }
                             Err(error) => s.settings.refusal = s.settings.draft.as_ref().map(|d| d.refusal(&error).message).or_else(|| Some(error.to_string())),
