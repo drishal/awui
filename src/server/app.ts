@@ -1366,7 +1366,9 @@ export async function createApp(deps: AppDeps) {
     return { stateDir, chat };
   };
   app.get("/api/render/tools", async (req, res) => {
-    renderCaller(req);
+    // The catalogue names no chat, so a token minted for a child still starting may read it (as orchestration's does).
+    const token = req.get("x-awui-render-token") ?? "";
+    if (!deps.stateDir || token === "" || !manager.knowsRenderToken(token)) renderCaller(req);
     res.json({ tools: RENDER_TOOLS, instructions: RENDER_INSTRUCTIONS });
   });
   app.post("/api/render/call", express.json({ limit: "600kb" }), async (req, res) => {

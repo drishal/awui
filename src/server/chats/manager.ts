@@ -224,7 +224,7 @@ export class ChatManager {
   /** Render alone for a Board-owned room: its other orchestration tools stay off. */
   private renderTools(adapter: HarnessAdapter): { render?: ChatTools; orchestration?: ChatTools } | undefined {
     if (!this.render || !adapter.capabilities.supportsHtmlRender) return undefined;
-    const token = randomBytes(16).toString("hex");
+    const token = this.reserveRender(randomBytes(16).toString("hex"));
     return { render: { token, env: this.renderToolEnv(this.render, token) } };
   }
 
@@ -240,6 +240,22 @@ export class ChatManager {
     const until = this.reservedOrch.get(token);
     if (until !== undefined && until > Date.now()) return true;
     return this.chatForOrchToken(token) !== undefined;
+  }
+
+  /** Render tokens for a child still starting, held as the orchestration ones are: an ACP harness (DSH) lists its MCP tools inside `session/new`, before the chat is stamped. */
+  private readonly reservedRender = new Map<string, number>();
+
+  private reserveRender(token: string): string {
+    this.reservedRender.set(token, Date.now() + 60_000);
+    for (const [held, until] of this.reservedRender) if (until <= Date.now()) this.reservedRender.delete(held);
+    return token;
+  }
+
+  /** Whether this render token was minted for a child that has not been stamped yet (or is live): enough to read the catalogue. */
+  knowsRenderToken(token: string): boolean {
+    const until = this.reservedRender.get(token);
+    if (until !== undefined && until > Date.now()) return true;
+    return this.chatForRenderToken(token) !== undefined;
   }
 
   /** The chat whose child was spawned with this orchestration token, when one is live. */
@@ -261,7 +277,7 @@ export class ChatManager {
   private toolsFor(adapter: HarnessAdapter, opts?: { dispatcher?: boolean }): { render?: ChatTools; orchestration?: ChatTools } {
     const tools: { render?: ChatTools; orchestration?: ChatTools } = {};
     if (this.render && adapter.capabilities.supportsHtmlRender) {
-      const token = randomBytes(16).toString("hex");
+      const token = this.reserveRender(randomBytes(16).toString("hex"));
       tools.render = { token, env: this.renderToolEnv(this.render, token) };
     }
     // Off in config.yml means no tools at all for the next child, not tools that can only say no.
@@ -283,6 +299,7 @@ export class ChatManager {
   /** Stamp the tokens on a chat whose child is running: how a call is matched back to it. */
   private stampTools(chat: Chat, tools: { render?: ChatTools; orchestration?: ChatTools } | undefined): void {
     if (!tools) return;
+    if (tools.render) this.reservedRender.delete(tools.render.token);
     if (tools.render && this.render) chat.render = { token: tools.render.token, baseUrl: this.render.baseUrl };
     if (tools.orchestration) this.reservedOrch.delete(tools.orchestration.token);
     if (tools.orchestration && this.orchestration) chat.orchestration = { token: tools.orchestration.token, baseUrl: this.orchestration.baseUrl, expiresAt: Date.now() + ORCH_TOKEN_TTL_MS };
