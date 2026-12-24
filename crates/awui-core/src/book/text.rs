@@ -5,6 +5,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::book::{Book, Scope};
+use super::store::StoreError;
 use super::privacy::looks_secret;
 use super::search::tokenize;
 
@@ -203,11 +204,16 @@ fn is_this_project(text: &str) -> bool {
 }
 
 /// Validate and apply ops inside one batch; refusals are sentences and nothing throws.
-pub fn apply_ops(book: &mut Book, ops: &[Op], project: &str, date: Option<&str>, max_ops: Option<usize>) -> Vec<Applied> {
-    book.batch(|book| apply_ops_locked(book, ops, project, date, max_ops))
+pub fn apply_ops(book: &mut Book, ops: &[Op], project: &str, date: Option<&str>, max_ops: Option<usize>) -> Result<Vec<Applied>, StoreError> {
+    apply_ops_in(book, ops, project, date, max_ops, None)
 }
 
-fn apply_ops_locked(book: &mut Book, ops: &[Op], project: &str, date: Option<&str>, max_ops: Option<usize>) -> Vec<Applied> {
+/// Like apply_ops, but update/delete only match inside `rel` when it is given.
+pub fn apply_ops_in(book: &mut Book, ops: &[Op], project: &str, date: Option<&str>, max_ops: Option<usize>, rel: Option<&str>) -> Result<Vec<Applied>, StoreError> {
+    book.batch(|book| apply_ops_locked(book, ops, project, date, max_ops, rel))
+}
+
+fn apply_ops_locked(book: &mut Book, ops: &[Op], project: &str, date: Option<&str>, max_ops: Option<usize>, rel_filter: Option<&str>) -> Result<Vec<Applied>, StoreError> {
     let mut out = Vec::new();
     for op in ops.iter().take(max_ops.unwrap_or(MAX_OPS)) {
         let text = match op {
@@ -249,7 +255,7 @@ fn apply_ops_locked(book: &mut Book, ops: &[Op], project: &str, date: Option<&st
                     &section,
                     &text,
                     crate::book::book::AddOptions { project: if scope == Scope::Project { Some(project) } else { None }, summary: summary.as_deref(), date },
-                );
+                )?;
                 out.push(Applied { op: op.clone(), ok: added, note: if added { format!("{rel} › {section}") } else { "already recorded".into() } });
             }
             Op::Update { .. } => {
@@ -257,24 +263,24 @@ fn apply_ops_locked(book: &mut Book, ops: &[Op], project: &str, date: Option<&st
                     out.push(Applied { op: op.clone(), ok: false, note: "refused: empty update".into() });
                     continue;
                 }
-                apply_change(book, op, project, &text, &mut out);
+                apply_change(book, op, project, &text, &mut out, rel_filter)?;
             }
-            Op::Delete { .. } => apply_change(book, op, project, "", &mut out),
+            Op::Delete { .. } => apply_change(book, op, project, "", &mut out, rel_filter)?,
         }
     }
     if out.iter().any(|a| a.ok) {
-        book.write_index();
+        book.write_index()?;
     }
-    out
+    Ok(out)
 }
 
-fn apply_change(book: &mut Book, op: &Op, project: &str, text: &str, out: &mut Vec<Applied>) {
+fn apply_change(book: &mut Book, op: &Op, project: &str, text: &str, out: &mut Vec<Applied>, rel_filter: Option<&str>) -> Result<(), StoreError> {
     let old = match op {
         Op::Update { old, .. } | Op::Delete { old } => old.as_str(),
         Op::Add { .. } => "",
     };
     let projects = vec![project.to_string()];
-    let hits = book.resolve(old, &projects);
+    let hits: Vec<_> = book.resolve(old, &projects).into_iter().filter(|h| rel_filter.map(|r| h.rel == r).unwrap_or(true)).collect();
     if hits.is_empty() {
         out.push(Applied { op: op.clone(), ok: false, note: "no matching note".into() });
     } else if hits.len() > 1 {
@@ -283,10 +289,11 @@ fn apply_change(book: &mut Book, op: &Op, project: &str, text: &str, out: &mut V
     } else if matches!(op, Op::Update { .. }) && overlap(&hits[0].norm, &text.to_lowercase()) >= REWORD {
         out.push(Applied { op: op.clone(), ok: false, note: "refused: only rewords the note".into() });
     } else {
-        let rel = book.change(&hits[0], if matches!(op, Op::Update { .. }) { Some(text) } else { None });
+        let rel = book.change(&hits[0], if matches!(op, Op::Update { .. }) { Some(text) } else { None })?;
         match rel {
             Some(rel) => out.push(Applied { op: op.clone(), ok: true, note: rel }),
             None => out.push(Applied { op: op.clone(), ok: false, note: "no matching note".into() }),
         }
     }
+    Ok(())
 }

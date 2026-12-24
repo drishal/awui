@@ -6,9 +6,9 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::store::StoreError;
 use super::text::{clean_fact, kebab, normalize, today};
 
 pub const JOURNAL: &str = "journal";
@@ -146,11 +146,11 @@ impl Book {
     }
 
     /// Create the layout on first use, mode 0700 on the book folder.
-    pub fn ensure(&self) -> std::io::Result<()> {
-        fs::create_dir_all(&self.root)?;
+    pub fn ensure(&self) -> Result<(), StoreError> {
+        write_failed("create the book folder", fs::create_dir_all(&self.root))?;
         set_mode(&self.root, 0o700);
-        fs::create_dir_all(self.root.join("user"))?;
-        fs::create_dir_all(self.root.join("projects"))?;
+        write_failed("create the book folder", fs::create_dir_all(self.root.join("user")))?;
+        write_failed("create the book folder", fs::create_dir_all(self.root.join("projects")))?;
         Ok(())
     }
 
@@ -249,34 +249,44 @@ impl Book {
         })
     }
 
-    fn write(&self, rel: &str, content: &str) -> std::io::Result<()> {
+    fn write(&self, rel: &str, content: &str) -> Result<(), StoreError> {
         let abs = self.root.join(rel);
         if let Some(parent) = abs.parent() {
-            fs::create_dir_all(parent)?;
+            write_failed("create the chapter folder", fs::create_dir_all(parent))?;
             set_mode(parent, 0o700);
         }
-        let tmp = abs.with_file_name(format!("{}.{}.tmp", abs.file_name().unwrap().to_string_lossy(), std::process::id()));
+        let tmp = abs.with_file_name(format!("{}.{}.{}.tmp", abs.file_name().unwrap().to_string_lossy(), std::process::id(), rand::random::<u64>()));
         let body = if content.ends_with('\n') { content.to_string() } else { format!("{content}\n") };
-        write_private(&tmp, body.as_bytes())?;
-        fs::rename(&tmp, &abs)
+        if let Err(error) = write_private(&tmp, body.as_bytes()) {
+            let _ = fs::remove_file(&tmp);
+            return write_failed("write the memory book file", Err::<(), _>(error));
+        }
+        if let Err(error) = fs::rename(&tmp, &abs) {
+            let _ = fs::remove_file(&tmp);
+            return write_failed("replace the memory book file", Err::<(), _>(error));
+        }
+        Ok(())
     }
 
     /// Save the chapter's current text to .history/ before it is rewritten or loses a bullet.
-    fn backup(&mut self, rel: &str) {
-        if let Some(saved) = &mut self.saved {
+    /// A failed backup returns an error, so the original is not touched.
+    fn backup(&mut self, rel: &str) -> Result<(), StoreError> {
+        if let Some(saved) = &self.saved {
             if saved.contains(rel) {
-                return;
+                return Ok(());
             }
-            saved.insert(rel.to_string());
         }
-        let Some(current) = self.read_raw(rel) else { return };
+        let Some(current) = self.read_raw(rel) else { return Ok(()) };
         let dir = self.root.join(".history").join(Path::new(rel).parent().unwrap_or(Path::new("")));
-        let _ = fs::create_dir_all(&dir);
+        write_failed("back up the chapter", fs::create_dir_all(&dir))?;
         set_mode(&dir, 0o700);
         let base = Path::new(rel).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let stamp = iso_stamp();
         let file = dir.join(format!("{base}.{stamp}.md"));
-        let _ = write_private(&file, current.as_bytes());
+        write_failed("back up the chapter", write_private(&file, current.as_bytes()))?;
+        if let Some(saved) = &mut self.saved {
+            saved.insert(rel.to_string());
+        }
         let mut old: Vec<String> = fs::read_dir(&dir)
             .map(|entries| entries.filter_map(|e| e.ok()).filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.starts_with(&format!("{base}.")) && n.ends_with(".md")).collect())
             .unwrap_or_default();
@@ -285,6 +295,7 @@ impl Book {
         for n in old.into_iter().take(drop) {
             let _ = fs::remove_file(dir.join(n));
         }
+        Ok(())
     }
 
     pub fn read_text(&self, rel: &str) -> Option<String> {
@@ -306,18 +317,18 @@ impl Book {
     }
 
     /// Add a dated bullet under "## section", creating either (or the chapter) as needed.
-    pub fn add(&mut self, scope: Scope, chapter: &str, section: &str, text: &str, opts: AddOptions<'_>) -> bool {
+    pub fn add(&mut self, scope: Scope, chapter: &str, section: &str, text: &str, opts: AddOptions<'_>) -> Result<bool, StoreError> {
         if self.saved.is_none() {
             return self.batch(|book| book.add(scope, chapter, section, text, opts));
         }
         let fact = clean_fact(text);
         if fact.is_empty() {
-            return false;
+            return Ok(false);
         }
         let projects: Vec<String> = opts.project.map(|p| vec![p.to_string()]).unwrap_or_default();
         let norm = normalize(&fact);
         if self.bullets(Some(&projects)).iter().any(|b| b.norm == norm) {
-            return false;
+            return Ok(false);
         }
         let rel = self.rel(scope, chapter, opts.project);
         let heading = {
@@ -356,8 +367,8 @@ impl Book {
                 lines.insert(end, bullet);
             }
         }
-        let _ = self.write(&rel, &lines.join("\n"));
-        true
+        self.write(&rel, &lines.join("\n"))?;
+        Ok(true)
     }
 
     pub fn journal_rel(&self, project: &str) -> String {
@@ -376,10 +387,9 @@ impl Book {
     }
 
     /// Replace one session's digest (or add it). Empty bullets removes it.
-    pub fn set_journal(&mut self, project: &str, sid: &str, date: &str, title: &str, bullets: &[String]) {
+    pub fn set_journal(&mut self, project: &str, sid: &str, date: &str, title: &str, bullets: &[String]) -> Result<(), StoreError> {
         if self.saved.is_none() {
-            self.batch(|book| book.set_journal(project, sid, date, title, bullets));
-            return;
+            return self.batch(|book| book.set_journal(project, sid, date, title, bullets));
         }
         let rel = self.journal_rel(project);
         let raw = self.read_raw(&rel).unwrap_or_else(|| "---\nsummary: Recent sessions — what was done, tried and left open (expires)\n---\n# Journal\n".to_string());
@@ -389,7 +399,7 @@ impl Book {
         let kept: Vec<String> = parts.iter().filter(|p| !(p.starts_with("## ") && p.lines().next().unwrap_or("").trim_end().ends_with(&tag))).cloned().collect();
         let old = parts.len() != kept.len();
         if old {
-            self.backup(&rel);
+            self.backup(&rel)?;
         }
         let clean_title = {
             let t = title.replace(['#', '[', ']', '\n'], " ");
@@ -413,30 +423,26 @@ impl Book {
             kept.push(format!("{head}\n{}\n", lines.join("\n")));
         }
         let joined: Vec<String> = kept.iter().map(|p| p.trim_end().to_string()).collect();
-        let _ = self.write(&rel, &joined.join("\n\n"));
+        self.write(&rel, &joined.join("\n\n"))
     }
 
     /// Drop digests older than ttl_days (0 keeps everything). Returns what was dropped.
-    pub fn expire_journal(&mut self, project: &str, ttl_days: i64, now: SystemTime) -> Vec<JournalEntry> {
+    pub fn expire_journal(&mut self, project: &str, ttl_days: i64, now: SystemTime) -> Result<Vec<JournalEntry>, StoreError> {
         if self.saved.is_none() {
-            let mut dropped = Vec::new();
-            self.batch(|book| {
-                dropped = book.expire_journal(project, ttl_days, now);
-            });
-            return dropped;
+            return self.batch(|book| book.expire_journal(project, ttl_days, now));
         }
         if ttl_days == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let secs = now.duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         let cutoff = iso_date(secs - ttl_days * 86_400);
         let entries = self.journal(project);
         let old: Vec<JournalEntry> = entries.into_iter().filter(|e| e.date < cutoff).collect();
         if old.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let rel = self.journal_rel(project);
-        self.backup(&rel);
+        self.backup(&rel)?;
         let raw = self.read_raw(&rel).unwrap_or_default();
         let drop: HashSet<&str> = old.iter().map(|e| e.heading.as_str()).collect();
         let parts: Vec<String> = split_headings(raw.trim_end())
@@ -451,17 +457,18 @@ impl Book {
             })
             .collect();
         let joined: Vec<String> = parts.iter().map(|p| p.trim_end().to_string()).collect();
-        let _ = self.write(&rel, &joined.join("\n\n"));
-        old
+        self.write(&rel, &joined.join("\n\n"))?;
+        Ok(old)
     }
 
-    /// Run fn under pi-book's own flock(1) on the inherited `.write.lock` file
-    /// descriptor, held across the whole read-modify-write.
-    pub fn batch<T>(&mut self, f: impl FnOnce(&mut Book) -> T) -> T {
+    /// Run fn with the book's `.write.lock` held across the whole read-modify-write.
+    /// Uses std's File::try_lock() (flock(2) on Unix, the same lock pi-book's flock(1)
+    /// takes) retried every 20 ms up to 3 s; a timeout is 503 `memory_busy`.
+    pub fn batch<T>(&mut self, f: impl FnOnce(&mut Book) -> Result<T, StoreError>) -> Result<T, StoreError> {
         if self.saved.is_some() {
             return f(self);
         }
-        let _ = fs::create_dir_all(&self.root);
+        write_failed("create the book folder", fs::create_dir_all(&self.root))?;
         set_mode(&self.root, 0o700);
         let lock = self.root.join(".write.lock");
         let mut lock_options = fs::OpenOptions::new();
@@ -471,41 +478,21 @@ impl Book {
             use std::os::unix::fs::OpenOptionsExt;
             lock_options.mode(0o600);
         }
-        let file = lock_options.open(&lock).expect("open book lock");
+        let file = write_failed("open the book lock", lock_options.open(&lock))?;
         set_mode(&lock, 0o600);
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            use std::os::unix::process::CommandExt;
-            let raw_fd = file.as_raw_fd() as libc::c_int;
-            let mut command = Command::new("flock");
-            command.args(["-w", "3", "3"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::piped());
-            unsafe {
-                command.pre_exec(move || {
-                    // Put the inherited lock description at fd 3, where flock(1) is told to lock it.
-                    // dup2 clears close-on-exec; when the descriptor already is 3, clear it by hand.
-                    if raw_fd != 3 {
-                        if libc::dup2(raw_fd, 3) < 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                    } else if libc::fcntl(3, libc::F_SETFD, 0) < 0 {
-                        return Err(std::io::Error::last_os_error());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(StoreError::new("memory_busy", "The memory book is busy: another writer has its lock", 503));
                     }
-                    Ok(())
-                });
-            }
-            let output = command.output();
-            let output = match output {
-                Ok(output) => output,
-                Err(error) => panic!("Could not lock the memory book ({}): {error}", lock.display()),
-            };
-            if !output.status.success() {
-                let detail = String::from_utf8_lossy(&output.stderr).trim().lines().next().unwrap_or("").to_string();
-                let reason = if detail.is_empty() { "flock is missing or timed out after 3 s".to_string() } else { detail };
-                panic!("Could not lock the memory book ({}): {reason}", lock.display());
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(std::fs::TryLockError::Error(error)) => {
+                    return write_failed("lock the memory book", Err(error));
+                }
             }
         }
         self.saved = Some(HashSet::new());
@@ -516,10 +503,9 @@ impl Book {
     }
 
     /// Append a whole section at once, without deduplication.
-    pub fn append_section(&mut self, rel: &str, heading: &str, lines: &[String], date: &str, summary: Option<&str>) {
+    pub fn append_section(&mut self, rel: &str, heading: &str, lines: &[String], date: &str, summary: Option<&str>) -> Result<(), StoreError> {
         if self.saved.is_none() {
-            self.batch(|book| book.append_section(rel, heading, lines, date, summary));
-            return;
+            return self.batch(|book| book.append_section(rel, heading, lines, date, summary));
         }
         let mut raw = match self.read_raw(rel) {
             Some(raw) => raw,
@@ -537,7 +523,7 @@ impl Book {
             .map(|l| format!("- {date} · {l}"))
             .collect();
         raw = raw.trim_end().to_string();
-        let _ = self.write(rel, &format!("{raw}\n\n## {heading}\n{}", bullets.join("\n")));
+        self.write(rel, &format!("{raw}\n\n## {heading}\n{}", bullets.join("\n")))
     }
 
     /// The bullets an edit refers to: the exact one when it exists, else every bullet containing `old`.
@@ -554,14 +540,14 @@ impl Book {
     }
 
     /// Replace (or with text None, delete) one resolved bullet; returns the chapter touched.
-    pub fn change(&mut self, hit: &Bullet, text: Option<&str>) -> Option<String> {
+    pub fn change(&mut self, hit: &Bullet, text: Option<&str>) -> Result<Option<String>, StoreError> {
         if self.saved.is_none() {
             return self.batch(|book| book.change(hit, text));
         }
         let raw = self.read_raw(&hit.rel).unwrap_or_default();
         let mut lines: Vec<String> = raw.split('\n').map(str::to_string).collect();
-        let i = lines.iter().position(|l| l == &hit.line)?;
-        self.backup(&hit.rel);
+        let Some(i) = lines.iter().position(|l| l == &hit.line) else { return Ok(None) };
+        self.backup(&hit.rel)?;
         match text {
             None => {
                 lines.remove(i);
@@ -576,18 +562,17 @@ impl Book {
             }
             Some(text) => lines[i] = format!("- {} · {}", today(), clean_fact(text)),
         }
-        let _ = self.write(&hit.rel, &lines.join("\n"));
-        Some(hit.rel.clone())
+        self.write(&hit.rel, &lines.join("\n"))?;
+        Ok(Some(hit.rel.clone()))
     }
 
     /// Replace a whole chapter (consolidation, undo); the old text goes to .history/.
-    pub fn replace_chapter(&mut self, rel: &str, content: &str) {
+    pub fn replace_chapter(&mut self, rel: &str, content: &str) -> Result<(), StoreError> {
         if self.saved.is_none() {
-            self.batch(|book| book.replace_chapter(rel, content));
-            return;
+            return self.batch(|book| book.replace_chapter(rel, content));
         }
-        self.backup(rel);
-        let _ = self.write(rel, content);
+        self.backup(rel)?;
+        self.write(rel, content)
     }
 
     pub fn appendix_rel(&self, scope: Scope, slug: &str, project: Option<&str>) -> String {
@@ -654,16 +639,14 @@ impl Book {
     }
 
     /// Write an appendix, replacing one with the same title; its old text goes to .history/.
-    pub fn write_appendix(&mut self, scope: Scope, title: &str, summary: &str, body: &str, opts: AppendixOptions<'_>) -> (String, bool) {
+    pub fn write_appendix(&mut self, scope: Scope, title: &str, summary: &str, body: &str, opts: AppendixOptions<'_>) -> Result<(String, bool), StoreError> {
         if self.saved.is_none() {
-            let mut done = (String::new(), false);
-            self.batch(|book| done = book.write_appendix(scope, title, summary, body, opts));
-            return done;
+            return self.batch(|book| book.write_appendix(scope, title, summary, body, opts));
         }
         let rel = self.appendix_rel(scope, &kebab(title), opts.project);
         let replaced = self.read_raw(&rel).is_some();
         if replaced {
-            self.backup(&rel);
+            self.backup(&rel)?;
         }
         let one = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut head = vec![format!("summary: {}", one(summary)), format!("date: {}", opts.date.map(str::to_string).unwrap_or_else(today))];
@@ -671,56 +654,56 @@ impl Book {
             head.push(format!("session: {session}"));
         }
         let content = format!("---\n{}\n---\n# {}\n\n{}\n", head.join("\n"), one(title), body.trim());
-        let _ = self.write(&rel, &content);
-        (rel, replaced)
+        self.write(&rel, &content)?;
+        Ok((rel, replaced))
     }
 
     /// Delete an appendix; its text goes to .history/. False when there is none.
-    pub fn remove_appendix(&mut self, rel: &str) -> bool {
+    pub fn remove_appendix(&mut self, rel: &str) -> Result<bool, StoreError> {
         if self.saved.is_none() {
             return self.batch(|book| book.remove_appendix(rel));
         }
         if self.read_raw(rel).is_none() {
-            return false;
+            return Ok(false);
         }
-        self.backup(rel);
-        fs::remove_file(self.root.join(rel)).is_ok()
+        self.backup(rel)?;
+        write_failed("delete the appendix", fs::remove_file(self.root.join(rel)))?;
+        Ok(true)
     }
 
     /// Move one project chapter to another project. Keeps the text; "" on a bad path or occupied target.
-    pub fn move_chapter(&mut self, old_rel: &str, new_project: &str) -> String {
+    pub fn move_chapter(&mut self, old_rel: &str, new_project: &str) -> Result<String, StoreError> {
         if self.saved.is_none() {
             return self.batch(|book| book.move_chapter(old_rel, new_project));
         }
         let parts: Vec<&str> = old_rel.split('/').collect();
         if parts.len() != 3 || parts[0] != "projects" || parts[1].is_empty() || !parts[2].ends_with(".md") || parts[2].len() <= 3 || parts[2].contains('/') {
-            return String::new();
+            return Ok(String::new());
         }
         let from = parts[1];
         let chapter_file = parts[2];
         if from == new_project {
-            return String::new();
+            return Ok(String::new());
         }
         if self.read_raw(old_rel).is_none() {
-            return String::new();
+            return Ok(String::new());
         }
         let new_rel = format!("projects/{}/{chapter_file}", kebab(new_project));
         if self.read_raw(&new_rel).is_some() {
-            return String::new();
+            return Ok(String::new());
         }
         let new_dir = self.root.join("projects").join(kebab(new_project));
-        let _ = fs::create_dir_all(&new_dir);
+        write_failed("create the project folder", fs::create_dir_all(&new_dir))?;
         set_mode(&new_dir, 0o700);
-        self.backup(old_rel);
-        let _ = fs::rename(self.root.join(old_rel), new_dir.join(chapter_file));
-        new_rel
+        self.backup(old_rel)?;
+        write_failed("move the chapter", fs::rename(self.root.join(old_rel), new_dir.join(chapter_file)))?;
+        Ok(new_rel)
     }
 
     /// Regenerate INDEX.md: every chapter's summary and headings, then every appendix.
-    pub fn write_index(&mut self) {
+    pub fn write_index(&mut self) -> Result<(), StoreError> {
         if self.saved.is_none() {
-            self.batch(|book| book.write_index());
-            return;
+            return self.batch(|book| book.write_index());
         }
         let mut lines = vec![
             "# Memory index".to_string(),
@@ -762,7 +745,7 @@ impl Book {
             let as_: Vec<&Appendix> = appendices.iter().filter(|a| a.project.as_deref() == Some(id.as_str())).collect();
             group(&format!("Project {id}"), &cs, &as_, &mut lines);
         }
-        let _ = self.write("INDEX.md", &lines.join("\n"));
+        self.write("INDEX.md", &lines.join("\n"))
     }
 }
 
@@ -822,6 +805,16 @@ fn split_headings(text: &str) -> Vec<String> {
         parts.push(current.trim_end().to_string());
     }
     parts
+}
+
+/// Remove a file as a write failure when it cannot be done (undo of a created chapter).
+pub fn remove_file_failed(path: &Path) -> Result<(), StoreError> {
+    write_failed("remove the memory book file", fs::remove_file(path))
+}
+
+/// Wrap an I/O failure as the route's 500 with a plain sentence (no server paths).
+fn write_failed<T>(action: &str, result: std::io::Result<T>) -> Result<T, StoreError> {
+    result.map_err(|error| StoreError::new("memory_write_failed", format!("Could not {action}: {error}"), 500))
 }
 
 fn set_mode(path: &Path, mode: u32) {
