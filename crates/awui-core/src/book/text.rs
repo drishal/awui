@@ -280,7 +280,10 @@ fn apply_change(book: &mut Book, op: &Op, project: &str, text: &str, out: &mut V
         Op::Add { .. } => "",
     };
     let projects = vec![project.to_string()];
-    let hits: Vec<_> = book.resolve(old, &projects).into_iter().filter(|h| rel_filter.map(|r| h.rel == r).unwrap_or(true)).collect();
+    let hits = match rel_filter {
+        Some(rel) => book.resolve_in(old, &projects, rel),
+        None => book.resolve(old, &projects),
+    };
     if hits.is_empty() {
         out.push(Applied { op: op.clone(), ok: false, note: "no matching note".into() });
     } else if hits.len() > 1 {

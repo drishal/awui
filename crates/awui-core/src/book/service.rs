@@ -95,6 +95,7 @@ pub struct BookService {
 pub struct MemoryStatus {
     pub enabled: bool,
     pub path: String,
+    pub oversized: usize,
     pub chapters: usize,
     pub notes: usize,
     pub journal_digests: usize,
@@ -208,15 +209,16 @@ impl BookService {
     pub fn status(&self) -> MemoryStatus {
         let enabled = self.enabled();
         if !enabled {
-            return MemoryStatus { enabled: false, path: String::new(), chapters: 0, notes: 0, journal_digests: 0, appendices: 0 };
+            return MemoryStatus { enabled: false, path: String::new(), oversized: 0, chapters: 0, notes: 0, journal_digests: 0, appendices: 0 };
         }
         let dir = self.resolve_dir();
         if !dir.exists() {
-            return MemoryStatus { enabled: true, path: dir.to_string_lossy().to_string(), chapters: 0, notes: 0, journal_digests: 0, appendices: 0 };
+            return MemoryStatus { enabled: true, path: dir.to_string_lossy().to_string(), oversized: 0, chapters: 0, notes: 0, journal_digests: 0, appendices: 0 };
         }
         let book = Book::new(&dir);
         let c = counts(&book);
-        MemoryStatus { enabled: true, path: dir.to_string_lossy().to_string(), chapters: c.chapters, notes: c.notes, journal_digests: c.journal_digests, appendices: c.appendices }
+        let oversized = book.chapters(None).iter().filter(|c| c.raw.len() > 64 * 1024).count();
+        MemoryStatus { enabled: true, path: dir.to_string_lossy().to_string(), oversized, chapters: c.chapters, notes: c.notes, journal_digests: c.journal_digests, appendices: c.appendices }
     }
 
     pub fn list(&self, project: Option<&str>, scope: Option<&str>, query: Option<&str>) -> Result<ListResult, StoreError> {

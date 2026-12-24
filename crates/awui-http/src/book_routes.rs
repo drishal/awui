@@ -107,6 +107,7 @@ async fn status(State(state): State<AppState>, req: Request) -> Response {
     Json(json!({
         "enabled": status.enabled,
         "path": status.path,
+        "oversized": status.oversized,
         "chapters": status.chapters,
         "notes": status.notes,
         "journalDigests": status.journal_digests,

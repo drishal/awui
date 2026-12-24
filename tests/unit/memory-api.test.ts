@@ -4,6 +4,7 @@
  * on disk; note ops, appendices, search, chapter reads, changes and undo with
  * its conflict refusal; path confinement and input bounds.
  */
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -244,5 +245,84 @@ describe("memory enabled", () => {
     const res = await agent.get("/api/memory/chapter?rel=user/hand-edited.md").expect(400);
     expect(res.body.code).toBe("bad_rel");
     rmSync(book, { recursive: true, force: true });
+  });
+});
+
+describe("memory API behaviour", () => {
+  it("rel picks one of two identical notes through the route", async () => {
+    const book = copyBookFixture();
+    vi.stubEnv("PI_MEMORY_DIR", book);
+    const { agent } = await settingsApp("memory:\n  enabled: true\n");
+    writeFileSync(path.join(book, "user/first.md"), "---\nsummary: first\n---\n# first\n\n## Work\n- 2026-12-01 · Same fact.\n");
+    writeFileSync(path.join(book, "user/second.md"), "---\nsummary: second\n---\n# second\n\n## Work\n- 2026-12-01 · Same fact.\n");
+    const refused = await agent.post("/api/memory/notes").send({ op: "delete", old: "Same" }).expect(200);
+    expect(refused.body.ok).toBe(false);
+    expect(refused.body.note).toMatch(/^refused: 2 notes contain that/);
+    const picked = await agent.post("/api/memory/notes").send({ op: "delete", old: "Same", rel: "user/second.md" }).expect(200);
+    expect(picked.body.ok).toBe(true);
+    expect(picked.body.rel).toBe("user/second.md");
+    expect(readFileSync(path.join(book, "user/first.md"), "utf8")).toContain("Same fact.");
+    expect(readFileSync(path.join(book, "user/second.md"), "utf8")).not.toContain("Same fact.");
+    rmSync(book, { recursive: true, force: true });
+  });
+
+  it("answers 503 memory_busy when another process holds the book lock", async () => {
+    const book = copyBookFixture();
+    vi.stubEnv("PI_MEMORY_DIR", book);
+    const { agent } = await settingsApp("memory:\n  enabled: true\n");
+    const lock = path.join(book, ".write.lock");
+    writeFileSync(lock, "");
+    const holder = spawn("flock", ["-x", lock, "sleep", "5"], { stdio: "ignore" });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const started = Date.now();
+    const res = await agent.post("/api/memory/notes").send({ op: "add", scope: "user", chapter: "preferences", section: "Workflow", text: "Busy fact." });
+    const waited = Date.now() - started;
+    holder.kill();
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe("memory_busy");
+    expect(String(res.body.error)).toMatch(/another writer holds the lock/);
+    expect(waited).toBeGreaterThanOrEqual(2500);
+    expect(waited).toBeLessThan(5000);
+    rmSync(book, { recursive: true, force: true });
+  });
+
+  it("does not undo a >64 KB chapter and leaves it intact", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "awui-big-"));
+    dirs.push(dir);
+    mkdirSync(path.join(dir, "user"), { recursive: true });
+    const big = `---\nsummary: Big\n---\n# Big\n\n## Notes\n${Array.from({ length: 1300 }, (_, i) => `- 2026-01-01 · Fact number ${i} ${"x".repeat(20)}`).join("\n")}\n`;
+    writeFileSync(path.join(dir, "user/big.md"), big);
+    vi.stubEnv("PI_MEMORY_DIR", dir);
+    const { agent } = await settingsApp("memory:\n  enabled: true\n");
+    const res = await agent.post("/api/memory/notes").send({ op: "add", scope: "user", chapter: "big", section: "Notes", text: "Added to the big chapter." }).expect(200);
+    expect(res.body.ok).toBe(true);
+    expect(res.body.changeId).toBeNull();
+    expect(res.body.undo).toBeNull();
+    expect(String(res.body.note)).toContain("(too large to undo)");
+    const after = readFileSync(path.join(dir, "user/big.md"), "utf8");
+    expect(after.startsWith(big.trimEnd())).toBe(true);
+    expect(after).toContain("Added to the big chapter.");
+  });
+
+  it("changing memory.dir hides old changes and refuses their undo", async () => {
+    const first = copyBookFixture();
+    const second = copyBookFixture();
+    const settingsDir = mkdtempSync(path.join(tmpdir(), "awui-memory-settings-"));
+    dirs.push(settingsDir);
+    writeConfig(settingsDir, `memory:\n  enabled: true\n  dir: ${JSON.stringify(first)}\n`);
+    t = await makeTestApp({ withSettings: true, configDir: settingsDir });
+    const agent = await signedIn(t);
+    const added = await agent.post("/api/memory/notes").send({ op: "add", scope: "user", chapter: "preferences", section: "Workflow", text: "Only in the first book." }).expect(200);
+    expect(added.body.changeId).toBeTruthy();
+    expect((await agent.get("/api/memory/changes").expect(200)).body.changes.length).toBeGreaterThan(0);
+    await agent.put("/api/settings").send({ memoryDir: second }).expect(200);
+    expect((await agent.get("/api/memory/changes").expect(200)).body.changes).toEqual([]);
+    const refused = await agent.post(`/api/memory/changes/${added.body.changeId}/undo`);
+    expect(refused.status).toBe(404);
+    expect(refused.body.code).toBe("no_change");
+    expect(readFileSync(path.join(first, "user/preferences.md"), "utf8")).toContain("Only in the first book.");
+    expect(readFileSync(path.join(second, "user/preferences.md"), "utf8")).not.toContain("Only in the first book.");
+    rmSync(first, { recursive: true, force: true });
+    rmSync(second, { recursive: true, force: true });
   });
 });

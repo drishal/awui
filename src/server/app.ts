@@ -793,6 +793,7 @@ export async function createApp(deps: AppDeps) {
     env: process.env,
     home: deps.home,
     stateDir: deps.stateDir ?? null,
+    log,
   });
   const prWatchesPromise = deps.prWatches ?? Promise.resolve(PrWatches.open(deps.stateDir ?? null, async (watch, report) => {
     const ws = await workspaces.get(watch.workspaceId);

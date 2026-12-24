@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "at": 1764000000000,
+      "kind": "edit",
+      "rel": "user/preferences.md",
+      "note": "user/preferences.md › Workflow",
+      "undone": false,
+      "prevText": "---\nsummary: How the user likes to work\n---\n# Preferences\n\n## Workflow\n- 2026-10-30 · Uses bg_task for long jobs instead of sleep polling.\n\n## Editor\n- 2026-09-27 · Uses Neovim; config lives in ~/dotfiles/nvim.\n\n## Unfinished\n",
+      "postHash": "d99d9a0ab257add228e061d3e9484797cac9069dd543ef76f82765f012e1eb5e",
+      "root": "/awui-book-changes-fixture"
+    }
+  ]
+}

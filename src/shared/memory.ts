@@ -25,6 +25,8 @@ export interface MemoryStatus {
   enabled: boolean;
   /** The resolved book root, or "" while memory is off (nothing is created for it). */
   path: string;
+  /** How many chapters under `path` were skipped for being over 64 KB (never cut, so undo stays exact). */
+  oversized: number;
   chapters: number;
   notes: number;
   journalDigests: number;

@@ -9,7 +9,6 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { BOOK_REL, MAX_BOOK_REL, MAX_MEMORY_CHANGE_TEXT, MAX_MEMORY_CHANGES, type MemoryChangeView } from "../../shared/memory.js";
-import { writeJsonChecked } from "../state-file.js";
 import { Book, type Appendix, type Chapter, type Scope } from "./book.js";
 import { applyOps, cleanFact, kebab, MAX_APPENDIX, MAX_FACT, MAX_SUMMARY, today, type Applied, type Op } from "./text.js";
 import { looksSecret, REDACT } from "./privacy.js";
@@ -32,10 +31,21 @@ export interface StoredChange {
   rel: string;
   note: string;
   undone: boolean;
-  /** Previous file text; null when the file did not exist before (undo removes it). */
+  /** Previous file text; null when the file did not exist before (undo removes it). Never cut. */
   prevText: string | null;
   /** SHA-256 of the file after the change; undo refuses when the file no longer matches. */
   postHash: string;
+  /** The book root this change was made in (stored only, never sent to a client). */
+  root: string;
+}
+
+/** The book root's real path: both servers store this, so a moved memory.dir hides old changes. */
+function rootKey(root: string): string {
+  try {
+    return fs.realpathSync(root);
+  } catch {
+    return root;
+  }
 }
 
 export interface BookStoreOptions {
@@ -43,6 +53,8 @@ export interface BookStoreOptions {
   changesFile: string | null;
   /** The date the note ops stamp; tests pin it. */
   today?: () => string;
+  /** Where a failed change-log save is reported; the server's logger by default. */
+  log?: (message: string) => void;
 }
 
 function sha256(text: string | null): string {
@@ -81,15 +93,22 @@ export function isChapterRel(rel: string): boolean {
   return /^(?:user|projects\/[a-z0-9-]+)\/[a-z0-9-]+\.md$/.test(rel);
 }
 
+/** A rel operand must be a valid chapter path; anything else is refused before use. */
+function confinedRel(rel: string): void {
+  if (!validRel(rel)) throw new BookStoreError("bad_rel", "Not a valid book path", 400);
+}
+
 export class BookStore {
   book: Book;
-  private changes: StoredChange[] | null = null;
-  private changeSerial: Promise<unknown> = Promise.resolve();
+  /** In-memory changes when the store has no log file (tests). */
+  private memoryChanges: StoredChange[] = [];
   private clock: () => string;
+  private log: (message: string) => void;
 
   constructor(root: string, private options: BookStoreOptions) {
     this.book = new Book(root);
     this.clock = options.today ?? today;
+    this.log = options.log ?? ((message) => console.error(message));
   }
 
   get root(): string {
@@ -101,30 +120,43 @@ export class BookStore {
     this.book.ensure();
   }
 
+  /** Read the change log fresh from disk; a missing or broken file reads as empty. */
   private loadChanges(): StoredChange[] {
-    if (this.changes) return this.changes;
-    if (!this.options.changesFile) return (this.changes = []);
+    if (!this.options.changesFile) return this.memoryChanges;
     try {
       const raw = JSON.parse(fs.readFileSync(this.options.changesFile, "utf8")) as { changes?: unknown };
       const list = Array.isArray(raw.changes) ? raw.changes : [];
-      this.changes = list.filter(
-        (c): c is StoredChange => !!c && typeof c === "object" && typeof (c as StoredChange).id === "string" && typeof (c as StoredChange).rel === "string",
+      return list.filter(
+        (c): c is StoredChange => !!c && typeof c === "object" && typeof (c as StoredChange).id === "string" && typeof (c as StoredChange).rel === "string" && typeof (c as StoredChange).root === "string",
       );
     } catch {
-      this.changes = [];
+      return [];
     }
-    return this.changes;
   }
 
-  private saveChanges(): Promise<void> {
-    const snapshot = { changes: this.loadChanges().slice(-MAX_MEMORY_CHANGES) };
-    this.changeSerial = this.changeSerial.then(() => writeJsonChecked(this.options.changesFile, snapshot)).catch(() => undefined);
-    return this.changeSerial as Promise<void>;
+  /** Write the log; a failed save is logged on the server and never fails an edit already written. */
+  private writeChanges(list: StoredChange[]): void {
+    if (!this.options.changesFile) {
+      this.memoryChanges = list;
+      return;
+    }
+    const file = this.options.changesFile;
+    try {
+      const dir = path.dirname(file);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ changes: list.slice(-MAX_MEMORY_CHANGES) }), { mode: 0o600 });
+      fs.renameSync(tmp, file);
+    } catch (error) {
+      this.log(`memory: could not save the book change log: ${(error as Error).message}`);
+    }
   }
 
-  /** Public view of recent changes, newest first. */
+  /** Public view of recent changes for this book, newest first. */
   listChanges(): MemoryChangeView[] {
-    return [...this.loadChanges()].reverse().map((c) => ({ id: c.id, at: c.at, kind: c.kind, rel: c.rel, note: c.note, undone: c.undone }));
+    const root = rootKey(this.root);
+    const list = this.loadChanges().filter((c) => !c.root || c.root === root);
+    return list.reverse().map((c) => ({ id: c.id, at: c.at, kind: c.kind, rel: c.rel, note: c.note, undone: c.undone }));
   }
 
   private hashFile(rel: string): string {
@@ -155,7 +187,13 @@ export class BookStore {
     text?: string;
   }): { applied: Applied; change: StoredChange | null; rel: string } {
     const root = this.root;
-    const project = input.project ?? "";
+    // A rel on update/delete (or add) pins the chapter and takes its scope and project from it.
+    let project = input.project ?? "";
+    if (input.rel && input.op !== "add") {
+      confinedRel(input.rel);
+      if (input.rel.startsWith("projects/")) project = input.rel.split("/")[1] ?? "";
+      else project = "";
+    }
     return this.locked(() => {
       const projectSet = project ? [project] : [];
       // Resolve which file the op touches before applying, so the previous text is snapshotted under the lock.
@@ -165,10 +203,9 @@ export class BookStore {
         if (scope === "project" && !project) {
           return { applied: { op: { op: "add", scope, chapter: input.chapter ?? "", section: input.section ?? "", text: input.text ?? "" }, ok: false, note: "refused: no project here (temp directory)" }, change: null, rel: "" };
         }
-        const chapter = kebab(input.chapter || "notes");
-        rel = this.book.rel(scope, chapter, scope === "project" ? project : undefined);
+        rel = input.rel && isChapterRel(input.rel) ? input.rel : this.book.rel(scope, kebab(input.chapter || "notes"), scope === "project" ? project : undefined);
       } else {
-        const hits = this.book.resolve(input.old ?? "", projectSet);
+        const hits = input.rel ? this.book.resolveIn(input.old ?? "", projectSet, input.rel) : this.book.resolve(input.old ?? "", projectSet);
         if (!hits.length) {
           return { applied: { op: { op: input.op, old: input.old ?? "", ...(input.op === "update" ? { text: input.text ?? "" } : {}) } as Op, ok: false, note: "no matching note" }, change: null, rel: "" };
         }
@@ -178,28 +215,34 @@ export class BookStore {
         }
         rel = hits[0]!.rel;
       }
-      const abs = confine(root, rel);
-      void abs;
+      confinedRel(rel);
+      confine(root, rel);
       const prevText = this.book.readText(rel) ?? null;
+      const chapter = input.rel && isChapterRel(input.rel) ? (path.basename(input.rel, ".md")) : (input.chapter ?? "");
       const op: Op =
         input.op === "add"
-          ? { op: "add", scope: (input.scope as Scope) ?? "user", chapter: input.chapter ?? "", section: input.section ?? "", text: input.text ?? "" }
+          ? { op: "add", scope: (input.scope as Scope) ?? "user", chapter, section: input.section ?? "", text: input.text ?? "" }
           : input.op === "update"
             ? { op: "update", old: input.old ?? "", text: input.text ?? "" }
             : { op: "delete", old: input.old ?? "" };
-      const [applied] = applyOps(this.book, [op], project, { date: this.clock() });
+      const [applied] = applyOps(this.book, [op], project, { date: this.clock(), ...(input.rel ? { rel: input.rel } : {}) });
       if (!applied) throw new BookStoreError("op_failed", "The note operation produced no result");
       if (!applied.ok) return { applied, change: null, rel };
       if (prevText !== null && this.book.readText(rel) === prevText) {
         // The op was accepted but changed nothing on disk (e.g. duplicate add).
         return { applied: { ...applied, ok: false, note: "already recorded" }, change: null, rel };
       }
-      const change = this.record("edit", rel, applied.note, prevText);
+      if (prevText !== null && Buffer.byteLength(prevText, "utf8") > MAX_MEMORY_CHANGE_TEXT) {
+        // Keep the exact previous text or no undo at all: never restore a cut copy.
+        return { applied: { ...applied, note: `${applied.note} (too large to undo)` }, change: null, rel };
+      }
+      const change = this.record(root, "edit", rel, applied.note, prevText);
       return { applied, change, rel };
     });
   }
 
-  private record(kind: StoredChange["kind"], rel: string, note: string, prevText: string | null): StoredChange {
+  private record(root: string, kind: StoredChange["kind"], rel: string, note: string, prevText: string | null): StoredChange | null {
+    // Under the book lock: read the log fresh so a concurrent writer's records survive.
     const list = this.loadChanges();
     const change: StoredChange = {
       id: randomUUID(),
@@ -208,12 +251,13 @@ export class BookStore {
       rel,
       note: note.slice(0, 300),
       undone: false,
-      prevText: prevText === null ? null : prevText.slice(0, MAX_MEMORY_CHANGE_TEXT),
+      prevText,
       postHash: this.hashFile(rel),
+      root: rootKey(root),
     };
     list.push(change);
     while (list.length > MAX_MEMORY_CHANGES) list.shift();
-    void this.saveChanges();
+    this.writeChanges(list);
     return change;
   }
 
@@ -232,11 +276,17 @@ export class BookStore {
     const redacted = body.replace(REDACT, "[redacted]");
     const rel = this.book.appendixRel(input.scope, kebab(title), input.scope === "project" ? project : undefined);
     return this.locked(() => {
+      confinedRel(rel);
+      confine(this.root, rel);
       const prevText = this.book.readText(rel) ?? null;
       const { rel: savedRel, replaced } = this.book.writeAppendix(input.scope, title, summary, redacted, { project: input.scope === "project" ? project : undefined, date: this.clock() });
       this.book.writeIndex();
-      const change = this.record("appendix-save", savedRel, `${replaced ? "replaced" : "saved"} ${savedRel}`, prevText);
-      return { ok: true, note: `${replaced ? "replaced" : "saved"} ${savedRel}`, rel: savedRel, change };
+      const base = `${replaced ? "replaced" : "saved"} ${savedRel}`;
+      if (prevText !== null && Buffer.byteLength(prevText, "utf8") > MAX_MEMORY_CHANGE_TEXT) {
+        return { ok: true, note: `${base} (too large to undo)`, rel: savedRel, change: null };
+      }
+      const change = this.record(this.root, "appendix-save", savedRel, base, prevText);
+      return { ok: true, note: base, rel: savedRel, change };
     });
   }
 
@@ -248,7 +298,10 @@ export class BookStore {
       if (prevText === null) return { ok: false, note: "no such appendix", change: null };
       this.book.removeAppendix(rel);
       this.book.writeIndex();
-      const change = this.record("appendix-delete", rel, `deleted ${rel}`, prevText);
+      if (Buffer.byteLength(prevText, "utf8") > MAX_MEMORY_CHANGE_TEXT) {
+        return { ok: true, note: `deleted ${rel} (too large to undo)`, change: null };
+      }
+      const change = this.record(this.root, "appendix-delete", rel, `deleted ${rel}`, prevText);
       return { ok: true, note: `deleted ${rel}`, change };
     });
   }
@@ -263,12 +316,14 @@ export class BookStore {
       const at = list.findIndex((c) => c.id === changeId);
       if (at < 0) throw new BookStoreError("no_change", "No such memory change: it may have been pruned", 404);
       const change = list[at]!;
+      if (change.root && change.root !== rootKey(this.root)) throw new BookStoreError("no_change", "No such memory change: it may have been pruned", 404);
       if (change.undone) throw new BookStoreError("already_undone", "That change is already undone", 409);
       const current = this.hashFile(change.rel);
       if (current !== change.postHash) throw new BookStoreError("changed_since", "The chapter changed since, so Undo cannot put it back safely", 409);
+      confinedRel(change.rel);
+      const abs = confine(this.root, change.rel);
       if (change.prevText === null) {
         // The chapter did not exist before: remove it, unless it was an appendix deletion's reverse (always has prevText).
-        const abs = confine(this.root, change.rel);
         const backupDir = path.join(this.root, ".history", path.dirname(change.rel));
         fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
         if (fs.existsSync(abs)) {
@@ -281,7 +336,8 @@ export class BookStore {
       }
       this.book.writeIndex();
       change.undone = true;
-      void this.saveChanges();
+      list[at] = change;
+      this.writeChanges(list);
       const text = this.book.readText(change.rel) ?? null;
       return { rel: change.rel, text, change };
     });

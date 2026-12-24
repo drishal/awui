@@ -145,11 +145,11 @@ export function parseOps(text: string): Op[] {
  * reported as a sentence and nothing throws. The book's own operations decide
  * where bullets land; this layer owns the refusal order and wording.
  */
-export function applyOps(book: Book, ops: Op[], project: string, opts: { date?: string; maxOps?: number } = {}): Applied[] {
+export function applyOps(book: Book, ops: Op[], project: string, opts: { date?: string; maxOps?: number; rel?: string } = {}): Applied[] {
   return book.batch(() => applyOpsLocked(book, ops, project, opts));
 }
 
-function applyOpsLocked(book: Book, ops: Op[], project: string, opts: { date?: string; maxOps?: number }): Applied[] {
+function applyOpsLocked(book: Book, ops: Op[], project: string, opts: { date?: string; maxOps?: number; rel?: string }): Applied[] {
   const out: Applied[] = [];
   const date = opts.date;
   for (const op of ops.slice(0, opts.maxOps ?? MAX_OPS)) {
@@ -175,13 +175,14 @@ function applyOpsLocked(book: Book, ops: Op[], project: string, opts: { date?: s
       }
       const chapter = kebab(op.chapter || "notes");
       const section = String(op.section || "Notes").replace(/[#\n]/g, " ").trim().slice(0, 60) || "Notes";
-      const rel = book.rel(scope, chapter, project);
-      const added = book.add(scope, chapter, section, text, { project: scope === "project" ? project : undefined, summary: op.summary, date });
+      const rel = opts.rel ?? book.rel(scope, chapter, project);
+      const chapterName = opts.rel ? (rel.split("/").pop() ?? "").replace(/\.md$/, "") : chapter;
+      const added = book.add(scope, chapterName, section, text, { project: scope === "project" ? project : undefined, summary: op.summary, date });
       out.push({ op, ok: added, note: added ? `${rel} › ${section}` : "already recorded" });
     } else if (op.op === "update" && !text) {
       out.push({ op, ok: false, note: "refused: empty update" });
     } else if (op.op === "update" || op.op === "delete") {
-      const hits = book.resolve(String(op.old ?? ""), [project]);
+      const hits = book.resolve(String(op.old ?? ""), [project]).filter((h) => (opts.rel ? h.rel === opts.rel : true));
       if (!hits.length) out.push({ op, ok: false, note: "no matching note" });
       else if (hits.length > 1)
         out.push({
