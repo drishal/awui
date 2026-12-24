@@ -504,12 +504,15 @@ impl Board {
 
     /// A room's live state as one reply.
     pub fn runtime_of(&self, room_id: &str) -> (Vec<Value>, Option<Value>, Vec<Value>, Vec<Value>, i64) {
-        let mut records=if let Some(store)=&self.store{store.read_records(room_id,None,100_000).unwrap_or_default()}else{self.runtime.lock().ok().and_then(|runtime|runtime.get(room_id).map(|state|state.records.clone())).unwrap_or_default()};
+        // The turn is read before the records: read after them, a turn ending in between looked done without its last records.
+        let (live, held, active, queued, pending, last_event) = {
+            let runtime = self.runtime.lock().expect("the room runtime map");
+            runtime.get(room_id).map(|state| (state.live_runs.clone(), if self.store.is_none() { state.records.clone() } else { Vec::new() }, state.active.clone(), state.queued.clone(), state.pending.clone(), state.last_event as i64)).unwrap_or_default()
+        };
+        let mut records = self.store.as_ref().map_or(held, |store| store.read_records(room_id, None, 100_000).unwrap_or_default());
+        records.extend(live);
         compose_records(&mut records);
-        let runtime = self.runtime.lock().expect("the room runtime map");
-        let state = runtime.get(room_id);
-        if let Some(live)=state.map(|state|state.live_runs.clone()) {records.extend(live);compose_records(&mut records);}
-        (records,state.and_then(|state| state.active.clone()),state.map(|state| state.queued.clone()).unwrap_or_default(),state.map(|state| state.pending.clone()).unwrap_or_default(),state.map(|state| state.last_event as i64).unwrap_or(0))
+        (records, active, queued, pending, last_event)
     }
     pub fn room_usage(&self, id:&str)->Result<Value,BoardError> {self.require_room(id)?;let records=self.runtime_of(id).0;let mut usage=usage_by_member(records.clone());let totals=usage_of_records(records);if let Some(map)=usage.as_object_mut(){for (key,value)in totals.as_object().into_iter().flat_map(|map|map.iter()){map.insert(key.clone(),value.clone());}}Ok(usage)}
 
@@ -1045,6 +1048,8 @@ pub fn start_live(&self,room_id:&str,record:Value){
                 })
             })
             .collect();
+        // One read: a turn ending between two of them showed a finished room without its last records.
+        let (records, active, queued, pending, last_event_id) = self.runtime_of(&room.id);
         json!({
             "room": {
                 "id": room.id,
@@ -1057,12 +1062,12 @@ pub fn start_live(&self,room_id:&str,record:Value){
                 "members": members,
                 "budgets": room.budgets,
             },
-            "records": self.runtime_of(&room.id).0,
-            "activeTurn": self.runtime_of(&room.id).1,
-            "queued": self.queue_of(&room.id),
-            "pending": self.runtime_of(&room.id).3,
-            "usage": usage_of_records(self.runtime_of(&room.id).0),
-            "lastEventId": self.runtime_of(&room.id).4,
+            "usage": usage_of_records(records.clone()),
+            "records": records,
+            "activeTurn": active,
+            "queued": queued,
+            "pending": pending,
+            "lastEventId": last_event_id,
         })
     }
 
