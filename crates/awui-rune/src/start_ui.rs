@@ -913,10 +913,7 @@ impl State {
             self.apply_start_catalog(fixture_catalog());
             return;
         };
-        let Some(workspace) = self.start.workspace.clone() else {
-            self.start.loading = false;
-            return;
-        };
+        let workspace = self.start.workspace.clone();
         // A projectless agent uses the server's home target, as the web does. The folder chip stays absent.
         let home_target = !self.start_project_scoped();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -924,13 +921,16 @@ impl State {
         let harness = self.start.harness.clone();
         std::thread::spawn(move || {
             let answer = (|| {
-                if home_target {
-                    let home = client.bootstrap().map_err(|e| e.to_string())?.home;
-                    let opened = client.open_workspace(&home).map_err(|e| e.to_string())?;
-                    let catalog = client.harness_models(&harness, &opened.id, refresh).map_err(|e| e.to_string())?;
-                    Ok((catalog, Some(opened)))
-                } else {
-                    Ok((client.harness_models(&harness, &workspace.id, refresh).map_err(|e| e.to_string())?, None))
+                match workspace {
+                    Some(workspace) if !home_target => Ok((client.harness_models(&harness, &workspace.id, refresh).map_err(|e| e.to_string())?, None)),
+                    _ => {
+                        let home = client.bootstrap().map_err(|e| e.to_string())?.home;
+                        let opened = client.open_workspace(&home).map_err(|e| e.to_string())?;
+                        let catalog = client.harness_models(&harness, &opened.id, refresh).map_err(|e| e.to_string())?;
+                        // A new chat with no folder chosen yet still shows the model chip, read for the home folder;
+                        // the folder stays unchosen, and picking one reloads the list for it.
+                        Ok((catalog, home_target.then_some(opened)))
+                    }
                 }
             })();
             let _ = tx.send(StartReply::Catalog { seq, result: answer });
