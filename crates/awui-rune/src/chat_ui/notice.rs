@@ -136,6 +136,9 @@ fn link_word(s: &State, key: &str, word: &str, label: &str, on_press: impl Fn(&m
 /// gives the process body's row gutter (10/12, as every step row there); at the turn's foot the
 /// row runs the chat column's width like the web's.
 pub(super) fn notice_row(s: &State, notice: &Notice, in_fold: bool) -> El {
+    if notice.fallback.is_some() {
+        return crate::fallback_ui::card(s, notice);
+    }
     if awui_view::fold::is_compaction_notice(notice) {
         return compaction_divider(s, notice, in_fold);
     }

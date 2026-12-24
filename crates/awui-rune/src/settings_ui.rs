@@ -31,6 +31,7 @@ const SECTIONS: &[(&str, &str, Glyph)] = &[
     ("layout", "Layout", icons::SIDEBAR),
     ("tools", "Tool cards", icons::TOOL),
     ("voice", "Voice", icons::MIC),
+    ("fallbacks", "Fallbacks", icons::REFRESH),
     ("agents", "Agents", icons::AGENTS),
     ("acp", "ACP agents", icons::LINK),
     ("connectors", "Connectors", icons::LINK),
@@ -95,7 +96,10 @@ pub struct SettingsState {
     /// A buffer for a keystroke that arrives after its field went away.
     pub spare: TextEdit,
     /// Harness model choices only while Settings is open. A saved unknown model stays visible.
+    pub fallback: crate::fallback_settings_ui::FallbackEditState,
     pub role_models: std::collections::BTreeMap<String, Result<Vec<String>, String>>,
+    /// Models left to read so several fallback rows never lose their request behind one busy channel.
+    pub role_models_pending: std::collections::VecDeque<String>,
     pub role_models_loading: bool,
     /// The tool-card Test: running, and its last answer (or why it could not ask).
     pub probing: bool,
@@ -215,6 +219,9 @@ impl SettingsState {
         self.role_open = None;
         self.add = Default::default();
         self.acp.reseed(&self.draft.as_ref().map(|d| d.values.acp_agents.clone()).unwrap_or_default());
+        self.fallback.models = self.draft.as_ref().map(|d| d.values.fallbacks.chain.iter().map(|entry| TextEdit::new(entry.model.as_deref().unwrap_or(""))).collect()).unwrap_or_default();
+        self.fallback.thinking = self.draft.as_ref().map(|d| d.values.fallbacks.chain.iter().map(|entry| TextEdit::new(entry.thinking.as_deref().unwrap_or(""))).collect()).unwrap_or_default();
+        self.fallback.selects.clear();
     }
 
     /// `harnessInstances` for Save, when the list changed.
@@ -288,7 +295,7 @@ impl Default for SettingsState {
     fn default() -> Self {
         // `detail` starts on the section so a scene or a restored window draws its section; the real
         // open path (`open_settings`) returns it to the list on a phone.
-        SettingsState { open: false, section: 0, detail: true, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_removed: None, role_open: None, profiles: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default(), instance_base_select: Default::default(), role_models: Default::default(), role_models_loading: false }
+        SettingsState { open: false, section: 0, detail: true, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_removed: None, role_open: None, profiles: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default(), instance_base_select: Default::default(), fallback: Default::default(), role_models: Default::default(), role_models_pending: Default::default(), role_models_loading: false }
     }
 }
 
@@ -388,7 +395,7 @@ pub(crate) fn flip_device_pref(prefs: &mut crate::prefs::Prefs, key: &str) -> bo
 
 /// One settings row as the section draws it beside the words a search matches (`settings-search.ts`).
 pub(crate) struct SettingRow {
-    text: String,
+    pub(crate) text: String,
     el: El,
 }
 
@@ -1022,6 +1029,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
             rows
         }
         "voice" => crate::voice_ui::settings_rows(s),
+        "fallbacks" => crate::fallback_settings_ui::settings_rows(s),
         "network" => {
             let everywhere = values.host.as_str() == "0.0.0.0";
             let editable = view.editable && view.writable;
@@ -1249,11 +1257,25 @@ pub(crate) fn search_changed(s: &mut State) {
 pub(crate) fn section_opened(s: &mut State) {
     match SECTIONS.get(s.settings.section).map(|(key, _, _)| *key) {
         Some("computers") => crate::computers_ui::load(s),
+        Some("fallbacks") => {
+            let ids: Vec<String> = s.settings.draft.as_ref().map(|draft| draft.values.fallbacks.chain.iter().map(|entry| entry.harness.clone()).collect()).unwrap_or_default();
+            s.settings.role_models_pending.extend(ids);
+            read_pending_models(s);
+        }
         Some("awui") if s.settings.awui.snapshot.is_none() && !s.settings.awui.busy => s.load_awui_settings(),
         _ => {}
     }
     if SECTIONS.get(s.settings.section).is_some_and(|(key, _, _)| *key == "invites") {
         crate::invitations_ui::load(s);
+    }
+}
+/// Drain the next missing harness catalog, after its predecessor has answered.
+pub(crate) fn read_pending_models(s: &mut State) {
+    if s.role_models_rx.is_some() || !s.settings.open { return; }
+    while let Some(harness) = s.settings.role_models_pending.pop_front() {
+        if s.settings.role_models.contains_key(&harness) { continue; }
+        s.ask_role_models(harness);
+        break;
     }
 }
 
