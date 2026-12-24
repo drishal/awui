@@ -8,6 +8,8 @@ import { api } from "./api.js";
 import { startAlignedTimer } from "./aligned-clock.js";
 
 const WORKING_POLL_MS = 8000;
+/** A kept reading this young is drawn on mount without a round trip; actions and a run ending still read. */
+const FRESH_READING_MS = 5000;
 /** How many projects' last readings are kept: a tab visits a handful, and one status is a branch and its files. */
 const KEPT_PROJECTS = 20;
 
@@ -35,6 +37,18 @@ function rememberReading(project: string, reading: GitReading): void {
   if (lastByProject.size > KEPT_PROJECTS && !oldest.done) lastByProject.delete(oldest.value);
 }
 
+/** Whether a kept reading is young enough to skip the mount fetch; a working chat always reads. */
+export function readingIsFresh(reading: { at: number } | null | undefined, working: boolean, now: number): boolean {
+  if (working || !reading) return false;
+  const age = now - reading.at;
+  return age >= 0 && age < FRESH_READING_MS;
+}
+
+/** Whether the mount/working effect must fetch: a fresh non-working reading skips, a run ending always reads. */
+export function shouldReadOnEffect(reading: { at: number } | null | undefined, working: boolean, wasWorking: boolean, now: number): boolean {
+  return wasWorking || !readingIsFresh(reading, working, now);
+}
+
 export function useGitStatus(chatId: string | null, status: ChatStatus | null, project?: string | null) {
   const [git, setGit] = useState<{ chatId: string; status: GitStatus | null; direnv: DirenvState | null; at: number } | null>(null);
   const seq = useRef(0);
@@ -54,9 +68,14 @@ export function useGitStatus(chatId: string | null, status: ChatStatus | null, p
   }, [chatId, project]);
 
   const working = status === "running" || status === "stopping" || status === "compacting";
+  const wasWorking = useRef(working);
   useEffect(() => {
+    const previous = wasWorking.current;
+    wasWorking.current = working;
+    const reading = project ? lastByProject.get(project) : undefined;
+    if (!shouldReadOnEffect(reading, working, previous, Date.now())) return;
     void refresh();
-  }, [refresh, working]);
+  }, [refresh, working, project]);
 
   useEffect(() => {
     if (!working) return;
