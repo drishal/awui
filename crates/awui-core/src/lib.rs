@@ -8,6 +8,7 @@ pub mod bundle;
 pub mod checkpoints;
 pub mod config;
 pub mod direnv;
+pub mod envelope;
 pub mod platform;
 pub mod git;
 pub mod git_status;

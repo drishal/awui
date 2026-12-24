@@ -159,6 +159,8 @@ struct Inner {
     opinions: crate::second_opinions::SecondOpinions,
     /// Linked computers are armed once by awui-serve after building the router.
     computers: std::sync::OnceLock<std::sync::Arc<crate::computers::Computers>>,
+    /// The memory book's cross-request caches (project ids and parsed session files).
+    book_shared: std::sync::Arc<awui_core::book::service::BookShared>,
 }
 
 /// The router's shared state.
@@ -339,6 +341,7 @@ impl AppState {
                 heartbeats,
                 opinions: crate::second_opinions::SecondOpinions::open(&state_dir),
                 computers: std::sync::OnceLock::new(),
+                book_shared: std::sync::Arc::new(awui_core::book::service::BookShared::default()),
             }),
         };
         state.ensure_pr_watch_polling();
@@ -483,6 +486,9 @@ impl AppState {
     }
 
     pub fn computers(&self) -> Option<&std::sync::Arc<crate::computers::Computers>> { self.inner.computers.get() }
+
+    /// The memory book's cross-request state, shared by every service built for this server.
+    pub fn book_shared(&self) -> std::sync::Arc<awui_core::book::service::BookShared> { self.inner.book_shared.clone() }
 
     pub fn set_computers(&self, computers: std::sync::Arc<crate::computers::Computers>) -> Result<(), String> { self.inner.computers.set(computers).map_err(|_| "linked computers were already armed".into()) }
 

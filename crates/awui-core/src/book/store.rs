@@ -414,6 +414,21 @@ impl BookStore {
         Ok(outcome.expect("appendix removed"))
     }
 
+    /// Move a chapter to another project; "" when it is missing or the target already has one.
+    /// Moving it back is the undo.
+    pub fn move_chapter(&mut self, rel: &str, to: &str) -> Result<String, StoreError> {
+        let mut moved = String::new();
+        self.locked(|book, _, _| {
+            confine(&book.root, rel)?;
+            moved = book.move_chapter(rel, to)?;
+            if !moved.is_empty() {
+                book.write_index()?;
+            }
+            Ok(())
+        })?;
+        Ok(moved)
+    }
+
     /// Undo one change of this book under the lock; refuses when already undone,
     /// from another book root, or when the file changed since.
     pub fn undo(&mut self, change_id: &str) -> Result<(String, Option<String>, StoredChange), StoreError> {
