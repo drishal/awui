@@ -169,6 +169,9 @@ pub struct AppState {
     inner: Arc<Inner>,
 }
 
+/// Reads the current memory book service (config.yml's `memory.enabled` applies at each use).
+pub type BookHook = std::sync::Arc<dyn Fn() -> awui_core::book::service::BookService + Send + Sync>;
+
 /// The trust decision for the request being handled, and its headers.
 #[derive(Clone, Debug)]
 pub struct Trusted {
@@ -354,7 +357,10 @@ impl AppState {
             });
         }
         state.install_chat_hooks();
-        if let Some(service)=state.orchestration(){service.configure_handoff_grants(state.inner.handoff_grants.clone());service.configure_operations(crate::operations::Operations{runner:state.github().clone(),trees:state.inner.options.trees.clone(),board:state.inner.boards.clone(),pr_watches:state.inner.pr_watches.clone(),wake_pr_watches:Arc::new({let inner=std::sync::Arc::downgrade(&state.inner);move||{if let Some(inner)=inner.upgrade(){AppState{inner}.pr_watch_signal();}}})});}
+        if let Some(service)=state.orchestration(){
+            let hook_state=state.clone();
+            service.configure_memory(std::sync::Arc::new(move || crate::book_routes::book_service(&hook_state)));
+            service.configure_handoff_grants(state.inner.handoff_grants.clone());service.configure_operations(crate::operations::Operations{runner:state.github().clone(),trees:state.inner.options.trees.clone(),board:state.inner.boards.clone(),pr_watches:state.inner.pr_watches.clone(),wake_pr_watches:Arc::new({let inner=std::sync::Arc::downgrade(&state.inner);move||{if let Some(inner)=inner.upgrade(){AppState{inner}.pr_watch_signal();}}})});}
         state
     }
 

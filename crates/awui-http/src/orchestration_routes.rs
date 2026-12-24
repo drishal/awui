@@ -41,7 +41,10 @@ fn failure(error:OrchestrationError)->Response {
         "busy"|"cannot_send"|"send_failed"|"task_not_running"|"already_settled"|"lead_moved"|"worker_changed"|"head_moved"|"dirty_checkout"|"wrong_workspace"|"unreviewed"|"uncommitted"|"unapplied"|"moved"|"worktree_refused"|"apply_failed"|"changed_since_apply"|"watch_exists"|"watch_limit"|"no_failure"|"no_session"=>StatusCode::CONFLICT,
         "workspace_gone"|"worktree_gone"|"source_gone"=>StatusCode::GONE,
         "patch_too_large"=>StatusCode::PAYLOAD_TOO_LARGE,
-        "review_off"|"unsupported"=>StatusCode::NOT_IMPLEMENTED,
+        "review_off"=>StatusCode::NOT_IMPLEMENTED,
+        // `unsupported` is 501 for an unwired tool and 409 when memory is off (orchestrator.ts's memory call).
+        "unsupported" if error.message.starts_with("Memory is off")=>StatusCode::CONFLICT,
+        "unsupported"=>StatusCode::NOT_IMPLEMENTED,
         _=>StatusCode::BAD_REQUEST,
     };
     refusal(status,&error.code,&error.message)
