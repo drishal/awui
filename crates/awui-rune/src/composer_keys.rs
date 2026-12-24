@@ -20,6 +20,14 @@ pub fn composer_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::tab_browser::global_tab_chord(s, ev) {
         return true;
     }
+    // Mod+Shift+D starts or stops dictation from the composer too (the web's capture listener);
+    // Escape discards a running recording before the editor sees it.
+    if crate::voice_ui::key_down(s, ev) {
+        return true;
+    }
+    if ev.key == Key::Escape && crate::voice_ui::escape(s) {
+        return true;
+    }
     // Alt+S parks the draft (`stash_ui`): the web matches the physical S key, so the base letter
     // counts beside the typed one (Option+S types ß on macOS, where the base letter is still s).
     if ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd {

@@ -104,6 +104,7 @@ pub const IMAGE: Glyph = Glyph { stroke: "M3.75 2.75h8.5a1.75 1.75 0 0 1 1.75 1.
 /// `IconScreen`.
 pub const SCREEN: Glyph = Glyph { stroke: "M3.25 2.5h9.5a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1 -1.5 1.5h-9.5a1.5 1.5 0 0 1 -1.5 -1.5v-5.5a1.5 1.5 0 0 1 1.5 -1.5zM6 14h4M8 11v3", fill: "" };
 /// `IconPlus`.
+pub const MIC: Glyph = Glyph { stroke: "M8 1.75a2.25 2.25 0 0 1 2.25 2.25v3.5a2.25 2.25 0 0 1 -4.5 0V4A2.25 2.25 0 0 1 8 1.75zM3.75 7.75v.5a4.25 4.25 0 0 0 8.5 0v-.5M8 12.5v1.75M6 14.25h4", fill: "" };
 pub const PLUS: Glyph = Glyph { stroke: "M8 3v10M3 8h10", fill: "" };
 /// `IconStash`.
 pub const STASH: Glyph = Glyph { stroke: "M2.5 9.5h3l1 1.5h3l1-1.5h3M2.5 9.5v3a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3M8 2.5v5M5.75 5.25 8 7.5l2.25-2.25", fill: "" };

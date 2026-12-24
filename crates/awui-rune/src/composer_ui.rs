@@ -1032,6 +1032,11 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     if tier <= 3 {
         bar = bar.child(ui::icon_button("attach", icons::IMAGE, "Attach images", t.muted, t).on_press(|_s: &mut State, tx: &mut rune::Tx| crate::composer_images::pick_images(tx)));
     }
+    // The voice button sits after Attach and before Stash, as the web's composer-bar does; it is
+    // absent when no provider is configured (`s.voice.mode` is None).
+    if let Some(voice) = crate::voice_ui::composer_button(s) {
+        bar = bar.child(voice);
+    }
     // The screenshot capture is not wired on the native host yet, so its button stays hidden rather than
     // inert (the parity audit's rule: no Attach affordance that nothing answers).
     // The stash button shows at the widest tier, and at every narrower one while it holds drafts
@@ -1132,6 +1137,9 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let bar_top = if crate::ui::window_width() <= 600.0 { 2.0 } else { 6.0 };
     if let Some(chips) = crate::composer_images::composer_chips(s) {
         card = card.child(chips);
+    }
+    if let Some(strip) = crate::voice_ui::strip(s) {
+        card = card.child(strip);
     }
     card = card
         .child(controls.mt(bar_top))
