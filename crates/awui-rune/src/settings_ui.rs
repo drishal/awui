@@ -145,6 +145,8 @@ pub struct Fields {
     /// Settings → Voice text fields (`voice_ui`); the API key is write-only and never seeded from the server.
     pub voice_endpoint: TextEdit,
     pub voice_model: TextEdit,
+    pub voice_speak_model: TextEdit,
+    pub voice_speak_voice: TextEdit,
     pub voice_whisper_model: TextEdit,
     pub voice_language: TextEdit,
     pub voice_key: TextEdit,
@@ -177,6 +179,8 @@ impl Fields {
             check_minutes: TextEdit::new(d.harness_check_minutes.clone()),
             voice_endpoint: TextEdit::new(v.voice_endpoint.clone()),
             voice_model: TextEdit::new(v.voice_model.clone()),
+            voice_speak_model: TextEdit::new(v.voice_speak_model.clone()),
+            voice_speak_voice: TextEdit::new(v.voice_speak_voice.clone()),
             voice_whisper_model: TextEdit::new(v.voice_whisper_model.clone()),
             voice_language: TextEdit::new(v.voice_language.clone()),
             voice_key: TextEdit::default(),
@@ -206,6 +210,8 @@ impl Fields {
         v.normalizer_cloudflare_account_id = self.cf_account.text.clone();
         v.voice_endpoint = self.voice_endpoint.text.clone();
         v.voice_model = self.voice_model.text.clone();
+        v.voice_speak_model = self.voice_speak_model.text.clone();
+        v.voice_speak_voice = self.voice_speak_voice.text.clone();
         v.voice_whisper_model = self.voice_whisper_model.text.clone();
         v.voice_language = self.voice_language.text.clone();
         v.memory_dir = self.memory_dir.text.clone();
@@ -354,7 +360,7 @@ pub fn sample_draft_with(harnesses: usize) -> SettingsDraft {
             "normalizerMinChoiceProbability": 0.7, "normalizerMinNoul": 0.7, "normalizerCache": true,
             "normalizerTimeoutMs": null, "normalizerAllowFreeText": false,
             "hasJevKey": false, "hasCommandCodeKey": false, "hasCloudflareToken": false,
-            "voiceProvider": null, "voiceEndpoint": "", "voiceModel": "", "voiceWhisperModel": "", "voiceLanguage": "auto", "voiceShortcutMode": "hold", "hasVoiceKey": false
+            "voiceProvider": null, "voiceEndpoint": "", "voiceModel": "", "voiceSpeakModel": "", "voiceSpeakVoice": "alloy", "voiceWhisperModel": "", "voiceLanguage": "auto", "voiceShortcutMode": "hold", "hasVoiceKey": false
         }
     }"#)
     .expect("a sample settings document");

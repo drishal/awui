@@ -735,6 +735,10 @@ Dictation in Rune is the web's (`voice_ui.rs`, `island_ui.rs`; the numbers in `a
 test): the same drop, face and bubble. One thing differs on purpose: the drop falls to the end of the prompt's last line as Rune
 estimates it, not to a caret in the middle of the text.
 
+Reading aloud in Rune is the web's (`read_aloud.rs` in `awui-view` for the words and pieces, `voice_ui.rs` for the
+reading state, `voice_playback.rs` for the WAV player). The answer row's speaker button sits between Copy reply and
+Copy turn as Markdown, with the web's `is-on` pressed fill while it plays.
+
 ## 3b. Rune's motion against the web's
 
 Web `SlidingIndicator` and Rune `sliding_indicator.rs` share the horizontal face for tabs and segmented controls. The leading edge eases out over 160 ms. The tail starts 80 ms later on the 380 ms spring and stops at its first crossing of the target. Both edges restart from their drawn positions. Distant keyboard selections arrive in place over 200 ms. Simple bars and reduced motion land immediately.
