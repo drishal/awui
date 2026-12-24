@@ -6169,7 +6169,7 @@ fn sse_response(rx: tokio::sync::mpsc::Receiver<Result<bytes::Bytes, std::io::Er
 }
 
 /// The project a workspace route names, or its refusal.
-async fn workspace_of(state: &AppState, id: &str) -> Result<WorkspaceInfo, Response> {
+pub(crate) async fn workspace_of(state: &AppState, id: &str) -> Result<WorkspaceInfo, Response> {
     state.workspaces().get(id).await.map_err(workspace_refusal)
 }
 

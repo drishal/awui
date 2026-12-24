@@ -37,8 +37,15 @@ function ChapterButton({ chapter, active, onOpen }: { chapter: MemoryChapterGrou
   );
 }
 
-export function MemoryDialog({ project, onClose, onToast }: { /** The book's project id, as derived from the workspace's git remote or repo name. */ project?: string; onClose: () => void; onToast: (input: ToastInput) => void }) {
+export function MemoryDialog({ at, onClose, onToast }: { /** The open chat or workspace as the project route's query; null on a page with neither. */ at: string | null; onClose: () => void; onToast: (input: ToastInput) => void }) {
   const [scope, setScope] = useState<MemoryViewScope>("all");
+  /** The book's id for the open project, from its git remote. */
+  const [project, setProject] = useState<string | undefined>();
+  useEffect(() => {
+    let live = true;
+    if (at) api<{ project: string }>(`/api/memory/project?${at}`).then((found) => { if (live) setProject(found.project || undefined); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [at]);
   const [query, setQuery] = useState("");
   const [list, setList] = useState<MemoryList | null>(null);
   const [allChapters, setAllChapters] = useState<MemoryList["chapters"]>([]);

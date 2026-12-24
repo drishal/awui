@@ -3776,6 +3776,9 @@ export type MemoryAppendixBody = z.infer<typeof memoryAppendixBodySchema>;
 
 export const memoryAppendixDeleteSchema = z.object({ rel: z.string().max(200) }).strict();
 
+/** Which open chat or workspace the memory browser asks the project of. */
+export const memoryProjectQuerySchema = z.object({ chatId: z.string().max(200).optional(), workspaceId: z.string().max(200).optional() });
+
 export const memoryQuerySchema = z
   .object({
     project: z.string().max(48).regex(/^[a-z0-9-]*$/).optional(),

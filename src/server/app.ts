@@ -195,7 +195,7 @@ import { BookService } from "./book/service.js";
 import { WebTools } from "./web-tools.js";
 import { CaptureQueue } from "./book/capture-queue.js";
 import { titleWithoutMemory, visibleItems } from "./envelope.js";
-import { memoryAppendixBodySchema, memoryAppendixDeleteSchema, memoryChapterQuerySchema, memoryNoteSchema, memoryQuerySchema } from "../shared/protocol.js";
+import { memoryAppendixBodySchema, memoryAppendixDeleteSchema, memoryChapterQuerySchema, memoryNoteSchema, memoryProjectQuerySchema, memoryQuerySchema } from "../shared/protocol.js";
 import { NormalizerService } from "./normalizer/service.js";
 import { AcpAdapter } from "./harness/acp.js";
 import { commandsFound } from "./acp-command-detection.js";
@@ -4747,10 +4747,11 @@ export async function createApp(deps: AppDeps) {
   app.get("/api/memory/status", requireGrant("chat.read"), (_req, res) => {
     res.json(book.status());
   });
-  app.get("/api/memory-projects", requireGrant("chat.read"), async (_req, res) => {
-    // The browser names only workspace or chat ids: the git-derived book id cannot be reconstructed from a folder name.
-    const rows = [...workspaces.opened().map((ws) => [ws.id, ws.path] as const), ...manager.list().map((chat) => [chat.chatId, chat.workspace.path] as const)];
-    res.json(Object.fromEntries(await Promise.all(rows.map(async ([id, cwd]) => [id, await book.projectFor(cwd)]))));
+  // The page knows its chat or workspace by id; the book's name for that project comes from the folder's git remote.
+  app.get("/api/memory/project", requireGrant("chat.read"), async (req, res) => {
+    const { chatId, workspaceId } = memoryProjectQuerySchema.parse(req.query);
+    const cwd = chatId ? manager.get(chatId).workspace.path : (await workspaces.get(workspaceId ?? "")).path;
+    res.json({ project: book.projectFor(cwd) });
   });
   app.get("/api/memory", requireGrant("chat.read"), (req, res) => {
     const q = (key: string): string | undefined => (typeof req.query[key] === "string" ? (req.query[key] as string) : undefined);

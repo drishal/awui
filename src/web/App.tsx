@@ -779,17 +779,7 @@ export function App() {
   const toasts = useToasts();
   // Only the status route's yes can put Memory into the palette: an unsaved switch must not open a refused reader.
   const [memoryStatus, setMemoryStatus] = useState<{ enabled: boolean } | null>(null);
-  const [memoryProjects, setMemoryProjects] = useState<Record<string, string>>({});
   useEffect(() => { if (boot) void api<{ enabled: boolean }>("/api/memory/status").then(setMemoryStatus).catch(() => setMemoryStatus({ enabled: false })); }, [boot?.build]);
-  useEffect(() => {
-    if (!memoryOpen || !memoryStatus?.enabled) return;
-    void (async () => {
-      // The API fixture may have opened a folder while this page had none. Re-resolve it in the browser, then read its git project.
-      const target = workspace ? null : recent[0];
-      if (target && !chat) await openWorkspace(target).catch(() => false);
-      setMemoryProjects(await api<Record<string, string>>("/api/memory-projects").catch(() => ({})));
-    })();
-  }, [memoryOpen]);
   const voiceMode = boot?.grants === null || boot?.grants?.includes("chat.write") ? boot?.voiceMode : undefined;
   const voiceProps = {
     voiceMode,
@@ -4020,7 +4010,7 @@ export function App() {
       {paletteOpen ? <GuardedSuspense what="Commands" fallback={<Loader label="Opening commands…" overlay />}><CommandPalette items={paletteItems()} onClose={() => setPaletteOpen(false)} onPreviewEnd={endPreview} /></GuardedSuspense> : null}
       {shortcutsOpen ? <GuardedSuspense what="Keyboard shortcuts" fallback={<Loader label="Opening keyboard shortcuts…" overlay />}><ShortcutSheet onClose={() => setShortcutsOpen(false)} /></GuardedSuspense> : null}
       {promptsOpen ? <GuardedSuspense what="Saved prompts" fallback={<Loader label="Opening saved prompts…" overlay />}><SavedPromptsDialog {...promptsOpen} onClose={() => setPromptsOpen(null)} /></GuardedSuspense> : null}
-      {memoryOpen ? <GuardedSuspense what="Memory" fallback={<Loader label="Opening memory…" overlay />}><MemoryDialog project={(chat ? memoryProjects[chat.chatId] : undefined) ?? (workspace ? memoryProjects[workspace.id] : undefined)} onClose={() => setMemoryOpen(false)} onToast={toasts.push} /></GuardedSuspense> : null}
+      {memoryOpen ? <GuardedSuspense what="Memory" fallback={<Loader label="Opening memory…" overlay />}><MemoryDialog at={chat ? `chatId=${chat.chatId}` : workspace ? `workspaceId=${workspace.id}` : null} onClose={() => setMemoryOpen(false)} onToast={toasts.push} /></GuardedSuspense> : null}
       {timelineOpen && chat ? (
         <GuardedSuspense what="File timeline" fallback={<Loader label="Opening file timeline…" overlay />}>
         <TimelineDialog
