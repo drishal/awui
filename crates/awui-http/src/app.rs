@@ -115,6 +115,7 @@ struct Inner {
     pr_watches: Arc<awui_core::pr_watches::PrWatches>,
     /// Stop the one timer without making the AppState itself a timer-owned strong ref.
     pr_watch_stop: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>,
+    reaper_stop: std::sync::Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
     /// Writers a summary handoff asked for, by the source chat's id: a Stop sets the flag
     /// and the waiting request answers 409 handoff_stopped.
     handoff_writers: std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
@@ -242,15 +243,29 @@ impl AppState {
             );
             std::sync::Arc::new(crate::herdr::Herdr::new(socket))
         });
+        let reaper_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
         // The reaper the reference starts in its manager: an idle chat with nobody reading it
         // is closed, so a long-lived server does not keep every chat it ever served. Only when
         // a runtime exists — a unit test that builds a state has nothing to schedule on.
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let chats = options.chats.clone();
+            let config = options.config.clone();
+            let weak = std::sync::Arc::downgrade(&options.chats);
+            let (stop, mut stopping) = tokio::sync::watch::channel(false);
+            if let Ok(mut held) = reaper_slot.lock() { *held = Some(stop); }
             handle.spawn(async move {
+                let age_ms = (config.hibernate_after_minutes.max(0)) * 60_000;
+                let cap = if config.hibernate_after_minutes > 0 { config.max_live_chats.max(0) } else { 0 };
+                let early = if config.hibernate_after_minutes_explicit && config.hibernate_after_minutes > 0 {
+                    Some((config.hibernate_after_minutes * 60_000).min(30 * 60_000))
+                } else { None };
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                    chats.reap_idle(30 * 60_000);
+                    tokio::select! {
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {
+                            let Some(chats) = weak.upgrade() else { break };
+                            let (_, _, _) = chats.sweep_idle(age_ms, cap, 30 * 60_000, early).await;
+                        }
+                        _ = stopping.changed() => break,
+                    }
                 }
             });
         }
@@ -359,6 +374,7 @@ impl AppState {
                 pr_tours,
                 pr_watches,
                 pr_watch_stop: std::sync::Mutex::new(None),
+                reaper_stop: std::sync::Arc::clone(&reaper_slot),
 
                 handoff_writers: std::sync::Mutex::new(std::collections::HashMap::new()),
                 fallback_offers: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -509,6 +525,19 @@ impl AppState {
             inner.side_chats.note(&meta.id, crate::side_chats::SideNote { status: Some(status), title: Some(&title), tool_activity: Some(tool), interrupted: Some(false) });
         } }));
         self.chats().set_chat_open_hook(std::sync::Arc::new(move |chat_id| credentials.register_chat(chat_id)));
+        // True automatic removal sets the durable parked mark (never a child release under readers).
+        {
+            let marks_source = std::sync::Arc::downgrade(&opposite);
+            self.chats().set_parked_hook(std::sync::Arc::new(move |chat| {
+                let Some(inner) = marks_source.upgrade() else { return };
+                let Some(session) = chat.session_id() else { return };
+                let state = AppState { inner };
+                let marks = state.session_marks().clone();
+                tokio::spawn(async move {
+                    marks.set_async(&session, &crate::session_marks::MarkChange { parked: Some(true), ..Default::default() }).await;
+                });
+            }));
+        }
         let park_render = self.inner.render_tokens.clone();
         let park_orch = self.inner.orchestration.clone();
         self.chats().set_park_hook(std::sync::Arc::new(move |chat| {

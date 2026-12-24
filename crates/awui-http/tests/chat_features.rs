@@ -397,3 +397,33 @@ async fn old_token_stops_after_park_and_a_send_wakes_original_id() {
     assert_eq!(users, ["first", "second"]);
     assert_eq!(chat.session_id().as_deref(), Some(session.as_str()));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parked_mark_survives_restart_until_open_and_zero_minutes_keeps_ordinary_reap() {
+    let f = fixture().await;
+    let source = chat(&f).await;
+    let id = source["chatId"].as_str().unwrap().to_string();
+    send(&f, &id, "hello").await;
+    let chat = f.state.chats().get(&id).unwrap();
+    let session = chat.session_id().unwrap();
+    assert!(chat.try_park());
+    drop(chat);
+    // Remove it through the sweep with continuous absence past 30 minutes: the parked mark is set.
+    if let Some(chat) = f.state.chats().get(&id) { chat.force_unviewed_for_tests(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 - 31 * 60_000); }
+    let long_ago = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 - 31 * 60_000;
+    f.state.chats().set_idle_since_for_tests(&id, long_ago);
+    // Age and cap off (zero minutes): ordinary abandoned removal still runs and sets the mark.
+    let (_, _, removed) = f.state.chats().sweep_idle(0, 0, 30 * 60_000, None).await;
+    assert!(removed >= 1);
+    let until = Instant::now() + Duration::from_secs(2);
+    let reloaded = loop {
+        let reloaded = awui_http::session_marks::SessionMarks::open(&f.state.config().state_dir);
+        if reloaded.get(&session).map(|mark| mark.parked) == Some(true) { break reloaded; }
+        assert!(Instant::now() < until, "the parked mark survives a restart");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    // Reopening (a run starting) clears it.
+    reloaded.start_run(&session);
+    let again = awui_http::session_marks::SessionMarks::open(&f.state.config().state_dir);
+    assert_eq!(again.get(&session).map(|mark| mark.parked), Some(false));
+}
