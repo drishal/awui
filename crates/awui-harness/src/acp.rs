@@ -380,7 +380,14 @@ impl LiveChat for AcpChat{
         // A pick on the start screen arrives while the agent still starts: its options are known only then.
         let end=std::time::Instant::now()+std::time::Duration::from_secs(60);
         while !shared.accepting.load(Ordering::SeqCst)&&shared.failed.lock().unwrap().is_none()&&!shared.disposed.load(Ordering::SeqCst)&&std::time::Instant::now()<end{std::thread::sleep(std::time::Duration::from_millis(20));}
-        let patch=patch.clone();let mut valid=true;if let Some(model)=patch.get("model").and_then(Value::as_str){let options=shared.options.lock().unwrap();valid=model_option(&options).is_some_and(|o|o.choices.iter().any(|c|c.value==model&&o.category=="model"));}if let Some(level)=patch.get("thinkingLevel").and_then(Value::as_str){let options=shared.options.lock().unwrap();valid&=effort_option(&options).is_some_and(|o|o.choices.iter().any(|c|c.value==level));}if let Some(mode)=patch.get("permissionMode").and_then(Value::as_str){valid&=shared.modes.lock().unwrap().as_ref().is_some_and(|m|m["available"].as_array().unwrap().iter().any(|m|m["id"]==mode));}if !valid{return false}tokio::spawn(async move{let result=async{if let Some(model)=patch.get("model").and_then(Value::as_str){let id=model_option(&shared.options.lock().unwrap()).map(|o|o.id.clone()).unwrap_or_default();Self::call_option(shared.clone(),&id,model).await?;}if let Some(level)=patch.get("thinkingLevel").and_then(Value::as_str){let id=effort_option(&shared.options.lock().unwrap()).map(|o|o.id.clone()).unwrap_or_default();Self::call_option(shared.clone(),&id,level).await?;}if let Some(mode)=patch.get("permissionMode").and_then(Value::as_str){let session=shared.native_id.lock().unwrap().clone();shared.client.call("session/set_mode",json!({"sessionId":session,"modeId":mode})).await?;shared.modes.lock().unwrap().as_mut().unwrap()["current"]=json!(mode);shared.config.lock().unwrap()["permissionMode"]=json!(mode);shared.emit_config();}Ok::<(),String>(())}.await;if let Err(error)=result{shared.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:error});}});valid}
+        if !shared.accepting.load(Ordering::SeqCst){return false}
+        let patch=patch.clone();let mut valid=true;if let Some(model)=patch.get("model").and_then(Value::as_str){let options=shared.options.lock().unwrap();valid=model_option(&options).is_some_and(|o|o.choices.iter().any(|c|c.value==model&&o.category=="model"));}if let Some(level)=patch.get("thinkingLevel").and_then(Value::as_str){let options=shared.options.lock().unwrap();valid&=effort_option(&options).is_some_and(|o|o.choices.iter().any(|c|c.value==level));}if let Some(mode)=patch.get("permissionMode").and_then(Value::as_str){valid&=shared.modes.lock().unwrap().as_ref().is_some_and(|m|m["available"].as_array().unwrap().iter().any(|m|m["id"]==mode));}if !valid{return false}
+        // Applied before returning, as the reference awaits its answers: a create's own snapshot and an
+        // immediate read must show the model, level and mode the person picked.
+        let result=crate::jsonrpc::block_on(async{if let Some(model)=patch.get("model").and_then(Value::as_str){let id=model_option(&shared.options.lock().unwrap()).map(|o|o.id.clone()).unwrap_or_default();Self::call_option(shared.clone(),&id,model).await?;}if let Some(level)=patch.get("thinkingLevel").and_then(Value::as_str){let id=effort_option(&shared.options.lock().unwrap()).map(|o|o.id.clone()).unwrap_or_default();Self::call_option(shared.clone(),&id,level).await?;}if let Some(mode)=patch.get("permissionMode").and_then(Value::as_str){let session=shared.native_id.lock().unwrap().clone();shared.client.call("session/set_mode",json!({"sessionId":session,"modeId":mode})).await?;shared.modes.lock().unwrap().as_mut().unwrap()["current"]=json!(mode);shared.config.lock().unwrap()["permissionMode"]=json!(mode);shared.emit_config();}Ok::<(),String>(())});
+        if let Err(error)=result{shared.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:error});return false}
+        true
+    }
     fn set_permission_mode(&self,mode:&str)->bool{self.set_config(&json!({"permissionMode":mode}))}
     fn tool_kind(&self,id:&str)->Option<&'static str>{self.shared.kinds.lock().unwrap().get(id).map(|s|match s.as_str(){"read"=>"read","edit"=>"edit","command"=>"command","search"=>"search","web"=>"web",_=>"other"})}
     fn refresh_models(&self)->bool{let model=self.config().and_then(|c|c.get("model").and_then(Value::as_str).map(str::to_string));model.is_some_and(|model|self.set_config(&json!({"model":model}))) }
@@ -570,5 +577,19 @@ mod tests {
         assert_eq!(chat.status(), crate::chats::Status::Idle);
         chat.dispose("done");
     }
-
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thinking_pick_on_create_is_applied_before_it_returns() {
+        let fixture = extension_file("../tests/fixtures/fake-acp.mjs");
+        let scratch = crate::testing::Scratch::new("acp-early-level");
+        let state = scratch.path.join("state.json");
+        let adapter = AcpAdapter::configured("acp", "Fake ACP", "node", vec![fixture.to_string_lossy().to_string()], vec![("FAKE_ACP_STATE".into(), state.to_string_lossy().to_string())], None, scratch.path.clone(), scratch.path.join("state"));
+        let (chats, workspace) = (crate::chats::Chats::new(), awui_core::workspaces::WorkspaceInfo { id: "w".into(), path: scratch.path.to_string_lossy().to_string(), name: "scratch".into(), direnv: None });
+        // The create route makes the chat, then applies the start screen's pick as a config patch.
+        let chat = chats.create(&adapter, workspace);
+        chat.set_config(&json!({"thinkingLevel":"high"})).expect("a pick made while the agent starts waits for it");
+        assert_eq!(chat.snapshot()["config"]["thinkingLevel"], "high");
+        let recorded: Value = std::fs::read(&state).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or(Value::Null);
+        assert_eq!(recorded["configValues"], json!([{"configId":"reasoning_effort","value":"high"}]));
+        chat.dispose("done");
+    }
 }
