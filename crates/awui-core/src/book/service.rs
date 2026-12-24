@@ -3,13 +3,19 @@
 //! and the change log with undo. Every write goes through BookStore's flock;
 //! reads are lock-free because files are replaced whole. Memory is off by
 //! default and nothing is created on disk until a write happens while it is on.
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use super::book::{counts, Book, Scope};
+use super::archive::Archive;
+use super::book::{counts, project_id, Book, Scope};
+use super::recall::{recall, RecallOptions};
 use super::search::{bullet_units, chunk_sections, KeywordIndex};
 use super::store::{is_chapter_rel, BookStore, StoreError, StoredChange};
 use super::text::Applied;
+use super::tool::{run_memory_tool, MemoryArgs, MemoryToolContext};
 
 pub const MAX_QUERY: usize = 500;
 pub const MAX_CHAPTERS: usize = 100;
@@ -86,10 +92,28 @@ impl ServiceConfig {
     }
 }
 
+/// How long a folder's project id is trusted: finding it runs git, and every first prompt and
+/// memory call asks.
+const PROJECT_TTL_MS: u64 = 60_000;
+
+/// State that must outlive one request: the project-id cache and the archive's parsed-file cache.
+#[derive(Default)]
+pub struct BookShared {
+    projects: Mutex<HashMap<String, (String, Instant)>>,
+    archive: OnceLock<Arc<Archive>>,
+}
+
 /// One resolved service view: root, store (reopened cheaply; change log shared in the file).
 #[derive(Clone)]
 pub struct BookService {
     pub config: ServiceConfig,
+    pub shared: Arc<BookShared>,
+}
+
+/// The chat a tool call or a recall is for, as far as memory cares.
+pub struct MemoryCaller<'a> {
+    pub cwd: &'a str,
+    pub native_id: Option<&'a str>,
 }
 
 pub struct MemoryStatus {
@@ -152,6 +176,62 @@ impl From<&StoredChange> for ChangeView {
 impl BookService {
     pub fn enabled(&self) -> bool {
         self.config.memory.enabled
+    }
+
+    fn project_of(&self, cwd: &str) -> String {
+        let mut projects = self.shared.projects.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some((id, at)) = projects.get(cwd)
+            && at.elapsed() < Duration::from_millis(PROJECT_TTL_MS)
+        {
+            return id.clone();
+        }
+        let id = project_id(cwd);
+        if projects.len() > 500 {
+            projects.clear();
+        }
+        projects.insert(cwd.to_string(), (id.clone(), Instant::now()));
+        id
+    }
+
+    fn archive(&self) -> Arc<Archive> {
+        let root = self
+            .config
+            .env_pi_coding_agent_dir
+            .clone()
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| expand_home(&dir, &self.config.home))
+            .unwrap_or_else(|| self.config.home.join(".pi").join("agent"))
+            .join("sessions");
+        self.shared.archive.get_or_init(|| Arc::new(Archive::new(root))).clone()
+    }
+
+    /// The `memory` tool, for one chat. What the book refuses comes back as a sentence the model
+    /// can act on (`Not done — …` for a store refusal).
+    pub fn tool(&self, args: &MemoryArgs, caller: &MemoryCaller<'_>) -> String {
+        let mut store = self.store();
+        let archive = self.archive();
+        let project = self.project_of(caller.cwd);
+        let mut context = MemoryToolContext { store: &mut store, archive: &archive, project: &project, native_id: caller.native_id };
+        match run_memory_tool(args, &mut context) {
+            Ok(text) => text,
+            Err(error) => format!("Not done — {}", error.message),
+        }
+    }
+
+    /// The hidden block of earlier notes for a prompt, or "" (memory off, an empty book, nothing
+    /// to say). Never fails: a prompt goes out either way.
+    pub fn recall_for(&self, prompt: &str, caller: &MemoryCaller<'_>) -> String {
+        if !self.enabled() {
+            return String::new();
+        }
+        let dir = self.resolve_dir();
+        if !dir.exists() {
+            return String::new();
+        }
+        let book = Book::new(&dir);
+        let project = self.project_of(caller.cwd);
+        let opts = RecallOptions { sid: caller.native_id.map(str::to_string), ..Default::default() };
+        recall(&book, prompt, &project, &opts)
     }
 
     pub fn resolve_dir(&self) -> PathBuf {

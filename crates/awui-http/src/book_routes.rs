@@ -45,7 +45,13 @@ fn service(state: &AppState) -> BookService {
             env_pi_memory_dir: env.get("PI_MEMORY_DIR").map(str::to_string),
             env_pi_coding_agent_dir: env.get("PI_CODING_AGENT_DIR").map(str::to_string),
         },
+        shared: state.book_shared(),
     }
+}
+
+/// The memory book service at this moment (`memory.enabled` may change in config.yml).
+pub fn book_service(state: &AppState) -> BookService {
+    service(state)
 }
 
 fn refuse(error: StoreError) -> Response {

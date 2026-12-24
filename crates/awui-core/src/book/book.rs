@@ -912,3 +912,64 @@ pub fn counts(book: &Book) -> BookCounts {
     BookCounts { chapters: chapters.len(), notes, journal_digests, appendices: appendices.len() }
 }
 
+
+fn git_sync(args: &[&str], cwd: &Path) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0"])
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn is_scratch(cwd: &str) -> bool {
+    let resolved = std::path::absolute(cwd).unwrap_or_else(|_| PathBuf::from(cwd));
+    let dir = resolved.to_string_lossy().to_string();
+    let mut scratch = vec!["/tmp".to_string(), "/var/tmp".to_string()];
+    if let Ok(tmp) = std::env::var("TMPDIR") {
+        let trimmed = tmp.trim_end_matches('/').to_string();
+        if !trimmed.is_empty() {
+            scratch.push(trimmed);
+        }
+    }
+    scratch.iter().any(|t| dir == *t || dir.starts_with(&format!("{t}/")))
+}
+
+/// Stable project id: the git remote (the same repo matches on every machine, wherever it is
+/// checked out), else the repo root's name, else one "machine" bucket for every non-git
+/// directory. "" in a temp directory: no project there, only the user's chapters.
+pub fn project_id(cwd: &str) -> String {
+    if cwd.is_empty() || is_scratch(cwd) {
+        return String::new();
+    }
+    let dir = Path::new(cwd);
+    if !dir.exists() {
+        return String::new();
+    }
+    if let Some(url) = git_sync(&["remote", "get-url", "origin"], dir).filter(|url| !url.is_empty()) {
+        let without_scheme = match url.find("://") {
+            Some(at) if url[..at].chars().all(|c| c.is_ascii_lowercase() || c == '+') => &url[at + 3..],
+            _ => url.as_str(),
+        };
+        let without_user = match without_scheme.find('@') {
+            Some(at) => &without_scheme[at + 1..],
+            None => without_scheme,
+        };
+        let without_git = without_user.strip_suffix(".git").unwrap_or(without_user);
+        let slashed = without_git.replacen(':', "/", 1);
+        return crate::book::text::kebab(&slashed.replace('/', "-"));
+    }
+    if let Some(top) = git_sync(&["rev-parse", "--show-toplevel"], dir).filter(|top| !top.is_empty())
+        && let Some(name) = Path::new(&top).file_name()
+    {
+        return crate::book::text::kebab(&name.to_string_lossy());
+    }
+    "machine".to_string()
+}
