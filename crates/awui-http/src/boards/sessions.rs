@@ -320,10 +320,10 @@ impl Sessions {
         loop {
             let event = tokio::time::timeout(std::time::Duration::from_millis(75), events.recv()).await;
             let timed_out=matches!(event,Err(_));
-            let terminal_status=matches!(&event,Ok(Ok(frame)) if frame.event["type"]=="status"&&matches!(frame.event["status"].as_str(),Some("idle"|"error"|"disposed")));
+            let terminal_status=matches!(&event,Ok(Ok(frame)) if frame.kind()=="status"&&matches!(frame.event()["status"].as_str(),Some("idle"|"error"|"disposed")));
             match event {
                 Ok(Ok(frame)) => {
-                    let event = &*frame.event;
+                    let event = frame.event();
                     match event_kind(event) {
                         "item" if event["item"]["kind"] != "user" => {
                             let item = project_item(&event["item"], &context.invocation_id);
