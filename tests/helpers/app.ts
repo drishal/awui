@@ -108,6 +108,10 @@ export async function makeTestApp(options: {
   deviceHosts?: DeviceHost[];
   /** The orchestration surface's limits, over the built-in defaults (config.yml's `orchestration:`). */
   orchestrationLimits?: Partial<OrchestrationLimits>;
+  /** Per-call memory capture timeout (tests shorten it; default 60 s). */
+  captureTimeoutMs?: number;
+  /** Retry delay for memory capture on 429/5xx (tests shorten it; default 300 ms). */
+  captureRetryDelayMs?: number;
   /** The routines' run history, when a test drives a routine itself (in memory otherwise). */
   routineRuns?: RoutineRuns;
   /** The side-chat records, when a test reopens the app over the same store (this app's own state folder otherwise). */
@@ -210,6 +214,8 @@ export async function makeTestApp(options: {
     ...(options.herdr ? { herdr: options.herdr } : {}),
     ...(options.deviceHosts ? { deviceHosts: options.deviceHosts } : {}),
     ...(options.withCheckpoints ? { checkpointsDir: path.join(root, ".state", "checkpoints") } : {}),
+    ...(options.captureTimeoutMs !== undefined ? { captureTimeoutMs: options.captureTimeoutMs } : {}),
+    ...(options.captureRetryDelayMs !== undefined ? { captureRetryDelayMs: options.captureRetryDelayMs } : {}),
     ...(options.withSettings
       ? {
           settings: {
@@ -232,6 +238,7 @@ export async function makeTestApp(options: {
   const close = async () => {
     await (app.locals.webTools as { dispose?: () => Promise<void> } | undefined)?.dispose?.();
     terminals?.shutdown();
+    app.locals.captureQueue?.dispose?.();
     await boards.shutdown();
     await manager.shutdown();
     server.closeAllConnections();

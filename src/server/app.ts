@@ -193,6 +193,7 @@ import type { ThemeStore } from "./theme.js";
 import { normalizerSettings, readSettings, savedAcpAgent, savedAcpAgents, savedHarnessPrefs, writeSettings, type Requester, type SettingsContext } from "./settings.js";
 import { BookService } from "./book/service.js";
 import { WebTools } from "./web-tools.js";
+import { CaptureQueue } from "./book/capture-queue.js";
 import { titleWithoutMemory, visibleItems } from "./envelope.js";
 import { memoryAppendixBodySchema, memoryAppendixDeleteSchema, memoryChapterQuerySchema, memoryNoteSchema, memoryQuerySchema } from "../shared/protocol.js";
 import { NormalizerService } from "./normalizer/service.js";
@@ -353,6 +354,12 @@ export interface AppDeps {
   book?: BookService;
   /** The pi-web-access proxy; built over this server's config and environment when absent. */
   web?: WebTools;
+  /** The memory capture queue; built beside the book service when absent (a test may pass its own). */
+  capture?: CaptureQueue;
+  /** Per-call capture model timeout (tests shorten it; default 60 s). */
+  captureTimeoutMs?: number;
+  /** Retry delay for capture on 429/5xx (tests shorten it; default 300 ms). */
+  captureRetryDelayMs?: number;
   /** Herdr's panes, to mark the sessions they run; none when absent (tests that do not ask for it). */
   herdr?: Herdr;
   /** Device hosts (emulators/simulators, device-host.ts); none when absent — the route answers 404. */
@@ -803,6 +810,20 @@ export async function createApp(deps: AppDeps) {
   // The web tools: one lazy pi-web-access MCP child, shared by every chat, proxied through the catalogue.
   const web = deps.web ?? new WebTools({ config: () => userConfig(), env: process.env, home: deps.home, log });
   manager.web = web;
+  // Automatic capture runs beside the book service: on each settled run, and once per project for old digests.
+  const captureQueue =
+    deps.capture ??
+    new CaptureQueue({
+      book,
+      config: () => userConfig(),
+      env: process.env,
+      ...(deps.captureTimeoutMs !== undefined ? { timeoutMs: deps.captureTimeoutMs } : {}),
+      ...(deps.captureRetryDelayMs !== undefined ? { retryDelayMs: deps.captureRetryDelayMs } : {}),
+      log,
+    });
+  book.captureStatus = () => captureQueue.status();
+  book.onProjectUsed = (project) => captureQueue.expireOnce(project);
+  manager.onSettled = (chat) => captureQueue.noteSettled(chat);
   const prWatchesPromise = deps.prWatches ?? Promise.resolve(PrWatches.open(deps.stateDir ?? null, async (watch, report) => {
     const ws = await workspaces.get(watch.workspaceId);
     const nativeId = watch.nativeId.startsWith(`${watch.harnessId}:`) ? watch.nativeId.slice(watch.harnessId.length + 1) : watch.nativeId;
@@ -968,6 +989,7 @@ export async function createApp(deps: AppDeps) {
 
   const app = express();
   app.locals.webTools = web;
+  app.locals.captureQueue = captureQueue;
   app.disable("x-powered-by");
   app.set("etag", false);
   // The render-doc page serves its own CSP header (see the route below); the global
@@ -1597,6 +1619,10 @@ export async function createApp(deps: AppDeps) {
     // Voice writes pick the trusted audio destination, executable model and provider credential.
     if (Object.keys(patch).some((key) => key.startsWith("voice")) && !onThisMachine(req, res)) {
       throw new ChatError(403, "local_only", "Voice settings can only be changed on the machine running the server");
+    }
+    // Memory capture settings pick an outbound endpoint and its key: this machine only.
+    if (Object.keys(patch).some((key) => key.startsWith("memoryCapture")) && !onThisMachine(req, res)) {
+      throw new ChatError(403, "local_only", "Memory capture settings can only be changed on the machine running the server");
     }
     // A harness's command, arguments and environment, and an instance, are a program this server runs: the machine itself
     // only (Tailscale Serve arrives over loopback but is another device). writeSettings refuses it again for any other caller.
