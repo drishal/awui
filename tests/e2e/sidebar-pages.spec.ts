@@ -28,13 +28,16 @@ const hiddenIn = async (button: Locator): Promise<number> => Number(((await butt
 /** Chats sent through the API: the suite shares one server, so the test seeds its own history. */
 async function seed(request: Page["request"], path: string, count: number, prefix: string): Promise<void> {
   const ws = (await (await request.post("/api/workspaces/open", { data: { path } })).json()) as { id: string };
+  const seeded = new Set<string>();
   for (let i = 0; i < count; i++) {
     const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
     await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text: `${prefix} ${String(i + 1).padStart(2, "0")}`, mode: "normal" } });
+    seeded.add(chat.chatId);
   }
   // A chat still answering is listed under Working, not in its folder: the counts hold once every run has ended.
+  // Only the seeded ones are waited for: another spec may have left a chat asking in the same project.
   await expect
-    .poll(async () => ((await (await request.get("/api/sessions")).json()) as { sessions: { workspaceId: string; status?: string }[] }).sessions.filter((s) => s.workspaceId === ws.id && s.status !== undefined && s.status !== "idle" && s.status !== "error").length, { timeout: 20_000 })
+    .poll(async () => ((await (await request.get("/api/sessions")).json()) as { sessions: { liveChatId?: string | null; status?: string }[] }).sessions.filter((s) => seeded.has(s.liveChatId ?? "") && s.status !== undefined && s.status !== "idle" && s.status !== "error").length, { timeout: 20_000 })
     .toBe(0);
 }
 
