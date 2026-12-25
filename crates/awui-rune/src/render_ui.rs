@@ -46,7 +46,7 @@ pub struct RenderState {
     /// By the page's own address on the server, which names its chat (or pin) and its render.
     pages: HashMap<String, Page>,
     /// The transcript rows on screen (`seen`).
-    visible: Range<usize>,
+    pub(crate) visible: Range<usize>,
     /// Counts what the page rows draw, for their memo.
     epoch: u64,
     rx: Option<Receiver<(String, Result<Shot, String>)>>,
@@ -162,17 +162,17 @@ fn narrow() -> bool { crate::ui::window_width() < 500.0 }
 
 // ---- taking pictures ----
 
-/// The transcript's rows on screen changed (`transcript_rows::element`). Returns whether a page is among them, so the
-/// frame that follows takes its picture.
+/// The transcript's rows on screen changed (`transcript_rows::element`). Returns whether the view reads them: the tick
+/// rail and the prompt bar name the turn being read, and a page on screen has its picture taken in the frame that follows.
 pub fn seen(s: &mut State, rows: Range<usize>) -> bool {
     s.render_ui.visible = rows;
-    !in_view(s).is_empty()
+    s.turns.len() >= awui_view::turn_spy::MIN_PROMPTS || !in_view(s).is_empty()
 }
 
 /// The render ids of the pages on screen, in order.
 fn in_view(s: &State) -> Vec<String> {
     if s.turns.iter().all(|turn| turn.pages.is_empty()) { return Vec::new(); }
-    let rows = s.transcript_rows();
+    let rows = s.row_index();
     let last = s.render_ui.visible.end.min(rows.row_count());
     (s.render_ui.visible.start..last).filter_map(|i| rows.row(i)).filter(|(_, part)| *part == Part::Pages)
         .filter_map(|(turn, _)| s.turns.get(turn)).flat_map(|turn| turn.pages.iter().map(|page| page.id.clone())).collect()
@@ -722,7 +722,7 @@ mod tests {
         assert_eq!(state.turns.len(), 1, "one prompt, one turn");
         let pages: Vec<_> = state.turns[0].pages.iter().map(|page| (page.id.as_str(), page.title.as_str())).collect();
         assert_eq!(pages, [("0123456789abcdef0123456789abcdef", "Quarterly chart")]);
-        let rows = state.transcript_rows();
+        let rows = state.row_index();
         let parts: Vec<_> = (0..rows.row_count()).filter_map(|i| rows.row(i)).map(|(_, part)| part).collect();
         assert_eq!(parts, [Part::Prompt, Part::Process, Part::Pages, Part::Answer, Part::Tail], "above the answer, as on the web");
         // Only a page on screen is drawn.

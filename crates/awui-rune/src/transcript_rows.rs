@@ -50,14 +50,21 @@ impl Part {
     }
 }
 
-/// A cheap source projection; it borrows the real turns and their renderable content revisions.
-#[derive(Clone)]
-pub struct TranscriptRows<'a> {
+/// Where each row of the transcript is: which turn and part an index names. Rune asks for every row's key and cold
+/// height when a chat opens or is re-keyed, so this stays two borrowed slices and nothing worked out.
+#[derive(Clone, Copy)]
+pub struct RowIndex<'a> {
     pub turns: &'a [Turn],
-    /// Each turn's content revision (`TurnLedger`); a mounted row's memo version reads it.
-    pub revisions: &'a [u64],
     /// Each turn's first row index, then one past the last row (`TurnLedger::starts`).
     pub starts: &'a [u32],
+}
+
+/// A source projection for a mounted row: its place, and every version its memo reads.
+#[derive(Clone)]
+pub struct TranscriptRows<'a> {
+    pub index: RowIndex<'a>,
+    /// Each turn's content revision (`TurnLedger`); a mounted row's memo version reads it.
+    pub revisions: &'a [u64],
     /// The fold keys this chat has open (`ScrollMemory`), for row memo versions.
     pub folds: &'a HashSet<String>,
     /// The folds a press is bouncing (`fold_give`): a phase change moves the row's glides.
@@ -88,7 +95,7 @@ pub struct TranscriptRows<'a> {
     pub read_aloud_version: u64,
 }
 
-impl<'a> TranscriptRows<'a> {
+impl<'a> RowIndex<'a> {
     /// Rows in the whole transcript: one per present part, plus the tail row.
     pub fn row_count(&self) -> usize {
         self.starts.last().copied().unwrap_or(0) as usize + 1
@@ -127,12 +134,14 @@ impl<'a> TranscriptRows<'a> {
             _ => 8.0,
         }
     }
+}
 
+impl TranscriptRows<'_> {
     /// A mounted row's memo version: this turn's content revision over the chat's key epoch,
     /// plus the disclosure state of exactly the folds the row draws (`row_fold_version`).
     /// A status-clock tick or another chat's fold never versions this row.
     pub(crate) fn row_version(&self, turn_index: usize, part: Part) -> u64 {
-        let turn = &self.turns[turn_index];
+        let turn = &self.index.turns[turn_index];
         let fold_bits = fold_version(self.folds, self.gives, turn);
         let base = self.revisions.get(turn_index).copied().unwrap_or(0);
         // One hasher over independent words; wrapping keeps it cheap and total.
@@ -278,17 +287,17 @@ fn tail_h() -> f32 {
 /// projection from the window's `State` (the SDK's own rule for `El::virtual_rows`).
 pub(crate) fn element(s: &State) -> rune::El {
     let projection = s.transcript_rows();
-    let (count, keys_version) = (projection.row_count(), projection.keys_version);
+    let (count, keys_version) = (projection.index.row_count(), projection.keys_version);
     // The stack must present row heights on the folds' clock, not its streaming pace: the
     // default spec capped height changes at 690pt/s, so text below a folding card crawled
     // long after the fold edge landed. Rows arrive whole (below) and this spring is near-
     // instant, so a row's presented height tracks its measured height frame for frame.
     col().key("turns").w_full().max_w(crate::ui::chat_col(s)).gap(26.0).growth(GrowthSpec { spring: rune::Spring::new(0.08, 0.0), edge: rune::edge::FEATHER })
         .virtual_rows(count, 96.0,
-            |s: &State, i| s.transcript_rows().key_at(i),
+            |s: &State, i| s.row_index().key_at(i),
             |s: &State, i| {
                 let source = s.transcript_rows();
-                let Some((turn_index, part)) = source.row(i) else { return el() };
+                let Some((turn_index, part)) = source.index.row(i) else { return el() };
                 if part == Part::Tail {
                     // While the harness compacts, the web's live line stands at the thread's end,
                     // above the dock clearance the tail row reserves (`CompactionLive`).
@@ -299,7 +308,7 @@ pub(crate) fn element(s: &State) -> rune::El {
                         tail
                     };
                 }
-                let Some(turn) = source.turns.get(turn_index) else { return el() };
+                let Some(turn) = source.index.turns.get(turn_index) else { return el() };
                 let version = source.row_version(turn_index, part);
                 let key = part.inner_key(turn);
                 // Memo rows already carry their key: the row's outer node draws `key`, and the
@@ -313,7 +322,7 @@ pub(crate) fn element(s: &State) -> rune::El {
             })
         .virtual_rows_version(keys_version)
         .virtual_row_estimates(|s: &State, i| {
-            if s.transcript_rows().row(i).map(|(_, part)| part) == Some(Part::Tail) { tail_h() } else { s.transcript_rows().estimate_at(i) }
+            if i + 1 == s.row_index().row_count() { tail_h() } else { s.row_index().estimate_at(i) }
         })
         .virtual_row_estimates_version(keys_version)
         .virtual_overscan(0.5, 0.25)
@@ -368,8 +377,8 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let revisions = vec![1u64; 2000];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 0, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
-        assert_eq!(rows.row_count(), 5001, "five thousand parts plus the tail");
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 0, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        assert_eq!(rows.index.row_count(), 5001, "five thousand parts plus the tail");
 
         // Every even turn is [Prompt, Process, Answer]; every odd one [Prompt, Answer].
         let cases = [
@@ -379,18 +388,18 @@ mod tests {
             (4998, 1999, Part::Prompt), (4999, 1999, Part::Answer),
         ];
         for (at, index, part) in cases {
-            assert_eq!(rows.row(at), Some((index, part)), "row {at}");
+            assert_eq!(rows.index.row(at), Some((index, part)), "row {at}");
         }
-        assert_eq!(rows.row(4999), Some((1999, Part::Answer)));
-        assert_eq!(rows.row(5000), Some((2000, Part::Tail)));
-        assert_eq!(rows.row(5001), None, "past the tail is out of range");
+        assert_eq!(rows.index.row(4999), Some((1999, Part::Answer)));
+        assert_eq!(rows.index.row(5000), Some((2000, Part::Tail)));
+        assert_eq!(rows.index.row(5001), None, "past the tail is out of range");
 
         // Every row key is unique: one `virtual-{turn.id}-{variant}` per part.
         let mut keys = std::collections::HashSet::new();
-        for i in 0..rows.row_count() {
-            assert!(keys.insert(rows.key_at(i).into_owned()), "row {i} key repeats");
+        for i in 0..rows.index.row_count() {
+            assert!(keys.insert(rows.index.key_at(i).into_owned()), "row {i} key repeats");
         }
-        assert_eq!(keys.len(), rows.row_count());
+        assert_eq!(keys.len(), rows.index.row_count());
 
         // The outer key is the part's own eager name: a jumper reaches an offscreen row by the
         // same name the mounted card's root carries, and the name stays one of the card shapes.
@@ -399,11 +408,11 @@ mod tests {
             // (whose +1 is the prompt's own row), so the last order would be missing.
             for order in 0..part_count(turn) - 1 {
                 let part = part_at(turn, order).unwrap();
-                let at = rows.starts[turn_index] as usize + 1 + order;
+                let at = rows.index.starts[turn_index] as usize + 1 + order;
                 let inner = part.inner_key(turn);
                 assert!(inner.starts_with("turn-") || inner.starts_with("proc-") || inner.starts_with("plan-")
                     || inner.starts_with("ans-") || inner.starts_with("files-"), "inside name {inner}");
-                assert_eq!(rows.key_at(at), inner.as_str(), "row {at} keys by its card");
+                assert_eq!(rows.index.key_at(at), inner.as_str(), "row {at} keys by its card");
             }
         }
 
@@ -418,21 +427,21 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let mut revisions = vec![7u64; 3];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         let before = rows.row_version(1, Part::Answer);
 
         // An unrelated turn's revision does not version this row.
         revisions[0] = 8;
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         assert_eq!(rows.row_version(1, Part::Answer), before);
 
         // This turn's revision does.
         revisions[1] = 9;
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         assert_ne!(rows.row_version(1, Part::Answer), before);
 
         // The chat's identity epoch versions every row.
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 4, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 4, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         let changed = TranscriptRows { fallback_version: 1, ..rows };
         assert_ne!(changed.row_version(1, Part::After), before, "a card's fallback error/busy epoch redraws it");
         let rows = changed;
@@ -713,6 +722,17 @@ mod tests {
         assert!(texts.iter().any(|t| t.contains("Full answer 10")), "the answer draws its text");
         let steps = rt.state.turns[10].process.as_ref().map(|p| p.steps.len()).unwrap_or(0);
         assert_eq!(steps, 1, "the whole run remains one virtual row");
+
+        // Reading the middle: the prompt that has scrolled out is named at the top, its rail mark is the long one,
+        // and the rail builds only the marks it shows.
+        rt.update(|_s, tx| tx.scroll_key_to("ans-u1000", 0.0));
+        for _ in 0..240 { rt.frame(1.0 / 120.0); }
+        let paths: Vec<String> = rt.elements().into_iter().map(|e| e.path).collect();
+        assert!(paths.iter().any(|p| p.ends_with("/sticky-prompt-u1000")), "the middle of a chat keeps its prompt bar");
+        let current: Vec<String> = rt.elements().into_iter().filter(|e| e.path.contains("/rail-tick-") && e.rect[2] > 15.0).map(|e| e.path).collect();
+        assert!(current.iter().all(|p| p.ends_with("rail-tick-1000")), "{current:?}");
+        let marks = paths.iter().filter(|p| p.contains("/rail-tick-")).count();
+        assert!((1..=120).contains(&marks), "{marks} rail marks");
     }
 }
 

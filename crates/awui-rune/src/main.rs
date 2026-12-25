@@ -3461,6 +3461,11 @@ impl State {
         self.player.typing()
     }
 
+    /// Where the transcript's rows are, for a caller that needs no row's version.
+    fn row_index(&self) -> transcript_rows::RowIndex<'_> {
+        transcript_rows::RowIndex { turns: &self.turns, starts: &self.ledger.starts }
+    }
+
     /// The lazy virtual-row source the transcript draws from: the real turns, the ledger's
     /// per-turn content revisions and start indices, and the chat's open folds. The closures
     /// Rune hands state to read this instead of looping over turns.
@@ -3496,9 +3501,8 @@ impl State {
             hasher.finish()
         };
         transcript_rows::TranscriptRows {
-            turns: &self.turns,
+            index: self.row_index(),
             revisions: self.ledger.as_slice(),
-            starts: &self.ledger.starts,
             folds: &self.open,
             gives: &self.gives,
             keys_version: self.ledger.keys_version(),
