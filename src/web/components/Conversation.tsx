@@ -66,7 +66,7 @@ import { FileLink } from "./FileLink.js";
 import { HtmlRenderFrame } from "./HtmlRenderFrame.js";
 import { Collapse, firstGlyph } from "./Collapse.js";
 import { CopyButton } from "./CopyButton.js";
-import { AgentsCard, ChatIdContext } from "./Subagents.js";
+import { AgentsCard, ChatIdContext, TranscriptSheet } from "./Subagents.js";
 import { ImageViewer, imageSize } from "./ImageViewer.js";
 import { TurnRail } from "./TurnRail.js";
 import { StickyPrompt } from "./StickyPrompt.js";
@@ -386,13 +386,36 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
   );
 });
 
-function CompactionDivider({ item }: { item: NoticeItem }) {
+function CompactionDivider({ item, workspace }: { item: NoticeItem; workspace: string }) {
+  const [reading, setReading] = useState(false);
   const title = item.text.startsWith("Earlier") ? "Earlier conversation compacted" : item.text;
+  // A separator's children are not read out, so one that holds a button is a group.
   return (
-    <div className="compaction-marker" role="separator" aria-label={title} data-testid="compaction-marker">
+    <div className="compaction-marker" role={item.earlier ? "group" : "separator"} aria-label={title} data-testid="compaction-marker">
       <IconArchive size={14} />
       <span className="compaction-title">{title}</span>
       <span className="compaction-detail">The agent continued from a summary</span>
+      {item.earlier ? (
+        <button type="button" className="link-btn compaction-earlier" onClick={() => setReading(true)}>
+          Show earlier conversation
+        </button>
+      ) : null}
+      {reading ? (
+        // Its rows keep their own open state: an id here can be one on the page behind.
+        <RowOpenContext.Provider value={null}>
+          <TranscriptSheet
+            path="/earlier"
+            label="Earlier conversation"
+            icon={<IconArchive size={15} />}
+            title="Earlier conversation"
+            detail="Before the compaction, for reading only"
+            prompt="You"
+            empty="The session holds nothing from before the compaction."
+            renderItem={(it) => (it.kind === "user" ? it.images?.length ? <SentImages images={it.images} /> : null : <ProcessItem item={it} workspace={workspace} />)}
+            onClose={() => setReading(false)}
+          />
+        </RowOpenContext.Provider>
+      ) : null}
     </div>
   );
 }
@@ -440,7 +463,7 @@ function FallbackCard({ id, fallback }: { id: string; fallback: NonNullable<Noti
   );
 }
 
-function NoticeRow({ item }: { item: NoticeItem }) {
+function NoticeRow({ item, workspace }: { item: NoticeItem; workspace: string }) {
   const openChat = useContext(OpenChatContext);
   const raiseBudget = useContext(RaiseBudgetContext);
   const bringBack = useContext(BringBackContext);
@@ -450,7 +473,7 @@ function NoticeRow({ item }: { item: NoticeItem }) {
   const arrival = useArrival(item.id);
   // Hide this row only for the current view; never mutate the harness transcript.
   if (item.fallback) return <FallbackCard id={item.id} fallback={item.fallback} />;
-  if (isCompactionNotice(item)) return <CompactionDivider item={item} />;
+  if (isCompactionNotice(item)) return <CompactionDivider item={item} workspace={workspace} />;
   if (dismissed) return null;
   const icon = item.level === "error" ? <IconWarning size={14} /> : item.level === "warning" ? <IconWarning size={14} /> : <IconInfo size={14} />;
   // An extension's message (a memory recall, say): just its label, opening to the full text.
@@ -560,7 +583,7 @@ export function ProcessItem({ item, workspace, thoughtOnly = false }: { item: Ch
     case "tool":
       return <ToolRow item={item} workspace={workspace} />;
     case "notice":
-      return <NoticeRow item={item} />;
+      return <NoticeRow item={item} workspace={workspace} />;
     case "request":
       return <RequestRow item={item} />;
     default:
@@ -1575,14 +1598,14 @@ const TurnBody = function TurnBody({
         </div>
       ) : null}
       {turn.errors.map((item) => (
-        <NoticeRow key={item.id} item={item} />
+        <NoticeRow key={item.id} item={item} workspace={workspace} />
       ))}
       {canRetryTurn && onRetryTurn ? <TurnEndRetry onRetry={onRetryTurn} /> : null}
       {turn.changedFiles.length > 0 && !turn.live ? <ChangedFiles id={`changed-${turn.id}`} files={turn.changedFiles} workspace={workspace} stat={turn.changeStat} lines={turn.changedLines} {...(onReview ? { onReview } : {})} /> : null}
       {turn.after.length > 0 ? (
         <div className="turn-after">
           {turn.after.map((item) => (
-            <NoticeRow key={item.id} item={item} />
+            <NoticeRow key={item.id} item={item} workspace={workspace} />
           ))}
         </div>
       ) : null}

@@ -39,6 +39,14 @@ pub(super) fn compaction_divider(s: &State, notice: &Notice, in_card: bool) -> E
     let title = text(awui_view::fold::compaction_title(notice)).key("title").font(appearance_ui::scale_text(rune::TextStyle::new(13.0, 600.0).lh(19.5), s.appearance.text_scale)).color(th.text_2);
     let detail = text(awui_view::fold::COMPACTION_DETAIL).key("detail").font(small).color(th.muted);
     let mark = el().key("icon").size(14.0, 14.0).child(icon("glyph", icons::ARCHIVE, 14.0, th.text_2));
+    // What the session still holds from before it, read apart: the web's `.compaction-earlier` link.
+    let show_earlier = notice.earlier.then(|| {
+        col().key("compaction-earlier")
+            .child(text("Show earlier conversation").key("words").font(small).color(th.muted))
+            .child(el().key("rule").w_full().h(1.0).fill(th.muted))
+            .role("button").label("Show earlier conversation").focusable(true)
+            .on_press(|s: &mut State| crate::agent_transcript_ui::open_earlier(s))
+    });
     // The web wraps the detail under the title on a phone (`.compaction-marker` wraps); at a
     // desktop width both stand on one line, 8 px apart.
     let marker = if crate::ui::window_width() < 560.0 {
@@ -49,6 +57,7 @@ pub(super) fn compaction_divider(s: &State, notice: &Notice, in_card: bool) -> E
             .gap(2.0)
             .child(row().key("marker-line").gap(8.0).center_y().child(mark).child(title))
             .child(detail.pl(22.0))
+            .children(show_earlier.map(|button| row().pl(22.0).child(button)))
     } else {
         row()
             .key("marker")
@@ -59,6 +68,7 @@ pub(super) fn compaction_divider(s: &State, notice: &Notice, in_card: bool) -> E
             .child(mark)
             .child(title)
             .child(detail.wrap().min_w(0.0).grow(1.0))
+            .children(show_earlier)
     };
     let divider = col().key(format!("compaction-{}", notice.id)).w_full().role("separator").label(awui_view::fold::compaction_title(notice));
     if in_card {

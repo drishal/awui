@@ -393,12 +393,17 @@ impl Client {
         if (200..300).contains(&status) { Ok(bytes) } else { Err(api::server_error(status, &bytes)) }
     }
 
-    /// A chat's harness-provided slash commands; merging with awui's own is the client's view model.
+    /// The items from before the compaction a chat starts at, and whether the oldest were left out.
+    pub fn earlier_conversation(&self, chat_id: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::earlier_conversation(chat_id), None))
+    }
+
     /// One delegated run's own transcript items, as the server folds them from the harness's file.
     pub fn agent_transcript(&self, chat_id: &str, tool_id: &str, run_id: &str) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::agent_transcript(chat_id, tool_id, run_id), None))
     }
 
+    /// A chat's harness-provided slash commands; merging with awui's own is the client's view model.
     pub fn chat_commands(&self, chat_id: &str) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::chat_commands(chat_id), None))
     }

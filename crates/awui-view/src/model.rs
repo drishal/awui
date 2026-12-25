@@ -263,6 +263,8 @@ pub struct Notice {
     pub budget_room: Option<String>,
     /// A continued-on source chat's line offers "Bring back" (`action.kind == "bring-back"`).
     pub bring_back: bool,
+    /// The compaction the transcript starts at: its session still holds what came before, read apart.
+    pub earlier: bool,
 }
 
 /// The run's card: "Worked for 1s · Used 8 tools".

@@ -1,7 +1,7 @@
 //! A delegated run's own transcript, in the sheet the web opens from a run row
 //! (`Subagents.tsx` `TranscriptPanel`): its head with status, name, model and
-//! facts, and the items its harness recorded, refreshed while it runs. The fetch
-//! goes through `awui-client` on one worker thread, like every other read here;
+//! facts, and the items its harness recorded, refreshed while it runs. The same
+//! sheet reads what came before the compaction a chat starts at. The fetch goes through `awui-client` on one worker thread, like every other read here;
 //! nothing reads a harness file directly.
 
 use std::sync::mpsc::Receiver;
@@ -34,6 +34,10 @@ pub struct Panel {
     pub error: Option<String>,
     pub loading: bool,
     pub fetched_at: f64,
+    /// The chat's own conversation from before its compaction, not a run's: no tool and no run stand behind it.
+    pub earlier: bool,
+    /// The server left out the oldest part.
+    pub truncated: bool,
 }
 
 impl Panel {
@@ -64,8 +68,48 @@ pub fn open(s: &mut State, tool_id: &str, run: &RunView) {
         error: None,
         loading: true,
         fetched_at: s.now,
+        earlier: false,
+        truncated: false,
     });
     kick(s, &chat_id, tool_id, &run.id);
+}
+
+/// Open the sheet on what the session holds from before the compaction this chat starts at.
+pub fn open_earlier(s: &mut State) {
+    let Some(chat_id) = s.session.as_ref().map(|session| session.chat_id.clone()) else { return };
+    s.agent_panel = Some(earlier_panel(&chat_id, s.now));
+    kick(s, &chat_id, "", "");
+}
+
+pub(crate) fn earlier_panel(chat_id: &str, now: f64) -> Panel {
+    Panel {
+        chat_id: chat_id.to_string(),
+        tool_id: String::new(),
+        run_id: String::new(),
+        title: "Earlier conversation".into(),
+        agent: String::new(),
+        model: None,
+        status: RunStatus::Done,
+        facts: vec!["Before the compaction, for reading only".into()],
+        turns: Vec::new(),
+        error: None,
+        loading: true,
+        fetched_at: now,
+        earlier: true,
+        truncated: false,
+    }
+}
+
+/// The answer's items as turns. A session's items are numbered from its start, so an earlier one can carry the id
+/// of one on the page behind, and folding it here would fold that one: they take a name of their own.
+pub(crate) fn turns_of(value: &Value, live: bool, earlier: bool) -> Vec<Turn> {
+    let mut items = value.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    if earlier {
+        for item in items.iter_mut().filter(|item| item["kind"] != "tool") {
+            if let Some(id) = item["id"].as_str().map(|id| format!("earlier-{id}")) { item["id"] = id.into(); }
+        }
+    }
+    awui_view::fold::fold(&serde_json::json!({"items": items, "status": if live { "running" } else { "idle" }})).turns
 }
 
 fn kick(s: &mut State, chat_id: &str, tool_id: &str, run_id: &str) {
@@ -78,9 +122,10 @@ fn kick(s: &mut State, chat_id: &str, tool_id: &str, run_id: &str) {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     s.agent_panel_rx = Some(rx);
+    let earlier = s.agent_panel.as_ref().is_some_and(|panel| panel.earlier);
     let (chat, tool, run) = (chat_id.to_string(), tool_id.to_string(), run_id.to_string());
     std::thread::spawn(move || {
-        let reply = client.agent_transcript(&chat, &tool, &run).map_err(|error| error.to_string());
+        let reply = if earlier { client.earlier_conversation(&chat) } else { client.agent_transcript(&chat, &tool, &run) }.map_err(|error| error.to_string());
         let _ = tx.send((chat, tool, run, reply));
     });
 }
@@ -97,9 +142,8 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
                         panel.loading = false;
                         panel.error = None;
                         panel.fetched_at = s.now;
-                        let items = value.get("items").cloned().unwrap_or(Value::Array(Vec::new()));
-                        let snapshot = serde_json::json!({"items": items, "status": if panel.live() { "running" } else { "idle" }});
-                        panel.turns = awui_view::fold::fold(&snapshot).turns;
+                        panel.truncated = value["truncated"] == true;
+                        panel.turns = turns_of(&value, panel.live(), panel.earlier);
                         changed = true;
                     }
                 }
@@ -170,7 +214,11 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let t = &s.theme;
     let width = window.0.min(620.0).max(280.0);
     let mut head = row().key("run-panel-head").w_full().px(16.0).py(14.0).gap(10.0).center_y()
-        .child(status_mark(t, panel.status));
+        .child(if panel.earlier {
+            el().key("run-panel-status").size(15.0, 15.0).center().child(icon("run-panel-glyph", icons::ARCHIVE, 15.0, t.text_2))
+        } else {
+            status_mark(t, panel.status)
+        });
     let mut subtitle = Vec::new();
     if named_run(&panel.run_id) && panel.agent != panel.run_id {
         subtitle.push(panel.agent.clone());
@@ -194,11 +242,19 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
         body = body.child(text(error.clone()).key("run-panel-error").font(theme::small()).color(t.danger).wrap());
     }
     if panel.turns.is_empty() && panel.error.is_none() && !panel.loading {
-        let words = if panel.live() { "Nothing recorded yet." } else { "This run left no transcript." };
+        let words = if panel.earlier { "The session holds nothing from before the compaction." } else if panel.live() { "Nothing recorded yet." } else { "This run left no transcript." };
         body = body.child(text(words).key("run-panel-empty").font(theme::small()).color(t.muted));
     }
-    for (i, turn) in panel.turns.iter().enumerate() {
-        body = body.child(crate::chat_ui::panel_turn(s, turn, i));
+    if panel.truncated {
+        body = body.child(text("Only the newest part is shown.").key("run-panel-truncated").font(theme::small()).color(t.muted));
+    }
+    // An earlier conversation can be hundreds of turns: only the ones in view are built.
+    if !panel.turns.is_empty() {
+        body = body.child(col().key("run-panel-turns").w_full().gap(4.0).growth(rune::GrowthSpec::default())
+            .virtual_rows(panel.turns.len(), 160.0,
+                |_: &State, i| format!("run-panel-row-{i}").into(),
+                |s: &State, i| s.agent_panel.as_ref().and_then(|panel| Some(crate::chat_ui::panel_turn(s, panel.turns.get(i)?, i, if panel.earlier { "YOU" } else { "BRIEF" }))).unwrap_or_else(el))
+            .virtual_rows_version(0));
     }
     if panel.live() && !panel.turns.is_empty() {
         body = body.child(
@@ -218,7 +274,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
         .child(body);
     let scrim = row().key("run-panel-scrim").absolute(0.0, 0.0).w(window.0).h(window.1).justify_end()
         .role("dialog")
-        .label(format!("Transcript of {}", panel.run_id))
+        .label(if panel.earlier { panel.title.clone() } else { format!("Transcript of {}", panel.run_id) })
         .modal(false, |s: &mut State| close(s))
         .on_press(|s: &mut State| close(s))
         .child(sheet);

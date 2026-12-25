@@ -348,6 +348,7 @@ fn notice_of(item: &Value) -> Notice {
         budget_bot: action.and_then(|action| action.get("botId")).and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string),
         budget_room: action.and_then(|action| action.get("roomId")).and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string),
         bring_back: action.and_then(|action| action.get("kind")).and_then(Value::as_str) == Some(crate::handoff::BRING_BACK_ACTION),
+        earlier: item["earlier"] == true,
     }
 }
 
