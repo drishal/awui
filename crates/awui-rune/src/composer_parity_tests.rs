@@ -477,3 +477,10 @@ fn a_suggested_prompt_lies_in_the_empty_box_and_tab_or_its_key_takes_it() {
     assert!(words.rect[3] > 50.0 && input.rect == words.rect, "{:?} {:?}", input.rect, words.rect);
     assert!(words.rect[0] + words.rect[2] <= card.rect[0] + card.rect[2] - 12.0);
 }
+
+#[test]
+fn the_branch_chip_is_as_tall_as_the_pill_beside_it() {
+    let rt = chat_runtime(State::new());
+    let (pill, branch) = (el(&rt, "chip-group"), el(&rt, "branch-chip"));
+    assert_eq!((branch.rect[1], branch.rect[3]), (pill.rect[1], pill.rect[3]), "one height and one line: branch {:?} pill {:?}", branch.rect, pill.rect);
+}
