@@ -513,6 +513,8 @@ test.describe("the compact rows", () => {
     const ws = (await (await request.post("/api/workspaces/open", { data: { path: dir } })).json()) as { id: string };
     const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
     await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text, mode: "normal" } });
+    // Done before the next one starts: rows stand by when each was last worked in, and runs left going finish in any order.
+    await expect.poll(async () => ((await (await request.get(`/api/chats/${chat.chatId}`)).json()) as { status: string }).status, { timeout: 15000 }).toBe("idle");
   }
 
   test("a row is one 28px line of its title and age, and the rest stays in its name", async ({ page, request }) => {
