@@ -160,7 +160,8 @@ async fn speak_request(state: &AppState, req: Request) -> Result<(Vec<u8>, Strin
         Vec::new()
     };
     let request: SpeakVoiceRequest = if is_json && !bytes.is_empty() {
-        serde_json::from_slice(&bytes).map_err(|_| (StatusCode::BAD_REQUEST, "bad_request", "Malformed request"))?
+        let body: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| (StatusCode::BAD_REQUEST, "bad_request", "Malformed request"))?;
+        serde_json::from_value(body).map_err(|_| (StatusCode::BAD_REQUEST, "invalid_request", "Expected a JSON object with a text"))?
     } else {
         SpeakVoiceRequest { text: String::new(), format: None }
     };
