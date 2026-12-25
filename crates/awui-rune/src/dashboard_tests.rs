@@ -214,3 +214,25 @@ fn opening_reads_each_projects_pull_request_once() {
     settle_frames(&mut rt);
     assert_eq!(text_of(&rt, "dashboard-pr-s-busy").as_deref(), Some("PR open"));
 }
+
+/// Frames that rebuilt the window over a second of a settled screen, with something always asking for the next frame.
+fn rebuilds_in_a_second(s: State) -> u64 {
+    let mut rt = runtime(s, 1280.0, 900.0);
+    for _ in 0..120 { rt.frame(1.0 / 60.0); }
+    let before = rt.stats.commits;
+    for _ in 0..60 { rt.frame(1.0 / 60.0); }
+    rt.stats.commits - before
+}
+
+#[test]
+fn a_settled_board_and_a_shown_pairing_code_do_not_rebuild_every_frame() {
+    assert_eq!(rebuilds_in_a_second(board_state()), 0, "the board");
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.player.no_stream = true;
+    crate::scene_computers(&mut s);
+    crate::pairing_ui::open(&mut s);
+    // The countdown reads the wall clock, so a second may turn (or a slow machine see a few) while these frames run.
+    let rebuilt = rebuilds_in_a_second(s);
+    assert!(rebuilt < 20, "the pairing countdown rebuilt {rebuilt} of 60 frames");
+}

@@ -383,6 +383,8 @@ pub fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
     for reply in replies { apply(s, reply); changed = true; }
     if s.nav.busy || s.nav.answered_seq != s.nav.sent_seq || !s.nav.busy_ids.is_empty() { tx.wake_after(Duration::from_millis(16)); }
     if s.nav.browse && t >= s.nav.search_at && s.nav.sent_seq != s.nav.seq { request_search(s); changed = true; }
+    // A preview's answer draws a card: without this it waited for whatever frame came next.
+    if !s.nav.preview_pending.is_empty() { crate::wake_again(tx, Duration::from_millis(33)); }
     if s.nav.browse && s.nav.sent_seq != s.nav.answered_seq { tx.wake_after(Duration::from_millis(16)); }
     if let Some(command) = s.pending_copy.take() { copy_result(s, &command, tx); changed = true; }
     changed

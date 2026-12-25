@@ -30,6 +30,8 @@ pub struct Pairing {
     pub level: Option<ComputerLevel>,
     pub code: Option<PairingResponse>,
     pub qr: Option<Vec<Vec<bool>>>,
+    /// The seconds the drawn countdown says are left (`computers_ui::poll`).
+    pub left: Option<i64>,
     pub code_error: Option<String>,
     pub copied: bool,
     pub entered: TextEdit,

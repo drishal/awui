@@ -8,7 +8,7 @@
 //! request is read once per opening (up to eight projects, as the web reads them).
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use awui_view::dashboard::{
     BOARD_EMPTY, BoardCard, BoardColumn, BoardOptions, PullRequestShape, RoomSummary, board_bots, board_cards, board_projects,
@@ -76,6 +76,7 @@ fn client(s: &State) -> Option<awui_client::Client> {
 pub fn open(s: &mut State) {
     s.dashboard = DashboardState { open: true, pr: "any".into(), ..Default::default() };
     s.draft.focused = false;
+    eager_previews(s);
     if s.team.bots.is_none() || s.team.rooms.is_none() {
         crate::team_ui::refresh(s);
     }
@@ -115,8 +116,7 @@ pub fn close(s: &mut State) {
     s.draft.focused = true;
 }
 
-/// Fold the PR read in when it lands, and keep the eager previews asked for while the
-/// board stands (the shared preview cache refuses repeats, hovered or eager).
+/// Fold the PR read in when it lands.
 pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     let mut changed = false;
     if let Some(rx) = &s.dashboard.rx {
@@ -128,27 +128,32 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
                 changed = true;
             }
             Ok(_) => changed = true,
-            Err(_) => tx.wake_after(std::time::Duration::from_millis(16)),
+            Err(TryRecvError::Empty) => tx.wake_after(std::time::Duration::from_millis(16)),
+            Err(TryRecvError::Disconnected) => s.dashboard.rx = None,
         }
-    }
-    if s.dashboard.open {
-        let cards = board_cards(&s.sessions, &options(s));
-        for column in [&cards.needs, &cards.working, &cards.done] {
-            for card in column.iter().take(EAGER_PREVIEWS) {
-                queue_preview(s, &card.session.id);
-            }
-        }
-        changed = true;
     }
     changed
 }
 
+/// Ask for the previews of each column's first cards (the shared cache refuses repeats, hovered or eager). Called as the
+/// board opens, as a filter changes, and when a poll changed something: never per frame, for it sorts every session.
+pub fn eager_previews(s: &mut State) {
+    if !s.dashboard.open { return; }
+    let cards = board_cards(&s.sessions, &options(s));
+    for column in [&cards.needs, &cards.working, &cards.done] {
+        for card in column.iter().take(EAGER_PREVIEWS) {
+            queue_preview(s, &card.session.id);
+        }
+    }
+}
+
 /// Ask the shared preview cache for one session by id (through its sidebar row, the one
-/// reader the hover card uses), without leaving a sidebar hover standing behind the board.
+/// reader the hover card uses), leaving the sidebar's own hover as it stands.
 fn queue_preview(s: &mut State, session_id: &str) {
     let Some(index) = s.rows.iter().position(|row| row.id == session_id) else { return };
+    let hover = s.nav.hover;
     crate::session_nav::queue_preview(s, index);
-    s.nav.hover = None;
+    s.nav.hover = hover;
 }
 
 fn options(s: &State) -> BoardOptions {
@@ -248,6 +253,7 @@ pub fn menus(s: &State, layer: &mut Vec<El>, window: (f32, f32)) {
                     FilterKind::Pr => s.dashboard.pr = value.clone(),
                 }
                 s.dashboard.filter_menu = None;
+                eager_previews(s);
             },
         ));
     }
