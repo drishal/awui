@@ -1160,14 +1160,13 @@ fn turn_rail(s: &State, height: f32) -> El {
     // (`conversation.css`: absolute, right 8px, top 50%, translateY(-50%), gap 4px, max-height 70%).
     // `.rail-mark` is a 26 px column ending at the tick's right edge; the marks stack on 12 px
     // rows with a 4 px gap. The column is a bounded viewport of its own so a long chat's marks stay
-    // inside the frame; the web scrolls the same overflow.
-    let mut rail = col().key("turn-rail").w(26.0).h(height).gap(4.0).items_start().justify_center().pr(4.0)
-        .scroll(rune::ScrollSpec { stick_bottom: false });
+    // inside the frame; the web scrolls the same overflow. Only the marks in that viewport are built.
     let latest = crate::transcript_nav::active_id(s);
-    for (at, turn) in s.turns.iter().enumerate() {
-        rail = rail.child(crate::transcript_nav::tick(s, at, turn, latest.as_deref() == Some(turn.id.as_str())));
-    }
-    rail
+    col().key("turn-rail").w(26.0).h(height).items_start().justify_center().pr(4.0).scroll(rune::ScrollSpec { stick_bottom: false })
+        .child(col().key("turn-rail-marks").w(26.0).gap(4.0).growth(rune::GrowthSpec::default()).virtual_rows(s.turns.len(), 12.0,
+            |_: &State, at| format!("rail-{at}").into(),
+            move |s: &State, at| s.turns.get(at).map_or_else(el, |turn| crate::transcript_nav::tick(s, at, turn, latest.as_deref() == Some(turn.id.as_str()))))
+            .virtual_rows_version(0))
 }
 
 /// The three things the start screen offers, as the web client words them (`start-screen.ts`).

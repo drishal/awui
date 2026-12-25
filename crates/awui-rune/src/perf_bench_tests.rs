@@ -3,9 +3,10 @@
 
 use super::*;
 
+/// Frames measured per phase; a profiler that slows every call wants a handful.
+fn frames() -> usize { std::env::var("AWUI_BENCH_FRAMES").ok().and_then(|frames| frames.parse().ok()).unwrap_or(240) }
 fn turns() -> usize { std::env::var("AWUI_BENCH_TURNS").ok().and_then(|turns| turns.parse().ok()).unwrap_or(40) }
 const SESSIONS: usize = 700;
-const FRAMES: usize = 240;
 
 fn bench_record() -> String {
     let mut items = Vec::new();
@@ -76,8 +77,8 @@ fn measure(label: &str, unified: bool) {
 
     // Phase 1: steady frames, no state change (poll + motion + paint).
     let dt = 1.0 / 144.0;
-    let mut steady = Vec::with_capacity(FRAMES);
-    for _ in 0..FRAMES {
+    let mut steady = Vec::with_capacity(frames());
+    for _ in 0..frames() {
         let t0 = std::time::Instant::now();
         rt.frame(dt);
         steady.push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -85,8 +86,8 @@ fn measure(label: &str, unified: bool) {
     report(&format!("{label} steady"), steady);
 
     // Phase 2: full view rebuild + layout + paint every frame.
-    let mut rebuilt = Vec::with_capacity(FRAMES);
-    for _ in 0..FRAMES {
+    let mut rebuilt = Vec::with_capacity(frames());
+    for _ in 0..frames() {
         let t0 = std::time::Instant::now();
         rt.update(|_, _tx| {});
         rt.frame(dt);
@@ -95,8 +96,8 @@ fn measure(label: &str, unified: bool) {
     report(&format!("{label} view+layout+paint"), rebuilt);
 
     // Phase 3: streaming update — one token arrives in the last answer each frame.
-    let mut streaming = Vec::with_capacity(FRAMES);
-    for i in 0..FRAMES {
+    let mut streaming = Vec::with_capacity(frames());
+    for i in 0..frames() {
         let t0 = std::time::Instant::now();
         rt.update(|s, tx| {
             if let Some(session) = &mut s.session {
