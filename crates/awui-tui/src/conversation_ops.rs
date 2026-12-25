@@ -227,7 +227,7 @@ pub fn refresh(app: &mut App) -> Result<String, String> {
     app.selected = awui_view::sidebar_nav::sidebar_selected_index(&app.rows, app.selected_session.as_deref());
     if let Some(session) = &mut app.session {
         let snapshot = session.chat_client().get_chat(&session.chat_id).map_err(|error| format!("Could not re-read the chat: {error}"))?;
-        session.value = serde_json::to_value(&snapshot).map_err(|error| error.to_string())?;
+        session.replace(serde_json::to_value(&snapshot).map_err(|error| error.to_string())?);
     }
     app.recompute(true);
     app.remember_selection();

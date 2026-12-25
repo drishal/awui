@@ -25,6 +25,8 @@ pub struct Session {
     paused: bool,
     /// The chat as the server's JSON: `items`, `pending`, `status`, `title`, `queue`, `config`.
     pub value: Value,
+    /// The first item changed since the record was last taken for a fold (`take_changed`); `None` when that is not known.
+    changed_from: Option<usize>,
     /// Why the stream is not live ("reconnecting in 2s"), for a notice; empty while it is.
     pub note: String,
     /// Whether the stream has connected (a snapshot counts): the status bar's "Connecting"
@@ -50,7 +52,7 @@ impl Session {
         let client = Client::new(base).map_err(|e| e.to_string())?;
         let cursor = value.get("lastEventId").and_then(Value::as_u64);
         let (rx, stop) = spawn_chat_stream(base, chat_id, cursor);
-        Ok(Session { base: base.to_string(), chat_id: chat_id.to_string(), client, rx, _stop: Some(stop), cursor, paused: false, value, note: String::new(), live: false, recorded: false })
+        Ok(Session { base: base.to_string(), chat_id: chat_id.to_string(), client, rx, _stop: Some(stop), cursor, paused: false, value, changed_from: Some(0), note: String::new(), live: false, recorded: false })
     }
 
     /// The replay cursor of the chat this session holds.
@@ -123,6 +125,7 @@ impl Session {
                     // The snapshot is the server's coherent cursor: resume after its frame (a logged one names the cursor before it).
                     self.cursor = Some(id.unwrap_or(snapshot.last_event_id));
                     changed |= apply_snapshot(&mut self.value, &snapshot);
+                    self.changed_from = Some(0);
                 }
                 StreamEvent::Event { id, event } if matches!(&*event, ChatEvent::Other(other) if other.get("type").and_then(Value::as_str) == Some("computer_status")) => {
                     let ChatEvent::Other(other) = &*event else { unreachable!() };
@@ -131,7 +134,7 @@ impl Session {
                 }
                 StreamEvent::Event { id, event } => {
                     if let Some(id) = id { self.cursor = Some(self.cursor.map_or(id, |current| current.max(id))); }
-                    changed |= apply(&mut self.value, &event);
+                    if let Ok(wire) = serde_json::to_value(&*event) { changed |= self.apply_event(&wire); }
                 }
                 StreamEvent::Connected { .. } => { self.live = true; self.note.clear() }
                 StreamEvent::Reconnecting { delay } => { self.live = false; self.note = format!("reconnecting in {}s", delay.as_secs().max(1)) }
@@ -140,6 +143,24 @@ impl Session {
             }
         }
         changed
+    }
+
+    /// Fold one event of the chat's own stream into the record; true when it changed something.
+    pub fn apply_event(&mut self, event: &Value) -> bool {
+        if !apply_wire(&mut self.value, event) { return false; }
+        let at = awui_api::state::first_changed(&self.value, event).unwrap_or(usize::MAX);
+        self.changed_from = Some(self.changed_from.map_or(at, |first| first.min(at)));
+        true
+    }
+
+    /// The first item that may differ from the record's last fold, for `fold::refold`. 0 (every item) when the record
+    /// was changed by anything but its own stream.
+    pub fn take_changed(&mut self) -> usize { self.changed_from.take().unwrap_or(0) }
+
+    /// Put a record read again from the server in this one's place.
+    pub fn replace(&mut self, value: Value) {
+        self.value = value;
+        self.changed_from = Some(0);
     }
 
     /// Stop a background tab's SSE thread, keeping its snapshot and cursor. A paused session
@@ -316,7 +337,7 @@ impl Session {
         let client = Client::new(base).expect("test client");
         // No live chat is meant to feed this fixture; the action server follows no SSE transport.
         let (rx, _stop) = spawn_chat_stream("http://127.0.0.1:9", chat_id, None);
-        Session { base: base.into(), chat_id: chat_id.into(), client, rx, _stop: Some(_stop), cursor: None, paused: false, value, note: String::new(), live: false, recorded: true }
+        Session { base: base.into(), chat_id: chat_id.into(), client, rx, _stop: Some(_stop), cursor: None, paused: false, value, changed_from: Some(0), note: String::new(), live: false, recorded: true }
     }
 
     /// Whether this session is a fixture record rather than a live open (see `recorded`).
