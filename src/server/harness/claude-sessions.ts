@@ -185,6 +185,13 @@ function userContent(content: unknown): unknown {
   return content.flatMap((b): Obj[] => (isObj(b) && b.type === "text" ? [{ type: "text", text: String(b.text ?? "") }] : isObj(b) && b.type === "image" ? [piImage(b)] : []));
 }
 
+/** The same messages for what stood before the compaction a transcript starts at (the one stamped `at`, else the last), any compaction among it in its place. */
+export function earlierMessages(entries: Obj[], at: number | null): Obj[] {
+  const cuts = entries.flatMap((e, i) => (e.type === "system" && e.subtype === "compact_boundary" && e.isSidechain !== true ? [i] : []));
+  const stamped = at === null ? -1 : cuts.findLastIndex((i) => ms(entries[i]?.timestamp) === at);
+  return (stamped >= 0 ? cuts.slice(0, stamped + 1) : cuts).flatMap((cut) => transcriptMessages(entries.slice(0, cut)));
+}
+
 /**
  * The active branch as Pi-family messages (user / assistant with toolCall
  * blocks / toolResult / compactionSummary), the shape historyToItems reads.
@@ -195,8 +202,11 @@ export function transcriptMessages(entries: Obj[]): Obj[] {
   const out: Obj[] = [];
   let assistant: { id: string; message: Obj } | null = null;
   const toolNames = new Map<string, string>();
-  const { chain, compacted } = visibleBranch(entries);
-  if (compacted) out.push({ role: "compactionSummary" });
+  const { chain, compacted, head } = visibleBranch(entries);
+  if (compacted) {
+    const at = ms(head[0]?.timestamp);
+    out.push({ role: "compactionSummary", ...(at === undefined ? {} : { timestamp: at }) });
+  }
   for (const entry of chain) {
     const at = ms(entry.timestamp);
     const stamp = at === undefined ? {} : { timestamp: at };

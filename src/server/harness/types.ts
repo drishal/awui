@@ -329,6 +329,11 @@ export interface HarnessAdapter {
    */
   readTranscript?(req: { cwd: string; nativeId: string }): Promise<{ items: ChatItem[]; title: string | null } | null>;
   /**
+   * What the session's file holds from before the compaction its transcript starts at (the notice stamped `at`), for a
+   * harness whose transcript starts there. A harness that keeps the compaction in its place omits it.
+   */
+  readEarlier?(req: { cwd: string; nativeId: string; at: number | null }): Promise<ChatItem[] | null>;
+  /**
    * The command (program and arguments, unquoted) that resumes this session
    * in the harness's own CLI when run from its project folder, for
    * capabilities.supportsResumeCommand. Null when nothing is saved to resume

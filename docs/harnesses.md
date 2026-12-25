@@ -156,6 +156,7 @@ secrets in `reason`), `workspaceProblem(cwd)`, `resolveAgentDir()`,
 | `accent` | Its colour, one of `HARNESS_ACCENTS`; otherwise the registry picks a free one. |
 | `setupCommand` | The command the "No models are available" banner tells you to run (`grok login`). |
 | `readTranscript` | Resume without waiting: the chat shows from the file while the harness starts. |
+| `readEarlier` | For a harness whose transcript starts at its last compaction (the notice there says `earlier`): what the session holds from before it, for **Show earlier conversation** and for handoffs. |
 | `resumeCommand` | "Copy resume command" (with `supportsResumeCommand`). |
 | `readUsage` | The chat's calls in Usage across chats. |
 | `usageLimits` | Subscription limits in the sidebar's Usage row. |

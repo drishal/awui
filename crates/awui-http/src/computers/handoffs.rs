@@ -253,18 +253,18 @@ impl LocalComputerHost {
             return Err(refusal(ErrorCode::Forbidden, "This computer has no continuation with that id for the calling computer"));
         };
         let items = if let Some(live) = self.state.chats().live_for(&record.source_harness, &record.source_native_id) {
-            live.items()
+            live.whole_items()
         } else {
             let Some(adapter) = self.state.adapter_for(&record.source_harness) else {
                 return Err(refusal(ErrorCode::NotFound, "The conversation this chat came from can no longer be read"));
             };
             let cwd = PathBuf::from(&record.cwd);
             let native = record.source_native_id.clone();
-            let read = tokio::task::spawn_blocking(move || adapter.history(&cwd, &native)).await.ok();
+            let read = tokio::task::spawn_blocking(move || crate::handoff_source::stored_conversation(adapter.as_ref(), &cwd, &native)).await.ok();
             let Some(items) = read.filter(|items| !items.is_empty()) else {
                 return Err(refusal(ErrorCode::NotFound, "The conversation this chat came from can no longer be read"));
             };
-            awui_core::envelope::visible_items(items)
+            items
         };
         let turn = request.turn.map(|turn| usize::try_from(turn).unwrap_or(usize::MAX));
         let before = request.page.map(|page| usize::try_from(page).unwrap_or(usize::MAX));

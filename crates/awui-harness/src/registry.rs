@@ -165,6 +165,9 @@ impl Adapter for Instance {
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<serde_json::Value> {
         if self.refusal.is_some() { Vec::new() } else { self.adapter.history(cwd, native_id) }
     }
+    fn earlier(&self, cwd: &Path, native_id: &str, at: Option<i64>) -> Vec<serde_json::Value> {
+        if self.refusal.is_some() { Vec::new() } else { self.adapter.earlier(cwd, native_id, at) }
+    }
     fn search_history(&self, cwd: &Path, native_id: &str) -> Vec<serde_json::Value> {
         if self.refusal.is_some() { Vec::new() } else { self.adapter.search_history(cwd, native_id) }
     }

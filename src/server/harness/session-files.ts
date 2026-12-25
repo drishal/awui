@@ -214,6 +214,33 @@ export function branchMessages(text: string): unknown[] {
 
 /** `branchMessages` over entries already parsed (a streamed read): leading title lines and the one header are not entries. */
 export function branchMessagesOfEntries(parsed: Obj[]): unknown[] {
+  const branch = branchOf(parsed);
+  const compaction = branch.findLastIndex((entry) => entry.type === "compaction");
+  if (compaction < 0) return messagesOf(branch);
+  return [compactionMessage(branch[compaction] as Obj), ...messagesOf([...branch.slice(keptFrom(branch, compaction), compaction), ...branch.slice(compaction + 1)])];
+}
+
+/**
+ * The branch from before the compaction its transcript starts at (the one stamped `at`, else the last), with any
+ * compaction among it in its place: what the file still holds and `branchMessagesOfEntries` leaves out.
+ */
+export function earlierMessagesOfEntries(parsed: Obj[], at: number | null): unknown[] {
+  const branch = branchOf(parsed);
+  const compacted = (entry: Obj) => entry.type === "compaction";
+  const stamped = at === null ? -1 : branch.findLastIndex((entry) => compacted(entry) && Date.parse(String(entry.timestamp)) === at);
+  const cut = stamped >= 0 ? stamped : branch.findLastIndex(compacted);
+  return cut < 0 ? [] : messagesOf(branch.slice(0, keptFrom(branch, cut)));
+}
+
+/** Where what a compaction kept word for word begins, or the compaction itself when it kept nothing. */
+function keptFrom(branch: Obj[], compaction: number): number {
+  const kept = branch.findIndex((entry) => entry.id === branch[compaction]?.firstKeptEntryId);
+  return kept >= 0 && kept < compaction ? kept : compaction;
+}
+
+const compactionMessage = (entry: Obj): Obj => ({ role: "compactionSummary", summary: entry.summary, ...(typeof entry.timestamp === "string" ? { timestamp: Date.parse(entry.timestamp) } : {}) });
+
+function branchOf(parsed: Obj[]): Obj[] {
   const entries: Obj[] = [];
   let sawHeader = false;
   for (const entry of parsed) {
@@ -223,24 +250,14 @@ export function branchMessagesOfEntries(parsed: Obj[]): unknown[] {
     }
     entries.push(entry);
   }
-  const branch = activeBranch(entries);
-  let compaction = -1;
-  for (let i = branch.length - 1; i >= 0; i -= 1) {
-    if (branch[i]?.type === "compaction") {
-      compaction = i;
-      break;
-    }
-  }
-  let range = branch;
+  return activeBranch(entries);
+}
+
+function messagesOf(range: Obj[]): unknown[] {
   const out: unknown[] = [];
-  if (compaction >= 0) {
-    const entry = branch[compaction] as Obj;
-    const kept = branch.findIndex((e) => e.id === entry.firstKeptEntryId);
-    out.push({ role: "compactionSummary", summary: entry.summary, ...(typeof entry.timestamp === "string" ? { timestamp: Date.parse(entry.timestamp) } : {}) });
-    range = [...(kept >= 0 && kept < compaction ? branch.slice(kept, compaction) : []), ...branch.slice(compaction + 1)];
-  }
   for (const entry of range) {
     if (entry.type === "message" && isObj(entry.message)) out.push(entry.message);
+    else if (entry.type === "compaction") out.push(compactionMessage(entry));
     else if (entry.type === "branch_summary") out.push({ role: "branchSummary", summary: entry.summary });
     else if (entry.type === "custom_message") {
       out.push({ role: "custom", customType: entry.customType, content: entry.content, display: entry.display === true, ...(entry.details !== undefined ? { details: entry.details } : {}) });

@@ -64,7 +64,7 @@ pub struct FakeAdapter {
     pub display_name: String,
     /// Each session's items as this adapter recorded them: a restart of the same session reads
     /// them back, which is the whole point of a restart.
-    sessions: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<serde_json::Value>>>>,
+    sessions: FakeStore,
     /// Each session's folder and last activity, so a closed chat is still a session the list can
     /// resume (the reference fake keeps its sessions the same way).
     meta: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (String, i64)>>>,
@@ -132,6 +132,11 @@ fn fake_capabilities(id: &str) -> Capabilities {
 }
 
 impl FakeAdapter {
+    /// Everything a session holds, its compactions in place.
+    fn stored(&self, native_id: &str) -> Vec<serde_json::Value> {
+        self.sessions.lock().ok().and_then(|sessions| sessions.get(native_id).cloned()).unwrap_or_default()
+    }
+
     pub fn new(id: Option<&str>, display_name: Option<&str>) -> Self {
         Self {
             id: id.unwrap_or("fake").to_string(),
@@ -276,6 +281,18 @@ async fn wait_for_answer(
     }
 }
 
+/// Where a stored session's transcript starts: at its last compaction. What stands before it stays in the store, as a
+/// session file keeps it.
+fn compaction_at(items: &[serde_json::Value]) -> Option<usize> { items.iter().rposition(|item| item["earlier"] == true) }
+
+/// Mark a compaction in the session's store, so a chat reopened on it starts there.
+fn store_compaction(into: Option<&FakeStore>, session: &str) {
+    if let Some(mut sessions) = into.and_then(|store| store.lock().ok()) {
+        let items = sessions.entry(session.to_string()).or_default();
+        items.push(serde_json::json!({ "kind": "notice", "id": format!("fake-notice-{}", items.len()), "level": "info", "text": crate::history::COMPACTED, "at": now_millis(), "earlier": true }));
+    }
+}
+
 /// An answer's consent: a confirm's true, or a select naming Approve.
 fn approves(answer: &serde_json::Value) -> bool {
     answer.get("confirmed").and_then(serde_json::Value::as_bool) == Some(true)
@@ -361,6 +378,9 @@ fn showcase_calls() -> Vec<(&'static str, &'static str, serde_json::Value, &'sta
 /// The fake codemode script's source: a purpose comment, then more lines than the body shows folded.
 const CODEMODE_SOURCE: &str = "// Find where the session list is sorted, then check its tests\nconst hits = await tools.grep({ pattern: \"sortSessions\", path: \"src\" });\nconsole.log(`matches: ${hits.length}`);\nconst source = await tools.read({ path: \"src/web/session-order.ts\" });\nconst spec = await tools.read({ path: \"tests/unit/session-order.test.ts\" });\nconst run = await tools.bash({ command: \"npx vitest run tests/unit/session-order.test.ts\" });\nconst lines = source.split(\"\\n\").length;\nconst cases = (spec.match(/\\bit\\(/g) ?? []).length;\nif (cases === 0) {\n  throw new Error(\"no tests\");\n}\nconst summary = { lines, cases, passed: run.includes(\"passed\") };\nreturn [summary, \"done\"];";
 
+/// The sessions the stand-in keeps, by native id.
+type FakeStore = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<serde_json::Value>>>>;
+
 /// One live fake chat: it streams a scripted answer for every prompt.
 #[derive(Debug, Clone)]
 pub struct FakeChat {
@@ -400,7 +420,7 @@ pub struct FakeChat {
     /// Prompts held for this run (steering) and the next (follow-ups).
     queues: std::sync::Arc<std::sync::Mutex<(Vec<String>, Vec<String>)>>,
     /// Where this chat's items are kept, when it belongs to an adapter that remembers sessions.
-    record_into: Option<std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<serde_json::Value>>>>>,
+    record_into: Option<FakeStore>,
 }
 
 /// The stand-in behind the registry's trait, so a real adapter and this one are opened the
@@ -444,10 +464,13 @@ impl Adapter for FakeAdapter {
         Some(std::sync::Arc::new(self.history(cwd, native_id)))
     }
     fn history(&self, _cwd: &std::path::Path, native_id: &str) -> Vec<serde_json::Value> {
-        let held = self.sessions.lock().ok();
-        held.as_ref()
-            .and_then(|sessions| sessions.get(native_id).cloned())
-            .unwrap_or_default()
+        let mut items = self.stored(native_id);
+        items.split_off(compaction_at(&items).unwrap_or(0))
+    }
+    fn earlier(&self, _cwd: &std::path::Path, native_id: &str, _at: Option<i64>) -> Vec<serde_json::Value> {
+        let mut items = self.stored(native_id);
+        items.truncate(compaction_at(&items).unwrap_or(0));
+        items
     }
     /// The line that resumes this session in the stand-in's own CLI, from its own record: the
     /// reference fake's `resumeCommand` asks the same of its kept sessions and folder.
@@ -495,7 +518,8 @@ impl Adapter for FakeAdapter {
         if !self.meta.lock().map_err(|_|"session lock poisoned".to_string())?.get(native_id).is_some_and(|(folder,_)|std::path::Path::new(folder)==cwd) {
             return Err("Unknown session".into())
         }
-        let source = self.sessions.lock().map_err(|_|"session lock poisoned".to_string())?.get(native_id).cloned().ok_or_else(||"Unknown session".to_string())?;
+        if !self.sessions.lock().map_err(|_|"session lock poisoned".to_string())?.contains_key(native_id) { return Err("Unknown session".into()) }
+        let source = self.history(cwd, native_id);
         let mut turns=0;
         let mut end=source.len();
         for (at,item) in source.iter().enumerate() {
@@ -745,10 +769,12 @@ impl LiveChat for FakeChat {
         self.cold_cache.store(false, std::sync::atomic::Ordering::Relaxed);
         self.turns.store(0, std::sync::atomic::Ordering::Relaxed);
         let tx = self.tx.clone();
+        let (record, session) = (self.record_into.clone(), self.native_id.clone());
         let slow = instructions.map(|text| text.to_ascii_lowercase().contains("slow")).unwrap_or(false);
         tokio::spawn(async move {
             let _ = tx.send(HarnessEvent::Compacting { active: true });
             tokio::time::sleep(if slow { Duration::from_millis(3000) } else { Duration::from_millis(250) }).await;
+            store_compaction(record.as_ref(), &session);
             let _ = tx.send(HarnessEvent::Compacting { active: false });
             let _ = tx.send(HarnessEvent::Notice {
                 level: NoticeLevel::Info,
@@ -2458,6 +2484,7 @@ impl FakeChat {
                 // to running, as pi's does when it compacts and continues.
                 send(HarnessEvent::Compacting { active: true });
                 tokio::time::sleep(chunk_delay() * 60).await;
+                store_compaction(record_answer.as_ref(), &session_answer);
                 send(HarnessEvent::Compacting { active: false });
                 send(HarnessEvent::Notice {
                     level: NoticeLevel::Info,

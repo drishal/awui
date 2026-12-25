@@ -599,6 +599,41 @@ describe("handoff_read", () => {
     expect(refused.status).toBe(404);
     expect(JSON.stringify(refused.body)).toContain("not_handed_off");
   });
+
+  it("hands a chat on with what came before the compaction it was reopened at, and reads it by the same numbers", async () => {
+    const { app, agent, chat, ws } = await setup({ fakeBBriefOnly: true });
+    const say = async (id: string, text: string) => {
+      await agent.post(`/api/chats/${id}/messages`).send({ text });
+      await vi.waitFor(() => expect(app.manager.get(id).status).toBe("idle"), { timeout: 10_000 });
+    };
+    await say(chat.chatId, "before the cut");
+    expect((await agent.post(`/api/chats/${chat.chatId}/compact`).send({})).status).toBeLessThan(300);
+    await vi.waitFor(() => expect(app.manager.get(chat.chatId).status).toBe("idle"), { timeout: 10_000 });
+    await say(chat.chatId, "after the cut");
+    // Still open, every turn is on the page: nothing is read apart.
+    expect((await agent.get(`/api/chats/${chat.chatId}/earlier`)).body).toEqual({ items: [], truncated: false });
+    const nativeId = app.manager.get(chat.chatId).nativeId;
+    await agent.post(`/api/chats/${chat.chatId}/dispose`).send({});
+
+    const again = (await agent.post("/api/chats/resume").send({ harnessId: "fake", workspaceId: ws.id, sessionId: `fake:${nativeId}` })).body as ChatSnapshot;
+    const prompts = (items: ChatItem[]) => items.flatMap((i) => (i.kind === "user" ? [i.text] : []));
+    expect(again.items[0]).toMatchObject({ kind: "notice", earlier: true });
+    expect(prompts(again.items)).toEqual(["after the cut"]);
+    const earlier = await agent.get(`/api/chats/${again.chatId}/earlier`);
+    expect(earlier.status).toBe(200);
+    expect(prompts(earlier.body.items)).toEqual(["before the cut"]);
+
+    // Its one shown turn is the conversation's second: a handoff through it carries both.
+    const moved = await agent.post(`/api/chats/${again.chatId}/handoff`).send({ harness: "fake-b", how: "copy", whole: true, through: 1 });
+    expect(moved.status).toBe(201);
+    expect(moved.body).toMatchObject({ how: "copied", turns: 2 });
+    const { snapshot } = moved.body as { snapshot: ChatSnapshot };
+    const record = prompts(app.manager.get(snapshot.chatId).snapshot().items)[0];
+    expect(record).toContain("before the cut");
+    expect(record).toContain("after the cut");
+    const read = await call(agent, tokenOf(app, snapshot.chatId), "handoff_read", { turn: 1 });
+    expect((read.body.data.items as ChatItem[])[0]).toMatchObject({ kind: "user", text: "before the cut" });
+  });
 });
 
 describe("thread_read", () => {

@@ -30,7 +30,7 @@ import {
 import { asksForSecret, historyToItems, isObj, normalizeAgentEvent, piTodos, piTodosFromEntries, type Obj, usageEntries } from "./agent-events.js";
 import { PendingRequests, StderrTail, terminateChild } from "./child-process.js";
 import { seedTranscript, type HandoffSeed } from "./handoff.js";
-import { branchMessagesOfEntries, readFileMessages, seedSessionText, sessionFileTimestamp, uuidv7 } from "./session-files.js";
+import { branchMessagesOfEntries, earlierMessagesOfEntries, readFileMessages, seedSessionText, sessionFileTimestamp, uuidv7 } from "./session-files.js";
 import { rewindExtension, rewindExtensionArgs, rewindWithExtension } from "./rewind-extension.js";
 import { orchestrateExtensionArgs, renderHtmlExtension, renderHtmlExtensionArgs } from "./render-extension.js";
 import { versionLabel } from "./version.js";
@@ -660,11 +660,22 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   async readTranscript(req: { cwd: string; nativeId: string }): Promise<{ items: ChatItem[]; title: string | null } | null> {
+    const read = await this.readSession(req);
+    return read && { items: historyToItems(branchMessagesOfEntries(read.entries), { entries: read.entries }), title: read.title };
+  }
+
+  async readEarlier(req: { cwd: string; nativeId: string; at: number | null }): Promise<ChatItem[] | null> {
+    const read = await this.readSession(req);
+    return read && historyToItems(earlierMessagesOfEntries(read.entries, req.at));
+  }
+
+  /** A session file's entries and name; null when it is not this project's or cannot be read. */
+  private async readSession(req: { cwd: string; nativeId: string }) {
     const dir = this.sessionDirFor(req.cwd, await this.resolveAgentDir());
     const meta = await sessionMetaFor(dir, req.nativeId);
     if (!meta || (meta.cwd && path.resolve(meta.cwd) !== path.resolve(req.cwd))) return null;
     const entries = await readJsonlEntries(meta.path).catch(() => null);
-    return entries === null ? null : { items: historyToItems(branchMessagesOfEntries(entries), { entries }), title: meta.name || null };
+    return entries === null ? null : { entries, title: meta.name || null };
   }
 
   protected spawnEnv(cwd: string, toolEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

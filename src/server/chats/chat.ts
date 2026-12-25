@@ -48,6 +48,7 @@ import { htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "../harness/r
 import { planFromArgs, planFromDetails } from "../harness/plans.js";
 import { mergeScript, settleScript } from "../harness/codemode.js";
 import { toolFacts } from "../../shared/output-facts.js";
+import { earlierItems } from "../harness/earlier.js";
 import { branchMessages } from "../harness/session-files.js";
 import { rememberImage } from "../image-store.js";
 import type { HarnessAdapter, HarnessEvent, HarnessUsage, LiveChat } from "../harness/types.js";
@@ -2432,9 +2433,15 @@ export class Chat implements CheckpointHost {
     });
   }
 
+  /** What this session's file holds from before the compaction the transcript starts at, never part of its turns. */
+  async earlier(): Promise<ChatItem[]> {
+    return this.nativeId ? earlierItems(this.adapter, { cwd: this.workspace.path, nativeId: this.nativeId }, this.reducer.items) : [];
+  }
+
   /** A subagent's own transcript, as display items: read from the file its harness wrote. */
   async subagentTranscript(toolId: string, runId: string): Promise<{ run: SubagentRun; items: ChatItem[] }> {
-    const tool = this.reducer.item(toolId);
+    // A call from before a compaction is read from the same place its row was.
+    const tool = this.reducer.item(toolId) ?? (await this.earlier()).find((item) => item.id === toolId);
     const run = tool?.kind === "tool" ? tool.subagents?.runs.find((r) => r.id === runId) : undefined;
     if (!tool || tool.kind !== "tool" || !run) throw new ChatError(404, "no_subagent", "No such subagent in this chat");
     const callId = toolId.replace(/^t:/, "");

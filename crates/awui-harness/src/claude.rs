@@ -1098,6 +1098,11 @@ impl Adapter for ClaudeAdapter {
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
         self.transcript_shared(cwd, native_id).map(|items| (*items).clone()).unwrap_or_default()
     }
+    fn earlier(&self, cwd: &Path, native_id: &str, at: Option<i64>) -> Vec<Value> {
+        // The transcript's own read checks that the file ran in this folder.
+        if self.transcript_shared(cwd, native_id).is_none() { return Vec::new(); }
+        session_file(cwd, native_id, &self.env).and_then(|file| crate::claude_sessions::earlier_items_file(&file, at).ok()).unwrap_or_default()
+    }
     fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> {
         let file = session_file(cwd, native_id, &self.env)?;
         // A preview just before this open already parsed the file: reuse it while the

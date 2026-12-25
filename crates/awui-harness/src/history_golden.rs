@@ -35,6 +35,22 @@ fn check(name: &str, read: impl Fn(&Value) -> Vec<Value>) {
 fn pi_history_reads_as_the_reference_reads_it() { check("pi", |input| crate::history::pi_items(input.as_str().unwrap())); }
 #[test]
 fn claude_history_reads_as_the_reference_reads_it() { check("claude", |input| crate::claude_sessions::session_items(input.as_str().unwrap())); }
+/// What a reopened chat shows, then what is read apart from before the first and the last compaction.
+fn compacted(input: &Value, first: i64, shown: fn(&std::path::Path) -> std::io::Result<Vec<Value>>, earlier: fn(&std::path::Path, Option<i64>) -> std::io::Result<Vec<Value>>) -> Vec<Value> {
+    let file = std::env::temp_dir().join(format!("awui-compacted-{}.jsonl", rand::random::<u64>()));
+    std::fs::write(&file, input.as_str().unwrap()).unwrap();
+    let rows = [shown(&file).unwrap(), earlier(&file, Some(1_790_856_000_000 + first * 1000)).unwrap(), earlier(&file, None).unwrap()].concat();
+    let _ = std::fs::remove_file(&file);
+    rows
+}
+#[test]
+fn a_compacted_pi_session_and_what_came_before_read_as_the_reference_reads_them() {
+    check("pi-compacted", |input| compacted(input, 6, crate::history::pi_items_file, |file, at| crate::history::earlier_items_file(file, at, false)));
+}
+#[test]
+fn a_compacted_claude_session_and_what_came_before_read_as_the_reference_reads_them() {
+    check("claude-compacted", |input| compacted(input, 3, crate::claude_sessions::session_items_file, crate::claude_sessions::earlier_items_file));
+}
 #[test]
 fn codex_history_reads_as_the_reference_reads_it() {
     check("codex", |input| crate::codex_transcript::items_to_chat_items(&crate::codex_transcript::rollout_items(&crate::codex_transcript::parse_rollout(input.as_str().unwrap()))));

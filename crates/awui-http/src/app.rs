@@ -1224,6 +1224,7 @@ pub fn build_app(
         .route("/api/chats/{id}/compact", post(compact_chat))
         .route("/api/chats/{id}/rewind", post(rewind_chat))
         .route("/api/chats/{id}/tools/{toolId}/agents/{runId}", get(subagent_transcript))
+        .route("/api/chats/{id}/earlier", get(earlier_conversation))
         .route("/api/chats/{id}/restart", axum::routing::post(restart_chat))
         .route("/api/chats/{id}/rotate", axum::routing::post(rotate_chat))
         .route("/api/chats/{id}/plans", get(crate::orchestration_routes::get_plan).post(crate::orchestration_routes::save_plan))
@@ -3313,7 +3314,7 @@ async fn rotate_chat(State(state): State<AppState>, axum::extract::Path(id): axu
     if !adapter.capabilities().supports_handoff { return error_response(StatusCode::BAD_REQUEST,"unsupported",&format!("{} cannot start a session from a transcript: compact instead",adapter.display_name()),None); }
     if !matches!(source.status(),awui_harness::chats::Status::Idle|awui_harness::chats::Status::Error) { return error_response(StatusCode::CONFLICT,"busy","Wait until the agent is idle",None); }
     let snapshot=source.snapshot();
-    let seed=awui_harness::handoff::to_seed(&source.items(),Some(source.title()),snapshot.get("todos").and_then(Value::as_array).cloned().unwrap_or_default(),None,None,false);
+    let seed=awui_harness::handoff::to_seed(&source.whole_items(),Some(source.title()),snapshot.get("todos").and_then(Value::as_array).cloned().unwrap_or_default(),None,None,false);
     if source.session_id().is_none() { return error_response(StatusCode::CONFLICT,"not_started","This chat has no session to carry over yet",None); }
     if seed.is_empty() { return error_response(StatusCode::BAD_REQUEST,"empty_seed","There is nothing to carry over yet",None); }
     let fresh=match state.chats().rotate(&source,adapter.as_ref()) {Ok(chat)=>chat,Err(error)=>return error_response(StatusCode::BAD_GATEWAY,"rotate_failed",&format!("{} could not start a session from this transcript: {error}",adapter.display_name()),None)};
@@ -4597,6 +4598,21 @@ async fn subagent_transcript(
         Some((run, items)) => Json(json!({ "run": run, "items": items })).into_response(),
         None => error_response(StatusCode::NOT_FOUND, "no_subagent", "No such subagent in this chat", None),
     }
+}
+
+/// The most of a chat's earlier conversation one read answers, in characters of JSON.
+const EARLIER_CHARS: usize = 4_000_000;
+
+/// `GET /api/chats/{id}/earlier`: what came before the compaction a transcript starts at, for reading only: the newest
+/// of it, up to a bound.
+async fn earlier_conversation(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") { return refusal; }
+    let chat = match chat_or_404(&state, &id) { Ok(chat) => chat, Err(response) => return response };
+    let mut items = chat.earlier();
+    let mut room = EARLIER_CHARS;
+    let from = items.iter().rposition(|item| { let size = item.to_string().len(); let over = size > room; room = room.saturating_sub(size); over }).map_or(0, |at| at + 1);
+    let items = items.split_off(from);
+    Json(json!({ "items": items, "truncated": from > 0 })).into_response()
 }
 
 /// `PATCH /api/chats/{id}/config`: what the composer may change — a permission mode mid-run, a
@@ -7653,14 +7669,18 @@ async fn perform_handoff(
     }
     if matches!(source.status(),awui_harness::chats::Status::Running|awui_harness::chats::Status::Compacting|awui_harness::chats::Status::Starting){source.abort();}
     let snapshot=source.snapshot();
-    let through=body.get("through").and_then(Value::as_u64).map(|at|at as usize);
+    // The whole conversation goes, with what the harness kept from before a compaction; a chosen turn counts from there.
+    let earlier=source.earlier();
+    let before=awui_harness::handoff::to_seed(&earlier,None,Vec::new(),None,None,false).count;
+    let items=[earlier,source.items()].concat();
+    let through=body.get("through").and_then(Value::as_u64).map(|at|at as usize+before);
     let running=matches!(source.status(),awui_harness::chats::Status::Running);
     let todos=snapshot.get("todos").and_then(Value::as_array).cloned().unwrap_or_default();
     // As it is: every turn (a record in the first message counts as whole too, since it is the only way it goes).
     let seed=if how=="copy"&&(whole||as_record){
-        awui_harness::handoff::whole_seed(&source.items(),Some(source.title()),todos,through,running,awui_harness::handoff::WHOLE_SEED_CHARS)
+        awui_harness::handoff::whole_seed(&items,Some(source.title()),todos,through,running,awui_harness::handoff::WHOLE_SEED_CHARS)
     }else{
-        awui_harness::handoff::to_seed(&source.items(),Some(source.title()),todos,through,None,running)
+        awui_harness::handoff::to_seed(&items,Some(source.title()),todos,through,None,running)
     };
     let turns=seed.count;
     if seed.is_empty()&&draft.is_none(){return error_response(StatusCode::BAD_REQUEST,"empty_handoff","There is nothing to hand off yet",None);}
@@ -7936,7 +7956,7 @@ async fn run_handoff_writer(
     writer.mark_purpose();
     if let Some(native)=writer.session_id().and_then(|id|id.strip_prefix(&format!("{}:",writer_harness)).map(str::to_string)){adapter.hide_session(&native);state.invalidate_sessions();}
     if let Some(model) = writer_model && adapter.capabilities().supports_model_selection { let _=writer.set_config(&json!({"model":model})); }
-    let writer_seed=awui_harness::handoff::to_seed(&source.items(),seed.title.clone(),seed.todos.clone(),None,Some(awui_harness::handoff::WRITER_RECENT_TURNS),false);
+    let writer_seed=awui_harness::handoff::to_seed(&source.whole_items(),seed.title.clone(),seed.todos.clone(),None,Some(awui_harness::handoff::WRITER_RECENT_TURNS),false);
     let prompt = awui_harness::handoff::writer_prompt(&writer_seed,source_name,project);
     writer.send(&prompt);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
