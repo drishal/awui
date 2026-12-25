@@ -40,8 +40,6 @@ pub struct Timeline {
     pub comparison: Option<Value>,
     pub error: Option<String>,
     pub restore: Restore,
-    /// The timing row whose hover/focus holds its start/end and slowest facts.
-    pub timing_hover: Option<usize>,
 }
 impl Timeline {
     /// A comparison belongs to the exact ordered pair, including the current-worktree end.
@@ -138,7 +136,8 @@ pub(crate) fn turn_hover(turn: &awui_view::turns::Turn) -> Option<String> {
 /// ticks sit over the tracks, then one row per step/call/run sharing the same columns (label,
 /// track, duration), the slowest call badged in words and not colour alone (`timing.css`).
 /// Rows are tab stops; the arrows step between them and Home/End jump (the web's `onKey`), and
-/// the focused or hovered row's full name shows above the axis. `prefix` keys every element, so
+/// each row's accessible name is its whole sentence, as the web's (never a line that comes with the hover: it would move
+/// the row out from under the pointer, and go, and come, every frame). `prefix` keys every element, so
 /// the timing dialog (`timing`) and the context dialog (`ctx-timing`) never share a key. A
 /// standalone dialog pads its own body 20/16; `bare` drops that padding (and the width already
 /// nets it out) when a section card supplies the inset instead.
@@ -159,10 +158,6 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
     let total = waterfall.total.max(1.0);
     let end = waterfall.rows.iter().map(|row| row.end).fold(0.0f64, f64::max);
     body = body.child(text(format!("{} from prompt to {}", awui_view::waterfall::at_label(end), if turn.live { "now" } else { "settle" })).font(theme::small()).color(t.muted));
-    if let Some(hovered) = s.timeline.timing_hover.filter(|hovered| *hovered < waterfall.rows.len()) {
-        body = body.child(row().key(format!("{prefix}-hover")).w_full().radius(8.0).fill(t.code_bg()).px(10.0).py(6.0)
-            .child(text(awui_view::waterfall::row_name(&waterfall.rows[hovered])).font(theme::small()).color(t.muted).wrap()));
-    }
     // The web's columns (`timing.css`): a 36% label, the track, a 64 px duration, 12 px gaps.
     // Rows carry no gap of their own, so the axis row mirrors the same three widths to align.
     // `width` already includes the caller's content insets. The desktop's extra
@@ -231,13 +226,7 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
         let focus_prefix = prefix.to_string();
         let mut line = if stacked { col().key(format!("{prefix}-{i}")).w_full().px(4.0).py(4.0).gap(2.0).radius(8.0) } else { rune::row().key(format!("{prefix}-{i}")).w_full().h(30.0).px(4.0).gap(12.0).center_y().radius(8.0) };
         line = line.hover(t.hover()).role("listitem").label(awui_view::waterfall::row_name(row)).focusable(true)
-            .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
-                s.timeline.timing_hover = inside.then_some(i);
-            })
-            .on_focus_change(move |s: &mut State, focused: bool, _tx: &mut rune::Tx| {
-                if focused { s.timeline.timing_hover = Some(i); }
-            })
-            .on_key(move |s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx| {
+            .on_key(move |_s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx| {
                 let next = match key.key {
                     rune::Key::Down => (i + 1).min(count - 1),
                     rune::Key::Up => i.saturating_sub(1),
@@ -245,7 +234,6 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
                     rune::Key::End => count - 1,
                     _ => return false,
                 };
-                s.timeline.timing_hover = Some(next);
                 tx.focus(format!("{focus_prefix}-{next}"), true);
                 true
             });
