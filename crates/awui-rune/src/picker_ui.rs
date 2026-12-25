@@ -1840,6 +1840,9 @@ mod tests {
         let last = (0..).map_while(|i| find(&rt, &format!("model-filter-{i}"))).last().expect("filters");
         assert!(last.rect[0] + last.rect[2] <= bar[0] + bar[2], "the last filter is whole: {:?} in {bar:?}", last.rect);
         // One press too many lands on the filter that was under the button, and does not pick it.
+        // The guard reads the real clock, and on a busy machine the frames above outlast it, so the press is made recent.
+        assert!(STEPPED.take().is_some(), "the buttons note their press");
+        STEPPED.set(Some(std::time::Instant::now()));
         rt.click(last.key.as_deref().expect("a key"));
         settle(&mut rt);
         assert_eq!(rt.state.picker.as_ref().expect("open").filter, "all");
