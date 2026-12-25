@@ -37,6 +37,7 @@ fn main() -> std::process::ExitCode {
     if args.first().is_some_and(|arg| awui_cli::is_subcommand(arg)) {
         return std::process::ExitCode::from(awui_cli::run_from_process(&args, &awui_cli::CliOptions::from_process()));
     }
+    keep_memory_small();
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -48,6 +49,22 @@ fn main() -> std::process::ExitCode {
     // A harness still being asked for its models holds a blocking thread; dropping the runtime would wait for it.
     runtime.shutdown_timeout(std::time::Duration::from_secs(1));
     std::process::ExitCode::from(code)
+}
+
+/// glibc gives every busy thread its own heap and keeps what they free, and the server's reads hop between forty
+/// blocking threads. Over a history of 3,700 sessions its peak was 527 MB with the default heaps and 244 MB with two;
+/// handing the free pages back twice a minute then lets a quiet server shrink.
+fn keep_memory_small() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: a plain setting of the process's allocator, made before any other thread exists.
+        unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
+        std::thread::spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            // SAFETY: thread-safe by its contract; it only returns pages nothing holds.
+            unsafe { libc::malloc_trim(0) };
+        });
+    }
 }
 
 async fn run() -> u8 {
