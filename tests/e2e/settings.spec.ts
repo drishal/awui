@@ -88,6 +88,7 @@ test.describe("shared look in config.yml", () => {
       await message.press("Enter");
       const card = page.getByRole("region", { name: "Usage limit reached" });
       await expect(card.getByRole("button", { name: "Wait until reset" })).toBeEnabled();
+      await expect(card.getByText(/^The limit resets in \d/)).toBeVisible();
       await card.getByRole("button", { name: "Continue with Fake B" }).click();
       await expect(page.getByRole("log").getByText("Continue the task.", { exact: true })).toBeVisible();
     } finally {

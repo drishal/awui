@@ -9,7 +9,8 @@ pub struct FallbackCard {
     pub id: String,
     pub target: String,
     pub can_wait: bool,
-    pub message: Option<String>,
+    /// When the limit resets, or that no reset is known.
+    pub message: String,
 }
 
 /// The offer on a notice, or `None` when the server made it an ordinary notice again.
@@ -20,7 +21,10 @@ pub fn card(notice: &Notice, now: f64) -> Option<FallbackCard> {
         id: notice.id.clone(),
         target: offer.target.clone(),
         can_wait,
-        message: (!can_wait).then(|| "No upcoming reset time is known.".to_string()),
+        message: match crate::limit_words::resets_in(offer.resets_at.map(|at| at as f64), now) {
+            Some(when) if can_wait => format!("The limit resets {when}."),
+            _ => "No upcoming reset time is known.".into(),
+        },
     })
 }
 
@@ -41,7 +45,8 @@ mod tests {
     fn the_wait_choice_expires_with_its_known_reset() {
         assert_eq!(card(&offer(Some(2000)), 1999.0).unwrap().can_wait, true);
         assert_eq!(card(&offer(Some(2000)), 2000.0).unwrap().can_wait, false);
-        assert_eq!(card(&offer(None), 0.0).unwrap().message.as_deref(), Some("No upcoming reset time is known."));
+        assert_eq!(card(&offer(None), 0.0).unwrap().message, "No upcoming reset time is known.");
+        assert_eq!(card(&offer(Some(7_500_000)), 0.0).unwrap().message, "The limit resets in 2h 5m.");
         assert!(card(&Notice { fallback: None, ..offer(Some(2000)) }, 0.0).is_none());
     }
 }

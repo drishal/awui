@@ -58,6 +58,7 @@ import { useLongPress } from "../gestures.js";
 import { ActionSheet, type SheetAction } from "./ActionSheet.js";
 import { LinkifiedText } from "./LinkifiedText.js";
 import { formatFullWhen, formatWhen, timingLabel, turnTiming } from "../turn-time.js";
+import { resetsIn } from "../limit-words.js";
 import { turnMarkdown as turnMarkdownOf } from "../turn-markdown.js";
 import { DiffBadge, ToolBody } from "./ToolBody.js";
 import { OutputPanel } from "./OutputPanel.js";
@@ -429,7 +430,7 @@ function FallbackCard({ id, fallback }: { id: string; fallback: NonNullable<Noti
   return (
     <section className="approval-card fallback-card" aria-label="Usage limit reached">
       <header className="approval-strip"><IconWarning size={14} /> Usage limit reached</header>
-      {!canWait ? <p className="approval-message">No upcoming reset time is known.</p> : null}
+      <p className="approval-message">{canWait ? `The limit resets ${resetsIn(fallback.resetsAt, now)}.` : "No upcoming reset time is known."}</p>
       {error ? <p className="approval-message" role="alert">{error}</p> : null}
       <div className="approval-actions">
         <button type="button" className="btn approval-deny" disabled={!canWait || busy} onClick={() => void answer("wait")}>Wait until reset</button>
