@@ -524,8 +524,8 @@ test.describe("the compact rows", () => {
     await expect(item).toBeVisible();
     await compactOn(page);
     // Both runs settle first: a settling row leaves Working for its day, 41px lower, and the hover below would
-    // then rest on whatever slid under the pointer.
-    await expect(sidebar(page).locator(".session-time.is-elapsed")).toHaveCount(0, { timeout: 15000 });
+    // then rest on whatever slid under the pointer. Only these two: another test may leave a run open for good.
+    for (const mine of [item, row(page, "a session title long enough").first()]) await expect(mine.locator(".session-time.is-elapsed")).toHaveCount(0, { timeout: 15000 });
 
     await expect.poll(async () => Math.round((await item.boundingBox())!.height), "a compact row is one 28px line").toBe(28);
     expect((await lineOf(item.locator(".session"))).content, "compact draws no divider").toBe("none");
