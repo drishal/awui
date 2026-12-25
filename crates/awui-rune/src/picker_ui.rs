@@ -285,7 +285,7 @@ pub(crate) fn tick(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         if picker.laid.get() {
             picker.middle = false;
             if picker.active == 0 { tx.scroll_to_instant("model-list", 0.0, 0.0); }
-            else { tx.scroll_center_in_instant("model-list", format!("model-opt-{}", picker.active)); }
+            else { tx.scroll_center_in_instant("model-list", line_key(picker.active)); }
         } else { tx.wake_after(std::time::Duration::ZERO); }
     }
     changed | crate::picker_pour::tick(s, now, tx)
@@ -293,9 +293,7 @@ pub(crate) fn tick(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
 
 /// How tall the list stands: what the whole catalogue needs, within the room beside the chip. A search or a filter keeps
 /// it, so the panel does not jump as rows come and go.
-fn list_height(s: &State, source: &ModelSource, show_hidden: bool, chrome: f32) -> f32 {
-    let (groups, flat, _) = sections(source, "", show_hidden);
-    let natural = groups.len() as f32 * HEAD + flat.len() as f32 * ROW + LIST_PB;
+fn list_height(s: &State, natural: f32, chrome: f32) -> f32 {
     let host = s.picker.as_ref().map_or(PickerHost::Chat, |p| p.host);
     let window_h = crate::ui::window_height();
     let beside = rune::memo::layout_with(chip_key(host), move |r| r[1].max(window_h - r[1] - r[3])).unwrap_or(window_h);
@@ -335,55 +333,30 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
     if !filters.is_empty() { sheet = sheet.child(filter_strip(t, &filters, chosen)); }
 
     let chrome = 49.0 + if current_model.is_some() || toggles { 32.0 } else { 0.0 } + if filters.is_empty() { 0.0 } else { 36.0 } + 36.0;
-    let mut list = col().key("model-list").role("listbox").label("Models").w_full().h(list_height(s, source, picker.show_hidden, chrome))
+    // The whole catalogue's height, which a search or a filter does not change.
+    let whole = |groups: &[Section], rows: usize| groups.len() as f32 * HEAD + rows as f32 * ROW + LIST_PB;
+    let natural = if filter == "all" && picker.query.text.trim().is_empty() { whole(&sections, flat.len()) }
+        else { let (groups, rows, _) = self::sections(source, "", picker.show_hidden); whole(&groups, rows.len()) };
+    let mut list = col().key("model-list").role("listbox").label("Models").w_full().h(list_height(s, natural, chrome))
         // The headings' fill must stop at the panel's own border, and their hairline stands over the list, not under them.
         .px(1.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
     let mut body = col().key("model-rows").w_full().pb(LIST_PB);
     // Where each row stands is known without asking the layout: rows and headings have one height each.
-    let mut tops = Vec::with_capacity(rows.len());
-    let mut y = 0.0;
-    if comparing { for _ in rows { tops.push(y); y += COMPARE_ROW; } }
-    else { for section in &sections { y += HEAD; for _ in &section.models { tops.push(y); y += ROW; } } }
-    if let Some(&top) = tops.get(active) {
-        body = body.child(highlight(t, picker.jump, top, if comparing { COMPARE_ROW } else { ROW }));
-    }
-    let query = picker.query.text.as_str();
+    let row_height = if comparing { COMPARE_ROW } else { ROW };
+    let lines = Lines::new(sections, comparing.then(|| compare.clone()));
+    if let Some(&top) = lines.tops.get(active) { body = body.child(highlight(t, picker.jump, top, row_height)); }
     if rows.is_empty() {
         let place = if filter == "all" { String::new() } else { format!(" in {}", filters[chosen].label) };
         let mut empty = col().key("model-empty").w_full().px(15.0).py(18.0).gap(10.0).items_start()
-            .child(text(format!("No models match “{}”{place}", query.trim())).font(theme::small()).color(t.muted).wrap_anywhere());
+            .child(text(format!("No models match “{}”{place}", picker.query.text.trim())).font(theme::small()).color(t.muted).wrap_anywhere());
         if filter != "all" {
             empty = empty.child(crate::ui::small_action(t, "model-search-all", "Search all models", crate::ui::SmallTone::Neutral, true, None)
                 .on_press(|s: &mut State| pick_filter(s, "all")));
         }
         body = body.child(empty);
-    } else if comparing {
-        let from = model_rows::same_names(&compare);
-        for (i, model) in compare.iter().enumerate() {
-            body = body.child(el().w_full().px(5.0).child(model_row(s, model, i, active, None, from.get(&model.key).map(String::as_str), false, None)));
-        }
     } else {
-        let mut counts = std::collections::HashMap::new();
-        for model in &flat { *counts.entry(&model.key).or_insert(0) += 1; }
-        let mut index = 0usize;
-        for section in &sections {
-            let from = if section.recent || section.hidden { by_provider(&section.models) } else { model_rows::same_names(&section.models) };
-            let mut group = col().key(format!("model-section-{}", section.provider)).w_full().child(group_head(&section.label, section.models.len(), t));
-            // Favourite rows drag to reorder (start_extras_ui.rs): the shown favourites in their
-            // section order, with the rows' layout boxes for the drag geometry.
-            let fav: Option<(std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>)> =
-                (section.provider == "Favorites" && section.models.len() > 1).then(|| {
-                    let flat: Vec<usize> = (index..index + section.models.len()).collect();
-                    (section.models.iter().map(|m| m.key.clone()).collect(), crate::start_extras_ui::fav_rects(&flat).into())
-                });
-            for (fav_pos, model) in section.models.iter().enumerate() {
-                let drag = fav.as_ref().map(|(keys, rects)| (fav_pos, keys.clone(), rects.clone()));
-                group = group.child(el().w_full().px(5.0).child(model_row(s, model, index, active, Some(section), from.get(&model.key).map(String::as_str), counts.get(&model.key) == Some(&1), drag)));
-                index += 1;
-            }
-            body = body.child(group);
-        }
+        body = body.child(lines.draw(active, row_height));
     }
     list = list.child(body);
     sheet = sheet.child(el().w_full().h(1.0).fill(t.hairline())).child(list);
@@ -394,6 +367,73 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
     }
     poured(s, popup, sheet)
 }
+
+/// One line of the open list: a section's heading, or a row and its place in its section.
+enum Line { Head(usize), Row { section: usize, at: usize, index: usize } }
+
+/// The open list, a line to a heading or a row. Only the lines in sight and a few beside them are built: a catalogue of
+/// 150 models, built whole, cost every frame of the pour and every step of the highlight more than a frame has.
+struct Lines {
+    /// A compare list is one section with no heading.
+    sections: Vec<Section>,
+    comparing: bool,
+    lines: Vec<Line>,
+    /// Where each row stands.
+    tops: Vec<f32>,
+    /// What tells a row from another of its name, by section.
+    from: Vec<std::collections::BTreeMap<String, String>>,
+    /// How often each model is listed: a favorite is in its own group and in its provider's.
+    counts: std::collections::HashMap<String, usize>,
+    /// The favorites' keys and boxes, when there are enough to reorder (start_extras_ui.rs).
+    favorites: Option<(std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>)>,
+}
+
+impl Lines {
+    fn new(sections: Vec<Section>, compare: Option<Vec<ModelInfo>>) -> Lines {
+        let comparing = compare.is_some();
+        let sections = compare.map_or(sections, |models| vec![Section { provider: String::new(), label: String::new(), models, hidden: false, recent: false }]);
+        let (mut lines, mut tops, mut y) = (Vec::new(), Vec::new(), 0.0);
+        let mut counts = std::collections::HashMap::new();
+        for (n, section) in sections.iter().enumerate() {
+            if !comparing { lines.push(Line::Head(n)); y += HEAD; }
+            for (at, model) in section.models.iter().enumerate() {
+                lines.push(Line::Row { section: n, at, index: tops.len() });
+                tops.push(y);
+                y += if comparing { COMPARE_ROW } else { ROW };
+                *counts.entry(model.key.clone()).or_insert(0) += 1;
+            }
+        }
+        let from = sections.iter().map(|s| if s.recent || s.hidden { by_provider(&s.models) } else { model_rows::same_names(&s.models) }).collect();
+        let favorites = sections.first().filter(|s| s.provider == "Favorites" && s.models.len() > 1)
+            .map(|s| (s.models.iter().map(|m| m.key.clone()).collect(), tops[..s.models.len()].iter().map(|top| (*top, ROW)).collect()));
+        Lines { sections, comparing, lines, tops, from, counts, favorites }
+    }
+
+    fn draw(self, active: usize, height: f32) -> El {
+        let all = std::rc::Rc::new(self);
+        let (keys, heights) = (all.clone(), all.clone());
+        let count = all.lines.len();
+        let heads: Vec<usize> = all.lines.iter().enumerate().filter_map(|(i, line)| matches!(line, Line::Head(_)).then_some(i)).collect();
+        col().key("model-lines").w_full().growth(rune::GrowthSpec { spring: rune::Spring::NONE, ..Default::default() })
+            .virtual_rows(count, height,
+                move |_: &State, i| match keys.lines[i] { Line::Head(n) => format!("model-group-{n}").into(), Line::Row { index, .. } => line_key(index).into() },
+                move |s: &State, i| match all.lines[i] {
+                    Line::Head(n) => group_head(&all.sections[n].label, all.sections[n].models.len(), &s.theme),
+                    Line::Row { section: n, at, index } => {
+                        let section = &all.sections[n];
+                        let model = &section.models[at];
+                        let drag = all.favorites.as_ref().filter(|_| n == 0).map(|(keys, rects)| (at, keys.clone(), rects.clone()));
+                        el().w_full().px(5.0).child(model_row(s, model, index, active, (!all.comparing).then_some(section), all.from[n].get(&model.key).map(String::as_str), all.counts.get(&model.key) == Some(&1), drag).position_in_set(index + 1, all.tops.len()))
+                    }
+                })
+            .virtual_row_heights(move |_: &State, i| match heights.lines[i] { Line::Head(_) => HEAD, Line::Row { .. } => height })
+            .virtual_sticky_headers(heads)
+            .virtual_overscan(0.5, 0.25)
+    }
+}
+
+/// The line that holds a row, which the list can be scrolled to before it is built.
+fn line_key(index: usize) -> String { format!("model-line-{index}") }
 
 /// The panel around its words: at rest one face, and while it pours a bare surface behind words cut to it (picker_pour.rs).
 fn poured(s: &State, popup: El, sheet: El) -> El {
@@ -657,7 +697,7 @@ fn focus_strip(s: &mut State, tx: &mut rune::Tx) -> bool {
 fn follow(s: &State, tx: &mut rune::Tx) {
     let Some(picker) = &s.picker else { return };
     if picker.active == 0 { tx.scroll_to_y("model-list", 0.0); }
-    else { tx.scroll_into_view_in("model-list", format!("model-opt-{}", picker.active)); }
+    else { tx.scroll_into_view_in("model-list", line_key(picker.active)); }
 }
 
 /// The one highlight: it glides from row to row, and arrives in place when it has far to go (a new `jump` is a new face).
@@ -751,7 +791,6 @@ fn by_provider(models: &[ModelInfo]) -> std::collections::BTreeMap<String, Strin
 fn group_head(label: &str, count: usize, t: &Theme) -> El {
     let style = |weight: f32| TextStyle::new(12.0, weight).lh(16.0);
     row()
-        .key(format!("model-group-{label}"))
         .w_full()
         .h(HEAD)
         .px(15.0)
@@ -1411,6 +1450,27 @@ pub fn scene_model_many(s: &mut State) {
     s.open_model_picker("");
 }
 
+/// 153 models, as a person with several providers has.
+#[cfg(test)]
+fn huge(one: &ModelInfo) -> Vec<ModelInfo> {
+    [("opencode-go", 13), ("commandcode", 119), ("local2", 1), ("openai", 9), ("google", 7)].into_iter().flat_map(|(provider, count)| {
+        (0..count).map(move |n| ModelInfo { key: format!("{provider}/model-{n}"), provider: provider.into(), id: format!("model-{n}"), name: format!("Model {n} {provider}"), ..one.clone() })
+    }).collect()
+}
+#[cfg(test)]
+fn scene_model_huge(s: &mut State) {
+    scene_model_picker(s);
+    let one = s.start.catalog.models[0].clone();
+    s.start.catalog.models.extend(huge(&one));
+}
+#[cfg(test)]
+fn scene_model_huge_chat(s: &mut State) {
+    scene_model_chat(s);
+    let one = s.start.catalog.models[0].clone();
+    let more = huge(&one).into_iter().map(|m| serde_json::to_value(m).unwrap());
+    s.session.as_mut().unwrap().value["config"]["models"].as_array_mut().unwrap().extend(more);
+}
+
 /// `model-picker-search`: a typed query ranks across providers; the current line stays visible.
 pub fn scene_model_search(s: &mut State) {
     scene_model_picker(s);
@@ -1653,6 +1713,28 @@ mod tests {
         assert!(s.start.menu.is_none());
     }
 
+    /// Frame times with a big catalogue, headless: `cargo test --profile fast picker_frame_times -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing, not a check"]
+    fn picker_frame_times() {
+        for (chip, scene) in [("start-model", scene_model_huge as fn(&mut State)), ("model-chip", scene_model_huge_chat)] {
+            let mut rt = shut_picker(scene);
+            for _ in 0..90 { rt.frame(1.0 / 60.0); }
+            let time = |rt: &mut rune::Runtime<State>, what: &str, each: &mut dyn FnMut(&mut rune::Runtime<State>, usize)| {
+                let mut ms: Vec<f64> = (0..36).map(|i| { let at = std::time::Instant::now(); each(rt, i); rt.frame(1.0 / 60.0); at.elapsed().as_secs_f64() * 1000.0 }).collect();
+                let first = ms[0];
+                ms.sort_by(f64::total_cmp);
+                println!("{chip:>11} {what:<18} first {first:6.2}  p50 {:6.2}  max {:6.2} ms", ms[18], ms[35]);
+            };
+            time(&mut rt, "opening", &mut |rt, i| if i == 0 { rt.click(chip); });
+            for _ in 0..60 { rt.frame(1.0 / 60.0); }
+            time(&mut rt, "arrow up", &mut |rt, _| { rt.key(rune::Key::Up.into()); });
+            let list = rt.presented("model-list").unwrap().0;
+            time(&mut rt, "pointer over rows", &mut |rt, i| { rt.pointer_move(list[0] + 120.0, list[1] + 40.0 + (i as f32 * 41.0) % 300.0); });
+            time(&mut rt, "typing", &mut |rt, i| if i < 8 { rt.key(rune::Key::Text("model 12"[i..=i].into()).into()); });
+        }
+    }
+
     /// The scene with its picker shut again, on its first frames.
     fn shut_picker(scene: fn(&mut State)) -> rune::Runtime<State> {
         let mut s = State::new();
@@ -1662,6 +1744,33 @@ mod tests {
         rt.poll = Some(crate::poll);
         for _ in 0..4 { rt.frame(1.0 / 60.0); }
         rt
+    }
+
+    #[test]
+    fn a_big_catalogue_builds_only_the_rows_in_sight_and_reaches_all_of_them() {
+        let mut rt = shut_picker(scene_model_huge);
+        rt.click("start-model");
+        let built = |rt: &rune::Runtime<State>| rt.elements().iter().filter(|e| e.role == "option").count();
+        // While it pours too: that is when every frame builds the list again.
+        for _ in 0..70 { rt.frame(1.0 / 60.0); assert!(built(&rt) < 40, "{} rows built", built(&rt)); }
+        let rows = open_rows(&rt.state).len();
+        assert!(rows > 150);
+        let in_sight = |rt: &rune::Runtime<State>| {
+            let active = rt.state.picker.as_ref().unwrap().active;
+            let (list, row) = (rt.presented("model-list").unwrap().0, rt.presented(&format!("model-opt-{active}")).unwrap_or_else(|| panic!("row {active} is not built")).0);
+            // Clear of the heading that stays at the top.
+            assert!(row[1] >= list[1] + HEAD - 1.0 && row[1] + row[3] <= list[1] + list[3] + 1.0, "row {active} at {row:?} in {list:?}");
+            let face = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("model-face-")) && !e.exiting).unwrap().rect;
+            assert!((face[1] - rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("model-opt-{active}"))).unwrap().rect[1]).abs() < 1.0, "the highlight is on row {active}");
+        };
+        let settle = |rt: &mut rune::Runtime<State>| { rt.settle_all(); rt.frame(0.0); };
+        in_sight(&rt);
+        for (key, end) in [(rune::Key::PageUp, 0), (rune::Key::PageDown, rows - 1)] {
+            for _ in 0..rows / 8 + 1 { rt.key(key.clone().into()); rt.frame(1.0 / 60.0); }
+            assert_eq!(rt.state.picker.as_ref().unwrap().active, end);
+            settle(&mut rt);
+            in_sight(&rt);
+        }
     }
 
     #[test]
