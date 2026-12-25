@@ -658,7 +658,6 @@ impl Adapter for DshAdapter {
     fn history(&self, cwd: &Path, id: &str) -> Vec<Value> { self.transcript_shared(cwd, id).map(|items| (*items).clone()).unwrap_or_default() }
     fn transcript_shared(&self, cwd: &Path, id: &str) -> Option<std::sync::Arc<Vec<Value>>> { parsed_session(&self.agent(), cwd, id).map(|parsed| parsed.items.clone()) }
     fn stored_title(&self, cwd: &Path, id: &str) -> Option<String> { parsed_session(&self.agent(), cwd, id)?.title.clone() }
-    fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent_sessions(roots,limit) }
     fn native_usage(&self, cwd: &Path, id: &str) -> Vec<UsageEntry> {
         parsed_session(&self.agent(), cwd, id).map(|parsed| (*parsed.entries).clone()).unwrap_or_default().into_iter().map(|entry|UsageEntry {
             at:entry.get("at").and_then(Value::as_i64).unwrap_or(0),

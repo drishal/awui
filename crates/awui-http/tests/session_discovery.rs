@@ -11,7 +11,7 @@ use awui_core::config::{load_config, Env};
 use awui_core::saved_prompts::SavedPrompts;
 use awui_core::workspaces::{WorkspaceInfo, Workspaces};
 use awui_harness::chats::Chats;
-use awui_harness::types::{Adapter, Capabilities, HarnessEvent, LiveChat, OpenChat, SessionRow};
+use awui_harness::types::{Adapter, Capabilities, HarnessEvent, LiveChat, OpenChat, SessionRow, UsageEntry};
 use awui_http::boards::{MemberRecord, NativeSessionRef};
 use awui_http::app::{build_app, AppOptions, AppState, Trusted};
 use awui_http::assets::WebAssets;
@@ -86,6 +86,11 @@ impl Adapter for ProbeAdapter {
             return Vec::new();
         }
         self.transcripts.get(native_id).cloned().unwrap_or_default()
+    }
+    /// One call of 100 tokens per session with a transcript, made when the session was last worked in.
+    fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<UsageEntry> {
+        let row = self.rows.iter().find(|row| row.native_id == native_id && row.cwd.as_deref() == Some(cwd.to_string_lossy().as_ref()));
+        row.filter(|_| self.transcripts.contains_key(native_id)).map(|row| UsageEntry { at: row.updated_at.unwrap(), model: Some("probe/one".into()), input: 100, ..Default::default() }).into_iter().collect()
     }
     fn open(&self, resume: Option<&str>, _cwd: &Path, _options: OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let native = resume.unwrap_or(self.live_native).to_string();
@@ -737,4 +742,22 @@ async fn an_edited_harness_session_file_is_read_again() {
     let (status, preview) = body(router.clone().oneshot(request(&format!("/api/sessions/preview?harnessId=pi&workspaceId={workspace}&sessionId=pi:native-edit"))).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
     assert_eq!(preview["prompt"], "secondword prompt with a longer line so the size also differs");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_counts_every_listed_sessions_calls_and_no_hidden_one() {
+    let app = fixture_with(true).await;
+    let (status, report) = body(app.router.clone().oneshot(request("/api/usage?days=7&tz=0")).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["totals"]["input"], 400, "three probe sessions and the ACP one: {report}");
+    assert_eq!((&report["scanned"], &report["total"], &report["truncated"]), (&json!(4), &json!(4), &json!(false)));
+    assert_eq!(report["byHarness"][0], json!({ "harnessId": "probe", "sessions": 3, "totals": report["byHarness"][0]["totals"] }));
+    let top = report["top"].as_array().unwrap();
+    assert!(top.iter().all(|row| row["session"]["updatedAt"].as_str().is_some_and(|at| at.ends_with('Z'))), "{report}");
+    assert!(top.iter().any(|row| row["session"]["id"] == "probe:probe-s1" && row["session"]["title"] == "Native report"), "{report}");
+    assert!(!report.to_string().contains("probe-hidden") && !report.to_string().contains("probe-outside"), "{report}");
+    for bad in ["days=0", "days=366", "days=x", "tz=900"] {
+        let (status, _) = body(app.router.clone().oneshot(request(&format!("/api/usage?{bad}"))).await.unwrap()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
 }

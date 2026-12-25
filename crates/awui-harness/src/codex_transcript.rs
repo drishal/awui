@@ -461,22 +461,6 @@ pub fn numeric_dirs(dir: &Path, digits: usize) -> Vec<String> {
     entries
 }
 
-pub fn numeric_paths(sessions_dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for year in numeric_dirs(sessions_dir, 4) {
-        for month in numeric_dirs(&sessions_dir.join(&year), 2) {
-            for day in numeric_dirs(&sessions_dir.join(&year).join(&month), 2) {
-                let dir = sessions_dir.join(&year).join(&month).join(&day);
-                let Ok(entries) = std::fs::read_dir(dir) else { continue };
-                for entry in entries.flatten() {
-                    if entry.path().extension().and_then(|extension| extension.to_str()) == Some("jsonl") { out.push(entry.path()) }
-                }
-            }
-        }
-    }
-    out
-}
-
 fn names(dir: &Path, digits: usize) -> Vec<String> {
     std::fs::read_dir(dir).ok().into_iter().flatten().flatten().filter_map(|entry| {
         let name = entry.file_name().into_string().ok()?;
@@ -503,23 +487,10 @@ pub fn read_rollout_text(file: &Path) -> Option<String> {
     Some(format!("{head}\n{tail}"))
 }
 
-/// Read only one native file's ownership and id, without requiring a harness CLI to discover it.
-pub fn read_rollout_metadata(file: &Path) -> Option<RolloutMeta> {
-    let name = file.file_name().and_then(|name| name.to_str())?;
-    let suffix = name.strip_suffix(".jsonl")?;
-    if !suffix.contains('-') { return None }
-    let meta = rollout_meta(&parse_rollout(&read_rollout_text(file)?))?;
-    if !name.contains(&meta.id) { return None }
-    (!meta.id.is_empty() && meta.id.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-')).then_some(meta)
-}
-
-/// One cached rollout parse: its metadata, items and usage, parsed once per file stamp and
-/// project folder. The item list is shared so a usage and a history read of the same rollout
-/// do not each re-read and re-clone it.
+/// One cached rollout parse: its metadata and items, parsed once per file stamp and project folder.
 struct CachedRollout {
     meta: RolloutMeta,
     items: std::sync::Arc<Vec<Value>>,
-    usage: std::sync::Arc<Vec<UsageEntry>>,
 }
 
 fn rollout_cache() -> &'static crate::file_cache::VersionedCache<CachedRollout> {
@@ -530,9 +501,9 @@ fn rollout_cache() -> &'static crate::file_cache::VersionedCache<CachedRollout> 
 fn cached_rollout(file: &Path, cwd: &Path) -> Option<std::sync::Arc<CachedRollout>> {
     let tag = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().to_string();
     crate::file_cache::cached(rollout_cache(), file, &tag, || {
-        let (meta, items, usage) = read_rollout(file, cwd)?;
-        let weight = crate::file_cache::Weight::of_items(&items, usage.len() * 128);
-        Some((CachedRollout { meta, items: std::sync::Arc::new(items), usage: std::sync::Arc::new(usage) }, weight))
+        let (meta, items, _) = read_rollout(file, cwd)?;
+        let weight = crate::file_cache::Weight::of_items(&items, 0);
+        Some((CachedRollout { meta, items: std::sync::Arc::new(items) }, weight))
     })
 }
 
@@ -541,9 +512,14 @@ pub fn cached_rollout_items(file: &Path, cwd: &Path) -> Option<std::sync::Arc<Ve
     cached_rollout(file, cwd).map(|cached| cached.items.clone())
 }
 
-/// The rollout's usage calls from the shared bounded cache.
+/// The rollout's usage calls, kept with every other harness's: a report reads far more sessions than the
+/// parsed rollouts above have room for.
 pub fn cached_rollout_usage(file: &Path, cwd: &Path) -> Option<std::sync::Arc<Vec<UsageEntry>>> {
-    cached_rollout(file, cwd).map(|cached| cached.usage.clone())
+    crate::file_cache::cached(crate::file_cache::usage(), file, &cwd.to_string_lossy(), || {
+        let (_, _, usage) = read_rollout(file, cwd)?;
+        let bytes = usage.len() * 128;
+        Some((usage, bytes))
+    })
 }
 
 /// The rollout's metadata from the shared bounded cache (checks the project folder like a read).

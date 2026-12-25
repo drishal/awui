@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use awui_core::usage_report::{Coverage, SessionCalls, UsageEntry};
 use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -38,6 +39,11 @@ use crate::routines::RoutineRuns;
 /// The newest sessions of each harness the sidebar sees across projects (the reference's
 /// `RECENT_SESSIONS_PER_HARNESS`).
 const RECENT_SESSIONS_PER_HARNESS: usize = 200;
+/// How many the usage report adds up per harness: a month of work is often more than the sidebar lists.
+const USAGE_SESSIONS_PER_HARNESS: usize = 1000;
+/// The report's reads: this many at once, and none begun after this long.
+const USAGE_READERS: usize = 6;
+const USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
 /// Hits a search shows per session; the rest are counted in `more`.
 const HITS_SHOWN: usize = 3;
 /// A search's wall clock, matching `ChatSearcher`'s budget.
@@ -251,7 +257,10 @@ impl SessionRowView {
 /// Build one coherent list: each available harness's newest saved sessions across projects,
 /// then this process's ordinary live chats. Native rows outside the configured roots and
 /// hidden/internal sessions never enter it; a live chat's row wins over its saved copy.
-async fn roster(state: &AppState) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
+///
+/// `for_usage` lists as many sessions as the report reads, a routine's own runs among them: their
+/// tokens were spent, though the session is not the user's chat.
+async fn roster(state: &AppState, for_usage: bool) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
     let hidden = HiddenRules::load(state);
     let mut projects: Vec<WorkspaceInfo> = Vec::new();
     let mut rows: Vec<SessionRowView> = Vec::new();
@@ -270,7 +279,7 @@ async fn roster(state: &AppState) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
     for adapter in adapters {
         let roots = roots.clone();
         listings.spawn_blocking(move || {
-            let rows = adapter.recent_sessions(&roots, RECENT_SESSIONS_PER_HARNESS);
+            let rows = adapter.recent_sessions(&roots, if for_usage { USAGE_SESSIONS_PER_HARNESS } else { RECENT_SESSIONS_PER_HARNESS });
             (adapter, rows)
         });
     }
@@ -283,8 +292,10 @@ async fn roster(state: &AppState) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
             if seen.contains(&id) {
                 continue;
             }
-            if hidden.kind(state, adapter.as_ref(), &harness_id, &session.native_id).is_some() {
-                continue;
+            match hidden.kind(state, adapter.as_ref(), &harness_id, &session.native_id) {
+                Some(HiddenKind::Routine) if for_usage => {}
+                Some(_) => continue,
+                None => {}
             }
             let Some(cwd) = session.cwd.as_deref() else { continue };
             let Some(workspace) = workspace_for(state, &mut workspaces, cwd).await else { continue };
@@ -360,10 +371,10 @@ async fn roster(state: &AppState) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
             workspace_id: chat.workspace.id.clone(),
             workspace_name: chat.workspace.name.clone(),
             display_name,
+            cwd: chat.workspace.path.clone(),
             live: Some(chat),
             unreadable: false,
             adapter,
-            cwd: String::new(),
             native_id,
         });
     }
@@ -451,6 +462,57 @@ struct HeldTexts {
     texts: HashMap<String, SearchText>,
     bytes: usize,
     next: u64,
+}
+
+/// Every listed session's model calls for the usage report, read from the harnesses' own files. A
+/// session last active before `since` made none in the range and is not read; an open chat whose
+/// harness kept no file yet counts by its own running total.
+pub(crate) async fn usage_calls(state: &AppState, since: i64) -> (Vec<WorkspaceInfo>, Vec<SessionCalls>, Coverage) {
+    let (projects, mut rows) = roster(state, true).await;
+    rows.retain(|row| awui_harness::claude_sessions::timestamp_ms(&row.value["updatedAt"]).is_none_or(|at| at >= since));
+    let rows = Arc::new(rows);
+    let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let started = Instant::now();
+    let mut readers = tokio::task::JoinSet::new();
+    for _ in 0..USAGE_READERS.min(rows.len()) {
+        let (rows, next) = (rows.clone(), next.clone());
+        readers.spawn_blocking(move || {
+            let mut read = Vec::new();
+            while started.elapsed() < USAGE_BUDGET {
+                let Some(row) = rows.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) else { break };
+                read.push(SessionCalls { session_id: row.id.clone(), session: row.value.clone(), harness_id: row.harness_id.clone(), entries: calls_of(row) });
+            }
+            read
+        });
+    }
+    let mut calls = Vec::with_capacity(rows.len());
+    while let Some(read) = readers.join_next().await {
+        calls.extend(read.unwrap_or_default());
+    }
+    let coverage = Coverage { scanned: calls.len(), total: rows.len(), truncated: calls.len() < rows.len() };
+    calls.retain(|session| !session.entries.is_empty());
+    (projects, calls, coverage)
+}
+
+fn calls_of(row: &SessionRowView) -> Vec<UsageEntry> {
+    let saved = match &row.adapter {
+        Some(adapter) if !row.native_id.is_empty() => adapter.native_usage(Path::new(&row.cwd), &row.native_id),
+        _ => Vec::new(),
+    };
+    if !saved.is_empty() {
+        return saved.into_iter().map(|call| UsageEntry { at: call.at, input: call.input, cached_input: call.cached_input, cache_write: call.cache_write, output: call.output, cost: call.cost, model: call.model }).collect();
+    }
+    let Some(meta) = row.live.as_ref().and_then(|chat| chat.usage_meta()) else { return Vec::new() };
+    let count = |key: &str| meta["usage"][key].as_i64().unwrap_or(0);
+    vec![UsageEntry {
+        at: meta["talkedAt"].as_i64().unwrap_or(0),
+        input: count("input"),
+        cached_input: count("cachedInput"),
+        cache_write: count("cacheWrite"),
+        output: count("output"),
+        cost: meta["usage"]["cost"].as_f64(),
+        model: meta["model"].as_str().map(str::to_string),
+    }]
 }
 
 #[derive(Clone)]
@@ -712,7 +774,7 @@ pub async fn sessions_search(State(state): State<AppState>, req: Request) -> Res
         }
         other => other,
     };
-    let (projects, rows) = roster(&state).await;
+    let (projects, rows) = roster(&state, false).await;
     let targets: Vec<SessionRowView> = rows
         .into_iter()
         .filter(|row| harness.as_deref().is_none_or(|harness| row.harness_id == harness))
@@ -759,7 +821,7 @@ pub async fn sessions_browse(State(state): State<AppState>, req: Request) -> Res
         Some(value @ ("all" | "today" | "week" | "month" | "older")) => Some(value.to_string()),
         Some(_) => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "age: must be all, today, week, month or older", None),
     };
-    let (projects, rows) = roster(&state).await;
+    let (projects, rows) = roster(&state, false).await;
     let now = now_ms();
     let today = local_midnight_ms();
     let targets: Vec<SessionRowView> = rows

@@ -183,7 +183,7 @@ pub struct NativeSession {
 }
 
 /// One model call in a harness's own transcript, without starting that harness.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct UsageEntry {
     pub at: i64,
     pub model: Option<String>,
@@ -485,8 +485,6 @@ pub trait Adapter: Send + Sync {
     fn resume_command(&self, _cwd: &std::path::Path, _native_id: &str) -> Option<Vec<String>> {
         None
     }
-    /// Sessions this harness reads for usage. No native reader means no extra sessions or probes.
-    fn native_usage_sessions(&self, _roots: &[std::path::PathBuf], _limit: usize) -> Vec<SessionRow> { Vec::new() }
     /// The calls a harness's own session store recorded (the reference's readUsage).
     fn native_usage(&self, _cwd: &std::path::Path, _native_id: &str) -> Vec<UsageEntry> {
         Vec::new()

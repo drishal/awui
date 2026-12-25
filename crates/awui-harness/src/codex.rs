@@ -808,30 +808,6 @@ fn thread_date(thread: &Value) -> Option<i64> {
     ["recencyAt", "updatedAt", "createdAt"].iter().find_map(|key| thread.get(*key).and_then(Value::as_i64).filter(|at| *at > 0)).map(|at| at * 1000)
 }
 
-fn native_rollout_rows(sessions_dir: &Path, limit: usize) -> Vec<SessionRow> {
-    let mut rows = crate::codex_transcript::numeric_paths(sessions_dir).into_iter().filter_map(|file| {
-        let stamp = file.metadata().and_then(|metadata| metadata.modified()).ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map(|time| time.as_millis() as i64);
-        let meta = crate::codex_transcript::read_rollout_metadata(&file)?;
-        Some((stamp, meta, file))
-    }).collect::<Vec<_>>();
-    rows.sort_by(|(stamp, _, _), (other, _, _)| other.cmp(stamp));
-    rows.truncate(limit);
-    rows.into_iter().map(|(stamp, meta, file)| {
-        let title = first_prompt_title(&file).unwrap_or_else(|| "Codex session".to_string());
-        SessionRow { native_id: meta.id, title, cwd: meta.cwd.map(|path| path.to_string_lossy().to_string()), updated_at: stamp.or(meta.at) }
-    }).collect()
-}
-
-fn first_prompt_title(path: &Path) -> Option<String> {
-    let text = crate::codex_transcript::read_rollout_text(path)?;
-    let items = crate::codex_transcript::items_to_chat_items(&crate::codex_transcript::rollout_items(&crate::codex_transcript::parse_rollout(&text)));
-    items.iter().find_map(|item| {
-        if item.get("kind").and_then(Value::as_str) != Some("user") { return None }
-        let title = one_line(item.get("text").and_then(Value::as_str).unwrap_or(""));
-        (!title.is_empty()).then_some(title)
-    })
-}
-
 pub struct CodexAdapter {
     pub id: String,
     pub display_name: String,
@@ -1252,13 +1228,6 @@ impl Adapter for CodexAdapter {
     fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> {
         let file = self.session_file(native_id)?;
         crate::codex_transcript::cached_rollout_items(&file, cwd)
-    }
-    fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
-        let mut rows = native_rollout_rows(&self.agent_home().join("sessions"), limit);
-        if !roots.is_empty() { rows.retain(|row| row.cwd.as_ref().is_some_and(|cwd| roots.iter().any(|root| Path::new(cwd).starts_with(root)))) }
-        // Ordinary rollouts contain prompts and need no metadata child for a usage report.
-        if rows.iter().any(|row| row.title != "Codex session") { rows.truncate(limit); return rows }
-        if rows.is_empty() { self.recent_sessions(roots, limit) } else { rows.truncate(limit); rows }
     }
     fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
         self.session_file(native_id).and_then(|file| crate::codex_transcript::cached_rollout_usage(&file, cwd)).map(|usage| (*usage).clone()).unwrap_or_default()

@@ -1136,14 +1136,12 @@ impl Adapter for ClaudeAdapter {
         let tag = cwd.to_string_lossy().to_string();
         if let Some(hit) = crate::file_cache::usage_get(&file, &tag) { return (*hit).clone(); }
         let before = crate::transcript_cache::stamp(&file);
-        let entries = crate::claude_sessions::read_entries(&file);
-        let Some(meta) = crate::claude_sessions::entries_meta(&entries, native_id) else { return Vec::new() };
+        let Some((meta, usage)) = crate::claude_sessions::usage_of_file(&file, native_id) else { return Vec::new() };
         if let Some(ran) = meta.cwd
             && std::path::absolute(&ran).ok() != std::path::absolute(cwd).ok()
         {
             return Vec::new();
         }
-        let usage = crate::claude_sessions::usage_of_entries(&entries);
         if let Some(before) = before {
             let bytes = usage.len() * 128;
             crate::file_cache::usage_put(&file, &tag, before, bytes, std::sync::Arc::new(usage.clone()));
