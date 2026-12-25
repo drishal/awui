@@ -67,7 +67,7 @@ fn the_first_replay_answers_its_queries_and_a_reconnect_does_not() {
     assert!(term.replay_muted, "the reconnect's replay threw its answers away");
     assert!(term.flushed_replay_answers, "startup replies were queued after replay consumed EOF in order");
     let grid = term.grid.as_ref().expect("the final grid");
-    let text: String = grid.cells.iter().map(|c| c.ch.as_str()).collect();
+    let text: String = grid.lines.iter().flat_map(|line| &line.cells).map(|c| c.ch.as_str()).collect();
     // The screen started over at the reconnect: the replay text appears once, not twice.
     assert_eq!(text.matches("beforeagain").count(), 1, "{text:?}");
     // Replay's observable lifecycle is done. Explicit close/DELETE is covered by the ordinary
@@ -142,4 +142,38 @@ fn output_keeps_a_selection_and_a_scroll_keeps_it() {
     assert!(term.selection.is_some(), "a scroll keeps it too");
     assert!(term.selection_text().is_some());
     client.terminal_close("project", "term").unwrap();
+}
+
+#[test]
+fn ctrl_click_opens_the_link_under_the_pointer_and_a_plain_click_does_not() {
+    let mut s = crate::State::new();
+    s.open_terminal();
+    s.term.show_styles();
+    s.term.link = None;
+    let pitch = s.term.pitch;
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    let grid = rt.elements().into_iter().find(|e| e.path.ends_with("term-grid")).expect("the grid is drawn").rect;
+    // The fixture's last line: "open http://localhost:5173/docs, or run 42", the last two words a link of the program's own.
+    let at = |col: f32| (grid[0] + (col + 0.5) * pitch.w, grid[1] + 17.5 * pitch.h);
+    let click = |rt: &mut rune::Runtime<crate::State>, (x, y): (f32, f32)| {
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    };
+    let (x, y) = at(8.0);
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|text| text.contains("http://localhost:5173/docs"))), "the header says where it goes");
+    click(&mut rt, at(8.0));
+    assert!(rt.take_url_requests().is_empty(), "a plain click selects, it never opens");
+    rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods { cmd: true, ctrl: true, ..Default::default() }));
+    click(&mut rt, at(8.0));
+    assert_eq!(rt.take_url_requests(), ["http://localhost:5173/docs"], "without the comma after it");
+    click(&mut rt, at(38.0));
+    assert_eq!(rt.take_url_requests(), ["https://example.com/ci/42"]);
+    click(&mut rt, at(1.0));
+    assert!(rt.take_url_requests().is_empty(), "words are not links");
 }

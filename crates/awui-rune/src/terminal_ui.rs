@@ -1,6 +1,6 @@
 //! The terminal pane (`TerminalPanel.tsx`, `terminal.css`): a project shell in the work slot beside the chat. The head names the
-//! shell and its size; under it the screen is the VT core's grid drawn as runs of cells, one text element per stretch of
-//! identical style, each placed on a fixed cell pitch so a proportional fallback can never push a column out of line.
+//! shell and its size; under it the screen is the VT core's grid, drawn by `term_paint` as one Rune grid element on a fixed cell
+//! pitch. Ctrl+click opens the link under the pointer (`term::link`).
 //!
 //! The screen is theme-neutral (`term::screen`): a cell with no colour of its own takes the scheme's text on the pane's face,
 //! so the shell follows light and dark and any base16 scheme. `bytes_for` uses Ghostty with its legacy fallback; the pane owns focus while open,
@@ -11,7 +11,8 @@ use libghostty_vt::mouse;
 use rune::{Color, Drag, El, Key, KeyEvent, Phase, TextEdit, TextStyle, WheelEvent, WheelHandler, col, el, row, text};
 use rune_kit::{ButtonVariant, TextInput};
 
-use crate::term::screen::{Cell, Grid, Rgb, Screen, selected_text, word_bounds};
+use crate::term::link::Link;
+use crate::term::screen::{CursorStyle, Grid, Screen, selected_text, word_bounds};
 use crate::term::transport::{TermEvent, TermHandle};
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icon_button, icons};
@@ -162,6 +163,10 @@ pub struct TermState {
     pub opening: bool,
     /// A drag's selection in viewport cells (row, col), its anchor first; dropped when the screen moves under it.
     pub selection: Option<((u16, u16), (u16, u16))>,
+    /// The link under the pointer, underlined while it is there; dropped when the screen changes under it.
+    pub link: Option<Link>,
+    /// The rows as last drawn, kept by the view so an unchanged one is not shaped again.
+    pub rows: std::cell::RefCell<crate::term_paint::RowCache>,
     /// The viewport shows history, not the live screen.
     pub scrolled_back: bool,
     /// Wheel travel not yet worth a whole row.
@@ -228,6 +233,8 @@ impl Default for TermState {
             pty_pending: None,
             opening: false,
             selection: None,
+            link: None,
+            rows: Default::default(),
             scrolled_back: false,
             wheel_rest: 0.0,
             click: None,
@@ -332,6 +339,7 @@ impl TermState {
             // range a person is still dragging (the web's engine keeps it in absolute cells). Typing and a
             // changed grid size still end it.
             self.grid = Some(screen.snapshot());
+            self.link = None;
         }
         if self.exited.is_some() {
             // The shell ended itself: the pane closes over this flag (poll), and the handle
@@ -349,6 +357,18 @@ impl TermState {
         screen.scroll(rows);
         self.scrolled_back = screen.scrolled_back();
         self.grid = Some(screen.snapshot());
+        self.link = None;
+    }
+
+    /// The link the pointer is on, unless the program reads the mouse itself (Shift keeps the pointer the pane's own).
+    fn link_under(&self, x: f32, y: f32, shift: bool) -> Option<Link> {
+        let (screen, grid) = (self.screen.as_ref()?, self.grid.as_ref()?);
+        let (col, row) = ((x / self.pitch.w).floor(), (y / self.pitch.h).floor());
+        let inside = col >= 0.0 && row >= 0.0 && col < f32::from(grid.cols) && row < f32::from(grid.rows);
+        if !inside || (screen.takes_mouse() && !shift) {
+            return None;
+        }
+        screen.link_at(grid, row as u16, col as u16)
     }
 
     /// Back to the live screen, as any key sent to the shell does.
@@ -359,6 +379,7 @@ impl TermState {
         if let Some(screen) = self.screen.as_mut() {
             screen.scroll_to_bottom();
             self.grid = Some(screen.snapshot());
+            self.link = None;
         }
         self.scrolled_back = false;
     }
@@ -403,6 +424,7 @@ impl TermState {
         if let Some(screen) = self.screen.as_mut() {
             if screen.size() != (cols, rows) && screen.resize(cols, rows).is_ok() {
                 self.grid = Some(screen.snapshot());
+                self.link = None;
                 changed = true;
             }
         }
@@ -631,96 +653,55 @@ pub fn sample(cols: u16, rows: u16) -> (Screen, Grid) {
     (screen, grid)
 }
 
-fn rgb(c: Rgb) -> Color {
-    theme::hex_color(&format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b))
-}
-
-/// The ink and the wash behind one cell: its own colours, swapped when inverse, else the scheme's.
-fn colours(t: &Theme, cell: &Cell) -> (Color, Option<Color>) {
-    let (fg, bg) = (cell.fg.map(rgb), cell.bg.map(rgb));
-    if cell.inverse {
-        (bg.unwrap_or(t.surface), Some(fg.unwrap_or(t.text)))
-    } else {
-        (fg.unwrap_or(t.text), bg)
+impl TermState {
+    /// A still of everything the painter draws beyond plain text, with the pointer on a link (the `terminal-styles` scene).
+    pub fn show_styles(&mut self) {
+        let Some(screen) = self.screen.as_mut() else { return };
+        screen.feed(
+            "\x1b[2J\x1b[Hname\tsize\tkind\r\nsrc\t4.0K\tfolder\r\n\r\n\
+             \x1b[1mbold\x1b[0m \x1b[2mfaint\x1b[0m \x1b[3mitalic\x1b[0m \x1b[9mstruck\x1b[0m \x1b[53moverline\x1b[0m \x1b[7minverse\x1b[0m \x1b[2;7mboth\x1b[0m [\x1b[8mhidden\x1b[0m]\r\n\
+             \x1b[4msingle\x1b[0m \x1b[4:2mdouble\x1b[0m \x1b[4:3;58;2;230;80;80mcurly red\x1b[0m \x1b[4:4mdotted\x1b[0m \x1b[4:5mdashed\x1b[0m\r\n\r\n\
+             漢字 wide|\r\n🚀🎉 emoji|\r\n→ ✓ ● ⠋ é \u{f07b} narrow|\r\n\r\n\
+             ╭──────┬──────╮  ┏━━━━┓  ┌────┐ ╔════╗\r\n│ \x1b[32mpass\x1b[0m │ \x1b[31mfail\x1b[0m │  ┃ ab ┃  │ cd │ ║ ef ║\r\n├──────┼──────┤  ┗━━━━┛  └────┘ ╚════╝\r\n│  12  │  0   │  ▁▂▃▄▅▆▇█ ░▒▓█ ▏▎▍▌▋▊▉ ▖▚▞▟\r\n╰──────┴──────╯\r\n\r\n\
+             open http://localhost:5173/docs, or \x1b]8;;https://example.com/ci/42\x1b\\run 42\x1b]8;;\x1b\\\x1b[6 q",
+        );
+        let grid = screen.snapshot();
+        self.link = screen.link_at(&grid, 17, 8);
+        self.grid = Some(grid);
     }
-}
-
-type Style = (Option<Rgb>, Option<Rgb>, bool, bool, bool, bool);
-
-fn style_of(c: &Cell) -> Style {
-    (c.fg, c.bg, c.bold, c.italic, c.underline, c.inverse)
-}
-
-/// One screen row as absolutely placed runs: a run is a stretch of cells with one style. Blank default cells draw nothing.
-fn screen_row(t: &Theme, grid: &Grid, r: usize, pitch: Pitch) -> El {
-    let cols = usize::from(grid.cols);
-    let cells = &grid.cells[r * cols..((r + 1) * cols).min(grid.cells.len())];
-    let mut line = row().key(format!("trow-{r}")).w(cols as f32 * pitch.w).h(pitch.h);
-    let mut i = 0;
-    while i < cells.len() {
-        let style = style_of(&cells[i]);
-        let mut j = i + 1;
-        while j < cells.len() && style_of(&cells[j]) == style {
-            j += 1;
-        }
-        let run: String = cells[i..j].iter().map(|c| if c.ch.is_empty() { "" } else { c.ch.as_str() }).collect();
-        let blank = run.trim().is_empty() && style.1.is_none() && !style.5 && !style.4;
-        if !blank {
-            let (ink, wash) = colours(t, &cells[i]);
-            let mut font = TextStyle::new(12.5, if style.2 { 700.0 } else { 400.0 }).lh(pitch.h).mono();
-            if style.3 {
-                font = font.italic();
-            }
-            let mut piece = el().key(format!("run-{r}-{i}")).absolute(i as f32 * pitch.w, 0.0).w((j - i) as f32 * pitch.w).h(pitch.h);
-            if let Some(w) = wash {
-                piece = piece.fill(w);
-            }
-            piece = piece.child(text(run).font(font).color(ink));
-            if style.4 {
-                piece = piece.child(el().absolute(0.0, pitch.h - 2.0).w_full().h(1.0).fill(ink));
-            }
-            line = line.child(piece);
-        }
-        i = j;
-    }
-    line
 }
 
 fn screen_view(s: &State, grid: &Grid) -> El {
     let t = &s.theme;
     let pitch = s.term.pitch;
-    let mut lines = col().key("term-grid").w(f32::from(grid.cols) * pitch.w).h(f32::from(grid.rows) * pitch.h);
-    for r in 0..usize::from(grid.rows) {
-        lines = lines.child(screen_row(t, grid, r, pitch));
+    let (w, h) = (f32::from(grid.cols) * pitch.w, f32::from(grid.rows) * pitch.h);
+    let live = grid.cursor.visible && s.term.exited.is_none() && !s.term.scrolled_back;
+    let rows = s.term.rows.borrow_mut().rows(t, pitch, grid, s.term.selection);
+    let mut cells = rune::grid(grid.cols, pitch.w, pitch.h, rows).w(w).h(h);
+    if live {
+        cells = cells.grid_caret(grid.cursor.col, grid.cursor.row);
     }
-    if let Some((a, b)) = s.term.selection.filter(|(a, b)| a != b) {
-        let ((r0, c0), (r1, c1)) = if a <= b { (a, b) } else { (b, a) };
-        for r in r0..=r1 {
-            let from = if r == r0 { c0 } else { 0 };
-            let to = if r == r1 { c1 } else { grid.cols.saturating_sub(1) };
-            lines = lines.child(
-                el().key(format!("tsel-{r}"))
-                    .absolute(f32::from(from) * pitch.w, f32::from(r) * pitch.h)
-                    .w(f32::from(to - from + 1) * pitch.w)
-                    .h(pitch.h)
-                    .fill(t.accent.alpha(0.28)),
-            );
-        }
+    let mut lines = col().key("term-grid").w(w).h(h).child(cells);
+    for &(row, from, to) in s.term.link.iter().flat_map(|link| &link.runs) {
+        lines = lines.child(el().key(format!("term-link-{row}")).absolute(f32::from(from) * pitch.w, f32::from(row + 1) * pitch.h - 2.0).w(f32::from(to - from) * pitch.w).h(1.0).fill(t.link));
     }
-    if grid.cursor.visible && s.term.exited.is_none() && !s.term.scrolled_back {
+    if live {
+        let wide = grid.cell(grid.cursor.row, grid.cursor.col).is_some_and(|cell| cell.wide);
         let mut cursor = el()
             .key("term-cursor")
             .label(if s.term.focused { "Terminal cursor, focused" } else { "Terminal cursor" })
             .absolute(f32::from(grid.cursor.col) * pitch.w, f32::from(grid.cursor.row) * pitch.h)
-            .w(pitch.w)
+            .w(if wide { 2.0 } else { 1.0 } * pitch.w)
             .h(pitch.h);
-        // A focused cursor is the solid block; an unfocused one is the web's hollow box
+        // A focused cursor has the shape the program asked for (vim's bar while inserting); an unfocused one is the web's hollow box
         // (`terminal-shell.css`'s `[data-style="hollow"]`), which never blinks: the pane's own
         // blink animation is the empty gap the block's alpha pulses through.
-        cursor = if s.term.focused {
-            cursor.fill(t.accent.alpha(if s.term.blink_on { 0.75 } else { 0.2 }))
-        } else {
-            cursor.border(1.0, t.accent.alpha(0.75))
+        let ink = t.accent.alpha(if s.term.blink_on { 0.75 } else { 0.2 });
+        cursor = match (s.term.focused, grid.cursor.style) {
+            (false, _) | (_, CursorStyle::BlockHollow) => cursor.border(1.0, t.accent.alpha(0.75)),
+            (_, CursorStyle::Bar) => cursor.child(el().absolute(0.0, 0.0).w(2.0).h(pitch.h).fill(ink)),
+            (_, CursorStyle::Underline) => cursor.child(el().absolute(0.0, pitch.h - 2.0).w_full().h(2.0).fill(ink)),
+            _ => cursor.fill(ink),
         };
         lines = lines.child(cursor);
     }
@@ -848,6 +829,8 @@ pub fn panel(s: &State, width: f32) -> El {
     let status = match (&tm.error, tm.exited, tm.grid.as_ref(), tm.opening) {
         (Some(e), _, _, _) => e.clone(),
         (_, Some(code), _, _) => format!("exited with status {code}"),
+        // The address itself, before anything opens: a link's words can say something else.
+        (_, _, Some(_), _) if tm.link.is_some() => format!("{}+click opens {}", if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" }, tm.link.as_ref().map_or("", |link| &link.url)),
         (_, _, Some(g), _) if tm.scrolled_back => format!("{} × {} · history (Shift+PageDown or type to return)", g.cols, g.rows),
         (_, _, Some(g), _) => format!("{} × {}", g.cols, g.rows),
         (_, _, _, true) => "starting…".to_string(),
@@ -947,6 +930,26 @@ pub fn panel(s: &State, width: f32) -> El {
                     Phase::Move => Some((a, b)),
                     Phase::Up => s.term.selection,
                 };
+                if d.phase == Phase::Up && a == b && d.press_mods().cmd {
+                    if let Some(link) = s.term.link_under(d.x - PAD, d.y - PAD, shift) {
+                        if let Err(error) = tx.open_url(&link.url) {
+                            s.toasts.push("terminal-link", &format!("Could not open the link: {error}"), crate::toasts::Kind::Danger, s.now);
+                        }
+                    }
+                }
+            })
+            .cursor(if tm.link.is_some() { rune::Cursor::Pointer } else { rune::Cursor::Text })
+            .on_pointer_move_local(|s: &mut State, at: rune::PointerEvent, tx: &mut rune::Tx| {
+                let link = if at.pressing { None } else { s.term.link_under(at.x - PAD, at.y - PAD, tx.mods().shift) };
+                if link == s.term.link {
+                    tx.live_only();
+                }
+                s.term.link = link;
+            })
+            .on_hover_change(|s: &mut State, inside, tx: &mut rune::Tx| {
+                if inside || s.term.link.take().is_none() {
+                    tx.live_only();
+                }
             })
             .on_wheel_handler(WheelHandler::new(|s: &mut State, w: WheelEvent, _tx: &mut rune::Tx| {
                 // A program with a mouse mode takes the wheel as button 4/5 presses (Shift keeps
@@ -1056,7 +1059,7 @@ mod tests {
         }
         assert_eq!(term.exited, Some(7));
         assert!(term.handle.is_none(), "the exited shell's handle is detached, so poll can close the pane without a DELETE");
-        let text: String = term.grid.as_ref().expect("final grid").cells.iter().map(|c| c.ch.as_str()).collect();
+        let text: String = term.grid.as_ref().expect("final grid").lines.iter().flat_map(|line| &line.cells).map(|c| c.ch.as_str()).collect();
         assert!(text.contains("after"), "the final screen stays drawn until the pane closes: {text:?}");
         client.terminal_close("project", "term").unwrap();
         let requests = server.finish();
@@ -1066,7 +1069,7 @@ mod tests {
     #[test]
     fn the_sample_shows_a_prompt_and_a_failure() {
         let (_, grid) = sample(72, 16);
-        let text: String = grid.cells.iter().map(|c| c.ch.as_str()).collect();
+        let text: String = grid.lines.iter().flat_map(|line| &line.cells).map(|c| c.ch.as_str()).collect();
         assert!(text.contains("cargo test -p awui-api") && text.contains("FAILED"));
     }
 }

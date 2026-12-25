@@ -1,7 +1,10 @@
 //! The non-drawing half of a terminal: Ghostty's VT engine translated into plain, theme-neutral cells.
 //! Standalone libghostty types stay behind this seam; a Rune painter supplies its own colour defaults.
 //! Keep one terminal and one effect handler: this pin's callback unregistration is unsafe with its owned handler lifetime.
-use libghostty_vt::{RenderState, Terminal, effect::OnPtyWrite, render::{CellIterator, RowIterator}, style::Underline, mode::Mode, mouse, terminal::ScrollViewport};
+use std::rc::Rc;
+
+use libghostty_vt::{RenderState, Terminal, effect::OnPtyWrite, mode::Mode, mouse, render::{CellIterator, Dirty, RowId, RowIterator}, screen::CellWide, style::StyleColor, terminal::ScrollViewport};
+pub use libghostty_vt::{style::Underline, terminal::CursorStyle};
 
 /// Managed dimensions also keep feed and snapshot work bounded for hostile output.
 pub const MIN_COLS: u16 = 10;
@@ -24,26 +27,53 @@ pub struct Cursor {
     pub col: u16,
     pub row: u16,
     pub visible: bool,
+    pub style: CursorStyle,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-/// One visible cell. A wide-tail spacer has an empty `ch`, keeping the grid column-addressable.
+/// One visible cell. An empty `ch` is a blank the program never wrote, or a `spacer`; both keep their column.
 pub struct Cell {
     pub ch: String,
     pub fg: Option<Rgb>,
     pub bg: Option<Rgb>,
     pub bold: bool,
     pub italic: bool,
-    pub underline: bool,
+    pub faint: bool,
+    pub invisible: bool,
+    pub strike: bool,
+    pub overline: bool,
+    pub underline: Underline,
+    /// The underline's own colour (SGR 58); `None` follows the text.
+    pub underline_color: Option<Rgb>,
     pub inverse: bool,
+    /// The character here takes this column and the next one, which is its `spacer`.
+    pub wide: bool,
+    /// The second column of a wide character, or the hole left at a row's end when one did not fit there.
+    pub spacer: bool,
+    /// Part of an OSC 8 link; `Screen::link_at` reads where it goes.
+    pub linked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub cells: Vec<Cell>,
+    /// The terminal ran out of columns here, so the next row continues this line.
+    pub wraps: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grid {
     pub cols: u16,
     pub rows: u16,
-    pub cells: Vec<Cell>,
+    /// One per row. An unchanged row is the same `Rc` as in the snapshot before, so a painter can keep what it drew.
+    pub lines: Vec<Rc<Line>>,
     pub cursor: Cursor,
+}
+
+impl Grid {
+    pub fn cell(&self, row: u16, col: u16) -> Option<&Cell> {
+        self.lines.get(usize::from(row))?.cells.get(usize::from(col))
+    }
 }
 
 /// Keep the native effect installed: this pin clears its userdata and owned handler in the wrong order.
@@ -68,6 +98,9 @@ pub struct Screen {
     /// remembers the last motion cell between events, which is what makes one-cell motion
     /// deduplication work the way xterm and Ghostty report it.
     encoder: mouse::Encoder<'static>,
+    /// Kept between snapshots: Ghostty marks in it which rows changed since the last one.
+    render: RenderState<'static>,
+    lines: Vec<(RowId, Rc<Line>)>,
 }
 impl Screen {
     pub fn new(cols: u16, rows: u16) -> Result<Self, String> {
@@ -79,7 +112,8 @@ impl Screen {
         core.set_scrollback_max_lines(Some(SCROLLBACK_ROWS)).and_then(|core| core.set_scrollback_max_bytes(Some(usize::MAX))).map_err(|error| error.to_string())?;
         core.register_effects(PtyReplies::default()).map_err(|error| error.to_string())?.with_on_pty_write().map_err(|error| error.to_string())?;
         let encoder = mouse::Encoder::new().map_err(|error| error.to_string())?;
-        Ok(Self { core, cols, rows, encoder })
+        let render = RenderState::new().map_err(|error| error.to_string())?;
+        Ok(Self { core, cols, rows, encoder, render, lines: Vec::new() })
     }
 
     /// Input encoding reads the same terminal state as output rendering; no second emulator invents keyboard modes.
@@ -116,8 +150,7 @@ impl Screen {
     /// `feed`. A fresh emulator here also stops a half-finished old escape sequence from consuming the replay.
     pub fn reset_for_reconnect(&mut self) {
         if let Ok(fresh) = Self::new(self.cols, self.rows) {
-            self.core = fresh.core;
-            self.encoder = fresh.encoder;
+            *self = fresh;
         }
     }
 
@@ -233,59 +266,103 @@ impl Screen {
         encoder.encode_to_vec(&event, &mut bytes).ok()?;
         (!bytes.is_empty()).then_some(bytes)
     }
-    /// Flat row-major cells: `cells[row * cols + col]`. Underline is deliberately a boolean here;
-    /// a painter can draw a themed line without importing Ghostty's underline type.
+
+    /// Whether the running program reads the mouse itself (any mouse mode is on).
+    pub fn takes_mouse(&self) -> bool {
+        self.core.is_mouse_tracking().unwrap_or(false)
+    }
+
+    /// The screen as rows of cells. Only the rows Ghostty marks as changed are read again; a row that only moved
+    /// (scrolling marks every row) is recognised by its id and handed back as it was.
     pub fn snapshot(&mut self) -> Grid {
         // Snapshot has no error channel; rendering an invalid FFI state would be a bug, not a terminal-output condition.
-        let mut render_state = RenderState::new().expect("create terminal render state");
-        let snapshot = render_state.update(&self.core).expect("update terminal render state");
+        let snapshot = self.render.update(&self.core).expect("update terminal render state");
         let mut rows = RowIterator::new().expect("create terminal row iterator");
         let mut cell_iterator = CellIterator::new().expect("create terminal cell iterator");
-        let cursor = snapshot.cursor_viewport().expect("read terminal cursor");
-        let cursor = cursor.map_or(Cursor { col: 0, row: 0, visible: false }, |cursor| Cursor {
-            col: cursor.x,
-            row: cursor.y,
-            visible: snapshot.cursor_visible().expect("read terminal cursor visibility"),
-        });
-        let mut cells = Vec::with_capacity(usize::from(self.cols) * usize::from(self.rows));
+        let place = snapshot.cursor_viewport().expect("read terminal cursor");
+        let cursor = Cursor {
+            col: place.as_ref().map_or(0, |at| at.x),
+            row: place.as_ref().map_or(0, |at| at.y),
+            visible: place.is_some() && snapshot.cursor_visible().expect("read terminal cursor visibility"),
+            style: snapshot.cursor_visual_style().unwrap_or(CursorStyle::Block),
+        };
+        let all = snapshot.dirty().expect("read terminal dirty state") == Dirty::Full;
+        let palette = snapshot.colors().expect("read terminal colors").palette;
+        let mut lines: Vec<(RowId, Rc<Line>)> = Vec::with_capacity(usize::from(self.rows));
         let mut row_iterator = rows.update(&snapshot).expect("iterate terminal rows");
         while let Some(row) = row_iterator.next() {
+            let id = row.id().expect("read terminal row id");
+            if !all && !row.dirty().expect("read terminal row dirty state") {
+                if let Some(kept) = self.lines.get(lines.len()).filter(|(old, _)| *old == id) {
+                    lines.push(kept.clone());
+                    continue;
+                }
+            }
+            let mut cells = Vec::with_capacity(usize::from(self.cols));
             let mut iteration = cell_iterator.update(row).expect("iterate terminal cells");
             while let Some(cell) = iteration.next() {
                 let style = cell.style().expect("read terminal cell style");
+                let raw = cell.raw_cell().expect("read terminal cell");
+                let wide = raw.wide().expect("read terminal cell width");
                 let mut ch = String::new();
                 cell.graphemes_utf8(&mut ch).expect("read terminal cell grapheme");
                 cells.push(Cell {
                     ch,
                     // Ghostty resolves palette indices but leaves an implicit default as None for the theme to fill.
-                    fg: cell.fg_color().expect("read terminal cell foreground").map(|color| Rgb { r: color.r, g: color.g, b: color.b }),
-                    bg: cell.bg_color().expect("read terminal cell background").map(|color| Rgb { r: color.r, g: color.g, b: color.b }),
+                    fg: cell.fg_color().expect("read terminal cell foreground").map(rgb),
+                    bg: cell.bg_color().expect("read terminal cell background").map(rgb),
                     bold: style.bold,
                     italic: style.italic,
-                    underline: style.underline != Underline::None,
+                    faint: style.faint,
+                    invisible: style.invisible,
+                    strike: style.strikethrough,
+                    overline: style.overline,
+                    underline: style.underline,
+                    underline_color: match style.underline_color {
+                        StyleColor::None => None,
+                        StyleColor::Palette(index) => Some(rgb(palette[usize::from(index.0)])),
+                        StyleColor::Rgb(color) => Some(rgb(color)),
+                    },
                     inverse: style.inverse,
+                    wide: wide == CellWide::Wide,
+                    spacer: matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead),
+                    linked: raw.has_hyperlink().unwrap_or(false),
                 });
             }
+            let line = Line { cells, wraps: row.raw_row().and_then(|raw| raw.is_wrapped()).unwrap_or(false) };
+            let kept = self.lines.iter().find(|(old, kept)| *old == id && **kept == line).map(|(_, kept)| kept.clone());
+            lines.push((id, kept.unwrap_or_else(|| Rc::new(line))));
         }
-        Grid { cols: self.cols, rows: self.rows, cells, cursor }
+        snapshot.clean().expect("consume terminal dirty state");
+        self.lines = lines;
+        Grid { cols: self.cols, rows: self.rows, lines: self.lines.iter().map(|(_, line)| line.clone()).collect(), cursor }
     }
 }
 
-/// The text between two cells of a grid, inclusive, in reading order: whole rows between the ends, each row's trailing blanks
-/// dropped and rows joined by newlines, as a terminal copies a selection.
+fn rgb(color: libghostty_vt::color::Rgb) -> Rgb {
+    Rgb { r: color.r, g: color.g, b: color.b }
+}
+
+/// The text between two cells of a grid, inclusive, in reading order, as a terminal copies a selection: each line's trailing
+/// blanks dropped and lines joined by newlines. A line the screen wrapped comes back whole, with no newline where it wrapped.
 pub fn selected_text(grid: &Grid, a: (u16, u16), b: (u16, u16)) -> String {
     let ((r0, c0), (r1, c1)) = if (a.0, a.1) <= (b.0, b.1) { (a, b) } else { (b, a) };
     let cols = grid.cols;
-    let mut lines = Vec::new();
+    let mut text = String::new();
     for r in r0..=r1.min(grid.rows.saturating_sub(1)) {
         let (from, to) = (if r == r0 { c0 } else { 0 }, if r == r1 { c1 } else { cols.saturating_sub(1) });
-        let line: String = (from..=to.min(cols.saturating_sub(1)))
-            .filter_map(|c| grid.cells.get(usize::from(r) * usize::from(cols) + usize::from(c)))
-            .map(|cell| if cell.ch.is_empty() { " " } else { cell.ch.as_str() })
-            .collect();
-        lines.push(line.trim_end().to_string());
+        for cell in (from..=to.min(cols.saturating_sub(1))).filter_map(|c| grid.cell(r, c)).filter(|cell| !cell.spacer) {
+            text.push_str(if cell.ch.is_empty() { " " } else { &cell.ch });
+        }
+        if r < r1 && grid.lines.get(usize::from(r)).is_some_and(|line| line.wraps) {
+            continue;
+        }
+        text.truncate(text.trim_end_matches(' ').len());
+        if r < r1 {
+            text.push('\n');
+        }
     }
-    lines.join("\n")
+    text
 }
 
 /// The characters that make up a word for a double-click selection: alphanumerics plus the
@@ -296,11 +373,12 @@ pub fn is_word_char(ch: char) -> bool {
 
 /// The run of word characters containing `col` in `row`, inclusive at both ends: a word to
 /// its left ends there, a word to its right begins there, and a cell inside a space run is a
-/// one-cell word. Empty wide-tail spacer cells count as spaces.
+/// one-cell word. A wide character's second column counts as that character.
 pub fn word_bounds(grid: &Grid, row: u16, col: u16) -> (u16, u16) {
-    let cols = usize::from(grid.cols);
     let at = |c: u16| -> Option<char> {
-        grid.cells.get(usize::from(row) * cols + usize::from(c)).map(|cell| if cell.ch.is_empty() { ' ' } else { cell.ch.as_str().chars().next().unwrap_or(' ') })
+        let cell = grid.cell(row, c)?;
+        let owner = if cell.spacer && c > 0 { grid.cell(row, c - 1)? } else { cell };
+        Some(owner.ch.chars().next().unwrap_or(' '))
     };
     let clamp = |c: u16| c.min(grid.cols.saturating_sub(1));
     let col = clamp(col);
@@ -325,7 +403,7 @@ mod tests {
 
     fn text(screen: &mut Screen, row: u16) -> String {
         let grid = screen.snapshot();
-        grid.cells[usize::from(row) * usize::from(grid.cols)..usize::from(row + 1) * usize::from(grid.cols)].iter().map(|cell| if cell.ch.is_empty() { " " } else { cell.ch.as_str() }).collect::<String>().trim_end().to_string()
+        grid.lines[usize::from(row)].cells.iter().map(|cell| if cell.ch.is_empty() { " " } else { cell.ch.as_str() }).collect::<String>().trim_end().to_string()
     }
 
     #[test]
@@ -333,15 +411,15 @@ mod tests {
         let mut screen = Screen::new(40, 8).unwrap();
         screen.feed(b"default \x1b[38;2;1;2;3;48;5;196mRGB\x1b[0;1;3;4;7m styled");
         let grid = screen.snapshot();
-        assert_eq!(grid.cells[0].ch, "d");
-        assert_eq!(grid.cells[0].fg, None);
-        assert_eq!(grid.cells[0].bg, None);
-        let cell = &grid.cells[8];
+        assert_eq!(grid.lines[0].cells[0].ch, "d");
+        assert_eq!(grid.lines[0].cells[0].fg, None);
+        assert_eq!(grid.lines[0].cells[0].bg, None);
+        let cell = &grid.lines[0].cells[8];
         assert_eq!(cell.ch, "R");
         assert_eq!(cell.fg, Some(Rgb { r: 1, g: 2, b: 3 }));
         assert_eq!(cell.bg, Some(Rgb { r: 255, g: 0, b: 0 }));
-        let styled = grid.cells.iter().find(|cell| cell.ch == "s").unwrap();
-        assert!(styled.bold && styled.italic && styled.underline && styled.inverse);
+        let styled = grid.lines[0].cells.iter().find(|cell| cell.ch == "s").unwrap();
+        assert!(styled.bold && styled.italic && styled.underline == Underline::Single && styled.inverse);
     }
 
     #[test]
@@ -373,7 +451,7 @@ mod tests {
         let grid = screen.snapshot();
         assert!(start.elapsed() < Duration::from_secs(1), "1 MiB VT feed and snapshot took {:?}", start.elapsed());
         eprintln!("1 MiB libghostty feed and grid snapshot: {:?}", start.elapsed());
-        assert_eq!(grid.cells.len(), usize::from(grid.cols) * usize::from(grid.rows));
+        assert_eq!(grid.lines.iter().map(|line| line.cells.len()).sum::<usize>(), usize::from(grid.cols) * usize::from(grid.rows));
         assert_eq!(text(&mut screen, 23), "013107 xxxxxxxxx");
     }
 
@@ -444,7 +522,7 @@ mod tests {
         // Find a cell by its character within one row, so a repeated character elsewhere on
         // the row never names the wrong cell.
         let col_in = |row: u16, needle: char, skip: usize| -> u16 {
-            grid.cells[usize::from(row) * usize::from(grid.cols)..usize::from(row + 1) * usize::from(grid.cols)]
+            grid.lines[usize::from(row)].cells
                 .iter()
                 .enumerate()
                 .filter(|(_, cell)| cell.ch.chars().next() == Some(needle))
@@ -506,5 +584,45 @@ mod tests {
         screen.feed(b"\x1b[?9h");
         let bytes = screen.report_mouse(mouse::Action::Press, Some(mouse::Button::Left), GhosttyMods::empty(), 7.5, 8.0).unwrap();
         assert_eq!(bytes, vec![0x1b, b'[', b'M', 32, 32 + 2, 33]);
+    }
+
+    #[test]
+    fn every_text_style_reaches_the_cells() {
+        let mut screen = Screen::new(40, 8).unwrap();
+        screen.feed("\x1b[2mf\x1b[0;8mi\x1b[0;9ms\x1b[0;53mo\x1b[0;4:3;58;2;9;8;7mc\x1b[0;4:2;58;5;196md\x1b[0m漢".as_bytes());
+        let grid = screen.snapshot();
+        let at = |col| grid.cell(0, col).unwrap();
+        assert!(at(0).faint && at(1).invisible && at(2).strike && at(3).overline);
+        assert_eq!((at(4).underline, at(4).underline_color), (Underline::Curly, Some(Rgb { r: 9, g: 8, b: 7 })));
+        assert_eq!((at(5).underline, at(5).underline_color), (Underline::Double, Some(Rgb { r: 255, g: 0, b: 0 })));
+        assert!(at(6).wide && !at(6).spacer && at(7).spacer && !at(8).spacer);
+    }
+
+    #[test]
+    fn unchanged_rows_are_handed_back_even_after_they_scroll() {
+        let mut screen = Screen::new(20, 4).unwrap();
+        screen.feed(b"one\r\ntwo\r\nthree\r\n");
+        let before = screen.snapshot();
+        screen.feed(b"typed");
+        let typed = screen.snapshot();
+        assert!((0..3).all(|r| Rc::ptr_eq(&before.lines[r], &typed.lines[r])), "typing on the last row leaves the others alone");
+        assert!(!Rc::ptr_eq(&before.lines[3], &typed.lines[3]));
+        screen.feed(b"\r\n");
+        let scrolled = screen.snapshot();
+        assert!((0..3).all(|r| Rc::ptr_eq(&typed.lines[r + 1], &scrolled.lines[r])), "a scroll moves rows without rebuilding them");
+        // A row written over is read again, and a new emulator shares nothing with the old one.
+        screen.feed(b"\x1b[1;1HTWO");
+        assert_eq!(text(&mut screen, 0), "TWO");
+        screen.reset_for_reconnect();
+        assert_eq!(text(&mut screen, 0), "");
+    }
+
+    #[test]
+    fn copying_keeps_wrapped_lines_whole_and_wide_characters_single() {
+        let mut screen = Screen::new(10, 6).unwrap();
+        screen.feed("0123456789abc\r\n漢字 ok\r\na\tb".as_bytes());
+        let grid = screen.snapshot();
+        assert_eq!(selected_text(&grid, (0, 0), (3, 9)), "0123456789abc\n漢字 ok\na       b");
+        assert_eq!(word_bounds(&grid, 2, 1), (0, 3), "either column of a wide character selects the word");
     }
 }
