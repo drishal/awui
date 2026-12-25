@@ -117,6 +117,16 @@ fn display_name(id: &str) -> &'static str {
     }
 }
 
+/// An instance has a sign-in of its own, so its limits stand beside its base's: every adapter names
+/// the account after itself, and the store keeps one row per name.
+pub fn own_limits(mut account: serde_json::Value, id: &str, name: &str) -> serde_json::Value {
+    if awui_core::user_config::instance_base_of(id).is_some() && account.is_object() {
+        account["id"] = id.into();
+        account["source"] = name.into();
+    }
+    account
+}
+
 struct Instance {
     adapter: Arc<dyn Adapter>,
     id: String,
@@ -173,6 +183,20 @@ impl Adapter for Instance {
     fn project_catalog(&self, cwd: &Path) -> Option<serde_json::Value> {
         if self.refusal.is_some() { None } else { self.adapter.project_catalog(cwd) }
     }
+    fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
+        if self.refusal.is_some() { Vec::new() } else { self.adapter.native_usage(cwd, native_id) }
+    }
+    fn usage_limits(&self) -> Option<serde_json::Value> {
+        if self.refusal.is_some() { None } else { self.adapter.usage_limits().map(|account| own_limits(account, &self.id, &self.name)) }
+    }
+    fn accounts(&self, cwd: &Path) -> Option<Vec<serde_json::Value>> {
+        if self.refusal.is_some() { None } else { self.adapter.accounts(cwd) }
+    }
+    fn seed_session(&self, cwd: &Path, seed: &crate::handoff::Seed) -> Result<String, String> {
+        match &self.refusal { Some(reason) => Err(reason.clone()), None => self.adapter.seed_session(cwd, seed) }
+    }
+    fn supports_idle_resume(&self) -> bool { self.adapter.supports_idle_resume() }
+    fn shutdown_shared(&self) { self.adapter.shutdown_shared() }
     fn forget_models(&self) { self.adapter.forget_models() }
     fn default_model(&self, cwd: &Path) -> Option<serde_json::Value> {
         if self.refusal.is_some() { None } else { self.adapter.default_model(cwd) }
@@ -208,5 +232,18 @@ mod tests {
         let named: Vec<(String, String)> = adapters.iter().map(|adapter| (adapter.id().to_string(), adapter.status().display_name)).collect();
         assert_eq!(named, [("fake".to_string(), "Fake".to_string()), ("fake-b".into(), "Fake B".into()), ("fake-x".into(), "fake-x".into())]);
         assert!(adapter_for("no-such-harness", &config, &env).is_none());
+    }
+
+    #[test]
+    fn an_instance_answers_what_its_base_answers_and_its_limits_are_its_own() {
+        let base: Arc<dyn Adapter> = Arc::new(crate::fake::FakeAdapter::new(None, None));
+        let instance = Instance { adapter: base.clone(), id: "claude-work".into(), name: "Work".into(), refusal: None };
+        let here = Path::new("/");
+        assert_eq!(instance.supports_idle_resume(), base.supports_idle_resume());
+        assert!(base.supports_idle_resume() && base.accounts(here).is_some(), "the stand-in answers both, so this test can fail");
+        assert_eq!(instance.accounts(here), base.accounts(here));
+        let account = serde_json::json!({ "id": "claude", "source": "Claude Code", "windows": [] });
+        assert_eq!(own_limits(account.clone(), "claude-work", "Work"), serde_json::json!({ "id": "claude-work", "source": "Work", "windows": [] }));
+        assert_eq!(own_limits(account.clone(), "claude", "Claude Code"), account);
     }
 }

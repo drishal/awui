@@ -488,6 +488,12 @@ impl AppState {
                 tokio::task::spawn_blocking(move || marks.wake(&session));
             }
         } }));
+        self.chats().set_limits_hook(Arc::new({ let inner = Arc::downgrade(&opposite); move |harness_id, account| {
+            let Some(inner) = inner.upgrade() else { return };
+            let state = AppState { inner };
+            let name = state.adapter_for(harness_id).map(|adapter| adapter.display_name().to_string()).unwrap_or_else(|| harness_id.to_string());
+            state.limits().report(&awui_harness::registry::own_limits(account, harness_id, &name));
+        } }));
         self.chats().set_settled_hook(Arc::new({ let inner = Arc::downgrade(&opposite); move |chat| {
             let Some(inner) = inner.upgrade() else { return };
             tokio::spawn(crate::fallbacks::recover(AppState { inner }, chat.clone()));
