@@ -36,6 +36,7 @@ struct Capture {
     last_refresh: Instant,
     frames: FrameStats,
     frame_work: FrameWork,
+    redraw_started: Option<Instant>,
     view_started: Option<Instant>,
     stream_events: u64,
     reconnects: u64,
@@ -53,6 +54,7 @@ impl Capture {
             last_refresh: now,
             frames: FrameStats::new(),
             frame_work: FrameWork::default(),
+            redraw_started: None,
             view_started: None,
             stream_events: 0,
             reconnects: 0,
@@ -81,14 +83,15 @@ impl Capture {
         }
     }
 
-    fn drawn(&mut self, now: Instant, refresh_hz: Option<f64>, input: bool) {
-        let work = std::mem::take(&mut self.frame_work);
+    fn drawn(&mut self, now: Instant, refresh_hz: Option<f64>, input: Option<Duration>) {
+        let mut work = std::mem::take(&mut self.frame_work);
+        work.input_ms = input.map(|wait| wait.as_secs_f64() * 1000.0);
+        let input = input.is_some();
         if std::mem::take(&mut self.hud_only) && !input { return; }
-        let idle = self.idle_since.is_some();
-        if idle && !input {
+        if self.idle_since.is_some() && !input {
             self.idle_redraws += 1;
         }
-        self.frames.push(now.saturating_duration_since(self.start).as_secs_f64(), refresh_hz, idle, work);
+        self.frames.push(now.saturating_duration_since(self.start).as_secs_f64(), refresh_hz, work);
     }
 
     fn refresh(&mut self, now: Instant) -> Option<Snapshot> {
@@ -216,14 +219,19 @@ pub fn fold<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
 
 pub fn frame_observation(observation: FrameObservation<'_>) {
     match observation {
-        FrameObservation::Stage(stage) if stage.stage() == FrameStage::View && stage.seq().is_some() => {
+        FrameObservation::Stage(stage) if matches!(stage.stage(), FrameStage::Redraw | FrameStage::View) && stage.seq().is_some() => {
             CAPTURE.with_borrow_mut(|slot| {
                 let Some(capture) = slot.as_mut() else { return };
+                let (started, spent) = if stage.stage() == FrameStage::Redraw {
+                    (&mut capture.redraw_started, &mut capture.frame_work.frame_ms)
+                } else {
+                    (&mut capture.view_started, &mut capture.frame_work.view_ms)
+                };
                 match stage.boundary() {
-                    StageBoundary::Begin => capture.view_started = Some(stage.at()),
+                    StageBoundary::Begin => *started = Some(stage.at()),
                     StageBoundary::End => {
-                        if let Some(start) = capture.view_started.take() {
-                            capture.frame_work.view_ms += stage.at().duration_since(start).as_secs_f64() * 1000.0;
+                        if let Some(start) = started.take() {
+                            *spent += stage.at().duration_since(start).as_secs_f64() * 1000.0;
                         }
                     }
                 }
@@ -233,7 +241,7 @@ pub fn frame_observation(observation: FrameObservation<'_>) {
             CAPTURE.with_borrow_mut(|slot| {
                 let Some(capture) = slot.as_mut() else { return };
                 if frame.outcome() == rune::FrameOutcome::Drawn {
-                    capture.drawn(frame.at(), frame.refresh_hz(), frame.input_to_frame().is_some());
+                    capture.drawn(frame.at(), frame.refresh_hz(), frame.input_to_frame());
                 } else {
                     capture.frame_work = FrameWork::default();
                     capture.hud_only = false;
@@ -253,10 +261,14 @@ pub fn scene(s: &mut State, light: bool) {
     let mut frames = FrameStats::new();
     let mut at = 0.0;
     for i in 0..105 {
-        let ms = if i % 23 == 18 { 36.8 } else { 15.8 + f64::from(i % 7) * 0.34 };
-        let work = FrameWork { fold_ms: 0.18 + f64::from(i % 11) * 0.07, view_ms: 2.15 + f64::from(i % 17) * 0.13 };
-        frames.push(at, Some(60.0), false, work);
-        at += ms / 1000.0;
+        let work = FrameWork {
+            frame_ms: if i % 23 == 18 { 36.8 } else { 5.8 + f64::from(i % 7) * 0.34 },
+            fold_ms: 0.18 + f64::from(i % 11) * 0.07,
+            view_ms: 2.15 + f64::from(i % 17) * 0.13,
+            input_ms: (i % 6 == 0).then(|| 8.4 + f64::from(i % 5) * 0.9),
+        };
+        frames.push(at, Some(60.0), work);
+        at += 1.0 / 60.0;
     }
     s.performance = Snapshot {
         frames: frames.snapshot(at),
@@ -338,7 +350,7 @@ mod tests {
                 figures += 1;
             }
         }
-        assert_eq!(figures, 11);
+        assert_eq!(figures, 12);
     }
 
     #[test]
@@ -347,11 +359,11 @@ mod tests {
         let mut capture = Capture::new(start);
         capture.idle(start, true);
         capture.hud_only = true;
-        capture.drawn(start, Some(60.0), false);
+        capture.drawn(start, Some(60.0), None);
         assert!(capture.refresh(start + Duration::from_millis(499)).is_none());
         let still = capture.refresh(start + REFRESH).unwrap();
         assert_eq!(still.idle_per_second, Some(0.0));
-        capture.drawn(start + REFRESH, Some(60.0), false);
+        capture.drawn(start + REFRESH, Some(60.0), None);
         capture.observe(&StreamEvent::Reconnecting { delay: REFRESH });
         capture.observe(&StreamEvent::Heartbeat);
         let busy_idle = capture.refresh(start + REFRESH * 2).unwrap();

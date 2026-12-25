@@ -725,7 +725,10 @@ intentional, and this is where they are recorded:
 - **Performance HUD** under **This device** is a Rune-only device preference, off by default. **F12**
   and the **Performance HUD** command in the palette toggle the same saved switch. The card
   fades in on the shared spring and out on the quick exit, with instant changes under reduced
-  motion. Frame and fold/view percentiles cover the last two seconds. CPU shows process usage
+  motion. Frame, input and fold/view percentiles cover the last two seconds. awui draws only when
+  something changes, so a frame counts by what it took on the UI thread (drawable wait to present),
+  never by the pause before it: a missed refresh is a frame that took longer than one. Input to
+  frame runs from the latest key or pointer event until its frame was encoded. CPU shows process usage
   as a percentage of one core, and RSS shows resident memory. Both read as `n/a` outside Linux.
   Chat SSE counts payloads per second and accumulates reconnect attempts while the HUD is open.
   Idle redraws count frames when the visible chats are idle, excluding HUD-only refreshes.

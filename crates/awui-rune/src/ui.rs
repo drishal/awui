@@ -2487,7 +2487,6 @@ fn overlay(s: &State, cx: &mut rune::Cx<State>) -> El {
     let scale = s.scale_hint;
     let pair = |[p50, p95]: [f64; 2]| format!("{p50:.2} / {p95:.2} ms");
     let figure = |value: Option<f64>, unit| value.map_or_else(|| "n/a".into(), |n| format!("{n:.1}{unit}"));
-    let frame_rate = (frame.frames > 0).then_some(frame.avg_fps);
     let refresh = frame.refresh_hz.map_or_else(|| "n/a".into(), |hz| format!("{hz:.0} Hz"));
     let frame_times = if frame.frames > 0 {
         format!("{:.1} / {:.1} / {:.1} / {:.1} ms", frame.p50_ms, frame.p95_ms, frame.p99_ms, frame.max_ms)
@@ -2495,9 +2494,10 @@ fn overlay(s: &State, cx: &mut rune::Cx<State>) -> El {
         "n/a".into()
     };
     let lines = [
-        ("Frame rate / display", format!("{} / {refresh}", figure(frame_rate, " fps"))),
-        ("Frame p50/95/99/max", frame_times),
-        ("Missed frames", frame.missed.to_string()),
+        ("Frames drawn/s · display", format!("{:.1} · {refresh}", frame.drawn_per_second)),
+        ("Frame time p50/95/99/max", frame_times),
+        ("Input to frame p50 / p95", frame.input_ms.map_or_else(|| "n/a".into(), pair)),
+        ("Missed refreshes", frame.missed.to_string()),
         ("Process CPU", figure(stats.cpu, "%")),
         ("Process RSS", figure(stats.rss_mib, " MiB")),
         ("Chat SSE events/s", format!("{:.1}", stats.sse_per_second)),
@@ -2543,9 +2543,9 @@ fn overlay(s: &State, cx: &mut rune::Cx<State>) -> El {
 }
 
 fn frame_sparkline(frame: &crate::frames::Snapshot, t: &Theme) -> Option<El> {
-    let intervals = &frame.intervals_ms;
-    if intervals.len() < 2 { return None; }
-    let buckets = intervals.chunks(intervals.len().div_ceil(32));
+    let times = &frame.frames_ms;
+    if times.len() < 2 { return None; }
+    let buckets = times.chunks(times.len().div_ceil(32));
     let last = (buckets.len() - 1) as f64;
     let width = 70.0;
     let height = 18.0;
