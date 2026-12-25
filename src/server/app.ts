@@ -179,6 +179,7 @@ import { Idempotency } from "./idempotency.js";
 import type { ChatManager } from "./chats/manager.js";
 import type { HarnessRegistry } from "./harness/registry.js";
 import type { HarnessAdapter, LiveChat, NativeSessionSummary } from "./harness/types.js";
+import { earlierItems } from "./harness/earlier.js";
 import { briefFrameChars, briefPrompt, isEmptySeed, isHandoffUnsupported, recordPrompt, wholeSeed, sideBriefPrompt, sideCut, sideCutThrough, sideDigest, toSeed, turnBrief, WRITER_RECENT_TURNS, writerPrompt, writtenBriefPrompt, writtenBriefRoom, type HandoffSeed } from "./harness/handoff.js";
 import { runWriter, writeBriefing, WRITER_TIMEOUT_MS } from "./handoff-writer.js";
 import { conversationNotes, gatherPrContext, parsePrDraft, prWriterPrompt } from "./pr-writer.js";
@@ -282,6 +283,9 @@ import { denial, type OrchDenialCode } from "./orchestration/types.js";
 export const RECENT_SESSIONS_PER_HARNESS = 200;
 /** How many the usage report adds up per harness: a month of work is often more than the sidebar lists. */
 const USAGE_SESSIONS_PER_HARNESS = 1000;
+
+/** The most of a chat's earlier conversation one read answers, in characters of JSON. */
+const EARLIER_CHARS = 4_000_000;
 
 export interface AppDeps {
   version: string;
@@ -939,9 +943,12 @@ export async function createApp(deps: AppDeps) {
       const g = (await handoffGrants).forChat({ chatId: caller.chatId, harnessId: caller.adapter.id, nativeId: caller.nativeId });
       if (!g) return null;
       const live = manager.liveChatFor(g.sourceHarness, g.sourceNativeId);
-      if (live) return { from: g.from, items: live.snapshot().items };
-      const read = await registry.get(g.sourceHarness)?.readTranscript?.({ cwd: g.cwd, nativeId: g.sourceNativeId }).catch(() => null);
-      return read ? { from: g.from, items: visibleItems(read.items) } : "gone";
+      // Numbered as the handoff numbered them: with the turns from before a compaction.
+      if (live) return { from: g.from, items: [...(await live.earlier()), ...live.snapshot().items] };
+      const source = registry.get(g.sourceHarness);
+      const session = { cwd: g.cwd, nativeId: g.sourceNativeId };
+      const read = await source?.readTranscript?.(session).catch(() => null);
+      return read ? { from: g.from, items: [...(await earlierItems(source, session, read.items)), ...visibleItems(read.items)] } : "gone";
     },
     // A bound resident's session is tagged with its bot (first tag wins, as bot threads are),
     // so it shows under that bot in Team; residents and bots keep their own stores.
@@ -3818,6 +3825,14 @@ export async function createApp(deps: AppDeps) {
     res.json(await manager.get(req.params.id).subagentTranscript(req.params.toolId, req.params.runId));
   });
 
+  // What came before the compaction a transcript starts at, for reading only: the newest of it, up to a bound.
+  app.get("/api/chats/:id/earlier", requireGrant("chat.read"), async (req, res) => {
+    const items = await manager.get(req.params.id).earlier();
+    let room = EARLIER_CHARS;
+    const from = items.findLastIndex((item) => (room -= JSON.stringify(item).length) < 0) + 1;
+    res.json({ items: items.slice(from), truncated: from > 0 });
+  });
+
   app.get("/api/chats/:id/commands", requireGrant("chat.read"), async (req, res) => {
     res.json({ commands: await manager.get(req.params.id).commands() });
   });
@@ -4168,7 +4183,7 @@ export async function createApp(deps: AppDeps) {
   const handoffChat = async (
     chat: Chat,
     harness: string,
-    { through, prompt, how, whole, model, writer, automatic }: {
+    { through: upTo, prompt, how, whole, model, writer, automatic }: {
       through?: number; prompt?: string; how?: HandoffHow; whole?: boolean; model?: string;
       writer?: { harness?: string | undefined; model?: string | undefined };
       automatic?: { lineage: FallbackLineage; stop: LimitStop; thinking?: string | undefined };
@@ -4211,7 +4226,11 @@ export async function createApp(deps: AppDeps) {
       const sourceIdentity = { chatId: chat.chatId, harnessId: chat.harnessId, nativeId: chat.nativeId };
       const grants = await handoffGrants;
       const lineage = automatic?.lineage ?? fallbackLineage.get(chat) ?? grants.forChat(sourceIdentity)?.fallback;
-      const snap = chat.snapshot();
+      // The whole conversation goes, with what the harness kept from before a compaction; a chosen turn counts from there.
+      const earlier = await chat.earlier();
+      const shown = chat.snapshot();
+      const snap = { ...shown, items: [...earlier, ...shown.items] };
+      const through = upTo === undefined ? undefined : upTo + toSeed(earlier, { images: () => null }).turnCount;
       const seedOpts = { title: snap.title, todos: snap.todos, ...(through !== undefined ? { throughTurns: through } : {}) };
       // As it is: every turn (a record in the first message counts as whole too, since it is the only way it goes).
       let seed = chosen === "copy" && (whole || asRecord) ? wholeSeed(snap.items, seedOpts) : toSeed(snap.items, seedOpts);
@@ -4477,7 +4496,7 @@ export async function createApp(deps: AppDeps) {
     if (chat.status !== "idle" && chat.status !== "error") throw new ChatError(409, "busy", "Wait until the agent is idle");
     if (!chat.nativeId) throw new ChatError(409, "not_started", "This chat has no session to carry over yet");
     const snap = chat.snapshot();
-    const seed = toSeed(snap.items, { title: snap.title, todos: snap.todos });
+    const seed = toSeed([...(await chat.earlier()), ...snap.items], { title: snap.title, todos: snap.todos });
     if (isEmptySeed(seed)) throw new ChatError(400, "empty_seed", "There is nothing to carry over yet");
     let live;
     try {

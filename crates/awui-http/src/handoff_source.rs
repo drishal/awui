@@ -94,6 +94,12 @@ pub struct Answer {
     pub truncated: bool,
 }
 
+/// A closed source chat's whole conversation, numbered as its handoff numbered it: with the turns from before a compaction.
+pub fn stored_conversation(adapter: &dyn awui_harness::types::Adapter, cwd: &std::path::Path, native_id: &str) -> Vec<Value> {
+    let items = adapter.history(cwd, native_id);
+    [awui_harness::handoff::earlier_items(adapter, cwd, native_id, &items), awui_core::envelope::visible_items(items)].concat()
+}
+
 /// Build `handoff_read`'s answer from a source chat's items, for a local read or a linked one.
 pub fn answer(items: &[Value], from: &str, turn: Option<usize>, before: Option<usize>, limit: Option<usize>) -> Result<Answer, AnswerError> {
     let selected = match turn {

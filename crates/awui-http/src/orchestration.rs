@@ -345,16 +345,16 @@ impl OrchestrationService {
             return self.handoff_read_remote(computer, continuation_id, &args).await;
         }
         let items = if let Some(live) = self.local_chats().live_for(&grant.source_harness, &grant.source_native_id) {
-            live.items()
+            live.whole_items()
         } else {
             let Some(adapter) = self.local_adapters().iter().find(|adapter| adapter.id() == grant.source_harness).cloned() else {
                 return Err(OrchestrationError::new("source_gone", "The conversation this chat came from can no longer be read"));
             };
             let cwd = std::path::PathBuf::from(&grant.cwd);
             let source_native = grant.source_native_id.clone();
-            let read = tokio::task::spawn_blocking(move || adapter.history(&cwd, &source_native)).await.ok();
+            let read = tokio::task::spawn_blocking(move || crate::handoff_source::stored_conversation(adapter.as_ref(), &cwd, &source_native)).await.ok();
             let Some(items) = read.filter(|items| !items.is_empty()) else { return Err(OrchestrationError::new("source_gone", "The conversation this chat came from can no longer be read")); };
-            awui_core::envelope::visible_items(items)
+            items
         };
         let answer = crate::handoff_source::answer(&items, &grant.from, args.turn, args.before, args.limit).map_err(|crate::handoff_source::AnswerError::NoSuchTurn(turn)| {
             OrchestrationError::new("no_such_turn", format!("The conversation has no turn {turn}"))

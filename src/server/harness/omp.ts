@@ -46,7 +46,7 @@ import {
 import { asksForSecret, commandOutputEvents, historyToItems, isObj, normalizeAgentEvent, type Obj, todoPhaseItems, usageEntries } from "./agent-events.js";
 import { parseProviderList, type ProviderAccount as OauthAccountChoice } from "../accounts.js";
 import { PendingRequests, StderrTail, terminateChild } from "./child-process.js";
-import { branchMessagesOfEntries, forkSessionText, readFileMessages, seedSessionText, sessionFileTimestamp, uuidv7 } from "./session-files.js";
+import { branchMessagesOfEntries, earlierMessagesOfEntries, forkSessionText, readFileMessages, seedSessionText, sessionFileTimestamp, uuidv7 } from "./session-files.js";
 import { ompLimits } from "./limits.js";
 import { rewindExtension, rewindExtensionArgs, rewindWithExtension } from "./rewind-extension.js";
 import { orchestrateExtensionArgs, orchestrationInstructionsFor, renderHtmlExtension, renderHtmlExtensionArgs } from "./render-extension.js";
@@ -607,6 +607,10 @@ class SessionFiles {
   }
 }
 
+/** Saved messages as items, without the requests that failed or were stopped: omp leaves those out of what it reopens. */
+const savedItems = (messages: unknown[]): ChatItem[] =>
+  historyToItems(messages.filter((m) => !(isObj(m) && m.role === "assistant" && (m.stopReason === "error" || m.stopReason === "aborted"))));
+
 export class OmpAdapter implements HarnessAdapter {
   readonly id = asHarnessId("omp");
   readonly displayName = "omp";
@@ -884,6 +888,17 @@ export class OmpAdapter implements HarnessAdapter {
   }
 
   async readTranscript(req: { cwd: string; nativeId: string }): Promise<{ items: ChatItem[]; title: string | null } | null> {
+    const read = await this.readSession(req);
+    return read && { items: savedItems(branchMessagesOfEntries(read.entries)), title: read.title };
+  }
+
+  async readEarlier(req: { cwd: string; nativeId: string; at: number | null }): Promise<ChatItem[] | null> {
+    const read = await this.readSession(req);
+    return read && savedItems(earlierMessagesOfEntries(read.entries, req.at));
+  }
+
+  /** A session file's entries and title; null when it is not this project's or cannot be read. */
+  private async readSession(req: { cwd: string; nativeId: string }) {
     const file = await this.sessionFile(req.nativeId);
     const entries = file ? await readJsonlEntries(file).catch(() => null) : null;
     if (entries === null) return null;
@@ -895,8 +910,7 @@ export class OmpAdapter implements HarnessAdapter {
       if (head.type === "session" && typeof head.cwd === "string") cwd = head.cwd;
     }
     if (cwd && path.resolve(cwd) !== path.resolve(req.cwd)) return null;
-    const messages = branchMessagesOfEntries(entries).filter((m) => !(isObj(m) && m.role === "assistant" && (m.stopReason === "error" || m.stopReason === "aborted")));
-    return { items: historyToItems(messages), title };
+    return { entries, title };
   }
 
   /**

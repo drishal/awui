@@ -243,6 +243,8 @@ interface FakeSession {
   cwd: string;
   title: string;
   messages: unknown[];
+  /** What a compaction took out of `messages`, as a session file still holds it. */
+  earlier?: unknown[];
   /** The paths an edit or a retry left behind, oldest first: each is a whole message list as it stood before the rewind. */
   branches?: unknown[][];
   updatedAt: Date;
@@ -507,6 +509,11 @@ export class FakeAdapter implements HarnessAdapter {
     const session = this.sessions.get(req.nativeId);
     if (!session || session.cwd !== req.cwd) return null;
     return { items: historyToItems(session.messages), title: session.title || null };
+  }
+
+  async readEarlier(req: { cwd: string; nativeId: string }): Promise<ChatItem[] | null> {
+    const session = this.sessions.get(req.nativeId);
+    return session?.cwd === req.cwd ? historyToItems(session.earlier ?? []) : null;
   }
 
   async resumeCommand(req: { cwd: string; nativeId: string }): Promise<string[] | null> {
@@ -840,6 +847,7 @@ class FakeLiveChat implements LiveChat {
     // `/compact slow` holds it for seconds, for a test that opens a panel while it runs:
     // a quarter second is gone before a busy machine has drawn the click.
     await sleep(/\bslow\b/i.test(instructions ?? "") ? 3000 : Math.max(250, this.delayMs * 3));
+    this.session.earlier = [...(this.session.earlier ?? []), ...this.session.messages];
     this.session.messages = [{ role: "compactionSummary", summary: "fake", tokensBefore: 0 }];
     this.emit({ type: "compacting", active: false });
     this.emit({ type: "notice", level: "info", text: "Compacted conversation" });
@@ -1145,6 +1153,7 @@ class FakeLiveChat implements LiveChat {
         this.emit({ type: "compacting", active: false });
         this.emit({ type: "notice", level: "info", text: "Compacted conversation automatically" });
         // Reopened, the session holds the summary and the rest of this run: calls whose prompt is gone.
+        this.session.earlier = [...(this.session.earlier ?? []), ...this.session.messages];
         this.session.messages = [{ role: "compactionSummary", summary: "fake", tokensBefore: 0 }];
         await this.pause(signal, 60);
       }

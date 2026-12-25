@@ -8,12 +8,12 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { historyToItems } from "../../src/server/harness/agent-events.js";
-import { parseEntries, transcriptMessages } from "../../src/server/harness/claude-sessions.js";
+import { earlierMessages, parseEntries, transcriptMessages } from "../../src/server/harness/claude-sessions.js";
 import { itemsToChatItems, parseRollout, rolloutItems } from "../../src/server/harness/codex-transcript.js";
 import { eventsFromText, itemsFromEvents } from "../../src/server/harness/dsh-transcript.js";
 import { foldsFromJsonl, itemsFromFolds } from "../../src/server/harness/grok-transcript.js";
 import { transcriptOf } from "../../src/server/harness/opencode-messages.js";
-import { branchMessages } from "../../src/server/harness/session-files.js";
+import { branchMessages, earlierMessagesOfEntries } from "../../src/server/harness/session-files.js";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const LONG = Array.from({ length: 1500 }, (_, i) => `line ${i} of a long log`).join("\n");
@@ -179,9 +179,45 @@ function opencode(): unknown[] {
   ];
 }
 
+/** A session compacted twice: the first kept its last turn word for word, and an attempt was left behind before it. */
+function piCompacted(): string {
+  const at = (n: number) => Date.parse(iso(n));
+  const row = (id: string, parentId: string | null, n: number, fields: object) => ({ id, parentId, timestamp: iso(n), ...fields });
+  const said = (id: string, parentId: string | null, n: number, role: string, words: string) =>
+    row(id, parentId, n, { type: "message", message: { role, content: [text(words)], timestamp: at(n), ...(role === "assistant" ? { provider: "p", model: "m", stopReason: "stop" } : {}) } });
+  return jsonl([
+    { type: "session", version: 3, id: "s", timestamp: iso(0), cwd: "/work" },
+    said("u1", null, 1, "user", "first"), said("a1", "u1", 2, "assistant", "one"), said("ax", "u1", 3, "assistant", "abandoned"),
+    said("u2", "a1", 4, "user", "second"), said("a2", "u2", 5, "assistant", "two"),
+    row("c1", "a2", 6, { type: "compaction", summary: "s1", firstKeptEntryId: "u2" }),
+    said("u3", "c1", 7, "user", "third"), said("a3", "u3", 8, "assistant", "three"),
+    row("c2", "a3", 9, { type: "compaction", summary: "s2", firstKeptEntryId: "gone" }),
+    said("u4", "c2", 10, "user", "fourth"), said("a4", "u4", 11, "assistant", "four"),
+  ]);
+}
+
+/** The same in Claude Code's file: the first compaction starts a new chain, print mode hangs what follows the second off the old one. */
+function claudeCompacted(): string {
+  const row = (uuid: string, parentUuid: string | null, n: number, fields: object) => ({ uuid, parentUuid, sessionId: "s", cwd: "/work", isSidechain: false, timestamp: iso(n), ...fields });
+  const user = (uuid: string, parent: string | null, n: number, content: string, extra: object = {}) => row(uuid, parent, n, { type: "user", message: { role: "user", content }, ...extra });
+  const answer = (uuid: string, parent: string | null, n: number, words: string) => row(uuid, parent, n, { type: "assistant", message: { id: `m-${uuid}`, role: "assistant", model: "claude", content: [text(words)] } });
+  return jsonl([
+    user("u1", null, 1, "first"), answer("a1", "u1", 2, "one"),
+    row("b1", null, 3, { type: "system", subtype: "compact_boundary" }), user("s1", "b1", 4, "summary one", { isCompactSummary: true }),
+    user("u2", "s1", 5, "second"), answer("a2", "u2", 6, "two"),
+    row("b2", null, 7, { type: "system", subtype: "compact_boundary" }), user("s2", "b2", 8, "summary two", { isCompactSummary: true }),
+    user("u3", "a2", 9, "third"), answer("a3", "u3", 10, "three"),
+  ]);
+}
+
+/** What a reopened chat shows, then what is read apart from before the first and the last compaction. */
+const compactedRows = (shown: unknown[], earlier: (at: number | null) => unknown[], first: number) => [...historyToItems(shown), ...historyToItems(earlier(Date.parse(iso(first)))), ...historyToItems(earlier(null))];
+
 const cases: Array<[string, unknown, () => unknown[]]> = [
   ["pi", pi(), () => historyToItems(branchMessages(pi()))],
   ["claude", claude(), () => historyToItems(transcriptMessages(parseEntries(claude())))],
+  ["pi-compacted", piCompacted(), () => compactedRows(branchMessages(piCompacted()), (at) => earlierMessagesOfEntries(parseEntries(piCompacted()), at), 6)],
+  ["claude-compacted", claudeCompacted(), () => compactedRows(transcriptMessages(parseEntries(claudeCompacted())), (at) => earlierMessages(parseEntries(claudeCompacted()), at), 3)],
   ["codex", codex(), () => itemsToChatItems(rolloutItems(parseRollout(codex())))],
   ["grok", grok(), () => itemsFromFolds(foldsFromJsonl(grok()))],
   ["dsh", dsh(), () => itemsFromEvents(eventsFromText(dsh()))],

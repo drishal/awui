@@ -2184,6 +2184,16 @@ impl Chat {
             .unwrap_or_default()
     }
 
+    /// What this session's store holds from before the compaction the transcript starts at, never part of its turns.
+    pub fn earlier(&self) -> Vec<Value> {
+        let first: Vec<Value> = self.state.lock().map(|state| state.items.first().cloned().into_iter().collect()).unwrap_or_default();
+        let (Some(adapter), Some(native)) = (self.adapter.as_ref().and_then(std::sync::Weak::upgrade), self.session_native()) else { return Vec::new() };
+        blocking(|| crate::handoff::earlier_items(adapter.as_ref(), std::path::Path::new(&self.workspace.path), &native, &first))
+    }
+
+    /// The whole conversation, for a handoff: the transcript behind what stood before its compaction.
+    pub fn whole_items(&self) -> Vec<Value> { [self.earlier(), self.items()].concat() }
+
     /// Publish a server-owned request through the ordinary reducer. The harness remains the only
     /// source of conversation events; owui's own review cards use this deliberately small door.
     pub fn publish_orchestration_event(&self, event: crate::types::HarnessEvent) { self.apply(event); }
@@ -3547,14 +3557,10 @@ impl Chat {
     pub fn subagent_transcript(&self, tool_id: &str, run_id: &str) -> Option<(Value, Vec<Value>)> {
         // A live row is named by its call and a reopened one as `t:<call>`: either spelling finds it.
         let tool_id = tool_id.trim_start_matches("t:");
-        let item = self
-            .state
-            .lock()
-            .ok()?
-            .items
-            .iter()
-            .find(|item| item.get("id").and_then(|v| v.as_str()).is_some_and(|id| id.trim_start_matches("t:") == tool_id))?
-            .clone();
+        let named = |item: &&Value| item.get("id").and_then(|v| v.as_str()).is_some_and(|id| id.trim_start_matches("t:") == tool_id);
+        let shown = self.state.lock().ok()?.items.iter().find(named).cloned();
+        // A call from before a compaction is read from the same place its row was.
+        let item = shown.or_else(|| self.earlier().iter().find(named).cloned())?;
         if item.get("kind").and_then(|v| v.as_str()) != Some("tool") {
             return None;
         }
@@ -4362,7 +4368,7 @@ impl Chats {
     /// session remains untouched. A snapshot is read before the new prompt can change anything.
     pub fn rotate(&self, source: &Arc<Chat>, adapter: &dyn Adapter) -> Result<Arc<Chat>,String> {
         let snapshot = source.snapshot();
-        let seed = crate::handoff::to_seed(&source.items(),Some(source.title()),snapshot.get("todos").and_then(Value::as_array).cloned().unwrap_or_default(),None,None,false);
+        let seed = crate::handoff::to_seed(&source.whole_items(),Some(source.title()),snapshot.get("todos").and_then(Value::as_array).cloned().unwrap_or_default(),None,None,false);
         if seed.is_empty() { return Err("There is nothing to carry over yet".into()); }
         let native = adapter.seed_session(std::path::Path::new(&source.workspace.path),&seed)?;
         let history = blocking(|| adapter.history(std::path::Path::new(&source.workspace.path),&native));

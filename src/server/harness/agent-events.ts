@@ -1035,7 +1035,7 @@ export function historyToItems(messages: unknown[], extension?: { entries: Obj[]
         break;
       }
       case "compactionSummary":
-        items.push({ kind: "notice", id: nextId("n"), level: "info", text: "Earlier conversation was compacted", ...stamp });
+        items.push({ kind: "notice", id: nextId("n"), level: "info", text: "Earlier conversation was compacted", ...stamp, ...(items.length === 0 ? { earlier: true } : {}) });
         break;
       case "branchSummary":
         items.push({ kind: "notice", id: nextId("n"), level: "info", text: "Returned from another branch (summarized)" });

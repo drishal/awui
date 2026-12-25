@@ -728,6 +728,9 @@ impl Adapter for PiAdapter {
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
         self.transcript_shared(cwd, native_id).map(|items| (*items).clone()).unwrap_or_default()
     }
+    fn earlier(&self, cwd: &Path, native_id: &str, at: Option<i64>) -> Vec<Value> {
+        self.file_for(cwd, native_id).and_then(|file| crate::history::earlier_items_file(&file, at, self.is_omp()).ok()).unwrap_or_default()
+    }
     fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> {
         let file = self.file_for(cwd, native_id)?;
         // Reuse a preview parse of this file while its stamp holds (see transcript_cache).

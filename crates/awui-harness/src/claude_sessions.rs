@@ -269,6 +269,7 @@ struct HeadRec {
     parent: Option<String>,
     sidechain: bool,
     compact_summary: bool,
+    at: Option<i64>,
 }
 
 struct LineParts {
@@ -402,7 +403,7 @@ fn shallow_parts(head: &RawHead<'_>) -> Result<LineParts, ()> {
         _ => None,
     };
     Ok(LineParts {
-        rec: HeadRec { offset: 0, ty, subtype: raw_string(head.subtype).unwrap_or_default(), uuid: raw_string(head.uuid), parent: raw_string(head.parent), sidechain: raw_bool(head.sidechain), compact_summary: raw_bool(head.compact_summary) },
+        rec: HeadRec { offset: 0, ty, subtype: raw_string(head.subtype).unwrap_or_default(), uuid: raw_string(head.uuid), parent: raw_string(head.parent), sidechain: raw_bool(head.sidechain), compact_summary: raw_bool(head.compact_summary), at: None },
         cwd: raw_string(head.cwd),
         session_id: raw_string(head.session_id),
         title,
@@ -429,7 +430,7 @@ fn line_parts(line: &str) -> Option<LineParts> {
         _ => None,
     };
     Some(LineParts {
-        rec: HeadRec { offset: 0, ty, subtype: entry.get("subtype").and_then(Value::as_str).unwrap_or("").to_string(), uuid: entry.get("uuid").and_then(Value::as_str).map(str::to_string), parent: entry.get("parentUuid").and_then(Value::as_str).map(str::to_string), sidechain: entry.get("isSidechain").and_then(Value::as_bool) == Some(true), compact_summary: entry.get("isCompactSummary").and_then(Value::as_bool) == Some(true) },
+        rec: HeadRec { offset: 0, ty, subtype: entry.get("subtype").and_then(Value::as_str).unwrap_or("").to_string(), uuid: entry.get("uuid").and_then(Value::as_str).map(str::to_string), parent: entry.get("parentUuid").and_then(Value::as_str).map(str::to_string), sidechain: entry.get("isSidechain").and_then(Value::as_bool) == Some(true), compact_summary: entry.get("isCompactSummary").and_then(Value::as_bool) == Some(true), at: None },
         cwd: entry.get("cwd").and_then(Value::as_str).map(str::to_string),
         session_id: entry.get("sessionId").and_then(Value::as_str).map(str::to_string),
         title,
@@ -472,10 +473,12 @@ pub fn fold_meta_line(fold: &mut ClaudeMetaFold, line: &str) {
     if let Some(parts) = line_parts(line) { fold_meta_parts(fold, &parts); }
 }
 
+fn is_boundary(record: &HeadRec) -> bool { record.ty == "system" && record.subtype == "compact_boundary" && !record.sidechain }
+
 /// The visible branch as record indexes, root first, and whether a compaction cut it.
 /// The same walk visible_branch makes on parsed entries, on the shallow records.
 fn branch_indices(records: &[HeadRec]) -> (Vec<usize>, bool) {
-    let boundary = records.iter().rposition(|record| record.ty == "system" && record.subtype == "compact_boundary" && !record.sidechain);
+    let boundary = records.iter().rposition(is_boundary);
     let mut by_id: HashMap<String, usize> = HashMap::new();
     let mut leaf: Option<usize> = None;
     for (at, record) in records.iter().enumerate() {
@@ -520,6 +523,7 @@ pub fn transcript_and_meta_file(file: &Path, fallback_id: &str) -> (Option<Claud
         if let Some(mut parts) = line_parts(line) {
             fold_meta_parts(&mut fold, &parts);
             parts.rec.offset = offset;
+            parts.rec.at = parts.at;
             records.push(parts.rec);
         }
     });
@@ -528,15 +532,40 @@ pub fn transcript_and_meta_file(file: &Path, fallback_id: &str) -> (Option<Claud
     let offsets: Vec<u64> = chain.iter().map(|at| records[*at].offset).collect();
     let lines = crate::jsonl::read_lines_at(file, &offsets).unwrap_or_default();
     let mut session_fold = SessionFold::default();
-    if compacted {
-        let id = session_fold.new_id();
-        session_fold.items.push(json!({ "kind": "notice", "id": id, "level": "info", "text": "Earlier conversation was compacted", "at": 0 }));
-    }
+    if compacted { session_fold.compaction(records.iter().rfind(|record| is_boundary(record)).and_then(|record| record.at)); }
     for line in lines.iter().flatten() {
         if let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(line.trim()) { session_fold.entry(&value); }
     }
     session_fold.settle();
     (meta, session_fold.items)
+}
+
+/// What a file holds from before the compaction its transcript starts at (the one stamped `at`, else the last), with any
+/// compaction among it in its place.
+pub fn earlier_items_file(file: &Path, at: Option<i64>) -> std::io::Result<Vec<Value>> {
+    let mut records: Vec<HeadRec> = Vec::new();
+    crate::jsonl::stream_lines_offset(file, |offset, line| {
+        if let Some(mut parts) = line_parts(line) {
+            parts.rec.offset = offset;
+            parts.rec.at = parts.at;
+            records.push(parts.rec);
+        }
+    })?;
+    let mut cuts: Vec<usize> = records.iter().enumerate().filter(|(_, record)| is_boundary(record)).map(|(at, _)| at).collect();
+    if let Some(stamped) = cuts.iter().rposition(|cut| at.is_some() && records[*cut].at == at) { cuts.truncate(stamped + 1); }
+    let mut fold = SessionFold::default();
+    let mut before = None;
+    for cut in cuts {
+        let (chain, compacted) = branch_indices(&records[..cut]);
+        if compacted { fold.compaction(before); }
+        before = records[cut].at;
+        let offsets: Vec<u64> = chain.iter().map(|at| records[*at].offset).collect();
+        for line in crate::jsonl::read_lines_at(file, &offsets)?.iter().flatten() {
+            if let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(line.trim()) { fold.entry(&value); }
+        }
+    }
+    fold.settle();
+    Ok(fold.items)
 }
 
 pub fn session_items_file(file: &Path) -> std::io::Result<Vec<Value>> {
@@ -720,12 +749,9 @@ pub fn latest_todos(entries: &[Value]) -> Option<Vec<crate::types::TodoItem>> {
 
 /// The items of already-parsed entries: the visible branch, boundary notice first.
 pub fn session_items_of(entries: &[Value]) -> Vec<Value> {
-    let (chain, compacted, _) = visible_branch(entries);
+    let (chain, compacted, head) = visible_branch(entries);
     let mut fold = SessionFold::default();
-    if compacted {
-        let id = fold.new_id();
-        fold.items.push(json!({ "kind": "notice", "id": id, "level": "info", "text": "Earlier conversation was compacted", "at": 0 }));
-    }
+    if compacted { fold.compaction(head.first().and_then(|boundary| boundary.get("timestamp")).and_then(timestamp)); }
     for entry in &chain { fold.entry(entry); }
     fold.settle();
     fold.items
@@ -752,6 +778,13 @@ struct SessionFold {
 }
 
 impl SessionFold {
+    /// A compaction in its place; the first row, when the transcript starts there and what came before is read apart.
+    fn compaction(&mut self, at: Option<i64>) {
+        let mut row = json!({ "kind": "notice", "id": self.new_id(), "level": "info", "text": crate::history::COMPACTED });
+        if let Some(at) = at { row["at"] = json!(at); }
+        if self.items.is_empty() { row["earlier"] = json!(true); }
+        self.items.push(row);
+    }
     fn new_id(&mut self) -> String {
         self.next += 1;
         format!("h{}", self.next)

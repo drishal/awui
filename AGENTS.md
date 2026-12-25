@@ -128,6 +128,7 @@ src/server/
   awui-settings.ts             The Awui harness's provider settings: edit its isolated agent dir's models.json (keys never echoed; pi-shaped fields survive saves), plus the opt-in that links the user's pi auth.json in and seeds Pi's providers once.
   harness/agent-events.ts     Pi-family event and transcript normalization (Pi and omp share it), what a Pi
                               result says as facts, and the one row-family classifier (`toolKindOf`); historyToItems.
+  harness/earlier.ts          What a session holds from before the compaction its transcript starts at (the notice says `earlier`), for reading and for handoffs.
   harness/session-files.ts    Pi/omp session JSONL: active branch by parentId, fork and seed writers.
   harness/claude-sessions.ts  Claude Code's session files.
   harness/jsonl.ts            Streaming JSONL reads (never a whole session as one string) and `foldJsonlFile`: a listing's metadata folded once, then resumed from the saved byte offset as the append-only file grows; `FoldStore` keeps that progress in the state folder (`fold-<name>.json`) so a restart only stats each file.

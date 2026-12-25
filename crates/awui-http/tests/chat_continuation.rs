@@ -117,6 +117,33 @@ async fn handoff_read_reads_a_source_turn_and_refuses_other_chats(){
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_chat_reopened_at_a_compaction_is_handed_on_with_what_came_before_it(){
+    let app=fixture(true).await;let source=chat(&app,"fake").await;let id=source["chatId"].as_str().unwrap();
+    let prompts=|items:&[Value]|items.iter().filter(|item|item["kind"]=="user").map(|item|item["text"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
+    send(&app,id,"before the cut").await;
+    let(status,compacted)=call(&app.base,"POST",&format!("/api/chats/{id}/compact"),Some(json!({}))).await;assert!(status<300,"{status} {compacted}");
+    let deadline=Instant::now()+Duration::from_secs(10);
+    while !app.state.chats().get(id).unwrap().items().iter().any(|item|item["text"]=="Compacted conversation"){assert!(Instant::now()<deadline,"the compaction lands");tokio::time::sleep(Duration::from_millis(20)).await;}
+    settle(&app,id).await;send(&app,id,"after the cut").await;
+    let(status,open)=call(&app.base,"GET",&format!("/api/chats/{id}/earlier"),None).await;assert_eq!(status,200);
+    assert_eq!(open,json!({"items":[],"truncated":false}),"still open, every turn is on the page");
+    call(&app.base,"POST",&format!("/api/chats/{id}/dispose"),None).await;
+    let(status,again)=call(&app.base,"POST","/api/chats/resume",Some(json!({"harnessId":"fake","workspaceId":source["workspace"]["id"],"sessionId":source["sessionId"]}))).await;assert!(status<300,"{again}");
+    let id=again["chatId"].as_str().unwrap();assert_ne!(id,source["chatId"]);
+    let shown=app.state.chats().get(id).unwrap().items();
+    assert_eq!(shown[0]["earlier"],true,"{shown:?}");assert_eq!(prompts(&shown),["after the cut"]);
+    let(status,earlier)=call(&app.base,"GET",&format!("/api/chats/{id}/earlier"),None).await;assert_eq!(status,200,"{earlier}");
+    assert_eq!(prompts(earlier["items"].as_array().unwrap()),["before the cut"]);assert_eq!(earlier["truncated"],false);
+    // Its one shown turn is the conversation's second: a handoff through it carries both, numbered from the start.
+    let(status,moved)=call(&app.base,"POST",&format!("/api/chats/{id}/handoff"),Some(json!({"harness":"fake-no-seed","how":"copy","whole":true,"through":1}))).await;assert_eq!(status,201,"{moved}");
+    assert_eq!(moved["how"],"copied");assert_eq!(moved["turns"],2,"{moved}");
+    let target=moved["chatId"].as_str().unwrap();settle(&app,target).await;let target=app.state.chats().get(target).unwrap();
+    let record=prompts(&target.items()).remove(0);assert!(record.contains("before the cut")&&record.contains("after the cut"),"{record}");
+    let(status,turn)=orch_call(&app,&target.orchestration_token().expect("target token"),"handoff_read",json!({"turn":1})).await;
+    assert_eq!(status,200,"{turn}");assert_eq!(turn["data"]["items"][0]["text"],"before the cut");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn a_native_handover_blocks_restart_until_the_explicit_reclaim(){
     let app=fixture(false).await;let source=chat(&app,"fake").await;let id=source["chatId"].as_str().unwrap();send(&app,id,"restart only after reclaim").await;
     state_handover(&app,source["sessionId"].as_str().unwrap());

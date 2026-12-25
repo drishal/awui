@@ -227,6 +227,12 @@ pub static ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/chats/:id/earlier",
+        body: false,
+        local_only: false,
+    },
+    Route {
+        method: "GET",
         path: "/api/chats/:id/events",
         body: false,
         local_only: false,

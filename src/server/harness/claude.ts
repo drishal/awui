@@ -47,6 +47,7 @@ import {
   seedSessionText,
   sessionMeta,
   type MetaFold,
+  earlierMessages,
   transcriptMessages,
   usageBaseline,
   usageOfEntries,
@@ -1375,13 +1376,24 @@ export class ClaudeAdapter implements HarnessAdapter {
   }
 
   async readTranscript(req: { cwd: string; nativeId: string }): Promise<{ items: ChatItem[]; title: string | null } | null> {
+    const read = await this.readSession(req);
+    return read && { items: historyToItems(transcriptMessages(read.entries)), title: read.title };
+  }
+
+  async readEarlier(req: { cwd: string; nativeId: string; at: number | null }): Promise<ChatItem[] | null> {
+    const read = await this.readSession(req);
+    return read && historyToItems(earlierMessages(read.entries, req.at));
+  }
+
+  /** A session file's entries and title; null when it is not this project's or cannot be read. */
+  private async readSession(req: { cwd: string; nativeId: string }) {
     const file = await this.sessionFile(req.cwd, req.nativeId);
     const entries = file ? await readJsonlEntries(file).catch(() => null) : null;
     if (entries === null) return null;
     const meta = sessionMeta(entries, req.nativeId);
     // Folder names are lossy, so the file's own cwd decides which project it is.
     if (!meta || (meta.cwd && path.resolve(meta.cwd) !== path.resolve(req.cwd))) return null;
-    return { items: historyToItems(transcriptMessages(entries)), title: meta.title !== meta.firstPrompt.slice(0, 80) ? meta.title : null };
+    return { entries, title: meta.title !== meta.firstPrompt.slice(0, 80) ? meta.title : null };
   }
 
   async openChat(req: OpenChatRequest): Promise<LiveChat> {

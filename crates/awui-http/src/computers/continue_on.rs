@@ -59,11 +59,11 @@ impl Computers {
         let running = matches!(source.status(), awui_harness::chats::Status::Running);
         let (prompt, seed) = if copy {
             // A copy carries every turn as it is; the target seeds it natively or sends its numbered record.
-            let whole = awui_harness::handoff::whole_seed(&source.items(), Some(source.title()), todos, None, running, awui_harness::handoff::WHOLE_SEED_CHARS);
+            let whole = awui_harness::handoff::whole_seed(&source.whole_items(), Some(source.title()), todos, None, running, awui_harness::handoff::WHOLE_SEED_CHARS);
             if whole.is_empty() && draft.is_none() { return Err(refused(StatusCode::BAD_REQUEST, "empty_handoff", "There is nothing to hand off yet")); }
             (draft.map(str::to_string), Some(super::wire_seed::fit(whole, &source_adapter, &source.workspace.name)))
         } else {
-            let seed = awui_harness::handoff::to_seed(&source.items(), Some(source.title()), todos, None, None, running);
+            let seed = awui_harness::handoff::to_seed(&source.whole_items(), Some(source.title()), todos, None, None, running);
             let briefing = if writer_selected { writer_brief(&self.state, &source, &seed, body.get("writer")).await } else { None };
             let prompt = match briefing {
                 Some((brief, harness)) => awui_harness::handoff::written_brief(&seed, &brief, &source_adapter, &harness, None, &source.workspace.name, draft),

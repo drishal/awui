@@ -51,6 +51,15 @@ fn tool_diff(item: &Value) -> String {
     clip(&text, 8000)
 }
 
+/// The items from before the compaction `items` start at, read from the harness's own store: a reopened chat starts
+/// there, as its model does, and its turns count from there. Empty when they start anywhere else.
+pub fn earlier_items(adapter: &dyn crate::types::Adapter, cwd: &std::path::Path, native_id: &str, items: &[Value]) -> Vec<Value> {
+    match items.first() {
+        Some(first) if first["earlier"] == true => awui_core::envelope::visible_items(adapter.earlier(cwd, native_id, first["at"].as_i64())),
+        _ => Vec::new(),
+    }
+}
+
 /// Group the visible record into genuine prompt turns. Commands and UI notices are not turns.
 fn group(items: &[Value], running: bool) -> Vec<SeedTurn> {
     let mut turns: Vec<SeedTurn> = Vec::new();

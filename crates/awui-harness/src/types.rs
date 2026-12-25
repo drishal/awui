@@ -471,6 +471,9 @@ pub trait Adapter: Send + Sync {
     fn history(&self, _cwd: &std::path::Path, _native_id: &str) -> Vec<serde_json::Value> {
         Vec::new()
     }
+    /// What the store holds from before the compaction a session's transcript starts at (the notice stamped `at`), for
+    /// a harness whose transcript starts there. One that keeps the compaction in its place has nothing apart.
+    fn earlier(&self, _cwd: &std::path::Path, _native_id: &str, _at: Option<i64>) -> Vec<serde_json::Value> { Vec::new() }
     /// The same transcript shared out of a cache when this harness caches parsed files, so
     /// several readers (preview, search, open) do not deep-clone the item tree per call. The
     /// default wraps `history` in a fresh share and caches nothing.

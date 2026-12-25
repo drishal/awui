@@ -157,7 +157,7 @@ fn project_line(entry: &serde_json::Map<String, Value>, kind: &str) -> Projectio
                     Projection::Items(items)
                 }
                 // A harness whose own list keeps what stood before its compaction (OpenCode): the notice, nothing dropped.
-                "compactionSummary" => Projection::Items(vec![Item::Notice { id: String::new(), title: None, text: "Earlier conversation was compacted".to_string(), detail: None, format: None, at }]),
+                "compactionSummary" => Projection::Items(vec![compaction_notice(at)]),
                 "branchSummary" => Projection::Items(vec![Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at }]),
                 "custom" => Projection::Custom {
                     kind: message.get("customType").and_then(Value::as_str).map(str::to_string),
@@ -326,6 +326,8 @@ impl History {
                     if let Some(title) = title { row["title"] = json!(title); }
                     if let Some(detail) = detail { row["detail"] = json!(detail); }
                     if let Some(format) = format { row["detailFormat"] = json!(format); }
+                    // The transcript starts at this compaction: what came before it is read apart.
+                    if out.is_empty() && row["text"] == COMPACTED { row["earlier"] = json!(true); }
                     row
                 }
                 Item::Tool(mut tool) => {
@@ -419,13 +421,26 @@ pub(crate) fn pi_items(text: &str) -> Vec<Value> {
 /// the fallback for a line the shallow shape refuses); the second pass projects just the
 /// branch lines. A long-lived session file is mostly dead branches and tool output, and
 /// projecting all of it cost seconds where the branch is a hundred lines.
-pub(crate) fn pi_items_file(file: &std::path::Path) -> std::io::Result<Vec<Value>> { items_file(file, false) }
+pub(crate) fn pi_items_file(file: &std::path::Path) -> std::io::Result<Vec<Value>> { items_file(file, false, Part::Shown) }
+
+/// What a file holds from before the compaction its transcript starts at (the one stamped `at`, else the last), with
+/// any compaction among it in its place.
+pub(crate) fn earlier_items_file(file: &std::path::Path, at: Option<i64>, omp: bool) -> std::io::Result<Vec<Value>> { items_file(file, omp, Part::Earlier(at)) }
+
+/// Which side of a compaction to read: the transcript, which starts at the last one, or what stood before one.
+#[derive(Clone, Copy)]
+enum Part { Shown, Earlier(Option<i64>) }
+
+fn compaction_notice(at: Option<i64>) -> Item {
+    Item::Notice { id: String::new(), title: None, text: COMPACTED.to_string(), detail: None, format: None, at }
+}
+pub(crate) const COMPACTED: &str = "Earlier conversation was compacted";
 
 /// omp's own session file. A request that failed or was stopped is not part of the conversation omp
 /// reopens, so its row is left out (`readTranscript` in the reference's omp adapter).
-pub(crate) fn omp_items_file(file: &std::path::Path) -> std::io::Result<Vec<Value>> { items_file(file, true) }
+pub(crate) fn omp_items_file(file: &std::path::Path) -> std::io::Result<Vec<Value>> { items_file(file, true, Part::Shown) }
 
-fn items_file(file: &std::path::Path, omp: bool) -> std::io::Result<Vec<Value>> {
+fn items_file(file: &std::path::Path, omp: bool, part: Part) -> std::io::Result<Vec<Value>> {
     #[derive(serde::Deserialize)]
     struct Head<'a> {
         #[serde(rename = "type", borrow)]
@@ -476,21 +491,32 @@ fn items_file(file: &std::path::Path, omp: bool) -> std::io::Result<Vec<Value>> 
         current = indexed.get(index).and_then(|record| record.parent);
     }
     branch.reverse();
-    let compaction = branch.iter().rposition(|index| indexed[*index].is_compaction);
-    let mut history = History::default();
-    let range: Vec<usize> = if let Some(at) = compaction {
-        let comp = branch[at];
-        // The notice stands first, minted before every branch item: read its time now.
-        let at_ts = crate::jsonl::read_lines_at(file, &[indexed[comp].offset])?.into_iter().next().flatten()
+    let last = branch.iter().rposition(|index| indexed[*index].is_compaction);
+    let stamp_of = |at: usize| -> std::io::Result<Option<i64>> {
+        Ok(crate::jsonl::read_lines_at(file, &[indexed[branch[at]].offset])?.into_iter().next().flatten()
             .and_then(|line| serde_json::from_str::<Value>(line.trim()).ok())
-            .and_then(|value| value.get("timestamp").and_then(timestamp).filter(|at| *at != 0));
-        history.push(Item::Notice { id: String::new(), title: None, text: "Earlier conversation was compacted".to_string(), detail: None, format: None, at: at_ts });
-        let kept_pos = indexed[comp].compaction_kept.as_ref().and_then(|id| latest.get(id)).and_then(|index| branch.iter().position(|at| at == index));
-        let mut range = Vec::new();
-        if let Some(kept) = kept_pos.filter(|kept| *kept < at) { range.extend_from_slice(&branch[kept..at]); }
-        range.extend_from_slice(&branch[at + 1..]);
-        range
-    } else { branch };
+            .and_then(|value| value.get("timestamp").and_then(timestamp).filter(|at| *at != 0)))
+    };
+    // Where what a compaction kept word for word begins, or the compaction itself when it kept nothing.
+    let kept_from = |at: usize| indexed[branch[at]].compaction_kept.as_ref().and_then(|id| latest.get(id))
+        .and_then(|index| branch.iter().position(|at| at == index)).filter(|kept| *kept < at).unwrap_or(at);
+    let mut history = History::default();
+    let range: Vec<usize> = match (part, last) {
+        (Part::Shown, None) => branch,
+        (Part::Shown, Some(at)) => {
+            // The notice stands first, minted before every branch item: read its time now.
+            history.push(compaction_notice(stamp_of(at)?));
+            [&branch[kept_from(at)..at], &branch[at + 1..]].concat()
+        }
+        (Part::Earlier(_), None) => Vec::new(),
+        (Part::Earlier(wanted), Some(last)) => {
+            let mut cut = last;
+            for at in (0..=last).rev().filter(|at| wanted.is_some() && indexed[branch[*at]].is_compaction) {
+                if stamp_of(at)? == wanted { cut = at; break; }
+            }
+            branch[..kept_from(cut)].to_vec()
+        }
+    };
     let offsets: Vec<u64> = range.iter().map(|index| indexed[*index].offset).collect();
     let lines = crate::jsonl::read_lines_at(file, &offsets)?;
     let blobs = blob_folder(file);
@@ -512,7 +538,7 @@ fn items_file(file: &std::path::Path, omp: bool) -> std::io::Result<Vec<Value>> 
                 result.images.truncate(8);
                 history.result(result);
             }
-            Projection::Compaction { .. } => {},
+            Projection::Compaction { at, .. } => history.push(compaction_notice(at)),
             Projection::BranchSummary => history.push(Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None }),
             Projection::Custom { kind, text, details, display, at } => history.custom(kind.as_deref(), &text, details.as_ref(), display, at),
             Projection::ScriptPage(script, page) => history.script_page(&script, page),
@@ -564,7 +590,7 @@ fn finish_pi(mut entries: Entries) -> Vec<Value> {
     let mut history = History::default();
     if let Some(at) = compaction {
         let Projection::Compaction { at: timestamp, kept } = &entries.records[branch[at]] else { unreachable!() };
-        history.push(Item::Notice { id: String::new(), title: None, text: "Earlier conversation was compacted".to_string(), detail: None, format: None, at: *timestamp });
+        history.push(compaction_notice(*timestamp));
         let kept = kept.as_ref().and_then(|id| entries.latest.get(id)).and_then(|index| branch.iter().position(|at| at == index));
         if let Some(kept) = kept.filter(|kept| *kept < at) { compacted.extend_from_slice(&branch[kept..at]); }
         compacted.extend_from_slice(&branch[at + 1..]);
@@ -574,7 +600,7 @@ fn finish_pi(mut entries: Entries) -> Vec<Value> {
         match std::mem::replace(&mut entries.records[*index], Projection::Empty) {
             Projection::Items(items) => history.append(items),
             Projection::Result(result) => history.result(result),
-            Projection::Compaction { .. } => {},
+            Projection::Compaction { at, .. } => history.push(compaction_notice(at)),
             Projection::BranchSummary => history.push(Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None }),
             Projection::Custom { kind, text, details, display, at } => history.custom(kind.as_deref(), &text, details.as_ref(), display, at),
             Projection::ScriptPage(script, page) => history.script_page(&script, page),
