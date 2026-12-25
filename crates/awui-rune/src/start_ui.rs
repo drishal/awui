@@ -187,7 +187,7 @@ fn start_pill(s: &State) -> El {
     let t = &s.theme;
     let shows_model = start_shows_model(s);
     let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
-    let cap = if card_w < 640.0 { (card_w - 88.0).max(160.0).min(380.0) } else { 380.0 };
+    let cap = if card_w < 640.0 { (card_w - 88.0).max(160.0).min(380.0) } else { 480.0 };
     let mut group = row().key("start-pill").h(32.0).min_w(0.0).max_w(cap).radius(8.0).clip_rounded(8.0).shrink();
     group = group.child(harness_chip(s));
     if shows_model {
@@ -204,7 +204,7 @@ fn start_model_chip(s: &State) -> El {
     let open = s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model);
     let words = crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&s.start.catalog.models, s.start.model.as_deref(), s.start.catalog.default_model.clone(), (!s.start.thinking.is_empty()).then_some(s.start.thinking.as_str()), "Default model"), s.start.loading);
     let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
-    let cap = if card_w < 640.0 { (card_w - 88.0).max(160.0).min(200.0) } else { 200.0 };
+    let cap = if card_w < 640.0 { (card_w - 88.0).max(160.0).min(200.0) } else { 300.0 };
     let chip = row()
         .key("start-model")
         .role("button")
@@ -236,7 +236,7 @@ fn start_model_chip(s: &State) -> El {
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(text(words).font(theme::pill_small_label()).color(if open { t.text } else { t.text_2 }).truncate().min_w(0.0))
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
-    crate::ripple::on(chip, "start-model", 8.0, t.text, 0.14)
+    crate::ripple::on(chip, "start-model", 0.0, t.text, 0.14)
 }
 
 /// A lone start pill (the role chooser): 32 px high, the web's .pill-trigger insets and medium 13 type.
@@ -340,7 +340,8 @@ fn harness_chip(s: &State) -> El {
                 .child(text(name).font(theme::pill_label()).color(t.text).truncate().min_w(0.0))
                 .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN)),
         );
-    crate::ripple::on(chip, "start-agent", 8.0, t.text, 0.14)
+    // Square: the ripple clips its control, and a rounded half would cut a notch into the seam. The pill rounds the ends.
+    crate::ripple::on(chip, "start-agent", 0.0, t.text, 0.14)
 }
 
 /// The start permission chip (.pill-trigger + permission mark): the shield reads guarded (green,

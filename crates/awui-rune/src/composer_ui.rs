@@ -1247,9 +1247,9 @@ fn branch_chip(s: &State, mark_only: bool) -> Option<El> {
         .role("button")
         .label(format!("Branch {name}"))
         .focusable(true)
-        .h(36.0)
+        .h(32.0)
         .px(10.0)
-        .gap(7.0)
+        .gap(6.0)
         .radius(8.0)
         .center_y()
         .fill(t.hover())
@@ -1257,13 +1257,13 @@ fn branch_chip(s: &State, mark_only: bool) -> Option<El> {
         .on_press(|s: &mut State| s.open_github())
         .child(icon("branch", icons::FORK, 14.0, t.muted));
     if !mark_only {
-        r = r.child(text(shown).font(theme::body_medium_13()).color(t.text).truncate().min_w(0.0));
+        r = r.child(text(shown).font(theme::pill_label()).color(t.text).truncate().min_w(0.0));
         if ahead > 0 {
             r = r.child(text(format!("↑{ahead}")).font(theme::label()).color(t.muted));
         }
     }
     r = r.press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP);
-    Some(crate::ripple::on(r, "branch-chip", 10.0, t.text, 0.12))
+    Some(crate::ripple::on(r, "branch-chip", 8.0, t.text, 0.12))
 }
 
 /// The model's word never ellipsises below this (about five characters and the "…" at the chip's
@@ -1417,7 +1417,7 @@ fn chip_group(s: &State) -> El {
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(label)
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if model_open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
-    let model = crate::ripple::on(model, "model-chip", 8.0, t.text, 0.16);
+    let model = crate::ripple::on(model, "model-chip", 0.0, t.text, 0.16);
     let effort = row()
         .key("effort-chip")
         .role("button")
@@ -1440,7 +1440,7 @@ fn chip_group(s: &State) -> El {
             if s.effort_open { label } else { s.effort_motion(label) }
         })
         .child(icon("effort-chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if s.effort_open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
-    let effort = crate::ripple::on(effort, "effort-chip", 8.0, t.text, 0.16);
+    let effort = crate::ripple::on(effort, "effort-chip", 0.0, t.text, 0.16);
     let settings = row().key("chip-group-settings").h(32.0).min_w(0.0).shrink_by(20.0).fill(t.hover()).child(model).child(effort);
     group.child(settings)
 }
