@@ -44,7 +44,10 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(1);
         }
     };
-    std::process::ExitCode::from(runtime.block_on(run()))
+    let code = runtime.block_on(run());
+    // A harness still being asked for its models holds a blocking thread; dropping the runtime would wait for it.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    std::process::ExitCode::from(code)
 }
 
 async fn run() -> u8 {
