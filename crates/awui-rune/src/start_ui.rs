@@ -5,6 +5,7 @@
 //! space to the transcript, whose first turn arrives on the ordinary eased rise. Reduced motion makes both still.
 use rune::{Color, El, LineCap, Shape, TextEdit, TextStyle, Transition, col, el, row, text};
 use crate::State;
+use crate::composer_ui::{CAPSULE_R, segment_rule};
 use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
 use awui_view::start_screen::{HarnessOf, HarnessScope, StartSetup, start_heading, start_send_blocked};
@@ -180,44 +181,41 @@ fn start_shows_model(s: &State) -> bool {
     s.start.harnesses.iter().find(|h| h.id == s.start.harness).is_some_and(|h| h.capabilities.supports_model_selection) && !s.start.catalog.models.is_empty()
 }
 
-/// The joined composer pill (.composer-pill): the harness chip leads and the model settings follow with
-/// no seam. The wrapper clips the outer corners; the inner edges stay square so the two controls read as
-/// one object, the harness keeping its hue on hover and the model taking the active face.
+/// The joined start pill (`.composer-pill`): who answers, on which model, how hard, in one capsule. The wrapper has the
+/// face and clips the outer corners; a short rule stands at each seam. A phone gives it the row's whole width.
 fn start_pill(s: &State) -> El {
     let t = &s.theme;
-    let shows_model = start_shows_model(s);
-    let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
-    let cap = if card_w < 640.0 { (card_w - 88.0).max(160.0).min(380.0) } else { 480.0 };
-    let mut group = row().key("start-pill").h(32.0).min_w(0.0).max_w(cap).radius(8.0).clip_rounded(8.0).shrink();
+    let phone = crate::ui::narrow();
+    let mut group = row().key("start-pill").h(if phone { 44.0 } else { 32.0 }).min_w(0.0).radius(if phone { 22.0 } else { CAPSULE_R }).clip_rounded(if phone { 22.0 } else { CAPSULE_R }).fill(t.hover()).shrink();
+    group = if phone { group.w_full() } else { group.max_w(520.0) };
     group = group.child(harness_chip(s));
-    if shows_model {
-        let settings = row().key("start-pill-settings").h(32.0).min_w(0.0).shrink_by(20.0).fill(t.hover()).child(start_model_chip(s));
-        group = group.child(settings);
+    if start_shows_model(s) {
+        let mut settings = row().key("start-pill-settings").h_full().min_w(0.0).shrink_by(20.0).child(start_model_chip(s));
+        if crate::picker_ui::start_stops(s).len() > 1 { settings = settings.child(start_effort_chip(s)); }
+        group = group.child(if phone { settings.grow(1.0) } else { settings });
     }
     group
 }
 
-/// The model half of the start pill (.composer-pill-settings .pill-trigger): 12.5 / 500 on the shared
-/// face, the first-child 10 px leading inset, no fill of its own and its own chevron.
+/// The model segment (`.composer-pill-settings .pill-trigger`): the model alone, its level being the next segment's.
 fn start_model_chip(s: &State) -> El {
     let t = &s.theme;
     let open = s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model);
-    let words = crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&s.start.catalog.models, s.start.model.as_deref(), s.start.catalog.default_model.clone(), (!s.start.thinking.is_empty()).then_some(s.start.thinking.as_str()), "Default model"), s.start.loading);
-    let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
-    let cap = if card_w < 640.0 { (card_w - 88.0).max(160.0).min(200.0) } else { 300.0 };
+    let default = s.start.catalog.default_model.clone().map(|d| awui_client::DefaultModel { thinking_level: None, ..d });
+    let words = crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&s.start.catalog.models, s.start.model.as_deref(), default, None, "Default model"), s.start.loading);
+    let phone = crate::ui::narrow();
+    let label = text(words.clone()).font(theme::pill_label()).color(if open { t.text } else { t.text_2 }).truncate().min_w(0.0);
     let chip = row()
         .key("start-model")
         .role("button")
-        .label(words.clone())
+        .label(words)
         .focusable(true)
         .expanded(open)
-        .h(32.0)
-        .pl(10.0)
-        .pr(8.0)
+        .h_full()
+        .px(8.0)
         .gap(6.0)
-        .shrink()
+        .shrink_by(20.0)
         .min_w(0.0)
-        .max_w(cap)
         .center_y()
         .fill(if open { t.active() } else { Color::TRANSPARENT })
         .hover(t.active())
@@ -234,9 +232,55 @@ fn start_model_chip(s: &State) -> El {
         })
         .press_scale(theme::PILL_PRESS)
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
-        .child(text(words).font(theme::pill_small_label()).color(if open { t.text } else { t.text_2 }).truncate().min_w(0.0))
+        .child(segment_rule(t, phone))
+        .child(if phone { label.grow(1.0) } else { label })
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
-    crate::ripple::on(chip, "start-model", 0.0, t.text, 0.14)
+    crate::ripple::on(if phone { chip.grow(1.0) } else { chip.max_w(280.0) }, "start-model", 0.0, t.text, 0.14)
+}
+
+/// The level segment (`ThinkingPicker`): the picked level, or the one the harness's own default model starts on.
+fn start_effort_chip(s: &State) -> El {
+    let t = &s.theme;
+    let open = s.start.menu.as_deref() == Some("effort");
+    let inherited = if s.start.model.is_none() { s.start.catalog.default_model.as_ref().and_then(|d| d.thinking_level.as_deref()) } else { None };
+    let level = if s.start.thinking.is_empty() { inherited.unwrap_or("default") } else { &s.start.thinking };
+    let chip = row()
+        .key("start-effort")
+        .role("button")
+        .label("Effort")
+        .focusable(true)
+        .expanded(open)
+        .h_full()
+        .pl(8.0)
+        .pr(12.0)
+        .gap(6.0)
+        .center_y()
+        .fill(if open { t.active() } else { Color::TRANSPARENT })
+        .hover(t.active())
+        .on_press(|s: &mut State| {
+            s.start.menu = (s.start.menu.as_deref() != Some("effort")).then(|| "effort".into());
+            s.close_pops();
+            if s.start.menu.is_some() { crate::picker_ui::sync_start_effort(s); }
+        })
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
+        .child(segment_rule(t, crate::ui::narrow()))
+        .child(text(awui_view::model_label::level_title(level)).font(theme::pill_label()).color(if open { t.text } else { t.text_2 }))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
+    crate::ripple::on(chip, "start-effort", 0.0, t.text, 0.14)
+}
+
+/// The start effort menu: the chat's own slider card (menus_ui.rs), whose first stop is the model's default.
+fn effort_menu(s: &State) -> Option<El> {
+    if s.start.menu.as_deref() != Some("effort") { return None; }
+    let stops = crate::picker_ui::start_stops(s);
+    let stop = crate::ui::stop_for_level(Some(&s.start.thinking), &stops);
+    let title = crate::picker_ui::start_level_title(&s.start.thinking);
+    Some(crate::menus_ui::popup(&s.theme, "start-effort-menu", "start-effort", crate::ui::TRACK_W + 24.0)
+        .px(12.0)
+        .py(10.0)
+        .on_escape(|s: &mut State, tx: &mut rune::Tx| { s.start.menu = None; tx.focus("start-effort", true); })
+        .child(crate::ui::effort_body(s, stop, stops.len(), crate::ui::TRACK_W, &title, crate::picker_ui::set_start_thinking)))
 }
 
 /// A lone start pill (the role chooser): 32 px high, the web's .pill-trigger insets and medium 13 type.
@@ -262,11 +306,11 @@ fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) ->
         .expanded(open)
         .h(32.0)
         .pl(12.0)
-        .pr(10.0)
+        .pr(12.0)
         .gap(6.0)
-        .radius(8.0)
+        .radius(CAPSULE_R)
         .center_y()
-        .fill(if open { t.active() } else { t.hover() })
+        .fill(if open { t.active() } else { Color::TRANSPARENT })
         .hover(t.active())
         .max_w(if card_w < 640.0 { (card_w - 88.0).max(160.0).min(230.0) } else { 230.0 })
         .on_press(move |s: &mut State| {
@@ -292,7 +336,7 @@ fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) ->
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(text(shown).font(theme::pill_label()).color(t.text_2).truncate().min_w(0.0))
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
-    crate::ripple::on(chip, &format!("start-{key}"), 8.0, t.text, 0.14)
+    crate::ripple::on(chip, &format!("start-{key}"), CAPSULE_R, t.text, 0.14)
 }
 
 /// The harness chip (HarnessMenu's chip): the agent's own mark in its hue, its name, then a chevron. A
@@ -310,34 +354,33 @@ fn harness_chip(s: &State) -> El {
         Some(h) => crate::start_extras_ui::harness_mark_el(h, 16.0, ink, "start-agent-mark"),
         None => crate::start_extras_ui::fallback_mark_el(16.0, ink, "start-agent-mark"),
     };
-    let tint = theme::srgb_mix(t.active(), hue, 0.17);
     let chip = row()
         .key("start-agent")
         .role("button")
         .label("Agent for this chat".to_string())
         .focusable(true)
         .expanded(open)
-        .h(32.0)
-        .pl(10.0)
+        .h_full()
+        .pl(12.0)
         .pr(8.0)
-        .gap(7.0)
+        .gap(6.0)
         .shrink()
         .min_w(0.0)
         .max_w(180.0)
         .center_y()
-        .fill(if open { tint } else { t.hover() })
-        .hover(tint)
+        .fill(if open { t.active() } else { Color::TRANSPARENT })
+        .hover(t.active())
         .on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("agent")).then(|| "agent".into()); s.close_pops(); })
         .press_scale(theme::PILL_PRESS)
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(mark)
         .child(
             row()
-                .gap(4.0)
+                .gap(6.0)
                 .center_y()
                 .min_w(0.0)
                 .shrink()
-                .child(text(name).font(theme::pill_label()).color(t.text).truncate().min_w(0.0))
+                .child(text(name).font(theme::pill_label()).color(if open { t.text } else { t.text_2 }).truncate().min_w(0.0))
                 .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN)),
         );
     // Square: the ripple clips its control, and a rounded half would cut a notch into the seam. The pill rounds the ends.
@@ -363,9 +406,9 @@ fn start_permission_chip(s: &State) -> El {
         .expanded(open)
         .h(32.0)
         .pl(12.0)
-        .pr(10.0)
+        .pr(12.0)
         .gap(6.0)
-        .radius(8.0)
+        .radius(CAPSULE_R)
         .center_y()
         .max_w(cap)
         .fill(if caution { t.warn.alpha(0.16) } else if open { t.active() } else { t.hover() })
@@ -377,7 +420,7 @@ fn start_permission_chip(s: &State) -> El {
         .child(text(s.start_permission_label()).font(theme::pill_label()).color(if caution { t.text } else { t.text_2 }).truncate().min_w(0.0))
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     if caution { chip = chip.border(1.0, t.warn.alpha(0.40)); }
-    crate::ripple::on(chip, "start-permission", 8.0, t.text, 0.14)
+    crate::ripple::on(chip, "start-permission", CAPSULE_R, t.text, 0.14)
 }
 
 /// One harness row (`HarnessMenu`'s option): its mark in its hue, its name, the reason it cannot be picked or
@@ -532,6 +575,7 @@ fn menus(s: &State, layer: &mut Vec<El>) -> El {
         layer.push(crate::picker_ui::agent_menu(s, &agents, current.as_deref(), true, pop));
     }
     if let Some(menu) = permission_menu(s) { layer.push(menu); }
+    if let Some(menu) = effort_menu(s) { layer.push(menu); }
     if s.start.menu.as_deref() == Some("folder") {
         let t = &s.theme;
         let mut menu = crate::menus_ui::popup(t, "start-folder-menu", "start-folder", 320.0)
@@ -582,11 +626,11 @@ fn folder_chip(s: &State) -> El {
     let open = s.start.menu.as_deref() == Some("folder");
     let face: El = match &s.start.workspace {
         Some(workspace) => crate::project_icon_ui::badge_el(s, Some(&workspace.id), &workspace.name, 16.0, 4.0, theme::monogram()),
-        None => icon("folder", icons::FOLDER, 13.0, t.accent),
+        None => icon("folder", icons::FOLDER, 14.0, t.accent),
     };
-    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(8.0).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.hover()).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(face).child(text(name).font(theme::pill_label()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
+    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(CAPSULE_R).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.active()).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(face).child(text(name).font(theme::pill_label()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     if open { chip = chip.fill(t.active()); }
-    crate::ripple::on(chip, "start-folder", 8.0, t.text, 0.14)
+    crate::ripple::on(chip, "start-folder", CAPSULE_R, t.text, 0.14)
 }
 
 /// The first prompt box and its configuration. A 20 px radius echoes the browser's composer face.
@@ -625,20 +669,20 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     // Content-sized, capped at the card's inner width less the send button and its gaps: the spacer beside
     // it is the row's only grow, so the chips keep one row while they fit (the web's bar) and wrap under
     // it only when the card is too narrow for them all.
-    // A phone's settings own the whole second row (composer-controls flex 0 0 100%);
+    // On a phone who answers has a row of its own over the tools, the mode, the folder and Send, as the web's card does;
     // on the desk they stay content-sized beside the grown spacer and Send.
     let mut controls = row().key("start-controls").gap(6.0).min_w(0.0).items_start().flex_wrap();
-    if phone { controls = controls.w_full().center_y(); } else { controls = controls.max_w((width - 88.0).max(160.0)); }
+    if phone { controls = controls.grow(1.0).center_y(); } else { controls = controls.max_w((width - 88.0).max(160.0)); }
     // Where the chat starts leads the row once any computer is linked (G7): this computer or a linked one.
     controls = controls.children(crate::remote_ui::target_chip(s));
     // The web's start bar leads with the same Attach-images button a chat's composer has, and refuses it at
     // the per-message cap.
     controls = controls.child(crate::start_extras_ui::attach_button(s));
-    controls = controls.children(crate::voice_ui::composer_button(s).map(|button| if phone { button.size(44.0, 44.0) } else { button.size(32.0, 32.0) }));
+    controls = controls.children(crate::voice_ui::composer_button(s));
     if !s.start.catalog.agents.is_empty() {
         controls = controls.child(start_choice(s, "role", s.start_agent_label(), "role", t.text));
     }
-    controls = controls.child(start_pill(s));
+    if !phone { controls = controls.child(start_pill(s)); }
     if !s.start.catalog.permission_modes.is_empty() {
         controls = controls.child(start_permission_chip(s));
     }
@@ -654,13 +698,11 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
         (14.0, 14.0, 12.0, 10.0)
     };
     let bar = if phone {
-        // Rune has no CSS order: draw Send first here. The web's phone bar pins it top right
-        // over a 44px touch target and lets the settings take the whole row underneath.
         col().key("start-bar").w_full().mt(2.0).gap(6.0)
-            .child(row().w_full().h(44.0).justify_end().child(send))
-            .child(controls)
+            .child(start_pill(s))
+            .child(row().w_full().min_h(44.0).gap(6.0).items_start().child(controls).child(send))
     } else {
-        row().w_full().min_h(40.0).mt(6.0).gap(8.0).center_y().child(controls).child(el().grow(1.0).min_w(0.0)).child(send)
+        row().w_full().min_h(40.0).mt(6.0).gap(6.0).center_y().child(controls).child(el().grow(1.0).min_w(0.0)).child(send)
     };
     let mut card = col().key("composer-card").matched("start-card").matched_motion(theme::SPRING_ANIM).w_full().gap(0.0).pl(pad_l).pr(pad_r).pt(pad_t).pb(pad_b).radius(20.0).fill(t.dock()).border(1.0, if focused { Color::TRANSPARENT } else { t.hairline() }).on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut rune::Tx| drop_start_files(s, paths)).on_drop_hover(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.composer.dragging = inside);
     if let Some(note) = crate::composer_images::note_line(s) { card = card.child(note); }
@@ -1503,10 +1545,10 @@ mod tests {
     }
 
     #[test]
-    fn the_model_picker_footer_offers_the_chosen_models_own_levels() {
+    fn the_effort_menu_offers_the_chosen_models_own_levels() {
         let mut s = State::new();
         scene(&mut s);
-        // The harness lists three levels; this model takes two of its own. The footer must use the model's.
+        // The harness lists three levels; this model takes two of its own. The menu must use the model's.
         s.start.catalog.thinking_levels = vec!["low".into(), "medium".into(), "high".into()];
         s.start.catalog.models[0].levels = vec!["low".into(), "xhigh".into()];
         // A short name keeps the level inside the chip's one-line cap, as the web's shortName does.
@@ -1514,21 +1556,25 @@ mod tests {
         s.start.catalog.models[0].provider_name = None;
         let mut rt = start_runtime(s);
         rt.frame(0.0);
-        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("start-effort")), "the start screen has no separate effort chip");
         rt.click("start-model");
         rt.frame(0.0);
-        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("start-model-thinking")), "the level lives in the model picker's footer");
+        assert!(!rt.elements().iter().any(|e| e.role == "slider"), "the model picker leaves the level to its own menu");
+        crate::picker_ui::close(&mut rt.state);
+        rt.frame(0.0);
+        rt.click("start-effort");
+        rt.frame(0.0);
         // The keyboard moves the shared slider one stop at a time, whatever the popover's visible width is.
-        rt.focus_by_role_in("start-model-thinking", "slider", "Effort");
+        rt.focus_by_role_in("start-effort-menu", "slider", "Effort");
         rt.key(rune::KeyEvent { key: rune::Key::Right, mods: rune::Mods::default() });
         rt.key(rune::KeyEvent { key: rune::Key::Right, mods: rune::Mods::default() });
         rt.frame(0.0);
         assert_eq!(rt.state.start.thinking, "xhigh", "the stop maps across the chosen model's own levels");
-        // The chip says the level beside the model, as the web's label does.
-        crate::picker_ui::close(&mut rt.state);
+        // The level's own segment says it, and the model's says the model alone.
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
         rt.frame(0.0);
-        let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("start-model")).expect("the model chip");
-        assert!(chip.label.as_deref().is_some_and(|label| label.contains("Extra high")), "the chip names the level: {:?}", chip.label);
+        assert!(rt.state.start.menu.is_none(), "Escape closes the menu");
+        assert!(rt.elements().iter().any(|e| e.path.contains("start-effort") && e.text.as_deref() == Some("Extra high")), "the effort segment names the level");
+        assert!(!rt.elements().iter().any(|e| e.path.contains("start-model") && e.text.as_deref().is_some_and(|t| t.contains("Extra"))), "the model segment does not");
     }
 
     #[test]

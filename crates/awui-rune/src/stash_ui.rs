@@ -173,8 +173,8 @@ pub fn button(s: &State) -> El {
         .label(label)
         .expanded(s.composer.stash_open)
         .focusable(true)
-        .size(28.0, 28.0)
-        .radius(8.0)
+        .size(32.0, 32.0)
+        .radius(16.0)
         .hover(t.hover())
         .press_scale(theme::PILL_PRESS)
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
@@ -183,14 +183,14 @@ pub fn button(s: &State) -> El {
         .child(icon("glyph", icons::STASH, 16.0, t.muted));
     let mut wrap = el()
         .key("stash")
-        .size(28.0, 28.0)
+        .size(32.0, 32.0)
         .center()
-        .child(crate::ripple::on(btn, "stash-btn", 8.0, t.text, 0.14));
+        .child(crate::ripple::on(btn, "stash-btn", 16.0, t.text, 0.14));
     if count > 0 {
         wrap = wrap.child(
             el()
                 .key("stash-count")
-                .absolute(15.0, 1.0)
+                .absolute(17.0, 1.0)
                 .min_w(14.0)
                 .h(14.0)
                 .px(3.0)

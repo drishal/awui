@@ -398,7 +398,7 @@
   width: var(--pill-h);
   height: var(--pill-h);
   margin-left: -6px;
-  border-radius: var(--r-control);
+  border-radius: 50%;
 }
 
 /* The attach button's glyph: an image on desktop, a + on a phone (the
@@ -411,7 +411,7 @@
 .composer-bar .composer-voice {
   width: var(--pill-h);
   height: var(--pill-h);
-  border-radius: var(--r-control);
+  border-radius: 50%;
 }
 
 .composer-input {
@@ -626,8 +626,8 @@
 .composer-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+  min-height: 40px;
   margin-top: 6px;
 }
 
@@ -638,7 +638,6 @@
 .composer-pickers {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
 }
@@ -716,8 +715,8 @@
   }
 
   .composer-bar .composer-controls {
-    flex-basis: 100%;
     flex: 0 0 100%;
+    flex-wrap: wrap;
     width: 100%;
   }
 
@@ -769,7 +768,8 @@
     height: 44px;
     min-height: 44px;
     justify-content: flex-start;
-    border-radius: var(--r-control);
+    border-radius: 22px;
+    corner-shape: round;
   }
   /* A complete single-line summary where the row has room, not two clipped fragments. */
   .composer-controls .composer-config-chip .config-summary {
@@ -778,6 +778,68 @@
     white-space: normal;
     line-height: 1.2;
     text-overflow: clip;
+  }
+}
+
+/* The open phone card in two rows: the tools, the permission mode and the actions, and under them who answers, across the
+   whole width, where the folded card already has it (nothing trades places as it opens). In a chat that is the settings
+   chip (its sheet has the rest); a new tab has no sheet, so its capsule takes the width and the folder stands above. */
+@media (max-width: 600px) {
+  .composer-card:not(.is-folded) .composer-bar:not(.has-pill-actions) :is(.composer-controls, .composer-pickers) {
+    display: contents;
+  }
+
+  .composer-controls .composer-pickers > :not(.composer-policy) {
+    display: none;
+  }
+
+  .composer .composer-card:not(.is-folded) .composer-bar:not(.has-pill-actions) .composer-config-chip,
+  .start-screen .composer-controls .composer-pill {
+    order: 1;
+  }
+
+  .start-screen .composer-controls .composer-pill {
+    flex: 1 0 100%;
+  }
+
+  .start-screen :is(.composer-pill-settings, .composer-pill-settings > .model-picker:first-child) {
+    flex: 1 1 auto;
+  }
+
+  .start-screen .composer-pill-settings > .model-picker > .model-trigger {
+    max-width: none;
+  }
+
+  .start-screen .model-trigger > .pill-label {
+    flex: 1;
+    text-align: start;
+  }
+
+  .start-screen .folder-chip-wrap {
+    flex: 1 1 64px;
+  }
+}
+
+/* The mode's own capsule is in that second row: the chip above does not say it twice. */
+@media (min-width: 361px) and (max-width: 600px) {
+  .composer-card:not(.is-folded) .composer-bar:not(.has-pill-actions) .config-caution {
+    display: none;
+  }
+
+  .composer-card:not(.is-folded) .composer-bar:not(.has-pill-actions) .composer-config-chip {
+    box-shadow: none;
+  }
+}
+
+/* Too narrow for the mode beside the actions: a chat's chip shows a cautious one, and a new tab's folder goes under. */
+@media (max-width: 360px) {
+  .composer-pickers > .composer-policy {
+    display: none;
+  }
+
+  .start-screen .folder-chip-wrap {
+    flex: 1 0 100%;
+    order: 2;
   }
 }
 
@@ -952,108 +1014,176 @@
 .composer-controls {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
 }
 
 
-/* The row's one split pill: the chat's identity and its two settings read as a single object with
-   three hit targets, instead of three chips of the same weight competing on one line. The leading
-   segment keeps the harness hue (identity is that colour's only job and its only use here); the
-   settings beside it are neutral and drop their own fills, so the model and the level read together
-   as one sentence: "Fake Echo · Low". */
-.composer-pill {
+/* The row is a set of matching capsules, each fully round at the control height: harness | model | effort share one,
+   permission and folder have their own, and the tools (attach, mic, stash, context) have no face until they are
+   touched. One face at rest (--hover), one under the pointer or open (--active), one label size and ink: the only
+   colour left in the row is the harness mark, the shield, and a caution. */
+.composer-controls {
+  --capsule-r: calc(var(--pill-h) / 2);
+}
+
+.composer-controls .composer-pill {
   display: inline-flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
   min-width: 0;
-  border-radius: var(--r-control);
+  height: var(--pill-h);
+  border-radius: var(--capsule-r);
+  background: var(--hover);
 }
 
-/* The primary role is a quiet trigger, not a second identity pill competing with
- * the harness/model/effort sentence. Keep a 12px family break when that role exists. */
-.composer-pickers > .model-picker > .agent-trigger { background: transparent; }
+.composer-pill-settings {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+}
+
+/* The harness and the effort word hold their width; the model's name is what gives way. */
+.composer-pill > .harness-menu-wrap,
+.composer-pill-settings > .model-picker {
+  flex: none;
+}
+
+.composer-pill-settings > .model-picker:first-child {
+  flex: 0 1 auto;
+}
+
+/* A short rule between the segments. It stands on the wrapper: the trigger's own pseudo-elements are its sheen's. */
+.composer-pill-settings > .model-picker::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: calc(50% - 7px);
+  left: 0;
+  width: 1px;
+  height: 14px;
+  background: var(--hairline-strong);
+  pointer-events: none;
+}
+
+/* Every label of the row, whatever its control is called. */
+.composer-pill button.harness-chip,
+.composer-pill-settings > .model-picker > .pill-trigger,
+.composer-policy > .model-picker > .pill-trigger,
+.composer-controls > .model-picker > .agent-trigger,
+.composer-pickers > .model-picker > .agent-trigger,
+.composer-controls button.folder-chip {
+  gap: 6px;
+  height: var(--pill-h);
+  padding: 0 12px;
+  border-radius: var(--capsule-r);
+  corner-shape: round;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 19.5px;
+}
+
+.composer-pill button.harness-chip,
+.composer-pill-settings > .model-picker > .pill-trigger {
+  max-width: 180px;
+  padding: 0 8px;
+  border-radius: 0;
+  background: transparent;
+}
+
+.composer-pill-settings > .model-picker > .model-trigger {
+  width: 100%;
+  max-width: 280px;
+}
+
+/* The outer ends carry the capsule's round and its 12px inset. Nothing clips: the menus hang off these buttons. */
+.composer-pill > .harness-menu-wrap:first-child > button.harness-chip {
+  padding-left: 12px;
+  border-start-start-radius: var(--capsule-r);
+  border-end-start-radius: var(--capsule-r);
+}
+
+.composer-pill > :last-child > button.harness-chip,
+.composer-pill-settings > .model-picker:last-child > .pill-trigger {
+  padding-right: 12px;
+  border-start-end-radius: var(--capsule-r);
+  border-end-end-radius: var(--capsule-r);
+}
+
+.composer-pill button.harness-chip:is(:hover:not(:disabled), [aria-expanded="true"]),
+.composer-pill-settings > .model-picker > .pill-trigger:is(:hover:not(:disabled), [aria-expanded="true"]),
+.composer-controls > .model-picker > .agent-trigger:is(:hover:not(:disabled), [aria-expanded="true"]),
+.composer-pickers > .model-picker > .agent-trigger:is(:hover:not(:disabled), [aria-expanded="true"]),
+.composer-controls button.folder-chip:is(:hover:not(:disabled), [aria-expanded="true"]) {
+  background: var(--active);
+  color: var(--text);
+}
+
+.composer-pill button.harness-chip:disabled {
+  opacity: 0.6;
+}
+
+/* The primary role is optional and leads the row as a quiet trigger, never a second identity capsule. */
+.composer-controls > .model-picker > .agent-trigger:not(:hover, [aria-expanded="true"]),
+.composer-pickers > .model-picker > .agent-trigger:not(:hover, [aria-expanded="true"]) { background: transparent; }
 .composer-pickers > .model-picker.has-agent-trigger + .composer-pill { margin-inline-start: 6px; }
 
-/* This is a command, not just the chat's logo: name the harness and expose the menu affordance. */
-.composer-pill .harness-menu-wrap > button.harness-chip {
-  max-width: 180px;
-  padding: 0 8px 0 10px;
-  justify-content: flex-start;
-  border-radius: var(--r-control) 0 0 var(--r-control);
-}
-
-.composer-pill .harness-label { min-width: 0; display: inline-flex; align-items: center; }
-/* Keep the handoff chevron in local label flow; absolute positioning hid it under
- * the next settings segment or, at this width, under the lever label itself. */
+.composer-pill .harness-label { min-width: 0; display: inline-flex; align-items: center; gap: 6px; }
+/* In the label's flow: positioned, the chevron hid under the next segment. */
 .composer-pill .harness-label > svg.icon {
   position: static;
   flex: none;
-  margin-left: 4px;
 }
 .composer-pill .harness-row-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Every composer menu (agent, model, permission, folder) opens above its own chip, its left edge 4px outside the
-   chip's, so the three line up; model-morph.ts places them by the same rule. */
 
-.composer-pill-settings {
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
-  height: var(--pill-h);
-  border-radius: 0 var(--r-control) var(--r-control) 0;
-  background: var(--hover);
-}
-
-/* One height, one ink, no fill of their own: the group is the fill. */
-.composer-pill-settings .pill-trigger,
-.composer-pill-settings .pill-trigger[data-level] {
-  height: var(--pill-h);
-  max-width: 200px;
-  padding: 0 8px;
-  border-radius: 0;
-  background: transparent;
-  font-size: 12.5px;
-}
-
-.composer-pill-settings .pill-trigger:first-child {
-  padding-left: 10px;
-}
-
-.composer-pill-settings > .model-picker:last-child > .pill-trigger {
-  border-radius: 0 var(--r-control) var(--r-control) 0;
-}
-
-/* Model and effort are two individual choices, but one visual group. Keep each chevron and give it a
- * state: this replaces the old hidden model arrow, where only effort seemed clickable. Text and
- * container do not resize on hover/open, so sibling controls and the input remain at the same origin. */
-.composer-pill-settings > :not(:last-child) > .pill-trigger > .icon {
-  width: 10px;
-  margin-right: -4px;
-  opacity: 0.65;
-}
-.pill-trigger > .icon:last-child {
+/* Every chevron of the row: 12px, muted, and turned while its menu is open. */
+.composer-controls :is(.pill-trigger, .harness-chip, .folder-chip) .icon:last-child:not(:first-child) {
+  color: var(--muted-text);
   transition: transform 150ms var(--ease-out);
 }
-.pill-trigger[aria-expanded="true"] > .icon:last-child { transform: rotate(180deg); }
-.composer-pill-settings .pill-trigger[aria-expanded="true"] {
-  color: var(--text);
-  background: var(--active);
-}
-.composer-pill-settings .pill-trigger:hover:not(:disabled),
-.composer-pill-settings .pill-trigger[aria-expanded="true"] {
-  background: var(--active);
-}
+.composer-controls :is(.pill-trigger, .harness-chip, .folder-chip)[aria-expanded="true"] .icon:last-child:not(:first-child) { transform: rotate(180deg); }
 
-/* The permission mode is always a full pill (shield, mode word, chevron); a mode that stops asking keeps its
-   warn wash (model-picker.css), because that is the state worth seeing at a glance. */
+/* The permission mode is always a full capsule (shield, mode word, chevron); a mode that stops asking keeps its
+   warn wash and edge (model-picker.css) in every state, because that is the state worth seeing at a glance. */
 .composer-policy {
   display: inline-flex;
+  flex: none;
   min-width: 0;
+}
+
+/* The one chip of a narrow row says a cautious mode too: its shield, and on a phone its name. */
+.composer-config-chip.is-caution {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--warn) var(--edge), transparent);
+}
+
+.config-caution {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.config-caution > .icon {
+  color: var(--warn);
+}
+
+/* What gives way as the pane narrows, by how little it says: the empty stash and the capture button, then the
+   context's percentage. The model's name ellipsises last; under 600px one chip stands for the row and the figure is back. */
+@container (max-width: 760px) {
+  .composer-bar .stash:not(.has-count),
+  .composer-bar .composer-capture { display: none; }
+}
+
+@container (min-width: 601px) and (max-width: 680px) {
+  .composer-actions .context-pct { display: none; }
 }
 
 /* The sheet the chip opens: the harness list, then one row per picker, and each
@@ -1445,10 +1575,15 @@
   height: 40px;
 }
 
-/* Stop is not part of the sending row's rhythm: the one danger mark keeps a wider gap, so a mis-aimed
-   Steer never lands on it. */
+/* Stop is not part of the sending row's rhythm: the one danger mark keeps a 12px gap (the row's 6 and its own),
+   so a mis-aimed Steer never lands on it. */
 .composer-actions .round-btn.is-stop {
-  margin-left: 4px;
+  margin-left: 6px;
+}
+
+/* Beside the sending pair the gap is 4px. */
+.composer-actions .running-send-actions .round-btn.is-stop {
+  margin-left: 8px;
 }
 
 .round-btn {
@@ -1612,48 +1747,6 @@
 /* Quiet (neutral) until the warn tone takes over; atui's contextTone agrees. Green here would be a fourth hue in the row. */
 .context-ring.tone-ok {
   color: var(--muted-text);
-}
-
-/* Thinking chip: a quiet ramp on --thinking by data-level. off/minimal/low stay neutral; from medium up the wash deepens
-   (6, 9, 12 %) over the chip's own resting fill with no edge, never stronger than the harness chip beside it; the word
-   carries the level, the hue only backs it. */
-.pill-trigger[data-level] {
-  --level-tone: var(--thinking);
-  --level-ink: 30%;
-}
-
-/* omp and awui's accent is --thinking: their reasoning chip ramps in grey so it never matches the harness chip. */
-[data-harness-accent="thinking"] .pill-trigger[data-level] {
-  --level-tone: var(--text-2);
-}
-
-.pill-trigger[data-level="medium"] {
-  background: color-mix(in oklab, var(--level-tone) 6%, var(--hover));
-  --level-ink: 40%;
-}
-
-.pill-trigger[data-level="high"] {
-  background: color-mix(in oklab, var(--level-tone) 9%, var(--hover));
-  --level-ink: 45%;
-}
-
-.pill-trigger[data-level="xhigh"],
-.pill-trigger[data-level="max"],
-.pill-trigger[data-level="ultra"] {
-  background: color-mix(in oklab, var(--level-tone) 12%, var(--hover));
-  --level-ink: 50%;
-}
-
-.pill-trigger[data-level]:not([data-level=""]):not([data-level="off"]):not([data-level="minimal"]) {
-  color: color-mix(in oklab, var(--level-tone) var(--level-ink), var(--text));
-}
-
-.pill-trigger[data-level]:not([data-level=""]):not([data-level="off"]):not([data-level="minimal"]) .pill-label {
-  font-weight: 600;
-}
-
-.pill-trigger[data-level]:not([data-level=""]):not([data-level="off"]):not([data-level="minimal"]) .icon:last-child {
-  color: currentColor;
 }
 
 /* Context and usage panel (DeepSeek Harness's three popovers, as sections of one). */

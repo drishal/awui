@@ -27,6 +27,7 @@ import { HarnessMenu } from "./HarnessMenu.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { AgentPicker } from "./AgentPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
+import { ThinkingPicker } from "./ThinkingPicker.js";
 import { harnessColor } from "../harness-colors.js";
 
 const MORPH_PARTS = [".composer-images", ".composer-bar", ".composer-input", ".composer-attach", ".composer-actions"] as const;
@@ -168,6 +169,12 @@ export function StartScreen({
   const projectless = !projectScoped(harnesses, harnessId ?? "");
   // The model chip is the composer's, before a chat exists: only a harness that can change models
   // has one, and only once its list has loaded (the fetch runs when the harness or folder changes).
+  // The chosen model's own levels when it lists them (omp's per-model efforts), else the harness's.
+  const levelsOf = (key: string | null | undefined) => {
+    const own = models.find((m) => m.key === key)?.levels;
+    return own?.length ? own : thinkingLevels;
+  };
+  const levels = levelsOf(model ?? defaultModel?.model);
   const showModel = harnesses.find((h) => h.id === harnessId)?.capabilities.supportsModelSelection === true && models.length > 0;
   const tooLong = text.length > maxChars;
   const showAgents = harnesses.some((h) => h.id === harnessId && h.capabilities.supportsAgentSelection) && agents.length > 0 && onAgent !== undefined;
@@ -484,17 +491,30 @@ export function StartScreen({
                       <ModelPicker
                         models={models}
                         current={model}
-                        defaultModel={defaultModel}
+                        // The level has its own picker beside this one, so the model's chip names the model alone.
+                        defaultModel={defaultModel ? { ...defaultModel, thinkingLevel: null } : defaultModel}
                         harnessId={harnessId}
                         disabled={busy}
-                        onSelect={onModel}
+                        onSelect={(key) => {
+                          onModel(key);
+                          // A level the new model does not take would be refused when the chat starts: back to its default.
+                          if (thinking && !levelsOf(key).includes(thinking)) onThinking?.("");
+                        }}
                         onRefresh={onRefreshModels}
                         emptyLabel="Default model"
-                        levels={thinkingLevels}
-                        thinking={thinking}
-                        onThinking={onThinking}
                         dismiss={dismiss}
                       />
+                      {onThinking && levels.length > 0 ? (
+                        <ThinkingPicker
+                          levels={levels}
+                          current={thinking ?? ""}
+                          sent={null}
+                          defaultLevel="Model default"
+                          inherited={model ? null : defaultModel?.thinkingLevel}
+                          disabled={busy}
+                          onSelect={onThinking}
+                        />
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
@@ -592,7 +612,7 @@ function FolderChip({ workspace, recent, onPick, onOpen }: { workspace: { name: 
           }
         }}
       >
-        <IconFolder size={13} />
+        <IconFolder size={14} />
         <span className="folder-chip-name">{workspace?.name ?? "Choose a folder"}</span>
         <IconChevronDown size={12} />
       </button>

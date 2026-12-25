@@ -10,7 +10,7 @@ import { handoffChoice } from "../handoff.js";
 import { handoffSource } from "../../shared/handoff.js";
 import { useMediaQuery } from "../hooks.js";
 import { harnessColor } from "../harness-colors.js";
-import { IconChevronDown } from "../icons.js";
+import { IconChevronDown, IconShield } from "../icons.js";
 import { ConfigSheet } from "./ConfigSheet.js";
 import { CONTINUE_ELSEWHERE } from "../../shared/continue-on.js";
 import { HandoffDialog, type OpenContinuedChat, type RunHandoff } from "./HandoffDialog.js";
@@ -102,6 +102,8 @@ export function ComposerControls({
   // A resumed chat's harness is still coming up: its pickers fade in and out until its own models arrive.
   const loading = chat.status === "starting";
 
+  // The narrow layouts show one chip for the whole row: a mode that stops asking still has to be seen there.
+  const caution = caps.supportsPermissionMode ? config.permissionModes?.find((mode) => mode.id === config.permissionMode && mode.caution) : undefined;
   const agents = caps.supportsAgentSelection && config.agent !== undefined && config.agents !== undefined ? config.agents : null;
   return (
     <div className="composer-controls" data-harness-accent={current?.accent}>
@@ -152,7 +154,7 @@ export function ComposerControls({
       <button
         ref={chip}
         type="button"
-        className="pill-trigger composer-config-chip"
+        className={`pill-trigger composer-config-chip${caution ? " is-caution" : ""}`}
         aria-haspopup="dialog"
         aria-expanded={settings}
         title="Chat settings"
@@ -161,6 +163,7 @@ export function ComposerControls({
       >
         <span className="harness-dot" style={harnessColor(chat.harnessId)}><HarnessMark harness={current} /></span>
         <span className="config-summary">{phone ? modelSummary(chat) : configSummary(chat, harnesses)}</span>
+        {caution ? <span className="config-caution"><IconShield size={14} />{phone ? caution.label : null}</span> : null}
         <IconChevronDown size={12} />
       </button>
       {settings ? (

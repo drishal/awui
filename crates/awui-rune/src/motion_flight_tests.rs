@@ -193,10 +193,10 @@ fn the_start_controls_share_one_row_when_the_card_fits_them() {
 }
 
 #[test]
-fn the_phone_start_chips_keep_the_web_row_order_and_left_edges() {
-    // At 390 the web's phone bar keeps the harness/model pill on the attach row and wraps the
-    // permission and folder chips into a full-width second row. The attach button alone is pulled
-    // 4px into the card gutter for its 44px touch target; the other chips start at the card inset.
+fn the_phone_start_chips_stand_in_two_rows_on_the_card_inset() {
+    // At 390 the harness, model and effort capsule has the full width to itself; attach, permission
+    // and folder share the row under it with Send. The attach button alone is pulled 4px into the
+    // card gutter for its 44px touch target.
     let mut rt = runtime_sized(false, 390.0, 800.0);
     rt.update(|s, _| s.show_start());
     // As in the truncation test below: at phone width the swap into the start screen needs far more than 40 frames to settle.
@@ -207,11 +207,13 @@ fn the_phone_start_chips_keep_the_web_row_order_and_left_edges() {
     let model = rect_of(&rt, "start-model");
     let permission = rect_of(&rt, "start-permission");
     let folder = rect_of(&rt, "start-folder");
-    assert!((pill[1] + pill[3] / 2.0 - (attach[1] + attach[3] / 2.0)).abs() < 1.0, "the joined pill centres on the attach row at 390: pill {pill:?} attach {attach:?}");
-    assert!((pill[0] - (attach[0] + attach[2] + 6.0)).abs() < 1.0, "the pill follows the 44px attach with a 6px pitch: pill {pill:?} attach {attach:?}");
+    let effort = rect_of(&rt, "start-effort");
+    assert!((attach[1] - (pill[1] + pill[3]) - 6.0).abs() < 1.0, "the action row follows the capsule with a 6px gap at 390: pill {pill:?} attach {attach:?}");
+    assert!((pill[0] - (attach[0] + 4.0)).abs() < 1.0, "the capsule starts at the card inset: pill {pill:?} attach {attach:?}");
+    assert!((effort[0] + effort[2] - (pill[0] + pill[2])).abs() < 1.0, "effort ends the capsule: effort {effort:?} pill {pill:?}");
     assert!((model[1] - pill[1]).abs() < 1.0, "the model stays on the joined pill row: model {model:?} pill {pill:?}");
     assert!((model[0] - (harness[0] + harness[2])).abs() < 1.0, "the model meets the harness with no seam: model {model:?} harness {harness:?}");
-    assert!(permission[1] > attach[1] + 20.0, "permission wraps to the second row: permission {permission:?} attach {attach:?}");
+    assert!((permission[1] + permission[3] / 2.0 - (attach[1] + attach[3] / 2.0)).abs() < 1.0, "permission centres on the attach row: permission {permission:?} attach {attach:?}");
     assert!((folder[1] - permission[1]).abs() < 1.0, "the folder chip rides the last row beside permission: folder {folder:?} permission {permission:?}");
 }
 
@@ -220,7 +222,7 @@ fn the_start_choice_chips_truncate_inside_their_pills_at_narrow_widths() {
     // A capped pill must ellipsise its label inside its own background, chevron included: at phone
     // widths the model/permission labels are long, and a pill that paints past its fill leaves the
     // chevron floating on the card. No chip may pass the controls' right edge (the card's inner
-    // width); on a phone Send leads above the choices and no longer reserves a share of that row.
+    // width), and on a phone none may reach under Send.
     for width in [320.0, 390.0, 500.0] {
         let mut rt = runtime_sized(false, width, 800.0);
         rt.update(|s, _| s.show_start());
@@ -229,8 +231,8 @@ fn the_start_choice_chips_truncate_inside_their_pills_at_narrow_widths() {
         settle(&mut rt, 160);
         let controls = rect_of(&rt, "start-controls");
         let send = rect_of(&rt, "composer-send");
-        assert!(send[1] + send[3] <= controls[1] + 1.0, "Send leads above the full-width choices at {width}: send {send:?} controls {controls:?}");
-        for chip_key in ["start-model", "start-permission"] {
+        assert!(controls[0] + controls[2] <= send[0] + 0.5, "the choices stop before Send at {width}: send {send:?} controls {controls:?}");
+        for (chip_key, bounds) in [("start-model", rect_of(&rt, "start-pill")), ("start-permission", controls)] {
             let chip = rect_of(&rt, chip_key);
             let chevron = rt.elements().into_iter()
                 .find(|e| e.key.as_deref() == Some("chevron") && e.path.contains(chip_key) && !e.exiting)
@@ -238,10 +240,8 @@ fn the_start_choice_chips_truncate_inside_their_pills_at_narrow_widths() {
                 .unwrap_or_else(|| panic!("missing chevron in {chip_key} at {width}"));
             assert!(chevron[0] >= chip[0] - 0.5 && chevron[0] + chevron[2] <= chip[0] + chip[2] + 0.5,
                 "the {chip_key} chevron sits inside its pill at {width}: chevron {chevron:?} chip {chip:?}");
-            assert!(chip[0] + chip[2] <= controls[0] + controls[2] + 0.5,
-                "the {chip_key} pill ends inside the controls at {width}: chip {chip:?} controls {controls:?}");
-            // A phone's Send leads above the choices, so a chip may use the row's whole width;
-            // the card inset assertion above is the one that keeps it off the edge.
+            assert!(chip[0] + chip[2] <= bounds[0] + bounds[2] + 0.5,
+                "the {chip_key} pill ends inside its row at {width}: chip {chip:?} row {bounds:?}");
         }
     }
 }

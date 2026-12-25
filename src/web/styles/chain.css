@@ -19,8 +19,8 @@
   border-radius: 0 999px 999px 0;
 }
 
-/* A running send names Enter's actual action above the ordinary 32px control row.
-   The primary and its caret share the pill's hairline, like a selected picker pair. */
+/* A running send names Enter's actual action above the ordinary 32px control row: an accent capsule and its own
+   round caret, 4px apart. */
 .running-send,
 .running-send-choice,
 .running-send-actions {
@@ -49,8 +49,11 @@
   justify-content: center;
   gap: 6px;
   white-space: nowrap;
+  height: var(--pill-h);
+  padding: 0 14px 0 11px;
   border: 0;
-  border-radius: var(--r-control);
+  border-radius: calc(var(--pill-h) / 2);
+  corner-shape: round;
   background: var(--accent);
   color: var(--accent-fg);
 }
@@ -60,8 +63,16 @@
   background: var(--accent-hover);
 }
 
+.running-send-actions {
+  gap: 4px;
+}
+
 .running-send-more .then-more {
-  border-radius: var(--r-control);
+  width: var(--pill-h);
+  height: var(--pill-h);
+  padding: 0;
+  border-radius: 50%;
+  corner-shape: round;
 }
 
 .menu-list.then-menu.running-send-menu {

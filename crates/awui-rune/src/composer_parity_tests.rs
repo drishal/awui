@@ -230,25 +230,23 @@ fn focused_composer_shadow_is_the_float_pair_in_light_and_dark() {
 }
 
 #[test]
-fn start_joined_pill_joins_harness_and_model_with_web_metrics() {
+fn start_joined_pill_joins_harness_model_and_effort_with_web_metrics() {
     let rt = start_runtime(State::new());
-    let pill = el(&rt, "start-pill");
-    let agent = el(&rt, "start-agent");
-    let model = el(&rt, "start-model");
-    assert_eq!((agent.rect[3], model.rect[3], pill.rect[3]), (32.0, 32.0, 32.0), "both halves and the joined pill are 32 px high");
-    assert!((model.rect[0] - (agent.rect[0] + agent.rect[2])).abs() <= 1.0, "the model meets the harness with no seam: agent {:?} model {:?}", agent.rect, model.rect);
-    assert!(pill.rect[0] <= agent.rect[0] + 0.5 && pill.rect[0] + pill.rect[2] >= model.rect[0] + model.rect[2] - 0.5, "the pill wraps both halves: pill {:?} agent {:?} model {:?}", pill.rect, agent.rect, model.rect);
-    let settings = el(&rt, "start-pill-settings");
-    assert_eq!(pill.fill, rune::Color::TRANSPARENT, "the outer pill stays transparent");
-    assert_eq!(settings.fill, rt.state.theme.hover(), "the settings half carries the shared hover face");
-    assert_eq!(model.fill, rune::Color::TRANSPARENT, "the model half drops its own fill");
+    let (pill, agent, model, effort) = (el(&rt, "start-pill"), el(&rt, "start-agent"), el(&rt, "start-model"), el(&rt, "start-effort"));
+    for (name, e) in [("pill", &pill), ("harness", &agent), ("model", &model), ("effort", &effort)] { assert_eq!(e.rect[3], 32.0, "{name} is 32 px high"); }
+    for (left, right) in [(&agent, &model), (&model, &effort)] {
+        assert!((right.rect[0] - (left.rect[0] + left.rect[2])).abs() <= 0.5, "the segments meet: {:?} {:?}", left.rect, right.rect);
+    }
+    assert!(((effort.rect[0] + effort.rect[2]) - (pill.rect[0] + pill.rect[2])).abs() <= 0.5, "the capsule ends with its last segment");
+    assert_eq!(pill.fill, rt.state.theme.hover(), "the capsule has the one resting face");
+    for (name, e) in [("harness", &agent), ("model", &model), ("effort", &effort)] { assert_eq!(e.fill, rune::Color::TRANSPARENT, "{name} has no face of its own"); }
 
-    let model_text = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("start-model") && e.text.is_some()).expect("the model label");
-    let words = model_text.text.unwrap_or_default();
-    assert!(words.contains("DeepSeek V4.1 Flash"), "the sample names the model: {words:?}");
-    assert!(!words.contains("Pi ·"), "the sample does not repeat the harness in the model name: {words:?}");
-    let style = model_text.text_style.expect("model text style");
-    assert_eq!((style.size, style.weight, style.line_height), (12.5, 500.0, 18.75), "the model half uses the web's 12.5/500 18.75 line");
+    for (key, words) in [("start-agent", "Pi"), ("start-model", "DeepSeek V4.1 Flash"), ("start-effort", "Medium")] {
+        let label = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains(key) && e.text.is_some()).expect("the segment's label");
+        assert_eq!(label.text.as_deref(), Some(words), "{key} says one thing");
+        let style = label.text_style.expect("label style");
+        assert_eq!((style.size, style.weight, style.line_height), (13.0, 500.0, 19.5), "{key} uses the row's one label face");
+    }
 
     let permission = el(&rt, "start-permission");
     assert_eq!(permission.rect[3], 32.0);
@@ -277,8 +275,8 @@ fn chat_pill_joins_harness_model_and_effort_at_32px() {
         assert_eq!(e.rect[3], 32.0, "{name} is 32 px high");
     }
     let settings = el(&rt, "chip-group-settings");
-    assert_eq!(group.fill, rune::Color::TRANSPARENT, "the outer pill stays transparent");
-    assert_eq!(settings.fill, rt.state.theme.hover(), "the settings group carries the shared hover face");
+    assert_eq!(group.fill, rt.state.theme.hover(), "the capsule has the one resting face");
+    assert_eq!(settings.fill, rune::Color::TRANSPARENT, "the settings group adds none");
     assert_eq!(model.fill, rune::Color::TRANSPARENT, "the model segment drops its own fill");
     assert_eq!(effort.fill, rune::Color::TRANSPARENT, "the effort segment drops its own fill");
     assert!((model.rect[0] - (handoff.rect[0] + handoff.rect[2])).abs() <= 0.5, "model meets the harness segment: handoff {:?} model {:?}", handoff.rect, model.rect);
@@ -289,12 +287,12 @@ fn chat_pill_joins_harness_model_and_effort_at_32px() {
     let model_text = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("model-chip") && e.text.is_some()).expect("model words");
     assert!(!model_text.text.as_deref().unwrap_or_default().contains(" · "), "the chat model chip leaves its level to the effort row: {:?}", model_text.text);
     let model_style = model_text.text_style.expect("model style");
-    assert_eq!((model_style.size, model_style.weight, model_style.line_height), (12.5, 500.0, 18.75), "model label uses the web's 12.5/500");
+    assert_eq!((model_style.size, model_style.weight, model_style.line_height), (13.0, 500.0, 19.5), "model label uses the row's one face");
     let effort_title = awui_view::model_label::level_title(&rt.state.effort_label());
     let effort_text = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("effort-chip") && e.text.is_some()).expect("effort words");
     assert_eq!(effort_text.text.as_deref(), Some(effort_title.as_str()), "the effort chip shows the titled level");
     let effort_style = effort_text.text_style.expect("effort style");
-    assert_eq!((effort_style.size, effort_style.weight, effort_style.line_height), (12.5, 500.0, 18.75));
+    assert_eq!((effort_style.size, effort_style.weight, effort_style.line_height), (13.0, 500.0, 19.5));
     let perm_text = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("permission-chip") && e.text.is_some()).expect("permission words");
     let perm_style = perm_text.text_style.expect("permission style");
     assert_eq!((perm_style.size, perm_style.weight, perm_style.line_height), (13.0, 500.0, 19.5));
@@ -393,7 +391,7 @@ fn phone_start_runtime(mut s: State) -> Runtime<State> {
 }
 
 #[test]
-fn phone_start_composer_rests_on_the_floor_and_send_leads_the_wrapped_choices() {
+fn phone_start_composer_rests_on_the_floor_with_who_answers_over_the_actions() {
     let rt = phone_start_runtime(State::new());
     assert!(rt.elements().into_iter().all(|e| e.key.as_deref() != Some("context-rail")), "a phone keeps no standing context rail");
     let card = el(&rt, "composer-card");
@@ -401,29 +399,30 @@ fn phone_start_composer_rests_on_the_floor_and_send_leads_the_wrapped_choices() 
     let controls = el(&rt, "start-controls");
     let send = el(&rt, "composer-send");
     assert!((card.rect[0] - 8.0).abs() <= 1.0 && (card.rect[2] - 374.0).abs() <= 1.0, "card fills the phone gutter: {:?}", card.rect);
-    assert!((card.rect[1] - 635.0).abs() <= 1.0 && (card.rect[3] - 201.0).abs() <= 1.0, "card rests on the floor: {:?}", card.rect);
+    assert!((card.rect[1] - 673.0).abs() <= 1.0 && (card.rect[3] - 163.0).abs() <= 1.0, "card rests on the floor: {:?}", card.rect);
     assert!((844.0 - (card.rect[1] + card.rect[3]) - 8.0).abs() <= 1.0, "eight pixels of floor inset remain under the card: {:?}", card.rect);
-    assert_eq!((input.rect[0], input.rect[1], input.rect[2], input.rect[3]), (20.0, 643.0, 354.0, 53.0), "the field keeps the web's phone insets");
-    assert_eq!((controls.rect[0], controls.rect[1], controls.rect[2], controls.rect[3]), (20.0, 748.0, 354.0, 82.0), "choices take the full second row");
-    assert_eq!((send.rect[0], send.rect[1], send.rect[2], send.rect[3]), (330.0, 698.0, 44.0, 44.0), "Send is the phone's 44px top-right target");
-    assert!(send.rect[1] + send.rect[3] <= controls.rect[1] + 1.0, "Send sits above the wrapped choices: {:?} {:?}", send.rect, controls.rect);
+    assert_eq!((input.rect[0], input.rect[1], input.rect[2], input.rect[3]), (20.0, 681.0, 354.0, 53.0), "the field keeps the web's phone insets");
     let attach = el(&rt, "start-attach");
     let pill = el(&rt, "start-pill");
+    assert_eq!((pill.rect[0], pill.rect[2], pill.rect[3]), (20.0, 354.0, 44.0), "who answers takes a full-width 44px row");
+    assert_eq!((send.rect[0], send.rect[2], send.rect[3]), (330.0, 44.0, 44.0), "Send is the phone's 44px right-hand target");
+    assert!(pill.rect[1] + pill.rect[3] <= send.rect[1], "the capsule sits over the action row: {:?} {:?}", pill.rect, send.rect);
+    assert!(controls.rect[0] + controls.rect[2] <= send.rect[0], "the choices stop before Send: {:?} {:?}", controls.rect, send.rect);
     assert!((attach.rect[0] - 16.0).abs() <= 1.0, "attach keeps the web's -4px gutter pull: {:?}", attach.rect);
-    assert!((pill.rect[1] - (attach.rect[1] + 6.0)).abs() <= 1.0, "chips centre in the 44px touch row: {:?} {:?}", pill.rect, attach.rect);
+    assert!((send.rect[1] - attach.rect[1]).abs() <= 1.0, "attach and Send share one 44px touch row: {:?} {:?}", attach.rect, send.rect);
 }
 
 #[test]
 fn phone_start_title_is_one_twenty_px_line_above_the_floor_box() {
     let rt = phone_start_runtime(State::new());
     let heading = el(&rt, "start-heading");
-    assert!((heading.rect[1] - 269.38).abs() <= 1.5, "title takes the web's 269px phone line: {:?}", heading.rect);
+    assert!((heading.rect[1] - 288.38).abs() <= 1.5, "title centres over the two-row card: {:?}", heading.rect);
     let line = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("start-heading") && e.text.as_deref().is_some_and(|t| t.contains("What should"))).expect("the question line");
     let style = line.text_style.expect("question text style");
     assert_eq!((style.size, style.line_height), (20.0, 30.0), "the phone title is 20/30, not a scaled two-line 28px display");
     assert!((line.rect[3] - 30.0).abs() <= 1.0, "one line, not a wrap: {:?}", line.rect);
     let examples = el(&rt, "start-examples");
-    assert!((examples.rect[1] - 345.63).abs() <= 1.5, "examples follow the same auto margin: {:?}", examples.rect);
+    assert!((examples.rect[1] - 364.63).abs() <= 1.5, "examples follow the same auto margin: {:?}", examples.rect);
 }
 
 #[test]
@@ -483,4 +482,16 @@ fn the_branch_chip_is_as_tall_as_the_pill_beside_it() {
     let rt = chat_runtime(State::new());
     let (pill, branch) = (el(&rt, "chip-group"), el(&rt, "branch-chip"));
     assert_eq!((branch.rect[1], branch.rect[3]), (pill.rect[1], pill.rect[3]), "one height and one line: branch {:?} pill {:?}", branch.rect, pill.rect);
+}
+
+/// The whole row keeps one rhythm: capsules and tools at 32 px on one line, 6 px apart.
+#[test]
+fn the_composer_row_is_one_height_and_one_gap() {
+    let rt = chat_runtime(State::new());
+    let mut row: Vec<_> = ["attach", "chip-group", "permission-chip", "branch-chip"].into_iter().filter_map(|key| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))).collect();
+    row.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+    assert!(row.len() >= 3, "the row shows its tools and capsules");
+    for e in &row { assert_eq!((e.rect[1], e.rect[3]), (row[0].rect[1], 32.0), "{:?}", e.key); }
+    let last = row.len() - 1;
+    assert!((row[last].rect[0] - (row[last - 1].rect[0] + row[last - 1].rect[2]) - 6.0).abs() <= 0.5, "neighbours stand 6 px apart: {:?} {:?}", row[last - 1].rect, row[last].rect);
 }

@@ -30,9 +30,8 @@
     border-radius: calc(var(--r-md) + 2px);
   }
 
-  /* The pill family: the composer's pickers and buttons. A joined pill keeps its own partial radius rules
-     (they are more specific), so a split button is never squared off by this one. */
-  .composer-pill,
+  /* The pill family outside the composer's row, whose capsules are fully round (composer.css): a superellipse at
+     half its height would square their ends. */
   .pill-trigger,
   .pill-btn,
   .pill-select {

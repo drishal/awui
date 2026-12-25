@@ -19,6 +19,7 @@ export function ThinkingPicker({
   sent,
   disabled,
   defaultLevel,
+  inherited,
   onSelect,
 }: {
   levels: string[];
@@ -28,6 +29,8 @@ export function ThinkingPicker({
   disabled: boolean;
   /** A harness that clears its override also gets a separately named Default stop. */
   defaultLevel?: string;
+  /** The level the Default stop stands for, when the harness says one: the pill names it while nothing is picked. */
+  inherited?: string | null;
   onSelect: (level: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -37,6 +40,7 @@ export function ThinkingPicker({
   const trigger = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   const effortLabelSource = useRef<HTMLElement | null>(null);
+  const word = current || inherited || "default";
   const still = motionOff();
   const chipLabelRef = useRef<HTMLSpanElement>(null);
   const chosen = useRef<string | null>(null);
@@ -70,7 +74,7 @@ export function ThinkingPicker({
         className="pill-trigger"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`Thinking: ${current ?? "default"}${sent ? `, sends ${sent} on this route` : ""}`}
+        aria-label={`Thinking: ${word}${sent ? `, sends ${sent} on this route` : ""}`}
         title="Thinking effort"
         disabled={disabled}
         data-testid="thinking-picker"
@@ -78,7 +82,7 @@ export function ThinkingPicker({
         onClick={() => (open ? close() : setOpen(true))}
       >
         <span className="pill-label" ref={chipLabelRef}>
-          {levelTitle(current ?? "default")}
+          {levelTitle(word)}
           {sent ? ` → ${levelTitle(sent)}` : ""}
         </span>
         <IconChevronDown size={12} />

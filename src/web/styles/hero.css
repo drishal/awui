@@ -181,11 +181,6 @@
   min-height: 52px;
 }
 
-/* The row of chips wraps on narrow screens instead of overflowing. */
-.start-screen .composer-bar {
-  flex-wrap: wrap;
-}
-
 /* The start screen's composer is the one live edge on an otherwise still page: while it holds the caret it
    draws a 4 px accent halo, and a short beam of that accent now travels the halo once every 2.4 s, so the empty
    screen breathes without anything on it moving. The beam is a conic gradient masked to a 2 px ring — one
@@ -236,10 +231,11 @@
   }
 }
 
-/* The folder chip: like the composer's pills (32 px, round), in the folder's accent. */
+/* The folder chip: the row's last capsule (composer.css gives it the shared face). */
 .folder-chip-wrap {
   position: relative;
   display: inline-flex;
+  min-width: 0;
 }
 
 button.folder-chip {
@@ -258,8 +254,10 @@ button.folder-chip {
   cursor: pointer;
 }
 
-button.folder-chip:hover {
-  background: var(--hover);
+button.folder-chip:hover,
+button.folder-chip[aria-expanded="true"] {
+  background: var(--active);
+  color: var(--text);
 }
 
 .folder-chip-name {
@@ -270,7 +268,7 @@ button.folder-chip:hover {
 }
 
 /* No folder chosen yet: it is the one missing choice, so it asks for attention. */
-button.folder-chip.is-needed {
+.composer-controls button.folder-chip.is-needed {
   border: 1.5px solid var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
