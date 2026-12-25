@@ -321,7 +321,6 @@
   --col: 960px;
   /* The conversation's own width (Settings → Chat width); drawers keep --col. */
   --chat-col: var(--col);
-  --sidebar-w: 292px;
   /* The chat header's own height (header.css): a fixed element that must clear it — the notice stack —
      measures from the top of the page, where the tab strip (--tab-h) sits above the header. */
   --header-h: 44px;

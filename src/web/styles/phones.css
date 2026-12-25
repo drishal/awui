@@ -230,8 +230,7 @@ body {
     --sid-tray: 44px;
   }
 
-  /* On the drawer --sidebar-w is the desktop rail's own width (236–560px), not the drawer's width, so the
-     popover's rail-width term would pinch it: on a phone it is viewport-bound instead. */
+  /* The drawer's narrow search field would pinch the popover: on a phone it is viewport-bound instead. */
   .sidebar .menu-list.filter-menu {
     width: min(272px, calc(100vw - 24px));
   }

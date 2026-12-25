@@ -70,7 +70,7 @@ export function SidebarFilters({ quick, quickCounts, onQuickChange, hide, counts
             className="menu-list filter-menu"
             role="dialog"
             aria-label="Filters"
-            style={{ position: "fixed", top: at.bottom + 4, left: Math.max(8, at.left) }}
+            style={{ position: "fixed", top: at.bottom + 4, left: Math.max(8, at.left), ["--field-w" as string]: `${at.width}px` }}
           >
             <div className="filter-view" role="radiogroup" aria-label="View">
               <span className="filter-heading">View</span>

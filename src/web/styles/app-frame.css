@@ -1,5 +1,13 @@
 /* ---- app frame ---------------------------------------------------------- */
 
+/* Only the frame's own grid reads the rail's width. An inherited property is handed to every element under .app, so
+   each pointer move of a sidebar drag restyled the whole page (8 500 elements, 70 ms in a long chat). */
+@property --sidebar-w {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 292px;
+}
+
 .app {
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
