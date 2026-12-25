@@ -359,12 +359,30 @@ fn the_find_card_takes_the_web_r_md_radius() {
 fn scrolling_through_an_answer_rebuilds_only_when_the_read_turn_changes() {
     let answer = (0..60).map(|i| format!("Paragraph {i} of a long answer.\n\n")).collect::<String>();
     let turns = (0..4).map(|i| turn(&format!("u{i}"), &format!("Question {i}"), &answer)).collect();
+    let (painted, frames, named) = scroll_and_follow(turns, 20.0, 440);
+    assert_eq!(named.len(), 4, "every prompt had its turn in the bar: {named:?}");
+    assert!(painted * 100 >= frames * 97, "only {painted} of {frames} scroll frames left the window as built");
+}
+
+/// Turns shorter than the window, and notches that skip whole ones: what is drawn still follows the exact places.
+#[test]
+fn big_steps_over_short_turns_keep_the_bar_and_the_rail_right() {
+    for step in [47.0, 137.0, 420.0, 1900.0] {
+        let turns = (0..40).map(|i| turn(&format!("u{i}"), &format!("Question {i}"), &"One more line.\n\n".repeat(1 + i * 7 % 11))).collect();
+        scroll_and_follow(turns, step, (20_000.0 / step) as usize);
+    }
+}
+
+/// Wheel to the top of the chat and back down, holding the drawn bar and rail to the exact rects at every step. Answers
+/// the frames that left the window as built, all the frames, and the prompts the bar named.
+fn scroll_and_follow(turns: Vec<Turn>, step: f32, steps: usize) -> (u64, u64, std::collections::HashSet<String>) {
     let mut rt = runtime_with(turns, (1280.0, 800.0));
     settle(&mut rt, 60);
-    assert!(rt.find("sticky-wrap-u3").is_none(), "no bar at the very end of the chat");
-    let (mut painted, mut frames, mut named) = (0, 0, std::collections::HashSet::new());
-    for step in 0..440 {
-        rt.wheel(800.0, 400.0, 20.0);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|key| key.starts_with("sticky-prompt-"))), "no bar at the very end of the chat");
+    let (mut painted, mut frames, mut named, mut lit_turns) = (0, 0, std::collections::HashSet::new(), std::collections::HashSet::new());
+    for at in 0..steps * 2 {
+        if at == steps { assert_eq!(rt.scroll_offset_f64("transcript").map(|at| at.1), Some(0.0), "the wheel reached the top of the chat"); }
+        rt.wheel(800.0, 400.0, if at < steps { step } else { -step });
         let before = rt.stats.commits;
         settle(&mut rt, 2);
         frames += 2;
@@ -373,10 +391,14 @@ fn scrolling_through_an_answer_rebuilds_only_when_the_read_turn_changes() {
         let rect = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
         let exact = crate::transcript_nav::sticky_in_view_for_test(&rt.state, &rect).map(|(_, id, _)| id);
         let drawn = elements.iter().filter_map(|e| e.key.as_deref()?.strip_prefix("sticky-prompt-").map(str::to_string)).next();
-        assert_eq!(drawn, exact, "step {step}, at {:?}", rt.scroll_offset_f64("transcript"));
+        assert_eq!(drawn, exact, "the bar at step {at} of {step} px, {:?}", rt.scroll_offset_f64("transcript"));
         named.extend(drawn);
+        let active = crate::transcript_nav::active_in_view_for_test(&rt.state, &rect);
+        let lit = elements.iter().find(|e| e.rect[2] > 17.0 && e.key.as_deref().is_some_and(|key| key.starts_with("rail-tick-")))
+            .map(|e| rt.state.turns[e.key.as_deref().unwrap()["rail-tick-".len()..].parse::<usize>().unwrap()].id.clone());
+        assert_eq!(lit, active, "the rail at step {at} of {step} px");
+        lit_turns.extend(lit);
     }
-    assert_eq!(rt.scroll_offset_f64("transcript").map(|at| at.1), Some(0.0), "the wheel reached the top of the chat");
-    assert_eq!(named.len(), 4, "every prompt had its turn in the bar: {named:?}");
-    assert!(painted * 10 >= frames * 9, "only {painted} of {frames} scroll frames left the window as built");
+    assert!(lit_turns.len() > 1, "the rail followed: {lit_turns:?}");
+    (painted, frames, named)
 }

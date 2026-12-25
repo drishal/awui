@@ -35,12 +35,21 @@ pub fn sticky(s: &State) -> Option<(usize, String, String)> {
     // Following the live tail can push a short chat under the header as the dock grows.
     // Only overlay a reading aid once the reader has left the tail.
     if !s.off_tail { return None; }
-    // `turn_box` reads bottoms, and `sticky_turn_with` compares them with the view's top and the bar's height.
-    let bar = awui_view::sticky_prompt::STICKY_BAR_PX as f32;
-    sticky_with_layout(s, &|key| rune::memo::window_layout_in_with("transcript", key, move |r| {
-        let bottom = r[1] + r[3];
-        [0.0, if bottom <= 0.0 { 0.0 } else if bottom <= bar { bar } else { f32::MAX }, 0.0, 0.0]
-    }), turns_in_view(s))
+    // `sticky_turn_with` compares a prompt's bottom with the view's top and a turn's with the bar's height. The bubble
+    // is only ever a prompt and a part only ever a turn's end; the prompt's row stands in for either.
+    let scroller = rune::memo::window_layout("transcript");
+    let top = scroller.map_or(0.0, |rect| rect[1]);
+    let bar = top + awui_view::sticky_prompt::STICKY_BAR_PX as f32;
+    let side = |key: &str| {
+        if key == "transcript" { return scroller; }
+        let (bubble, row) = (key.starts_with("prompt-bubble-row-"), key.starts_with("turn-"));
+        rune::memo::window_layout_in_with("transcript", key, move |r| {
+            let bottom = r[1] + r[3];
+            let side = if (bubble || row) && bottom <= top { top } else if !bubble && bottom <= bar { bar } else { f32::MAX };
+            [0.0, side, 0.0, 0.0]
+        })
+    };
+    sticky_with_layout(s, &side, turns_in_view(s))
 }
 
 /// A layout read injection for a scene/tree proof instead of a real window. The rects are window points,
@@ -56,9 +65,14 @@ pub fn sticky_in_view_for_test(s: &State, layout: &(impl Fn(&str) -> Option<[f32
     if s.off_tail { sticky_with_layout(s, layout, turns_in_view(s)) } else { None }
 }
 
+/// The rail's turn by the exact rects, likewise.
+#[cfg(test)]
+pub fn active_in_view_for_test(s: &State, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<String> { active_id_at(s, layout, turns_in_view(s)) }
+
 fn sticky_with_layout(s: &State, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized), view: Range<usize>) -> Option<(usize, String, String)> {
+    let top = layout("transcript").map_or(0.0, |rect| rect[1]);
     let prompts: Vec<usize> = view.filter(|at| !s.turns[*at].prompt.is_empty()).collect();
-    let found = awui_view::sticky_prompt::sticky_turn_with(prompts.len(), |index| turn_box(&s.turns[prompts[index]], layout), awui_view::sticky_prompt::STICKY_BAR_PX);
+    let found = awui_view::sticky_prompt::sticky_turn_with(prompts.len(), |index| turn_box(&s.turns[prompts[index]], top, layout), awui_view::sticky_prompt::STICKY_BAR_PX);
     let at = *prompts.get(usize::try_from(found).ok()?)?;
     let ordinal = s.turns[..at].iter().filter(|turn| !turn.prompt.is_empty()).count();
     Some((ordinal, s.turns[at].id.clone(), awui_view::sticky_prompt::sticky_line(&s.turns[at].prompt)))
@@ -74,15 +88,16 @@ fn part_keys(turn: &Turn) -> [Option<String>; 4] {
     ]
 }
 
-/// A turn as the bar reads it: the prompt bubble's bottom and the turn's own bottom, in window points. The
-/// bottom is the lowest drawn part, so a run, an answer or a file summary keeps the turn open. A prompt the window
-/// no longer holds is above the parts it does: a long answer keeps its prompt named to its end.
-fn turn_box(turn: &Turn, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<awui_view::sticky_prompt::TurnBox> {
-    let low = |rect: [f32; 4]| f64::from(rect[1] + rect[3]);
-    let prompt = layout(&format!("turn-{}", turn.id)).map(low);
-    let bottom = part_keys(turn).into_iter().flatten().filter_map(|key| layout(&key)).map(low).chain(prompt).reduce(f64::max)?;
+/// A turn as the bar reads it: the prompt bubble's bottom and the turn's own bottom, from the scroller's `top`. The
+/// bottom is the lowest drawn part, so a run, an answer or a file summary keeps the turn open. The parts stack in row
+/// order, so the last one drawn is the lowest and the others needn't be read. A prompt the window no longer holds is
+/// above the parts it does: a long answer keeps its prompt named to its end.
+fn turn_box(turn: &Turn, top: f32, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<awui_view::sticky_prompt::TurnBox> {
+    let low = |rect: [f32; 4]| f64::from(rect[1] + rect[3] - top);
+    let prompt = || layout(&format!("turn-{}", turn.id)).map(low);
+    let bottom = part_keys(turn).into_iter().rev().flatten().find_map(|key| layout(&key)).map(low).or_else(prompt)?;
     let bubble = layout(&format!("prompt-bubble-row-{}", turn.id)).map(low);
-    Some(awui_view::sticky_prompt::TurnBox { prompt_bottom: bubble.or(prompt).unwrap_or(-1.0), bottom })
+    Some(awui_view::sticky_prompt::TurnBox { prompt_bottom: bubble.or_else(prompt).unwrap_or(-1.0), bottom })
 }
 
 /// The current chapter is read from where the rows actually sit; three prompts is still the web's threshold.
