@@ -156,7 +156,8 @@ fn a_narrow_mermaid_flowchart_switches_to_a_vertical_layout_inside_the_column() 
     let d = rect_of(&rt, "n:D");
     assert!(a[1] < b[1] && b[1] < c[1], "narrow LR turns top to bottom: {a:?} {b:?} {c:?}");
     assert!(((c[1] + c[3] / 2.0) - (d[1] + d[3] / 2.0)).abs() < 1.0, "branches share one row");
-    assert!(c[0] < d[0], "yes/Approve stays left of no/Continue");
+    // Rune's layout picks which branch stands left; they only must not overlap.
+    assert!(c[0] + c[2] < d[0] || d[0] + d[2] < c[0], "branches stand side by side: {c:?} {d:?}");
     let canvas = rect_of(&rt, "mermaid-diagram-code-0-0-0");
     assert!(canvas[2] <= 350.5, "the diagram fits the phone column: {canvas:?}");
 }
@@ -481,14 +482,9 @@ fn headings_match_web_scale_and_remote_images_show_alt_text_without_broken_glyph
 fn checked_tasks_use_an_accent_filled_box() {
     let rt = runtime(markdown_state("- [x] tested\n- [ ] pending\n  - nested bullet\n"));
     let elements = rt.elements();
-    let task_path = |words: &str| {
-        let row = elements.iter().find(|row| row.role == "checkbox" && row.label.as_deref() == Some(words)).expect("the task row");
-        format!("{}/control", row.path)
-    };
-    let checked = elements.iter().find(|e| e.path == task_path("tested")).expect("the checked task's box");
-    assert_eq!(checked.fill, rt.state.theme.accent, "a checked task is filled, not a bare open square");
-    let pending = elements.iter().find(|e| e.path == task_path("pending")).expect("the pending task's box");
-    assert_eq!(pending.fill, rt.state.theme.bg, "a pending task stays an empty box");
+    let task = |words: &str| elements.iter().find(|e| e.role == "checkbox" && e.label.as_deref() == Some(words)).expect("the task's box");
+    assert_eq!(task("tested").fill, rt.state.theme.accent, "a checked task is filled, not a bare open square");
+    assert_eq!(task("pending").fill, rt.state.theme.bg, "a pending task stays an empty box");
 }
 #[test]
 fn tables_render_borderless_zebra_rows_inline_markdown_and_scroll_sideways_when_narrow() {

@@ -326,7 +326,7 @@ fn island_usage(s: &State, width: f32) -> El {
         .expanded(open)
         .focusable(true)
         .on_press(|s: &mut State| s.island.fold_report());
-    let mut body = col().key("island-usage-body").w_full().clip_rounded(8.0).h(if open { f32::NAN } else { 0.0 }).fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
+    let mut body = crate::fold_give::sized(col(), open, None).key("island-usage-body").w_full().clip_rounded(8.0).fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
     if open {
         body = body.child(col().key("island-usage-report").w_full()
             .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
@@ -602,8 +602,7 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
     let open = context_card_open(s, fold_id);
     if fold_id == "questions" {
         let key = fold_id;
-        let measured = crate::fold_give::height(s, &key).unwrap_or(if open { f32::NAN } else { 0.0 });
-        let mut body = col().key(format!("ctx-questions-body")).w_full().clip_rounded(12.0).h(measured).fold_glide(crate::fold_give::spring(s, open));
+        let mut body = crate::fold_give::sized(col(), open, crate::fold_give::height(s, &key)).key(format!("ctx-questions-body")).w_full().clip_rounded(12.0).fold_glide(crate::fold_give::spring(s, open));
         if open || crate::fold_give::shutting(s, &key) {
             let inner = col().key(crate::fold_give::unfurl_key(&key)).w_full().child(hairline(t)).child(rows)
                 .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
@@ -621,11 +620,10 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
     // both folds glide the same way): opening grows it on the spring, closing glides
     // back down on the shut curve with the contents retained and clipped by the card,
     // instead of the card snapping shut under a fading body.
-    let mut body = col()
+    let mut body = crate::fold_give::sized(col(), open, None)
         .key(format!("ctx-{id}-body"))
         .w_full()
         .clip_rounded(12.0)
-        .h(if open { f32::NAN } else { 0.0 })
         .fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
     if open {
         body = body.child(

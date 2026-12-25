@@ -244,8 +244,7 @@ fn view_turn(s: &State, turn: &awui_view::model::Turn, i: usize) -> El {
             // The steps wrapper stays mounted while shut at zero height (chat_ui's
             // `fold_body`): the run grows open on the spring and glides shut on the
             // shut curve, retained and clipped, instead of snapping.
-            let mut wrap = col().key("side-process-steps").w_full().clip_rounded(8.0)
-                .h(if open { f32::NAN } else { 0.0 })
+            let mut wrap = crate::fold_give::sized(col(), open, None).key("side-process-steps").w_full().clip_rounded(8.0)
                 .fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
             if open {
                 let mut steps = col().w_full().pt(8.0).gap(8.0)
@@ -297,8 +296,7 @@ fn tool_row(s: &State, call: &awui_view::model::ToolCall, i: usize) -> El {
     // The details wrapper stays mounted while shut at zero height (chat_ui's
     // `fold_body`): opening grows it on the spring, closing glides back down on the
     // shut curve with the contents retained and clipped, instead of snapping shut.
-    let mut wrap = col().key("side-tool-details").w_full().clip_rounded(8.0)
-        .h(if open { f32::NAN } else { 0.0 })
+    let mut wrap = crate::fold_give::sized(col(), open, None).key("side-tool-details").w_full().clip_rounded(8.0)
         .fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
     if open {
         let mut details = col().w_full().pt(5.0).gap(5.0)

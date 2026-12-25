@@ -1,3 +1,7 @@
 [net]
 # Fetch git dependencies with the CLI so mirrors and proxies work like git does.
 git-fetch-with-cli = true
+
+[env]
+# A whole-window layout runs deeper than the 2 MiB a test thread gets (the app draws on the 8 MiB main thread).
+RUST_MIN_STACK = "8388608"

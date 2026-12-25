@@ -33,7 +33,7 @@ mod tests {
 
     #[test]
     fn offscreen_indicators_do_not_arm_a_frame_or_timer() {
-        let mut rt = Runtime::new((), |_, _| crate::indicator::indicator(el().absolute(0.0, 5_000.0).size(14.0, 14.0), LoopSpec::rotation(2.6)), (100.0, 100.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new((), |_, _| el().size(100.0, 100.0).child(crate::indicator::indicator(el().absolute(0.0, 5_000.0).size(14.0, 14.0), LoopSpec::rotation(2.6))), (100.0, 100.0), Env::new(true, 1.0));
         assert!(!rt.frame(0.0));
         assert_eq!(rt.wake_deadline(), None);
     }

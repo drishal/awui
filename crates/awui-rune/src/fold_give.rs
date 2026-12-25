@@ -246,6 +246,15 @@ pub(crate) fn height(s: &State, key: &str) -> Option<f32> {
     })
 }
 
+/// `body` at a fold's height: the driven one, else nothing when shut, else its contents' own. An open body leaves
+/// its height unset: a NaN height is not `auto` to Rune, and a scroller inside it would count for nothing.
+pub(crate) fn sized(body: El, open: bool, driven: Option<f32>) -> El {
+    match driven.or((!open).then_some(0.0)) {
+        Some(h) => body.h(h),
+        None => body,
+    }
+}
+
 /// Whether a shut fold's contents are still mounted (driven shut, not yet past `MOUNTED`).
 pub(crate) fn shutting(s: &State, key: &str) -> bool {
     s.gives.driving.get(key).is_some_and(|d| !d.opening && d.at < MOUNTED)

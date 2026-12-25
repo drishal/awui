@@ -521,11 +521,9 @@ fn fold_body_with(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32
     // is a new one to Rune, and the old would stay behind on its exit fade while the new one glides.
     let glide = line.zip(crate::fold_give::line_share(s, key)).filter(|_| shown && driven.is_some());
     let rise = glide.map_or(0.0, |([_, dy, glyph], _)| ((-dy).max(0.0) + glyph).ceil());
-    let height = driven.unwrap_or(if open { f32::NAN } else { 0.0 });
-    let mut body = col()
+    let mut body = crate::fold_give::sized(col(), open, driven)
         .key(format!("{key}-body"))
         .w_full()
-        .h(height)
         .fold_glide(crate::fold_give::spring(s, open));
     let mut reach = fill.then(|| {
         let reach = col().key(format!("{key}-reach"));
