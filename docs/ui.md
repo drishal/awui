@@ -201,6 +201,10 @@ cannot truncate the draw.
 
 **Shared pieces across workflow stages.** A selected model or effort option's label (`choice-morph.ts`) keeps its exact model/level ID from its outgoing row to the composer's `.pill-label`, measured as its own first-line text. `landTitle` applies its existing Spring landing (the 240 ms eased settle applies only to a distant one). A queued prompt carries a `queueId` only where the live queue really consumed that request (`queue-links.ts`): an edited row retains its ID, an intentional removal withdraws it and equal text alone never grants continuity. The row's spring glide reuses `glide()` over 380 ms. There is no second click target at either stage, no motion waits for events, and reduced motion shows the settled text directly.
 
+**Wheel glide.** In the web a mouse notch glides as the browser decides. Rune glides it on `theme::WHEEL_CURVE`
+(a 0.35 s spring with no bounce) instead of its toolkit's ease-in-out, which hardly moved for the first
+30 ms and stood still between slow notches. A touchpad is followed directly on both.
+
 **Bottom-anchored composer height.** A draft line wrap, an attachment, or the status area changes the composer's height without moving its bottom edge. `useMorph` uses the existing `--spring` for growth and `--dur-hover` (120 ms) `--ease-out` for shrinkage; the field keeps its new height and caret immediately, only the card's painted height follows the transition. Triggers are draft text, attachment and paste identity, not animating an observed height (which would cancel and restart its own observer flight). Parent width changes use the same path. Reduced motion and Appearance → Motion Simple (`fluidEffectsOn()`) place the target height at once. Rune applies the same geometry with `SPRING_ANIM` for growth and `LEAVE` for shrinkage, selecting from its measured resting height rather than guessing from keystrokes.
 
 **Composer focus pulse.** When the composer card takes focus from outside itself

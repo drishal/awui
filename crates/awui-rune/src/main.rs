@@ -8309,6 +8309,7 @@ fn main() {
     })
     .args(rune_args)
     .on_key_up_capture(crate::voice_ui::key_up)
+    .wheel_curve(theme::WHEEL_CURVE)
     .on_quit(|s: &mut State, _tx: &mut Tx| s.prefs.flush())
     .on_frame_observation_when(performance::FRAME_GATE.clone(), performance::frame_observation);
     // A desktop launch lives in the tray: the close button hides the window (or quits, with desktop_background off).

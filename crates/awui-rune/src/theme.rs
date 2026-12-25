@@ -94,6 +94,10 @@ pub const FOCUS_PULSE_GROW: f32 = 6.0;
 /// The working clock: one slow swell for everything that says "running" (`--dur-pulse`).
 pub const PULSE_SECONDS: f64 = 2.6;
 
+/// How a mouse wheel's notch glides. Rune's default is Chromium's ease-in-out: it hardly moves for its first 30 ms, and
+/// stands still between slow notches. This moves at once and is still moving when the next notch comes.
+pub const WHEEL_CURVE: rune::WheelCurve = rune::WheelCurve::Spring(Spring::new(0.35, 0.0));
+
 /// The 0.38 s spring as an animation handle (a transition's enter or exit).
 pub const SPRING_ANIM: Curve = SPRING_CURVE;
 /// The first prompt's lift out of the start card: the same spring stops over the web's
