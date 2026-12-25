@@ -82,7 +82,7 @@ test("a provider filter narrows the list in place, and a search outside it offer
   await expect(all).toHaveAttribute("aria-pressed", "true");
 });
 
-test("a plain mouse reaches every filter: the wheel turns the strip, and two buttons page it", async ({ page }) => {
+test("a plain mouse reaches every filter: the wheel turns the strip, and a button at each end pages it", async ({ page }) => {
   // More providers than fit, on the start screen's own list only.
   await page.route(/\/api\/harnesses\/[^/]+\/models/, async (route) => {
     const answer = await route.fetch();
@@ -95,24 +95,29 @@ test("a plain mouse reaches every filter: the wheel turns the strip, and two but
   const strip = panel.getByRole("group", { name: "Show models from" });
   const [first, last] = [strip.getByRole("button").first(), strip.getByRole("button").last()];
   const [back, on] = [panel.getByRole("button", { name: "Earlier filters" }), panel.getByRole("button", { name: "More filters" })];
-  await expect(back).toBeDisabled();
-  await expect(on).toBeEnabled();
+  await expect(back).toBeHidden();
+  await expect(on).toBeVisible();
   await expect(last).not.toBeInViewport({ ratio: 1 });
 
   const size = (await panel.boundingBox())!;
   await strip.hover();
   await page.mouse.wheel(0, 120);
-  await expect(back).toBeEnabled();
+  await expect(back).toBeVisible();
+  // One at each end of the row, level with the filters.
+  const [left, right, chip] = [(await back.boundingBox())!, (await on.boundingBox())!, (await first.boundingBox())!];
+  expect(left.x - size.x).toBeCloseTo(size.x + size.width - right.x - right.width, 0);
+  expect(left.x - size.x).toBeLessThan(8);
+  expect(left.y + left.height / 2).toBeCloseTo(chip.y + chip.height / 2, 0);
   await expect(first).not.toBeInViewport({ ratio: 1 });
   for (let i = 0; i < 8; i++) await page.mouse.wheel(0, 120);
-  await expect(on).toBeDisabled();
+  await expect(on).toBeHidden();
   await expect(last).toBeInViewport({ ratio: 1 });
 
   // The buttons page it back and on, and the search keeps the keyboard.
-  await expect(async () => { if (await back.isEnabled()) await back.click(); await expect(back).toBeDisabled({ timeout: 700 }); }).toPass();
+  await expect(async () => { if (await back.isVisible()) await back.click(); await expect(back).toBeHidden({ timeout: 1200 }); }).toPass();
   await expect(first).toBeInViewport({ ratio: 1 });
   await expect(panel.getByRole("combobox", { name: "Search models" })).toBeFocused();
-  await expect(async () => { if (await on.isEnabled()) await on.click(); await expect(on).toBeDisabled({ timeout: 700 }); }).toPass();
+  await expect(async () => { if (await on.isVisible()) await on.click(); await expect(on).toBeHidden({ timeout: 1200 }); }).toPass();
   await last.click();
   await expect(last).toHaveAttribute("aria-pressed", "true");
   expect(await panel.boundingBox()).toEqual(size);

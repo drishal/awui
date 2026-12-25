@@ -44,6 +44,7 @@ ALLOWLIST = (
     (re.compile(r".*/(?:badge|pending-badge|rail-badge|mono|review-chip|island-pill|island-bubble)(?:/.*)?$"), "A small badge, monogram, or status chip centres its own glyph and label inside it."),
     (re.compile(r"(?:.*/perm-\d+|.*rooms-open/room-[\w-]+)$"), "A selected row's accent wash is deliberately full-bleed; its text has the row inset."),
     (re.compile(r".*/(?:more-rule)(?:/.*)?$"), "The menu's rule spans its full-width divider lane."),
+    (re.compile(r".*/model-filters-(?:back|on)-end$"), "The fade behind an end's button meets the panel's border; the button on it has the inset."),
     (re.compile(r".*/(?:scrollbar|scroll-track|scroll-thumb)(?:/.*)?$"), "Scrollbars occupy their viewport's trailing gutter."),
     (re.compile(r".*/(?:image-fill|media-fill)(?:/.*)?$"), "Media fill intentionally spans its bounded container."),
     (re.compile(r".*/(?:review-body/review-diff|file-body/file-viewport/file-code)$"), "The code plane occupies the pane below its header, clipped by the pane's rounded border."),

@@ -321,12 +321,12 @@ export function ModelPicker({
     if (focus) requestAnimationFrame(() => strip.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus());
   };
   const more = useSideScroll(strip, open ? filters.map((f) => `${f.label} ${f.count}`).join() : null);
-  // The strip scrolls its own chosen filter into view, and nothing behind it.
+  // The strip scrolls its own chosen filter into view, clear of the buttons at its ends, and nothing behind it.
   useLayoutEffect(() => {
     const el = strip.current;
     const chip = el?.querySelector<HTMLElement>('[aria-pressed="true"]');
     if (!el || !chip) return;
-    const [left, right] = [chip.offsetLeft - 40, chip.offsetLeft + chip.offsetWidth + 40];
+    const [left, right] = [chip.offsetLeft - 48, chip.offsetLeft + chip.offsetWidth + 48];
     if (left < el.scrollLeft) el.scrollTo({ left, behavior: motionOff() ? "auto" : "smooth" });
     else if (right > el.scrollLeft + el.clientWidth) el.scrollTo({ left: right - el.clientWidth, behavior: motionOff() ? "auto" : "smooth" });
   }, [filterId]);
@@ -555,7 +555,7 @@ export function ModelPicker({
               <div className="model-filter-bar">
                 <div
                   ref={strip}
-                  className={`model-filters${more.back ? " is-more-back" : ""}${more.on ? " is-more-on" : ""}`}
+                  className="model-filters"
                   role="group"
                   aria-label="Show models from"
                   onKeyDown={(e) => {
@@ -584,13 +584,13 @@ export function ModelPicker({
                     </button>
                   ))}
                 </div>
-                {more.over ? (
-                  // For a mouse: the arrow keys already walk the strip, and a finger swipes it.
-                  <div className="model-filter-steps" onMouseDown={(e) => e.preventDefault() /* the search keeps the keyboard */}>
-                    <button type="button" className="ghost-icon" aria-label="Earlier filters" title="Earlier filters" tabIndex={-1} disabled={!more.back} onClick={() => more.page(-1)}><IconChevronLeft size={14} /></button>
-                    <button type="button" className="ghost-icon" aria-label="More filters" title="More filters" tabIndex={-1} disabled={!more.on} onClick={() => more.page(1)}><IconChevronRight size={14} /></button>
-                  </div>
-                ) : null}
+                {/* For a mouse: the arrow keys already walk the strip, and a finger swipes it. The search keeps the keyboard. */}
+                <div className={`model-filter-step is-back${more.back ? "" : " is-gone"}`} onMouseDown={(e) => e.preventDefault()}>
+                  <button type="button" className="ghost-icon" aria-label="Earlier filters" title="Earlier filters" tabIndex={-1} onClick={() => more.page(-1)}><IconChevronLeft size={12} /></button>
+                </div>
+                <div className={`model-filter-step is-on${more.on ? "" : " is-gone"}`} onMouseDown={(e) => e.preventDefault()}>
+                  <button type="button" className="ghost-icon" aria-label="More filters" title="More filters" tabIndex={-1} onClick={() => more.page(1)}><IconChevronRight size={12} /></button>
+                </div>
               </div>
             ) : null}
             <div className="model-list" id={listId} ref={list} role="listbox" aria-label="Models" style={held === null ? undefined : { ["--model-list-h" as string]: `${held}px` }}>
