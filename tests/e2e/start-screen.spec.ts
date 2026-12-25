@@ -131,14 +131,31 @@ test("the start screen's thinking level carries into the chat", async ({ page })
 
 test("a double Enter (or double click) makes exactly one chat", async ({ page }) => {
   await signInAndOpen(page);
+  const words = `only once ${Date.now()}`;
   const input = page.getByRole("textbox", { name: box });
-  await input.fill("only once");
+  await input.fill(words);
   await input.press("Enter");
   await input.press("Enter");
-  await expect(page.getByTestId("user-prompt")).toHaveText(["only once"]);
+  await expect(page.getByTestId("user-prompt")).toHaveText([words]);
   await expect(tabs(page)).toHaveCount(1);
   await showSidebar(page);
-  await expect(page.locator(".session", { hasText: "only once" })).toHaveCount(1);
+  await expect(page.locator(".session", { hasText: words })).toHaveCount(1);
+});
+
+test("an Enter on the held start screen does not send its words again", async ({ page }) => {
+  await signInAndOpen(page);
+  let creates = 0;
+  page.on("request", (r) => void (r.method() === "POST" && new URL(r.url()).pathname === "/api/chats" && creates++));
+  // Without its events the chat has no first prompt to draw, so the start screen stays held.
+  await page.route(/\/api\/chats\/[^/]+\/events/, () => undefined);
+  const input = page.getByRole("textbox", { name: box });
+  await input.fill("held once");
+  await input.press("Enter");
+  const held = page.locator(".start-screen[inert] textarea");
+  await expect(held).toHaveValue("held once");
+  await held.dispatchEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  await expect(page.locator(".start-screen[inert]")).toHaveCount(0);
+  expect(creates).toBe(1);
 });
 
 test("the agent chip and the sidebar's harness row pick the same thing", async ({ page }) => {
