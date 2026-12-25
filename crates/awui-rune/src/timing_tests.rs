@@ -100,10 +100,13 @@ fn desktop_timing_columns_use_web_proportions_and_do_not_truncate_long_labels_ea
     let first_tick = by_key(&elements, "timing-tick-0");
     let first_grid = by_key(&elements, "timing-grid-0-0");
     assert!((first_tick.rect[0] - first_grid.rect[0]).abs() < 24.5, "the first tick starts on zero: {:?} vs {:?}", first_tick.rect, first_grid.rect);
-    let mut s = state();
-    s.timeline.timing_hover = None;
-    let rt = Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
-    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("timing-hover")), "an unfocused, unhovered timing view adds no extra detail row above its axis");
+    // Pointing at the first row moves nothing: a line that came with the hover pushed the row away from the pointer, every frame.
+    let before = by_key(&elements, "timing-0").rect;
+    rt.pointer_move(before[0] + 40.0, before[1] + 4.0);
+    for frame in 0..30 {
+        rt.frame(1.0 / 60.0);
+        assert_eq!(by_key(&rt.elements(), "timing-0").rect, before, "frame {frame}");
+    }
 }
 
 #[test]
@@ -167,9 +170,7 @@ fn the_context_dialog_draws_the_latest_turns_full_waterfall() {
 
 #[test]
 fn the_arrows_step_between_rows_and_home_and_end_jump() {
-    let mut s = state();
-    s.timeline.timing_hover = None;
-    let mut rt = Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    let mut rt = Runtime::new(state(), crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
     rt.update(|_, tx| tx.focus("timing-0", true));
@@ -178,7 +179,6 @@ fn the_arrows_step_between_rows_and_home_and_end_jump() {
     rt.key(key(Key::Down));
     rt.frame(0.0);
     assert_eq!(focused_key(&rt).as_deref(), Some("timing-1"), "ArrowDown steps to the next row");
-    assert_eq!(rt.state.timeline.timing_hover, Some(1), "the stepped row takes the detail line");
     rt.key(key(Key::End));
     rt.frame(0.0);
     assert_eq!(focused_key(&rt).as_deref(), Some("timing-8"), "End jumps to the last row");
@@ -191,7 +191,6 @@ fn the_arrows_step_between_rows_and_home_and_end_jump() {
     rt.key(key(Key::Home));
     rt.frame(0.0);
     assert_eq!(focused_key(&rt).as_deref(), Some("timing-0"), "Home jumps to the first row");
-    assert_eq!(rt.state.timeline.timing_hover, Some(0));
 }
 
 #[test]
