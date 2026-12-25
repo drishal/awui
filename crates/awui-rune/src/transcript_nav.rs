@@ -8,6 +8,10 @@
 //! as the web reads `getBoundingClientRect()`). A turn is several virtual rows, so its box is the prompt's
 //! row and bubble joined to the lowest of its other drawn parts: reading the prompt row alone ends a turn
 //! above its own answer, which hid the bar while the answer was still on screen.
+//!
+//! A read rebuilds the window whenever its value changes, and scrolling moves every row on every frame. So the live
+//! reads keep only which side of a selector's own line an edge is on: a scroll costs a paint, and the window is
+//! rebuilt when a prompt crosses that line, not once a frame.
 
 use std::ops::Range;
 
@@ -17,7 +21,7 @@ use crate::{State, theme};
 
 /// The turns with a row on screen. A read is only ever made of these: asking after every turn of a long chat on every
 /// frame cost more than drawing it.
-fn turns_in_view(s: &State) -> Range<usize> {
+pub(crate) fn turns_in_view(s: &State) -> Range<usize> {
     let (rows, seen) = (s.row_index(), &s.render_ui.visible);
     let turn = |row: usize| rows.row(row).map(|(turn, _)| turn);
     let Some(first) = turn(seen.start) else { return 0..0 };
@@ -30,8 +34,13 @@ fn turns_in_view(s: &State) -> Range<usize> {
 pub fn sticky(s: &State) -> Option<(usize, String, String)> {
     // Following the live tail can push a short chat under the header as the dock grows.
     // Only overlay a reading aid once the reader has left the tail.
-    if crate::FROM_END.with(|end| end.get()) <= 0.0 { return None; }
-    sticky_with_layout(s, &|key| rune::memo::window_layout_in("transcript", key), turns_in_view(s))
+    if !s.off_tail { return None; }
+    // `turn_box` reads bottoms, and `sticky_turn_with` compares them with the view's top and the bar's height.
+    let bar = awui_view::sticky_prompt::STICKY_BAR_PX as f32;
+    sticky_with_layout(s, &|key| rune::memo::window_layout_in_with("transcript", key, move |r| {
+        let bottom = r[1] + r[3];
+        [0.0, if bottom <= 0.0 { 0.0 } else if bottom <= bar { bar } else { f32::MAX }, 0.0, 0.0]
+    }), turns_in_view(s))
 }
 
 /// A layout read injection for a scene/tree proof instead of a real window. The rects are window points,
@@ -39,6 +48,12 @@ pub fn sticky(s: &State) -> Option<(usize, String, String)> {
 #[cfg(test)]
 pub fn sticky_for_test(s: &State, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<(usize, String, String)> {
     sticky_with_layout(s, layout, 0..s.turns.len())
+}
+
+/// The bar the rows on screen call for by their exact rects, to hold the live reads' coarser answer against.
+#[cfg(test)]
+pub fn sticky_in_view_for_test(s: &State, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<(usize, String, String)> {
+    if s.off_tail { sticky_with_layout(s, layout, turns_in_view(s)) } else { None }
 }
 
 fn sticky_with_layout(s: &State, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized), view: Range<usize>) -> Option<(usize, String, String)> {
@@ -75,10 +90,12 @@ fn turn_box(turn: &Turn, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) 
 pub fn active_id_for_test(s: &State, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<String> { active_id_at(s, layout, 0..s.turns.len()) }
 
 pub fn active_id(s: &State) -> Option<String> {
+    // The scroller is the scope itself, not a row inside it: a scoped read here asked for
+    // `transcript/transcript` and fell back to 0, which read every row 90 px too low.
+    let scroller = rune::memo::window_layout("transcript");
+    let line = scroller.map_or(0.0, |rect| rect[1]) + awui_view::turn_spy::READ_OFFSET as f32;
     active_id_at(s, &|key| {
-        // The scroller is the scope itself, not a row inside it: a scoped read here asked for
-        // `transcript/transcript` and fell back to 0, which read every row 90 px too low.
-        if key == "transcript" { rune::memo::window_layout("transcript") } else { rune::memo::window_layout_in("transcript", key) }
+        if key == "transcript" { scroller } else { rune::memo::window_layout_in_with("transcript", key, move |r| [0.0, if r[1] <= line { f32::MIN } else { f32::MAX }, 0.0, 0.0]) }
     }, turns_in_view(s))
 }
 

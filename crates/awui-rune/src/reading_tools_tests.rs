@@ -351,3 +351,32 @@ fn the_find_card_takes_the_web_r_md_radius() {
     let card = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("find-card")).expect("the find card draws");
     assert_eq!(card.radius, 10.0, "the find card falls back to the web's r-md 10 px");
 }
+
+/// Scrolling moves every row on every frame. Only a prompt crossing the bar's or the rail's line may rebuild the
+/// window: a rebuild a frame is what made a long answer scroll unevenly at 160 Hz. What is drawn must still follow
+/// the exact places at every step.
+#[test]
+fn scrolling_through_an_answer_rebuilds_only_when_the_read_turn_changes() {
+    let answer = (0..60).map(|i| format!("Paragraph {i} of a long answer.\n\n")).collect::<String>();
+    let turns = (0..4).map(|i| turn(&format!("u{i}"), &format!("Question {i}"), &answer)).collect();
+    let mut rt = runtime_with(turns, (1280.0, 800.0));
+    settle(&mut rt, 60);
+    assert!(rt.find("sticky-wrap-u3").is_none(), "no bar at the very end of the chat");
+    let (mut painted, mut frames, mut named) = (0, 0, std::collections::HashSet::new());
+    for step in 0..440 {
+        rt.wheel(800.0, 400.0, 20.0);
+        let before = rt.stats.commits;
+        settle(&mut rt, 2);
+        frames += 2;
+        painted += 2 - (rt.stats.commits - before).min(2);
+        let elements = rt.elements();
+        let rect = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
+        let exact = crate::transcript_nav::sticky_in_view_for_test(&rt.state, &rect).map(|(_, id, _)| id);
+        let drawn = elements.iter().filter_map(|e| e.key.as_deref()?.strip_prefix("sticky-prompt-").map(str::to_string)).next();
+        assert_eq!(drawn, exact, "step {step}, at {:?}", rt.scroll_offset_f64("transcript"));
+        named.extend(drawn);
+    }
+    assert_eq!(rt.scroll_offset_f64("transcript").map(|at| at.1), Some(0.0), "the wheel reached the top of the chat");
+    assert_eq!(named.len(), 4, "every prompt had its turn in the bar: {named:?}");
+    assert!(painted * 10 >= frames * 9, "only {painted} of {frames} scroll frames left the window as built");
+}

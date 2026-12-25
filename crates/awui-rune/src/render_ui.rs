@@ -163,10 +163,12 @@ fn narrow() -> bool { crate::ui::window_width() < 500.0 }
 // ---- taking pictures ----
 
 /// The transcript's rows on screen changed (`transcript_rows::element`). Returns whether the view reads them: the tick
-/// rail and the prompt bar name the turn being read, and a page on screen has its picture taken in the frame that follows.
+/// rail and the prompt bar read the turns on screen, not their rows, and a page on screen has its picture taken in the
+/// frame that follows.
 pub fn seen(s: &mut State, rows: Range<usize>) -> bool {
+    let before = crate::transcript_nav::turns_in_view(s);
     s.render_ui.visible = rows;
-    s.turns.len() >= awui_view::turn_spy::MIN_PROMPTS || !in_view(s).is_empty()
+    before != crate::transcript_nav::turns_in_view(s) || !in_view(s).is_empty()
 }
 
 /// The render ids of the pages on screen, in order.
@@ -725,7 +727,8 @@ mod tests {
         let rows = state.row_index();
         let parts: Vec<_> = (0..rows.row_count()).filter_map(|i| rows.row(i)).map(|(_, part)| part).collect();
         assert_eq!(parts, [Part::Prompt, Part::Process, Part::Pages, Part::Answer, Part::Tail], "above the answer, as on the web");
-        // Only a page on screen is drawn.
+        // The turn arriving is news; another of its rows is not, until one is a page to draw.
+        assert!(seen(&mut state, 0..1));
         assert!(!seen(&mut state, 0..2));
         assert!(seen(&mut state, 1..4));
     }

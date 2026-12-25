@@ -1312,6 +1312,7 @@ fn real_transcript(s: &State, _reserve: f32) -> El {
         .items_center()
         .scroll(ScrollSpec::stick_bottom())
         .on_scroll_offset(viewport_scroll(s))
+        .on_scroll_tail_gap(0.0, |s: &mut State, off| s.off_tail = off)
         .child(turns_face(s));
     transcript_column(s, scroll, s.turns.len() >= RAIL_MIN_PROMPTS && rail_fits())
 }
