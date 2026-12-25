@@ -43,19 +43,23 @@ impl TurnLedger {
     }
 
     /// Merges `next` over `previous` (the turns currently drawn, parallel to the last merge).
-    pub fn merge(&mut self, previous: &mut Vec<Turn>, next: &[Turn]) {
+    pub fn merge(&mut self, previous: &mut Vec<Turn>, next: &[Turn]) { self.merge_from(previous, next, 0) }
+
+    /// The same, for a list whose turns before `fresh` are the ones already drawn (`Folded::fresh_from`).
+    pub fn merge_from(&mut self, previous: &mut Vec<Turn>, next: &[Turn], fresh: usize) {
+        let fresh = fresh.min(previous.len()).min(self.identities.len()).min(next.len());
         // A prefix of the next snapshot's ids: the existing rows keep their keys in order and
         // the extra rows append (the promise `El::virtual_rows_append_only` relies on). A
         // changed id, a shorter list or a reorder breaks the prefix and re-keys every row.
         let same_source = self.identities.len() <= next.len()
-            && self.identities.iter().zip(next).all(|(id, turn)| id == &turn.id);
+            && self.identities.iter().zip(next).skip(fresh).all(|(id, turn)| id == &turn.id);
         if !same_source {
             self.epoch = self.epoch.wrapping_add(1);
             self.serial = self.serial.wrapping_add(1);
             self.revisions.clear();
             self.revisions.extend((0..next.len()).map(|_| self.serial));
         } else {
-            for (i, turn) in next.iter().enumerate() {
+            for (i, turn) in next.iter().enumerate().skip(fresh) {
                 if previous.get(i).is_none_or(|old| !same_turn(old, turn)) {
                     self.serial = self.serial.wrapping_add(1);
                     if let Some(slot) = self.revisions.get_mut(i) { *slot = self.serial; }
@@ -69,18 +73,18 @@ impl TurnLedger {
                 }));
             }
         }
-        self.identities.clear();
-        self.identities.extend(next.iter().map(|turn| turn.id.clone()));
-        self.starts.clear();
-        let mut at = 0u32;
-        self.starts.extend(next.iter().map(|turn| {
+        self.identities.truncate(fresh);
+        self.identities.extend(next[fresh..].iter().map(|turn| turn.id.clone()));
+        let mut at = self.starts.get(fresh).copied().unwrap_or(0);
+        self.starts.truncate(fresh);
+        self.starts.extend(next[fresh..].iter().map(|turn| {
             let start = at;
             at = at.saturating_add(crate::transcript_rows::part_count(turn) as u32);
             start
         }));
         self.starts.push(at);
-        previous.clear();
-        previous.extend(next.iter().cloned());
+        previous.truncate(fresh);
+        previous.extend(next[fresh..].iter().cloned());
     }
 
     /// This chat's outer key version: the epoch alone, since separate per-turn revisions carry

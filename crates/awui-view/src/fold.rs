@@ -48,11 +48,31 @@ pub struct Folded {
     pub source_status: turns::ChatStatus,
     /// A fresh identity per fold, so a cache keyed on a folded chat notices a replacement.
     pub revision: u64,
+    /// The turns before this one were kept from the last fold as they were (`refold`); 0 when every turn is new.
+    pub fresh_from: usize,
+}
+
+/// What a fold leaves for the next one of the same chat (`refold`).
+#[derive(Default)]
+pub struct Kept {
+    pub turns: Vec<Turn>,
+    pub source: Vec<turns::Turn>,
+    pub items: Vec<ChatItem>,
+}
+
+impl From<Folded> for Kept {
+    fn from(folded: Folded) -> Self { Kept { turns: folded.turns, source: folded.source, items: folded.items } }
 }
 
 /// Fold one chat record, whole: its newest turns are at the end of a list no server cuts short.
 /// Text is cut on UTF-8 character boundaries rather than bytes.
-pub fn fold(snapshot: &Value) -> Folded {
+pub fn fold(snapshot: &Value) -> Folded { refold(Kept::default(), snapshot, 0) }
+
+/// Fold the record again after a change that left every item before `from` as it was. Only the turn holding that
+/// item, the last turn before (it may have just ended) and what follows are read; the rest is taken from `kept`,
+/// so a streamed word costs its own turn and not the whole chat. The answer is the one `fold` gives.
+/// shortcut: an item the typed protocol first refused and then reads is seen only from its own turn on; no server sends one.
+pub fn refold(mut kept: Kept, snapshot: &Value, from: usize) -> Folded {
     let status = string_at(snapshot, "status");
     let working = matches!(status, "starting" | "running" | "stopping" | "compacting");
     // Nothing waits after a busy state settles; the web hides the queue even if its last server record was stopped.
@@ -79,49 +99,43 @@ pub fn fold(snapshot: &Value) -> Folded {
         groups.splice(..1, [&first[..kept], &first[kept..]]);
     }
 
-    let status_word = string_at(snapshot, "status");
-    let source_status = serde_json::from_value::<ChatStatus>(Value::String(status_word.to_string())).unwrap_or(ChatStatus::Idle);
-    let (source, whole, typed) = web_turns(snapshot, items, source_status);
-    let switches: HashMap<String, String> = turns::model_switches(&source).0.into_iter().collect();
-    let workspace = snapshot.get("workspace").and_then(|w| w.get("path")).and_then(Value::as_str).unwrap_or("");
+    let source_status = serde_json::from_value::<ChatStatus>(Value::String(status.to_string())).unwrap_or(ChatStatus::Idle);
+    let mut starts = groups.iter().scan(0, |at, group| { let start = *at; *at += group.len(); Some(start) }).collect::<Vec<_>>();
+    starts.truncate(kept.source.len());
+    let same = |at: usize| kept.items.get(starts[at]).zip(kept.source.get(at)).zip(kept.turns.get(at)).is_some_and(|((item, web), drawn)| {
+        matches!(item, ChatItem::User(_)) && item.id() == text_at(&groups[at][0], "id") && web.id == item.id() && drawn.id == web.id
+    });
+    // The first two groups may be one turn a compaction split, so they are only ever kept with a turn after them.
+    let fresh_from = starts.iter().rposition(|start| *start <= from).filter(|&at| at >= 2 && same(at)).unwrap_or(0);
+    let first_item = if fresh_from == 0 { 0 } else { starts[fresh_from] };
+    kept.items.truncate(first_item);
+    kept.source.truncate(fresh_from);
+    kept.turns.truncate(fresh_from);
+    let whole = web_turns(&mut kept, snapshot, &items[first_item..], source_status);
     // Both folds split at each prompt, so the web's turn at an index is this group's. An item the typed protocol
     // refuses would leave the two out of step (a missing answer, a shifted group), so then every group keeps its own rules.
-    let aligned = whole && source.len() == groups.len();
-    let mut todos = todos_at(snapshot, "todos");
-    let mut jobs = Vec::new();
-    let turns = groups
-        .iter()
-        .enumerate()
-        .map(|(at, group)| {
-            group.iter().position(|item| kind_of(item) == "user")
-                .and_then(|prompt| group.get(prompt))
-                .map_or_else(|| format!("pre-{at}"), |prompt| text_at(prompt, "id").to_string())
-        })
-        .zip(groups.iter())
-        .enumerate()
-        .map(|(at, (id, group))| {
-            let web = source.get(at).filter(|_| aligned);
-            let running = web.map_or(working && at + 1 == groups.len(), |turn| turn.live);
-            // One id for both shapes, so a match or a chapter found in the web's turn names the drawn one.
-            let id = web.map_or(id, |turn| turn.id.clone());
-            let model_switch = switches.get(&id).cloned();
-            fold_turn(id, group, at, running, web, model_switch, &mut todos, &mut jobs, workspace)
-        })
-        .collect::<Vec<_>>();
+    let aligned = whole && kept.source.len() == groups.len();
+    if fresh_from > 0 && !aligned { return fold(snapshot); }
+    let Kept { mut turns, source, items: typed } = kept;
+    let workspace = snapshot.get("workspace").and_then(|w| w.get("path")).and_then(Value::as_str).unwrap_or("");
+    let switches: HashMap<String, String> = turns::model_switches(&source).0.into_iter().collect();
+    for (at, group) in groups.iter().enumerate().skip(fresh_from) {
+        let web = source.get(at).filter(|_| aligned);
+        let running = web.map_or(working && at + 1 == groups.len(), |turn| turn.live);
+        // One id for both shapes, so a match or a chapter found in the web's turn names the drawn one.
+        let id = web.map(|turn| turn.id.clone()).unwrap_or_else(|| {
+            group.iter().find(|item| kind_of(item) == "user").map_or_else(|| format!("pre-{at}"), |prompt| text_at(prompt, "id").to_string())
+        });
+        let model_switch = switches.get(&id).cloned();
+        turns.push(fold_turn(id, group, at, running, web, model_switch, workspace));
+    }
     forget_old_rows();
 
-    // The snapshot's own list wins; a result's list fills it only for records that omit that field.
-    if todos_at(snapshot, "todos").is_empty() {
-        todos.clear();
-        for item in items {
-            for key in ["todos", "facts"] {
-                let found = if key == "todos" { item.get("todos") } else { item.get("facts").and_then(|facts| facts.get("todos")) };
-                if let Some(found) = found {
-                    todos = read_todos(found);
-                }
-            }
-        }
-    }
+    let calls = || items.iter().filter(|item| kind_of(item) == "tool");
+    let jobs = calls().flat_map(jobs_of).collect();
+    // The newest list a call left, else the record's own.
+    let todos = calls().rev().find(|item| item.get("todos").is_some() || item.get("facts").is_some_and(|facts| facts.get("todos").is_some()))
+        .map_or_else(|| todos_at(snapshot, "todos"), read_todos_from_tool);
     let requests = snapshot
         .get("pending")
         .and_then(Value::as_array)
@@ -133,19 +147,27 @@ pub fn fold(snapshot: &Value) -> Folded {
     let title = snapshot.get("title").and_then(Value::as_str).map(|title| cut(title, MAX_TITLE)).unwrap_or_default();
     static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Folded { turns, requests, todos, jobs, working, title, source, queue, items: typed, compacting: status == "compacting", source_status, revision }
+    Folded { turns, requests, todos, jobs, working, title, source, queue, items: typed, compacting: status == "compacting", source_status, revision, fresh_from }
 }
 
-/// The snapshot's items as the web groups them. Items are read one by one, so one the typed protocol does not know
-/// (an old record's `thinking` row) is left out rather than costing the whole chat its turns.
-/// Says too whether every item was read, and hands back the typed items.
-fn web_turns(snapshot: &Value, items: &[Value], status: ChatStatus) -> (Vec<turns::Turn>, bool, Vec<ChatItem>) {
+/// Add these items and the turns the web groups them into to what is kept. Items are read one by one, so one the typed
+/// protocol does not know (an old record's `thinking` row) is left out rather than costing the whole chat its turns.
+/// Says whether every item was read.
+fn web_turns(kept: &mut Kept, snapshot: &Value, items: &[Value], status: ChatStatus) -> bool {
     let typed: Vec<ChatItem> = items.iter().filter_map(|item| ChatItem::from_ref(item).ok()).collect();
     let whole = typed.len() == items.len();
-    (turns::build_turns(typed.clone(), status, snapshot.get("runStartedAt").and_then(Value::as_f64)), whole, typed)
+    kept.items.extend(typed.iter().cloned());
+    let before = kept.source.len() as f64;
+    let prompts = kept.source.iter().rev().map(|turn| turn.through).find(|through| *through > 0.0).unwrap_or(0.0);
+    kept.source.extend(turns::build_turns(typed, status, snapshot.get("runStartedAt").and_then(Value::as_f64)).into_iter().map(|mut turn| {
+        turn.index += before;
+        if turn.through > 0.0 { turn.through += prompts; }
+        turn
+    }));
+    whole
 }
 
-fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Option<&turns::Turn>, model_switch: Option<String>, todos: &mut Vec<Todo>, jobs: &mut Vec<BackgroundJob>, workspace: &str) -> Turn {
+fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Option<&turns::Turn>, model_switch: Option<String>, workspace: &str) -> Turn {
     let prompt_at = group.iter().position(|item| kind_of(item) == "user");
     let prompt = prompt_at.and_then(|at| group.get(at));
     let rest = prompt_at.map_or(group, |at| &group[at + 1..]);
@@ -193,7 +215,6 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
                     list.push(Step::Tool(tool_call(item, workspace)));
                 }
                 change_files(item, &mut files, &mut totals, &mut shared);
-                for job in jobs_of(item) { jobs.push(job); }
             }
             "thinking" => push_thought(list, item, string_at(item, "text"), item.get("streaming").and_then(Value::as_bool).unwrap_or(false), &mut thought_counts),
             "assistant" => {
@@ -250,12 +271,6 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
             _ => {}
         }
     }
-    for item in rest.iter().filter(|item| kind_of(item) == "tool") {
-        if item.get("todos").is_some() || item.get("facts").and_then(|facts| facts.get("todos")).is_some() {
-            *todos = read_todos_from_tool(item);
-        }
-    }
-
     let compact = compact_plans(steps);
     let compact_after = compact_plans(after_steps);
 
@@ -1253,6 +1268,56 @@ impl<T: AsRef<str>> OrEmpty for T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every recorded chat one after another, played as its stream would bring it: an item at a time, each prompt with
+    /// its run going, each reply a word later, a call from earlier settling late. The kept fold must say what a whole one says.
+    #[test]
+    fn a_kept_fold_says_what_a_whole_one_says() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats");
+        let mut files = std::fs::read_dir(folder).unwrap().map(|file| file.unwrap().path()).collect::<Vec<_>>();
+        files.sort();
+        let chats = files.iter().map(|file| serde_json::from_str::<Value>(&std::fs::read_to_string(file).unwrap()).unwrap()).collect::<Vec<_>>();
+        let shown = |folded: &Folded| format!("{:#?}", (&folded.turns, &folded.source, &folded.items, &folded.todos, &folded.jobs, &folded.requests, folded.working));
+        // A chat that begins below a compaction, whose calls lost their prompt.
+        let compacted = json!([
+            {"kind":"notice","id":"c0","level":"info","text":"Earlier messages were compacted","at":1},
+            {"kind":"tool","id":"c1","name":"read","args":"{}","status":"done","output":"x","truncated":false,"category":"read","summary":"a.rs","paths":["a.rs"],"at":2},
+            {"kind":"assistant","id":"c2","text":"Carried on.","thinking":"","streaming":false,"model":"one","at":3},
+        ]);
+        let played = std::iter::once((usize::MAX, compacted.as_array().unwrap())).chain(chats.iter().enumerate().chain(chats.iter().enumerate().map(|(at, chat)| (at + 100, chat))).map(|(at, chat)| (at, chat["items"].as_array().unwrap())));
+        let mut record = json!({"status":"idle","items":[],"workspace":{"path":"/p"}});
+        let (mut kept, mut reused, mut drawn) = (Kept::default(), 0, 0);
+        let mut check = |record: &Value, from: usize| {
+            let folded = refold(std::mem::take(&mut kept), record, from);
+            assert_eq!(shown(&folded), shown(&fold(record)), "from item {from} of {}", record["items"].as_array().unwrap().len());
+            assert_eq!(folded.turns.len(), folded.source.len());
+            (reused, drawn) = (reused + folded.fresh_from, drawn + folded.turns.len());
+            kept = folded.into();
+        };
+        for (chat, items) in played {
+            for item in items {
+                let mut item = item.clone();
+                item["id"] = format!("{chat}-{}", item["id"].as_str().unwrap()).into();
+                let at = record["items"].as_array().unwrap().len();
+                record["status"] = "running".into();
+                record["items"].as_array_mut().unwrap().push(item.clone());
+                check(&record, at);
+                if item["kind"] == "assistant" {
+                    record["items"][at]["text"] = format!("{} more", item["text"].as_str().unwrap()).into();
+                    check(&record, at);
+                }
+                if at > 6 && item["kind"] == "tool" {
+                    // An older item changes: a call in the turn before, or well above it.
+                    let old = at - 5;
+                    record["items"][old]["endedAt"] = json!(9_000_000_000_000_u64 + at as u64);
+                    check(&record, old);
+                }
+            }
+            record["status"] = "idle".into();
+            check(&record, usize::MAX);
+        }
+        assert!(reused * 10 > drawn * 8, "{reused} of {drawn} turns were kept");
+    }
 
     /// The pages a turn rendered stand on it whether or not every item is one the typed protocol knows.
     #[test]

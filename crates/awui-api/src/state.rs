@@ -129,6 +129,17 @@ pub fn apply(state: &mut Value, event: &Value) -> bool {
     fold(state, event)
 }
 
+/// The first item an applied event may have changed, for a reader that keeps what it made of the ones before;
+/// `None` when it touched no item.
+pub fn first_changed(state: &Value, event: &Value) -> Option<usize> {
+    match event["type"].as_str()? {
+        "snapshot" => Some(0),
+        "item" => position(state, event["item"]["id"].as_str().unwrap_or_default()),
+        "delta" => position(state, event["itemId"].as_str().unwrap_or_default()),
+        _ => None,
+    }
+}
+
 /// Apply a batch in order. Non-snapshot events before the first snapshot leave state null.
 pub fn apply_events(mut state: ChatState, events: &[Value]) -> ChatState {
     for event in events { fold(&mut state, event); }

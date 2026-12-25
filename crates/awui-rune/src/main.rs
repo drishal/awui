@@ -3007,7 +3007,10 @@ impl State {
             self.images_chat = Some(session.chat_id.clone());
             self.images_sync_at = 0.0;
         }
-        let folded = performance::fold(self.overlay, || fold::fold(&session.value));
+        let from = self.session.as_mut().map_or(0, session::Session::take_changed);
+        let Some(session) = &self.session else { return };
+        let kept = if same_chat { fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut self.source), items: std::mem::take(&mut self.chat_items) } } else { fold::Kept::default() };
+        let folded = performance::fold(self.overlay, || fold::refold(kept, &session.value, from));
         let queued = queue_ui::rows(&folded.queue);
         self.queue_arrivals = if same_chat {
             queue_ui::arrivals(&session.value, &queued)
@@ -3019,7 +3022,7 @@ impl State {
         // reordered record re-keys every row (a jump target from the old list is forgotten).
         let ledger = &mut self.ledger;
         let turns_drawn = &mut self.turns_drawn;
-        ledger.merge(turns_drawn, &folded.turns);
+        ledger.merge_from(turns_drawn, &folded.turns, folded.fresh_from);
         self.turns = folded.turns;
         self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);

@@ -535,7 +535,8 @@ impl App {
             if !session.note.is_empty() { note = Some(session.note.clone()); }
         }
         if changed {
-            self.folded = self.session.as_ref().map(|session| fold(&session.value));
+            let kept = self.folded.take().map(Into::into).unwrap_or_default();
+            self.folded = self.session.as_mut().map(|session| { let from = session.take_changed(); awui_view::fold::refold(kept, &session.value, from) });
             self.dirty = true;
             self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)));
         }

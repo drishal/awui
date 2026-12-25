@@ -18,7 +18,7 @@ fn bench_record() -> String {
         }));
         items.push(serde_json::json!({
             "kind": "tool", "id": format!("t{i}"), "name": "read", "category": "read",
-            "status": "done", "args": "{}", "paths": ["src/cache.ts"],
+            "status": "done", "args": "{}", "summary": "src/cache.ts", "paths": ["src/cache.ts"], "truncated": false,
             "output": "export const key = 42;", "at": at + 100, "endedAt": at + 900
         }));
         items.push(serde_json::json!({
@@ -101,14 +101,8 @@ fn measure(label: &str, unified: bool) {
         let t0 = std::time::Instant::now();
         rt.update(|s, tx| {
             if let Some(session) = &mut s.session {
-                if let Some(items) = session.value.get_mut("items").and_then(serde_json::Value::as_array_mut) {
-                    if let Some(last) = items.iter_mut().rev().find(|item| item.get("kind").and_then(serde_json::Value::as_str) == Some("assistant")) {
-                        if let Some(text) = last.get("text").and_then(serde_json::Value::as_str) {
-                            let next = format!("{text} token{i}");
-                            last["text"] = serde_json::Value::String(next);
-                        }
-                    }
-                }
+                let last = session.value["items"].as_array().and_then(|items| items.iter().rfind(|item| item["kind"] == "assistant")).map(|item| item["id"].clone());
+                session.apply_event(&serde_json::json!({"type": "delta", "itemId": last, "field": "text", "append": format!(" token{i}")}));
             }
             s.apply_stream(tx);
         });
@@ -138,6 +132,12 @@ fn breakdown(label: &str, unified: bool) {
     }
     time("fold", &mut || { if let Some(session) = &s.session { std::hint::black_box(fold::fold(&session.value)); } });
     time("apply_session", &mut || { s.apply_session(); });
+    let mut word = |s: &mut State| {
+        let session = s.session.as_mut().unwrap();
+        let last = session.value["items"].as_array().and_then(|items| items.iter().rfind(|item| item["kind"] == "assistant")).map(|item| item["id"].clone());
+        assert!(session.apply_event(&serde_json::json!({"type": "delta", "itemId": last, "field": "text", "append": " word"})));
+    };
+    time("one streamed word", &mut || { word(&mut s); s.apply_session(); });
 }
 
 #[test]
