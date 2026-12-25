@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub use awui_view::{fold, model, session};
-use awui_view::context_panel::{self, PanelChat};
+use awui_view::context_panel;
 mod chat_ui;
 mod harness_mark;
 mod appearance_ui;
@@ -5005,8 +5005,12 @@ fn scene_evidence_context(s: &mut State) {
 
 /// The current snapshot's summary. Task identity is no longer the shortcut rail's row count.
 pub(crate) fn context_summary(s: &State) -> context_panel::ContextSummary {
-    let chat: PanelChat = serde_json::from_value(s.session.as_ref().map_or_else(|| serde_json::Value::Object(Default::default()), |session| session.value.clone())).unwrap_or_default();
-    context_panel::context_summary(&chat, crate::composer_ui::hidden_status_news(s))
+    let hidden = crate::composer_ui::hidden_status_news(s);
+    let Some(record) = s.session.as_ref().map(|session| &session.value) else { return context_panel::summary_of(&[], 0, &[], &[], hidden) };
+    let pending = record["pending"].as_array().map_or(0, Vec::len);
+    let delegated: Vec<context_panel::DelegatedTaskView> = serde_json::from_value(record["delegated"].clone()).unwrap_or_default();
+    let side_chats: Vec<context_panel::SideChatSummary> = serde_json::from_value(record["sideChats"].clone()).unwrap_or_default();
+    context_panel::summary_of(&s.chat_items, pending, &delegated, &side_chats, hidden)
 }
 
 /// A null-percent report gets a quiet report ring, not a fabricated zero-percent progress value.

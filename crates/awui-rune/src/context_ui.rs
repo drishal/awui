@@ -104,7 +104,7 @@ fn section_facts(s: &State) -> Vec<(&'static str, bool, bool)> {
     let section_live = |id: &str| s.work.section(id).is_some_and(|section| section.attention || section.rows.iter().any(|row| row.readout.tone == StatusTone::Failed));
     CONTEXT_DEFAULTS.iter().map(|(id, _)| {
         let (exists, live) = match *id {
-            "chapters" => (chapters(s).len() >= 3, false),
+            "chapters" => (chapter_count(s) >= 3, false),
             "agents" => (!runs.is_empty() || lineage_of(s).is_some(), runs.iter().any(|run| matches!(run.tone.as_str(), "working" | "waiting"))),
             "tasks" => (s.work.section("tasks").is_some(), section_live("tasks")),
             "jobs" => (!jobs.is_empty(), jobs_live),
@@ -192,6 +192,11 @@ fn row_title() -> TextStyle {
 /// A row's second line and a status word.
 fn row_meta() -> TextStyle {
     TextStyle::new(11.5, 400.0).lh(15.5)
+}
+
+/// How many chapters there are, without wording them: every poll asks.
+fn chapter_count(s: &State) -> usize {
+    if s.source.is_empty() { s.turns.len() } else { s.source.iter().filter(|turn| turn.prompt.is_some()).count() }
 }
 
 /// The genuine prompt turns as chapters, by the ported `chapters.ts`: true ordinals, the web's label,
@@ -853,8 +858,10 @@ fn jobs_card(s: &State, jobs: &[awui_view::model::BackgroundJob]) -> El {
     let running = jobs.iter().any(|j| j.status == JobStatus::Running);
     let failed_latest = !s.chat_items.is_empty() && {
         let entries = awui_view::context_panel::job_entries(&s.chat_items);
-        let turns = awui_view::context_panel::turns_of_items(&s.chat_items);
-        entries.iter().any(|job| job.status == "failed" && awui_view::context_panel::job_in_latest_turn(job, &turns))
+        entries.iter().any(|job| job.status == "failed") && {
+            let turns = awui_view::context_panel::turns_of_items(&s.chat_items);
+            entries.iter().any(|job| job.status == "failed" && awui_view::context_panel::job_in_latest_turn(job, &turns))
+        }
     };
     card(s, "jobs", "jobs", "Background jobs", Some(jobs.len()), (running || failed_latest).then_some(t.accent), rows)
 }

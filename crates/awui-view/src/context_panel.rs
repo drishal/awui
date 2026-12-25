@@ -144,11 +144,15 @@ pub struct ContextSummary {
 
 /// The exact inputs of `context_summary`: the active snapshot plus the separately computed hidden-status count.
 pub fn context_summary(chat: &PanelChat, hidden_status: usize) -> ContextSummary {
-    let requests = chat.pending.len();
-    let work = task_attention(chat.delegated.as_deref().unwrap_or_default())
-        + run_entries(&chat.items).iter().filter(|run| matches!(run.status.as_str(), "running" | "pending")).count()
-        + job_entries(&chat.items).iter().filter(|job| job.status == "running").count()
-        + chat.side_chats.as_deref().unwrap_or_default().iter().filter(|side| side_chat_wants_attention(side)).count();
+    summary_of(&chat.items, chat.pending.len(), chat.delegated.as_deref().unwrap_or_default(), chat.side_chats.as_deref().unwrap_or_default(), hidden_status)
+}
+
+/// The same summary over items already typed: the header asks on every draw, and typing a long chat again each time was most of the draw.
+pub fn summary_of(items: &[ChatItem], requests: usize, delegated: &[DelegatedTaskView], side_chats: &[SideChatSummary], hidden_status: usize) -> ContextSummary {
+    let work = task_attention(delegated)
+        + run_entries(items).iter().filter(|run| matches!(run.status.as_str(), "running" | "pending")).count()
+        + job_entries(items).iter().filter(|job| job.status == "running").count()
+        + side_chats.iter().filter(|side| side_chat_wants_attention(side)).count();
     let (priority, count, suffix) = if requests > 0 {
         (Some(ContextPriority::Requests), requests, format!("{} awaiting your answer", count_words(requests, "request")))
     } else if work > 0 {
