@@ -82,6 +82,42 @@ test("a provider filter narrows the list in place, and a search outside it offer
   await expect(all).toHaveAttribute("aria-pressed", "true");
 });
 
+test("a plain mouse reaches every filter: the wheel turns the strip, and two buttons page it", async ({ page }) => {
+  // More providers than fit, on the start screen's own list only.
+  await page.route(/\/api\/harnesses\/[^/]+\/models/, async (route) => {
+    const answer = await route.fetch();
+    const body = await answer.json() as { models: Array<Record<string, unknown>> };
+    const more = ["commandcode", "openrouter", "mistral", "google", "anthropic", "deepseek", "moonshot"].map((provider) => ({ ...body.models[1], key: `${provider}/one`, provider, id: "one", name: `One of ${provider}` }));
+    await route.fulfill({ response: answer, json: { ...body, models: [...body.models, ...more] } });
+  });
+  await signInAndOpen(page);
+  const panel = await open(page);
+  const strip = panel.getByRole("group", { name: "Show models from" });
+  const [first, last] = [strip.getByRole("button").first(), strip.getByRole("button").last()];
+  const [back, on] = [panel.getByRole("button", { name: "Earlier filters" }), panel.getByRole("button", { name: "More filters" })];
+  await expect(back).toBeDisabled();
+  await expect(on).toBeEnabled();
+  await expect(last).not.toBeInViewport({ ratio: 1 });
+
+  const size = (await panel.boundingBox())!;
+  await strip.hover();
+  await page.mouse.wheel(0, 120);
+  await expect(back).toBeEnabled();
+  await expect(first).not.toBeInViewport({ ratio: 1 });
+  for (let i = 0; i < 8; i++) await page.mouse.wheel(0, 120);
+  await expect(on).toBeDisabled();
+  await expect(last).toBeInViewport({ ratio: 1 });
+
+  // The buttons page it back and on, and the search keeps the keyboard.
+  await expect(async () => { if (await back.isEnabled()) await back.click(); await expect(back).toBeDisabled({ timeout: 700 }); }).toPass();
+  await expect(first).toBeInViewport({ ratio: 1 });
+  await expect(panel.getByRole("combobox", { name: "Search models" })).toBeFocused();
+  await expect(async () => { if (await on.isEnabled()) await on.click(); await expect(on).toBeDisabled({ timeout: 700 }); }).toPass();
+  await last.click();
+  await expect(last).toHaveAttribute("aria-pressed", "true");
+  expect(await panel.boundingBox()).toEqual(size);
+});
+
 test("the panel pours out of its chip, and is simply there with reduced motion", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);

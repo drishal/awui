@@ -171,18 +171,55 @@
   font-size: 12px;
 }
 
-/* One row of filters that scrolls sideways and fades at the edge it runs past. */
-.model-filters {
-  position: relative;
+/* One row of filters that scrolls sideways and fades at an edge only while there is more past it (side-scroll.ts). A
+   plain mouse turns its wheel over it, or pages it with the two buttons that come while it holds more than fits. */
+.model-filter-bar {
   display: flex;
   flex: none;
-  gap: 2px;
   height: 36px;
+}
+
+.model-filters {
+  --fade-back: 0px;
+  --fade-on: 0px;
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  gap: 2px;
+  min-width: 0;
   padding: 0 12px 8px;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
-  mask-image: linear-gradient(to right, transparent, var(--text) 12px, var(--text) calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, transparent, var(--text) var(--fade-back), var(--text) calc(100% - var(--fade-on)), transparent);
+}
+
+.model-filters.is-more-back {
+  --fade-back: 20px;
+}
+
+.model-filters.is-more-on {
+  --fade-on: 20px;
+}
+
+/* The right edge is the search row's own inset, so › stands under refresh, and each button is a filter's height. */
+.model-filter-steps {
+  display: flex;
+  flex: none;
+  padding: 0 8px 8px 4px;
+  animation: settle-in var(--dur-enter) var(--ease-out);
+}
+
+.model-filter-steps > .ghost-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-control);
+}
+
+.model-filter-steps > .ghost-icon:disabled {
+  background: transparent;
+  color: var(--muted-text);
+  opacity: 0.4;
 }
 
 .model-filter {
@@ -605,8 +642,13 @@
     height: 34px;
   }
 
-  .model-filters {
+  .model-filter-bar {
     height: 44px;
+  }
+
+  /* A finger swipes the strip. */
+  .model-filter-steps {
+    display: none;
   }
 
   .model-filter,

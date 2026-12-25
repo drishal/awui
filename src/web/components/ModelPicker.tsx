@@ -10,7 +10,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefO
 import { createPortal } from "react-dom";
 import type { ModelInfo } from "../../shared/protocol.js";
 import { useDismiss, useLeave } from "../hooks.js";
-import { IconChevronDown, IconEye, IconEyeOff, IconRefresh, IconSearch, IconSpark, Spinner } from "../icons.js";
+import { IconChevronDown, IconChevronLeft, IconChevronRight, IconEye, IconEyeOff, IconRefresh, IconSearch, IconSpark, Spinner } from "../icons.js";
 import { levelTitle } from "../config-summary.js";
 
 import { groupModels, compareModels, type ModelGroup } from "../model-search.js";
@@ -21,6 +21,7 @@ import { addCustomModel, applyModelPrefs, customModelInfo, isModelKey, removeCus
 import { saveModelPrefs, useModelPrefs, useModelPrefsEditable } from "../model-prefs.js";
 import { usePopupMorph } from "../model-morph.js";
 import { motionOff } from "../morph.js";
+import { useSideScroll } from "../side-scroll.js";
 import { load, save } from "../storage.js";
 import { EffortSlider } from "./EffortSlider.js";
 import { ModelFoot, ModelRow, type RowActs } from "./ModelRow.js";
@@ -319,6 +320,7 @@ export function ModelPicker({
     if (id !== filterId) relist(() => setFilter(id));
     if (focus) requestAnimationFrame(() => strip.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus());
   };
+  const more = useSideScroll(strip, open ? filters.map((f) => `${f.label} ${f.count}`).join() : null);
   // The strip scrolls its own chosen filter into view, and nothing behind it.
   useLayoutEffect(() => {
     const el = strip.current;
@@ -550,36 +552,45 @@ export function ModelPicker({
               </button>
             ) : null}
             {filters.length > 0 ? (
-              <div
-                ref={strip}
-                className="model-filters"
-                role="group"
-                aria-label="Show models from"
-                onKeyDown={(e) => {
-                  const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-                  if (step !== 0) {
-                    e.preventDefault();
-                    pickFilter(filters[Math.min(filters.length - 1, Math.max(0, chosen + step))]!.id, true);
-                  } else if (e.key === "Escape") {
-                    e.preventDefault();
-                    close();
-                  } else if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    input.current?.focus();
-                  } else if (e.key === "Tab") {
-                    if (e.shiftKey) {
+              <div className="model-filter-bar">
+                <div
+                  ref={strip}
+                  className={`model-filters${more.back ? " is-more-back" : ""}${more.on ? " is-more-on" : ""}`}
+                  role="group"
+                  aria-label="Show models from"
+                  onKeyDown={(e) => {
+                    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                    if (step !== 0) {
                       e.preventDefault();
-                      refreshButton.current?.focus();
-                    } else close(false);
-                  }
-                }}
-              >
-                <SlidingIndicator target={strip} active={chosen} of="button" className="model-filter-face" />
-                {filters.map((f, i) => (
-                  <button key={f.id} type="button" className={`model-filter${i === chosen ? " is-on" : ""}`} aria-pressed={i === chosen} tabIndex={i === chosen ? 0 : -1} onClick={() => pickFilter(f.id)}>
-                    {f.label} <span>{f.count}</span>
-                  </button>
-                ))}
+                      pickFilter(filters[Math.min(filters.length - 1, Math.max(0, chosen + step))]!.id, true);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      close();
+                    } else if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      input.current?.focus();
+                    } else if (e.key === "Tab") {
+                      if (e.shiftKey) {
+                        e.preventDefault();
+                        refreshButton.current?.focus();
+                      } else close(false);
+                    }
+                  }}
+                >
+                  <SlidingIndicator target={strip} active={chosen} of="button" className="model-filter-face" />
+                  {filters.map((f, i) => (
+                    <button key={f.id} type="button" className={`model-filter${i === chosen ? " is-on" : ""}`} aria-pressed={i === chosen} tabIndex={i === chosen ? 0 : -1} onClick={() => pickFilter(f.id)}>
+                      {f.label} <span>{f.count}</span>
+                    </button>
+                  ))}
+                </div>
+                {more.over ? (
+                  // For a mouse: the arrow keys already walk the strip, and a finger swipes it.
+                  <div className="model-filter-steps" onMouseDown={(e) => e.preventDefault() /* the search keeps the keyboard */}>
+                    <button type="button" className="ghost-icon" aria-label="Earlier filters" title="Earlier filters" tabIndex={-1} disabled={!more.back} onClick={() => more.page(-1)}><IconChevronLeft size={14} /></button>
+                    <button type="button" className="ghost-icon" aria-label="More filters" title="More filters" tabIndex={-1} disabled={!more.on} onClick={() => more.page(1)}><IconChevronRight size={14} /></button>
+                  </div>
+                ) : null}
               </div>
             ) : null}
             <div className="model-list" id={listId} ref={list} role="listbox" aria-label="Models" style={held === null ? undefined : { ["--model-list-h" as string]: `${held}px` }}>
