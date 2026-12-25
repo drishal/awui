@@ -266,6 +266,8 @@ const LIST_PB: f32 = 6.0;
 /// The tallest a panel gets (`--pop-max-h`).
 const PANEL_MAX: f32 = 520.0;
 const RADIUS: f32 = 12.0;
+/// Too faint for any screen to show, and still there.
+const UNSEEN: f32 = 0.001;
 
 /// The open model panel's element, and the chip it pours out of.
 pub(crate) fn panel_key(host: PickerHost) -> &'static str {
@@ -404,14 +406,15 @@ fn poured(s: &State, popup: El, sheet: El) -> El {
         let face = popup.clip_rounded(RADIUS).fill(t.raised()).border(1.0, t.hairline_strong());
         return crate::ui::float_shadow(face, t).child(still(el().key("model-body").w_full()).child(still(sheet)));
     };
-    // Not laid out yet: the words take their place unseen for one frame.
-    if h == 0.0 { return popup.opacity(0.0).child(el().key("model-body").w_full().child(sheet)); }
+    // Not laid out yet: the words take their place unseen for one frame. Never at nought: Rune refuses the keyboard to a
+    // field that cannot be seen, and it would stay on the chip.
+    if h == 0.0 { return popup.opacity(UNSEEN).child(el().key("model-body").w_full().child(sheet)); }
     let shell = el().key("model-shell").absolute(at.left, at.top).size(at.w, at.h).radius(at.radius).fill(t.raised()).border(1.0, t.hairline_strong())
         // It takes the chip's place and gives way to the panel's own face between two frames: neither may fade.
         .transition(Transition::none());
     popup.h(h)
         .child(still(crate::ui::float_shadow(shell, t)))
-        .child(still(el().key("model-body")).absolute(at.left + 1.0, at.top + 1.0).size((at.w - 2.0).max(0.0), (at.h - 2.0).max(0.0)).clip_rounded((at.radius - 1.0).max(0.0)).opacity(at.ink)
+        .child(still(el().key("model-body")).absolute(at.left + 1.0, at.top + 1.0).size((at.w - 2.0).max(0.0), (at.h - 2.0).max(0.0)).clip_rounded((at.radius - 1.0).max(0.0)).opacity(at.ink.max(UNSEEN))
             .child(still(sheet).absolute(-at.left - 1.0, -at.top - 1.0).w(w)))
 }
 
@@ -1648,6 +1651,32 @@ mod tests {
         assert!(s.picker.is_none());
         assert!(s.draft.focused);
         assert!(s.start.menu.is_none());
+    }
+
+    /// The scene with its picker shut again, on its first frames.
+    fn shut_picker(scene: fn(&mut State)) -> rune::Runtime<State> {
+        let mut s = State::new();
+        scene(&mut s);
+        close(&mut s);
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(crate::poll);
+        for _ in 0..4 { rt.frame(1.0 / 60.0); }
+        rt
+    }
+
+    #[test]
+    fn the_search_takes_the_keyboard_from_the_chip_that_opened_it() {
+        for (chip, scene) in [("start-model", scene_model_picker as fn(&mut State)), ("model-chip", scene_model_chat)] {
+            let mut rt = shut_picker(scene);
+            rt.click(chip);
+            // Typed while it still pours, as a quick hand does.
+            for letter in ["d", "e"] {
+                for _ in 0..2 { rt.frame(1.0 / 60.0); }
+                rt.key(rune::Key::Text(letter.into()).into());
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(rt.state.picker.as_ref().unwrap().query.text, "de", "{chip}");
+        }
     }
 
     #[test]
