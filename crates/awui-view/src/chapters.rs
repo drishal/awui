@@ -71,13 +71,12 @@ fn ended_mark(turn: &Turn) -> Option<ChapterMark> {
 pub fn chapters(turns: &[Turn]) -> Vec<Chapter> {
     let prompted: Vec<&Turn> = turns.iter().filter(|turn| turn.prompt.is_some()).collect();
     let last_id = prompted.last().map(|turn| turn.id.as_str());
-    let chapters: Vec<Chapter> = prompted.iter().enumerate().map(|(i, turn)| {
+    prompted.iter().enumerate().skip(prompted.len().saturating_sub(MAX_CHAPTERS)).map(|(i, turn)| {
         let mark = if waiting_on_you(turn) {
             Some(ChapterMark { kind: "waiting".into(), text: "Waiting for you".into() })
         } else if Some(turn.id.as_str()) == last_id { ended_mark(turn) } else { None };
         Chapter { id: turn.id.clone(), ordinal: i + 1, label: chapter_label(&turn.prompt.as_ref().map_or("", |prompt| prompt.text.as_str())), mark }
-    }).collect();
-    chapters[chapters.len().saturating_sub(MAX_CHAPTERS)..].to_vec()
+    }).collect()
 }
 
 #[cfg(test)]
