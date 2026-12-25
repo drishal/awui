@@ -144,6 +144,7 @@ fn refusal_stays_in_the_card_and_an_expired_reset_cannot_be_pressed() {
     rt.frame(0.0);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("fallback-error") && e.text.as_deref() == Some("This fallback is no longer available")), "the card owns the failure");
     assert_eq!(awui_view::fallback::card(&notice(), 4102444800000.0).unwrap().can_wait, false);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("fallback-reset") && e.text.as_deref().is_some_and(|text| text.starts_with("The limit resets in "))), "the card says when");
     rt.update(|s, _| {
         s.session.as_mut().expect("chat").value["items"][1]["fallback"]["resetsAt"] = json!(0);
         s.apply_session();

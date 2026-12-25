@@ -19,12 +19,10 @@ pub fn rows(notice: &Notice, width: usize, now: i64) -> Vec<Vec<Cell>> {
             out.push(card_row(&crate::turn_cards::fit(content, "", inner), width, None));
         }
     }
-    if let Some(message) = model.message {
-        for line in crate::text::wrap(&[span(&message, Role::SurfaceMuted)], inner) {
-            let mut content = vec![span("  ", Role::SurfaceMuted)];
-            content.extend(line);
-            out.push(card_row(&crate::turn_cards::fit(content, "", inner), width, None));
-        }
+    for line in crate::text::wrap(&[span(&model.message, Role::SurfaceMuted)], inner) {
+        let mut content = vec![span("  ", Role::SurfaceMuted)];
+        content.extend(line);
+        out.push(card_row(&crate::turn_cards::fit(content, "", inner), width, None));
     }
     let choices = if model.can_wait { format!("y Continue with {}   n Wait until reset", model.target) } else { format!("y Continue with {}", model.target) };
     let pieces = [Some(span(&format!("y Continue with {}", model.target), Role::SurfaceText)), model.can_wait.then(|| span("n Wait until reset", Role::SurfaceText))];
@@ -79,10 +77,11 @@ mod tests {
     #[test]
     fn framed_at_sixty_and_one_twenty_columns_without_text_on_the_border() {
         for width in [60, 120] {
-            let frame = visible(&rows(&notice(Some(2000)), width, 1000));
+            let frame = visible(&rows(&notice(Some(3_601_000)), width, 1000));
             assert!(frame.contains("⚠ Usage limit reached"));
             assert!(frame.contains("y Continue with Claude · acme/sonnet") && frame.contains("n Wait until reset"));
-            assert_eq!(frame.lines().count(), 5, "{width}: {frame}");
+            assert!(frame.contains("The limit resets in 1h 0m."), "{width}: {frame}");
+            assert_eq!(frame.lines().count(), 6, "{width}: {frame}");
             assert!(frame.lines().all(|line| crate::text::width(line) == width), "{width}: {frame}");
             assert!(frame.lines().nth(1).unwrap().starts_with("│  ⚠"), "the header is one cell inside the border");
         }

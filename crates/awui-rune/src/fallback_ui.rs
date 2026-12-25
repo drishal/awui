@@ -91,7 +91,7 @@ pub fn card(s: &State, notice: &Notice) -> El {
         .transition(if s.reduced_motion() { Transition::none() } else { Transition::offset(0.0, -8.0).combined(Transition::opacity()) })
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(row().key("fallback-strip").gap(8.0).center_y().child(icon("warning", icons::WARNING, 14.0, th.warn)).child(text("Usage limit reached").font(theme::small()).color(th.warn)))
-        .children(model.message.map(|message| text(message).key("fallback-no-reset").font(theme::small()).color(th.muted).wrap()))
+        .child(text(model.message).key("fallback-reset").font(theme::small()).color(th.muted).wrap())
         .children((!busy).then_some(()).and_then(|_| s.fallback.error.clone()).map(|error| text(error).key("fallback-error").role("alert").font(theme::small()).color(th.danger).wrap()))
         .child(actions);
     card
