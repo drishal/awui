@@ -538,7 +538,38 @@ fn hidden_toggle(t: &Theme, showing: bool, total: usize) -> El {
     crate::ripple::on(hidden, "model-hidden-toggle", 8.0, t.text, 0.14)
 }
 
-/// One row of filters that scrolls sideways and fades at the edge it runs past, under the web's sliding face.
+thread_local! {
+    /// Where the filters are scrolled to and how wide a page of them is, for the buttons that page them: a press reads
+    /// it, so nothing is drawn again while they move.
+    static FILTERS_AT: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
+}
+
+/// The two buttons beside the filters while they hold more than fits (`side-scroll.ts` on the web), each dimmed at its
+/// end. For a mouse: the arrow keys already walk the filters. `None` while everything fits.
+fn filter_steps(t: &Theme) -> Option<El> {
+    use rune::memo::{layout_with, window_layout_with};
+    let width = |key: &str| layout_with(key, |r| r[2]);
+    // Against the whole bar: the buttons take room from the filters, and must not decide that they are needed.
+    if width("model-filter-row")? <= width("model-filter-bar")? + 1.0 { return None; }
+    let (from, room) = window_layout_with("model-filters", |r| (r[0], r[2]))?;
+    let (back, on) = window_layout_with("model-filter-row", move |r| (r[0] < from - 1.0, r[0] + r[2] > from + room + 1.0))?;
+    let step = |key: &str, glyph: Glyph, label: &str, live: bool, dir: f32| {
+        let button = crate::ui::icon_button_sized(key, glyph, label, t.muted, t, 28.0, 14.0).focusable(false).disabled(!live);
+        if !live { return button.opacity(0.4); }
+        button.on_press(move |_: &mut State, tx: &mut rune::Tx| {
+            let (at, page) = FILTERS_AT.get();
+            // Short of a whole width, so the filter cut at the edge is whole on the next page.
+            tx.scroll_to_glide("model-filters", (at + dir * page * 0.8).max(0.0), 0.0, rune::ScrollGlide::new());
+        })
+    };
+    // The right edge is the search row's own inset, so the last button stands under refresh.
+    Some(row().key("model-filter-steps").h(28.0).pl(4.0).pr(8.0).shrink_by(0.0).center_y()
+        .child(step("model-filters-back", icons::CHEVRON_LEFT, "Earlier filters", back, -1.0))
+        .child(step("model-filters-on", icons::CHEVRON_RIGHT, "More filters", on, 1.0)))
+}
+
+/// One row of filters that scrolls sideways (a plain mouse turns its wheel over it) and fades at the edge it runs past,
+/// under the web's sliding face.
 fn filter_strip(t: &Theme, filters: &[ModelFilter], chosen: usize) -> El {
     let mut strip = row().key("model-filter-row").px(12.0).gap(2.0).h(28.0).shrink_by(0.0);
     let at = |key: &str| rune::memo::layout_with(key, |r| (r[0], r[2]));
@@ -581,7 +612,15 @@ fn filter_strip(t: &Theme, filters: &[ModelFilter], chosen: usize) -> El {
             .child(text(filter.label.clone()).font(TextStyle::new(12.0, 500.0).lh(16.0)).color(if on { t.text } else { t.muted }))
             .child(text(count).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted)));
     }
-    el().key("model-filters").role("group").label("Show models from").w_full().h(36.0).scroll_x().scroll_edge_fade(20.0).child(strip)
+    let filters = el().key("model-filters").role("group").label("Show models from").grow(1.0).min_w(0.0).h(36.0)
+        .scroll_x().scroll_x_wheel(true).scroll_edge_fade(20.0)
+        .on_scroll_offset(|pos| FILTERS_AT.set((pos.offset[0], pos.viewport[0])))
+        .child(strip);
+    let bar = row().key("model-filter-bar").w_full().h(36.0).child(filters);
+    match filter_steps(t) {
+        Some(steps) => bar.child(steps),
+        None => bar,
+    }
 }
 
 /// Show one filter's models, from the first; typing goes on in the search.
@@ -976,7 +1015,8 @@ fn shell(key: &str, chip: &str, width: f32, label: &str) -> El {
         .role("dialog")
         .label(label.to_string())
         .anchored(chip.to_string(), Side::Top, Align::Start, 8.0)
-        .w(width)
+        // A narrow window keeps the popover whole, 8 px inside each edge.
+        .w(width.min(crate::ui::window_width() - 16.0))
         .radius(12.0)
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
 }
@@ -1358,6 +1398,16 @@ pub fn scene_model_picker(s: &mut State) {
     s.open_model_picker("");
 }
 
+/// `model-picker-many`: more providers than the strip of filters holds.
+pub fn scene_model_many(s: &mut State) {
+    scene_model_picker(s);
+    let one = s.start.catalog.models[0].clone();
+    for (provider, count) in [("commandcode", 7), ("local2", 1), ("openai", 4), ("openrouter", 9), ("google", 3), ("mistral", 2)] {
+        s.start.catalog.models.extend((0..count).map(|n| ModelInfo { key: format!("{provider}/model-{n}"), provider: provider.into(), id: format!("model-{n}"), name: format!("Model {n}"), ..one.clone() }));
+    }
+    s.open_model_picker("");
+}
+
 /// `model-picker-search`: a typed query ranks across providers; the current line stays visible.
 pub fn scene_model_search(s: &mut State) {
     scene_model_picker(s);
@@ -1598,6 +1648,52 @@ mod tests {
         assert!(s.picker.is_none());
         assert!(s.draft.focused);
         assert!(s.start.menu.is_none());
+    }
+
+    #[test]
+    fn a_plain_mouse_reaches_every_filter() {
+        let runtime = |scene: fn(&mut State)| {
+            let mut s = State::new();
+            scene(&mut s);
+            let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+            settle(&mut rt);
+            rt
+        };
+        fn settle(rt: &mut rune::Runtime<State>) { for _ in 0..90 { rt.frame(1.0 / 60.0); } }
+        let find = |rt: &rune::Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+        let left = |rt: &rune::Runtime<State>| find(rt, "model-filter-0").expect("the first filter").rect[0];
+        let opacity = |rt: &rune::Runtime<State>, key: &str| find(rt, key).expect("the pair is drawn").opacity;
+
+        let few = |s: &mut State| { scene_model_picker(s); s.start.catalog.models.retain(|m| m.provider == "pi"); s.open_model_picker(""); };
+        assert!(find(&runtime(few), "model-filter-steps").is_none(), "no buttons while every filter fits");
+
+        let mut rt = runtime(scene_model_many);
+        let bar = find(&rt, "model-filter-bar").expect("the bar").rect;
+        let steps = find(&rt, "model-filter-steps").expect("more filters than fit").rect;
+        assert_eq!(steps[0] + steps[2], bar[0] + bar[2], "the pair ends at the panel's edge, inside its own inset");
+        assert!(opacity(&rt, "model-filters-back") < 0.5 && opacity(&rt, "model-filters-on") == 1.0, "only the way on is open at the start");
+        let start = left(&rt);
+        // A notch of a plain wheel over the strip.
+        rt.pointer_move(bar[0] + 60.0, bar[1] + 14.0);
+        let mut notch = rune::WheelEvent::default();
+        (notch.x, notch.y, notch.dy, notch.notch) = (bar[0] + 60.0, bar[1] + 14.0, -100.0, true);
+        rt.wheel_event(notch);
+        settle(&mut rt);
+        assert!((left(&rt) - (start - 100.0)).abs() < 1.0, "the strip went sideways: {start} to {}", left(&rt));
+        assert_eq!(opacity(&rt, "model-filters-back"), 1.0, "and now there is a way back");
+        // The buttons reach the last filter, and the first again.
+        for _ in 0..6 { rt.click("model-filters-on"); settle(&mut rt); }
+        let last = (0..).map_while(|i| find(&rt, &format!("model-filter-{i}"))).last().expect("filters").rect;
+        assert!(last[0] + last[2] <= steps[0], "the last filter is whole: {last:?} beside {steps:?}");
+        assert!(opacity(&rt, "model-filters-on") < 0.5, "nothing past it");
+        for _ in 0..6 { rt.click("model-filters-back"); settle(&mut rt); }
+        assert_eq!(left(&rt), start);
+
+        // A phone-wide window keeps the panel, and so the buttons, inside it.
+        rt.set_viewport((390.0, 800.0), 1.0);
+        settle(&mut rt);
+        let steps = find(&rt, "model-filter-steps").expect("still more than fit").rect;
+        assert!(steps[0] + steps[2] <= 390.0, "{steps:?}");
     }
 
     #[test]
