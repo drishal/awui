@@ -152,3 +152,53 @@ async fn a_plan_saved_over_http_is_confirmed_by_its_owner_only(){
     let(status,side)=call(&app.base,"POST",&format!("/api/chats/{parent}/side"),Some(json!({"question":"Can you read this without writing?"}))).await;assert_eq!(status,201,"{side}");assert_eq!(side["side"]["contextMode"],"brief");assert_eq!(side["readOnly"],true);
     let deadline=Instant::now()+Duration::from_secs(4);loop{let tasks=app.state.orchestration().unwrap().tasks_json(&app.state.chats().get(id).unwrap()).await;if tasks.first().is_some_and(|task|task["state"]=="result_available"){break;}assert!(Instant::now()<deadline,"worker did not settle: {tasks:?}");tokio::time::sleep(Duration::from_millis(25)).await;}
 }
+
+async fn until(what:&str,mut done:impl FnMut()->bool){let deadline=Instant::now()+Duration::from_secs(15);while !done(){assert!(Instant::now()<deadline,"timed out: {what}");tokio::time::sleep(Duration::from_millis(10)).await;}}
+fn now()->i64{std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64}
+fn prompts(app:&App,id:&str)->Vec<String>{app.state.chats().get(id).unwrap().items().iter().filter(|item|item["kind"]=="user").filter_map(|item|item["text"].as_str().map(str::to_string)).collect()}
+async fn chain(app:&App,id:&str,steps:Value,resume:bool)->(u16,Value){call(&app.base,"PUT",&format!("/api/chats/{id}/chain"),Some(json!({"steps":steps,"resume":resume}))).await}
+fn other(app:&App)->Option<Arc<awui_harness::chats::Chat>>{app.state.chats().list().into_iter().find(|chat|chat.harness_id=="fake-b")}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_chain_runs_step_by_step_and_waits_after_a_stop(){
+    let app=fixture(false).await;let made=chat(&app,"fake").await;let id=made["chatId"].as_str().unwrap();
+    let(status,set)=chain(&app,id,json!([{"kind":"send","text":"step one"},{"kind":"send","text":"step two"}]),false).await;assert_eq!(status,200,"{set}");
+    assert!(set["chain"].as_array().unwrap().iter().all(|step|step["id"].is_string()));
+    until("both steps",||prompts(&app,id)==["step one","step two"]).await;settle(&app,id).await;
+    let live=app.state.chats().get(id).unwrap();assert_eq!(live.chain(),(vec![],None));
+    let(status,_)=call(&app.base,"POST",&format!("/api/chats/{id}/messages"),Some(json!({"text":"slow run"}))).await;assert_eq!(status,202);
+    until("running",||live.status()==Status::Running).await;
+    chain(&app,id,json!([{"kind":"send","text":"after it"}]),false).await;
+    call(&app.base,"POST",&format!("/api/chats/{id}/abort"),Some(json!({}))).await;settle(&app,id).await;tokio::time::sleep(Duration::from_millis(100)).await;
+    let(left,paused)=live.chain();assert_eq!((left.len(),paused.as_deref()),(1,Some("Stopped")));assert_eq!(prompts(&app,id).len(),3);
+    chain(&app,id,json!([{"kind":"send","text":"after it"}]),true).await;
+    until("resumed",||prompts(&app,id).last().is_some_and(|text|text=="after it")).await;settle(&app,id).await;assert_eq!(live.chain(),(vec![],None));
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_chain_hands_off_with_its_rest_even_while_the_source_is_limited(){
+    let app=fixture(false).await;let made=chat(&app,"fake").await;let id=made["chatId"].as_str().unwrap();
+    app.state.limits().report(&json!({"id":"fake-acct","source":"Fake","provider":"Fake","windows":[],"limited":true,"at":now()}));
+    send(&app,id,"the work so far").await;
+    chain(&app,id,json!([{"kind":"send","text":"waits"}]),false).await;let live=app.state.chats().get(id).unwrap();
+    until("the limit holds a send",||live.chain().1.is_some()).await;
+    assert_eq!(live.chain().1.as_deref(),Some("The provider is limited (fake-acct); queued work waits until expiry or manual Continue"));
+    assert_eq!((live.chain().0.len(),prompts(&app,id)),(1,vec!["the work so far".to_string()]));assert_eq!(live.snapshot()["limitedAccounts"],json!(["fake-acct"]));
+    chain(&app,id,json!([{"kind":"handoff","harness":"fake-b","prompt":"carry on"},{"kind":"send","text":"then this"}]),false).await;
+    until("the rest ran there",||other(&app).is_some_and(|moved|prompts(&app,&moved.chat_id).ends_with(&["carry on".into(),"then this".into()]))).await;
+    assert_eq!(live.chain(),(vec![],None));let moved=other(&app).unwrap();
+    until("the notice",||live.items().iter().any(|item|item["text"]=="Continued in Fake B"&&item["chatId"]==*moved.chat_id)).await;
+    // The limit's own end lets a held send go on.
+    chain(&app,id,json!([{"kind":"send","text":"at last"}]),false).await;until("held again",||live.chain().1.is_some()).await;
+    app.state.limits().report(&json!({"id":"fake-acct","source":"Fake","provider":"Fake","windows":[],"limited":false,"at":now()+1}));
+    live.set_limited(vec![]);chain(&app,id,json!([{"kind":"send","text":"at last"}]),false).await;
+    until("sent",||prompts(&app,id).last().is_some_and(|text|text=="at last")).await;
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_chain_refuses_what_it_cannot_run(){
+    let app=fixture(false).await;let made=chat(&app,"fake").await;let id=made["chatId"].as_str().unwrap();
+    for (steps,expected) in [(json!([{"kind":"handoff","harness":"fake"}]),400),(json!([{"kind":"handoff","harness":"nope"}]),404),(json!([{"kind":"send","text":"  "}]),400),(json!([{"text":"no kind"}]),400),(Value::Array((0..11).map(|n|json!({"kind":"send","text":format!("s{n}")})).collect()),400)]{
+        let(status,body)=chain(&app,id,steps,false).await;assert_eq!(status,expected,"{body}");
+    }
+}

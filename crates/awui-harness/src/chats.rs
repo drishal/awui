@@ -261,6 +261,10 @@ struct State {
     chain: Vec<Value>,
     /// Why the chain waits; None means it goes on by itself.
     chain_paused: Option<String>,
+    /// The step just sent from the chain, until its run settles: a harness that refuses it gives it back.
+    chain_sent: Option<Value>,
+    /// This chat's own accounts at their usage limit, as last read.
+    limited_accounts: Vec<String>,
     /// When the current model step started and when its first token arrived: the panel's timing.
     step_started_at: Option<i64>,
     first_token_at: Option<i64>,
@@ -287,6 +291,14 @@ struct State {
     /// None asks the next prompt for them. Cleared by a finished compaction or a cut that takes it.
     recalled_in: Option<String>,
 }
+
+
+/// How a pause for a usage limit begins, which its end recognises.
+const LIMITED_CHAIN: &str = "The provider is limited";
+fn limited_reason(accounts: &[String]) -> String {
+    format!("{LIMITED_CHAIN} ({}); queued work waits until expiry or manual Continue", accounts.join(", "))
+}
+fn is_handoff_step(step: &Value) -> bool { step["kind"] == "handoff" }
 
 impl State {
     /// Side-effect-free: whether this chat still holds work that closing it would lose.
@@ -1263,54 +1275,126 @@ impl Chat {
             for callback in registry.settled_hooks.lock().unwrap_or_else(|error| error.into_inner()).iter() { callback(&this); }
         }
         // A stop pauses what is left of the chain; Resume is the person's own press.
-        let paused = if let Ok(mut state) = self.state.lock() {
-            if state.chain.is_empty() {
-                false
-            } else {
-                state.chain_paused = Some("Stopped".to_string());
-                true
-            }
-        } else {
-            false
-        };
-        if paused {
-            self.publish_snapshot();
-        }
+        self.pause_chain("Stopped");
         self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": null }));
     }
 
     /// Replace the chain's steps; `resume` clears a pause and starts the next step now.
     pub fn set_chain(&self, steps: Vec<Value>, resume: bool) {
         if let Ok(mut state) = self.state.lock() {
-            state.chain = steps.into_iter().take(20).collect();
-            if resume {
+            if resume || steps.is_empty() {
                 state.chain_paused = None;
             }
+            state.chain = steps;
         }
-        self.publish_snapshot();
+        self.publish_chain();
         // A chain set while the run already settled starts at once; while one runs, its
         // settle starts it (run_chain no-ops for a busy chat).
-        let _ = resume;
-        self.run_chain();
+        self.settle_chain();
     }
 
-    /// Run the chain's next step when the chat is idle and the chain is not paused.
-    pub fn run_chain(&self) {
-        let next = {
+    /// The steps still to run, and why they wait.
+    pub fn chain(&self) -> (Vec<Value>, Option<String>) {
+        self.state.lock().map(|state| (state.chain.clone(), state.chain_paused.clone())).unwrap_or_default()
+    }
+
+    fn publish_chain(&self) {
+        let Ok(state) = self.state.lock() else { return };
+        let frame = json!({ "type": "chain", "chain": state.chain, "paused": state.chain_paused });
+        drop(state);
+        self.publish(frame);
+    }
+
+    /// Hold what is left of the chain until the person says to go on.
+    fn pause_chain(&self, reason: &str) {
+        {
             let Ok(mut state) = self.state.lock() else { return };
-            if state.chain.is_empty() || state.chain_paused.is_some() || !matches!(state.status, Status::Idle | Status::Error) {
-                return;
-            }
-            state.chain.remove(0)
-        };
-        self.publish_snapshot();
-        let prompt = next.get("text").and_then(Value::as_str).or_else(|| next.get("prompt").and_then(Value::as_str));
-        if let Some(prompt) = prompt.filter(|prompt| !prompt.is_empty()) {
-            let same_harness = next.get("harnessId").and_then(Value::as_str).is_none_or(|harness| harness == self.harness_id);
-            if same_harness {
-                self.send(prompt);
-            }
+            if state.chain.is_empty() || state.chain_paused.is_some() { return; }
+            state.chain_paused = Some(reason.to_string());
         }
+        self.publish_chain();
+    }
+
+    /// The accounts of this chat's harness that are at their usage limit now. A limit holds the chain and its end lets
+    /// it go on, but never a chain whose next step is a handoff: that calls no model here, and is why one queues it.
+    pub fn set_limited(&self, accounts: Vec<String>) {
+        let (limited, freed) = {
+            let Ok(mut state) = self.state.lock() else { return };
+            if state.limited_accounts == accounts { return; }
+            state.limited_accounts = accounts.clone();
+            let freed = accounts.is_empty() && state.chain_paused.as_ref().is_some_and(|reason| reason.starts_with(LIMITED_CHAIN));
+            if freed { state.chain_paused = None; }
+            let handoff = state.chain.first().is_some_and(is_handoff_step);
+            ((!accounts.is_empty() && !handoff).then(|| limited_reason(&accounts)), freed)
+        };
+        self.publish(json!({ "type": "limits", "accounts": accounts }));
+        if let Some(reason) = limited { self.pause_chain(&reason); }
+        if freed { self.publish_chain(); }
+    }
+
+    /// Go on with the chain, by way of the server when there is one: it reads the limits first and carries out handoffs.
+    fn settle_chain(&self) {
+        if self.state.lock().map_or(true, |state| state.chain.is_empty()) { return; }
+        if let Some(hook) = self.registry.as_ref().and_then(std::sync::Weak::upgrade).and_then(|registry| registry.chain_hook.get().cloned())
+            && let Some(this) = self.self_ref.get().and_then(std::sync::Weak::upgrade)
+        {
+            return hook(&this);
+        }
+        if let Some((step, rest)) = self.run_chain() {
+            self.chain_failed(std::iter::once(step).chain(rest).collect(), "Could not hand off: Handoffs cannot run here");
+        }
+    }
+
+    /// Run the chain's next step when the chat is idle and the chain is not paused. A handoff is the server's to carry
+    /// out: it is returned with the steps that go along with the chat, and `chain_failed` gives them back.
+    pub fn run_chain(&self) -> Option<(Value, Vec<Value>)> {
+        let ready = |state: &State| !state.chain.is_empty() && matches!(state.status, Status::Idle | Status::Error);
+        if !self.state.lock().is_ok_and(|state| ready(&state)) || self.fallback_busy_claim() { return None; }
+        let step = {
+            let Ok(mut state) = self.state.lock() else { return None };
+            if !ready(&state) { return None; }
+            let handoff = is_handoff_step(&state.chain[0]);
+            let limited = state.chain_paused.as_ref().is_some_and(|reason| reason.starts_with(LIMITED_CHAIN));
+            if state.chain_paused.is_some() && !(handoff && limited) { return None; }
+            if !handoff && !state.limited_accounts.is_empty() {
+                let reason = limited_reason(&state.limited_accounts);
+                drop(state);
+                self.pause_chain(&reason);
+                return None;
+            }
+            state.chain_paused = None;
+            if handoff {
+                let rest = state.chain.split_off(1);
+                state.chain.pop().map(|step| (step, rest))
+            } else {
+                Some((state.chain.remove(0), Vec::new()))
+            }
+        };
+        self.publish_chain();
+        let (step, rest) = step?;
+        if is_handoff_step(&step) { return Some((step, rest)); }
+        // The hold keeps the child for the send; without one the step goes back instead of being lost.
+        let _child = match self.with_child() {
+            Ok(child) => child,
+            Err(error) => {
+                self.chain_failed(vec![step], &format!("Could not send the next message: {}", error.message));
+                return None;
+            }
+        };
+        let text = step.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
+        if let Ok(mut state) = self.state.lock() { state.chain_sent = Some(step); }
+        self.send_as(&text, Some("agent"));
+        None
+    }
+
+    /// Put steps that could not run back in front of the chain, and wait.
+    pub fn chain_failed(&self, mut steps: Vec<Value>, reason: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            steps.append(&mut state.chain);
+            state.chain = steps;
+            state.chain_paused = Some(reason.to_string());
+        }
+        self.publish_chain();
     }
 
     /// A line in this chat's transcript that no harness said: a server-side event the person
@@ -2579,8 +2663,11 @@ impl Chat {
             }
             HarnessEvent::Limits(account) => {
                 if let Some(hook) = self.registry.as_ref().and_then(std::sync::Weak::upgrade).and_then(|registry| registry.limits_hook.get().cloned()) {
-                    hook(&self.harness_id, account);
+                    hook(&self.harness_id, account.clone());
                 }
+                let limited = account["limited"] == true;
+                self.set_limited(account["id"].as_str().filter(|_| limited).map(str::to_string).into_iter().collect());
+                if !limited { self.settle_chain(); }
             }
             HarnessEvent::AssistantStart { model } => {
                 // A reply's bubble is created by its first token, not by its start: a run
@@ -3056,6 +3143,8 @@ impl Chat {
                 }
             }
             HarnessEvent::Fatal { message } => {
+                // One that fails holds the chain until the person says to go on; a chat that never opened ran nothing.
+                if self.status() != Status::Starting { self.pause_chain("The run failed"); }
                 if let Ok(mut state) = self.state.lock() {
                     if state.status != Status::Disposed {
                         state.status = Status::Error;
@@ -3163,6 +3252,10 @@ impl Chat {
                         state.run_started_at = None;
                         state.rejected = true;
                     }
+                    if let Some(step) = state.chain_sent.take() {
+                        state.chain.insert(0, step);
+                        state.chain_paused = Some(format!("Could not send the next message: {message}"));
+                    }
                 }
                 self.publish_snapshot();
                 self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": Value::Null }));
@@ -3232,7 +3325,9 @@ impl Chat {
                 // todos on agent_settled), so this frame follows the idle one: a settled chat
                 // draws its todos folded instead of closing a group it opened while running.
                 self.publish(json!({ "type": "todos", "todos": self.live_todos() }));
-                self.run_chain();
+                // A refused prompt was no run: what is queued behind it waits for one.
+                let ran = self.state.lock().is_ok_and(|mut state| { state.chain_sent = None; !state.rejected });
+                if ran { self.settle_chain(); }
             }
         }
     }
@@ -3681,7 +3776,7 @@ impl serde::Serialize for SnapshotBorrowed<'_> {
         wire.serialize_field("viewers", &self.chat.viewers())?;
         wire.serialize_field("generation", &1)?;
         wire.serialize_field("lastEventId", &self.last_event_id)?;
-        wire.serialize_field("limitedAccounts", &[] as &[Value])?;
+        wire.serialize_field("limitedAccounts", &state.limited_accounts)?;
         if let Some(reason) = &state.disposed_reason {
             wire.serialize_field("disposedReason", reason)?;
         }
@@ -3807,6 +3902,7 @@ pub struct Chats {
     render_env_hook:std::sync::OnceLock<RenderEnvHook>,
     dispose_hook: std::sync::OnceLock<ChatOpenHook>,
     limits_hook: std::sync::OnceLock<ChatLimitsHook>,
+    chain_hook: std::sync::OnceLock<ChatSettledHook>,
     chat_open_hook: std::sync::OnceLock<ChatOpenHook>,
     structural_hook: Mutex<Option<ChatStructuralHook>>,
     lifecycle_hook: Mutex<Option<ChatLifecycleHook>>,
@@ -3864,6 +3960,7 @@ impl Chats {
             render_env_hook:std::sync::OnceLock::new(),
             dispose_hook: std::sync::OnceLock::new(),
             limits_hook: std::sync::OnceLock::new(),
+            chain_hook: std::sync::OnceLock::new(),
             chat_open_hook: std::sync::OnceLock::new(),
             structural_hook: Mutex::new(None),
             lifecycle_hook: Mutex::new(None),
@@ -3938,6 +4035,11 @@ impl Chats {
         let _ = self.self_ref.set(Arc::downgrade(self));
         if let Ok(mut current) = self.lifecycle_hook.lock() { *current = Some(hook); }
     }
+    /// Told when a chat's chain may go on: the server reads the limits, then calls `run_chain`.
+    pub fn set_chain_hook(&self, hook: ChatSettledHook) {
+        let _ = self.chain_hook.set(hook);
+    }
+
     pub fn set_settled_hook(&self, hook: ChatSettledHook) {
         let _ = self.settled_hook.set(hook);
     }
@@ -4199,6 +4301,8 @@ impl Chats {
                 ran_before_compact: false,
                 chain: Vec::new(),
                 chain_paused: None,
+                chain_sent: None,
+                limited_accounts: Vec::new(),
                 step_started_at: None,
                 first_token_at: None,
                 delegated: Vec::new(),
@@ -4618,6 +4722,28 @@ mod tests {
         // A later, unrelated notice is its own row.
         chat.publish_orchestration_event(HarnessEvent::Notice { level: NoticeLevel::Error, text: "No API key found".into() });
         assert_eq!(notices(&chat).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_queued_step_that_is_refused_or_follows_a_failed_run_is_kept() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        let (one, two) = (json!({"kind":"send","text":"one"}), json!({"kind":"send","text":"two"}));
+        chat.mark_running();
+        chat.set_chain(vec![one.clone(), two.clone()], false);
+        chat.publish_orchestration_event(HarnessEvent::Fatal { message: "the harness died".into() });
+        chat.publish_orchestration_event(HarnessEvent::Settled);
+        assert_eq!(chat.chain(), (vec![one.clone(), two.clone()], Some("The run failed".into())));
+        // The step went out, and the harness would not take it.
+        {
+            let mut state = chat.state.lock().unwrap();
+            state.status = Status::Running;
+            state.chain_paused = None;
+            state.chain_sent = Some(state.chain.remove(0));
+        }
+        chat.publish_orchestration_event(HarnessEvent::Rejected { message: "No API key found".into() });
+        chat.publish_orchestration_event(HarnessEvent::Settled);
+        assert_eq!(chat.chain(), (vec![one, two], Some("Could not send the next message: No API key found".into())));
     }
 
     #[tokio::test]
