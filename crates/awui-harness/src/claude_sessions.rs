@@ -688,11 +688,17 @@ pub fn fold_usage_entry(calls: &mut HashMap<String, crate::types::UsageEntry>, e
     if calls.get(id).is_none_or(|seen| call.output >= seen.output) { calls.insert(id.to_string(), call); }
 }
 
-/// Every call in the file, on any branch: the usage report's per-session rows.
-pub fn usage_of_entries(entries: &[Value]) -> Vec<crate::types::UsageEntry> {
+/// Every call in the file, on any branch, and its listing metadata; `None` when it holds no prompt. Each line is dropped
+/// once it is folded: a report reads several long sessions at a time.
+pub fn usage_of_file(file: &Path, native_id: &str) -> Option<(ClaudeSession, Vec<crate::types::UsageEntry>)> {
     let mut calls = HashMap::new();
-    for entry in entries { fold_usage_entry(&mut calls, entry) }
-    calls.into_values().collect()
+    let mut meta = ClaudeMetaFold::default();
+    crate::jsonl::stream_lines(file, |line| {
+        let Ok(entry @ Value::Object(_)) = serde_json::from_str::<Value>(line) else { return };
+        fold_meta_entry(&mut meta, &entry);
+        fold_usage_entry(&mut calls, &entry);
+    }).ok()?;
+    Some((finish_meta(meta, native_id)?, calls.into_values().collect()))
 }
 
 /// The newest `TodoWrite` list on the branch.
@@ -1762,8 +1768,10 @@ mod tests {
         let first = c.assistant("m1", json!({"type": "text", "text": "a"}));
         let mut second = first.clone();
         second["message"]["usage"]["output_tokens"] = json!(30);
-        let entries = vec![first, second];
-        let usage = usage_of_entries(&entries);
+        let file = std::env::temp_dir().join(format!("awui-claude-usage-{}.jsonl", rand::random::<u64>()));
+        std::fs::write(&file, format!("{}\n{first}\n{second}\n{{torn", Chain::new().user(json!("hi"), json!({})))).unwrap();
+        let (_, usage) = usage_of_file(&file, "fallback").expect("a session with a prompt");
+        let _ = std::fs::remove_file(&file);
         assert_eq!(usage.len(), 1);
         assert_eq!(usage[0].output, 30);
     }

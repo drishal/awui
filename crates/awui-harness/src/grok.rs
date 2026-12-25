@@ -775,7 +775,6 @@ impl Adapter for GrokAdapter {
     fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> { read_summary(&self.store.find(cwd, native_id)?)?.summary.generated_title }
     fn resume_command(&self, cwd: &Path, native_id: &str) -> Option<Vec<String>> { self.store.resume_command(cwd, native_id) }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent(roots, limit) }
-    fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent(roots, limit) }
     fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<UsageEntry> {
         self.store.usage_entries(cwd, native_id).unwrap_or_default().into_iter().map(|entry| UsageEntry {
             at: entry.get("at").and_then(Value::as_i64).unwrap_or(0),

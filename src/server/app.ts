@@ -280,6 +280,8 @@ import { denial, type OrchDenialCode } from "./orchestration/types.js";
 
 /** How many of each harness's newest sessions the sidebar sees across projects. */
 export const RECENT_SESSIONS_PER_HARNESS = 200;
+/** How many the usage report adds up per harness: a month of work is often more than the sidebar lists. */
+const USAGE_SESSIONS_PER_HARNESS = 1000;
 
 export interface AppDeps {
   version: string;
@@ -2771,7 +2773,7 @@ export async function createApp(deps: AppDeps) {
         try {
           const here = current && !adapter.workspaceProblem(current.path) ? await adapter.listSessions(current.path) : [];
           if (current) for (const s of here) if (!hiddenOwned(adapter.id, s.nativeId)) add(adapter, s, current);
-          for (const s of await adapter.listRecentSessions(RECENT_SESSIONS_PER_HARNESS)) {
+          for (const s of await adapter.listRecentSessions(includeRoutine ? USAGE_SESSIONS_PER_HARNESS : RECENT_SESSIONS_PER_HARNESS)) {
             if (hiddenOwned(adapter.id, s.nativeId)) continue;
             const ws = await workspaceFor(s.cwd);
             if (ws && !adapter.workspaceProblem(ws.path)) add(adapter, s, ws);

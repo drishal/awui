@@ -1,12 +1,8 @@
 // Usage across sessions: the tokens and cost of the model calls made in a range of days, added up
 // by day, harness, model and session, in the shape the unchanged browser client reads.
 //
-// This is the port of `src/server/usage-report.ts`'s `buildReport` — the aggregation only, not the
-// reader that walks a harness's own files (`UsageReader`, which needs each adapter's `readUsage`;
-// the Rust adapters do not declare one). What feeds it here is what this server watched: each
-// chat's own session usage. That is narrower than the reference and the route says so
-// (`scanned`/`total` count this server's chats), so a figure is never presented as the whole
-// history when it is not.
+// This is the port of `src/server/usage-report.ts`'s `buildReport`: the adding up only. The route
+// reads each session's calls through its adapter and says here how far it got (`Coverage`).
 //
 // The rules that are easy to get wrong, all taken from the reference:
 //   - the range starts at a local midnight `days - 1` days back, and every day of the range gets a
@@ -17,7 +13,7 @@
 //     most tokens first (the row is tinted with the first);
 //   - `unpriced` counts the calls no harness priced, and a row with any unpriced call says so.
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 const DAY_MS: i64 = 86_400_000;
@@ -77,159 +73,141 @@ pub fn range_start(now: i64, days: u32, tz_minutes: i64) -> i64 {
     midnight - (days as i64 - 1) * DAY_MS + tz_minutes * 60_000
 }
 
-/// Every token a call moved, in and out.
-pub fn tokens_of(t: &Value) -> i64 {
-    let get = |key: &str| t.get(key).and_then(Value::as_i64).unwrap_or(0);
-    get("input") + get("cachedInput") + get("cacheWrite") + get("output")
+/// What some calls add up to. A month of work is tens of thousands of calls, so they are summed as
+/// numbers and become JSON once.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Totals {
+    input: i64,
+    cached_input: i64,
+    cache_write: i64,
+    output: i64,
+    cost: f64,
+    calls: i64,
+    unpriced: i64,
 }
 
-fn zero() -> Map<String, Value> {
-    let mut totals = Map::new();
-    for key in ["input", "cachedInput", "cacheWrite", "output"] {
-        totals.insert(key.to_string(), json!(0));
-    }
-    totals.insert("cost".to_string(), json!(0.0));
-    totals.insert("calls".to_string(), json!(0));
-    totals.insert("unpriced".to_string(), json!(0));
-    totals
-}
-
-fn add(into: &mut Map<String, Value>, entry: &UsageEntry) {
-    let bump = |into: &mut Map<String, Value>, key: &str, by: i64| {
-        let current = into.get(key).and_then(Value::as_i64).unwrap_or(0);
-        into.insert(key.to_string(), json!(current + by));
-    };
-    bump(into, "input", entry.input);
-    bump(into, "cachedInput", entry.cached_input);
-    bump(into, "cacheWrite", entry.cache_write);
-    bump(into, "output", entry.output);
-    bump(into, "calls", 1);
-    match entry.cost {
-        Some(cost) => {
-            let current = into.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
-            into.insert("cost".to_string(), json!(current + cost));
+impl Totals {
+    fn of(entry: &UsageEntry) -> Self {
+        Self {
+            input: entry.input,
+            cached_input: entry.cached_input,
+            cache_write: entry.cache_write,
+            output: entry.output,
+            cost: entry.cost.unwrap_or(0.0),
+            calls: 1,
+            unpriced: i64::from(entry.cost.is_none()),
         }
-        None => bump(into, "unpriced", 1),
     }
+
+    fn add(&mut self, other: &Totals) {
+        self.input += other.input;
+        self.cached_input += other.cached_input;
+        self.cache_write += other.cache_write;
+        self.output += other.output;
+        self.cost += other.cost;
+        self.calls += other.calls;
+        self.unpriced += other.unpriced;
+    }
+
+    /// Every token moved, in and out.
+    fn tokens(&self) -> i64 { self.input + self.cached_input + self.cache_write + self.output }
 }
 
-/// What a set of sessions adds up to, over `days` days ending now.
-pub fn build_report(calls: &[SessionCalls], days: u32, tz_minutes: i64, now: i64, workspaces: Value, total: usize) -> Value {
+/// How much of the history a report read: `total` sessions were in range, `scanned` were read, and
+/// `truncated` says the time budget ended it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Coverage {
+    pub scanned: usize,
+    pub total: usize,
+    pub truncated: bool,
+}
+
+/// What a set of sessions adds up to, over `days` days ending now. Of `workspaces`, the report
+/// carries only the ones its `top` sessions belong to.
+pub fn build_report(calls: &[SessionCalls], days: u32, tz_minutes: i64, now: i64, workspaces: &[Value], coverage: Coverage) -> Value {
     let since = range_start(now, days, tz_minutes);
-    let mut totals = zero();
-    totals.insert("sessions".to_string(), json!(0));
+    let mut totals = Totals::default();
     // Every day of the range, oldest first, so the chart has a bar for a quiet day.
-    let mut days_out: BTreeMap<String, (Map<String, Value>, Map<String, Value>)> = BTreeMap::new();
-    for i in 0..days as i64 {
-        days_out.insert(day_of(since + i * DAY_MS + 12 * 3_600_000, tz_minutes), (zero(), Map::new()));
-    }
-    let mut harnesses: BTreeMap<String, (Map<String, Value>, i64)> = BTreeMap::new();
-    let mut models: BTreeMap<String, (Map<String, Value>, BTreeMap<String, i64>)> = BTreeMap::new();
-    let mut sessions: Vec<(i64, Value, Map<String, Value>)> = Vec::new();
+    let mut by_day: Vec<(Totals, BTreeMap<&str, i64>)> = vec![Default::default(); days as usize];
+    let mut harnesses: BTreeMap<&str, (Totals, i64)> = BTreeMap::new();
+    let mut models: BTreeMap<&str, (Totals, BTreeMap<&str, i64>)> = BTreeMap::new();
+    let mut sessions: Vec<(Totals, &SessionCalls)> = Vec::new();
     for session in calls {
-        let mut mine = zero();
+        let harness = session.harness_id.as_str();
+        let mut mine = Totals::default();
         for entry in &session.entries {
             if entry.at < since || entry.at > now + DAY_MS {
                 continue;
             }
-            add(&mut mine, entry);
-            add(&mut totals, entry);
-            let label = day_of(entry.at, tz_minutes);
-            if let Some((day_totals, by_harness)) = days_out.get_mut(&label) {
-                add(day_totals, entry);
-                let moved = entry.input + entry.cached_input + entry.cache_write + entry.output;
-                let current = by_harness.get(&session.harness_id).and_then(Value::as_i64).unwrap_or(0);
-                by_harness.insert(session.harness_id.clone(), json!(current + moved));
+            let call = Totals::of(entry);
+            let moved = call.tokens();
+            mine.add(&call);
+            // The range's days are all of 24 hours: the zone is one offset, as the reference's is.
+            if let Some((day, ran_by)) = by_day.get_mut(((entry.at - since) / DAY_MS) as usize) {
+                day.add(&call);
+                *ran_by.entry(harness).or_default() += moved;
             }
             // One row per model name: the provider prefix is dropped, or the same model would be
             // listed once per harness that ran it.
-            let name = entry
-                .model
-                .as_deref()
-                .map(|model| model.rsplit('/').next().unwrap_or(model).to_string())
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| "unknown".to_string());
-            let row = models.entry(name).or_insert_with(|| (zero(), BTreeMap::new()));
-            add(&mut row.0, entry);
-            let moved = entry.input + entry.cached_input + entry.cache_write + entry.output;
-            let current = row.1.get(&session.harness_id).copied().unwrap_or(0);
-            row.1.insert(session.harness_id.clone(), current + moved);
+            let name = entry.model.as_deref().and_then(|model| model.rsplit('/').next()).filter(|name| !name.is_empty()).unwrap_or("unknown");
+            let (model, ran_by) = models.entry(name).or_default();
+            model.add(&call);
+            *ran_by.entry(harness).or_default() += moved;
         }
-        let mine_calls = mine.get("calls").and_then(Value::as_i64).unwrap_or(0);
-        if mine_calls == 0 {
+        if mine.calls == 0 {
             continue;
         }
-        let sessions_count = totals.get("sessions").and_then(Value::as_i64).unwrap_or(0);
-        totals.insert("sessions".to_string(), json!(sessions_count + 1));
-        let harness = harnesses.entry(session.harness_id.clone()).or_insert_with(|| (zero(), 0));
-        for key in ["input", "cachedInput", "cacheWrite", "output", "cost", "calls", "unpriced"] {
-            let from = mine.get(key).cloned().unwrap_or(json!(0));
-            if key == "cost" {
-                let sum = harness.0.get("cost").and_then(Value::as_f64).unwrap_or(0.0) + from.as_f64().unwrap_or(0.0);
-                harness.0.insert("cost".to_string(), json!(sum));
-            } else {
-                let sum = harness.0.get(key).and_then(Value::as_i64).unwrap_or(0) + from.as_i64().unwrap_or(0);
-                harness.0.insert(key.to_string(), json!(sum));
-            }
-        }
-        harness.1 += 1;
-        let moved = tokens_of(&Value::Object(mine.clone()));
-        let mut echoed = session.session.clone();
-        if let Some(object) = echoed.as_object_mut() {
-            object.insert("id".to_string(), json!(session.session_id));
-        }
-        sessions.push((moved, echoed, mine));
+        totals.add(&mine);
+        let (harness_totals, count) = harnesses.entry(harness).or_default();
+        harness_totals.add(&mine);
+        *count += 1;
+        sessions.push((mine, session));
     }
+    let mut totals_out = json!(totals);
+    totals_out["sessions"] = json!(sessions.len());
     // The sessions that used the most, most first.
-    sessions.sort_by(|a, b| b.0.cmp(&a.0));
+    sessions.sort_by_key(|(totals, _)| std::cmp::Reverse(totals.tokens()));
     let top: Vec<Value> = sessions
         .iter()
         .take(TOP_SESSIONS)
-        .map(|(_, session, totals)| json!({ "session": session, "totals": Value::Object(totals.clone()) }))
-        .collect();
-    let mut by_day: Vec<Value> = days_out
-        .into_iter()
-        .map(|(day, (totals, by_harness))| json!({ "day": day, "totals": Value::Object(totals), "tokensByHarness": Value::Object(by_harness) }))
-        .collect();
-    by_day.truncate(days as usize);
-    let mut by_harness: Vec<(i64, Value)> = harnesses
-        .into_iter()
-        .map(|(harness_id, (totals, sessions))| {
-            let moved = tokens_of(&Value::Object(totals.clone()));
-            (moved, json!({ "harnessId": harness_id, "totals": Value::Object(totals), "sessions": sessions }))
+        .map(|(totals, session)| {
+            let mut echoed = session.session.clone();
+            if let Some(object) = echoed.as_object_mut() {
+                object.insert("id".to_string(), json!(session.session_id));
+            }
+            json!({ "session": echoed, "totals": totals })
         })
         .collect();
-    by_harness.sort_by(|a, b| b.0.cmp(&a.0));
-    let mut by_model: Vec<(i64, Value)> = models
-        .into_iter()
-        .map(|(model, (totals, ran_by))| {
-            let moved = tokens_of(&Value::Object(totals.clone()));
-            // Who ran it, most tokens first: the row is tinted with the first.
-            let mut who: Vec<(i64, String)> = ran_by
-                .into_iter()
-                .map(|(harness, moved)| (moved, harness))
-                .collect();
-            who.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-            let harnesses: Vec<Value> = who.into_iter().map(|(_, harness)| json!(harness)).collect();
-            (moved, json!({ "model": model, "harnesses": harnesses, "totals": Value::Object(totals) }))
-        })
+    let workspaces: Vec<&Value> = workspaces
+        .iter()
+        .filter(|workspace| top.iter().any(|row| row["session"]["workspaceId"] == workspace["id"]))
         .collect();
-    by_model.sort_by(|a, b| b.0.cmp(&a.0));
-    by_model.truncate(TOP_MODELS);
+    let mut harnesses: Vec<_> = harnesses.into_iter().collect();
+    harnesses.sort_by_key(|(_, (totals, _))| std::cmp::Reverse(totals.tokens()));
+    let mut models: Vec<_> = models.into_iter().collect();
+    models.sort_by_key(|(_, (totals, _))| std::cmp::Reverse(totals.tokens()));
+    models.truncate(TOP_MODELS);
     json!({
         "days": days,
         "since": since,
-        "totals": Value::Object(totals),
-        "byDay": by_day,
-        "byHarness": by_harness.into_iter().map(|(_, row)| row).collect::<Vec<Value>>(),
-        "byModel": by_model.into_iter().map(|(_, row)| row).collect::<Vec<Value>>(),
+        "totals": totals_out,
+        "byDay": by_day.iter().enumerate().map(|(i, (totals, ran_by))| {
+            json!({ "day": day_of(since + i as i64 * DAY_MS, tz_minutes), "totals": totals, "tokensByHarness": ran_by })
+        }).collect::<Vec<Value>>(),
+        "byHarness": harnesses.iter().map(|(id, (totals, sessions))| json!({ "harnessId": id, "totals": totals, "sessions": sessions })).collect::<Vec<Value>>(),
+        "byModel": models.iter().map(|(model, (totals, ran_by))| {
+            // Who ran it, most tokens first: the row is tinted with the first.
+            let mut who: Vec<_> = ran_by.iter().collect();
+            who.sort_by_key(|(_, moved)| std::cmp::Reverse(**moved));
+            json!({ "model": model, "harnesses": who.iter().map(|(harness, _)| harness).collect::<Vec<_>>(), "totals": totals })
+        }).collect::<Vec<Value>>(),
         "top": top,
         "workspaces": workspaces,
-        // What this report covers: this server's own chats, not every session a harness keeps.
         "unreadable": [],
-        "scanned": total,
-        "total": total,
-        "truncated": false,
+        "scanned": coverage.scanned,
+        "total": coverage.total,
+        "truncated": coverage.truncated,
     })
 }
 
@@ -258,7 +236,7 @@ mod tests {
     #[test]
     fn totals_add_up_and_unpriced_calls_are_counted() {
         let calls = vec![session("fake", vec![entry(2, 100, 10, Some(0.5), Some("fake/echo")), entry(2, 50, 5, None, Some("fake/echo"))])];
-        let report = build_report(&calls, 7, 0, at(2, 18), json!([]), 1);
+        let report = build_report(&calls, 7, 0, at(2, 18), &[], Coverage { scanned: 1, total: 1, truncated: false });
         assert_eq!(report["totals"]["input"], json!(150));
         assert_eq!(report["totals"]["output"], json!(15));
         assert_eq!(report["totals"]["calls"], json!(2));
@@ -270,7 +248,7 @@ mod tests {
     #[test]
     fn every_day_of_the_range_gets_a_row_even_when_it_is_quiet() {
         let calls = vec![session("fake", vec![entry(2, 10, 1, Some(0.1), Some("m"))])];
-        let report = build_report(&calls, 3, 0, at(2, 18), json!([]), 1);
+        let report = build_report(&calls, 3, 0, at(2, 18), &[], Coverage { scanned: 1, total: 1, truncated: false });
         let days = report["byDay"].as_array().unwrap();
         assert_eq!(days.len(), 3);
         // Oldest first, and the quiet days carry zeros rather than being absent.
@@ -286,7 +264,7 @@ mod tests {
             session("old", vec![entry(-30, 10, 1, Some(0.1), Some("m"))]),
             session("live", vec![entry(1, 10, 1, Some(0.1), Some("m"))]),
         ];
-        let report = build_report(&calls, 3, 0, at(2, 18), json!([]), 3);
+        let report = build_report(&calls, 3, 0, at(2, 18), &[], Coverage { scanned: 3, total: 3, truncated: false });
         assert_eq!(report["totals"]["sessions"], json!(1));
         assert_eq!(report["byHarness"].as_array().unwrap().len(), 1);
         assert_eq!(report["byHarness"][0]["harnessId"], json!("live"));
@@ -298,7 +276,7 @@ mod tests {
             session("fake", vec![entry(1, 100, 0, Some(0.1), Some("fake/echo"))]),
             session("other", vec![entry(1, 900, 0, Some(0.1), Some("acme/echo"))]),
         ];
-        let report = build_report(&calls, 3, 0, at(2, 18), json!([]), 2);
+        let report = build_report(&calls, 3, 0, at(2, 18), &[], Coverage { scanned: 2, total: 2, truncated: false });
         let models = report["byModel"].as_array().unwrap();
         assert_eq!(models.len(), 1, "one row per model name");
         assert_eq!(models[0]["model"], json!("echo"));
@@ -310,7 +288,7 @@ mod tests {
         let calls: Vec<SessionCalls> = (0..12)
             .map(|i| session(&format!("h{i}"), vec![entry(1, 10 * (i as i64 + 1), 0, Some(0.1), Some("m"))]))
             .collect();
-        let report = build_report(&calls, 3, 0, at(2, 18), json!([]), 12);
+        let report = build_report(&calls, 3, 0, at(2, 18), &[], Coverage { scanned: 12, total: 12, truncated: false });
         let top = report["top"].as_array().unwrap();
         assert_eq!(top.len(), TOP_SESSIONS);
         assert_eq!(top[0]["totals"]["input"], json!(120));
@@ -322,7 +300,7 @@ mod tests {
             .map(|i| session("fake", vec![entry(1, i as i64 + 1, 0, Some(0.1), Some(&format!("p/m{i}")))])
             )
             .collect();
-        let report = build_report(&calls, 3, 0, at(2, 18), json!([]), 20);
+        let report = build_report(&calls, 3, 0, at(2, 18), &[], Coverage { scanned: 20, total: 20, truncated: false });
         assert_eq!(report["byModel"].as_array().unwrap().len(), TOP_MODELS);
     }
 

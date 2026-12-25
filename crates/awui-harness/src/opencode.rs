@@ -494,10 +494,6 @@ impl Adapter for OpenCodeAdapter {
         let record = self.connect(cwd)?.call("GET",&format!("/api/session/{native_id}"),None).ok()?;
         record["data"]["title"].as_str().filter(|title| !title.is_empty()).map(str::to_string)
     }
-    fn native_usage_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> {
-        self.recent_sessions(roots, limit)
-    }
-
     /// Read the calls from the session's own messages in its matching project. Unpriced calls stay unpriced.
     fn native_usage(&self, cwd: &std::path::Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
         let Some(connection) = self.connect(cwd) else { return Vec::new() };

@@ -8920,101 +8920,29 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// `GET /api/usage?days=7`: the tokens and cost of the calls this server watched, added up by day,
-/// harness, model and session — the shape the unchanged usage panel draws.
-///
-/// The reference reads each harness's own session files (`adapter.readUsage`). The Rust adapters
-/// declare no such reader, so this report covers **this server's own chats**: each chat's usage as
-/// it stands. `scanned`/`total` say how many chats that was, and `unreadable` is empty rather than
-/// naming harnesses whose files were never consulted — the panel's own line then reads "counted
-/// from N chats", not "every session".
+/// A query value that must be a whole number in `range`, or `default` when it is left out.
+fn whole_number(req: &Request, name: &str, default: i64, range: std::ops::RangeInclusive<i64>) -> Result<i64, Response> {
+    let Some(text) = query_param(req, name) else { return Ok(default) };
+    text.trim().parse::<i64>().ok().filter(|value| range.contains(value)).ok_or_else(|| {
+        error_response(StatusCode::BAD_REQUEST, "invalid_request", &format!("{name}: a whole number from {} to {}", range.start(), range.end()), None)
+    })
+}
+
+/// `GET /api/usage?days=7&tz=-120`: the tokens and cost of every model call the listed sessions made,
+/// read from the harnesses' own files and added up by day, harness, model and session. `tz` is
+/// `getTimezoneOffset`'s; a native client leaves it out and gets this machine's. `refresh` needs no
+/// handling: the kept calls go by each file's own stamp, so a changed session is always read again.
 async fn usage(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    let days = query_param(&req, "days")
-        .and_then(|d| d.parse::<u32>().ok())
-        .filter(|d| (1..=90).contains(d))
-        .unwrap_or(30);
-    // A local midnight needs the zone's offset; the server's own is the person's, as the reference
-    // uses `getTimezoneOffset`'s sign and the same wall clock.
-    let tz_minutes = local_utc_offset_minutes();
-    let range_start = awui_core::usage_report::range_start(now_ms(), days, tz_minutes);
-    let chats = state.chats().list();
-    let total = chats.len();
-    let mut calls: Vec<awui_core::usage_report::SessionCalls> = Vec::new();
-    let mut workspaces: Vec<Value> = Vec::new();
-    for chat in &chats {
-        let Some(meta) = chat.usage_meta() else { continue };
-        let usage = meta.get("usage").filter(|u| !u.is_null()).unwrap_or(&Value::Null);
-        // When this chat was last worked in: the report's day is that moment, and a chat never
-        // worked in has no day to report.
-        let at = meta.get("talkedAt").and_then(Value::as_i64).unwrap_or(0);
-        let entry = awui_core::usage_report::UsageEntry {
-            at,
-            input: usage.get("input").and_then(Value::as_i64).unwrap_or(0),
-            cached_input: usage.get("cachedInput").and_then(Value::as_i64).unwrap_or(0),
-            cache_write: usage.get("cacheWrite").and_then(Value::as_i64).unwrap_or(0),
-            output: usage.get("output").and_then(Value::as_i64).unwrap_or(0),
-            cost: usage.get("cost").and_then(Value::as_f64),
-            // The call's own model wins; usage_meta read the config only when it was absent.
-            model: meta.get("model").and_then(Value::as_str).map(str::to_string),
-        };
-        let session = json!({
-            "id": meta.get("sessionId").and_then(Value::as_str).unwrap_or(chat.chat_id.as_str()),
-            "harnessId": chat.harness_id,
-            "workspaceId": chat.workspace.id,
-            "title": meta.get("title").and_then(Value::as_str).unwrap_or(""),
-            "updatedAt": at,
-            "model": entry.model,
-        });
-        let workspace = json!({ "id": chat.workspace.id, "name": chat.workspace.name, "path": chat.workspace.path });
-        if !workspaces.iter().any(|w| w.get("id") == workspace.get("id")) {
-            workspaces.push(workspace);
-        }
-        calls.push(awui_core::usage_report::SessionCalls {
-            session_id: chat.chat_id.clone(),
-            session,
-            harness_id: chat.harness_id.clone(),
-            entries: vec![entry],
-        });
-    }
-    // Closed native sessions and their blocking reads run off the request's async worker. Every
-    // adapter supplies native usage independently; the generic hook defaults to no extra sessions.
-    // A still-open chat wins for its own native id so a file read cannot count its tokens twice.
-    let mut native_reads = tokio::task::JoinSet::new();
-    let mut native_sessions = Vec::new();
-    let listed = state.adapters().iter().cloned().map(|adapter| tokio::task::spawn_blocking(move || {
-        let sessions = adapter.native_usage_sessions(&[], 1000);
-        (adapter, sessions)
-    })).collect::<Vec<_>>();
-    for adapter in listed {
-        let Ok((adapter, own)) = adapter.await else { continue };
-        for session in own {
-            let native_id = format!("{}:{}", adapter.id(), session.native_id);
-            if chats.iter().any(|chat| chat.session_id().unwrap_or_default() == native_id) { continue }
-            let Some(cwd) = session.cwd.clone() else { continue };
-            if session.updated_at.is_some_and(|at| at > 0 && at < range_start) { continue }
-            native_sessions.push((adapter.id().to_string(), native_id, session.clone()));
-            let reader = adapter.clone();
-            native_reads.spawn_blocking(move || (reader.clone(), reader.native_usage(std::path::Path::new(&cwd), &session.native_id), session));
-        }
-    }
-    while let Some(read) = native_reads.join_next().await {
-        let Ok((adapter, usage, session)) = read else { continue; };
-        if usage.is_empty() { continue; }
-        let id = format!("{}:{}", adapter.id(), session.native_id);
-        let Some(cwd) = session.cwd.clone() else { continue; };
-        workspaces.push(json!({ "id": awui_core::workspaces::workspace_id(std::path::Path::new(&cwd)), "name": std::path::Path::new(&cwd).file_name().map(|name| name.to_string_lossy()).unwrap_or_default(), "path": cwd }));
-        calls.push(awui_core::usage_report::SessionCalls {
-            session_id: id.clone(),
-            session: json!({ "id": id, "harnessId": adapter.id(), "title": awui_core::envelope::title_without_memory(&session.title), "updatedAt": session.updated_at, "workspaceId": awui_core::workspaces::workspace_id(std::path::Path::new(&session.cwd.unwrap_or_default())) }),
-            harness_id: adapter.id().to_string(),
-            entries: usage.into_iter().map(|entry| awui_core::usage_report::UsageEntry { at: entry.at, input: entry.input, cached_input: entry.cached_input, cache_write: entry.cache_write, output: entry.output, cost: entry.cost, model: entry.model }).collect(),
-        });
-    }
-    let report = awui_core::usage_report::build_report(&calls, days, tz_minutes, now_ms(), Value::Array(workspaces), total + native_sessions.len());
-    Json(report).into_response()
+    let days = match whole_number(&req, "days", 30, 1..=365) { Ok(days) => days as u32, Err(refusal) => return refusal };
+    let tz_minutes = match whole_number(&req, "tz", local_utc_offset_minutes(), -840..=840) { Ok(tz) => tz, Err(refusal) => return refusal };
+    let now = now_ms();
+    let since = awui_core::usage_report::range_start(now, days, tz_minutes);
+    let (workspaces, calls, coverage) = crate::session_discovery::usage_calls(&state, since).await;
+    let workspaces: Vec<Value> = workspaces.iter().map(|workspace| json!({ "id": workspace.id, "name": workspace.name, "path": workspace.path })).collect();
+    Json(awui_core::usage_report::build_report(&calls, days, tz_minutes, now, &workspaces, coverage)).into_response()
 }
 
 async fn limits(State(state): State<AppState>, req: Request) -> Response {

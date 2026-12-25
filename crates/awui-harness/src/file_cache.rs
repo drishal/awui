@@ -4,17 +4,25 @@
 //! file on every request. Each entry is stored with the file's stamp and a caller-chosen tag
 //! (usually the project folder); a changed file (size or mtime) misses and re-reads. It is a
 //! process-local speed layer only: the harness file stays the record.
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::transcript_cache::{Stamp, stamp};
 
 struct Entry<V> {
-    path: PathBuf,
-    tag: String,
     stamp: Stamp,
     weight: Weight,
     value: Arc<V>,
+    /// When it was last asked for, as a count of asks.
+    used: u64,
+}
+
+struct Held<V> {
+    /// By file and tag, joined: a report over thousands of sessions looks each one up.
+    entries: HashMap<(PathBuf, String), Entry<V>>,
+    bytes: usize,
+    asks: u64,
 }
 
 /// What a kept value costs, and the pictures it refers to: the image store is bounded too, so a
@@ -39,25 +47,25 @@ impl Weight {
 
 /// A least-recently-used cache of values of one type, evicted past a count and a byte cap.
 pub struct VersionedCache<V> {
-    entries: Mutex<Vec<Entry<V>>>,
+    held: Mutex<Held<V>>,
     max_entries: usize,
     max_bytes: usize,
 }
 
 impl<V> VersionedCache<V> {
     pub fn new(max_entries: usize, max_bytes: usize) -> Self {
-        Self { entries: Mutex::new(Vec::new()), max_entries, max_bytes }
+        Self { held: Mutex::new(Held { entries: HashMap::new(), bytes: 0, asks: 0 }), max_entries, max_bytes }
     }
 
     /// The value kept for a path and tag under exactly this stamp, or None on any miss.
     fn under(&self, path: &Path, tag: &str, at_stamp: Stamp) -> Option<Arc<V>> {
-        let mut held = self.entries.lock().ok()?;
-        let at = held.iter().position(|entry| entry.path == path && entry.tag == tag && entry.stamp == at_stamp)?;
-        let entry = held.remove(at);
+        let mut held = self.held.lock().ok()?;
+        held.asks += 1;
+        let asks = held.asks;
+        let entry = held.entries.get_mut(&(path.to_path_buf(), tag.to_string())).filter(|entry| entry.stamp == at_stamp)?;
         if !awui_core::image_store::still_stored(&entry.weight.images) { return None; }
-        let value = entry.value.clone();
-        held.push(entry);
-        Some(value)
+        entry.used = asks;
+        Some(entry.value.clone())
     }
 
     /// The cached value for an unchanged file and tag, or None on any miss.
@@ -68,13 +76,14 @@ impl<V> VersionedCache<V> {
     pub fn put(&self, path: &Path, tag: &str, stamp: Stamp, weight: impl Into<Weight>, value: Arc<V>) {
         let weight = weight.into();
         if weight.bytes > self.max_bytes { return; }
-        let Ok(mut held) = self.entries.lock() else { return };
-        held.retain(|entry| !(entry.path == path && entry.tag == tag));
-        held.push(Entry { path: path.to_path_buf(), tag: tag.to_string(), stamp, weight, value });
-        let mut total: usize = held.iter().map(|entry| entry.weight.bytes).sum();
-        while held.len() > self.max_entries || total > self.max_bytes {
-            let evicted = held.remove(0);
-            total -= evicted.weight.bytes;
+        let Ok(mut held) = self.held.lock() else { return };
+        held.asks += 1;
+        held.bytes += weight.bytes;
+        let entry = Entry { stamp, weight, value, used: held.asks };
+        if let Some(old) = held.entries.insert((path.to_path_buf(), tag.to_string()), entry) { held.bytes -= old.weight.bytes; }
+        while held.entries.len() > self.max_entries || held.bytes > self.max_bytes {
+            let Some(coldest) = held.entries.iter().min_by_key(|(_, entry)| entry.used).map(|(key, _)| key.clone()) else { break };
+            if let Some(gone) = held.entries.remove(&coldest) { held.bytes -= gone.weight.bytes; }
         }
     }
 }
@@ -107,10 +116,11 @@ pub fn db_stamp(file: &Path) -> Option<Stamp> {
     Some(combined)
 }
 
-/// Every harness's usage calls, kept by file stamp.
+/// Every harness's usage calls, kept by file stamp: room for each session a month's report reads, or every
+/// report would read the files the last one had just pushed out.
 pub fn usage() -> &'static VersionedCache<Vec<crate::types::UsageEntry>> {
     static CACHE: OnceLock<VersionedCache<Vec<crate::types::UsageEntry>>> = OnceLock::new();
-    CACHE.get_or_init(|| VersionedCache::new(1024, 16 * 1024 * 1024))
+    CACHE.get_or_init(|| VersionedCache::new(5000, 64 * 1024 * 1024))
 }
 
 /// A session's usage calls from the shared bounded cache, keyed by file stamp and project tag.

@@ -703,7 +703,6 @@ impl Adapter for PiAdapter {
         crate::pi_sessions::list_recent_sessions(&mut cache,&root,roots,limit + hidden.len(),self.is_omp()).into_iter().filter(|session| !hidden.contains(&session.id)).take(limit).map(|session| SessionRow { native_id: session.id,title: session.title,cwd: session.cwd,updated_at: session.updated_at }).collect()
     }
     fn awui_agent_dir(&self) -> Option<PathBuf> { self.agent_dir() }
-    fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent_sessions(roots,limit) }
     fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
         let Some(file) = self.file_for(cwd, native_id) else { return Vec::new() };
         let tag = cwd.to_string_lossy().to_string();
@@ -1341,7 +1340,7 @@ mod tests {
                 std::fs::copy(&file,&nested).unwrap();
                 assert_eq!(adapter.native_usage(&scratch.path,"nested").len(),2,"omp also scans one project bucket below its store");
             }
-            let rows = adapter.native_usage_sessions(std::slice::from_ref(&scratch.path),10);
+            let rows = adapter.recent_sessions(std::slice::from_ref(&scratch.path),10);
             assert_eq!(rows.len(),if base == "omp" { 2 } else { 1 },"{base} lists its native sessions without a model or ACP probe");
             assert_eq!(rows[0].native_id,"native");
             let usage = adapter.native_usage(&scratch.path,"native");

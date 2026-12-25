@@ -2308,10 +2308,6 @@ impl Adapter for HermesAdapter {
         }).map(|usage| (*usage).clone()).unwrap_or_default()
     }
 
-    fn native_usage_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> {
-        self.recent_sessions(roots, limit)
-    }
-
     fn replays_on_open(&self) -> bool { true }
 
     fn project_catalog(&self, cwd: &Path) -> Option<Value> { self.probe_models(cwd) }
