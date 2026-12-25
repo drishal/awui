@@ -313,9 +313,12 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
         tx.wake_after(std::time::Duration::from_millis(16));
         changed = true;
     }
-    if s.computers.pairing.open && s.computers.pairing.code.is_some() {
-        crate::wake_again(tx, std::time::Duration::from_millis(500));
-        changed = true;
+    // The countdown moves once a second: a look between two seconds draws nothing new, and other motion brings one every frame.
+    let pairing = &mut s.computers.pairing;
+    if let Some(code) = pairing.code.as_ref().filter(|_| pairing.open) {
+        let left = ((code.expires_at as f64 - now) / 1000.0).floor().max(0.0) as i64;
+        changed |= pairing.left.replace(left) != Some(left);
+        if left > 0 { crate::wake_again(tx, std::time::Duration::from_millis(500)); }
     }
     changed
 }

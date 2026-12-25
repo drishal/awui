@@ -4726,6 +4726,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= context_sweep::tick(s, t, tx);
+    if changed { dashboard_ui::eager_previews(s); }
     changed
 }
 
