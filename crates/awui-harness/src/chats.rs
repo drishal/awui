@@ -18,6 +18,8 @@ pub use awui_orchestrate::lifecycle::DelegateRequest;
 pub type ToolEnvHook = Arc<dyn Fn() -> Option<Vec<(String, String)>> + Send + Sync>;
 pub type RenderEnvHook = Arc<dyn Fn(&str) -> Option<Vec<(String, String)>> + Send + Sync>;
 pub type ChatOpenHook = Arc<dyn Fn(&str) + Send + Sync>;
+/// The subscription limits a harness reported during a run, with the harness's id.
+pub type ChatLimitsHook = Arc<dyn Fn(&str, Value) + Send + Sync>;
 pub type ChatStructuralHook = Arc<dyn Fn(std::sync::Weak<Chat>) + Send + Sync>;
 pub type ChatSettledHook = Arc<dyn Fn(&Arc<Chat>) + Send + Sync>;
 /// Earlier notes for a prompt (the memory book's recallFor), never failing; "" when there are none.
@@ -2576,7 +2578,9 @@ impl Chat {
                 if arrived { self.tie_checkpoint(&text, text.trim_start().starts_with('/')); }
             }
             HarnessEvent::Limits(account) => {
-                self.publish(json!({ "type": "limits", "account": account }));
+                if let Some(hook) = self.registry.as_ref().and_then(std::sync::Weak::upgrade).and_then(|registry| registry.limits_hook.get().cloned()) {
+                    hook(&self.harness_id, account);
+                }
             }
             HarnessEvent::AssistantStart { model } => {
                 // A reply's bubble is created by its first token, not by its start: a run
@@ -3802,6 +3806,7 @@ pub struct Chats {
     memory_hook: std::sync::OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,
     render_env_hook:std::sync::OnceLock<RenderEnvHook>,
     dispose_hook: std::sync::OnceLock<ChatOpenHook>,
+    limits_hook: std::sync::OnceLock<ChatLimitsHook>,
     chat_open_hook: std::sync::OnceLock<ChatOpenHook>,
     structural_hook: Mutex<Option<ChatStructuralHook>>,
     lifecycle_hook: Mutex<Option<ChatLifecycleHook>>,
@@ -3858,6 +3863,7 @@ impl Chats {
             memory_hook: std::sync::OnceLock::new(),
             render_env_hook:std::sync::OnceLock::new(),
             dispose_hook: std::sync::OnceLock::new(),
+            limits_hook: std::sync::OnceLock::new(),
             chat_open_hook: std::sync::OnceLock::new(),
             structural_hook: Mutex::new(None),
             lifecycle_hook: Mutex::new(None),
@@ -3919,6 +3925,7 @@ impl Chats {
     pub fn set_render_env_hook(&self, hook: RenderEnvHook) { let _=self.render_env_hook.set(hook); }
     /// Relinquish per-chat server state (a live browser page) wherever the chat dies:
     /// the dispose route, the idle reaper and an orchestrated close all call `dispose`.
+    pub fn set_limits_hook(&self, hook: ChatLimitsHook) { let _ = self.limits_hook.set(hook); }
     pub fn set_dispose_hook(&self, hook: ChatOpenHook) { let _ = self.dispose_hook.set(hook); }
     /// Attach the exact reserved token to its just-created chat, rather than guessing a caller.
     pub fn set_chat_open_hook(&self, hook: ChatOpenHook) { let _ = self.chat_open_hook.set(hook); }
