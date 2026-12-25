@@ -578,8 +578,9 @@
 
 .menu-list.filter-menu {
   position: fixed;
-  /* Rail-wide at most: it hangs from the field's left edge, so a wider menu would end over the chat. */
-  width: min(272px, calc(var(--sidebar-w) - 20px), calc(100vw - 24px));
+  /* As wide as the search field at most (SidebarFilters measures it): it hangs from the field's left edge, so a
+     wider menu would end over the chat. */
+  width: min(272px, var(--field-w, 272px), calc(100vw - 24px));
   max-height: calc(100dvh - 100px);
   overflow-y: auto;
   padding: 8px;

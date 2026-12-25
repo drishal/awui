@@ -2838,6 +2838,32 @@ test("the sidebar is resizable by drag and keyboard, and remembers its width", a
   await expect(handle).toBeHidden();
 });
 
+test("dragging the sidebar's edge restyles the frame, not everything inside it", async ({ page, browser }) => {
+  await page.goto("/");
+  const box = (await page.getByRole("separator", { name: "Resize sidebar" }).boundingBox()) as { x: number; y: number; width: number };
+  // Far more elements than a drag itself touches, as a long chat has: an inherited width reaches every one.
+  await page.locator(".main").evaluate((main) => {
+    const many = document.createElement("div");
+    many.style.cssText = "height: 0; overflow: hidden";
+    many.innerHTML = "<p>row</p>".repeat(3000);
+    main.append(many);
+  });
+  const x = box.x + box.width / 2;
+  await page.mouse.move(x, box.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(x + 20, box.y + 200);
+  await browser.startTracing(page, { categories: ["devtools.timeline"] });
+  for (let i = 1; i <= 5; i++) {
+    await page.mouse.move(x + 20 + i * 10, box.y + 200);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  }
+  const trace = JSON.parse((await browser.stopTracing()).toString()) as { traceEvents: { name: string; args?: { elementCount?: number } }[] };
+  await page.mouse.up();
+  const restyled = trace.traceEvents.filter((event) => event.name === "UpdateLayoutTree").map((event) => event.args?.elementCount ?? 0);
+  expect(restyled.length, "the drag was traced").toBeGreaterThan(0);
+  expect(Math.max(...restyled)).toBeLessThan(1000);
+});
+
 test("the model picker keeps its search and Current line intact when the list overflows", async ({ page }) => {
   // A short window forces the list to scroll inside the minimum-height popover.
   await page.setViewportSize({ width: 1360, height: 420 });
