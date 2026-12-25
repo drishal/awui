@@ -1033,12 +1033,13 @@ fn viewport_spy_and_sticky_follow_the_real_turn_geometry() {
         "transcript" => Some([0.0, 90.0, 900.0, 720.0]),
         key if key.starts_with("turn-u") => Some([0.0, top(key.strip_prefix("turn-u")?.parse().ok()?), 700.0, 90.0]),
         key if key.starts_with("prompt-bubble-row-u") => Some([0.0, top(key.strip_prefix("prompt-bubble-row-u")?.parse().ok()?), 700.0, 84.0]),
-        // Turn 0's answer is what keeps its box open: the prompt row alone ends long above the frame.
+        // The answer is what keeps a turn's box open: the prompt row alone ends above the frame.
         key if key.starts_with("ans-u") => Some([0.0, top(key.strip_prefix("ans-u")?.parse().ok()?) + 90.0, 700.0, 200.0]),
         _ => None,
     };
-    // Turn 0's bubble is above the view and its answer still reaches past the bar, so it stays named.
-    assert_eq!(crate::transcript_nav::sticky_for_test(&s, &sticky), Some((0, "u0".into(), "Question 0".into())));
+    // Turn 0 ended at 54, above the chat's own top at 90. Turn 1's bubble ends at 88, just above it, and its answer
+    // still reaches past the bar, so turn 1 is named: the window's top is not the line.
+    assert_eq!(crate::transcript_nav::sticky_for_test(&s, &sticky), Some((1, "u1".into(), "Question 1".into())));
 }
 
 #[test]
