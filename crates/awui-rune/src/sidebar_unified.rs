@@ -28,6 +28,8 @@ fn active_inputs(s: &State) -> (Option<&str>, bool) {
 
 /// The active chat is fresher than an overview whose next delta is still in flight.
 pub(crate) fn sections(s: &State) -> InboxSections {
+    #[cfg(test)]
+    SECTIONS_CALLS.with(|calls| calls.set(calls.get() + 1));
     let (active_id, active_working) = active_inputs(s);
     inbox_sections_with(&s.sessions.sessions, crate::wall_ms(), |session: &ProjectSession| {
         if Some(session.id.as_str()) == active_id {
@@ -36,6 +38,13 @@ pub(crate) fn sections(s: &State) -> InboxSections {
             awui_view::session_groups::is_working(session.status.as_ref())
         }
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times one unified sidebar rebuild computes `sections`: the header's count and the
+    /// list's rows share one pass, so a rebuild does one walk of every session, not two.
+    pub(crate) static SECTIONS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn fallbacks(s: &State) -> Vec<(String, String)> {
@@ -120,9 +129,8 @@ pub(crate) fn note_marks(s: &mut State, ids: &[String]) {
     s.nav.unified_hold = false;
 }
 
-fn groups(s: &State) -> [Vec<ProjectSession>; 6] {
+fn groups(s: &State, actual: InboxSections) -> [Vec<ProjectSession>; 6] {
     use std::collections::HashMap;
-    let actual = sections(s);
     let preferred: HashMap<&str, &str> = s.nav.unified_places.iter().map(|(id, place)| (id.as_str(), place.as_str())).collect();
     let order: HashMap<&str, usize> = s.nav.unified_places.iter().enumerate().map(|(index, (id, _))| (id.as_str(), index)).collect();
     fn place_held(placed: &mut [Vec<ProjectSession>; 6], rows: Vec<ProjectSession>, key: &str, preferred: &std::collections::HashMap<&str, &str>) {
@@ -146,9 +154,15 @@ fn groups(s: &State) -> [Vec<ProjectSession>; 6] {
 
 /// Grouped mode puts all active rows in their project, including done rows; Snoozed keeps its own foot fold.
 pub(crate) fn projected_items(s: &State) -> Vec<UnifiedItem> {
+    projected_items_with(s, sections(s))
+}
+
+/// [`projected_items`] over an already-computed [`sections`]: the sidebar computes it once and
+/// hands the same pass to `head_tools_with` and the list.
+pub(crate) fn projected_items_with(s: &State, actual: InboxSections) -> Vec<UnifiedItem> {
     let row_of: std::collections::HashMap<&str, usize> = s.rows.iter().enumerate().map(|(index, row)| (row.id.as_str(), index)).collect();
     let row_index = |session: &ProjectSession| row_of.get(session.id.as_str()).copied();
-    let [pinned, needs, working, done, idle, snoozed] = groups(s);
+    let [pinned, needs, working, done, idle, snoozed] = groups(s, actual);
     if grouped(s) {
         let top = [pinned, needs, working, done, idle].into_iter().flatten().collect::<Vec<_>>();
         let mut out = grouped_projects(s, &top, &row_of);
@@ -225,8 +239,13 @@ pub(crate) fn hover(s: &mut State, index: Option<usize>, now: f64) {
 
 /// The unified header's visible count includes done sessions, but excludes the snoozed fold like the web.
 pub(crate) fn head_tools(s: &State) -> El {
+    head_tools_with(s, &sections(s))
+}
+
+/// [`head_tools`] over an already-computed [`sections`].
+pub(crate) fn head_tools_with(s: &State, sections: &InboxSections) -> El {
     let t = &s.theme;
-    let count = { let sections = sections(s); sections.pinned.len() + sections.needs.len() + sections.working.len() + sections.idle.len() + sections.done.len() };
+    let count = sections.pinned.len() + sections.needs.len() + sections.working.len() + sections.idle.len() + sections.done.len();
     row().key("unified-inbox-head").w_full().min_h(28.0).pt(6.0).pb(2.0).pl(8.0).pr(4.0).center_y()
         .on_hover_change(|s: &mut State, inside, _tx: &mut rune::Tx| { s.nav.header_hover = inside; })
         .child(row().gap(6.0).center_y().child(text("Sessions").font(rune::TextStyle::new(12.0, 600.0).lh(16.0)).color(t.muted)).child(text(count.to_string()).font(theme::label()).color(t.muted)))
