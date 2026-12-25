@@ -302,6 +302,7 @@ mod side_ui;
 mod dialog;
 mod handoff_ui;
 mod r2;
+mod model_catalogue;
 mod timeline_ui;
 mod turn_actions;
 mod second_opinion_ui;
@@ -926,6 +927,9 @@ struct State {
     /// What the chat's harness offers, read from its config: (id, label, note) for models and modes, and the
     /// thinking levels in order. Empty on a fixture, where the menus show a few stand-ins.
     model_options: Vec<(String, String, String)>,
+    /// The chat's `config.models` parsed once per JSON value (`model_catalogue.rs`), shared by
+    /// `read_config`, `chat_source` and `file_only`.
+    catalogue: model_catalogue::ModelCatalogue,
     perm_options: Vec<(String, String, String)>,
     levels: Vec<String>,
     /// The frame overlay is visible.
@@ -1255,6 +1259,7 @@ impl State {
             permission: "Ask first".to_string(),
             model: "deepseek-v4.1-flash".to_string(),
             model_options: Vec::new(),
+            catalogue: model_catalogue::ModelCatalogue::default(),
             perm_options: Vec::new(),
             levels: Vec::new(),
             overlay,
@@ -3057,18 +3062,16 @@ impl State {
         let Some(session) = &self.session else { return };
         let Some(config) = session.value.get("config") else { return };
         let text = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let models: Vec<(String, String, String)> = config
-            .get("models")
-            .and_then(|m| m.as_array())
-            .map(|list| list.iter().take(200).map(|m| (text(m, "key"), text(m, "name"), text(m, "providerName"))).collect())
-            .unwrap_or_default();
-        let current = config.get("model").and_then(|m| m.as_str()).unwrap_or("");
-        self.model = models.iter().find(|(key, ..)| key == current).map(|(_, name, _)| name.clone()).unwrap_or_else(|| current.to_string());
-        self.model_options = models;
+        // One parsed catalogue per config value (`model_catalogue.rs`): every stream chunk
+        // reaches here, so re-parsing the JSON each time cost the chat's whole model list.
+        let catalog = self.catalogue.chat(self);
+        self.model_options = catalog.iter().take(200).map(|m| (m.key.clone(), m.name.clone(), m.provider_name.clone().unwrap_or_default())).collect();
         // The chat's model chip names the model alone; its level has the separate thinking row (the web's
         // ModelPicker gets no thinking props in chat, while the start screen joins them in its one model chip).
-        let catalog = config.get("models").and_then(|m| serde_json::from_value::<Vec<awui_client::ModelInfo>>(m.clone()).ok()).unwrap_or_default();
-        self.model = picker_ui::chip_label(&picker_ui::chip_words(&catalog, config.get("model").and_then(|m| m.as_str()), None, None, "No model"), false);
+        let current = config.get("model").and_then(|m| m.as_str());
+        let picked: Vec<awui_client::ModelInfo> = catalog.iter().filter(|m| current.is_some_and(|key| m.key == key || m.id == key)).cloned().collect();
+        let words = awui_view::model_label::chip_words(&awui_view::model_label::ChipInput { models: picked, model: current.map(str::to_string), fallback: Some("No model".into()), ..Default::default() });
+        self.model = picker_ui::chip_label(&words, false);
         self.perm_options = config
             .get("permissionModes")
             .and_then(|m| m.as_array())

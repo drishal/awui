@@ -285,16 +285,23 @@ pub fn has_chips(s: &State) -> bool { !s.composer.images.is_empty() || !s.compos
 const FILE_ONLY_HINT: &str = "Sent as a file: this model can't see images";
 
 /// A false declaration means file-only. Missing or unknown vision means inline, as on the web.
+/// Reads the chat's catalogue through its one parse (`model_catalogue.rs`), and the start
+/// catalogue directly, so a composer rebuild with an image attached parses nothing.
 fn file_only(s: &State) -> bool {
-    let (key, models) = match &s.session {
-        Some(session) => {
-            let config = session.value.get("config");
-            (config.and_then(|config| config.get("model")).and_then(|model| model.as_str()).map(str::to_string),
-             config.and_then(|config| config.get("models")).and_then(|models| serde_json::from_value::<Vec<awui_client::ModelInfo>>(models.clone()).ok()).unwrap_or_default())
-        }
-        None => (s.start.model.clone().or_else(|| s.start.catalog.default_model.as_ref().map(|model| model.model.clone())), s.start.catalog.models.clone()),
+    let blind = |models: &[awui_client::ModelInfo], key: Option<&str>| {
+        key.and_then(|key| models.iter().find(|model| model.key == key)).is_some_and(|model| model.vision == Some(false))
     };
-    key.as_deref().and_then(|key| models.iter().find(|model| model.key == key)).is_some_and(|model| model.vision == Some(false))
+    match &s.session {
+        Some(session) => {
+            let key = session.value.get("config").and_then(|config| config.get("model")).and_then(|model| model.as_str());
+            let catalogue = s.catalogue.chat(s);
+            blind(&catalogue, key)
+        }
+        None => {
+            let key = s.start.model.as_deref().or_else(|| s.start.catalog.default_model.as_ref().map(|model| model.model.as_str()));
+            blind(&s.start.catalog.models, key)
+        }
+    }
 }
 /// The web's `.composer-note` status line above the input: image errors take precedence over the
 /// non-vision file-only hint (`imageError ?? imageHint`), drawn once instead of beside every tile.
@@ -464,3 +471,38 @@ pub fn pending_paste_offer(s: &State) -> Option<El> {
 /// stays hidden rather than inert so no Attach affordance promises what it cannot do.
 #[allow(dead_code)]
 pub const SCREENSHOT_SUPPORTED: bool = false;
+
+#[cfg(test)]
+mod file_only_tests {
+    use super::*;
+
+    /// The three catalogue readers — `file_only` (this module), `chat_source` (the picker) and
+    /// `read_config` (the chat's model chip and menus) — share one parse of the chat's
+    /// `config.models` JSON per value. The parse is counted by the allocation it makes: a cache
+    /// hit hands back the same `Rc` slice, a re-parse allocates a new one. A new config value
+    /// (snapshot, `config` event, in-place edit) invalidates the cache.
+    #[test]
+    fn the_model_readers_share_one_catalogue_parse_per_config_value() {
+        let mut s = crate::State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "blind", serde_json::json!({
+            "chatId":"blind", "harnessId":"fake", "status":"idle", "items":[], "pending":[],
+            "workspace":{"id":"ws","path":"/tmp/ws","name":"demo"},
+            "config":{"model":"zeta/text","models":[{"key":"zeta/text","provider":"zeta","id":"text","name":"Text only","vision":false}]}
+        })));
+        let parsed = s.catalogue.chat(&s);
+        assert!(file_only(&s), "a false vision declaration is file-only");
+        s.read_config();
+        let picker = crate::picker_ui::chat_source(&s);
+        assert!(std::rc::Rc::ptr_eq(&parsed, &picker.models), "the picker reads the same parse");
+        assert!(std::rc::Rc::ptr_eq(&parsed, &s.catalogue.chat(&s)), "read_config and a re-read reuse it: no re-parse per rebuild or stream chunk");
+        assert_eq!(s.model, "Text only", "the chip label came from the cached catalogue");
+        // A new config value (a snapshot, config event or in-place edit) parses again, and all readers follow it.
+        s.session.as_mut().unwrap().value["config"] = serde_json::json!({"model":"zeta/unknown","models":[{"key":"zeta/unknown","provider":"zeta","id":"unknown","name":"Unknown"}]});
+        s.apply_session();
+        assert!(!std::rc::Rc::ptr_eq(&parsed, &s.catalogue.chat(&s)), "a changed catalogue parses again");
+        assert!(!file_only(&s), "unknown vision is inline");
+        assert_eq!(s.model, "Unknown", "the chip label follows the new catalogue");
+        assert_eq!(crate::picker_ui::chat_source(&s).models[0].key, "zeta/unknown");
+    }
+}
