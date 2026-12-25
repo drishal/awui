@@ -105,7 +105,9 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
     let unified = unified_sidebar::enabled(s);
     let search = if unified { el() } else { crate::classic_sidebar::search(s) };
     let top = if unified { unified_sidebar::navigation(s) } else { el() };
-    let heading = if unified && !s.nav.selecting { unified_sidebar::head_tools(s) } else { el() };
+    // One pass over every session per rebuild: the header's count and the list's rows share it.
+    let sections = unified.then(|| unified_sidebar::sections(s));
+    let heading = if unified && !s.nav.selecting { unified_sidebar::head_tools_with(s, sections.as_ref().expect("unified sections")) } else { el() };
     let empty = if unified && s.rows.is_empty() { unified_sidebar::empty(s) } else { el() };
 
     // One virtual list holds the heads and the rows together, so a folded section keeps its head. It is one
@@ -113,7 +115,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
     // 300 rows from being 300 Tab stops.
     let mut classic_list_empty = false;
     let list = if unified {
-        unified_list(s)
+        unified_list(s, sections.expect("unified sections"))
     } else if s.team.sidebar {
         classic_list_empty = crate::session_nav::items(s).is_empty();
         crate::team_ui::sidebar(s)
@@ -386,9 +388,9 @@ fn unified_head(s: &State, name: &str, count: usize) -> El {
 }
 
 /// The unified list in the classic list's own frame: one roving-focus virtual list of heads and rows.
-fn unified_list(s: &State) -> El {
+fn unified_list(s: &State, sections: awui_view::unified_navigation::InboxSections) -> El {
     // Computed once per view and shared by the row callbacks, as the classic list does: `projected_items` walks every session.
-    let items = std::rc::Rc::new(unified_items(s));
+    let items = std::rc::Rc::new(unified_sidebar::projected_items_with(s, sections));
     let count = items.len();
     let (key_items, build_items) = (items.clone(), items);
     col().key("sessions-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(

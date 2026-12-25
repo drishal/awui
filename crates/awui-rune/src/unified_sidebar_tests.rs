@@ -367,3 +367,23 @@ fn browse_search_stays_inside_a_390_window() {
     }
 }
 
+
+/// One unified sidebar rebuild walks the session list once: the header's count and the list's
+/// rows share the same `sections` pass. Before, `head_tools` and `projected_items` each called
+/// `sections()`, double the walk and clone of every session on every rebuild.
+#[test]
+fn one_sidebar_rebuild_computes_the_sections_once() {
+    let s = state();
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    for _ in 0..3 { rt.frame(0.0); }
+    // A settled rebuild: mark the view dirty and frame it, counting the sections passes the build makes.
+    rt.update(|_, _| {});
+    unified_sidebar::SECTIONS_CALLS.with(|calls| calls.set(0));
+    rt.frame(0.0);
+    assert_eq!(unified_sidebar::SECTIONS_CALLS.with(|calls| calls.get()), 1, "one rebuild computes sections once");
+    // And every listed session is still drawn: the single pass feeds both the count and the rows.
+    let els = rt.elements();
+    let rows = els.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("session-"))).count();
+    assert!(rows >= 2, "{rows} sessions drawn: {:?}", els.iter().filter_map(|e| e.key.clone()).filter(|k| k.contains("session")).collect::<Vec<_>>());
+    assert!(els.iter().any(|e| e.key.as_deref() == Some("unified-inbox-head")));
+}
