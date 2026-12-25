@@ -39,6 +39,10 @@ fn token(app:&App)->String{
     let token=app.credentials.lock().unwrap().iter().flatten().find_map(|(name,value)|(name=="AWUI_ORCH_TOKEN").then(||value.clone())).expect("synthetic fake launch token");
     assert_eq!(app.parent.orchestration_token().as_deref(),Some(token.as_str()));token
 }
+/// The newest child's own token. The server also opens bare children for itself (a model list), which carry none.
+fn worker_token(app:&App)->String{
+    app.credentials.lock().unwrap().iter().rev().flatten().find_map(|(name,value)|(name=="AWUI_ORCH_TOKEN").then(||value.clone())).expect("worker token")
+}
 async fn task_done(app:&App)->Value{
     let deadline=Instant::now()+Duration::from_secs(10);
     loop {
@@ -58,8 +62,11 @@ async fn a_live_token_delegates_settles_and_wakes_the_parent_once() {
     let (status,begin)=call(&app,&token,"delegate_task",json!({"brief":"child"})).await;
     assert_eq!(status,200,"{begin}");let task=begin["data"]["id"].as_str().unwrap().to_string();
     task_done(&app).await;
-    let prompts=app.parent.items().into_iter().filter(|item|item["kind"]=="user"&&item["text"].as_str().unwrap_or("").contains("Echo: child")).count();
-    assert_eq!(prompts,1,"one report must reach the parent's normal prompt path: {:?}",app.parent.items());
+    // The report is recorded first and prompted after, so the wait is for the prompt itself.
+    let reports=||app.parent.items().into_iter().filter(|item|item["kind"]=="user"&&item["text"].as_str().unwrap_or("").contains("Echo: child")).count();
+    let deadline=Instant::now()+Duration::from_secs(10);
+    while reports()==0&&Instant::now()<deadline{tokio::time::sleep(Duration::from_millis(10)).await}
+    assert_eq!(reports(),1,"one report must reach the parent's normal prompt path: {:?}",app.parent.items());
     let (_,rows)=request(&app,"GET",&format!("/api/chats/{}/tasks",app.parent.chat_id),None,false,None).await;
     let shown=rows["tasks"].as_array().unwrap();assert!(shown.iter().any(|row|row["id"].as_str()==Some(task.as_str())),"{rows}");
     let invisible=app.credentials.lock().unwrap().len();assert!(invisible>=2);
@@ -78,8 +85,8 @@ async fn streamable_mcp_uses_bearer_auth_and_returns_its_catalogue() {
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn local_decision_answers_persist_before_the_question_closes(){
     let app=start().await;let parent=token(&app);
-    let (_,started)=call(&app,&parent,"delegate_task",json!({"brief":"ask before making the choice"})).await;
-    let worker=app.credentials.lock().unwrap().last().and_then(|record|record.iter().find_map(|(name,value)|(name=="AWUI_ORCH_TOKEN").then(||value.clone()))).expect("worker token");
+    let (status,started)=call(&app,&parent,"delegate_task",json!({"brief":"ask before making the choice"})).await;assert_eq!(status,200,"{started}");
+    let worker=worker_token(&app);
     assert_ne!(worker,parent,"each worker has its own scoped token");
     let (status,pending)=call(&app,&worker,"request_decision",json!({"question":"Which approach?","kind":"select","options":["Expand","Big bang"],"decisionId":"choice"})).await;
     assert_eq!(status,200,"{pending}");
@@ -120,12 +127,12 @@ async fn resident_agent_resumes_one_hidden_ordinary_chat_per_name() {
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn decision_denial_has_a_reason_and_leaves_a_refused_card_pending(){
     let app=start().await;let parent=token(&app);
-    let (_,started)=call(&app,&parent,"delegate_task",json!({"brief":"ask before making the choice"})).await;
-    let worker=app.credentials.lock().unwrap().last().and_then(|record|record.iter().find_map(|(name,value)|(name=="AWUI_ORCH_TOKEN").then(||value.clone()))).unwrap();
+    let (status,started)=call(&app,&parent,"delegate_task",json!({"brief":"ask before making the choice"})).await;assert_eq!(status,200,"{started}");
+    let worker=worker_token(&app);
     let (_,pending)=call(&app,&worker,"request_decision",json!({"question":"Rewrite the parser?","decisionId":"choice"})).await;
     let id=pending["data"]["gateRequest"]["id"].as_str().unwrap().to_string();
     let (_,tasks)=request(&app,"GET",&format!("/api/chats/{}/tasks",app.parent.chat_id),None,false,None).await;
-    let child=tasks["tasks"].as_array().unwrap().iter().find(|task|task["id"]==started["data"]["id"]).unwrap()["childChatId"].as_str().unwrap().to_string();
+    let child=tasks["tasks"].as_array().unwrap().iter().find(|task|task["id"]==started["data"]["id"]).unwrap_or_else(||panic!("{started} is not in {tasks}"))["childChatId"].as_str().unwrap().to_string();
     let (bad,_)=request(&app,"POST",&format!("/api/chats/{child}/requests/{id}"),Some(json!({"answer":{"kind":"confirm","confirmed":false}})),false,None).await;
     assert_eq!(bad,400);
     let (status,_)=request(&app,"POST",&format!("/api/chats/{child}/requests/{id}"),Some(json!({"answer":{"kind":"confirm","confirmed":false},"denialReason":"Keep the existing assertion and explain why."})),false,None).await;
