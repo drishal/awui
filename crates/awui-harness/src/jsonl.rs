@@ -4,7 +4,7 @@
 //! answers without opening the file. A grown log is resumed only when its first bytes agree; a
 //! rewritten log is folded again. Progress is useful only as a checked starting point, never as
 //! evidence that a stale or foreign session file has the same content.
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -14,8 +14,10 @@ use serde_json::Value;
 
 const HEAD_BYTES: usize = 512;
 const CHUNK_BYTES: usize = 1024 * 1024;
-const STORE_FORMAT: u32 = 1;
+const STORE_FORMAT: u32 = 2;
 const MAX_FILES: usize = 5000;
+/// How often the saved copy, every file in one document, is written while sessions keep changing.
+const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A last complete line's byte position, plus the small accumulated metadata behind it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,27 +25,41 @@ pub struct FoldProgress<S> {
     size: u64,
     mtime_ns: i128,
     pub offset: u64,
+    #[serde(with = "bytes_as_text")]
     head: Vec<u8>,
+    #[serde(with = "bytes_as_text")]
     tail: Vec<u8>,
     pub state: S,
 }
 
+/// Bytes as one string, a character per byte, so any cut of a file survives: a list of numbers was three times the file.
+mod bytes_as_text {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    pub fn serialize<S: Serializer>(bytes: &[u8], to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&bytes.iter().map(|byte| char::from(*byte)).collect::<String>())
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<u8>, D::Error> {
+        String::deserialize(from)?.chars().map(|c| u8::try_from(c).map_err(D::Error::custom)).collect()
+    }
+}
+
 #[derive(Serialize)]
-struct SavedStore<'a, S> { version: String, entries: &'a BTreeMap<PathBuf, FoldProgress<S>> }
+struct SavedStore<'a, S> { version: String, entries: &'a HashMap<PathBuf, FoldProgress<S>> }
 
 /// One harness's per-file folds, loaded from and saved into the server's own state folder.
 pub struct FoldStore<S> {
     name: &'static str,
     shape: &'static str,
     path: Option<PathBuf>,
-    entries: BTreeMap<PathBuf, FoldProgress<S>>,
+    entries: HashMap<PathBuf, FoldProgress<S>>,
     dirty: bool,
+    saved_at: Option<std::time::Instant>,
 }
 
 impl<S: Serialize> FoldStore<S> {
     /// An unbound store still removes repeated reads within this running server.
     pub fn new(name: &'static str, shape: &'static str) -> Self {
-        Self { name, shape, path: None, entries: BTreeMap::new(), dirty: false }
+        Self { name, shape, path: None, entries: HashMap::new(), dirty: false, saved_at: None }
     }
 
     /// Resolve direct users like the standalone server. Server construction then calls `bind` with
@@ -64,7 +80,7 @@ impl<S: Serialize> FoldStore<S> {
     where S: DeserializeOwned {
         self.path = Some(state_dir.join(format!("fold-{}.json", self.name)));
         #[derive(Deserialize)]
-        struct Saved<S> { version: String, entries: BTreeMap<PathBuf, FoldProgress<S>> }
+        struct Saved<S> { version: String, entries: HashMap<PathBuf, FoldProgress<S>> }
         let loaded = std::fs::read(self.path.as_ref().expect("bound path"))
             .ok().and_then(|bytes| serde_json::from_slice::<Saved<S>>(&bytes).ok())
             .filter(|saved| saved.version == format!("{STORE_FORMAT}:{}", self.shape));
@@ -74,13 +90,24 @@ impl<S: Serialize> FoldStore<S> {
     pub fn get(&self, file: &Path) -> Option<&FoldProgress<S>> { self.entries.get(file) }
     pub fn get_cloned(&self, file: &Path) -> Option<FoldProgress<S>> where S: Clone { self.entries.get(file).cloned() }
 
+    /// The kept answer for a file whose size and time have not moved. Every listing asks this of every file, so it is one
+    /// stat, one lookup and no copy of the entry.
+    fn unchanged(&self, file: &Path, entry: &mut impl FnMut(&mut S, &str)) -> Option<S> where S: Clone {
+        let kept = self.entries.get(file)?;
+        let metadata = file.metadata().ok()?;
+        if kept.size != metadata.len() || kept.mtime_ns != mtime_ns(&metadata) { return None; }
+        let mut state = kept.state.clone();
+        push_tail(&mut state, &kept.tail, entry);
+        Some(state)
+    }
+
     fn remove(&mut self, file: &Path) { self.dirty |= self.entries.remove(file).is_some(); }
     fn set(&mut self, file: PathBuf, progress: FoldProgress<S>) {
         self.dirty |= self.entries.get(&file).is_none_or(|old| old.size != progress.size || old.mtime_ns != progress.mtime_ns
             || old.offset != progress.offset || old.tail != progress.tail);
         self.entries.insert(file, progress);
         while self.entries.len() > MAX_FILES {
-            if let Some(oldest) = self.entries.keys().next().cloned() { self.entries.remove(&oldest); }
+            if let Some(any) = self.entries.keys().next().cloned() { self.entries.remove(&any); }
         }
     }
 
@@ -88,11 +115,14 @@ impl<S: Serialize> FoldStore<S> {
     /// This never runs inline on a Tokio worker (and is itself the synchronous FS part of a
     /// blocking harness call). The OpenCode listing may call its adapter inline elsewhere.
     pub fn flush(&mut self) {
-        if !self.dirty { return; }
+        // A working agent grows its log between any two listings. What a stop leaves unsaved is only read again.
+        if !self.dirty || self.saved_at.is_some_and(|at| at.elapsed() < SAVE_EVERY) { return; }
         let Some(path) = self.path.clone() else { return };
         self.dirty = false;
+        self.saved_at = Some(std::time::Instant::now());
         let data = SavedStore { version: format!("{STORE_FORMAT}:{}", self.shape), entries: &self.entries };
-        let Ok(data) = serde_json::to_value(data) else { return };
+        // Straight to text: thousands of files as a `Value` tree took a hundred megabytes for a moment.
+        let Ok(data) = serde_json::value::to_raw_value(&data) else { return };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move { let _ = awui_core::state::write_json(&path, &data).await; });
         } else if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -109,14 +139,16 @@ where S: Serialize + Clone + Send + Sync, F: Fn() -> S + Copy + Sync + Send {
     if files.len() < 2 { return files.into_iter().map(|file| fold_lines(store, &file, init, entry)).collect(); }
     let mut lanes: [Vec<(usize, PathBuf)>; 4] = Default::default();
     for (index, file) in files.into_iter().enumerate() { lanes[index % 4].push((index, file)); }
-    let cached = &store.entries;
+    let cached = &*store;
     let mut work = std::thread::scope(|scope| {
         let mut jobs = Vec::new();
         for lane in lanes.into_iter().filter(|lane| !lane.is_empty()) {
             jobs.push(scope.spawn(move || {
                 lane.into_iter().map(|(index, file)| {
+                    let mut entry = entry;
+                    if let Some(state) = cached.unchanged(&file, &mut entry) { return (index, file, None, Some(state)); }
                     let mut worker = FoldStore::<S>::new("lane", "lane");
-                    if let Some(previous) = cached.get(&file) { worker.entries.insert(file.clone(), previous.clone()); }
+                    if let Some(previous) = cached.entries.get(&file) { worker.entries.insert(file.clone(), previous.clone()); }
                     let result = fold_lines(&mut worker, &file, init, entry);
                     let progress = worker.entries.remove(&file);
                     (index, file, progress, result)
@@ -180,24 +212,22 @@ pub fn read_lines_at(file: &Path, offsets: &[u64]) -> std::io::Result<Vec<Option
     Ok(out)
 }
 
+fn mtime_ns(metadata: &std::fs::Metadata) -> i128 {
+    metadata.modified().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128)
+}
+
 /// Fold the whole file on a first or changed-head read; otherwise fold only its suffix.
 /// A complete final object without a newline counts in the result but not in saved progress.
 pub fn fold_lines<S, F>(store: &mut FoldStore<S>, file: &Path, init: F, mut entry: impl FnMut(&mut S, &str)) -> Option<S>
 where S: Serialize + Clone, F: Fn() -> S + Copy {
+    if let Some(state) = store.unchanged(file, &mut entry) { return Some(state); }
     let metadata = match file.metadata() {
         Ok(metadata) => metadata,
         Err(_) => { store.remove(file); return None; }
     };
     let size = metadata.len();
-    let modified = metadata.modified().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128);
+    let modified = mtime_ns(&metadata);
     let previous = store.get_cloned(file);
-    if let Some(previous) = &previous {
-        if previous.size == size && previous.mtime_ns == modified {
-            let mut state = previous.state.clone();
-            push_tail(&mut state, &previous.tail, &mut entry);
-            return Some(state);
-        }
-    }
     let result = (|| {
         let mut handle = open_session(file)?;
         let mut head = vec![0; (HEAD_BYTES as u64).min(size) as usize];
@@ -284,6 +314,8 @@ fn scan_lines(file: &mut std::fs::File, from: u64, mut entry: impl FnMut(&str)) 
         }
         carry.extend_from_slice(&buffer[start..read]);
     }
+    // Kept with the file's progress: without this every session holds a buffer as long as its longest line, pictures and all.
+    carry.shrink_to_fit();
     Ok((end, carry))
 }
 
@@ -336,6 +368,7 @@ mod tests {
         assert_eq!(opened(), vec![a.clone()], "only the appended session was read");
         assert_ne!(cold.iter().map(|row| row.updated_at).max(), changed.iter().map(|row| row.updated_at).max());
         assert_eq!(cache.get(&a).map(|p| p.offset), Some(std::fs::metadata(&a).unwrap().len()));
+        cache.saved_at = None; // as if the half minute between saves had passed
         cache.flush();
         OPENED.lock().unwrap().clear();
         let mut restored = crate::jsonl::FoldStore::new("test", crate::claude_sessions::META_FOLD_SHAPE);
@@ -358,6 +391,27 @@ mod tests {
         std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"\n").unwrap();
         assert_eq!(fold_jsonl_file(&mut cache, &file, || 0_usize, count), Some(2));
         assert_eq!(cache.get(&file).map(|p| p.offset), Some(std::fs::metadata(&file).unwrap().len()));
+        assert!(cache.get(&file).unwrap().tail.capacity() < 64, "a kept file holds no line buffer");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saved_progress_comes_back_byte_for_byte() {
+        let dir = std::env::temp_dir().join(format!("awui-fold-saved-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("log.jsonl");
+        // The head's cut falls inside a two-byte character, and the tail is one.
+        std::fs::write(&file, format!("{{\"ab\":\"{}\"}}\n{{\"b\":\"\u{e9}", "\u{e9}".repeat(400))).unwrap();
+        let count = |state: &mut usize, _: &Value| *state += 1;
+        let mut cache = FoldStore::new("saved", "count");
+        cache.bind(&dir);
+        assert_eq!(fold_jsonl_file(&mut cache, &file, || 0_usize, count), Some(1));
+        cache.flush();
+        let mut again = FoldStore::<usize>::new("saved", "count");
+        again.bind(&dir);
+        let (was, is) = (cache.get(&file).unwrap(), again.get(&file).expect("the saved entry loads"));
+        assert!(std::str::from_utf8(&was.head).is_err(), "the head ends inside a character");
+        assert_eq!((&was.head, &was.tail, was.offset, was.state), (&is.head, &is.tail, is.offset, is.state));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
