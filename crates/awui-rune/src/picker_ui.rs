@@ -45,7 +45,9 @@ pub struct Section {
 #[derive(Debug, Clone)]
 pub struct ModelSource {
     pub harness: String,
-    pub models: Vec<ModelInfo>,
+    /// The chat's parsed catalogue (`model_catalogue.rs`): a shared slice, so reading the source
+    /// on each picker rebuild never re-parses or re-clones the whole list.
+    pub models: std::rc::Rc<[ModelInfo]>,
     pub current: Option<String>,
     pub default_model: Option<String>,
     pub prefs: Option<ModelPrefs>,
@@ -1088,7 +1090,7 @@ pub(crate) fn agent_chip_text(s: &State) -> String {
 /// The model source for an open chat: the session's own config, the device's recents, the server's prefs.
 pub(crate) fn chat_source(s: &State) -> ModelSource {
     let config = s.session.as_ref().and_then(|session| session.value.get("config"));
-    let models = config.and_then(|c| c.get("models")).and_then(|m| serde_json::from_value::<Vec<ModelInfo>>(m.clone()).ok()).unwrap_or_default();
+    let models = s.catalogue.chat(s);
     let current = config.and_then(|c| c.get("model")).and_then(|m| m.as_str()).map(str::to_string);
     let harness = s.session.as_ref().and_then(|session| session.value.get("harnessId")).and_then(|h| h.as_str()).unwrap_or("").to_string();
     let prefs = s.model_prefs.get(&harness).cloned();
@@ -1101,7 +1103,7 @@ pub(crate) fn start_source(s: &State) -> ModelSource {
     let default = s.start.catalog.default_model.as_ref().map(|d| d.model.clone());
     ModelSource {
         harness: s.start.harness.clone(),
-        models: s.start.catalog.models.clone(),
+        models: s.start.catalog.models.clone().into(),
         current: s.start.model.clone(),
         default_model: default,
         prefs: s.start.model_prefs.get(&s.start.harness).cloned(),
@@ -1563,7 +1565,7 @@ mod tests {
     }
 
     fn source(models: Vec<ModelInfo>, prefs: ModelPrefs) -> ModelSource {
-        ModelSource { harness: "fake".into(), models, current: None, default_model: None, prefs: Some(prefs), recents: vec![] }
+        ModelSource { harness: "fake".into(), models: models.into(), current: None, default_model: None, prefs: Some(prefs), recents: vec![] }
     }
 
     #[test]
