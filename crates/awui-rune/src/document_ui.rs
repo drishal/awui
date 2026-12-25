@@ -16,9 +16,10 @@ use crate::{FileOpen, State};
 fn active_heading(doc: &DocumentState) -> Option<usize> {
     let count = doc.headings().len();
     if count == 0 { return None; }
-    let reader = rune::memo::window_layout("document-content-scroll").unwrap_or([0.0; 4]);
-    let segments = (0..count).map(|segment| rune::memo::window_layout_in("document-content-scroll", &format!("document-seg-{segment}")).map_or(f32::MAX, |rect| rect[1]));
-    Some(awui_view::document_reader::active_heading(count, segments, reader[1] + 4.0))
+    let mark = rune::memo::window_layout("document-content-scroll").map_or(0.0, |r| r[1]) + 4.0;
+    // Only the side of the mark each heading is on: its exact place moves every frame of a scroll, and each move would rebuild the window.
+    let below = |segment| rune::memo::window_layout_in_with("document-content-scroll", &format!("document-seg-{segment}"), move |r| r[1] > mark).unwrap_or(true);
+    Some(awui_view::document_reader::active_heading(count, (0..count).map(|segment| if below(segment) { f32::MAX } else { f32::MIN }), mark))
 }
 
 pub struct DocumentState {

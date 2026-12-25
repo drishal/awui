@@ -730,6 +730,8 @@ struct State {
     find_hit: Option<find_exact::Target>,
     /// The transcript is scrolled away from its end: the "Scroll to end" pill shows.
     scrolled_up: bool,
+    /// The reader has left the transcript's very end: the prompt bar shows only then (`transcript_nav::sticky`).
+    off_tail: bool,
     rename: rename_ui::RenameState,
     rename_rx: Option<std::sync::mpsc::Receiver<rename_ui::Reply>>,
     compare: compare_ui::CompareState,
@@ -1144,6 +1146,7 @@ impl State {
             find: find_ui::FindState::default(),
             find_hit: None,
             scrolled_up: false,
+            off_tail: false,
             pending_scroll: None,
             memento_session: None,
             rename: rename_ui::RenameState::default(),
