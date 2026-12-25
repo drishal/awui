@@ -5425,7 +5425,7 @@ fn scene_chat_compacted(s: &mut State, light: bool) {
         "chatId":"chat-notices","sessionId":"fake:chat-notices","harnessId":"fake","status":"idle","title":"Transcript rows",
         "workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"capabilities":{},
         "items":[
-            {"kind":"notice","id":"n-pre","level":"info","text":"Earlier conversation was compacted","at":100},
+            {"kind":"notice","id":"n-pre","level":"info","text":"Earlier conversation was compacted","at":100,"earlier":true},
             {"kind":"tool","id":"t1","name":"read","category":"read","status":"done","args":"{}","paths":["src/cache.ts"],"output":"export const key = 42;","at":1000,"endedAt":1800},
             {"kind":"tool","id":"t2","name":"bash","category":"command","status":"done","args":"{\"command\":\"npm test\"}","paths":[],"summary":"npm test","output":"ok","at":1800,"endedAt":4000},
             {"kind":"assistant","id":"a1","text":"The cache key is fixed and the tests pass.","thinking":"","streaming":false,"at":4000,"endedAt":5000},
@@ -5434,6 +5434,22 @@ fn scene_chat_compacted(s: &mut State, light: bool) {
         ],"pending":[]}"#;
     s.load_record(snapshot);
     s.session = Some(session::Session::recorded("http://127.0.0.1:9", "chat-notices", serde_json::from_str(snapshot).expect("the scene's chat is JSON")));
+}
+
+/// That chat with the sheet its divider opens: the conversation from before the compaction.
+fn scene_chat_earlier(s: &mut State, light: bool) {
+    scene_chat_compacted(s, light);
+    let items = serde_json::json!({"items":[
+        {"kind":"user","id":"hu0","text":"Why does a restart replay stale cache entries?"},
+        {"kind":"tool","id":"t:e1","name":"read","category":"read","status":"done","args":"{}","paths":["src/cache.ts"],"output":"export const key = 41;"},
+        {"kind":"assistant","id":"ha1","text":"The cache key leaves out the deploy id, so `src/cache.ts:12` finds the old entries after a restart."},
+        {"kind":"user","id":"hu2","text":"Fix it and run the tests"},
+        {"kind":"assistant","id":"ha3","text":"I will put the deploy id into the key first."},
+    ]});
+    let mut panel = agent_transcript_ui::earlier_panel("chat-notices", 0.0);
+    panel.loading = false;
+    panel.turns = agent_transcript_ui::turns_of(&items, false, true);
+    s.agent_panel = Some(panel);
 }
 
 /// The notices still (CHAT-01b): a preamble compaction divider, an extension's opened detail
@@ -6229,7 +6245,7 @@ fn scene_subagents(s: &mut State, light: bool, panel: bool) {
             chat_id: "scene-chat".into(), tool_id: "fake-subagents".into(), run_id: "0".into(),
             title: "scout".into(), agent: "scout".into(), model: Some("fake/echo".into()),
             status: awui_view::subagent_words::RunStatus::Done, facts: vec!["1 tool".into(), "2.3k tok".into()],
-            turns: awui_view::fold::fold(&items).turns, error: None, loading: false, fetched_at: 0.0,
+            turns: awui_view::fold::fold(&items).turns, error: None, loading: false, fetched_at: 0.0, earlier: false, truncated: false,
         });
     }
 }
@@ -6426,6 +6442,8 @@ fn main() {
             ("chat-notices", |s| scene_chat_notices(s, false, false)),
             ("chat-compacted", |s| scene_chat_compacted(s, false)),
             ("chat-compacted-light", |s| scene_chat_compacted(s, true)),
+            ("chat-earlier", |s| scene_chat_earlier(s, false)),
+            ("chat-earlier-light", |s| scene_chat_earlier(s, true)),
             ("chat-notices-light", |s| scene_chat_notices(s, true, false)),
             ("chat-notices-top", |s| { scene_chat_notices(s, false, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-compacting", |s| scene_chat_notices(s, false, true)),

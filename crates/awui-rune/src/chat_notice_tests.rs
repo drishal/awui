@@ -74,6 +74,34 @@ fn the_preamble_compaction_is_the_divider_and_never_a_dismissible_row() {
 }
 
 #[test]
+fn a_divider_whose_session_holds_more_opens_it_in_the_sheet() {
+    let mut rt = runtime_with_snapshot(snapshot());
+    settle(&mut rt, 12);
+    assert!(rect(&rt, "compaction-earlier").is_none(), "a compaction with nothing kept behind it offers nothing");
+    let mut kept = snapshot();
+    kept["items"][0]["earlier"] = json!(true);
+    for width in [1280.0, 500.0] {
+        let mut rt = runtime_with_snapshot_at(kept.clone(), width);
+        settle(&mut rt, 12);
+        let (button, divider) = (rect(&rt, "compaction-earlier").expect("the button"), rect(&rt, "compaction-n-pre").expect("the divider"));
+        assert!(button[0] >= divider[0] && button[0] + button[2] <= divider[0] + divider[2] + 0.5, "inside the divider at {width}: {button:?} {divider:?}");
+        rt.click("compaction-earlier");
+        assert!(rt.state.agent_panel.as_ref().is_some_and(|panel| panel.earlier), "pressing it opens the sheet");
+        // The answer has an id the page behind also uses: the sheet's rows are named apart from it.
+        let turns = crate::agent_transcript_ui::turns_of(&json!({"items":[{"id":"u1","kind":"user","text":"before the cut"},{"id":"a1","kind":"assistant","text":"noted"}]}), false, true);
+        assert_ne!(turns[0].id, "u1");
+        rt.update(|s, _| {
+            let panel = s.agent_panel.as_mut().expect("open");
+            (panel.loading, panel.error, panel.turns) = (false, None, turns);
+        });
+        settle(&mut rt, 30);
+        assert!(has_text(&rt, "YOU") && has_text(&rt, "Earlier conversation"), "the prompt is the person's, not a brief");
+        assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|text| text.contains("before the cut"))));
+        assert!(crate::agent_transcript_ui::key(&mut rt.state, &rune::Key::Escape), "Escape closes it");
+    }
+}
+
+#[test]
 fn calls_a_compaction_kept_without_their_prompt_fold_under_the_divider() {
     let mut rt = runtime_with_snapshot(json!({"items":[
         {"id":"n-pre","kind":"notice","level":"info","text":"Earlier conversation was compacted","at":100u64},

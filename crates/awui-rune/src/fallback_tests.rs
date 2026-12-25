@@ -12,7 +12,7 @@ use crate::State;
 fn notice() -> awui_view::model::Notice {
     awui_view::model::Notice {
         id: "fallback:1".into(), level: "info".into(), text: "Usage limit reached".into(), title: None, detail: None, detail_markdown: false, chat_id: None,
-        budget_bot: None, budget_room: None, bring_back: false,
+        budget_bot: None, budget_room: None, bring_back: false, earlier: false,
         fallback: Some(awui_client::FallbackOffer { target: "Claude · acme/sonnet".into(), resets_at: Some(4102444800000) }),
     }
 }

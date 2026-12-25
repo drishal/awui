@@ -161,12 +161,48 @@ export function AgentsCard({ item, renderItem }: { item: ToolItem; renderItem: (
 }
 
 function TranscriptPanel({ toolId, run, renderItem, onClose }: { toolId: string; run: SubagentRun; renderItem: (item: ChatItem) => React.ReactNode; onClose: () => void }) {
+  const live = run.status === "running" || run.status === "pending";
+  return (
+    <TranscriptSheet
+      path={`/tools/${encodeURIComponent(toolId)}/agents/${encodeURIComponent(run.id)}`}
+      label={`Transcript of ${run.id}`}
+      icon={<RunStatus status={run.status} size={15} />}
+      title={namedRun(run.id) ? run.id : run.agent}
+      detail={dotted([namedRun(run.id) && run.agent !== run.id ? run.agent : null, run.model, ...meta(run)])}
+      prompt="Brief"
+      empty={live ? "Nothing recorded yet." : "This run left no transcript."}
+      live={live}
+      renderItem={renderItem}
+      onClose={onClose}
+    />
+  );
+}
+
+interface TranscriptSheetProps {
+  /** Where the items are read, under the chat's own path. */
+  path: string;
+  /** The dialog's accessible name. */
+  label: string;
+  icon: React.ReactNode;
+  title: string;
+  detail: React.ReactNode;
+  /** What stands over each prompt. */
+  prompt: string;
+  empty: string;
+  /** Still being written: read again while it is open. */
+  live?: boolean;
+  renderItem: (item: ChatItem) => React.ReactNode;
+  onClose: () => void;
+}
+
+/** A transcript for reading only, in a sheet at the window's right edge: a run's own, or what came before a compaction. */
+export function TranscriptSheet({ path, label, icon, title, detail, prompt, empty, live = false, renderItem, onClose }: TranscriptSheetProps) {
   const chatId = useContext(ChatIdContext);
   const [items, setItems] = useState<ChatItem[] | null>(null);
+  const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
-  const live = run.status === "running" || run.status === "pending";
 
   useEffect(() => {
     const el = dialog.current;
@@ -180,9 +216,10 @@ function TranscriptPanel({ toolId, run, renderItem, onClose }: { toolId: string;
     let timer: number | undefined;
     const load = async () => {
       try {
-        const res = await api<{ items: ChatItem[] }>(`/api/chats/${encodeURIComponent(chatId)}/tools/${encodeURIComponent(toolId)}/agents/${encodeURIComponent(run.id)}`);
+        const res = await api<{ items: ChatItem[]; truncated?: boolean }>(`/api/chats/${encodeURIComponent(chatId)}${path}`);
         if (!stopped) {
           setItems(res.items);
+          setTruncated(res.truncated === true);
           setError(null);
         }
       } catch (e) {
@@ -195,7 +232,7 @@ function TranscriptPanel({ toolId, run, renderItem, onClose }: { toolId: string;
       stopped = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [chatId, toolId, run.id, live]);
+  }, [chatId, path, live]);
 
   const close = () => {
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return onClose();
@@ -203,13 +240,12 @@ function TranscriptPanel({ toolId, run, renderItem, onClose }: { toolId: string;
     window.setTimeout(onClose, 180);
   };
 
-  const facts = meta(run);
   // At the document root: inside the tool card it would take on the card's type and row styles.
   return createPortal(
     <dialog
       ref={dialog}
       className={`run-panel${closing ? " is-closing" : ""}`}
-      aria-label={`Transcript of ${run.id}`}
+      aria-label={label}
       onCancel={(e) => {
         e.preventDefault();
         close();
@@ -220,12 +256,10 @@ function TranscriptPanel({ toolId, run, renderItem, onClose }: { toolId: string;
     >
       <div className="run-panel-sheet">
         <header className="run-panel-head">
-          <RunStatus status={run.status} size={15} />
+          {icon}
           <div className="run-panel-title">
-            <strong>{namedRun(run.id) ? run.id : run.agent}</strong>
-            <span>
-              {dotted([namedRun(run.id) && run.agent !== run.id ? run.agent : null, run.model, ...facts])}
-            </span>
+            <strong>{title}</strong>
+            <span>{detail}</span>
           </div>
           <button type="button" className="icon-btn" aria-label="Close" onClick={close}>
             <IconX size={15} />
@@ -234,12 +268,14 @@ function TranscriptPanel({ toolId, run, renderItem, onClose }: { toolId: string;
         <div className="run-panel-body">
           {items === null && !error ? <p className="muted">Loading the transcript…</p> : null}
           {error ? <p className="run-error">{error}</p> : null}
-          {items && items.length === 0 ? <p className="muted">{live ? "Nothing recorded yet." : "This run left no transcript."}</p> : null}
+          {items && items.length === 0 ? <p className="muted">{empty}</p> : null}
+          {truncated ? <p className="muted">Only the newest part is shown.</p> : null}
           {items?.map((it) =>
             it.kind === "user" ? (
               <div key={it.id} className="run-panel-brief">
-                <h4>Brief</h4>
+                <h4>{prompt}</h4>
                 <Markdown text={it.text} />
+                {renderItem(it)}
               </div>
             ) : it.kind === "assistant" && it.text ? (
               <div key={it.id} className="run-panel-text">

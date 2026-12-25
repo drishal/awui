@@ -135,6 +135,17 @@
   color: var(--muted-text);
 }
 
+.compaction-earlier {
+  margin-left: auto;
+}
+
+/* On a line of its own it starts where the words above it do. */
+@media (max-width: 559px) {
+  .compaction-earlier {
+    margin-left: 0;
+  }
+}
+
 .compaction-live {
   display: flex;
   align-items: center;

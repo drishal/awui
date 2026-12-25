@@ -914,6 +914,30 @@ test("a chat reopened after a mid-run compaction folds the calls it kept", async
   await expect(page.locator(".process-body").getByRole("button").first()).toBeVisible();
 });
 
+test("a chat reopened at a compaction shows what came before it, apart", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "tool before the cut");
+  await send(page, "/compact");
+  const marker = page.getByTestId("compaction-marker");
+  await expect(marker).toContainText("Compacted conversation");
+  // Its turns are still on the page, so there is nothing to show apart.
+  await expect(marker.getByRole("button")).toHaveCount(0);
+  await sendAndWait(page, "after the cut");
+  await page.getByRole("button", { name: "Chat actions" }).click();
+  await page.getByRole("menuitem", { name: "Close chat" }).click();
+  await page.locator(".session", { hasText: "before the cut" }).click();
+  await expect(marker).toContainText("Earlier conversation compacted");
+  await expect(page.getByTestId("turn").filter({ hasText: "before the cut" })).toHaveCount(0);
+  await marker.getByRole("button", { name: "Show earlier conversation" }).click();
+  const sheet = page.getByRole("dialog", { name: "Earlier conversation" });
+  await expect(sheet).toContainText("tool before the cut");
+  await expect(sheet).toContainText("Echo: tool before the cut");
+  await expect(sheet).not.toContainText("after the cut");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+});
+
 test("a folded run keeps a mid-run compaction visible", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);

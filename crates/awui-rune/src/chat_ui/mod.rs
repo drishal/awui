@@ -91,13 +91,13 @@ pub(crate) fn part(s: &State, t: &Turn, which: transcript_rows::Part) -> El {
 
 /// One folded turn inside a delegated run's transcript sheet (`TranscriptPanel`): the prompt as
 /// the web's Brief box, then the same process card and answer the transcript draws.
-pub(crate) fn panel_turn(s: &State, t: &Turn, i: usize) -> El {
+pub(crate) fn panel_turn(s: &State, t: &Turn, i: usize, prompt_label: &str) -> El {
     let th = &s.theme;
     let mut body = col().key(format!("run-panel-turn-{i}")).w_full().gap(8.0);
     if !t.prompt.is_empty() {
         body = body.child(
             col().key("run-panel-brief").w_full().px(12.0).py(10.0).gap(4.0).radius(12.0).fill(th.surface_2)
-                .child(text("BRIEF").key("run-panel-brief-label").font(theme::label()).color(th.muted))
+                .child(text(prompt_label).key("run-panel-brief-label").font(theme::label()).color(th.muted))
                 .child(crate::ui::markdown_part(s, i, 250, &t.prompt, false, None)),
         );
     }
