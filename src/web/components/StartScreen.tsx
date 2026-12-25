@@ -275,7 +275,9 @@ export function StartScreen({
   };
 
   const submit = async () => {
-    if (busy || voice.view) return;
+    // The held picture still has the sent words, and `inert` lets go of the focus only at the next frame: an Enter
+    // in between would send them again, as a second chat.
+    if (busy || landing || voice.view) return;
     const action = startAction(setup());
     if (action.kind === "pick-folder") {
       onPickFolder();
