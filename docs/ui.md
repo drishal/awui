@@ -763,6 +763,8 @@ keyframes and transitions at the same timestamps (`crates/awui-rune/src/motion_p
 `job_ui.rs`, `context_sweep.rs`, `tests.rs`); each matches within 0.01 px and 0.001 opacity unless listed here. The
 remaining differences, all known:
 
+- **Unfocused window.** Rune draws its window at no more than 60 frames a second while another window has the focus; a
+  browser keeps the display's rate for what still moves.
 - **Pop clip.** The web's `pop-down`/`pop-up` uncovers a menu through a clip that runs 24 px past the box, so its shadow
   shows from the first frame; Rune's clip stops at the box's own edge.
 - **Model panel.** Rune pours the panel out of its chip on the same springs (`picker_pour.rs`) and glides the same
