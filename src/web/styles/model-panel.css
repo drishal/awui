@@ -171,55 +171,68 @@
   font-size: 12px;
 }
 
-/* One row of filters that scrolls sideways and fades at an edge only while there is more past it (side-scroll.ts). A
-   plain mouse turns its wheel over it, or pages it with the two buttons that come while it holds more than fits. */
+/* One row of filters that scrolls sideways. A plain mouse turns its wheel over it, or pages it with the button that lies
+   over an end while there is more past it (side-scroll.ts). */
 .model-filter-bar {
-  display: flex;
+  position: relative;
   flex: none;
   height: 36px;
 }
 
 .model-filters {
-  --fade-back: 0px;
-  --fade-on: 0px;
   position: relative;
   display: flex;
-  flex: 1 1 0;
   gap: 2px;
-  min-width: 0;
+  height: 100%;
   padding: 0 12px 8px;
   overflow-x: auto;
   overscroll-behavior-x: contain;
+  scroll-padding-inline: 48px;
   scrollbar-width: none;
-  mask-image: linear-gradient(to right, transparent, var(--text) var(--fade-back), var(--text) calc(100% - var(--fade-on)), transparent);
 }
 
-.model-filters.is-more-back {
-  --fade-back: 20px;
-}
-
-.model-filters.is-more-on {
-  --fade-on: 20px;
-}
-
-/* The right edge is the search row's own inset, so › stands under refresh, and each button is a filter's height. */
-.model-filter-steps {
+/* An end's button, on the panel's own material: solid under the button, then fading, so filters pass out of sight before
+   they reach it. It centres on the filters' 28px. */
+.model-filter-step {
+  --solid: 28px;
+  position: absolute;
+  z-index: 2;
+  top: 0;
   display: flex;
-  flex: none;
-  padding: 0 8px 8px 4px;
-  animation: settle-in var(--dur-enter) var(--ease-out);
-}
-
-.model-filter-steps > .ghost-icon {
-  width: 28px;
+  align-items: center;
+  width: 48px;
   height: 28px;
-  border-radius: var(--r-control);
+  padding: 0 4px;
+  pointer-events: none;
+  transition: opacity var(--dur-enter) var(--ease-out);
 }
 
-.model-filter-steps > .ghost-icon:disabled {
-  background: transparent;
-  color: var(--muted-text);
-  opacity: 0.4;
+.model-filter-step.is-back {
+  left: 0;
+  background: linear-gradient(to right, var(--dock-face) var(--solid), transparent);
+}
+
+.model-filter-step.is-on {
+  right: 0;
+  justify-content: flex-end;
+  background: linear-gradient(to left, var(--dock-face) var(--solid), transparent);
+}
+
+/* It goes at its end. Unseen, it still takes a press for a moment, so one press too many does not pick the filter that
+   was under it. */
+.model-filter-step.is-gone {
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity var(--dur-hover) var(--ease-out),
+    visibility 0s linear var(--dur-spring);
+}
+
+.model-filter-step > .ghost-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-control);
+  pointer-events: auto;
 }
 
 .model-filter {
@@ -646,8 +659,14 @@
     height: 44px;
   }
 
-  /* A finger swipes the strip. */
-  .model-filter-steps {
+  /* A finger swipes the strip, so an end only fades. */
+  .model-filter-step {
+    --solid: 0px;
+    width: 20px;
+    height: 36px;
+  }
+
+  .model-filter-step > .ghost-icon {
     display: none;
   }
 

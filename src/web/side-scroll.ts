@@ -1,5 +1,5 @@
-// A strip that scrolls sideways with its scrollbar hidden, for a person with a plain mouse: the wheel moves it, and a pair
-// of buttons beside it pages it while it holds more than fits. The model picker's filters use it.
+// A strip that scrolls sideways with its scrollbar hidden, for a person with a plain mouse: the wheel moves it, and a
+// button over each end pages it while there is more that way. The model picker's filters use it.
 import { useLayoutEffect, useState, type RefObject } from "react";
 import { motionOff } from "./morph.js";
 
@@ -13,8 +13,6 @@ export function sideways(e: Pick<WheelEvent, "deltaX" | "deltaY" | "deltaMode" |
 }
 
 export interface SideScroll {
-  /** Holds more than fits, so the buttons are shown. */
-  over: boolean;
   /** There is more before what is shown, and after it. */
   back: boolean;
   on: boolean;
@@ -23,15 +21,13 @@ export interface SideScroll {
 
 /** Drives `strip`; `content` names what is in it (null while it is not on screen), so new content is measured again. */
 export function useSideScroll(strip: RefObject<HTMLElement | null>, content: string | null): SideScroll {
-  const [at, setAt] = useState({ over: false, back: false, on: false });
+  const [at, setAt] = useState({ back: false, on: false });
   useLayoutEffect(() => {
     const el = strip.current;
     if (!el) return;
     const read = () => {
-      // Against the bar, not the strip: the buttons take room from the strip, and must not decide that they are needed.
-      const over = el.scrollWidth > (el.parentElement ?? el).clientWidth + 1;
-      const next = { over, back: over && el.scrollLeft > 1, on: over && el.scrollLeft + el.clientWidth < el.scrollWidth - 1 };
-      setAt((was) => (was.over === next.over && was.back === next.back && was.on === next.on ? was : next));
+      const next = { back: el.scrollLeft > 1, on: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 };
+      setAt((was) => (was.back === next.back && was.on === next.on ? was : next));
     };
     // Where a glide is going: a second notch adds to it rather than to the middle of the first.
     let going: number | null = null;
@@ -47,23 +43,25 @@ export function useSideScroll(strip: RefObject<HTMLElement | null>, content: str
       going = glide ? to : null;
       el.scrollTo({ left: to, behavior: glide ? "smooth" : "auto" });
     };
+    // On the box around it, so the wheel also turns it over the buttons at its ends.
+    const bar = el.parentElement ?? el;
     read();
     const watch = new ResizeObserver(read);
     watch.observe(el);
     el.addEventListener("scroll", read, { passive: true });
     el.addEventListener("scrollend", settle);
-    el.addEventListener("wheel", wheel, { passive: false });
+    bar.addEventListener("wheel", wheel, { passive: false });
     return () => {
       watch.disconnect();
       el.removeEventListener("scroll", read);
       el.removeEventListener("scrollend", settle);
-      el.removeEventListener("wheel", wheel);
+      bar.removeEventListener("wheel", wheel);
     };
   }, [strip, content]);
   const page = (dir: 1 | -1) => {
     const el = strip.current;
-    // Short of a whole width, so the filter cut at the edge is whole on the next page.
-    el?.scrollBy({ left: dir * el.clientWidth * 0.8, behavior: motionOff() ? "auto" : "smooth" });
+    // Half of what shows, so what one end's button covers is whole on the next page.
+    el?.scrollBy({ left: dir * el.clientWidth * 0.5, behavior: motionOff() ? "auto" : "smooth" });
   };
   return { ...at, page };
 }
