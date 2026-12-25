@@ -164,8 +164,7 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
         for child in children { nested = nested.child(child); }
         let inner = if s.composer.then_menu { nested } else { nested.inert() };
         let inner = crate::fold_give::measured(inner, &inner_key);
-        let body = col().key("then-children-body").w_full()
-            .h(crate::fold_give::height(s, RUNNING_HANDOFFS).unwrap_or(if s.composer.then_menu { f32::NAN } else { 0.0 }))
+        let body = crate::fold_give::sized(col(), s.composer.then_menu, crate::fold_give::height(s, RUNNING_HANDOFFS)).key("then-children-body").w_full()
             .fold_glide(crate::fold_give::spring(s, s.composer.then_menu)).clip_rounded(8.0)
             .child(inner);
         wrapper = wrapper.child(body);
