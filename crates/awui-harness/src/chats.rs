@@ -373,6 +373,8 @@ pub struct Chat {
     generation: std::sync::atomic::AtomicU64,
     /// The event pump's abort handle, so a detach stops the old generation.
     pump: Mutex<Option<tokio::task::AbortHandle>>,
+    /// The events the pump reads, for a stop to take the ones already waiting (`drain`). The pump owns them.
+    inbox: Mutex<std::sync::Weak<Mutex<tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>>>>,
     /// The runtime that started the original pump, used by a wake from a non-runtime thread.
     runtime: Option<tokio::runtime::Handle>,
     state: Mutex<State>,
@@ -1243,6 +1245,7 @@ impl Chat {
         if let Some(item) = stopped {
             self.publish(json!({ "type": "item", "item": item }));
         }
+        if settled_here { self.drain(); }
         // A harness can take the stop and never say the run is over: no row spins on an idle chat. A result
         // that still comes is the call's own answer and replaces this.
         self.close_open_rows();
@@ -1711,33 +1714,49 @@ impl Chat {
     }
 
     /// Consume one child's event stream for as long as its generation is current.
-    fn spawn_pump(self: &Arc<Self>, live: Arc<dyn LiveChat>, mut rx: tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>, generation: u64) {
-        let chat = Arc::clone(self);
+    fn spawn_pump(self: &Arc<Self>, live: Arc<dyn LiveChat>, rx: tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>, generation: u64) {
+        let (chat, inbox) = (Arc::clone(self), Arc::new(Mutex::new(rx)));
+        *self.inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(&inbox);
         let task = async move {
-            while let Some(event) = rx.recv().await {
+            while let Some(event) = std::future::poll_fn(|cx| inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).poll_recv(cx)).await {
                 if chat.generation.load(std::sync::atomic::Ordering::SeqCst) != generation { break; }
-                if let HarnessEvent::Delegate { title, brief } = &event {
-                    if let Some(chats) = chat.registry.as_ref().and_then(std::sync::Weak::upgrade)
-                        && let Some(hook) = chats.delegate_hook.get().cloned()
-                    {
-                        let (computer, folder) = title.strip_prefix("delegate computer:").map(|target| {
-                            let (computer, folder) = target.split_once(" folder:").unwrap_or((target, ""));
-                            (Some(computer.split_whitespace().next().unwrap_or("").to_string()), (!folder.is_empty()).then(|| folder.trim().to_string()))
-                        }).unwrap_or((None, None));
-                        let request = DelegateRequest { brief: brief.clone(), title: Some(title.clone()), harness: None, model: None, thinking_level: None, role: None, access: None, isolation: None, write_scope: None, client_request_id: None, completion_group: None, notify: None, now: crate::chats::now_ms(), computer, folder, link_origin: None };
-                        hook(&chat, request);
-                    } else {
-                        chat.apply(HarnessEvent::Notice { level: NoticeLevel::Error, text: "awui orchestration is not wired on this server".into() });
-                    }
-                    continue;
-                }
-                if event == HarnessEvent::Settled && chat.status() == Status::Disposed { continue; }
-                chat.apply(event);
+                chat.hear(event);
             }
             let _ = live;
         };
         let handle = match &self.runtime { Some(runtime) => runtime.spawn(task), None => tokio::spawn(task) };
         if let Ok(mut pump) = self.pump.lock() { if let Some(previous) = pump.replace(handle.abort_handle()) { previous.abort(); } }
+    }
+
+    /// What the child had already said when its run was stopped, taken now: read after the next prompt, a stopped
+    /// reply's last words would open that one's answer.
+    fn drain(&self) {
+        let Some(chat) = self.self_ref.get().and_then(std::sync::Weak::upgrade) else { return };
+        let Some(inbox) = self.inbox.lock().ok().and_then(|inbox| inbox.upgrade()) else { return };
+        let next = || inbox.lock().ok().and_then(|mut inbox| inbox.try_recv().ok());
+        let waiting = inbox.lock().map_or(0, |inbox| inbox.len());
+        for event in std::iter::from_fn(next).take(waiting) { chat.hear(event); }
+    }
+
+    /// One event from the child: a request to delegate goes to the orchestrator, the rest to the transcript.
+    fn hear(self: &Arc<Self>, event: HarnessEvent) {
+        if let HarnessEvent::Delegate { title, brief } = &event {
+            if let Some(chats) = self.registry.as_ref().and_then(std::sync::Weak::upgrade)
+                && let Some(hook) = chats.delegate_hook.get().cloned()
+            {
+                let (computer, folder) = title.strip_prefix("delegate computer:").map(|target| {
+                    let (computer, folder) = target.split_once(" folder:").unwrap_or((target, ""));
+                    (Some(computer.split_whitespace().next().unwrap_or("").to_string()), (!folder.is_empty()).then(|| folder.trim().to_string()))
+                }).unwrap_or((None, None));
+                let request = DelegateRequest { brief: brief.clone(), title: Some(title.clone()), harness: None, model: None, thinking_level: None, role: None, access: None, isolation: None, write_scope: None, client_request_id: None, completion_group: None, notify: None, now: crate::chats::now_ms(), computer, folder, link_origin: None };
+                hook(self, request);
+            } else {
+                self.apply(HarnessEvent::Notice { level: NoticeLevel::Error, text: "awui orchestration is not wired on this server".into() });
+            }
+            return;
+        }
+        if event == HarnessEvent::Settled && self.status() == Status::Disposed { return; }
+        self.apply(event);
     }
 
     /// When this chat last had activity or a reader, in milliseconds.
@@ -4158,6 +4177,7 @@ impl Chats {
             idle_since: std::sync::atomic::AtomicI64::new(now_ms()),
             generation: std::sync::atomic::AtomicU64::new(0),
             pump: Mutex::new(None),
+            inbox: Mutex::default(),
             runtime: tokio::runtime::Handle::try_current().ok(),
             state: Mutex::new(State {
                 status: if options.deferred { Status::Starting } else { Status::Idle },
@@ -4729,6 +4749,30 @@ mod tests {
         assert_eq!(chat.title(), "the first question");
         adapter.say(HarnessEvent::Settled);
         soon(|| chat.status() == Status::Idle).await;
+    }
+
+    #[tokio::test]
+    async fn a_stopped_replys_last_words_never_open_the_next_answer() {
+        let adapter = Replaying::new();
+        let chat = adapter.reopen(Vec::new());
+        adapter.say(HarnessEvent::Ready);
+        soon(|| chat.status() == Status::Idle).await;
+        let text = |delta: &str| HarnessEvent::AssistantDelta { field: crate::types::DeltaField::Text, delta: delta.into() };
+        chat.send("first");
+        adapter.say(HarnessEvent::AssistantStart { model: None });
+        adapter.say(text("one "));
+        soon(|| chat.items().iter().any(|item| item["text"] == "one ")).await;
+        // Nothing is awaited from here on, so the pump has read none of these when the next prompt goes out.
+        adapter.say(text("stale "));
+        adapter.say(text("words "));
+        chat.abort();
+        chat.send("second");
+        adapter.say(HarnessEvent::AssistantStart { model: None });
+        adapter.say(text("two"));
+        adapter.say(HarnessEvent::Settled);
+        soon(|| chat.status() == Status::Idle).await;
+        let said: Vec<String> = chat.items().iter().filter(|item| item["kind"] == "assistant").filter_map(|item| item["text"].as_str().map(str::to_string)).collect();
+        assert_eq!(said, ["one ", "two"]);
     }
 
     #[tokio::test]
