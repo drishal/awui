@@ -494,6 +494,10 @@ impl AppState {
             let name = state.adapter_for(harness_id).map(|adapter| adapter.display_name().to_string()).unwrap_or_else(|| harness_id.to_string());
             state.limits().report(&awui_harness::registry::own_limits(account, harness_id, &name));
         } }));
+        self.chats().set_chain_hook(Arc::new({ let inner = Arc::downgrade(&opposite); move |chat| {
+            let Some(inner) = inner.upgrade() else { return };
+            tokio::spawn(advance_chain(AppState { inner }, chat.clone()));
+        } }));
         self.chats().set_settled_hook(Arc::new({ let inner = Arc::downgrade(&opposite); move |chat| {
             let Some(inner) = inner.upgrade() else { return };
             tokio::spawn(crate::fallbacks::recover(AppState { inner }, chat.clone()));
@@ -4855,7 +4859,30 @@ async fn git_write_route(state: AppState, chat_id: String, req: Request, write: 
     }
 }
 
-/// `PUT /api/chats/{id}/chain { steps, resume }`: prompts that run after this run settles.
+/// The most steps a chat's chain holds (protocol.ts's `MAX_CHAIN_STEPS`).
+const MAX_CHAIN_STEPS: usize = 10;
+
+/// Run a chat's next queued step. Its harness's limits are read first; only a report that could be read changes them.
+async fn advance_chain(state: AppState, chat: Arc<Chat>) {
+    let view = state.limits().get_rest(state.adapters().into()).await;
+    let source = target_display(&state, &chat.harness_id);
+    if !view.errors.iter().any(|error| error.starts_with(&source)) {
+        chat.set_limited(view.accounts.iter().filter(|account| account["limited"] == true && account["source"] == *source).filter_map(|account| account["id"].as_str().map(str::to_string)).collect());
+    }
+    let Some((step, rest)) = chat.run_chain() else { return };
+    let failed = |reason: &str| chat.chain_failed(std::iter::once(step.clone()).chain(rest.iter().cloned()).collect(), &format!("Could not hand off: {reason}"));
+    let Some(_claim) = chat.claim_handoff(true) else { return failed("This chat is being handed off") };
+    let response = perform_handoff(&state, &chat, &step, None).await;
+    let moved = response.status().is_success();
+    let body: Value = axum::body::to_bytes(response.into_body(), usize::MAX).await.ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    match body["chatId"].as_str().filter(|_| moved).and_then(|id| state.chats().get(id)) {
+        Some(fresh) if rest.is_empty() => drop(fresh),
+        Some(fresh) => fresh.set_chain(rest, true),
+        None => failed(body["error"].as_str().unwrap_or("the other harness did not open")),
+    }
+}
+
+/// `PUT /api/chats/{id}/chain { steps, resume }`: prompts and handoffs that run after this run settles.
 async fn set_chain(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;
@@ -4864,24 +4891,42 @@ async fn set_chain(State(state): State<AppState>, axum::extract::Path(id): axum:
         Ok(chat) => chat,
         Err(response) => return response,
     };
-    let body = match object_body(req, 64 * 1024).await {
+    let body = match object_body(req, 8 * 1024 * 1024).await {
         Ok(body) => body,
         Err(response) => return response,
     };
-    let Some(steps) = body.get("steps").and_then(Value::as_array) else {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "steps: must be a list", None);
-    };
-    if steps.len() > 20 {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "steps: at most 20", None);
-    }
+    let invalid = |why: &str| error_response(StatusCode::BAD_REQUEST, "invalid_request", why, None);
+    let Some(steps) = body.get("steps").and_then(Value::as_array) else { return invalid("steps: must be a list") };
+    if steps.len() > MAX_CHAIN_STEPS { return invalid("steps: at most 10") }
+    let long = |text: &str| text.encode_utf16().count() > awui_harness::handoff::MAX_MESSAGE_CHARS;
+    let mut checked = Vec::with_capacity(steps.len());
     for step in steps {
-        if step.get("prompt").and_then(Value::as_str).is_some_and(|prompt| prompt.chars().count() > 100_000) {
-            return error_response(StatusCode::BAD_REQUEST, "invalid_request", "a step's prompt is too long", None);
-        }
+        let mut step = match step["kind"].as_str() {
+            Some("send") => {
+                let Some(text) = step["text"].as_str().map(str::trim).filter(|text| !text.is_empty() && !long(text)) else { return invalid("steps: a message is empty or too long") };
+                json!({ "kind": "send", "text": text })
+            }
+            Some("handoff") => {
+                let Some(harness) = step["harness"].as_str() else { return invalid("steps: a handoff names a harness") };
+                let mut step_out = json!({ "kind": "handoff", "harness": harness });
+                match &step["prompt"] {
+                    Value::Null => {}
+                    Value::String(prompt) if !long(prompt) => step_out["prompt"] = json!(prompt),
+                    _ => return invalid("steps: a handoff's message is too long"),
+                }
+                if state.adapter_for(harness).is_none() { return error_response(StatusCode::NOT_FOUND, "unknown_harness", "That harness is not available here", None); }
+                if harness == chat.harness_id { return error_response(StatusCode::BAD_REQUEST, "same_harness", "A handoff goes to another harness", None); }
+                step_out
+            }
+            _ => return invalid("steps: kind must be send or handoff"),
+        };
+        step["id"] = json!(awui_harness::chats::uuid_v4());
+        checked.push(step);
     }
-    let resume = body.get("resume").and_then(Value::as_bool) == Some(true);
-    chat.set_chain(steps.clone(), resume);
-    Json(json!({ "ok": true })).into_response()
+    if chat.side_id().is_some() { return error_response(StatusCode::CONFLICT, "side_chat_action", "Not available in a side chat.", None); }
+    chat.set_chain(checked, body.get("resume").and_then(Value::as_bool) == Some(true));
+    let (chain, paused) = chat.chain();
+    Json(json!({ "chain": chain, "paused": paused })).into_response()
 }
 
 async fn github_push(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
