@@ -472,10 +472,6 @@ pub fn body_medium_13() -> TextStyle {
 pub fn pill_label() -> TextStyle {
     TextStyle::new(13.0, 500.0).lh(19.5)
 }
-/// The joined pill's model or level trigger (the web's `.composer-pill-settings .pill-trigger`): 12.5 at 500.
-pub fn pill_small_label() -> TextStyle {
-    TextStyle::new(12.5, 500.0).lh(18.75)
-}
 /// A mono target in a call row (`.tool-target`: 12.5 at 550) and the quieter mono of what was only looked at.
 pub fn mono_target() -> TextStyle {
     TextStyle::new(12.5, 550.0).lh(18.0).mono()

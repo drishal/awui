@@ -1077,15 +1077,16 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
 
     // The row never overflows: as the chat column narrows, what gives way is chosen by how much it says, not by where it sits.
     // Tier 0 shows everything; 1 drops the two extra attach buttons; 2 keeps the branch as a mark with no words, shows the
-    // permission as its shield alone and drops the context figure; 3 drops the branch and the agent chip's words; 4 drops the
-    // attach button and moves permission and Send onto their own row. The model ellipsises to a floor and the effort keeps its
+    // permission as its shield alone and drops the context figure; 3 drops the branch and the agent chip's words; 4 moves
+    // attach, permission and Send onto their own row. The model ellipsises to a floor and the effort keeps its
     // word at every tier (the web's folded phone chip keeps the model sentence too), so the chips and Send never go.
     let tier = tier_for(ui::chat_width());
     let narrow = tier >= 4;
-    let mut bar = row().key("composer-bar").w_full().h(40.0).gap(2.0).center_y();
-    if tier <= 3 {
-        bar = bar.child(ui::icon_button("attach", icons::IMAGE, "Attach images", t.muted, t).on_press(|_s: &mut State, tx: &mut rune::Tx| crate::composer_images::pick_images(tx)));
-    }
+    let mut bar = row().key("composer-bar").w_full().h(40.0).gap(6.0).center_y();
+    // 6 px into the card's gutter, so its glyph stands on the draft's left edge.
+    let attach = ui::composer_tool("attach", icons::IMAGE, "Attach images", t.muted, t, 32.0).ml(-6.0).on_press(|_s: &mut State, tx: &mut rune::Tx| crate::composer_images::pick_images(tx));
+    let mut attach = Some(attach);
+    if !narrow { bar = bar.child(attach.take().expect("attach is placed once")); }
     // The voice button sits after Attach and before Stash, as the web's composer-bar does; it is
     // absent when no provider is configured (`s.voice.mode` is None).
     if let Some(voice) = crate::voice_ui::composer_button(s) {
@@ -1098,7 +1099,6 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     if tier == 0 || !s.prefs.stashed().is_empty() {
         bar = bar.child(crate::stash_ui::button(s));
     }
-    if !narrow { bar = bar.child(el().w(8.0)); }
     bar = bar.child(composer_pickers(s, tier));
     // One running send, its alternatives, and Stop. The mode above the row is the actual action.
     if s.working {
@@ -1112,10 +1112,9 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
             .role("button")
             .label("More send actions")
             .focusable(true)
-            .h(32.0)
-            .px(8.0)
-            .radius(8.0)
-            .center_y()
+            .size(32.0, 32.0)
+            .radius(16.0)
+            .center()
             .border(1.0, t.hairline_strong())
             .hover(t.hover())
             .expanded(s.composer.send_menu)
@@ -1124,23 +1123,24 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
             .focus_selected(s.composer.send_menu)
             .child(icon("send-more-chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
     }
+    // The actual action and its caret, 4 px apart: one pair, well clear of Stop.
+    let sending = |s: &State, narrow| row().key("running-send").gap(4.0).min_w(0.0).center_y().child(running_send_action(s, narrow)).child(send_more(s));
     let permission = permission_supported(s);
     let controls = if narrow {
-        // The phone's second row: permission, the run's actual action and caret, then Stop last.
-        bar = bar.child(el().grow(1.0).min_w(0.0));
-        let mut actions = row().key("composer-actions-narrow").w_full().h(40.0).gap(6.0).center_y();
-        if permission { actions = actions.child(permission_pill(s, false)); }
+        // The phone's second row: attach, permission (its shield alone while a run needs the room), the run's
+        // actual action and caret, then Stop last. The first row is the capsule's, out to Send's right edge.
+        let mut actions = row().key("composer-actions-narrow").w_full().h(40.0).gap(6.0).center_y().children(attach);
+        if permission { actions = actions.child(permission_pill(s, s.working)); }
         if s.working {
-            actions = actions.child(running_send_action(s, true));
-            actions = actions.child(send_more(s));
+            actions = actions.child(sending(s, true));
         }
         actions = actions.child(el().grow(1.0).min_w(0.0)).child(send_button(s));
         col().key("composer-controls").w_full().gap(4.0).child(bar).child(actions)
     } else {
-        if permission { bar = bar.child(el().w(2.0)).child(permission_pill(s, tier >= 2)); }
+        if permission { bar = bar.child(permission_pill(s, tier >= 2)); }
         if tier <= 2 {
             if let Some(chip) = branch_chip(s, tier >= 2) {
-                bar = bar.child(el().w(6.0)).child(chip);
+                bar = bar.child(chip);
             }
         }
         bar = bar.child(el().grow(1.0).min_w(0.0));
@@ -1148,12 +1148,8 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
             if let Some(context) = context_figure(s) { bar = bar.child(context); }
         }
         if s.working {
-            bar = bar.child(el().w(10.0));
-            bar = bar.child(running_send_action(s, false));
-            bar = bar.child(send_more(s));
-            bar = bar.child(el().w(8.0));
-        } else {
-            bar = bar.child(el().w(10.0));
+            // 12 px before Stop: the row's 6 px on either side of nothing.
+            bar = bar.child(sending(s, false)).child(el().w(0.0));
         }
         bar.child(send_button(s))
     };
@@ -1248,22 +1244,22 @@ fn branch_chip(s: &State, mark_only: bool) -> Option<El> {
         .label(format!("Branch {name}"))
         .focusable(true)
         .h(32.0)
-        .px(10.0)
+        .px(12.0)
         .gap(6.0)
-        .radius(8.0)
+        .radius(CAPSULE_R)
         .center_y()
         .fill(t.hover())
         .hover(t.active())
         .on_press(|s: &mut State| s.open_github())
         .child(icon("branch", icons::FORK, 14.0, t.muted));
     if !mark_only {
-        r = r.child(text(shown).font(theme::pill_label()).color(t.text).truncate().min_w(0.0));
+        r = r.child(text(shown).font(theme::pill_label()).color(t.text_2).truncate().min_w(0.0));
         if ahead > 0 {
             r = r.child(text(format!("↑{ahead}")).font(theme::label()).color(t.muted));
         }
     }
     r = r.press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP);
-    Some(crate::ripple::on(r, "branch-chip", 8.0, t.text, 0.12))
+    Some(crate::ripple::on(r, "branch-chip", CAPSULE_R, t.text, 0.12))
 }
 
 /// The model's word never ellipsises below this (about five characters and the "…" at the chip's
@@ -1271,6 +1267,14 @@ fn branch_chip(s: &State, mark_only: bool) -> Option<El> {
 /// also guards (its box shrinks, then the chip, never to nothing).
 const MODEL_MIN_W: f32 = 52.0;
 
+/// The composer row's one shape (composer.css's capsules): 32 px high, fully round, 12 px inside the round ends and
+/// 8 px either side of a rule between segments.
+pub(crate) const CAPSULE_R: f32 = 16.0;
+
+/// The 1 x 14 px rule at a joined segment's leading edge. Drawn over the segment, so the whole 32 px stays its target.
+pub(crate) fn segment_rule(t: &Theme, phone: bool) -> El {
+    el().key("segment-rule").absolute(0.0, if phone { 15.0 } else { 9.0 }).size(1.0, 14.0).fill(t.hairline_strong())
+}
 
 /// The primary-agent trigger ahead of the composer pill (the web's `.agent-trigger`): a quiet trigger
 /// with no face of its own. Narrow tiers spend its words first, keeping its mark and chevron.
@@ -1285,9 +1289,9 @@ fn agent_chip(s: &State, tier: u8) -> El {
         .expanded(open)
         .h(32.0)
         .pl(12.0)
-        .pr(10.0)
+        .pr(12.0)
         .gap(6.0)
-        .radius(8.0)
+        .radius(CAPSULE_R)
         .shrink().min_w(0.0)
         .max_w(230.0)
         .center_y()
@@ -1296,7 +1300,7 @@ fn agent_chip(s: &State, tier: u8) -> El {
         .on_press(|s: &mut State| {
             if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent) { crate::picker_ui::close(s); } else { s.open_agent_picker(); }
         })
-        .child(icon("lead", icons::SPARK, 14.0, t.accent));
+        .child(icon("lead", icons::SPARK, 16.0, t.muted));
     if tier < 3 {
         chip = chip.child(text(crate::picker_ui::agent_chip_text(s).as_str()).font(theme::pill_label()).color(t.text_2).truncate().min_w(0.0).max_w(150.0));
     }
@@ -1315,8 +1319,8 @@ fn harness_display_name(s: &State, id: &str) -> String {
 }
 
 /// The harness chip that leads the chat's split pill (ComposerControls' HandoffChip): the chat harness's
-/// mark and name, opening the handoff target chooser. It keeps the pill's left outer corners and the
-/// hue wash on hover; a disposed chat or one with no other harness dims it.
+/// mark and name, opening the handoff target chooser. The mark alone carries the harness's hue; a disposed
+/// chat or one with no other harness dims it.
 fn handoff_chip(s: &State) -> El {
     let t = &s.theme;
     let own = s.session.as_ref().and_then(|session| session.value["harnessId"].as_str()).unwrap_or("");
@@ -1338,19 +1342,18 @@ fn handoff_chip(s: &State) -> El {
         .focusable(enabled)
         .disabled(!enabled)
         .h(32.0)
-        .pl(10.0)
+        .pl(12.0)
         .pr(8.0)
-        .gap(7.0)
+        .gap(6.0)
         .shrink().min_w(32.0)
         .max_w(180.0)
         .center_y()
-        .fill(t.hover())
-        .hover(theme::srgb_mix(t.active(), hue, 0.17))
+        .hover(t.active())
         .on_press(|s: &mut State| { s.close_pops(); s.open_handoff_menu(); })
         .child(mark)
-        .child(text(name).font(theme::pill_label()).color(t.text).truncate().min_w(0.0))
+        .child(text(name).font(theme::pill_label()).color(t.text_2).truncate().min_w(0.0))
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
-    if !enabled { chip = chip.opacity(0.45); }
+    if !enabled { chip = chip.opacity(0.6); }
     chip
 }
 
@@ -1366,7 +1369,7 @@ fn composer_pickers(s: &State, tier: u8) -> El {
         Some(session) => session.value["capabilities"]["supportsAgentSelection"].as_bool().unwrap_or(false),
         None => s.harnesses.iter().find(|harness| harness.id == s.start.harness).is_some_and(|harness| harness.capabilities.supports_agent_selection) && !s.start.catalog.agents.is_empty(),
     };
-    let inner = rune::memo::layout_with("composer-card", |r| (r[2] - 32.0).max(160.0)).unwrap_or(928.0);
+    let inner = rune::memo::layout_with("composer-card", |r| (r[2] - 28.0).max(160.0)).unwrap_or(928.0);
     let mut row = row().key("composer-pickers").gap(6.0).min_w(0.0).max_w(inner).shrink().center_y();
     if roles { row = row.child(agent_chip(s, tier)); }
     row.child(chip_group(s))
@@ -1374,15 +1377,15 @@ fn composer_pickers(s: &State, tier: u8) -> El {
 
 /// The joined chat pill (`.composer-pill` / `.chip-group`): the harness chip leads, then model and
 /// effort on the shared face with one height (32 px) and no fill of their own, each with its own
-/// chevron. The wrapper clips the outer corners; the seams stay square.
+/// chevron. The wrapper has the face and clips the outer corners; a short rule stands at each seam.
 fn chip_group(s: &State) -> El {
     let t = &s.theme;
     let model_open = s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model);
     let effort_title = awui_view::model_label::level_title(&s.effort_label());
-    let inner = rune::memo::layout_with("composer-card", |r| (r[2] - 32.0).max(160.0)).unwrap_or(928.0);
-    let mut group = row().key("chip-group").h(32.0).min_w(0.0).shrink().max_w(inner).radius(8.0).clip_rounded(8.0);
+    let inner = rune::memo::layout_with("composer-card", |r| (r[2] - 28.0).max(160.0)).unwrap_or(928.0);
+    let mut group = row().key("chip-group").h(32.0).min_w(0.0).shrink().max_w(inner).radius(CAPSULE_R).clip_rounded(CAPSULE_R).fill(t.hover());
     group = group.child(handoff_chip(s));
-    let label = text(s.model.as_str()).font(theme::pill_small_label()).color(if model_open { t.text } else { t.text_2 }).min_w(MODEL_MIN_W).truncate().max_w(170.0);
+    let label = text(s.model.as_str()).font(theme::pill_label()).color(if model_open { t.text } else { t.text_2 }).min_w(MODEL_MIN_W).truncate().max_w(240.0);
     let label = match s.session.as_ref().and_then(|session| session.value["config"]["model"].as_str()) {
         Some(key) => label.key(format!("model-label-{key}")).transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT).matched(format!("choice-model-{key}")).matched_motion(theme::SPRING_ANIM),
         None => label,
@@ -1394,8 +1397,7 @@ fn chip_group(s: &State) -> El {
         .focusable(true)
         .expanded(model_open)
         .h(32.0)
-        .pl(10.0)
-        .pr(8.0)
+        .px(8.0)
         .gap(6.0)
         .shrink_by(20.0)
         .min_w(MODEL_MIN_W + 36.0)
@@ -1415,6 +1417,7 @@ fn chip_group(s: &State) -> El {
         })
         .press_scale(theme::PILL_PRESS)
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
+        .child(segment_rule(t, false))
         .child(label)
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if model_open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     let model = crate::ripple::on(model, "model-chip", 0.0, t.text, 0.16);
@@ -1426,7 +1429,7 @@ fn chip_group(s: &State) -> El {
         .expanded(s.effort_open)
         .h(32.0)
         .pl(8.0)
-        .pr(8.0)
+        .pr(12.0)
         .gap(6.0)
         .min_w(0.0)
         .center_y()
@@ -1435,13 +1438,14 @@ fn chip_group(s: &State) -> El {
         .on_press(|s: &mut State| s.pop(1))
         .press_scale(theme::PILL_PRESS)
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
+        .child(segment_rule(t, false))
         .child({
-            let label = text(effort_title).font(theme::pill_small_label()).color(t.text);
+            let label = text(effort_title).font(theme::pill_label()).color(if s.effort_open { t.text } else { t.text_2 });
             if s.effort_open { label } else { s.effort_motion(label) }
         })
         .child(icon("effort-chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if s.effort_open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     let effort = crate::ripple::on(effort, "effort-chip", 0.0, t.text, 0.16);
-    let settings = row().key("chip-group-settings").h(32.0).min_w(0.0).shrink_by(20.0).fill(t.hover()).child(model).child(effort);
+    let settings = row().key("chip-group-settings").h(32.0).min_w(0.0).shrink_by(20.0).child(model).child(effort);
     group.child(settings)
 }
 
@@ -1484,9 +1488,9 @@ fn permission_pill(s: &State, compact: bool) -> El {
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .h(32.0)
         .pl(12.0)
-        .pr(10.0)
+        .pr(12.0)
         .gap(6.0)
-        .radius(8.0)
+        .radius(CAPSULE_R)
         .center_y()
         .fill(if caution { t.warn.alpha(0.16) } else if open { t.active() } else { t.hover() })
         .hover(if caution { t.warn.alpha(0.16) } else { t.active() })
@@ -1494,7 +1498,7 @@ fn permission_pill(s: &State, compact: bool) -> El {
         .child(if compact { el() } else { text(s.permission.clone()).font(theme::pill_label()).color(if caution { t.text } else { t.text_2 }).truncate().min_w(0.0) })
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     if caution { chip = chip.border(1.0, t.warn.alpha(0.40)); }
-    crate::ripple::on(chip, "permission-chip", 8.0, t.text, 0.16)
+    crate::ripple::on(chip, "permission-chip", CAPSULE_R, t.text, 0.16)
 }
 
 /// A composer action: outlined by default; optionally interrupted by a capability's disabled state.
@@ -1510,9 +1514,10 @@ fn running_send_action(s: &State, narrow: bool) -> El {
         .label(label)
         .focusable(true)
         .h(32.0)
-        .px(12.0)
+        .pl(11.0)
+        .pr(14.0)
         .gap(6.0)
-        .radius(8.0)
+        .radius(CAPSULE_R)
         .center_y()
         .min_w(0.0)
         // Reserve the phone row's Stop, More and gaps. The Queue label truncates
@@ -1522,7 +1527,7 @@ fn running_send_action(s: &State, narrow: bool) -> El {
         .hover(t.accent_hover)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| s.send_mode(mode, tx))
         .child(icon("running-send-arrow", icons::ARROW_UP, 14.0, t.accent_fg))
-        .child(text(label).key("running-send-label").font(theme::label()).color(t.accent_fg).truncate().min_w(0.0))
+        .child(text(label).key("running-send-label").font(TextStyle { weight: 600.0, ..theme::pill_label() }).color(t.accent_fg).truncate().min_w(0.0))
 }
 
 /// The context figure: a small ring that fills, and its share beside it.
@@ -1534,10 +1539,11 @@ fn context_figure(s: &State) -> Option<El> {
         .label(data.label())
         .expanded(s.context_details_open)
         .focusable(true)
-        .gap(7.0)
+        .gap(6.0)
         .center_y()
-        .h(36.0)
-        .radius(8.0)
+        .h(32.0)
+        .px(6.0)
+        .radius(CAPSULE_R)
         .hover(s.theme.active())
         .motion(theme::PRESS)
         .on_press(crate::open_context_details_from_composer)
@@ -1708,10 +1714,12 @@ mod tests {
         // The second row exists and carries permission and Send; the first row carries the group.
         let (bar, actions) = (rect("composer-bar"), rect("composer-actions-narrow"));
         assert!(actions[1] > bar[1], "the second row sits below the first: {:?} then {:?}", bar, actions);
-        let (perm, window) = (rect("permission-chip"), 390.0);
+        let (attach, window) = (rect("attach"), 390.0);
+        assert!(attach[1] > bar[1] && attach[0] + attach[2] <= rect("permission-chip")[0], "attach leads the action row: {attach:?}");
+        let perm = rect("permission-chip");
         assert!(perm[0] >= 0.0 && perm[0] + perm[2] <= window && send[0] + send[2] <= window, "controls leave the 390 px window");
         // Nothing relies on a hidden or clipped fallback: every fixed control is visible.
-        for key in ["agent-chip", "model-chip", "effort-chip", "composer-send"] {
+        for key in ["agent-chip", "model-chip", "effort-chip", "attach", "composer-send"] {
             let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is missing"));
             assert!(e.opacity > 0.0 && !e.inert && !e.exiting, "{key} is not visible: opacity {}, inert {}, exiting {}", e.opacity, e.inert, e.exiting);
         }

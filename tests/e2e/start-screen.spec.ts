@@ -73,7 +73,8 @@ test("the start screen picks the model the chat starts on", async ({ page }) => 
   await signInAndOpen(page);
   // The chip reads its list from the harness for this folder; until a pick it names the harness's own default.
   const picker = page.locator(".start-screen").getByTestId("model-picker");
-  await expect(picker).toHaveAccessibleName("Model: Fake Echo · Low");
+  await expect(picker).toHaveAccessibleName("Model: Fake Echo");
+  await expect(page.locator(".start-screen").getByTestId("thinking-picker")).toHaveAccessibleName("Thinking: low");
   await picker.click();
   const dialog = page.getByRole("dialog", { name: "Choose a model" });
   await dialog.getByRole("combobox", { name: "Search models" }).fill("slow");
@@ -88,14 +89,12 @@ test("the start screen picks the model the chat starts on", async ({ page }) => 
 
 test("the start screen's thinking level carries into the chat", async ({ page }) => {
   await signInAndOpen(page);
-  // The model chip's footer offers the harness's thinking levels before any chat exists, as the effort slider whose
-  // first stop is the model's own default.
-  await page.locator(".start-screen").getByTestId("model-picker").click();
-  const dialog = page.getByRole("dialog", { name: "Choose a model" });
-  const thinking = dialog.getByRole("group", { name: "Thinking level" });
-  const level = thinking.getByRole("slider", { name: "Thinking" });
-  await expect(level).toBeVisible();
-  await expect(level).toHaveAttribute("aria-valuetext", "Model default");
+  // The level has its own chip beside the model's, as in a chat, and it names the harness's own default until one is picked.
+  const start = page.locator(".start-screen");
+  const chip = start.getByTestId("thinking-picker");
+  const level = page.getByRole("slider", { name: "Thinking" });
+  await expect(chip).toBeVisible();
+  await expect(start.getByTestId("model-picker")).toHaveAccessibleName(/^Model: Fake Echo$/);
   // Walk the stops from the start to a word (the keyboard's Home, then one stop at a time).
   const stopAt = async (word: string) => {
     await level.focus();
@@ -103,24 +102,35 @@ test("the start screen's thinking level carries into the chat", async ({ page })
     for (let i = 0; i < 8 && (await level.getAttribute("aria-valuetext")) !== word; i++) await level.press("ArrowRight");
     await expect(level).toHaveAttribute("aria-valuetext", word);
   };
+  const pickModel = async (query: string, name: RegExp) => {
+    await page.keyboard.press("Escape");
+    await start.getByTestId("model-picker").click();
+    const dialog = page.getByRole("dialog", { name: "Choose a model" });
+    await expect(dialog.getByRole("slider")).toHaveCount(0);
+    await dialog.getByRole("combobox", { name: "Search models" }).fill(query);
+    await dialog.getByRole("option", { name }).click();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  };
+  await chip.click();
+  await expect(level).toHaveAttribute("aria-valuetext", "Model default");
   await stopAt("High");
-  // The chip says the level picked here, not the harness's default one (it settles a moment after the last key).
-  await expect(page.locator(".start-screen").getByTestId("model-picker")).toHaveAccessibleName("Model: Fake Echo · High");
-  // The footer offers the chosen model's own levels, and a model that does not take the picked one drops it,
+  await expect(chip).toHaveAccessibleName("Thinking: high");
+  // The chip offers the chosen model's own levels, and a model that does not take the picked one drops it,
   // rather than starting a chat the harness refuses.
-  await dialog.getByRole("combobox", { name: "Search models" }).fill("gpt-5.5");
-  await dialog.getByRole("option", { name: /^GPT-5\.5\b(?! Mini)/ }).click();
+  await pickModel("gpt-5.5", /^GPT-5\.5\b(?! Mini)/);
+  await chip.click();
   await stopAt("Extra high");
-  // A step settles a moment after the last key; wait for it to land before switching models, or the switch comes first.
-  await expect(page.locator(".start-screen").getByTestId("model-picker")).toHaveAccessibleName(/Extra high/);
-  await dialog.getByRole("combobox", { name: "Search models" }).fill("glm");
-  await dialog.getByRole("option", { name: /GLM-5\.3-Flash/ }).click();
-  // The other model has no such stop: its slider is a new one, back on "Model default".
+  await expect(chip).toContainText("Extra high");
+  await pickModel("glm", /GLM-5\.3-Flash/);
+  await expect(chip).toContainText("Default");
+  await chip.click();
   await expect(level).toHaveAttribute("aria-valuetext", "Model default");
   await level.focus();
   await level.press("End");
   await expect(level).not.toHaveAttribute("aria-valuetext", "Extra high");
   await stopAt("High");
+  await expect(chip).toHaveAccessibleName("Thinking: high");
   await page.keyboard.press("Escape");
   await page.getByRole("textbox", { name: box }).fill("think hard");
   await page.keyboard.press("Enter");
@@ -269,6 +279,7 @@ test("the agent, model, permission and folder menus open above their chips on on
   const chips = [
     ["Agent for this chat", ".harness-menu:not(.permission-menu)"],
     ["Model", ".model-pop"],
+    ["Thinking", ".effort-pop"],
     ["Permissions: Ask first", ".permission-menu"],
     ["Folder: alpha", ".folder-menu"],
   ] as const;

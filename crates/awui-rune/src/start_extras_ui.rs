@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use rune::{Anim, Color, Drag, El, Phase, Shape, el};
-use crate::{State, theme, ui::{icon_button, icons}};
+use crate::{State, theme, ui::icons};
 use crate::theme::Theme;
 
 /// The web's fallback glyph for a harness with no mark (`HarnessMark.tsx`'s SVG, viewBox 24x18):
@@ -47,13 +47,13 @@ pub fn attach_button(s: &State) -> El {
     let at_cap = s.composer.images.len() >= crate::composer_send::MAX_IMAGES;
     let disabled = at_cap || s.start.busy;
     let glyph = if phone { icons::PLUS } else { icons::IMAGE };
-    let button = icon_button("start-attach", glyph, "Attach images", t.muted, t)
+    let button = crate::ui::composer_tool("start-attach", glyph, "Attach images", t.muted, t, if phone { 44.0 } else { 32.0 })
         .opacity(if disabled { 0.45 } else { 1.0 })
         .disabled(disabled)
         .on_press(|_s: &mut State, tx: &mut rune::Tx| crate::composer_images::pick_images(tx));
     // The web's phone bar pulls the attach button 4px into its card gutter (6px on desktop) so
     // targets keep the chips' common 6px pitch (composer.css margin-left: -6px / -4px).
-    if phone { button.size(44.0, 44.0).ml(-4.0) } else { button.size(32.0, 32.0).ml(-6.0) }
+    button.ml(if phone { -4.0 } else { -6.0 })
 }
 
 // ------------------------------------------------------------------ favourite-model reorder

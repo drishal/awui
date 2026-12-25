@@ -111,7 +111,7 @@ export function PermissionPicker({
         onClick={() => (open ? close(false) : show())}
         onKeyDown={onTriggerKey}
       >
-        <IconShield size={13} />
+        <IconShield size={14} />
         <span className="pill-label">{label}</span>
         <IconChevronDown size={12} className="pill-chevron" />
       </button>

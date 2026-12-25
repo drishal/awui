@@ -3102,19 +3102,13 @@ impl State {
         label
     }
 
-    /// How many stops the shared slider draws now: the start picker footer's own while it is open, else one per
+    /// How many stops the shared slider draws now: the start screen's own while its effort menu is open, else one per
     /// level of this chat (the five stand-in words when the harness lists none).
     fn effort_count(&self) -> usize {
-        if self.picker.as_ref().is_some_and(|p| p.host == crate::picker_ui::PickerHost::Start) {
+        if self.start.menu.as_deref() == Some("effort") {
             return crate::picker_ui::start_stops(self).len();
         }
         crate::ui::level_count(&self.levels)
-    }
-
-    /// How wide the shared slider's track is now: the start picker footer's full width while it is open, else the
-    /// composer popover's.
-    fn effort_width(&self) -> f32 {
-        if self.picker.as_ref().is_some_and(|p| p.host == crate::picker_ui::PickerHost::Start) { crate::picker_ui::START_TRACK_W } else { crate::ui::TRACK_W }
     }
 
     /// The shared slider settled on a chat stop: remember it and tell the harness.
@@ -4642,7 +4636,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The effort sim: fixed 1/120 s steps while the bead is moving.
     let steps = ((dt / f64::from(effort::STEP)).round() as usize).clamp(1, 8);
     if !effort::rested(&s.effort) {
-        let xs = effort_stops(s.effort_count(), s.effort_width());
+        let xs = effort_stops(s.effort_count(), crate::ui::TRACK_W);
         for _ in 0..steps {
             effort::simulate(&mut s.effort, &xs, effort::STEP);
         }

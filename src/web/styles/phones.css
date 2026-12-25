@@ -44,6 +44,11 @@ body {
     min-height: 44px;
   }
 
+  /* The composer's capsules grow whole, so their round ends and the rules between segments follow. */
+  .composer-controls {
+    --pill-h: 44px;
+  }
+
   /* A phone's action row holds Steer, Follow-up, Then, its chevron and Stop. Keep each
      label on one line and tighten only the coarse row so all five still fit. */
   .composer-actions {

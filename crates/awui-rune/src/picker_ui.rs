@@ -332,9 +332,7 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
     }
     if !filters.is_empty() { sheet = sheet.child(filter_strip(t, &filters, chosen)); }
 
-    let thinking = (picker.host == PickerHost::Start).then(|| start_stops(s)).filter(|stops| stops.len() > 1);
-    let chrome = 49.0 + if current_model.is_some() || toggles { 32.0 } else { 0.0 } + if filters.is_empty() { 0.0 } else { 36.0 } + 36.0
-        + if thinking.is_some() { rune::memo::layout_with("start-model-thinking", |r| r[3]).unwrap_or(96.0) } else { 0.0 };
+    let chrome = 49.0 + if current_model.is_some() || toggles { 32.0 } else { 0.0 } + if filters.is_empty() { 0.0 } else { 36.0 } + 36.0;
     let mut list = col().key("model-list").role("listbox").label("Models").w_full().h(list_height(s, source, picker.show_hidden, chrome))
         // The headings' fill must stop at the panel's own border, and their hairline stands over the list, not under them.
         .px(1.0)
@@ -391,25 +389,6 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
     if let Some(model) = rows.get(active) { sheet = sheet.child(foot(t, model)); }
     if let Some(error) = &picker.prefs_error {
         sheet = sheet.child(el().key("model-prefs-error").w_full().px(16.0).pb(8.0).child(text(error.clone()).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.danger).wrap()));
-    }
-    // The level a new chat starts on, in this picker's own footer (ModelPicker.tsx's `.model-thinking`): the chosen
-    // model's own levels, not only the harness's list. Its first stop is the model's own default.
-    if let Some(stops) = thinking {
-        let stop = crate::ui::stop_for_level(Some(&s.start.thinking), &stops);
-        let label = start_level_title(&s.start.thinking);
-        sheet = sheet.child(
-            col()
-                .key("start-model-thinking")
-                .role("group")
-                .label("Thinking level")
-                .w_full()
-                // `.model-panel .model-thinking`: 12 px over, the panel's own 16 px at the sides, 14 px under.
-                .px(16.0)
-                .pt(12.0)
-                .pb(14.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline())
-                .child(crate::ui::effort_body(s, stop, stops.len(), START_TRACK_W, &label, set_start_thinking)),
-        );
     }
     poured(s, popup, sheet)
 }
@@ -673,30 +652,25 @@ fn foot(t: &Theme, model: &ModelInfo) -> El {
     el().key("model-foot").w_full().h(36.0).px(16.0).border_sides([1.0, 0.0, 0.0, 0.0], t.hairline()).child(words)
 }
 
-/// The levels the start screen's picker footer offers: the chosen model's own when it lists them (omp's
-/// per-model efforts), else the harness's (`ModelPicker.tsx`'s `footerLevels`).
-pub(crate) fn start_footer_levels(s: &State) -> Vec<String> {
+/// The levels the start screen's effort menu offers: the chosen model's own when it lists them (omp's
+/// per-model efforts), else the harness's (`StartScreen.tsx`'s `levelsOf`).
+pub(crate) fn start_levels(s: &State) -> Vec<String> {
     let key = s.start.model.clone().or_else(|| s.start.catalog.default_model.as_ref().map(|d| d.model.clone()));
     let own = key.and_then(|key| s.start.catalog.models.iter().find(|m| m.key == key).map(|m| m.levels.clone())).filter(|levels| !levels.is_empty());
     own.unwrap_or_else(|| s.start.catalog.thinking_levels.clone())
 }
 
-/// The footer's stops: no level at all (the model's own default) first, then its levels weakest first.
+/// That menu's stops: no level at all (the model's own default) first, then its levels weakest first.
 pub(crate) fn start_stops(s: &State) -> Vec<String> {
-    std::iter::once(String::new()).chain(start_footer_levels(s)).collect()
+    std::iter::once(String::new()).chain(start_levels(s)).collect()
 }
 
-/// The start screen's model popover width (`start_ui`'s `start-model-menu`).
-pub(crate) const START_MENU_W: f32 = 440.0;
-/// The footer's track fills the popover less the footer's 14 px sides, as the web's `.model-thinking` slider does.
-pub(crate) const START_TRACK_W: f32 = START_MENU_W - 28.0;
-
-/// A footer stop's words: no level at all is the model's own default (`startLevelTitle`).
+/// A stop's words: no level at all is the model's own default.
 pub(crate) fn start_level_title(level: &str) -> String {
     if level.is_empty() { "Model default".into() } else { level_title(level) }
 }
 
-/// Commit a footer stop as the start screen's own thinking level, on the shared slider's geometry.
+/// Commit a stop as the start screen's own thinking level, on the shared slider's geometry.
 pub(crate) fn set_start_thinking(s: &mut State, stop: usize) {
     let stops = start_stops(s);
     s.start.effort_stop = stop.min(stops.len().max(2) - 1);
@@ -704,13 +678,13 @@ pub(crate) fn set_start_thinking(s: &mut State, stop: usize) {
     s.start.thinking = crate::ui::level_at(s.start.effort_stop, &stops);
 }
 
-/// Seat the shared slider's bead at rest on the start screen's level when its picker opens, as the web's slider
+/// Seat the shared slider's bead at rest on the start screen's level when its menu opens, as the web's slider
 /// mounts on its value (the composer's popover may have left it on another track).
-pub(crate) fn sync_start_footer_effort(s: &mut State) {
+pub(crate) fn sync_start_effort(s: &mut State) {
     let stops = start_stops(s);
     let stop = crate::ui::stop_for_level(Some(&s.start.thinking), &stops);
     s.start.effort_stop = stop;
-    let xs = crate::effort_stops(stops.len(), START_TRACK_W);
+    let xs = crate::effort_stops(stops.len(), crate::ui::TRACK_W);
     s.effort = crate::effort::initial_state(xs[stop.min(xs.len() - 1)], &xs);
     s.effort.from = stop;
 }
@@ -1095,7 +1069,6 @@ impl State {
         self.draft.focused = false;
         if start { self.start.menu = None; }
         self.picker = Some(picker);
-        if start { sync_start_footer_effort(self); }
     }
 
     /// Open the agent listbox: no search field, the list takes the keys and the current role starts active.

@@ -47,8 +47,8 @@ fn start_and_chat_composers_take_the_20px_un_squircle_fallback() {
     assert_eq!(radius(&rt, "composer-card"), 20.0, "chat composer falls back to 20 px without corner-shape");
     let chat_card = rt.presented_pose("composer-card").expect("chat composer pose");
     assert!(chat_card.shadows().iter().any(|sh| sh.inset && sh.y == 1.0 && (sh.color.a - 0.07).abs() < 1e-6), "chat composer carries the top glass lip");
-    assert_eq!(radius(&rt, "chip-group"), 8.0, "joined composer pill fallback radius is 8 px");
-    assert_eq!(radius(&rt, "permission-chip"), 8.0, "permission pill fallback radius is 8 px");
+    assert_eq!(radius(&rt, "chip-group"), 16.0, "the composer's capsules are half their 32 px height");
+    assert_eq!(radius(&rt, "permission-chip"), 16.0, "the permission capsule is as round as its neighbour");
 }
 
 #[test]

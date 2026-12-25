@@ -453,7 +453,7 @@ pub fn composer_button(s: &State) -> Option<El> {
     let label = if recording { "Stop dictation" } else { "Dictate" };
     let chord = if mac() { "⌘⇧D" } else { "Ctrl+Shift+D" };
     let color = if recording { t.accent } else { t.muted };
-    let button = icon_button("voice", icons::MIC, label, color, t).description(format!("{title} ({chord})")).checked(recording);
+    let button = crate::ui::composer_tool("voice", icons::MIC, label, color, t, if crate::ui::narrow() { 44.0 } else { 32.0 }).description(format!("{title} ({chord})")).checked(recording);
     if phase == DictationPhase::Transcribing { return Some(button.disabled(true).opacity(0.4)); }
     // `on_press` answers a click's release: a hold follows the press itself, and leaves `on_press` to the keyboard.
     Some(button

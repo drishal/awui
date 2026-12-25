@@ -290,10 +290,17 @@ a literal colour.
   superellipse corner two to eight pixels larger instead (`squircle.css`): a superellipse cuts its corner less
   deeply, so the unchanged number would read as a tighter corner. Rune has no `corner-shape`
   renderer primitive: it draws the un-squircle fallbacks instead — dialog 14, composer 20, eligible
-  pill 8, menu/popover 12 — clipped to that same radius, with the glass rim's top/leading inset
+  pill 8 (the composer's capsules are plain round at half their height on both), menu/popover 12 — clipped to that same radius, with the glass rim's top/leading inset
   highlight following it.
 - **Widths:** `--col` 960 px (review drawers), `--chat-col` (the conversation
   and composer; config.yml's `chat_width`), `--sidebar-w`.
+- **The composer's row** (`.composer-bar`, one block in `composer.css`): capsules at `--capsule-r`
+  (`--pill-h` / 2) with one face, one label and one hover for every segment, whatever component draws it; the rule
+  between two segments is a `::before` on the `.model-picker` wrapper, since the trigger's own pseudo-elements are its
+  sheen. A new control for the row joins those selector lists. `tests/e2e/composer-row.spec.ts` measures the row, and
+  writes its pictures with `AWUI_SCREENSHOTS`. On a phone the two surfaces differ on purpose: the web keeps attach,
+  permission and Send on the first row with who answers under them, where the folded card's settings chip already is,
+  so nothing swaps places as the card opens; Rune has no folded card and puts who answers over the actions.
 - **The pill family:** `--pill-h` 32 px is the composer's control height — the pill
   row, its pickers, the attach, capture and send buttons, the context ring, and the
   header's and sidebar rail's icon buttons — so a control's height is a token, never

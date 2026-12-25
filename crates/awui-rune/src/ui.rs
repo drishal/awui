@@ -641,6 +641,17 @@ pub fn icon_button(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color:
 }
 
 pub fn icon_button_sized(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color: Color, t: &Theme, size: f32, glyph_size: f32) -> El {
+    icon_button_shaped(key, path, label, color, t, size, glyph_size, 8.0)
+}
+
+/// A composer tool (attach, mic): no face until it is touched, then a full circle at the capsules' height.
+pub fn composer_tool(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color: Color, t: &Theme, size: f32) -> El {
+    icon_button_shaped(key, path, label, color, t, size, 16.0, size / 2.0)
+}
+
+/// The corner is one argument because the ripple clips its control to it.
+#[allow(clippy::too_many_arguments)]
+fn icon_button_shaped(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color: Color, t: &Theme, size: f32, glyph_size: f32, radius: f32) -> El {
     let key: String = key.memo_key_str().to_string();
     let control = el()
         .key(key.clone())
@@ -648,14 +659,14 @@ pub fn icon_button_sized(key: impl rune::IntoMemoKey, path: Glyph, label: &str, 
         .label(label)
         .focusable(true)
         .size(size, size)
-        .radius(8.0)
+        .radius(radius)
         .hover(t.hover())
         // `.icon-btn:active`: it gives to `--pill-press` on `--spring-press` and comes back on `--spring`.
         .press_scale(theme::PILL_PRESS)
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .center()
         .child(icon("glyph", path, glyph_size, color));
-    crate::ripple::on(control, &key, 8.0, t.text, 0.14)
+    crate::ripple::on(control, &key, radius, t.text, 0.14)
 }
 
 /// The web's glass rim (`--glass-rim`): a 1 px inset specular along the top and leading edge, sharing the

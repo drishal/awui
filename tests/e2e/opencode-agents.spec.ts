@@ -938,7 +938,7 @@ test("the primary role reads as a quieter separate trigger from model and harnes
     const agent = document.querySelector<HTMLElement>("[data-testid=agent-picker]")!;
     const group = document.querySelector<HTMLElement>(".composer-pill")!;
     const ar = agent.getBoundingClientRect(); const pr = group.getBoundingClientRect();
-    return { gap: pr.left - ar.right, roleFill: getComputedStyle(agent).backgroundColor, pillFill: getComputedStyle(group.querySelector(".composer-pill-settings")!).backgroundColor,
+    return { gap: pr.left - ar.right, roleFill: getComputedStyle(agent).backgroundColor, pillFill: getComputedStyle(group).backgroundColor,
       name: group.querySelector("button.harness-chip")?.getAttribute("aria-label") };
   });
   expect(layout.gap).toBeGreaterThanOrEqual(12);

@@ -64,12 +64,12 @@ test("squircle corners reach the chrome, and only there", async ({ page }) => {
     expect(corner.radius).toBe("14px");
   }
 
-  // A composer pill and a quiet surface tile take the same corner; a session row keeps its own plain radius.
+  // The composer's capsules are plain round at half their height, never a superellipse; a session row keeps its own plain radius.
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   const pill = await page.locator(".composer-pill").first().evaluate((el) => ({ shape: getComputedStyle(el).getPropertyValue("corner-shape").trim(), radius: getComputedStyle(el).borderRadius }));
-  expect(pill.shape).toBe(corner.shape);
-  expect(pill.radius).toBe(squircle ? "10px" : "8px");
+  expect(pill.shape).toBe("superellipse(1)");
+  expect(pill.radius).toBe("16px");
   // The pill's own sheen (motion.css's ::after) follows the same corner, or a pressed pill shows a round
   // sweep inside a squircle one.
   const trigger = page.locator(".pill-trigger").first();
