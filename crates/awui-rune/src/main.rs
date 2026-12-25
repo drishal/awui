@@ -266,6 +266,7 @@ mod sheet_pour;
 mod image_store;
 #[cfg(test)]
 mod image_tests;
+mod term_paint;
 mod terminal_ui;
 mod sidebar_ui;
 #[path = "sidebar_unified.rs"]
@@ -7893,6 +7894,20 @@ fn main() {
             ("terminal-select", |s| {
                 s.open_terminal();
                 s.term.selection = Some(((1, 10), (3, 30)));
+            }),
+            ("terminal-styles", |s| {
+                s.open_terminal();
+                s.term.show_styles();
+            }),
+            ("terminal-styles-light", |s| {
+                s.set_scheme(true);
+                s.open_terminal();
+                s.term.show_styles();
+            }),
+            ("terminal-styles-base16", |s| {
+                base16_ocean(s);
+                s.open_terminal();
+                s.term.show_styles();
             }),
             ("terminal-tabs", |s| {
                 s.open_terminal();
