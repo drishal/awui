@@ -10,19 +10,21 @@ pub const WINDOW_SECONDS: f64 = 2.0;
 struct FrameSample {
     /// Seconds since the HUD started collecting frames.
     at: f64,
-    /// The interval since the previous drawn frame, in milliseconds, or 0 for the first.
-    interval_ms: f64,
     work: FrameWork,
 }
 
-/// CPU wall time spent in the chat fold and view builder during one frame.
+/// What one frame cost on the UI thread, in milliseconds of wall time.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameWork {
+    /// The whole redraw: waiting for a drawable, building, encoding and presenting.
+    pub frame_ms: f64,
     pub fold_ms: f64,
     pub view_ms: f64,
+    /// From the latest input's dispatch until its frame was encoded, when input caused it.
+    pub input_ms: Option<f64>,
 }
 
-/// The frame-time summary drawn by the overlay.
+/// The frame summary drawn by the overlay.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub frames: usize,
@@ -31,53 +33,40 @@ pub struct Snapshot {
     pub p99_ms: f64,
     pub max_ms: f64,
     pub missed: u64,
-    pub avg_fps: f64,
+    pub drawn_per_second: f64,
     pub refresh_hz: Option<f64>,
     pub fold_ms: [f64; 2],
     pub view_ms: [f64; 2],
-    pub intervals_ms: Vec<f64>,
+    pub input_ms: Option<[f64; 2]>,
+    pub frames_ms: Vec<f64>,
 }
 
-/// The last two seconds of intervals, plus a lifetime missed-frame count.
+/// The last two seconds of frames, plus a lifetime missed-refresh count.
+///
+/// The app draws only when something changes, so the gap between two frames is mostly the pause
+/// between two key presses. A frame is judged by what it took, never by how long nothing changed.
 #[derive(Debug)]
 pub struct FrameStats {
-    /// `(at, interval_ms)` for the last few seconds; older samples are dropped on push.
     samples: VecDeque<FrameSample>,
     missed: u64,
-    last: Option<(f64, bool)>,
     refresh_hz: Option<f64>,
 }
 
 impl FrameStats {
     pub fn new() -> FrameStats {
-        FrameStats {
-            samples: VecDeque::with_capacity(256),
-            missed: 0,
-            last: None,
-            refresh_hz: None,
-        }
+        FrameStats { samples: VecDeque::with_capacity(256), missed: 0, refresh_hz: None }
     }
 
     /// Record one drawn frame at `at` seconds on the frame clock.
-    pub fn push(&mut self, at: f64, refresh_hz: Option<f64>, idle: bool, work: FrameWork) {
+    pub fn push(&mut self, at: f64, refresh_hz: Option<f64>, work: FrameWork) {
         self.refresh_hz = refresh_hz;
-        let interval = self.last.map_or(0.0, |(prev, was_idle)| {
-            let gap = at - prev;
-            // A gap after an isolated idle redraw starts a fresh cadence.
-            let max_gap = if idle || was_idle { 0.1 } else { WINDOW_SECONDS };
-            if gap > 0.0 && gap <= max_gap { gap * 1000.0 } else { 0.0 }
-        });
-        self.last = Some((at, idle));
-        if interval > 0.0 {
-            let period = refresh_hz.filter(|hz| *hz > 1.0).map(|hz| 1000.0 / hz);
-            if let Some(period) = period {
-                // A frame that took more than one and a half refresh periods missed at least one.
-                if interval > period * 1.5 {
-                    self.missed += (interval / period).round().max(2.0) as u64 - 1;
-                }
+        if let Some(period) = refresh_hz.filter(|hz| *hz > 1.0).map(|hz| 1000.0 / hz) {
+            // A frame that took more than one and a half refresh periods missed at least one.
+            if work.frame_ms > period * 1.5 {
+                self.missed += (work.frame_ms / period).round().max(2.0) as u64 - 1;
             }
         }
-        self.samples.push_back(FrameSample { at, interval_ms: interval, work });
+        self.samples.push_back(FrameSample { at, work });
         self.expire(at);
     }
 
@@ -89,27 +78,27 @@ impl FrameStats {
 
     pub fn snapshot(&mut self, at: f64) -> Snapshot {
         self.expire(at);
-        let intervals_ms: Vec<_> = self.samples.iter().map(|s| s.interval_ms).filter(|ms| *ms > 0.0).collect();
-        let mut sorted = intervals_ms.clone();
-        sorted.sort_by(f64::total_cmp);
-        let sum: f64 = sorted.iter().sum();
-        let work_percentiles = |sample: fn(&FrameSample) -> f64| {
-            let mut times: Vec<_> = self.samples.iter().map(sample).collect();
+        let sorted = |mut times: Vec<f64>| {
             times.sort_by(f64::total_cmp);
-            [pick(&times, 0.50), pick(&times, 0.95)]
+            times
         };
+        let work = |sample: fn(&FrameWork) -> f64| sorted(self.samples.iter().map(|s| sample(&s.work)).collect());
+        let pair = |times: &[f64]| [pick(times, 0.50), pick(times, 0.95)];
+        let frames = work(|w| w.frame_ms);
+        let input = sorted(self.samples.iter().filter_map(|s| s.work.input_ms).collect());
         Snapshot {
-            frames: sorted.len(),
-            p50_ms: pick(&sorted, 0.50),
-            p95_ms: pick(&sorted, 0.95),
-            p99_ms: pick(&sorted, 0.99),
-            max_ms: sorted.last().copied().unwrap_or(0.0),
+            frames: frames.len(),
+            p50_ms: pick(&frames, 0.50),
+            p95_ms: pick(&frames, 0.95),
+            p99_ms: pick(&frames, 0.99),
+            max_ms: frames.last().copied().unwrap_or(0.0),
             missed: self.missed,
-            avg_fps: if sum > 0.0 { 1000.0 * sorted.len() as f64 / sum } else { 0.0 },
+            drawn_per_second: if at > 0.0 { frames.len() as f64 / at.min(WINDOW_SECONDS) } else { 0.0 },
             refresh_hz: self.refresh_hz,
-            fold_ms: work_percentiles(|s| s.work.fold_ms),
-            view_ms: work_percentiles(|s| s.work.view_ms),
-            intervals_ms,
+            fold_ms: pair(&work(|w| w.fold_ms)),
+            view_ms: pair(&work(|w| w.view_ms)),
+            input_ms: (!input.is_empty()).then(|| pair(&input)),
+            frames_ms: self.samples.iter().map(|s| s.work.frame_ms).collect(),
         }
     }
 }
@@ -123,28 +112,32 @@ fn pick(sorted: &[f64], q: f64) -> f64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn percentiles_read_the_intervals_that_landed() {
-        let mut s = FrameStats::new();
-        for i in 0..100 {
-            s.push(i as f64 * 0.010, Some(60.0), false, FrameWork::default());
-        }
-        let snap = s.snapshot(0.99);
-        // 0.99 s of samples fall inside the two-second window, minus the first frame's zero.
-        assert_eq!(snap.frames, 99);
-        assert!((snap.p50_ms - 10.0).abs() < 0.01, "p50 {}", snap.p50_ms);
-        assert!((snap.max_ms - 10.0).abs() < 0.01, "max {}", snap.max_ms);
-        assert!((snap.avg_fps - 100.0).abs() < 1.0, "fps {}", snap.avg_fps);
+    fn took(frame_ms: f64) -> FrameWork {
+        FrameWork { frame_ms, ..Default::default() }
     }
 
     #[test]
-    fn a_long_gap_counts_the_refresh_periods_it_missed() {
+    fn pauses_between_key_presses_are_not_slow_frames() {
         let mut s = FrameStats::new();
-        s.push(0.0, Some(60.0), false, FrameWork::default());
-        s.push(1.0 / 60.0, Some(60.0), false, FrameWork::default());
+        // Eight keys a second on a 160 Hz display, each drawn in 2 ms, 3 ms after it was pressed.
+        for i in 0..16 {
+            s.push(f64::from(i) * 0.125, Some(160.0), FrameWork { input_ms: Some(3.0), ..took(2.0) });
+        }
+        let snap = s.snapshot(2.0);
+        assert_eq!((snap.missed, snap.p50_ms, snap.max_ms), (0, 2.0, 2.0));
+        assert_eq!(snap.input_ms, Some([3.0, 3.0]));
+        assert_eq!(snap.drawn_per_second, 8.0);
+    }
+
+    #[test]
+    fn a_slow_frame_counts_the_refresh_periods_it_missed() {
+        let mut s = FrameStats::new();
+        s.push(0.0, Some(60.0), took(4.0));
         // 100 ms at 60 Hz is six periods: one drawn, five missed.
-        s.push(1.0 / 60.0 + 0.1, Some(60.0), false, FrameWork::default());
-        assert_eq!(s.snapshot(0.12).missed, 5);
+        s.push(0.1, Some(60.0), took(100.0));
+        let snap = s.snapshot(0.12);
+        assert_eq!((snap.missed, snap.max_ms), (5, 100.0));
+        assert_eq!(snap.input_ms, None, "no input caused these");
     }
 
     #[test]
@@ -153,7 +146,7 @@ mod tests {
             let mut s = FrameStats::new();
             let frames = (10.0 * rate) as usize;
             for i in 0..frames {
-                s.push(i as f64 / rate, Some(rate), false, FrameWork::default());
+                s.push(i as f64 / rate, Some(rate), took(1.0));
             }
             let n = s.snapshot((frames - 1) as f64 / rate).frames;
             assert!((n as f64 - 2.0 * rate).abs() <= 2.0, "{rate} Hz keeps two seconds: {n} frames");
@@ -164,7 +157,7 @@ mod tests {
     fn an_empty_window_reports_zeroes_rather_than_nan() {
         let s = FrameStats::new().snapshot(0.0);
         assert_eq!(s.frames, 0);
-        assert_eq!(s.avg_fps, 0.0);
+        assert_eq!(s.drawn_per_second, 0.0);
         assert_eq!(s.max_ms, 0.0);
     }
 }
