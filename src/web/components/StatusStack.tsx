@@ -476,7 +476,7 @@ export function StatusStack({
         git: git || env ? <>{top}{gitSection}</> : null,
         context: usage,
       }}
-      git={git ? <GitWords git={git} /> : null}
+      git={git ? <GitWords git={git} env={env} /> : null}
       onAsk={onAsk}
       editing={editing !== null}
       left={left + ways}

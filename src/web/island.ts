@@ -147,7 +147,8 @@ export function islandNotes(input: IslandInput): IslandNote[] {
       progress: { done: share ?? 0, total: 100 },
     });
   }
-  if (input.env) notes.push({ id: "env", section: "git", mark: "env", label: "direnv", detail: "Environment loaded", short: "direnv" });
+  // A branch carries its environment as a mark in its own words (StatusStack); without one, direnv says it here.
+  if (input.env && !input.git) notes.push({ id: "env", section: "git", mark: "env", label: "direnv", detail: "Environment loaded", short: "direnv" });
   return notes;
 }
 
@@ -189,7 +190,7 @@ export function islandBubble(notes: readonly IslandNote[]): IslandNote | null {
   if (!main) return null;
   // Dictation opens nothing, and a question's press goes to its card, so its own section is only reached from here. The composer's own ring already
   // says how full the context is, so its note waits here only once that is worth saying twice.
-  return notes.slice(1).find((note) => note.mark !== "context" && (note.section !== main.section || main.id === "ask" || main.id === "voice" || note.id === "env")) ?? null;
+  return notes.slice(1).find((note) => note.mark !== "context" && (note.section !== main.section || main.id === "ask" || main.id === "voice")) ?? null;
 }
 
 /** The sections that hold something, in their one order. */

@@ -19,6 +19,12 @@ describe("what the island says", () => {
     expect(islandNotes({ ...idle, git: null })).toEqual([]);
   });
 
+  it("leaves direnv to the branch's own pill, and names it only where there is no branch", () => {
+    expect(ids({ ...idle, env: true })).toEqual(["git"]);
+    expect(islandBubble(islandNotes({ ...idle, env: true }))).toBeNull();
+    expect(ids({ ...idle, git: null, env: true })).toEqual(["env"]);
+  });
+
   it("puts a question before everything, and still leads to what runs beside it", () => {
     const notes = islandNotes({ ...idle, asking: true, working: true, todos: plan, tasks: [task("a")] });
     expect(notes[0]!.id).toBe("ask");

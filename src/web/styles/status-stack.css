@@ -223,9 +223,13 @@
   display: none;
 }
 
+.git-env {
+  display: inline-flex;
+}
+
+.git-env,
 .direnv-row-icon {
   flex: none;
-  color: var(--ok);
 }
 
 .direnv-row-text {
