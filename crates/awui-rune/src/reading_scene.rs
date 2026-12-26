@@ -43,7 +43,7 @@ pub fn scheme(s: &mut State, light: bool) {
 /// Scroll the transcript to `offset` on its next poll, as a restored tab or a scene still does.
 fn scroll_to(s: &mut State, offset: f64) {
     if let Some(native) = s.session.as_ref().map(crate::tab_state::canonical) {
-        s.pending_scroll = Some((native, offset));
+        s.pending_scroll = Some((native, Some(offset)));
         s.scrolled_up = offset > 160.0;
     }
 }

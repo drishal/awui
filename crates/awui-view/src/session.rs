@@ -157,6 +157,9 @@ impl Session {
     /// was changed by anything but its own stream.
     pub fn take_changed(&mut self) -> usize { self.changed_from.take().unwrap_or(0) }
 
+    /// The record as it stands is folded and that fold is kept: until it is shown again only its stream changes it.
+    pub fn folded(&mut self) { self.changed_from.get_or_insert(usize::MAX); }
+
     /// Put a record read again from the server in this one's place.
     pub fn replace(&mut self, value: Value) {
         self.value = value;
@@ -167,6 +170,7 @@ impl Session {
     /// resumes from its cursor when it returns to the foreground (a replay, or a fresh snapshot
     /// when the cursor left the server's replay window).
     pub fn pause(&mut self) {
+        self.folded();
         if self.recorded || self.paused { return; }
         self.paused = true;
         self._stop = None;

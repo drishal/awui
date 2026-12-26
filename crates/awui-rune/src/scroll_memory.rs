@@ -28,8 +28,13 @@ pub struct TurnLedger {
     pub starts: Vec<u32>,
     /// Bumped when the list was replaced or reordered (a re-key of every row).
     pub epoch: u64,
-    /// Bumped once per changed turn, so revisions stay distinct across turns.
-    serial: u64,
+}
+
+/// The next revision or epoch. One count for every chat's ledger: a row whose memo is asked for by name and version
+/// then never answers with another chat's row, however alike two harnesses' item ids are.
+fn next() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 impl TurnLedger {
@@ -42,49 +47,42 @@ impl TurnLedger {
         ledger
     }
 
-    /// Merges `next` over `previous` (the turns currently drawn, parallel to the last merge).
-    pub fn merge(&mut self, previous: &mut Vec<Turn>, next: &[Turn]) { self.merge_from(previous, next, 0) }
+    /// Merges `turns` over `previous` (the turns currently drawn, parallel to the last merge).
+    pub fn merge(&mut self, previous: &mut Vec<Turn>, turns: &[Turn]) { self.merge_from(previous, turns, 0) }
 
     /// The same, for a list whose turns before `fresh` are the ones already drawn (`Folded::fresh_from`).
-    pub fn merge_from(&mut self, previous: &mut Vec<Turn>, next: &[Turn], fresh: usize) {
-        let fresh = fresh.min(previous.len()).min(self.identities.len()).min(next.len());
+    pub fn merge_from(&mut self, previous: &mut Vec<Turn>, turns: &[Turn], fresh: usize) {
+        let fresh = fresh.min(previous.len()).min(self.identities.len()).min(turns.len());
         // A prefix of the next snapshot's ids: the existing rows keep their keys in order and
         // the extra rows append (the promise `El::virtual_rows_append_only` relies on). A
         // changed id, a shorter list or a reorder breaks the prefix and re-keys every row.
-        let same_source = self.identities.len() <= next.len()
-            && self.identities.iter().zip(next).skip(fresh).all(|(id, turn)| id == &turn.id);
+        let same_source = self.identities.len() <= turns.len()
+            && self.identities.iter().zip(turns).skip(fresh).all(|(id, turn)| id == &turn.id);
         if !same_source {
-            self.epoch = self.epoch.wrapping_add(1);
-            self.serial = self.serial.wrapping_add(1);
+            self.epoch = next();
             self.revisions.clear();
-            self.revisions.extend((0..next.len()).map(|_| self.serial));
+            self.revisions.resize(turns.len(), next());
         } else {
-            for (i, turn) in next.iter().enumerate().skip(fresh) {
+            for (i, turn) in turns.iter().enumerate().skip(fresh) {
                 if previous.get(i).is_none_or(|old| !same_turn(old, turn)) {
-                    self.serial = self.serial.wrapping_add(1);
-                    if let Some(slot) = self.revisions.get_mut(i) { *slot = self.serial; }
+                    if let Some(slot) = self.revisions.get_mut(i) { *slot = next(); }
                 }
             }
             // Appended turns get fresh revisions of their own.
-            if self.revisions.len() < next.len() {
-                self.revisions.extend((self.revisions.len()..next.len()).map(|_| {
-                    self.serial = self.serial.wrapping_add(1);
-                    self.serial
-                }));
-            }
+            self.revisions.extend((self.revisions.len()..turns.len()).map(|_| next()));
         }
         self.identities.truncate(fresh);
-        self.identities.extend(next[fresh..].iter().map(|turn| turn.id.clone()));
+        self.identities.extend(turns[fresh..].iter().map(|turn| turn.id.clone()));
         let mut at = self.starts.get(fresh).copied().unwrap_or(0);
         self.starts.truncate(fresh);
-        self.starts.extend(next[fresh..].iter().map(|turn| {
+        self.starts.extend(turns[fresh..].iter().map(|turn| {
             let start = at;
             at = at.saturating_add(crate::transcript_rows::part_count(turn) as u32);
             start
         }));
         self.starts.push(at);
         previous.truncate(fresh);
-        previous.extend(next[fresh..].iter().cloned());
+        previous.extend(turns[fresh..].iter().cloned());
     }
 
     /// This chat's outer key version: the epoch alone, since separate per-turn revisions carry
@@ -95,10 +93,11 @@ impl TurnLedger {
 
     /// Repaint the same record after appearance changes its type scale or density.
     pub fn invalidate(&mut self) {
-        self.serial = self.serial.wrapping_add(1);
-        for revision in &mut self.revisions { *revision = self.serial; }
-        self.epoch = self.epoch.wrapping_add(1);
+        self.revisions.fill(next());
+        self.rekey();
     }
+    /// Another list than the last one drawn: every row takes its key again.
+    pub fn rekey(&mut self) { self.epoch = next(); }
     pub fn as_slice(&self) -> &[u64] {
         &self.revisions
     }

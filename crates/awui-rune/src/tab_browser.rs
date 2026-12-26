@@ -107,6 +107,7 @@ impl State {
         }
         let Some(tab) = self.tab_lifecycle.state.tabs.get(index).cloned() else { return };
         let Some(native) = tab.session_id.clone() else { return };
+        let from = self.shown_tab();
         self.capture_tab_session();
         if let Some(session) = self.tab_lifecycle.select(&native) {
             self.session = Some(session);
@@ -121,53 +122,43 @@ impl State {
         // tab and redirect back here, and that loop overflowed the stack on the first click.
         if let Some(row) = self.tab_rows.get(index).copied().filter(|row| *row < self.rows.len()) {
             self.open_row_direct(row);
+            // The press has already moved the strip here: a failed open goes back to the tab it left.
+            if self.session.is_none() { self.open_from = Some((from, false)); }
             return;
         }
+        self.open_saved_tab(&tab, from, false);
+    }
+
+    /// Open a tab that has no reader and no sidebar row, on a worker as a row's open is.
+    fn open_saved_tab(&mut self, tab: &awui_view::tabs::Tab, from: Option<String>, reopened: bool) {
         let Some(base) = self.base.clone() else { return };
-        match self.tab_lifecycle.restore_native(&base, &tab, &self.sessions.sessions) {
-            Ok(session) => {
-                self.session = Some(session);
-                self.restore_tab_mementos(&native);
-                self.apply_session();
-                self.reopen_file();
-                self.tab_lifecycle.save(&mut self.prefs);
-                self.sync_tab_projection();
-            }
-            Err(error) => {
-                self.notify_open_failure(error);
-                self.foreground_current_tab();
-                self.sync_tab_projection();
-            }
+        self.open_from = Some((from, reopened));
+        self.sync_tab_projection();
+        match crate::tab_state::NativeOpen::of(tab, &self.sessions.sessions) {
+            Ok(open) => self.open_off_thread(&tab.title, &tab.harness_id, &tab.workspace_path, tab.session_id.clone().unwrap_or_default(), move || open.open(&base)),
+            Err(error) => self.finish_row_open("", Err(error)),
         }
     }
 
-    /// Reinsert only a closed native session, reusing its channel first or resuming at its real workspace.
+    /// Reinsert the last closed native session's tab at once, then resume it at its real workspace.
     pub(crate) fn reopen_closed_tab(&mut self) {
         self.tab_controls.action = None;
         self.tab_controls.overflow = false;
+        if self.base.is_none() || !self.tab_lifecycle.has_closed_tab() { return; }
+        self.cancel_splash();
+        let from = self.shown_tab();
         self.capture_tab_session();
-        let Some(base) = self.base.clone() else { return };
-        match self.tab_lifecycle.restore_closed(&base, &self.sessions.sessions) {
-            Ok(session) => {
-                let native = crate::tab_state::canonical(&session);
-                self.session = Some(session);
-                self.restore_tab_mementos(&native);
-                self.apply_session();
-                self.reopen_file();
-                self.tab_lifecycle.save(&mut self.prefs);
-                self.sync_tab_projection();
-            }
-            Err(error) => {
-                self.notify_open_failure(error);
-                self.foreground_current_tab();
-                self.sync_tab_projection();
-            }
+        let Some(at) = self.tab_lifecycle.reopen() else { return };
+        let Some(tab) = self.tab_lifecycle.state.tabs.get(at).cloned() else { return };
+        if tab.session_id.as_deref().is_some_and(|native| self.tab_lifecycle.reader(native).is_some()) {
+            self.foreground_current_tab();
+            return;
         }
+        self.open_saved_tab(&tab, from, true);
     }
 
-    fn notify_open_failure(&mut self, error: String) {
-        self.toasts.push("reopen-failed", &format!("Could not open that session: {error}"), crate::toasts::Kind::Danger, self.now);
-    }
+    /// The key of the tab on screen, to go back to when another will not open.
+    pub(crate) fn shown_tab(&self) -> Option<String> { self.tab_lifecycle.state.tabs.get(self.tab_lifecycle.active_index()).map(|tab| tab.key.clone()) }
 }
 
 pub fn strip(s: &State) -> El {
@@ -886,6 +877,11 @@ mod native_interaction_tests {
         // The tabs themselves still fit: history does not create a phantom overflow chevron.
         assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("tab-overflow")));
         rt.update(|s, _tx| s.reopen_closed_tab());
+        assert_eq!(rt.state.tab_lifecycle.current_id().as_deref(), Some("fake-b:beta"), "the tab is back and marked before its harness answers");
+        assert!(rt.state.session.is_none());
+        let reply = rt.state.ops.rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the worker answers");
+        rt.state.ops.tx.send(reply).unwrap();
+        rt.update(|s, tx| s.take_operations(tx));
         assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake-b:beta");
         assert_eq!(rt.state.session.as_ref().unwrap().value["workspace"]["id"], "ws-b");
         assert!(!rt.state.tab_lifecycle.has_closed_tab());

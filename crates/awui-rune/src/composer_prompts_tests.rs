@@ -352,6 +352,7 @@ fn drafts_and_attachments_survive_tab_switch_and_text_survives_a_rebuilt_state()
 
     // Restart: a rebuilt State over the same prefs file brings the text draft back by session
     // id. Images and pastes do not survive a reload, on the web either (draft-images.ts).
+    s.prefs.flush();
     drop(s);
     let mut rebuilt = State::new();
     rebuilt.prefs = crate::prefs::Prefs::at(prefs_path.clone());
