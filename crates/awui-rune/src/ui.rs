@@ -1937,21 +1937,6 @@ pub(crate) fn send(s: &mut State, tx: &mut rune::Tx) {
     if draft.is_empty() {
         return;
     }
-    // A live chat sends to the server; the prompt appears when the stream says it was accepted, and a refusal is
-    // a notice, never a silent drop.
-    if let Some(session) = &s.session {
-        match session.send(&draft) {
-            Ok(()) => {
-                s.draft = TextEdit::new("");
-                s.draft.focused = true;
-            }
-            Err(error) => {
-                let now = s.now;
-                s.toasts.push("send-failed", &format!("Could not send: {error}"), crate::toasts::Kind::Danger, now);
-            }
-        }
-        return;
-    }
     // A prompt being sent stops any reading aloud (web App.tsx send).
     crate::voice_ui::stop_reading(s);
     feed::push_capped(&mut s.messages, Message::prompt(&draft));

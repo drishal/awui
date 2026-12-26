@@ -188,6 +188,9 @@ impl TabLifecycle {
             Some(session)
     }
 
+    /// A tab behind the open one, by its chat.
+    pub(crate) fn reader_of(&mut self, chat_id: &str) -> Option<&mut Session> { self.readers.values_mut().find(|session| session.chat_id == chat_id) }
+
     /// Whether an open tab still holds this chat's reader.
     pub(crate) fn holds_chat(&self, chat_id: &str) -> bool { self.readers.values().any(|session| session.chat_id == chat_id) }
 
