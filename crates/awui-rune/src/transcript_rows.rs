@@ -139,13 +139,13 @@ impl<'a> RowIndex<'a> {
 impl TranscriptRows<'_> {
     /// A mounted row's memo version: this turn's content revision over the chat's key epoch,
     /// plus the disclosure state of exactly the folds the row draws (`row_fold_version`).
-    /// A status-clock tick or another chat's fold never versions this row, but a row holding a running call is a second
+    /// A status-clock tick or another chat's fold never versions this row, but a row holding an opened running call is a second
     /// older each second: its stopwatch is drawn there.
     pub(crate) fn row_version(&self, turn_index: usize, part: Part) -> u64 {
         let turn = &self.index.turns[turn_index];
         let fold_bits = fold_version(self.folds, self.gives, turn);
         let base = self.revisions.get(turn_index).copied().unwrap_or(0);
-        let running = matches!(part, Part::Process | Part::WorkAfter) && has_running_call(turn);
+        let running = matches!(part, Part::Process | Part::WorkAfter) && has_ticking_call(self.folds, turn);
         let clock_bits = if running { (crate::wall_ms() / 1000.0) as u64 } else { 0 };
         // One hasher over independent words; wrapping keeps it cheap and total.
         let retry_bits = u64::from(part == Part::Answer && self.retry_sent == Some(turn.id.as_str()));
@@ -210,9 +210,9 @@ fn estimate_of(turn: &Turn, part: Part) -> f32 {
     }
 }
 
-/// Whether a turn holds a call that is still going, whose stopwatch the clock redraws.
-pub(crate) fn has_running_call(turn: &Turn) -> bool {
-    turn.process.iter().chain(turn.work_after.iter()).any(|process| process.tools().any(|call| call.status == crate::model::Status::Running))
+/// Whether a turn holds an opened call that is still going: the only kind that draws a stopwatch for the clock to move.
+pub(crate) fn has_ticking_call(folds: &HashSet<String>, turn: &Turn) -> bool {
+    turn.process.iter().chain(turn.work_after.iter()).any(|process| process.tools().any(|call| call.status == crate::model::Status::Running && folds.contains(&format!("call-{}", call.id))))
 }
 
 /// Hash only the disclosure state of the folds this turn's row draws, in a deterministic order,

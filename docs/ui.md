@@ -778,11 +778,11 @@ chat's first prompt, a chat continued from another computer and a chat beside th
 
 ## 3a. Rune: a call's time
 
-A row says how long its call has been going and then how long it took, from the same 1.5 s threshold as the web's `tool-time`.
-Rune adds one thing: an opened command carries that time as a chip beside its timeout (`tool_body::stopwatch`: a clock and digits
-that roll each second, in the accent while it runs, then quiet), and its row leaves the time to the chip so it never stands
-twice. The web keeps it on the row, open or shut. A quiet command changes nothing between seconds, so `poll` counts the second
-itself as a change while a call runs, focused window or not.
+Rune says how long a call has been going, and then how long it took, only once the call is opened; the web keeps `tool-time` on
+the row, open or shut. An opened command carries it as a chip beside its timeout (`tool_body::stopwatch`: a clock and digits that
+roll each second, in the accent while it runs, then quiet). Any other call has no timeout to stand beside, so its own row says it
+while it is open, from the web's 1.5 s threshold. A quiet command changes nothing between seconds, so `poll` counts the second
+itself as a change while an opened call runs, focused window or not.
 
 ## 3b. Rune's motion against the web's
 

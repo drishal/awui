@@ -147,10 +147,10 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
     if !phone && !line_skin && (!c.fact.is_empty() || outcome_failed) {
         line = line.child(fact_text(c, th, false, outcome_failed));
     }
-    // How long the call has been going, then how long it took (`tool-time`), after the threshold the web shares. An open
-    // command says it beside its timeout instead (`tool_body::stopwatch`), so the time never stands in two places.
+    // How long an opened call has been going, then how long it took (`tool-time`), after the threshold the web shares. A shut
+    // row says nothing of it, and a command says it beside its timeout instead (`tool_body::stopwatch`).
     let mut time = crate::tool_body::call_item(s, t, c)
-        .filter(|item| !(open && crate::tool_body::keeps_clock(c, item)))
+        .filter(|item| open && !crate::tool_body::keeps_clock(c, item))
         .and_then(|item| awui_view::tool_row::call_duration(item, s.wall_now()))
         .map(|time| row().min_w(26.0).justify_end().child(crate::island_ui::rolling("tool-time", &time, if zen { rune::TextStyle::new(12.0, 400.0).lh(18.0) } else { theme::small() }, th.muted)));
     if !phone || line_skin {

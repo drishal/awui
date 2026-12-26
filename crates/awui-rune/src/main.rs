@@ -4649,9 +4649,9 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.window_focused && s.session.is_some() {
         wake_again(tx, clocks::next_second_after(wall_ms()));
     }
-    // A running call's stopwatch: a wake alone draws nothing, and a quiet command changes nothing else, so the second is the
+    // An opened running call's stopwatch: a wake alone draws nothing, and a quiet command changes nothing else, so the second is the
     // change. Focus does not matter here: a build is often watched from another window.
-    if s.working && s.turns.last().is_some_and(crate::transcript_rows::has_running_call) {
+    if s.working && s.turns.last().is_some_and(|turn| crate::transcript_rows::has_ticking_call(&s.open, turn)) {
         let second = (wall_ms() / 1000.0) as u64;
         if s.stopwatch_second != second { s.stopwatch_second = second; changed = true; }
         wake_again(tx, clocks::next_second_after(wall_ms()));
@@ -5855,8 +5855,8 @@ fn scene_eval_cells(s: &mut State, light: bool, call: &str) {
     s.scene_into = Some(("transcript".into(), format!("call-{call}")));
 }
 
-/// Two commands running at once beside one that has settled: the stopwatch by the timeout in an opened body, and on the row
-/// of a shut one.
+/// Two commands running at once beside one that has settled: the stopwatch by the timeout in an opened body, and no time on the
+/// row of a shut one.
 fn scene_stopwatch(s: &mut State, light: bool) {
     let now = wall_ms();
     let call = |id: &str, args: serde_json::Value, status: &str, began: f64, took: Option<f64>, output: &str| {
