@@ -94,6 +94,8 @@ mod reading_tools_tests;
 #[cfg(test)]
 mod long_answer_tests;
 #[cfg(test)]
+mod lanes_tests;
+#[cfg(test)]
 mod chat_actions_tests;
 #[cfg(test)]
 mod read_aloud_tests;
@@ -229,6 +231,7 @@ mod desktop;
 mod ripple;
 mod instances_ui;
 mod launch_ui;
+mod lanes;
 mod roles_ui;
 mod profiles_ui;
 mod computers_ui;
@@ -592,6 +595,8 @@ struct State {
     queue_focus: Option<usize>,
     /// The single queue request in flight; another press never races its whole-list replace.
     queue_rx: Option<std::sync::mpsc::Receiver<(u64, Result<awui_api::QueueState, String>)>>,
+    /// Each chat's commands on their way to its server, in order (`lanes.rs`).
+    lanes: lanes::Lanes,
     queue_serial: u64,
     /// `StatusStack`'s recoverable lost edit notice. It stays until dismissed, unlike a transient toast.
     lost_queue_notice: bool,
@@ -1093,6 +1098,7 @@ impl State {
             queue_hover: None,
             queue_focus: None,
             queue_rx: None,
+            lanes: Default::default(),
             queue_serial: 0,
             lost_queue_notice: false,
             lost_queue_chat: None,
@@ -2175,17 +2181,14 @@ impl State {
             self.toasts.push("queue-failed", "Could not change the queue: This harness cannot change its queue", toasts::Kind::Danger, self.now);
             return;
         }
-        let (client, chat) = session.action_client();
         self.queue_serial = self.queue_serial.checked_add(1).unwrap_or(1);
         let serial = self.queue_serial;
         let (tx, rx) = std::sync::mpsc::channel();
         self.queue_rx = Some(rx);
         self.queue_busy = true;
-        std::thread::spawn(move || {
-
-            let result = client.replace_queue(&chat, &next).map(|()| next).map_err(|error| error.to_string());
-            let _ = tx.send((serial, result.map_err(|error| error.to_string())));
-        });
+        let sent = next.clone();
+        self.command(lanes::Effect::None, move |client, chat| client.replace_queue(chat, &sent).map(|()| serde_json::Value::Null),
+            move |_, reply| { let _ = tx.send((serial, reply.map(|_| next).map_err(|error| error.to_string()))); });
     }
 
     fn receive_queue(&mut self) -> bool {
@@ -2432,15 +2435,14 @@ impl State {
     /// settles (`on_growth_settled` clears the key), so the content is clipped by the moving edge.
     /// Settle a request: the card leaves on its exit curve. A request from a server is answered there
     /// first (`awui-client`), and the stream's next snapshot is what removes it for good.
-    /// Answer a request: on a live chat it goes to the server and the card stays until the stream says it is
-    /// resolved (a refusal is a notice, not a silent drop); on a fixture the card just leaves.
+    /// Answer a request: the card leaves as it is answered, and comes back with a notice if the server refuses.
     fn answer_request(&mut self, id: &str, answer: session::Answer) {
         match &self.session {
             Some(session) => {
-                if let Err(error) = session.answer(id, answer) {
-                    let now = self.now;
-                    self.toasts.push("answer-failed", &format!("Could not answer: {error}"), toasts::Kind::Danger, now);
-                }
+                let ((answer, note), id) = (session.answer_wire(id, answer), id.to_string());
+                self.tell(lanes::Effect::Answered(id.clone()), "answer-failed", "answer", move |client, chat| {
+                    client.answer_request_with(chat, &id, &answer, note.as_deref()).map(|()| serde_json::Value::Null)
+                });
             }
             None => self.requests.retain(|r| r.id != id),
         }
@@ -2763,15 +2765,22 @@ impl State {
 
     /// Appoint the server's own "continue" (or cancel it); the server keeps it with every window closed.
     fn schedule_continue(&mut self, at: Option<f64>) {
-        let now = self.now;
         let Some(session) = &self.session else {
             self.continue_at = at;
             return;
         };
-        match session.continue_at(at.map(|at| at as i64)) {
-            Ok(set) => self.continue_at = set.map(|at| at as f64),
-            Err(error) => self.toasts.push("continue-failed", &format!("Could not schedule that: {error}"), toasts::Kind::Danger, now),
-        }
+        let (chat, before) = (session.chat_id.clone(), std::mem::replace(&mut self.continue_at, at));
+        self.command(lanes::Effect::None, move |client, chat| client.continue_at(chat, at.map(|at| at as i64)).map(|at| at.into()), move |s, reply| {
+            let here = s.session.as_ref().is_some_and(|session| session.chat_id == chat);
+            let set = match reply {
+                Ok(set) => set.as_f64(),
+                Err(error) => {
+                    s.toasts.push("continue-failed", &format!("Could not schedule that: {error}"), toasts::Kind::Danger, s.now);
+                    before
+                }
+            };
+            if here { s.continue_at = set; }
+        });
     }
 
     /// Forget a pressed end-Retry once its turn no longer ends in error (it ran, or settled).
@@ -2783,12 +2792,9 @@ impl State {
 
     /// Send the continue prompt now (`CONTINUE_TEXT`), which also clears an appointment the server held.
     fn continue_now(&mut self) {
-        let now = self.now;
-        if let Some(session) = &self.session {
-            if let Err(error) = session.send(awui_view::limit_stop::CONTINUE_TEXT) {
-                self.toasts.push("continue-failed", &format!("Could not continue: {error}"), toasts::Kind::Danger, now);
-            }
-        }
+        self.tell(lanes::Effect::None, "continue-failed", "continue", |client, chat| {
+            client.send_message(chat, awui_view::limit_stop::CONTINUE_TEXT).map(|()| serde_json::Value::Null)
+        });
     }
 
     /// Hide the card for this stop; a scheduled continue is cancelled with it, as the web does.
@@ -2801,27 +2807,39 @@ impl State {
     }
 
     fn compact_chat(&mut self) {
-        let now = self.now;
-        match &self.session {
-            Some(session) => match session.compact() {
-                Ok(()) => self.toasts.push("compact", "Compacting this chat…", toasts::Kind::Plain, now),
-                Err(error) => self.toasts.push("compact-failed", &format!("Could not compact: {error}"), toasts::Kind::Danger, now),
-            },
-            None => self.toasts.push("compact", "Compacting this chat…", toasts::Kind::Plain, now),
-        }
+        self.compact_with(String::new());
     }
 
-    /// Stop the run: the server settles it, and the status event turns the button back into Send.
-    fn stop_run(&mut self) {
-        match &self.session {
-            Some(session) => {
-                if let Err(error) = session.stop() {
-                    let now = self.now;
-                    self.toasts.push("stop-failed", &format!("Could not stop: {error}"), toasts::Kind::Danger, now);
-                }
-            }
-            None => self.working = false,
+    /// Compact, with the words `/compact` was given if it had any.
+    fn compact_with(&mut self, focus: String) {
+        if self.session.is_none() {
+            self.toasts.push("compact", "Compacting this chat…", toasts::Kind::Plain, self.now);
+            return;
         }
+        self.command(lanes::Effect::None,
+            move |client, chat| client.compact(chat, Some(focus.as_str()).filter(|focus| !focus.is_empty())).map(|()| serde_json::Value::Null),
+            |s, reply| match reply {
+                Ok(_) => s.toasts.push("compact", "Compacting this chat…", toasts::Kind::Plain, s.now),
+                Err(error) => s.toasts.push("compact-failed", &format!("Could not compact: {error}"), toasts::Kind::Danger, s.now),
+            });
+    }
+
+    /// Give the open chat a command (`lanes.rs`): it leaves after the ones before it, off this thread.
+    fn command(&mut self, effect: lanes::Effect, run: impl FnMut(&awui_client::Client, &str) -> lanes::Reply + Send + 'static, done: impl FnOnce(&mut State, lanes::Reply) + 'static) {
+        lanes::give(self, lanes::Command { key: composer_send::new_key(), effect, sent: None, run: Box::new(run), done: Box::new(done) });
+    }
+
+    /// The same where only a refusal has anything to say: "Could not {what}: …".
+    fn tell(&mut self, effect: lanes::Effect, notice: &'static str, what: &'static str, run: impl FnMut(&awui_client::Client, &str) -> lanes::Reply + Send + 'static) {
+        self.command(effect, run, move |s, reply| if let Err(error) = reply {
+            s.toasts.push(notice, &format!("Could not {what}: {error}"), toasts::Kind::Danger, s.now);
+        });
+    }
+
+    /// Stop the run: the button says so at once, the server settles it, and the status event turns it back into Send.
+    fn stop_run(&mut self) {
+        if self.session.is_none() { self.working = false; }
+        self.tell(lanes::Effect::Stopping, "stop-failed", "stop", |client, chat| client.stop(chat).map(|()| serde_json::Value::Null));
     }
 
     /// Whether the harness can take a steer / follow-up mid-run (its declared capabilities).
@@ -2845,10 +2863,13 @@ impl State {
         composer_send::effective_followup(self.followup_mode.as_ref(), self.supports_steer(), self.supports_follow_up())
     }
 
+    /// Whether the open chat's last prompt is still on its way.
+    pub(crate) fn sending(&self) -> bool { self.session.as_ref().is_some_and(|session| self.lanes.sending(&session.chat_id)) }
+
     /// Send through the primary action, a caret override or Enter, which resolves Steer/Queue while
     /// the harness is settling. The shared wire send preserves attachments and idempotent retries.
     pub(crate) fn send_mode(&mut self, mode: crate::composer_send::SendMode, tx: &mut rune::Tx) {
-        if self.composer.sending { return; }
+        if self.sending() { return; }
         if remote_ui::open_remote(self).is_some_and(|remote| remote.read_only) {
             self.toasts.push("remote-read-only", "The linked chat is read only", toasts::Kind::Warn, self.now);
             return;
@@ -2875,7 +2896,7 @@ impl State {
     }
 
     fn send_wire_mode(&mut self, mode: &'static str, tx: &mut rune::Tx) {
-        if self.composer.sending { return; }
+        if self.sending() { return; }
         if remote_ui::open_remote(self).is_some_and(|remote| remote.read_only) {
             self.toasts.push("remote-read-only", "The linked chat is read only", toasts::Kind::Warn, self.now);
             return;
@@ -2901,40 +2922,15 @@ impl State {
                 // in the catalogue, so fall through as a plain-prompt send (web: chat-actions.ts).
                 match cmd.name.as_str() {
                     "compact" => {
-                        let result = match self.session.as_ref() {
-                            Some(session) => session.compact_with(&cmd.arg),
-                            None => Ok(()),
-                        };
-                        match result {
-                            Ok(()) => {
-                                self.draft = TextEdit::new("");
-                                self.draft.focused = true;
-                                let now = self.now;
-                                self.toasts.push("compact", "Compacting this chat…", toasts::Kind::Plain, now);
-                            }
-                            Err(error) => {
-                                let now = self.now;
-                                self.toasts.push("compact-failed", &format!("Could not compact: {error}"), toasts::Kind::Danger, now);
-                            }
-                        }
+                        self.draft = TextEdit::new("");
+                        self.draft.focused = true;
+                        self.compact_with(cmd.arg);
                         return;
                     }
                     "rename" if !cmd.arg.is_empty() => {
-                        if let Some(session) = self.session.as_ref() {
-                            match session.rename(&cmd.arg) {
-                                Ok(_) => {
-                                    self.draft = TextEdit::new("");
-                                    self.draft.focused = true;
-                                }
-                                Err(error) => {
-                                    let now = self.now;
-                                    self.toasts.push("rename-failed", &error, toasts::Kind::Danger, now);
-                                }
-                            }
-                        } else {
-                            self.draft = TextEdit::new("");
-                            self.draft.focused = true;
-                        }
+                        self.draft = TextEdit::new("");
+                        self.draft.focused = true;
+                        self.tell(lanes::Effect::None, "rename-failed", "rename", move |client, chat| client.rename(chat, &cmd.arg).map(Into::into));
                         return;
                     }
                     "new" => {
@@ -2955,41 +2951,31 @@ impl State {
             false,
         );
         let key = crate::composer_send::attempt_key(self.composer.attempt.as_ref(), &raw, mode, &self.composer.images, &attachments, compact_first, &crate::composer_send::new_key());
-        self.composer.attempt = Some(crate::composer_send::Attempt { key: key.clone(), text: raw.clone(), mode, image_ids: self.composer.images.iter().map(|p| p.id).collect(), attachments: attachments.clone(), compact_first });
-        self.composer.sending = true;
-        self.composer.error = None;
+        let attempt = crate::composer_send::Attempt { key: key.clone(), text: raw.clone(), mode, image_ids: self.composer.images.iter().map(|p| p.id).collect(), attachments: attachments.clone(), compact_first };
         self.recall = None;
-        let body = crate::composer_send::body_for(&raw, mode, &images, &attachments, compact_first);
-        // One small blocking POST on the UI thread, as the existing `Session::send` does; a refusal
-        // puts the draft back so nothing is lost.
-        let result = match &self.session {
-            Some(session) => session.send_with(&body, Some(&key)),
-            None => {
-                // The demo transcript just appends the prompt; the fake player answers it.
-                crate::feed::push_capped(&mut self.messages, crate::feed::Message::prompt(&raw));
-                self.player.stream = None;
-                self.player.next_turn_at = self.now + crate::feed::TURN_GAP_SECONDS;
-                tx.request_poll();
-                Ok(())
-            }
-        };
-        self.composer.sending = false;
-        match result {
-            Ok(()) => {
-                self.draft = TextEdit::new("");
-                self.draft.focused = true;
-                crate::composer_send::clear_after_send(&mut self.composer);
-            }
-            Err(error) => {
-                // Web's submit failure restores the draft but keeps whatever the user typed in flight.
-                if self.draft.text.trim().is_empty() {
-                    self.draft = TextEdit::new(&raw);
-                    self.draft.focused = true;
-                }
-                let now = self.now;
-                self.toasts.push("send-failed", &format!("Could not send: {error}"), toasts::Kind::Danger, now);
-            }
+        self.draft = TextEdit::new("");
+        self.draft.focused = true;
+        let (staged_images, refs, pastes) = (std::mem::take(&mut self.composer.images), std::mem::take(&mut self.composer.refs), std::mem::take(&mut self.composer.pastes));
+        crate::composer_send::clear_after_send(&mut self.composer);
+        if self.session.is_none() {
+            // The demo transcript just appends the prompt; the fake player answers it.
+            crate::feed::push_capped(&mut self.messages, crate::feed::Message::prompt(&raw));
+            self.player.stream = None;
+            self.player.next_turn_at = self.now + crate::feed::TURN_GAP_SECONDS;
+            tx.request_poll();
+            return;
         }
+        let draft_key = composer_ui::draft_key(self).unwrap_or_default();
+        lanes::give(self, lanes::Command {
+            key,
+            effect: lanes::Effect::None,
+            sent: Some(lanes::Sent { draft_key, text: raw.clone(), images: staged_images, refs, pastes, attempt }),
+            run: Box::new(move |client, chat| {
+                let body = crate::composer_send::body_for(&raw, mode, &images, &attachments, compact_first);
+                client.send_message_body(chat, &body, None).map(|()| serde_json::Value::Null)
+            }),
+            done: Box::new(|_, _| {}),
+        });
     }
 
     /// Background stream commits normally snap. Opt into motion only when
@@ -3009,6 +2995,7 @@ impl State {
     fn apply_session(&mut self) {
         crate::voice_ui::stop_reading_for_chat(self);
         self.island.dirty = true;
+        lanes::overlay(self);
         let Some(session) = &self.session else { return };
         if self.fallback.chat_id.as_deref() != Some(session.chat_id.as_str()) { self.fallback = fallback_ui::FallbackState::default(); }
         if let Some(pending) = self.rotation.as_ref()
@@ -3151,14 +3138,10 @@ impl State {
         }
     }
 
-    /// Send a config change for this chat; a refusal is a notice and the old value stays drawn.
+    /// Send a config change for this chat; it is drawn at once, and a refusal is a notice and the old value back.
     fn patch_config(&mut self, patch: serde_json::Value) {
         if let Some(confirm) = self.scene_config { return confirm(self, patch); }
-        let Some(session) = &self.session else { return };
-        if let Err(error) = session.patch_config(patch) {
-            let now = self.now;
-            self.toasts.push("config-failed", &format!("Could not change that: {error}"), toasts::Kind::Danger, now);
-        }
+        self.tell(lanes::Effect::Config(patch.clone()), "config-failed", "change that", move |client, chat| client.patch_config(chat, &patch).map(|_| serde_json::Value::Null));
     }
 
     /// What a fresh listing may say away from the window, from this device's own flags (the web's `notify`
@@ -4037,6 +4020,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     if s.remote.loading { tx.wake_after(Duration::from_millis(30)); }
     changed |= remote_ui::observe(s, wall_ms());
+    changed |= lanes::poll(s, tx);
     if s.receive_queue() { changed = true; session_changed = true; }
     if s.queue_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     // Refold only when the record changed or a pending rotation's validity depends on the fold.
@@ -6713,6 +6697,8 @@ fn main() {
             ("model-picker-empty", picker_ui::scene_model_empty),
             ("model-picker-chat", picker_ui::scene_model_chat),
             ("model-picker-chat-light", |s| { picker_ui::scene_model_chat(s); s.set_scheme(true); }),
+            ("sending", |s| lanes::scene(s, false)),
+            ("sending-light", |s| lanes::scene(s, true)),
             ("queue-delivery", |s| queue_ui::scene_delivery(s, false)),
             ("queue-delivery-light", |s| queue_ui::scene_delivery(s, true)),
             ("r1-start-opening", |s| { start_ui::scene(s); start_ui::opening(s, "Find where the native start screen is drawn"); }),
@@ -8337,7 +8323,7 @@ fn main() {
     .wheel_curve(theme::WHEEL_CURVE)
     // Seen but not in use (beside an editor, say): keep it live without drawing at the display's full rate.
     .unfocused_fps(60.0)
-    .on_quit(|s: &mut State, _tx: &mut Tx| s.prefs.flush())
+    .on_quit(|s: &mut State, _tx: &mut Tx| { lanes::finish(s); s.prefs.flush(); })
     .on_frame_observation_when(performance::FRAME_GATE.clone(), performance::frame_observation);
     // A desktop launch lives in the tray: the close button hides the window (or quits, with desktop_background off).
     if shell.is_some() {

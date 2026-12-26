@@ -140,6 +140,7 @@ impl ClientBuilder {
                 // One mutating call keeps one key across a lost-answer retry; another body gets another.
                 keys: Mutex::<HashMap<String, String>>::new(HashMap::new()),
             }),
+            key: None,
         })
     }
 }
@@ -155,6 +156,8 @@ struct ClientInner {
 #[derive(Clone)]
 pub struct Client {
     inner: std::sync::Arc<ClientInner>,
+    /// The receipt every change this handle asks for carries, when the call names none of its own (`keyed`).
+    key: Option<std::sync::Arc<str>>,
 }
 
 /// Ends a client's calls in flight (`Client::interrupter`); the only way to stop a blocking call early.
@@ -1297,7 +1300,13 @@ impl Client {
         self.execute_at(exact, base, key)
     }
 
+    /// The same connections, for one command that may be asked again: the server runs a key once and repeats its answer.
+    pub fn keyed(&self, key: &str) -> Self {
+        Self { inner: self.inner.clone(), key: Some(key.into()) }
+    }
+
     fn execute_at(&self, request: api::Req, base: &str, key: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
+        let key = key.or(self.key.as_deref());
         let mut url = format!("{base}{}", request.path);
         for (index, (name, value)) in request.query.iter().enumerate() {
             url.push(if index == 0 { '?' } else { '&' });

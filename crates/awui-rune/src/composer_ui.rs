@@ -103,6 +103,9 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     if s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty() {
         dock = dock.child(ui::approvals_card(s));
     }
+    if let Some(sending) = crate::lanes::row_of(s) {
+        dock = dock.child(sending).child(el().h(6.0));
+    }
     if let Some(card) = limit_card(s) {
         dock = dock.child(card).child(el().h(6.0));
     }
@@ -161,6 +164,7 @@ fn dock_rows(s: &State, island: bool) -> Vec<(String, bool)> {
         (format!("island-row-{:?}", crate::island_ui::row_moving(s)), true),
         ("direnv-note".into(), !status_in_panel(s) && crate::git_panel_ui::direnv_note(s).is_some()),
         ("approvals".into(), s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty()),
+        ("sending-card".into(), crate::lanes::row_of(s).is_some()),
         ("limit-recovery".into(), limit_card(s).is_some()),
         ("rotation-hint".into(), crate::rotation_ui::card(s).is_some()),
         ("cold-resume".into(), crate::rotation_ui::card(s).is_none() && cold_card(s).is_some()),
@@ -994,7 +998,7 @@ fn small_icon(key: String, path: Glyph, label: &str, t: &Theme, on_press: impl F
 pub(crate) fn suggestion(s: &State) -> Option<&str> {
     let c = &s.composer;
     let empty = s.draft.text.is_empty() && c.images.is_empty() && c.pastes.is_empty() && c.pending_paste.is_none();
-    if !empty || c.sending || c.dragging || s.working || s.compacting || s.voice.speaking() || crate::remote_ui::open_remote(s).is_some_and(|remote| remote.read_only) { return None; }
+    if !empty || s.sending() || c.dragging || s.working || s.compacting || s.voice.speaking() || crate::remote_ui::open_remote(s).is_some_and(|remote| remote.read_only) { return None; }
     s.declined_suggestions.offered(&s.session.as_ref()?.value)
 }
 
@@ -1590,7 +1594,7 @@ pub(super) fn send_button(s: &State) -> El {
     } else {
         let value = crate::composer_send::image_only_text(&s.draft.text, &s.composer.refs);
         let closed = s.session.as_ref().and_then(|sess| sess.value.get("status")).and_then(|v| v.as_str()) == Some("disposed");
-        let disabled = value.is_empty() || s.draft.text.len() > crate::composer_send::MAX_MESSAGE_CHARS || s.composer.sending || closed;
+        let disabled = value.is_empty() || s.draft.text.len() > crate::composer_send::MAX_MESSAGE_CHARS || s.sending() || closed;
         let btn = el()
             .key("composer-send")
             .role("button")

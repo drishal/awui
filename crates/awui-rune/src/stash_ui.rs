@@ -104,6 +104,12 @@ pub fn stash_now(s: &mut State) {
     s.composer.stash_note = Some((note, s.now));
 }
 
+/// Park a prompt that could not be sent while something else is in its composer.
+pub fn keep(s: &mut State, text: &str, images: &[PendingImage]) {
+    let draft = StashDraft { text: text.to_string(), images: to_stashed(images), from: title(s) };
+    if let Some(next) = awui_view::stash::stash_draft(&entries(s), &draft, crate::wall_ms() as i64, &mut s.composer.stash_counter) { persist(s, &next); }
+}
+
 /// Take an entry back into the composer: what is here is stashed in its place, as the web swaps.
 pub fn take(s: &mut State, id: &str) {
     let taken = awui_view::stash::take_from_stash(&entries(s), id);

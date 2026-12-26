@@ -754,6 +754,14 @@ Reading aloud in Rune is the web's (`read_aloud.rs` in `awui-view` for the words
 reading state, `voice_playback.rs` for the WAV player). The answer row's speaker button sits between Copy reply and
 Copy turn as Markdown, with the web's `is-on` pressed fill while it plays.
 
+## 3a. Rune: what the person tells a chat
+
+A send, stop, answer or config change goes through the chat's lane (`lanes.rs`): one at a time, its effect drawn at once
+(`Lanes::overlay` lays it back over each stream snapshot) and undone on a refusal, asked again under the same Idempotency-Key
+for a minute when the server cannot be reached. The `sending-card` above the composer (scenes `sending`, `sending-light`)
+says a prompt is still on its way after 150 ms. The web has no such row (an intended difference): the browser sends each
+request itself and keeps the prompt in its composer until the server has taken it.
+
 ## 3a. Rune: opening and switching chats
 
 Nothing that waits on the server or folds a record runs on the window's thread. A press moves the tab strip and the sidebar's

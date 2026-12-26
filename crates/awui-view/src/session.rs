@@ -307,6 +307,12 @@ impl Session {
 
     /// Answer a request: a plain approval as the confirm it was asked as, a select by its chosen option.
     pub fn answer(&self, request_id: &str, choice: Answer) -> Result<(), String> {
+        let (answer, note) = self.answer_wire(request_id, choice);
+        self.client.answer_request_with(&self.chat_id, request_id, &answer, note.as_deref()).map_err(|e| e.to_string())
+    }
+
+    /// What `answer` sends: the choice in the vocabulary the pending request was asked in, and a denial's note.
+    pub fn answer_wire(&self, request_id: &str, choice: Answer) -> (InteractionAnswer, Option<String>) {
         let kind = self
             .value
             .get("pending")
@@ -331,7 +337,7 @@ impl Session {
             (_, Answer::Form(data)) => InteractionAnswer::Form { data: data.into_iter().collect() },
             (_, Answer::Cancel) => InteractionAnswer::Cancel,
         };
-        self.client.answer_request_with(&self.chat_id, request_id, &answer, note.as_deref()).map_err(|e| e.to_string())
+        (answer, note)
     }
 
 

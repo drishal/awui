@@ -67,8 +67,6 @@ pub struct ComposerSend {
     pub paste_ranges: Vec<PasteRange>,
     /// The last attempt; `Some` only from a failed send, so its retry can reuse the key. Discarded on success.
     pub attempt: Option<Attempt>,
-    /// True while the HTTP call is in flight: Send shows a spinner and typing is still accepted.
-    pub sending: bool,
     /// The most recent attachment/paste error, shown under the input (web's `imageError`).
     pub error: Option<String>,
     /// True while a drop is over the composer: draws the dashed frame and the drop hint.

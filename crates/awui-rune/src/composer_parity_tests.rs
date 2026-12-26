@@ -157,12 +157,7 @@ fn chat_send_has_blocked_ready_stop_stopping_and_focus_states() {
     assert_eq!(send.fill, rt.state.theme.accent, "ready Send is accent");
     assert_eq!(ring_alpha(&rt, "composer-card"), Some(0.55), "focused chat composer carries the accent ring");
 
-    rt.update(|s, _| s.composer.sending = true);
-    settle(&mut rt);
-    let send = el(&rt, "composer-send");
-    assert!(send.disabled && !send.focusable && send.fill == rt.state.theme.hover(), "sending disables Send quietly");
-
-    rt.update(|s, _| { s.composer.sending = false; s.working = true; s.session.as_mut().unwrap().value["status"] = serde_json::json!("running"); });
+    rt.update(|s, _| { s.working = true; s.session.as_mut().unwrap().value["status"] = serde_json::json!("running"); });
     settle(&mut rt);
     let stop = el(&rt, "composer-send");
     assert_eq!(stop.label.as_deref(), Some("Stop the agent"));

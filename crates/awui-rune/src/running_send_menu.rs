@@ -15,7 +15,7 @@ enum Action {
 
 /// Every action is one row; a separate Handoffs submenu keeps the main list tidy.
 fn actions(s: &State) -> Vec<(String, String, &'static str, bool, Action)> {
-    let enabled = s.composer.sending == false && s.session.as_ref().and_then(|session| session.value["status"].as_str()) != Some("stopping");
+    let enabled = !s.sending() && s.session.as_ref().and_then(|session| session.value["status"].as_str()) != Some("stopping");
     let mut rows = Vec::new();
     for (id, label, mode) in [("steer", "Steer now", SendMode::Steer), ("queue", "Queue (follow-up)", SendMode::FollowUp)] {
         let supported = mode == SendMode::Steer && s.supports_steer() || mode == SendMode::FollowUp && s.supports_follow_up();
