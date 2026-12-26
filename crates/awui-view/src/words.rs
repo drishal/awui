@@ -57,8 +57,6 @@ pub fn js_number_to_string(x: f64) -> String {
     let (mantissa, exponent) = scientific.split_once('e').unwrap_or((scientific.as_str(), "0"));
     let exponent = exponent.parse::<i32>().unwrap_or(0);
     let digits = mantissa.chars().filter(|c| c.is_ascii_digit()).collect::<String>();
-    let integer = &digits[..1];
-    let fraction = &digits[1..];
     if exponent < -6 || exponent >= 21 {
         return format!("{}e{}{}{}", mantissa, if exponent >= 0 { "+" } else { "" }, exponent, "");
     }
@@ -66,8 +64,6 @@ pub fn js_number_to_string(x: f64) -> String {
         let decimal = (exponent + 1) as usize;
         if digits.len() <= decimal { return format!("{}{}", digits, "0".repeat(decimal - digits.len())); }
         format!("{}.{}", &digits[..decimal], &digits[decimal..])
-    } else if exponent == -1 {
-        format!("{integer}.{fraction}")
     } else {
         format!("0.{}{}", "0".repeat((-exponent - 1) as usize), digits)
     }
@@ -141,6 +137,13 @@ pub fn relative_path<'a>(path: &'a str, workspace: &str) -> std::borrow::Cow<'a,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_print_as_javascript_prints_them() {
+        for (value, words) in [(0.9, "0.9"), (0.85, "0.85"), (0.1, "0.1"), (0.05, "0.05"), (0.000001, "0.000001"), (0.0000001, "1e-7"), (1.0, "1"), (1.5, "1.5"), (12.25, "12.25"), (100.0, "100"), (-0.5, "-0.5"), (1e21, "1e+21")] {
+            assert_eq!(js_number_to_string(value), words);
+        }
+    }
 
     #[test]
     fn to_fixed_rounds_the_exact_value_half_up() {
