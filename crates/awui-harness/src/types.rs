@@ -253,6 +253,8 @@ pub enum HarnessEvent {
         steering: Vec<String>,
         follow_up: Vec<String>,
     },
+    /// A call began. Said again for one still running, it replaces what the row said: a harness that shows a call
+    /// while its arguments are being written says it once more when they are whole.
     ToolStart {
         tool_call_id: String,
         name: String,

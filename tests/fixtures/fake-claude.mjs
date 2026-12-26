@@ -9,6 +9,8 @@
 //   "slow"  stream many chunks       "fail"      end the turn with an error
 //   "todo"  write a TodoWrite list   "question"  an AskUserQuestion call
 //   "/compact"  compact the conversation ("/compact nothing" is refused, as one with too little to compact)
+//   "writing"   write a file in three pieces with a pause between them, so a test sees the call before it is whole
+//   "dropped"   start a call, then start the reply over without finishing it
 //   "exitplan"  leave plan mode by itself (as an approved plan does), announced in a status frame
 //   "render"    call render_html through the MCP server --mcp-config names, as the CLI does
 // A message sent while a turn runs is queued: priority "next" lands after the
@@ -140,6 +142,17 @@ async function modelCall(text, { thinking = "hmm", tool = null, early = null, ch
   }
   if (tool && !aborted) {
     const block = { type: "tool_use", id: tool.id, name: tool.name, input: tool.input };
+    // The call is announced empty, its arguments follow as pieces of JSON, and the whole block comes last.
+    const stream = (event) => out({ type: "stream_event", event, parent_tool_use_id: null, session_id: sessionId });
+    stream({ type: "content_block_start", index: 2, content_block: { ...block, input: {} } });
+    const json = JSON.stringify(tool.input);
+    const size = Math.ceil(json.length / (tool.pieces ?? 1));
+    for (let at = 0; at < json.length; at += size) {
+      stream({ type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: json.slice(at, at + size) } });
+      if (tool.pause) await sleep(tool.pause);
+    }
+    if (tool.dropped) return body;
+    stream({ type: "content_block_stop", index: 2 });
     out({ type: "assistant", message: { id, model: "fake-opus", role: "assistant", content: [block] }, parent_tool_use_id: null, session_id: sessionId });
     chained({ type: "assistant", message: { id, model: "fake-opus", role: "assistant", content: [block], usage: usage(12) } });
     // A call that needs no approval runs while the message is still open: its result can beat message_stop.
@@ -263,6 +276,14 @@ async function runTurn(m) {
     if (/\bquickread\b/.test(text)) {
       const id = `toolu_${randomUUID().slice(0, 8)}`;
       await modelCall("", { tool: { id, name: "Read", input: { file_path: "README.md" } }, early: "file.txt" });
+    }
+    if (/\bwriting\b/.test(text)) {
+      const id = `toolu_${randomUUID().slice(0, 8)}`;
+      await modelCall("Writing it now.", { tool: { id, name: "Write", input: { file_path: "notes.md", content: "word ".repeat(40) }, pieces: 3, pause: 60 } });
+      toolResult(id, "File created successfully at: notes.md");
+    }
+    if (/\bdropped\b/.test(text)) {
+      await modelCall("", { tool: { id: `toolu_${randomUUID().slice(0, 8)}`, name: "Bash", input: { command: "make all" }, dropped: true } });
     }
     if (/\btool\b/.test(text)) {
       const id = `toolu_${randomUUID().slice(0, 8)}`;

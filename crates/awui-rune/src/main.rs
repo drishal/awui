@@ -5475,6 +5475,22 @@ fn scene_chat_compacted(s: &mut State, light: bool) {
     s.session = Some(session::Session::recorded("http://127.0.0.1:9", "chat-notices", serde_json::from_str(snapshot).expect("the scene's chat is JSON")));
 }
 
+/// Calls the model is still writing: one with only its name yet, one whose path has come and whose text has not.
+fn scene_chat_writing(s: &mut State, light: bool) {
+    scene_chat_notices(s, light, false);
+    let snapshot = r#"{
+        "chatId":"chat-notices","sessionId":"fake:chat-notices","harnessId":"fake","status":"running","title":"Transcript rows",
+        "workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"capabilities":{},
+        "items":[
+            {"kind":"user","id":"u1","text":"Fix the key and run the tests","at":1000},
+            {"kind":"tool","id":"t1","name":"Read","category":"read","status":"done","args":"{\"file_path\":\"src/cache.ts\"}","paths":["src/cache.ts"],"summary":"src/cache.ts","output":"export const key = 42;","at":1100,"endedAt":1800},
+            {"kind":"tool","id":"t2","name":"Write","category":"write","status":"running","args":"{\"file_path\":\"src/cache.ts\"}","paths":["src/cache.ts"],"summary":"src/cache.ts","at":1900},
+            {"kind":"tool","id":"t3","name":"Bash","category":"command","status":"running","args":"","paths":[],"summary":"","at":2000}
+        ],"pending":[]}"#;
+    s.load_record(snapshot);
+    s.session = Some(session::Session::recorded("http://127.0.0.1:9", "chat-notices", serde_json::from_str(snapshot).expect("the scene's chat is JSON")));
+}
+
 /// That chat with find open on a word its earlier conversation holds, and with the sheet open on it.
 fn scene_find_earlier(s: &mut State, light: bool, open: bool) {
     scene_chat_earlier(s, light);
@@ -6527,6 +6543,8 @@ fn main() {
             ("chat-notices", |s| scene_chat_notices(s, false, false)),
             ("chat-compacted", |s| scene_chat_compacted(s, false)),
             ("chat-compacted-light", |s| scene_chat_compacted(s, true)),
+            ("chat-writing", |s| scene_chat_writing(s, false)),
+            ("chat-writing-light", |s| scene_chat_writing(s, true)),
             ("chat-earlier", |s| scene_chat_earlier(s, false)),
             ("chat-earlier-light", |s| scene_chat_earlier(s, true)),
             ("find-earlier", |s| scene_find_earlier(s, false, false)),

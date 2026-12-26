@@ -2715,36 +2715,7 @@ impl Chat {
                 // no bubble; one that streamed only thinking keeps what it streamed, because
                 // the closing frame's own text may be empty.
                 let open = self.state.lock().ok().and_then(|state| state.stream_item);
-                let at = match open {
-                    Some(at) => at,
-                    None if text.is_empty() && thinking.is_empty() && error.is_none() => {
-                        // The harness's own session reading wins; a harness that states none
-                        // keeps the running sum of this chat's frames.
-                        let prior = self.state.lock().ok().and_then(|s| s.usage.clone());
-                        let value = self
-                            .live()
-                            .and_then(|live| live.usage())
-                            .or_else(|| usage.map(|usage| accumulate_usage(prior.as_ref(), usage, None, None, None)));
-                        if let Some(value) = value {
-                            if let Ok(mut state) = self.state.lock() {
-                                state.usage = Some(value.clone());
-                                state.current_model = None;
-                            }
-                            self.publish(json!({ "type": "usage", "usage": value }));
-                        }
-                        return;
-                    }
-                    None => match self.ensure_assistant(&chat_id) {
-                        Some(at) => at,
-                        None => return,
-                    },
-                };
                 // Measured by this server, over the step it just watched: the panel's three figures.
-                if let Ok(mut state) = self.state.lock()
-                    && (text.starts_with("QUIET") || (text.is_empty() && thinking.is_empty() && error.is_none()))
-                {
-                    state.quiet = true;
-                }
                 let ended = now_ms();
                 let timing = {
                     let state = self.state.lock().ok();
@@ -2763,6 +2734,43 @@ impl Chat {
                     };
                     (llm, ttft, tps)
                 };
+                // The harness's own reading of the session wins, with this step's measured time on it, as the reference
+                // composes `getUsage`; a harness that states none keeps the running sum of this chat's frames.
+                let prior = self.state.lock().ok().and_then(|s| s.usage.clone());
+                let merged = match self.live().and_then(|live| live.usage()) {
+                    Some(mut session) => {
+                        for (key, value) in [("llmMs", timing.0), ("ttftMs", timing.1), ("tokensPerSecond", timing.2)] {
+                            if let Some(value) = value { session[key] = json!(value); }
+                        }
+                        Some(session)
+                    }
+                    None => usage.map(|usage| accumulate_usage(prior.as_ref(), usage, timing.0, timing.1, timing.2)),
+                };
+                let at = match open {
+                    Some(at) => at,
+                    None if text.is_empty() && thinking.is_empty() && error.is_none() => {
+                        // A step whose words its own tool call closed was timed all the same.
+                        if let Some(value) = merged {
+                            if let Ok(mut state) = self.state.lock() {
+                                state.usage = Some(value.clone());
+                                state.current_model = None;
+                                state.step_started_at = None;
+                                state.first_token_at = None;
+                            }
+                            self.publish(json!({ "type": "usage", "usage": value }));
+                        }
+                        return;
+                    }
+                    None => match self.ensure_assistant(&chat_id) {
+                        Some(at) => at,
+                        None => return,
+                    },
+                };
+                if let Ok(mut state) = self.state.lock()
+                    && (text.starts_with("QUIET") || (text.is_empty() && thinking.is_empty() && error.is_none()))
+                {
+                    state.quiet = true;
+                }
                 let Some(item) = self.edit_item(at, |item| {
                     // A turn ending carries no new message when all text streamed first.
                     if !text.is_empty() || item["text"].as_str().unwrap_or("").is_empty() { item["text"] = json!(text); }
@@ -2774,24 +2782,6 @@ impl Chat {
                     }
                 }) else {
                     return;
-                };
-                let prior = self.state.lock().ok().and_then(|s| s.usage.clone());
-                let merged = match self.live().and_then(|live| live.usage()) {
-                    Some(mut session) => {
-                        // The harness's reading of the whole session, with this step's measured
-                        // time on it, as the reference composes `getUsage`.
-                        if let Some(llm) = timing.0 {
-                            session["llmMs"] = json!(llm);
-                        }
-                        if let Some(ttft) = timing.1 {
-                            session["ttftMs"] = json!(ttft);
-                        }
-                        if let Some(tps) = timing.2 {
-                            session["tokensPerSecond"] = json!(tps);
-                        }
-                        Some(session)
-                    }
-                    None => usage.map(|usage| accumulate_usage(prior.as_ref(), usage, timing.0, timing.1, timing.2)),
                 };
                 if let Ok(mut state) = self.state.lock() {
                     state.stream_item = None;
@@ -2866,12 +2856,15 @@ impl Chat {
                 name,
                 args,
             } => {
+                // A call shown while its arguments were being written is said again as they arrive: the same row, not a
+                // new stretch.
+                let shown = self.with_items(|items| items.iter().rposition(|item| item["kind"] == "tool" && item["id"] == tool_call_id && item["status"] == "running"));
                 // A tool starts a new process segment: later reasoning must not join the previous tool's assistant row.
-                if let Some(at) = self.state.lock().ok().and_then(|state| state.stream_item) {
+                if shown.is_none() && let Some(at) = self.state.lock().ok().and_then(|state| state.stream_item) {
                     if let Some(item) = self.edit_item(at, |item| { item["streaming"] = json!(false); item["endedAt"] = json!(now_ms()); }) { self.publish(json!({ "type": "item", "item": item })); }
                 }
                 // `ensureAssistant` retains this model across the new segment until a switch says otherwise.
-                if let Ok(mut state) = self.state.lock() { state.stream_item = None; }
+                if shown.is_none() && let Ok(mut state) = self.state.lock() { state.stream_item = None; }
                 let category = tool_category(&name);
                 let summary = tool_summary(&args, &name);
                 let declared_kind = self.live().and_then(|live| live.tool_kind(&tool_call_id));
@@ -2913,7 +2906,10 @@ impl Chat {
                 // The row family from what the call already says; its result settles it again.
                 if declared_kind.is_none() && item.get("toolKind").is_none() { item["toolKind"] = json!(crate::tool_kind::tool_kind_of(&item, None)); }
                 if let Ok(mut state) = self.state.lock() { state.tool_args.insert(tool_call_id, Arc::new(args)); }
-                self.push_item(item.clone());
+                match shown {
+                    Some(at) => { self.edit_item(at, |row| *row = item.clone()); }
+                    None => { self.push_item(item.clone()); }
+                }
                 self.publish(json!({ "type": "item", "item": item }));
             }
             HarnessEvent::ToolOutput { tool_call_id, output, details } => {

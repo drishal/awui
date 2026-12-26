@@ -133,6 +133,7 @@ src/server/
   harness/earlier.ts          What a session holds from before the compaction its transcript starts at (the notice says `earlier`), for reading and for handoffs.
   harness/session-files.ts    Pi/omp session JSONL: active branch by parentId, fork and seed writers.
   harness/claude-sessions.ts  Claude Code's session files.
+  harness/streamed-input.ts   A call's naming arguments (path, command) read from JSON still being written, so its row can say them early.
   harness/jsonl.ts            Streaming JSONL reads (never a whole session as one string) and `foldJsonlFile`: a listing's metadata folded once, then resumed from the saved byte offset as the append-only file grows; `FoldStore` keeps that progress in the state folder (`fold-<name>.json`) so a restart only stats each file.
   normalizer/                  The optional tool-card decision model, off by default (Phase 3 of the tool-call
                               UX spec): systemone.ts (the one System One request builder and reply reader every
