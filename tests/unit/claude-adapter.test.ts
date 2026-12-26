@@ -474,14 +474,39 @@ describe("claude adapter (scripted CLI)", () => {
   });
 
   it("compacts and waits for the CLI to finish", async () => {
+    const { chat, live } = await openChat();
+    await chat.send("first prompt", "normal");
+    await until(() => chat.status === "idle" && answered(chat, "claude says"));
+    let runs = 0;
+    live.subscribe((e) => e.type === "busy" && runs++);
+    await chat.compact("keep it short");
+    expect(chat.status).toBe("idle");
+    // Its command is replayed after it is done, and that starts no run.
+    await until(() => chat.snapshot().items.some((i) => i.kind === "user" && i.text === "/compact keep it short"));
+    expect(runs).toBe(0);
+    expect(chat.snapshot().items.some((i) => i.kind === "notice" && i.text === "Compacted conversation")).toBe(true);
+    // Reopened, the history starts at the compaction, not with what it summarized.
+    expect((await open[0]?.history())?.map((i) => (i.kind === "user" ? i.text : i.kind))).toEqual(["notice", "/compact keep it short"]);
+    expect(chat.snapshot().context).toMatchObject({ tokens: 2100 });
+  });
+
+  it("shows a compaction as its divider alone, not as the CLI's bookkeeping", async () => {
     const { chat } = await openChat();
     await chat.send("first prompt", "normal");
     await until(() => chat.status === "idle" && answered(chat, "claude says"));
-    await chat.compact("keep it short");
+    await chat.compact();
+    const texts = chat.snapshot().items.map((i) => (i.kind === "user" || i.kind === "assistant" || i.kind === "notice" ? `${i.kind}: ${i.text}` : i.kind));
+    expect(texts).toEqual(["user: first prompt", "assistant: claude says first prompt", "notice: Compacted conversation"]);
+    expect((await open[0]?.history())?.map((i) => i.kind)).toEqual(["notice"]);
+  });
+
+  it("says why a compaction did not happen", async () => {
+    const { chat } = await openChat();
+    await chat.send("first prompt", "normal");
+    await until(() => chat.status === "idle" && answered(chat, "claude says"));
+    await chat.compact("nothing");
     expect(chat.status).toBe("idle");
-    expect(chat.snapshot().items.some((i) => i.kind === "notice" && i.text === "Compacted conversation")).toBe(true);
-    // Reopened, the history starts at the compaction, not with what it summarized.
-    expect((await open[0]?.history())?.map((i) => (i.kind === "user" ? i.text : i.kind))).toEqual(["notice", "/compact keep it short", "assistant"]);
+    expect(chat.snapshot().items.filter((i) => i.kind === "notice")).toMatchObject([{ level: "warning", text: "Not enough messages to compact." }]);
   });
 
   it("refuses a session that is not in the project's folder", async () => {

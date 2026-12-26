@@ -118,21 +118,19 @@ describe("claude session files", () => {
     const boundary = entry({ type: "system", subtype: "compact_boundary" });
     const summary = user("summary text", { isCompactSummary: true });
     parent = oldLeaf; // print mode: the next entries hang off the pre-compaction leaf
-    const after = [user("<command-name>/compact</command-name>"), user("<local-command-stdout>Compacted </local-command-stdout>"), user("new prompt"), assistant("m1", { type: "text", text: "new answer" })];
+    const after = [user("<command-name>/compact</command-name>"), user("<local-command-stdout>Compacted PostCompact [./hook.sh] completed successfully</local-command-stdout>"), user("new prompt"), assistant("m1", { type: "text", text: "new answer" })];
     const entries = [...old, boundary, summary, ...after];
     const items = historyToItems(transcriptMessages(entries));
     expect(items.map((i) => (i.kind === "notice" ? "notice" : i.kind === "user" || i.kind === "assistant" ? i.text : i.kind))).toEqual([
       "notice",
-      "/compact",
-      "```text\nCompacted\n```",
       "new prompt",
       "new answer",
     ]);
     // A fork keeps the boundary and summary, re-linked into one chain, so the copy has the same context.
-    const fork = parseEntries(forkSessionText(entries, 2, "s9"));
+    const fork = parseEntries(forkSessionText(entries, 1, "s9"));
     expect(fork.map((e) => e.uuid)).toEqual([boundary.uuid, summary.uuid, after[0]?.uuid, after[1]?.uuid, after[2]?.uuid, after[3]?.uuid]);
     expect(fork[2]?.parentUuid).toBe(summary.uuid);
-    expect(historyToItems(transcriptMessages(fork)).map((i) => i.kind)).toEqual(["notice", "user", "assistant", "user", "assistant"]);
+    expect(historyToItems(transcriptMessages(fork)).map((i) => i.kind)).toEqual(["notice", "user", "assistant"]);
   });
 });
 

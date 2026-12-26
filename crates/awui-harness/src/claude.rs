@@ -652,11 +652,19 @@ impl Fold {
                     interjected = state.queued.remove(at).2;
                     queue = Some(state.queue_event());
                 }
-                state.running = true;
             }
             if let Some(queue) = queue {
                 self.emit(queue);
             }
+            // The CLI replays its own bookkeeping the same way (a command as tags, what it printed): read as the session file is.
+            if let Some(printed) = crate::claude_sessions::user_command_output(frame) {
+                self.emit(HarnessEvent::AssistantStart { model: None });
+                self.emit(HarnessEvent::AssistantEnd { text: format!("```text\n{printed}\n```"), thinking: String::new(), error: None, usage: None });
+            }
+            let Some(text) = crate::claude_sessions::echoed_prompt(frame, &text) else { return };
+            // A compaction is over when its command is replayed: that starts no run.
+            let runs = !text.starts_with("/compact");
+            if runs && let Ok(mut state) = self.state.lock() { state.running = true; }
             self.emit(HarnessEvent::UserMessage {
                 text,
                 image_count: (images > 0).then_some(images as u32),
@@ -664,7 +672,7 @@ impl Fold {
                 source: None,
                 interjected,
             });
-            self.emit(HarnessEvent::Busy);
+            if runs { self.emit(HarnessEvent::Busy); }
             return;
         }
         let Some(blocks) = message.get("content").and_then(Value::as_array) else { return };
@@ -721,6 +729,12 @@ impl Fold {
             "status" => {
                 if frame.get("status").and_then(Value::as_str) == Some("compacting") {
                     self.emit(HarnessEvent::Compacting { active: true });
+                }
+                // A compaction that did not happen draws no boundary, so it says why.
+                if frame.get("compact_result").and_then(Value::as_str) == Some("failed") {
+                    self.emit(HarnessEvent::Compacting { active: false });
+                    let error = str_of(frame.get("compact_error"));
+                    self.emit(HarnessEvent::Notice { level: NoticeLevel::Warning, text: if error.is_empty() { "Claude Code could not compact this conversation".to_string() } else { error } });
                 }
                 // Every mode change is announced here, the CLI's own too (an approved plan leaves plan mode).
                 self.note_permission_mode(&str_of(frame.get("permissionMode")));
@@ -1370,8 +1384,14 @@ fn spawn_reader(rpc: Arc<Rpc>, stdout: std::process::ChildStdout, fold: Arc<Fold
                 }
                 "assistant" => fold.on_assistant(&frame),
                 "user" => fold.on_user(&frame),
-                "result" => fold.on_result(&frame),
-                "system" => fold.on_system(&frame),
+                "result" => {
+                    fold.on_result(&frame);
+                    refresh_context(&rpc, &fold);
+                }
+                "system" => {
+                    fold.on_system(&frame);
+                    if frame.get("subtype").and_then(Value::as_str) == Some("compact_boundary") { refresh_context(&rpc, &fold); }
+                }
                 "control_request" => fold.on_control_request(&rpc, &frame),
                 "control_cancel_request" => cancel_request(&fold, &str_of(frame.get("request_id"))),
                 // It follows the result by a second or two; a message sent meanwhile makes it stale.
@@ -2202,6 +2222,16 @@ fn start(rpc: &Rpc, fold: &Fold, session: &str, suggest: bool) -> Result<(), Str
     Ok(())
 }
 
+/// Ask for the context again once it has changed (a run ended, a compaction), without holding the reader: the answer
+/// comes in through it. The chat is told when it is here, since the frame that ended the run was handled before it.
+fn refresh_context(rpc: &Arc<Rpc>, fold: &Arc<Fold>) {
+    let (rpc, fold) = (Arc::clone(rpc), Arc::clone(fold));
+    std::thread::spawn(move || {
+        read_context(&rpc, &fold);
+        fold.emit(HarnessEvent::ContextChanged);
+    });
+}
+
 /// The CLI's own context reading: deferred tools and free space claim no used room.
 fn read_context(rpc: &Rpc, fold: &Fold) {
     let Ok(usage) = rpc.request(json!({"subtype": "get_context_usage", "detail": "summary"}), Duration::from_secs(10)) else { return };
@@ -2984,7 +3014,32 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
             Some("user") => item.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
             other => other.unwrap_or("").to_string(),
         }).collect();
-        assert_eq!(said, vec!["notice", "/compact keep it short", "assistant"]);
+        assert_eq!(said, vec!["notice", "/compact keep it short"]);
+        // The ring and the cold-resume hint read the context as it is now, not as it was when the chat opened.
+        until(|| chat.snapshot()["context"]["tokens"] == 2100).await;
+    }
+
+    fn rows(chat: &Chat) -> Vec<String> {
+        chat.items().iter().map(|item| match item["kind"].as_str() {
+            Some(kind @ ("user" | "assistant" | "notice")) => format!("{kind}: {}", item["text"].as_str().unwrap_or("")),
+            other => other.unwrap_or("").to_string(),
+        }).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_compaction_shows_as_its_divider_alone_and_a_failed_one_says_why() {
+        let fixture = Fixture::new("claude-compact-bare");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("first prompt");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says")).await;
+        chat.compact(None).expect("a compaction starts");
+        until(|| chat.snapshot()["context"]["tokens"] == 2100).await;
+        assert_eq!(rows(&chat), vec!["user: first prompt", "assistant: claude says first prompt", "notice: Compacted conversation"]);
+        chat.compact(Some("nothing")).expect("the CLI is asked");
+        until(|| rows(&chat).contains(&"notice: Not enough messages to compact.".to_string())).await;
+        until(|| chat.status() == Status::Idle).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

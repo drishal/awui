@@ -3137,6 +3137,7 @@ impl Chat {
             }
             HarnessEvent::JobReports { jobs } => self.apply_reports(&jobs.iter().map(crate::jobs::job_from_json).collect::<Vec<_>>(), &[]),
             HarnessEvent::SubagentReports { reports } => self.apply_reports(&[], &reports),
+            HarnessEvent::ContextChanged => self.refresh_context(),
             HarnessEvent::TodosChanged => self.publish(json!({ "type": "todos", "todos": self.live_todos() })),
             HarnessEvent::ToolImages { tool_call_id, images } => {
                 // The bytes stay here: the row keeps ids, and the browser fetches them.
