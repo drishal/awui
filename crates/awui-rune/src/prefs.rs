@@ -134,8 +134,21 @@ impl Prefs {
             Some(text) => { self.values.insert(key, Value::String(kept(text).to_string())); }
             None => { self.values.remove(&key); }
         }
-        self.unsaved.get_or_insert_with(Instant::now);
+        self.save_soon();
     }
+
+    /// Which tabs are open and which one is shown. With its drafts, folds and scroll, a tab switch changes a dozen values:
+    /// they reach the disk together, by the next `settle` or `flush`.
+    pub fn keep_tabs(&mut self, tabs: Value, shown: Option<&str>) {
+        self.values.insert("tabs".to_string(), tabs);
+        match shown.filter(|id| !id.is_empty()) {
+            Some(id) => { self.values.insert("activeTab".to_string(), Value::String(id.to_string())); }
+            None => { self.values.remove("activeTab"); }
+        }
+        self.save_soon();
+    }
+
+    fn save_soon(&mut self) { self.unsaved.get_or_insert_with(Instant::now); }
 
     /// Write typed words that have waited long enough, or say how much longer they may wait.
     pub fn settle(&mut self) -> Option<Duration> {
@@ -162,7 +175,7 @@ impl Prefs {
         if id.is_empty() { return; }
         let rows: Vec<String> = folds.iter().filter(|key| !key.is_empty() && key.chars().count() <= 64).take(MAX_FOLDS).cloned().collect();
         self.values.insert(format!("folds.{id}"), Value::Array(rows.into_iter().map(Value::String).collect()));
-        let _ = self.save();
+        self.save_soon();
     }
 
     /// How far a tab had scrolled from its top (`scroll.<id>`), or `None` while it followed the tail.
@@ -178,7 +191,7 @@ impl Prefs {
             Some(n) => self.values.insert(format!("scroll.{id}"), Value::Number(n)),
             None => self.values.remove(&format!("scroll.{id}")),
         };
-        let _ = self.save();
+        self.save_soon();
     }
 
 
@@ -186,14 +199,6 @@ impl Prefs {
     #[cfg(test)]
     pub fn saved_tab(&self) -> Option<String> {
         self.value("activeTab").as_str().filter(|id| !id.is_empty()).map(str::to_string)
-    }
-
-    /// Remember which tab was on screen, or forget it with `None`.
-    pub fn set_saved_tab(&mut self, id: Option<&str>) {
-        match id.filter(|id| !id.is_empty()) {
-            Some(id) => self.set_value("activeTab", Value::String(id.to_string())),
-            None => self.remove("activeTab"),
-        }
     }
 
     /// The prompt stash as the window left it (`stash`), read leniently like the web's loader.
@@ -331,12 +336,14 @@ mod tests {
         prefs.set_tab_draft("chat-1", Some("  Rewrite the rail  "));
         prefs.set_tab_folds("chat-1", &["proc-p1".to_string(), "call-a".to_string()]);
         prefs.set_tab_scroll("chat-1", Some(240.0));
+        prefs.flush();
         let again = Prefs::at(dir.join("prefs.json"));
         assert_eq!(again.tab_draft("chat-1").as_deref(), Some("  Rewrite the rail  "));
         assert_eq!(again.tab_folds("chat-1"), vec!["proc-p1".to_string(), "call-a".to_string()]);
         assert_eq!(again.tab_scroll("chat-1"), Some(240.0));
         prefs.set_tab_draft("chat-1", None);
         prefs.set_tab_scroll("chat-1", Some(f64::NAN));
+        prefs.flush();
         let cleared = Prefs::at(dir.join("prefs.json"));
         assert_eq!(cleared.tab_draft("chat-1"), None);
         assert_eq!(cleared.tab_scroll("chat-1"), None, "a non-finite offset is dropped");
@@ -357,6 +364,7 @@ mod tests {
         assert_eq!(Prefs::at(path.clone()).tab_draft("chat-1").map(|t| t.chars().count()), Some(MAX_DRAFT), "an over-long draft is cut on save");
         let folds: Vec<String> = (0..MAX_FOLDS + 10).map(|i| format!("k{i}")).collect();
         prefs.set_tab_folds("chat-1", &folds);
+        prefs.flush();
         assert_eq!(Prefs::at(path).tab_folds("chat-1").len(), MAX_FOLDS);
         let _ = std::fs::remove_dir_all(&dir);
     }

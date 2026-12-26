@@ -754,6 +754,15 @@ Reading aloud in Rune is the web's (`read_aloud.rs` in `awui-view` for the words
 reading state, `voice_playback.rs` for the WAV player). The answer row's speaker button sits between Copy reply and
 Copy turn as Markdown, with the web's `is-on` pressed fill while it plays.
 
+## 3a. Rune: opening and switching chats
+
+Nothing that waits on the server or folds a record runs on the window's thread. A press moves the tab strip and the sidebar's
+highlight at once; `State::open_off_thread` then opens the chat and folds it on a worker, under the loading screen
+(`splash_ui.rs`) once the wait passes 150 ms. An open that fails goes back to the tab before it. `chat_page.rs` keeps the folded
+page of the last eight open tabs, so switching back folds only what arrived since. Every chat is drawn in the one `transcript`
+scroller, so a switch always places it: at the saved line, or at the end for a chat that was following it. Two opens still wait
+on the window's thread: a new chat's first prompt and a chat continued from another computer.
+
 ## 3b. Rune's motion against the web's
 
 Web `SlidingIndicator` and Rune `sliding_indicator.rs` share the horizontal face for tabs and segmented controls. The leading edge eases out over 160 ms. The tail starts 80 ms later on the 380 ms spring and stops at its first crossing of the target. Both edges restart from their drawn positions. Distant keyboard selections arrive in place over 200 ms. Simple bars and reduced motion land immediately.

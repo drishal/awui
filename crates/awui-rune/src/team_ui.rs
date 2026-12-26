@@ -688,16 +688,9 @@ pub fn apply_bot_reply(s: &mut State, reply: BotReply) {
             s.team.editor.busy = false;
             match value {
                 Ok(chat) => {
-                    let base = s.base.clone().unwrap_or_default();
-                    match crate::session::Session::open(&base, &chat) {
-                        Ok(opened) => {
-                            s.team.sidebar = false;
-                            s.adopt_native_session(opened);
-                            s.draft = TextEdit::new("");
-                            s.draft.focused = true;
-                        }
-                        Err(error) => { let now = s.now; s.toasts.push("bot-task-open-failed", &format!("Could not open the bot task: {error}"), crate::toasts::Kind::Danger, now); }
-                    }
+                    s.team.sidebar = false;
+                    s.draft.focused = true;
+                    s.open_work_chat(&chat);
                 }
                 Err(error) => { let now = s.now; s.toasts.push("bot-task-failed", &error, crate::toasts::Kind::Danger, now); }
             }

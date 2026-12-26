@@ -5,6 +5,7 @@
 
 pub use awui_view::{fold, model, session};
 use awui_view::context_panel;
+mod chat_page;
 mod chat_ui;
 mod harness_mark;
 mod appearance_ui;
@@ -538,6 +539,11 @@ struct State {
     /// The turns currently drawn, kept for the ledger's content compare (an append bumps one
     /// turn's revision; a replaced or reordered record re-keys every row).
     turns_drawn: Vec<Turn>,
+    /// Whose page those are, and the pages of the other open tabs (`chat_page`).
+    page_chat: Option<String>,
+    pages: Vec<chat_page::ChatPage>,
+    /// While a chat opens: the tab shown before it, and whether its own came back from history. A failed open undoes both.
+    open_from: Option<(Option<String>, bool)>,
     /// Pure row bookkeeping for the virtual transcript: per-turn start indices and content
     /// revisions (`scroll_memory::TurnLedger`), never a second transcript.
     ledger: scroll_memory::TurnLedger,
@@ -791,7 +797,7 @@ struct State {
     /// Distinguishes one fixture from the next when row ids repeat during a scene replace.
     fixture_serial: u64,
     /// Per-native-session scroll restoration applies once after the new layout mounts.
-    pending_scroll: Option<(String, f64)>,
+    pending_scroll: Option<(String, Option<f64>)>,
     memento_session: Option<String>,
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
     settings: settings_ui::SettingsState,
@@ -1017,6 +1023,7 @@ impl State {
     /// Appearance changes invalidate memoized transcript rows without changing the chat record.
     fn refresh_transcript_memo(&mut self) {
         self.ledger.invalidate();
+        self.pages.clear();
     }
 
     fn new() -> State {
@@ -1058,6 +1065,9 @@ impl State {
             messages: feed::seed_transcript(),
             turns: Vec::new(),
             turns_drawn: Vec::new(),
+            page_chat: None,
+            pages: Vec::new(),
+            open_from: None,
             ledger: scroll_memory::TurnLedger::default(),
             answer_hover: None,
             source: Vec::new(),
@@ -2252,10 +2262,11 @@ impl State {
         }
         let folds: Vec<String> = self.open.iter().cloned().collect();
         self.prefs.set_tab_folds(&native, &folds);
-        let offset = self.pending_scroll.as_ref().filter(|(target, _)| target == &native).map(|(_, y)| Some(*y))
-            .unwrap_or_else(|| (viewport_belongs_to(&native) && self.scrolled_up)
-                .then_some(crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.get()) as f64))
-            .or_else(|| self.prefs.tab_scroll(&native));
+        let offset = match self.pending_scroll.as_ref().filter(|(target, _)| target == &native) {
+            Some((_, offset)) => *offset,
+            None if viewport_belongs_to(&native) => self.scrolled_up.then_some(crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.get()) as f64),
+            None => self.prefs.tab_scroll(&native),
+        };
         self.memento_session = Some(native.clone());
         self.prefs.set_tab_scroll(&native, offset);
         // Shared capture selects the incoming chat for direct owner use. Only this view's chosen
@@ -2284,8 +2295,10 @@ impl State {
         self.composer.images = images;
         self.composer.refs = refs;
         self.composer.pastes = pastes;
-        self.pending_scroll = self.prefs.tab_scroll(native).map(|offset| (native.to_string(), offset));
-        self.scrolled_up = self.pending_scroll.is_some();
+        // Every chat is drawn in the one scroller: a chat that followed its end must ask for it, or it opens where the last one stood.
+        let offset = self.prefs.tab_scroll(native);
+        self.scrolled_up = offset.is_some();
+        self.pending_scroll = Some((native.to_string(), offset));
         self.memento_session = Some(native.to_string());
     }
 
@@ -2295,6 +2308,8 @@ impl State {
         self.tabs = self.tab_lifecycle.state.tabs.iter().map(|tab| tab.title.clone()).collect();
         self.tab_ids = self.tab_lifecycle.state.tabs.iter().map(|tab| tab.session_id.clone().or_else(|| tab.chat_id.clone()).unwrap_or_else(|| tab.key.clone())).collect();
         self.tab_rows = self.tab_ids.iter().map(|id| self.rows.iter().position(|row| &row.id == id).unwrap_or(usize::MAX)).collect();
+        // The sidebar marks the shown tab's own row, on the same frame.
+        if let Some(row) = self.tab_rows.get(self.active_tab).copied().filter(|row| *row < self.rows.len()) { self.open_row = Some(row); }
     }
 
     /// Foreground the retained reader for the selected native tab, without another harness resume.
@@ -3016,9 +3031,11 @@ impl State {
             self.images_chat = Some(session.chat_id.clone());
             self.images_sync_at = 0.0;
         }
+        let chat_id = session.chat_id.clone();
+        self.turn_page(&chat_id);
         let from = self.session.as_mut().map_or(0, session::Session::take_changed);
         let Some(session) = &self.session else { return };
-        let kept = if same_chat { fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut self.source), items: std::mem::take(&mut self.chat_items) } } else { fold::Kept::default() };
+        let kept = fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut self.source), items: std::mem::take(&mut self.chat_items) };
         let folded = performance::fold(self.overlay, || fold::refold(kept, &session.value, from));
         let queued = queue_ui::rows(&folded.queue);
         self.queue_arrivals = if same_chat {
@@ -3220,6 +3237,7 @@ impl State {
             self.room_stream = None;
             self.team.active_room = None;
         }
+        self.pages.retain(|page| !page.is_of(tab.chat_id.as_deref()));
         if let Some(native) = tab.session_id {
             self.prefs.set_tab_draft(&native, None);
             self.prefs.set_tab_scroll(&native, None);
@@ -3265,7 +3283,6 @@ impl State {
         if self.base.is_some() && !row.handover && row.computer.is_none() {
             if let Some(index) = self.tab_lifecycle.index_of(&row.id) {
                 self.activate_tab(index);
-                self.open_row = Some(index);
                 return;
             }
         }
@@ -3286,6 +3303,7 @@ impl State {
         self.ops.bump(crate::r2::Destination::Side);
         self.side.open = false;
         self.remote = crate::remote_ui::RemoteLink { chat: self.session.as_ref().map(|s| s.chat_id.clone()), ..Default::default() };
+        let from = self.shown_tab();
         self.capture_tab_session();
         if let Some(session) = self.tab_lifecycle.select(&row.id) {
             self.active_tab = self.tab_lifecycle.active_index();
@@ -3300,13 +3318,13 @@ impl State {
         // A resume POST starts a harness and can take seconds. The worker does that wait, so the
         // UI thread keeps drawing and answering Wayland while the reply is pending.
         if row.computer.is_none() && row.live_chat.is_none() && row.id.is_empty() { return; }
-        let row_id = row.id.clone();
-        self.ops.bump(crate::r2::Destination::Main);
-        let serial = self.ops.expected[crate::r2::Destination::Main as usize];
-        self.begin_splash(&row.title, &row.harness_id, &row.workspace, serial);
+        self.open_from = Some((from, false));
+        // The strip and the sidebar follow the press now, not the answer.
+        self.sync_tab_projection();
+        self.open_row = Some(index);
         eprintln!("awui: opening {} ({})", row.title, if row.live_chat.is_some() { "live" } else { "resume" });
-        self.ops.spawn(move |out| {
-            let opened = if let Some(computer) = &row.computer {
+        self.open_off_thread(&row.title.clone(), &row.harness_id.clone(), &row.workspace.clone(), row.id.clone(), move || {
+            if let Some(computer) = &row.computer {
                 let remote_id = row.id.strip_prefix('@').map(str::to_string).unwrap_or_else(|| row.id.clone());
                 awui_client::Client::new(&base).map_err(|error| error.to_string())
                     .and_then(|client| client.open_remote_session(&computer.id, &remote_id).map_err(|error| error.to_string()))
@@ -3317,29 +3335,35 @@ impl State {
                     })
             } else { match &row.live_chat {
                 Some(chat) => session::Session::open(&base, chat),
-                None if !row.id.is_empty() => session::Session::resume(&base, &row.harness_id, &row.workspace, &row.id),
-                None => return,
-            } };
-            let _ = out.send(crate::r2::Reply::RowOpen { serial, row_id, session: opened });
+                None => session::Session::resume(&base, &row.harness_id, &row.workspace, &row.id),
+            } }
+        });
+    }
+
+    /// Open a chat into the main pane without holding the window: a worker waits for the harness and folds the record,
+    /// and the loading screen covers a wait long enough to notice. A later choice makes the answer stale.
+    pub(crate) fn open_off_thread(&mut self, title: &str, harness_id: &str, workspace: &str, row_id: String, open: impl FnOnce() -> Result<session::Session, String> + Send + 'static) {
+        self.ops.bump(crate::r2::Destination::Main);
+        let serial = self.ops.expected[crate::r2::Destination::Main as usize];
+        self.begin_splash(title, harness_id, workspace, serial);
+        self.ops.spawn(move |out| {
+            let opened = open().map(|mut session| { let page = chat_page::ChatPage::of(&mut session); (session, page) });
+            let _ = out.send(crate::r2::Reply::RowOpen { serial, row_id, opened });
         });
     }
 
     /// A row's open landed: adopt its reader, keep its tab mementos and apply the record. An error
     /// says so in a toast, leaving the screen's chat where it was.
-    pub(crate) fn finish_row_open(&mut self, row_id: &str, opened: Result<session::Session, String>) {
+    pub(crate) fn finish_row_open(&mut self, row_id: &str, opened: Result<(session::Session, chat_page::ChatPage), String>) {
+        let from = self.open_from.take();
         let index = self.rows.iter().position(|row| row.id == row_id);
         let covered = splash_ui::covers(self);
         self.land_splash();
         match opened {
-            Ok(opened) => {
+            Ok((opened, page)) => {
+                self.keep_page(page);
                 self.adopt_native_session(opened);
-                let native = self.session.as_ref().map(tab_state::canonical).unwrap_or_default();
-                self.restore_tab_mementos(&native);
-                self.tab_lifecycle.save(&mut self.prefs);
                 self.open_row = index.or(self.open_row);
-                self.sync_tab_projection();
-                self.apply_session();
-                self.reopen_file();
             }
             Err(error) => {
                 let now = self.now;
@@ -3348,7 +3372,11 @@ impl State {
                 self.toasts.push("open-failed", &format!("Could not open the chat: {error}"), toasts::Kind::Danger, now);
                 // The splash had taken the old chat's page down, so its place and folds are put back like a tab's.
                 if covered { self.memento_session = None; }
-                if self.session.is_none() { self.foreground_current_tab(); }
+                if self.session.is_none() {
+                    if let Some((shown, reopened)) = from { self.tab_lifecycle.abandon(shown.as_deref(), reopened); }
+                    self.sync_tab_projection();
+                    if self.is_draft_tab(self.active_tab) { self.show_start_surface(); } else { self.foreground_current_tab(); }
+                }
             }
         }
     }
@@ -3366,8 +3394,9 @@ impl State {
     }
 
     /// Force the next authoritative server snapshot after a confirmed session write.
-    pub(crate) fn refresh_listing(&mut self) {        let Some(base) = self.base.clone() else { return };
-        if let Ok(overview) = inbox::fetch(&base) { self.apply_listing(&overview); }
+    pub(crate) fn refresh_listing(&mut self) {
+        let Some(base) = self.base.clone() else { return };
+        self.ops.spawn(move |out| if let Ok(overview) = inbox::fetch(&base) { let _ = out.send(crate::r2::Reply::Listing(overview)); });
     }
 
     /// Open a chat the Active work panel names (a delegated child, a second opinion's chat): its sidebar row when there is one,
@@ -3398,17 +3427,10 @@ impl State {
         let Some(base) = self.base.clone() else { return };
         self.picker = None;
         self.cancel_splash();
-        match session::Session::open(&base, chat_id) {
-            Ok(opened) => {
-                self.capture_tab_session();
-                self.adopt_native_session(opened);
-                self.open_row = self.rows.iter().position(|row| row.id == self.tab_lifecycle.current_id().unwrap_or_default());
-            }
-            Err(error) => {
-                let now = self.now;
-                self.toasts.push("open-failed", &format!("Could not open the chat: {error}"), toasts::Kind::Danger, now);
-            }
-        }
+        let (title, harness_id, workspace) = self.sessions.sessions.iter().find(|session| session.live_chat_id.as_deref() == Some(chat_id))
+            .map(|session| (session.title.clone(), session.harness_id.clone(), session.workspace_id.clone())).unwrap_or_default();
+        let chat = chat_id.to_string();
+        self.open_off_thread(&title, &harness_id, &workspace, String::new(), move || session::Session::open(&base, &chat));
     }
 
     /// Seed the chat from a named fixture (`--fixture showcase`).
@@ -3590,10 +3612,9 @@ impl State {
             match row {
                 Some(row) => self.open_row(row),
                 None => if let Some(base) = self.base.clone() {
-                    match crate::session::Session::resume(&base, &session.harness_id, &session.workspace_id, &session.id) {
-                        Ok(opened) => { self.capture_tab_session(); self.adopt_native_session(opened); self.room_ui.view = false; }
-                        Err(error) => { let now = self.now; self.toasts.push("bot-open-failed", &format!("Could not open the bot thread: {error}"), crate::toasts::Kind::Danger, now); }
-                    }
+                    self.cancel_splash();
+                    self.open_off_thread(&session.title.clone(), &session.harness_id.clone(), &session.workspace_id.clone(), String::new(),
+                        move || crate::session::Session::resume(&base, &session.harness_id, &session.workspace_id, &session.id));
                 },
             }
         }
@@ -3989,14 +4010,17 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut applied_native_offset = false;
     if let Some((target, offset)) = s.pending_scroll.take() {
         if s.session.as_ref().map(tab_state::canonical).as_deref() == Some(target.as_str()) {
-            s.scrolled_up = offset > 160.0;
+            s.scrolled_up = offset.is_some_and(|y| y > 160.0);
             applied_native_offset = true;
-            tx.scroll_to_y("transcript", offset as f32);
+            match offset {
+                Some(y) => tx.scroll_to_y("transcript", y as f32),
+                None => tx.scroll_to_bottom_instant("transcript"),
+            }
             changed = true;
         }
     }
     changed |= s.tab_lifecycle.drain(s.session.as_ref().map(|session| tab_state::canonical(session)).as_deref());
-    let mut session_changed = applied_native_offset;
+    let mut session_changed = false;
     if let Some(session) = &mut s.session {
         if performance::drain(session) {
             changed = true;

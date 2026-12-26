@@ -21,6 +21,38 @@ fn raw_id(tab: &Tab) -> Option<&str> { tab.session_id.as_deref() }fn snapshot(se
     }
 }
 
+/// A saved tab's one native session, checked against the server's listing: what a worker needs to open it.
+pub(crate) struct NativeOpen { native: String, harness_id: String, workspace_path: String, workspace_id: String, live_chat: Option<String> }
+
+impl NativeOpen {
+    pub(crate) fn of(tab: &Tab, overview: &[ProjectSession]) -> Result<NativeOpen, String> {
+        let Some(native) = tab.session_id.clone() else { return Err("That session has no native identity.".into()) };
+        let Some(project) = overview.iter().find(|project| project.id == native) else { return Err("The saved session's workspace is not available.".into()) };
+        if project.computer.is_some() || project.handover == Some(true) {
+            return Err("A linked-computer or handed-over session must be opened from its host.".into());
+        }
+        if project.harness_id != tab.harness_id {
+            return Err("The saved harness no longer matches this session.".into());
+        }
+        Ok(NativeOpen { native, harness_id: tab.harness_id.clone(), workspace_path: tab.workspace_path.clone(), workspace_id: project.workspace_id.clone(), live_chat: project.live_chat_id.clone() })
+    }
+
+    /// Blocks while the harness starts: never on the window's own thread.
+    pub(crate) fn open(&self, base: &str) -> Result<Session, String> {
+        let opened = match self.live_chat.as_deref() {
+            Some(chat) => Session::open(base, chat),
+            None => Session::resume(base, &self.harness_id, &self.workspace_id, &self.native),
+        }?;
+        if canonical(&opened) != self.native
+            || opened.value.get("harnessId").and_then(Value::as_str) != Some(self.harness_id.as_str())
+            || opened.value.pointer("/workspace/path").and_then(Value::as_str) != Some(self.workspace_path.as_str())
+        {
+            return Err("The harness returned a different session or project.".into());
+        }
+        Ok(opened)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct TabLifecycle {
     pub state: tabs::TabState,
@@ -106,11 +138,10 @@ impl TabLifecycle {
             }
             return;
         }
-        let key = tabs::new_key(crate::wall_ms() as u64, &mut self.used);
         // A start tab becomes its first chat. Every other distinct native session keeps its own tab,
         // so placing it beside the old one never strands the retained reader behind a replaced identity.
         let new_tab = !self.tab_is_draft(self.active_index());
-        self.state = tabs::place_tab(&self.state, &Tab { key, ..incoming }, new_tab, 0, &mut self.used);
+        self.state = tabs::place_tab(&self.state, &incoming, new_tab, crate::wall_ms() as u64, &mut self.used);
     }
 
     /// Change the kept draft of a tab that is not on screen, by the key its composer saves under
@@ -157,63 +188,19 @@ impl TabLifecycle {
             Some(session)
     }
 
-    pub(crate) fn restore_native(&mut self, base: &str, tab: &Tab, overview: &[ProjectSession]) -> Result<Session, String> {
-        let Some(native) = tab.session_id.as_deref() else { return Err("That session has no native identity.".into()) };
-        if let Some(project) = overview.iter().find(|project| project.id == native) {
-            if project.computer.is_some() || project.handover == Some(true) {
-                return Err("A linked-computer or handed-over session must be opened from its host.".into());
-            }
-            if project.harness_id != tab.harness_id {
-                return Err("The saved harness no longer matches this session.".into());
-            }
-            let opened = match project.live_chat_id.as_deref() {
-                Some(chat) => Session::open(base, chat),
-                None => Session::resume(base, &tab.harness_id, &project.workspace_id, native),
-            }.map_err(|error| error.to_string())?;
-            if canonical(&opened) != native
-                || opened.value.get("harnessId").and_then(Value::as_str) != Some(tab.harness_id.as_str())
-                || opened.value.pointer("/workspace/path").and_then(Value::as_str) != Some(tab.workspace_path.as_str())
-            {
-                return Err("The harness returned a different session or project.".into());
-            }
-            Ok(self.adopt(opened))
-        } else {
-            Err("The saved session's workspace is not available.".into())
-        }
-    }
+    /// Whether an open tab still holds this chat's reader.
+    pub(crate) fn holds_chat(&self, chat_id: &str) -> bool { self.readers.values().any(|session| session.chat_id == chat_id) }
 
-    /// Open a closed record's one native session, not all tabs. Failed operations leave the true
-    /// selected chat and other readers retained, and return only the proposed record to history.
-    pub fn restore_closed(&mut self, base: &str, overview: &[ProjectSession]) -> Result<Session, String> {
-            let tab = self.closed.last().cloned().ok_or_else(|| "No closed session is available.".to_string())?;
-            let Some(native) = tab.session_id.as_deref() else { return Err("That session has no native ID to resume.".into()) };
-            let key = self.state.tabs.get(self.active_index()).map(|tab| tab.key.clone());
-            let old_active = self.state.active;
-            let fresh = self.index_of(native).is_none();
-            let at = if fresh { self.reopen().expect("closed record was available") } else { self.index_of(native).expect("native record was open") };
-            if let Some(channel) = self.select(native) {
-                self.closed.retain(|tab| tab.session_id.as_deref() != Some(native));
-                return Ok(channel);
-            }
-            let restored_tab = self.state.tabs.get(at).cloned().expect("reopened native record");
-            match self.restore_native(base, &restored_tab, overview) {
-                Ok(channel) => {
-                    if let Some(at) = self.closed.iter().rposition(|closed| closed.session_id.as_deref() == Some(native)) { self.closed.remove(at); }
-                    Ok(channel)
-                }
-                Err(error) => {
-                    if fresh {
-                        let failed = self.state.tabs.remove(at);
-                        self.closed.push(failed);
-                    }
-                    self.state.active = key.and_then(|key| self.state.tabs.iter().position(|tab| tab.key == key)).map_or(
-                        if self.state.tabs.is_empty() { -1 } else { old_active.clamp(0, self.state.tabs.len().saturating_sub(1) as i64) },
-                        |index| index as i64,
-                    );
-                    Err(error)
-                }
-            }
+    /// A reopened tab whose session would not open goes back to history, and the tab shown before it takes the screen.
+    pub(crate) fn abandon(&mut self, shown: Option<&str>, reopened: bool) {
+        if reopened && let Some(at) = usize::try_from(self.state.active).ok().filter(|at| *at < self.state.tabs.len()) {
+            self.closed.push(self.state.tabs.remove(at));
         }
+        self.state.active = shown.and_then(|key| self.state.tabs.iter().position(|tab| tab.key == key)).map_or(
+            self.state.active.clamp(-1, self.state.tabs.len() as i64 - 1),
+            |at| at as i64,
+        );
+    }
 
     pub fn take_current(&mut self) -> Option<Session> {
             self.rekey_readers();
@@ -285,10 +272,9 @@ impl TabLifecycle {
         self.state = tab_order::move_tab(&self.state, from as i64, to as i64);
     }
     pub fn save(&self, prefs: &mut crate::prefs::Prefs) {
-        prefs.set_value("tabs", tabs::save_tabs(&self.state));
-        prefs.set_saved_tab(self.current_id().as_deref());
+        prefs.keep_tabs(tabs::save_tabs(&self.state), self.current_id().as_deref());
         for (native, draft) in &self.pending_drafts {
-            prefs.set_tab_draft(native, Some(draft));
+            prefs.type_tab_draft(native, Some(draft));
         }
     }
 
@@ -406,6 +392,7 @@ mod tests {
         prefs.set_tab_folds("fake-b:session-b", &["diff".to_string()]);
         prefs.set_tab_scroll("fake-b:session-b", Some(48.0));
         writer.save(&mut prefs);
+        prefs.flush();
         assert_eq!(prefs.saved_tab().as_deref(), Some("fake-b:session-b"), "save records the shown native tab");
         drop(writer);
 
@@ -499,7 +486,8 @@ mod tests {
         let record_b = saved.tabs.iter().find(|tab| tab.session_id.as_deref() == Some("fake-b:session-b")).cloned().expect("saved native B");
         let from_a = owner.select("fake:session-a").expect("A's retained channel");
         owner.capture(from_a, "draft A persists");
-        let b = owner.restore_native(&base, &record_b, &overview).expect("explicitly resume cold B");
+        let b = NativeOpen::of(&record_b, &overview).and_then(|open| open.open(&base)).expect("explicitly resume cold B");
+        let b = owner.adopt(b);
         assert_eq!(canonical(&b), "fake-b:session-b");
         assert_eq!(b.value["harnessId"], "fake-b");
         assert_eq!(b.value["workspace"]["id"], "ws-bbb");
@@ -525,7 +513,9 @@ mod tests {
         assert_eq!(retired.session_id.as_deref(), Some("fake:session-a"));
         assert!(!owner.readers.contains_key("fake:session-a"));
         assert!(owner.readers.contains_key("fake-b:session-b"));
-        let a = owner.restore_closed(&base, &overview).expect("deliberately reopen exactly A");
+        let at_a = owner.reopen().expect("A's record is in history");
+        let a = NativeOpen::of(&owner.state.tabs[at_a], &overview).and_then(|open| open.open(&base)).expect("deliberately reopen exactly A");
+        let a = owner.adopt(a);
         assert_eq!(canonical(&a), "fake:session-a");
         assert_eq!(a.value["harnessId"], "fake");
         assert_eq!(a.value["workspace"]["id"], "ws-aaa");

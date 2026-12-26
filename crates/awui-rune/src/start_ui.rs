@@ -1266,10 +1266,8 @@ fn fixtures_allowed(live: bool) -> bool { !live }
         self.player.no_stream = true;
         self.player.stream = None;
         self.player.next_turn_at = f64::INFINITY;
-        self.turns.clear();
+        self.park_page();
         self.messages.clear();
-        self.source.clear();
-        self.chat_items.clear();
         self.requests.clear();
         self.todos.clear();
         self.jobs = None;

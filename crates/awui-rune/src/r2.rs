@@ -24,7 +24,9 @@ pub enum Reply {
     Open { destination: Destination, serial: u64, source: String, session: Result<Session, String> },
     /// A sidebar row's chat opened on a worker (a resume POST can take seconds while its harness
     /// starts), so the UI thread keeps drawing and answering Wayland while it waits.
-    RowOpen { serial: u64, row_id: String, session: Result<Session, String> },
+    RowOpen { serial: u64, row_id: String, opened: Result<(Session, crate::chat_page::ChatPage), String> },
+    /// The sidebar's list, read again after a change this window made.
+    Listing(awui_view::session_groups::SessionsOverview),
     Handoff { source: String, target: awui_api::HarnessStatus, bootstrap: Result<awui_client::Bootstrap, String>, models: Result<Value, String>, limits: Result<Value, String> },
     Targets { source: String, own: String, bootstrap: Result<awui_client::Bootstrap, String> },
     /// The linked computers a continue-on choice offers, and (by computer id) the catalogue one answers with.
@@ -287,9 +289,10 @@ impl State {
                 }
             }
             Reply::WorkerPlan(reply) => crate::worker_plan_ui::apply(self, reply),
-            Reply::RowOpen { serial, row_id, session } => {
+            Reply::Listing(overview) => self.apply_listing(&overview),
+            Reply::RowOpen { serial, row_id, opened } => {
                 if self.ops.expected[Destination::Main as usize] != serial { return; }
-                self.finish_row_open(&row_id, session);
+                self.finish_row_open(&row_id, opened);
             }
             Reply::Open { destination, serial, source, session } => {
                 if self.ops.expected[destination as usize] != serial { return; }
@@ -298,11 +301,8 @@ impl State {
                         if self.session.as_ref().is_some_and(|x| x.chat_id != source) { return; }
                         self.handoff.busy = false;
                         self.handoff.open = false;
-                        let id = session.chat_id.clone();
                         self.draft = rune::TextEdit::new("");
-                        self.session = Some(session);
-                        self.apply_session();
-                        self.open_work_chat(&id);
+                        self.adopt_native_session(session);
                     }
                     (Destination::Main, Err(error)) => {
                         self.handoff.busy = false;

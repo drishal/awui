@@ -983,12 +983,13 @@ fn native_scroll_restores_a_saved_offset_once_on_the_real_transcript() {
         process: None, files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new(),
         work_after: None, pages: Vec::new(), model_switch: None,
     }).collect();
+    s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
     s.session = Some(session::Session::recorded("http://127.0.0.1:1", "native-scroll", serde_json::json!({"sessionId":"fake:native-scroll","harnessId":"fake","status":"idle","items":[],"pending":[],"capabilities":{},"workspace":{"id":"ws","path":"/tmp/work","name":"ws"}})));
     let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("transcript")), "the native transcript is actually mounted");
     rt.update(|s, tx| {
-        s.pending_scroll = Some(("fake:native-scroll".into(), 180.0));
+        s.pending_scroll = Some(("fake:native-scroll".into(), Some(180.0)));
         poll(s, 1.0 / 60.0, tx);
     });
     // Allow a real Rune viewport to apply the request and compute all its virtual rows.
@@ -1155,6 +1156,8 @@ fn cached_two_provider_tabs_each_keep_their_mementos_and_readers() {
         assert_eq!(s.session.as_ref().unwrap().value["workspace"]["path"], workspace);
         s.draft.text = format!("draft-{index}");
         s.open = [format!("fold-{index}")].into_iter().collect();
+        // Its first frame placed the reader; then it was scrolled.
+        s.pending_scroll = None;
         s.scrolled_up = true;
         crate::note_viewport_native(Some(native_id));
         TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(320.0 + index as f32 * 80.0));
@@ -1167,7 +1170,7 @@ fn cached_two_provider_tabs_each_keep_their_mementos_and_readers() {
         assert_eq!(s.draft.text, format!("draft-{index}"));
         assert_eq!(s.open.iter().cloned().collect::<Vec<_>>(), [format!("fold-{index}")]);
         let expected = 320.0 + index as f64 * 80.0;
-        assert_eq!(s.pending_scroll, Some((native_id.into(), expected)));
+        assert_eq!(s.pending_scroll, Some((native_id.into(), Some(expected))));
         let mut tx = rune::Tx::default();
         poll(&mut s, 0.0, &mut tx);
         assert!(s.pending_scroll.is_none(), "pending restoration is consumed for this native session only");
@@ -1178,7 +1181,7 @@ fn cached_two_provider_tabs_each_keep_their_mementos_and_readers() {
     s.close_tab(1);
     assert_eq!(tab_state::canonical(s.session.as_ref().unwrap()), "fake:one");
     assert_eq!(s.draft.text, "draft-0");
-    assert_eq!(s.pending_scroll, Some(("fake:one".into(), 320.0)));
+    assert_eq!(s.pending_scroll, Some(("fake:one".into(), Some(320.0))));
     assert_eq!(s.prefs.tab_draft("fake-b:two"), None);
     let reopened = s.tab_lifecycle.reopen().expect("replay metadata retained");
     assert_eq!(s.tab_lifecycle.state.tabs[reopened].session_id.as_deref(), Some("fake-b:two"));

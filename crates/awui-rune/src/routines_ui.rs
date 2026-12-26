@@ -417,17 +417,10 @@ pub fn start_edit(s: &mut State, routine: &Routine) {
 }
 
 /// Open the chat a run posted into (web `onOpenChat`), closing this dialog.
-/// The snapshot read is the same one a bot task's start uses to adopt a chat.
 pub fn open_run_chat(s: &mut State, chat_id: &str) {
-    let Some(base) = s.base.clone() else { return };
-    match crate::session::Session::open(&base, chat_id) {
-        Ok(opened) => {
-            s.routines.open = false;
-            s.team.sidebar = false;
-            s.adopt_native_session(opened);
-        }
-        Err(error) => s.routines.error = Some(format!("Could not open the run's chat: {error}")),
-    }
+    s.routines.open = false;
+    s.team.sidebar = false;
+    s.open_work_chat(chat_id);
 }
 
 fn stepper(s: &State, key: &str, value: &str, min: i32, max: i32, step: i32, set: fn(&mut State,String)) -> El {
