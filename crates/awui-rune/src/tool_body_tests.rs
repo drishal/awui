@@ -247,8 +247,8 @@ fn opened_calls_keep_their_failure_reason_only_in_the_body() {
     assert!(rt.elements().iter().all(|e| !e.path.ends_with("call-t2/sentence") || e.text.as_deref().is_none_or(|text| !text.contains("boom"))), "the head no longer repeats the body's failure");
 }
 
-/// A command's stopwatch sits by its timeout and moves on its own each second, though nothing else in the row changes; the
-/// row leaves the time to it while open and says it while shut; a settled call keeps the time it took.
+/// A command's stopwatch sits by its timeout and moves on its own each second, though nothing else in the row changes; a
+/// shut row says no time; a settled call keeps the time it took.
 #[test]
 fn a_running_command_wears_a_stopwatch_beside_its_timeout() {
     let now = crate::wall_ms();
@@ -281,7 +281,7 @@ fn a_running_command_wears_a_stopwatch_beside_its_timeout() {
     assert!((watch.rect[3] - timeout.rect[3]).abs() < 0.6, "and as tall: {} vs {}", watch.rect[3], timeout.rect[3]);
     let first = label(&rt);
     assert!(first.starts_with("Running for 1m 1"), "{first}");
-    assert_eq!(elements.iter().filter(|e| e.key.as_deref() == Some("tool-time")).count(), 1, "the open call's row leaves its time to the stopwatch");
+    assert_eq!(elements.iter().filter(|e| e.key.as_deref() == Some("tool-time")).count(), 0, "no row says a time: the shut call's is hidden, the open one's is the stopwatch");
     std::thread::sleep(std::time::Duration::from_millis(1_050));
     for _ in 0..3 { rt.frame(0.35); }
     assert_ne!(label(&rt), first, "a second later the stopwatch has moved");
@@ -296,4 +296,27 @@ fn a_running_command_wears_a_stopwatch_beside_its_timeout() {
     rt.update(|s, _| { s.open.insert("call-w1".into()); s.open.remove("call-w2"); });
     for _ in 0..3 { rt.frame(0.35); }
     assert_eq!(label(&rt), "Took 4.2s");
+}
+
+/// A call with no timeout to stand beside says its time on its own row, and only while it is open.
+#[test]
+fn a_call_that_is_not_a_command_says_its_time_only_while_open() {
+    let now = crate::wall_ms();
+    let record = serde_json::json!({"items":[
+        {"id":"u","kind":"user","text":"read it","at":now - 90_000.0},
+        {"id":"r1","kind":"tool","name":"Read","category":"read","toolKind":"read","status":"done","args":"{\"file_path\":\"a.ts\"}","paths":["a.ts"],"output":"one\n","summary":"a.ts","truncated":false,"at":now - 80_000.0,"endedAt":now - 75_800.0},
+        {"id":"r2","kind":"tool","name":"Read","category":"read","toolKind":"read","status":"done","args":"{\"file_path\":\"b.ts\"}","paths":["b.ts"],"output":"two\n","summary":"b.ts","truncated":false,"at":now - 70_000.0,"endedAt":now - 67_000.0}
+    ],"title":"read","status":"idle","pending":[]}).to_string();
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.load_record(&record);
+    let folds: Vec<String> = s.turns.iter().filter_map(|turn| turn.process.as_ref()).map(|process| format!("proc-{}", process.id)).collect();
+    s.open.extend(folds);
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
+    let times = |rt: &Runtime<State>| rt.elements().iter().filter(|e| e.key.as_deref() == Some("tool-time")).count();
+    for _ in 0..3 { rt.frame(0.35); }
+    assert_eq!(times(&rt), 0, "shut rows say no time");
+    rt.update(|s, _| { s.open.insert("call-r1".into()); });
+    for _ in 0..3 { rt.frame(0.35); }
+    assert_eq!(times(&rt), 1, "the opened one does");
 }
