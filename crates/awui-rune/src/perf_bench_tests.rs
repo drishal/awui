@@ -222,3 +222,82 @@ fn long_answer(kilobytes: usize) {
 #[test]
 #[ignore]
 fn perf_long_answer() { for kilobytes in [1, 5, 20, 60] { long_answer(kilobytes); } }
+
+/// One prompt answered with hundreds of calls, a reply every other one: the shape a long agent session has.
+pub(crate) fn agent_record(calls: usize) -> serde_json::Value {
+    let at = 1_700_000_000_000u64;
+    let mut items = vec![serde_json::json!({"kind": "user", "id": "u0", "text": "Fix it everywhere", "at": at})];
+    for i in 0..calls {
+        let at = at + 1000 * (i as u64 + 1);
+        items.push(serde_json::json!({"kind": "assistant", "id": format!("a{i}"), "text": if i % 2 == 0 { format!("Step {i} is done. The cache keeps **one** entry per `key{i}`, so the next reader waits for it.\n\n- first point\n- second point, with `code`") } else { String::new() }, "thinking": format!("Checking step {i} before the next call."), "streaming": false, "at": at, "endedAt": at + 200}));
+        let output = (0..60).map(|line| format!("src/part_{i}.rs:{line}: let found = cache.get(key);")).collect::<Vec<_>>().join("\n");
+        items.push(serde_json::json!({"kind": "tool", "id": format!("t{i}"), "name": "Bash", "category": "command", "status": "done", "args": serde_json::json!({"command": format!("rg -n cache src/part_{i}.rs && cargo test part_{i}")}).to_string(), "summary": format!("rg -n cache src/part_{i}.rs"), "paths": [], "truncated": false, "output": output, "at": at + 300, "endedAt": at + 900}));
+    }
+    items.push(serde_json::json!({"kind": "assistant", "id": "end", "text": "All of it is fixed.", "thinking": "", "streaming": false, "at": at + 9_000_000, "endedAt": at + 9_001_000}));
+    let mut record: serde_json::Value = serde_json::from_str(&bench_record()).unwrap();
+    record["items"] = items.into();
+    record
+}
+
+/// One measured frame, on its own so a profiler can be told to count only this (`callgrind --toggle-collect='*bench_step*'`).
+#[inline(never)]
+fn bench_step(rt: &mut rune::Runtime<State>, i: usize, dt: f64, act: &mut dyn FnMut(&mut rune::Runtime<State>, usize)) { act(rt, i); rt.frame(dt); }
+
+/// Typing, scrolling and folding in one long chat, in a tall window (`AWUI_BENCH_CHAT=<a chat's JSON>` for a real one).
+#[test]
+#[ignore]
+fn perf_long_session() {
+    let given = std::env::var("AWUI_BENCH_CHAT").ok().map(|path| serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap());
+    for (label, record) in given.map_or_else(|| vec![("  5 calls", agent_record(5)), (" 40 calls", agent_record(40)), ("160 calls", agent_record(160))], |chat| vec![("given chat", chat)]) {
+        let mut s = heavy_state(true);
+        s.sidebar_pref = Some(false);
+        s.load_record(&record.to_string());
+        s.session = Some(session::Session::recorded("http://127.0.0.1:9", "bench-chat", record));
+        let mut rt = rune::Runtime::new(s, crate::view, (1080.0, 1920.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        let dt = 1.0 / 160.0;
+        for _ in 0..200 { rt.frame(dt); }
+        let only = std::env::var("AWUI_BENCH_ONLY").ok();
+        let mut timed = |rt: &mut rune::Runtime<State>, what: &str, n: usize, act: &mut dyn FnMut(&mut rune::Runtime<State>, usize)| {
+            let n = match &only { Some(o) if what.contains(o.as_str()) => n, Some(_) => 0, None => n };
+            if n == 0 { return; }
+            let mut times = Vec::new();
+            for i in 0..n { let at = std::time::Instant::now(); bench_step(rt, i, dt, act); times.push(at.elapsed().as_secs_f64() * 1000.0); }
+            report(&format!("{label} {what}"), times);
+        };
+        timed(&mut rt, "still   ", 100, &mut |_, _| {});
+        timed(&mut rt, "rebuild ", 100, &mut |rt, _| rt.update(|_, _| {}));
+        rt.update(|_, tx| tx.focus("composer-input", false));
+        for _ in 0..20 { rt.frame(dt); }
+        timed(&mut rt, "typing  ", 200, &mut |rt, i| if i % 4 == 0 { rt.key(rune::KeyEvent { key: rune::Key::Text("a".into()), mods: Default::default() }) });
+        if only.is_none() { rt.update(|s, _| assert!(s.draft.text.len() >= 50, "the words went into the composer: {:?}", s.draft.text)); }
+        timed(&mut rt, "scroll up", 300, &mut |rt, _| rt.wheel(540.0, 700.0, 60.0));
+        timed(&mut rt, "scroll dn", 300, &mut |rt, _| rt.wheel(540.0, 700.0, -60.0));
+        for _ in 0..200 { rt.frame(dt); }
+        let calls: Vec<String> = rt.elements().iter().filter(|e| e.visible[3] > 20.0 && e.rect[1] > 300.0 && e.rect[1] < 1500.0).filter_map(|e| e.key.clone()).filter(|k| k.starts_with("call-") && k.ends_with("-head")).collect();
+        if let Some(call) = calls.first().cloned() {
+            timed(&mut rt, "call fold", 280, &mut |rt, i| if i % 70 == 0 { rt.click(&call) });
+        } else { println!("{label}: no call head among {:?}", rt.elements().iter().filter_map(|e| e.key.clone()).filter(|k| k.contains("call")).take(8).collect::<Vec<_>>()); }
+        for (what, open, panel) in [("+sidebar", true, false), ("+panel  ", false, true)] {
+            rt.update(|s, _| { s.sidebar_pref = Some(open); s.ctx_open = panel; });
+            for _ in 0..200 { rt.frame(dt); }
+            timed(&mut rt, what, 100, &mut |rt, _| rt.update(|_, _| {}));
+        }
+        rt.update(|s, _| { s.sidebar_pref = Some(false); s.ctx_open = false; });
+        // The same chat with its run still going: a word every other frame, into a thought after the last call.
+        rt.update(|s, tx| {
+            let session = s.session.as_mut().unwrap();
+            session.value["status"] = "running".into();
+            let items = session.value["items"].as_array_mut().unwrap();
+            while items.last().is_some_and(|item| item["kind"] != "tool") { items.pop(); }
+            items.push(serde_json::json!({"kind": "assistant", "id": "now", "text": "", "thinking": "Reading on", "streaming": true, "at": 1_700_009_000_000u64}));
+            s.apply_stream(tx);
+        });
+        for _ in 0..200 { rt.frame(dt); }
+        rt.update(|s, _| assert!(s.turns.last().unwrap().running));
+        timed(&mut rt, "live    ", 300, &mut |rt, i| if i % 2 == 0 { rt.update(|s, tx| {
+            assert!(s.session.as_mut().unwrap().apply_event(&serde_json::json!({"type": "delta", "itemId": "now", "field": "thinking", "append": format!(" word{i}")})));
+            s.apply_stream(tx);
+        }) });
+    }
+}
