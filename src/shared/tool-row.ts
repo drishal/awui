@@ -159,18 +159,27 @@ const VERBS: Record<string, Record<Tense, string>> = {
   // A script that runs other tools from inside it (Pi's codemode): what it is for follows the colon, when it says.
   script: { running: "Running a script", done: "Ran a script", error: "Script failed" },
   script_goal: { running: "Running a script:", done: "Ran a script:", error: "Script failed:" },
+  // Several calls on an object in a script's scope (omp's `commit`, `browser`): no tool's own verb fits them.
+  step: { running: "Making", done: "Made", error: "Couldn't make" },
   other: { running: "Using", done: "Used", error: "Couldn't use" },
 };
 
 /**
- * What a script is for, from its own source: its opening `//` comment when it has one (not a `// @options` line),
- * else its first line of code. `code` says which, so a row draws the code in the mono face and the comment as words.
+ * What a script is for, from its own source: its opening comment when it has one (`//`, not a `// @options` line; `#`
+ * in Python, not a `#!` one), else its first line of code. `code` says which, so a row draws the code in the mono face
+ * and the comment as words.
  */
-export function scriptPurpose(source: string, cut = COMMAND_CUT): { text: string; code: boolean } | undefined {
+export function scriptPurpose(source: string, cut = COMMAND_CUT, language = "js"): { text: string; code: boolean } | undefined {
   const lines = source.split("\n").map((l) => l.trim()).filter(Boolean);
   const first = lines[0];
-  const comment = first?.startsWith("//") ? first.replace(/^\/\/+\s*/, "") : undefined;
   const fit = (text: string) => (text.length > cut ? `${text.slice(0, cut - 1)}…` : text);
+  if (language === "py") {
+    const said = first?.startsWith("#") && !first.startsWith("#!") ? first.replace(/^#+\s*/, "") : undefined;
+    if (said && /[a-z]{3}/i.test(said)) return { text: fit(said), code: false };
+    const line = lines.find((l) => !l.startsWith("#"));
+    return line ? { text: fit(line), code: true } : undefined;
+  }
+  const comment = first?.startsWith("//") ? first.replace(/^\/\/+\s*/, "") : undefined;
   if (comment && !comment.startsWith("@") && /[a-z]{3}/i.test(comment)) return { text: fit(comment), code: false };
   const line = lines.find((l) => !l.startsWith("//") && !l.startsWith("/*") && !l.startsWith("*"));
   return line ? { text: fit(line), code: true } : undefined;
@@ -206,6 +215,7 @@ const CALL_KINDS = {
   fetch: { verb: "fetch", noun: "page" },
   websearch: { verb: "websearch", noun: "query" },
   agents: { verb: "agents", noun: "agent" },
+  step: { verb: "step", noun: "call" },
   other: { verb: "other", noun: "tool" },
 } as const;
 
@@ -216,6 +226,7 @@ const NAMES_SHOWN = 4;
 
 /** An inner call's family, from the category the server stated: a page read is told from a web query by its args. */
 function scriptCallKind(call: ScriptCall): CallKind {
+  if (call.step) return "step";
   switch (call.category) {
     case "read":
       return "read";
@@ -251,7 +262,14 @@ export function scriptCallKinds(item: ToolItem): CallKind[] {
   return out;
 }
 
-/** An inner call as the item its own row is worded from (ScriptBody.tsx builds the same one). */
+/** An inner call worded exactly as its own row would be. A step is the code it called, whatever its arguments look like. */
+export function scriptCallSentence(call: ScriptCall, workspace: string): ToolSentence {
+  const sentence = sentenceOf(callItem(call), workspace, false);
+  if (!call.step) return sentence;
+  return { ...sentence, target: call.summary, code: true, text: `${sentence.verb} ${call.summary}` };
+}
+
+/** An inner call as the item its own row is worded from. */
 function callItem(call: ScriptCall): ToolItem {
   return {
     kind: "tool",
@@ -269,6 +287,8 @@ function callItem(call: ScriptCall): ToolItem {
 
 /** A call's short name for a list: a command's first word, a file's basename, else the target as it stands. */
 function callName(kind: CallKind, target: string): string {
+  // "commit.take(**)" is a `commit.take`, "open app http://…" an `open`.
+  if (kind === "step") return /^[^\s(]*/.exec(target)?.[0] ?? target;
   const name = kind === "command" ? (target.split(/\s+/)[0] ?? target) : kind === "read" || kind === "edit" || kind === "write" ? (target.split("/").pop() ?? target) : target;
   return name.length > COMMAND_CUT ? `${name.slice(0, COMMAND_CUT - 1)}…` : name;
 }
@@ -310,12 +330,12 @@ export function scriptSummary(item: ToolItem, workspace: string): ToolSentence |
   const facts = scriptFacts(item);
   // An inner call's own tense, and none of its facts: how it went is the script's badge, not this row's.
   const plain = (sentence: ToolSentence): ToolSentence => ({ verb: sentence.verb, target: sentence.target, ...(sentence.rest ? { rest: sentence.rest } : {}), code: sentence.code, facts, text: sentence.text });
-  if (calls.length === 1) return plain(sentenceOf(callItem(calls[0] as ScriptCall), workspace, false));
+  if (calls.length === 1) return plain(scriptCallSentence(calls[0] as ScriptCall, workspace));
   const groups = new Map<CallKind, ToolSentence[]>();
   for (const call of calls) {
     const kind = scriptCallKind(call);
     const rows = groups.get(kind) ?? [];
-    rows.push(sentenceOf(callItem(call), workspace, false));
+    rows.push(scriptCallSentence(call, workspace));
     groups.set(kind, rows);
   }
   const tense = item.status;
@@ -420,11 +440,12 @@ function sentenceOf(item: ToolItem, workspace: string, script = true): ToolSente
   }
   if (item.htmlRender) return make("render", item.htmlRender.title, false, undefined, []);
 
-  // A script says which calls it made from inside it, or what it was for when it recorded none; its output is the
-  // script's own, not a tally to read.
+  // A script says what the agent called it (omp's title), else which calls it made from inside it, else what it was
+  // for when it recorded none; its output is the script's own, not a tally to read.
   if (script && isScriptCall(item)) {
-    const summary = scriptSummary(item, workspace);
-    const purpose = scriptPurpose(scriptSource(item));
+    const title = item.script?.title;
+    const summary = title ? make("script_goal", title, false, undefined, []) : scriptSummary(item, workspace);
+    const purpose = scriptPurpose(scriptSource(item), COMMAND_CUT, item.script?.language);
     const sentence = summary ?? (purpose ? make("script_goal", purpose.text, purpose.code, undefined, []) : make("script", "", false, undefined, []));
     const { failed: _tally, ...rest } = sentence;
     return { ...rest, facts: scriptFacts(item) };

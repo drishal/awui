@@ -16,7 +16,7 @@ import { parseNumbered } from "./tool-diff.js";
 import { applyJobReports, backgroundTasksFromState, jobReports, jobsFromCall } from "./jobs.js";
 // omp eval has source code of its own; its `details.changes` say which inner tools
 // it called. They become ScriptCalls, alongside Pi codemode's nested records.
-import { mergeScript, ompChanges, scriptCallFromEvent, scriptInfo, scriptOutput, settleScript, type DescribeCall } from "./codemode.js";
+import { mergeScript, ompScript, ompStart, scriptCallFromEvent, scriptInfo, scriptOutput, settleScript, type DescribeCall } from "./codemode.js";
 import { activeBranch, chainTo } from "./session-branches.js";
 import { branchMessagesOfEntries } from "./session-files.js";
 import type { HarnessEvent, StepUsage, UsageEntry } from "./types.js";
@@ -695,6 +695,7 @@ export function normalizeAgentEvent(event: unknown, settledType: string): Harnes
           name,
           args: event.args,
           ...(toolKind ? { toolKind } : {}),
+          ...(name === "eval" ? { script: ompStart(event.args) } : {}),
         },
       ];
     }
@@ -702,7 +703,7 @@ export function normalizeAgentEvent(event: unknown, settledType: string): Harnes
       const output = toolResultText(event.partialResult);
       const details = isObj(event.partialResult) ? event.partialResult.details : undefined;
       // A script's update is its record of calls so far, with no output yet: the output it has stays.
-      const script = event.toolName === "codemode" ? scriptInfo(details, undefined, describeCall) : event.toolName === "eval" ? scriptInfo({ calls: ompChanges(details, describeCall) }, undefined, describeCall) : null;
+      const script = event.toolName === "codemode" ? scriptInfo(details, undefined, describeCall) : event.toolName === "eval" ? ompScript(details, describeCall) : null;
       return [
         {
           type: "tool_update",
@@ -735,7 +736,7 @@ export function normalizeAgentEvent(event: unknown, settledType: string): Harnes
       else if (name === "insert" && isObj(details) && typeof details.patch === "string") facts.paths = pathsFromPointer(details);
       const todos = todoItemsFromDetails(details);
       if (todos.length > 0) facts.todos = todos;
-      const script = name === "codemode" ? scriptInfo(details, isObj(event.result) ? event.result.nestedCalls : undefined, describeCall) : name === "eval" ? scriptInfo({ calls: ompChanges(details, describeCall) }, undefined, describeCall) : null;
+      const script = name === "codemode" ? scriptInfo(details, isObj(event.result) ? event.result.nestedCalls : undefined, describeCall) : name === "eval" ? ompScript(details, describeCall) : null;
       if (script) facts.script = settleScript(script);
       const jobs = jobsFromCall(name, event.args, details, output);
       if (jobs) facts.jobs = jobs;
@@ -957,6 +958,7 @@ export function historyToItems(messages: unknown[], extension?: { entries: Obj[]
           // A script (Pi's codemode) is one from its name; it may have made no calls to say so by.
           if (piToolKind(name, block.arguments) === "script") {
             tool.toolKind = "script";
+            if (name === "eval") tool.script = ompStart(block.arguments);
             const page = scriptPages.get(id);
             if (page) tool.htmlRender = page;
           }
@@ -977,7 +979,7 @@ export function historyToItems(messages: unknown[], extension?: { entries: Obj[]
         const bounded = boundText(marked?.details ? marked.text : script ? scriptOutput(toolResultText(raw)) : toolResultText(raw));
         if (tool) {
           // A script's calls, from the record Pi keeps on its result (whole arguments in `nestedCalls`).
-          const calls = tool?.name === "codemode" ? scriptInfo(raw.details, raw.nestedCalls, describeCall) : tool?.name === "eval" ? scriptInfo({ calls: ompChanges(raw.details, describeCall) }, undefined, describeCall) : null;
+          const calls = tool?.name === "codemode" ? scriptInfo(raw.details, raw.nestedCalls, describeCall) : tool?.name === "eval" ? ompScript(raw.details, describeCall) : null;
           if (calls) tool.script = settleScript(mergeScript(tool.script, calls));
           if (script) {
             // Persisted extension state is the job's source when the script's own result carries no inner output.

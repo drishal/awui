@@ -73,6 +73,7 @@ pub mod rendered_page;
 pub mod todo_tree;
 pub mod stream_tail;
 pub mod script_output;
+pub mod eval_output;
 pub mod prompt_blanks;
 pub mod output_facts;
 pub mod tool_body_words;

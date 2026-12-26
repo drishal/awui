@@ -568,9 +568,12 @@ class EventReducer {
         // summary, a job) is read again at the end.
         if (event.script) {
           tool.script = mergeScript(tool.script, event.script);
-          // An exec's `{input}` is implementation detail. Its literal inner call names what it does.
-          tool.summary = event.script.calls[0]?.summary ?? "Run a script";
-          tool.paths = event.script.calls[0]?.paths ?? [];
+          // An exec's `{input}` is implementation detail. Its literal inner call names what it does. An eval states no
+          // call before it runs, only its title and language, which the row reads off the record.
+          if (event.name !== "eval") {
+            tool.summary = event.script.calls[0]?.summary ?? "Run a script";
+            tool.paths = event.script.calls[0]?.paths ?? [];
+          }
         }
         tool.toolKind = event.toolKind ?? toolKindOf(tool);
         if (isHtmlRenderCall(event.name, event.args)) this.renderCalls.add(event.toolCallId);

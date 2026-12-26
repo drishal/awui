@@ -261,3 +261,50 @@ fn a_script_with_nothing_else_draws_the_webs_fallbacks() {
     let lag = |a: usize, b: usize| (peak(b) as i64 - peak(a) as i64).rem_euclid(132);
     assert!((lag(0, 1) - 18).abs() <= 1 && (lag(1, 2) - 18).abs() <= 1, "each dot 0.15 s behind: {} {}", lag(0, 1), lag(1, 2));
 }
+
+const EVAL_CELLS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/evalcells.json"));
+
+/// omp's eval cells: its own title names the row, the steps it recorded are the calls, and what it printed reads in
+/// pieces: the files `commit` listed, its hunks on the shared diff, and the shown value as a tree.
+#[test]
+fn an_omp_cell_draws_its_steps_files_hunks_and_shown_value() {
+    let mut rt = record_runtime(EVAL_CELLS, "fake-eval-2");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(contains(&elements, "Draft selective commit"), "a titled cell's row is its title");
+    assert_eq!(by_key(&elements, "script-call-0").label.as_deref(), Some("Ran commit.take(**), done"));
+    assert!(has_key(&elements, "script-call-3") && !has_key(&elements, "script-call-4"), "four steps");
+    assert!(has_text(&elements, "Output") && !has_text(&elements, "Returned"), "omp prints, it does not return");
+    // The listing: three files, each marked as going into the commit.
+    let list = elements.iter().find(|e| e.label.as_deref() == Some("Files")).expect("the listing").rect;
+    assert_eq!(elements.iter().filter(|e| e.label.as_deref() == Some("selected")).count(), 3);
+    // Both shown files are diffs, side by side with the rest of the output and inside its column.
+    let diffs: Vec<_> = elements.iter().filter(|e| e.role == "table" && e.label.as_deref() == Some("Changes")).collect();
+    assert_eq!(diffs.len(), 2, "one diff per shown file");
+    for diff in diffs { assert!(diff.rect[0] >= list[0] - 0.5, "a diff keeps the output's left edge"); }
+    assert!(elements.iter().any(|e| e.label.as_deref() == Some("Shown value as JSON")), "the shown value is a tree");
+    assert!(!contains(&elements, "hunk 1"), "no line of omp's own layout is left as text");
+}
+
+#[test]
+fn a_failed_omp_cell_keeps_what_it_printed_apart_from_its_error() {
+    let mut rt = record_runtime(EVAL_CELLS, "fake-eval-3");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let printed = by_key(&elements, "eval-text-0");
+    assert_eq!((printed.text.as_deref(), printed.text_color), (Some("awui"), Some(rt.state.theme.text_2)));
+    let error = elements.iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("ToolError:"))).expect("the error");
+    assert_eq!(error.text_color, Some(rt.state.theme.danger));
+    assert!(by_key(&elements, "script-call-2").label.as_deref().unwrap_or("").ends_with(", failed"));
+}
+
+#[test]
+fn an_empty_omp_cell_says_its_output_is_nothing() {
+    let mut rt = record_runtime(&bare_script_record("done", "").replace("codemode", "eval"), "bare-1");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(has_text(&elements, "Output") && has_text(&elements, "(nothing)") && !has_text(&elements, "Returned"));
+}

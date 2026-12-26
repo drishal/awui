@@ -24,7 +24,7 @@ pub enum DiffKind { Add, Del, Ctx, Hunk, Gap }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolDiff { pub lines: Vec<DiffLine>, pub added: usize, pub removed: usize }
 impl DiffLine {
-    fn new(kind: DiffKind, text: impl Into<String>) -> Self { Self { kind, text: text.into(), line: None } }
+    pub(crate) fn new(kind: DiffKind, text: impl Into<String>) -> Self { Self { kind, text: text.into(), line: None } }
 }
 
 fn finish(lines: Vec<DiffLine>) -> Option<ToolDiff> {

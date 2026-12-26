@@ -92,6 +92,8 @@ src/shared/output-facts.ts   Facts read from a call's output (test runs, tsc/esl
                               arrays); claims an output only when sure, and proposes every value it read as a
                               `ToolCandidate` (with the line it came from) for a later decision. The fold runs it once
                               per settled call; clients keep it as the fallback for old snapshots.
+src/shared/eval-output.ts    What an omp eval cell printed, in the pieces its card draws: text, a shown value, `commit`'s file listing
+                              and hunks, and the failure apart; a line that fits none of omp's shapes stays text.
 src/shared/model-prefs.ts    A harness's model prefs (config.yml's `models:`: favorite, hidden, custom models) laid over its list; every model
                               menu (web, Tern, the native clients) draws with it, so the server never reshapes a harness's own list. web/model-prefs.ts is the page's store.
 src/shared/time-words.ts, relative-path.ts   A duration or an age ("2m 5s", "3m ago") and a project-relative path, so the
@@ -548,7 +550,7 @@ if every test passes.
   answers deterministic scripts chosen by words in the prompt: `tool`, `big`,
   `ask`, `twice`, `quiz`, `described`, `formquestion` (omp 19.1's whole HTML form: a checkbox group, text, and a bounded number), `edit`, `showcase` (one call of every tool
   kind, an MCP-like one with JSON arguments and result among them), `subagents` (a parallel pi-subagents run with live progress and
-  transcripts), `evalagents` (an omp eval cell spawning two agents, live rows and `yield` answers), `recall`, `todo`, `bloat`, `slow` (many small chunks, to act
+  transcripts), `evalagents` (an omp eval cell spawning two agents, live rows and `yield` answers), `evalcells` (three omp eval cells: a titled commit draft, an untitled one showing hunks and committing, a failed browser one), `recall`, `todo`, `bloat`, `slow` (many small chunks, to act
   mid-run), `fail`, `planned` (an ExitPlanMode plan), `ratelimit` (a stop on a
   usage limit), `silent` (an empty answer, for a quiet routine run) and `quietrun`
   (an answer that begins QUIET), `wait` (a provider wait on the harness's status line),

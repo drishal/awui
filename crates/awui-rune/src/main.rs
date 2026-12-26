@@ -5833,6 +5833,18 @@ fn scene_script_record(s: &mut State, light: bool) {
     }
 }
 
+/// omp's three recorded eval cells: a titled commit draft with a shown value, `commit.show()`'s hunks, and a failed
+/// Python cell. `call` is the one the picture is of.
+fn scene_eval_cells(s: &mut State, light: bool, call: &str) {
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/evalcells.json")));
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    let ids: Vec<String> = s.turns.iter().filter_map(|turn| turn.process.as_ref()).map(|process| format!("proc-{}", process.id)).collect();
+    s.open.extend(ids);
+    s.open.insert(format!("call-{call}"));
+    s.scene_into = Some(("transcript".into(), format!("call-{call}")));
+}
+
 /// Codex 0.178's code mode feeds the same normalized script card, with its own text only.
 fn scene_codex_exec(s: &mut State, light: bool) {
     let record = serde_json::json!({
@@ -7444,6 +7456,11 @@ fn main() {
             // CHAT-06c: a codemode script's calls, folded source, diff and output.
             ("script-record", |s| scene_script_record(s, false)),
             ("script-record-light", |s| scene_script_record(s, true)),
+            ("eval-cells", |s| scene_eval_cells(s, false, "fake-eval-1")),
+            ("eval-cells-light", |s| scene_eval_cells(s, true, "fake-eval-1")),
+            ("eval-diff", |s| scene_eval_cells(s, false, "fake-eval-2")),
+            ("eval-diff-light", |s| scene_eval_cells(s, true, "fake-eval-2")),
+            ("eval-failed", |s| scene_eval_cells(s, false, "fake-eval-3")),
             ("codex-exec", |s| scene_codex_exec(s, false)),
             ("codex-exec-light", |s| scene_codex_exec(s, true)),
             ("script-many", |s| scene_script_many(s, false)),

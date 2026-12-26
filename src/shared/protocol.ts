@@ -662,11 +662,27 @@ export interface ScriptCall {
   durationMs?: number;
   /** The failure's text, bounded. */
   error?: string;
+  /** A call on an object the harness put in the script's scope (omp's `commit.take(…)`, `browser` tabs), not a tool: `summary` is the call as code. */
+  step?: true;
 }
 
-/** A script call's own side (Pi's codemode): the calls it made, newest kept past the bound. */
+/** A value an omp cell showed, as data beside the text it printed for it. */
+export interface ScriptView {
+  /** The value as the output prints it, so a client can put the data in its place. */
+  text: string;
+  /** The value as JSON, indented. */
+  json: string;
+}
+
+/** A script call's own side (Pi's codemode, omp's eval): the calls it made, newest kept past the bound. */
 export interface ScriptInfo {
   calls: ScriptCall[];
+  /** What the agent called the script (omp's eval takes a title). */
+  title?: string;
+  /** What it is written in, as the highlighter names it ("js", "py"); absent means JavaScript, codemode's only language. */
+  language?: string;
+  /** The values it showed, when the harness keeps them as data (omp), bounded; one too long to keep whole is left out. */
+  views?: ScriptView[];
   /** Calls made beyond the bound and dropped, oldest first. */
   dropped?: number;
   /** The harness's record lost some calls or their arguments (Pi's `complete: false`). */

@@ -378,6 +378,20 @@ fn showcase_calls() -> Vec<(&'static str, &'static str, serde_json::Value, &'sta
 /// The fake codemode script's source: a purpose comment, then more lines than the body shows folded.
 const CODEMODE_SOURCE: &str = "// Find where the session list is sorted, then check its tests\nconst hits = await tools.grep({ pattern: \"sortSessions\", path: \"src\" });\nconsole.log(`matches: ${hits.length}`);\nconst source = await tools.read({ path: \"src/web/session-order.ts\" });\nconst spec = await tools.read({ path: \"tests/unit/session-order.test.ts\" });\nconst run = await tools.bash({ command: \"npx vitest run tests/unit/session-order.test.ts\" });\nconst lines = source.split(\"\\n\").length;\nconst cases = (spec.match(/\\bit\\(/g) ?? []).length;\nif (cases === 0) {\n  throw new Error(\"no tests\");\n}\nconst summary = { lines, cases, passed: run.includes(\"passed\") };\nreturn [summary, \"done\"];";
 
+/// The omp eval cells `evalcells` plays: the reference fake's own (`EVAL_CELLS` in `src/server/harness/fake.ts`).
+pub(crate) const EVAL_CELLS: &str = include_str!("fake-eval-cells.json");
+
+/// A cell's result as omp 19.8 sends it, after `steps` of its steps; `settled` adds what it printed and showed.
+pub(crate) fn eval_result(cell: &serde_json::Value, steps: usize, settled: bool) -> serde_json::Value {
+    let output = if settled { cell["output"].as_str().unwrap_or("") } else { "" };
+    let taken: Vec<_> = cell["steps"].as_array().into_iter().flatten().take(steps).cloned().collect();
+    let status = if !settled { "running" } else if cell["isError"] == true { "error" } else { "complete" };
+    let mut row = serde_json::json!({ "index": 0, "code": cell["args"]["code"], "language": cell["language"], "output": output, "status": status, "statusEvents": taken, "durationMs": 184 });
+    if settled && let Some(views) = cell.get("views") { row["views"] = views.clone(); }
+    let content = if settled { serde_json::json!([{ "type": "text", "text": output }]) } else { serde_json::json!([]) };
+    serde_json::json!({ "content": content, "details": { "language": cell["language"], "languages": [cell["language"]], "cells": [row] } })
+}
+
 /// The sessions the stand-in keeps, by native id.
 type FakeStore = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<serde_json::Value>>>>;
 
@@ -1185,6 +1199,26 @@ impl FakeChat {
                 send(HarnessEvent::AssistantEnd { text: body, thinking: String::new(), error: None, usage: None });
                 send(HarnessEvent::Settled);
                 return;
+            }
+            if word(&text, "evalcells") {
+                // omp's eval cells: a titled commit draft, one that shows hunks and commits, and a browser one that fails.
+                let cells: Vec<serde_json::Value> = serde_json::from_str(EVAL_CELLS).unwrap_or_default();
+                for (i, cell) in cells.iter().enumerate() {
+                    let id = format!("fake-eval-{}", i + 1);
+                    send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                    send(HarnessEvent::AssistantEnd { text: String::new(), thinking: String::new(), error: None, usage: None });
+                    send(HarnessEvent::ToolStart { tool_call_id: id.clone(), name: "eval".to_string(), args: cell["args"].clone() });
+                    tokio::time::sleep(chunk_delay() * 2).await;
+                    send(HarnessEvent::ToolOutput { tool_call_id: id.clone(), output: String::new(), details: Some(eval_result(cell, 1, false)["details"].clone()) });
+                    tokio::time::sleep(chunk_delay() * 2).await;
+                    send(HarnessEvent::ToolEnd {
+                        tool_call_id: id,
+                        output: cell["output"].as_str().unwrap_or("").to_string(),
+                        is_error: cell["isError"] == true,
+                        details: Some(eval_result(cell, usize::MAX, true)["details"].clone()),
+                    });
+                }
+                tokio::time::sleep(chunk_delay()).await;
             }
             if word(&text, "codemode") {
                 // A Pi codemode script: the calls it made from inside it (one failed, one cut off

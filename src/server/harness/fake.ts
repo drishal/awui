@@ -46,6 +46,8 @@
 //   "codethought" a call, thinking whose first line carries inline code, another call (the folded preview's code chips)
 //   "codemode" a Pi codemode script, sent as Pi's own wire events through the Pi normalizer: four calls from inside
 //              it (one fails, one is cut off with the script), a console log and two returned values
+//   "evalcells" three omp eval cells, as omp 19.8 sends them: a titled Python one drafting a commit, an untitled one that
+//              shows a file's hunks and commits, and a titled JavaScript one whose browser step fails
 //   "tailthought" a call, then a thought as the run's last word (the card's tail is a collapsed thought row)
 //   "moaref" a MoA turn's reference advice as Markdown notice folds, and its status line
 //   "noticefold" a reply, an extension's notice, then a second reply (a tool-less stretch between replies)
@@ -187,6 +189,39 @@ const CODEMODE_SOURCE = [
   "const summary = { lines, cases, passed: run.includes(\"passed\") };",
   "return [summary, \"done\"];",
 ].join("\n");
+
+/** What omp 19.8's `commit` prints for the fake's change, and the value `print(result)` shows, read from real sessions. */
+const EVAL_FILES = (mark: string) => [`  ${mark} package-lock.json  +131 −131  [unrecorded]`, `  ${mark} src/app.ts  +3 −1  [Main]`, `  ${mark} src/notes.md  +2  [unrecorded]`];
+const EVAL_COMMIT = { sha: "c9a84f17c7fcc526d611bf669ba2b081ac673a1e", subject: "fix: listen on the configured port", paths: ["package-lock.json", "src/app.ts", "src/notes.md"], indexNotes: [] };
+const EVAL_COMMIT_PRINTED = "{'sha': 'c9a84f17c7fcc526d611bf669ba2b081ac673a1e', 'subject': 'fix: listen on the configured port', 'paths': ['package-lock.json', 'src/app.ts', 'src/notes.md'], 'indexNotes': []}";
+/** The Rust fake plays the same cells, from crates/awui-harness/src/fake-eval-cells.json (omp-eval-cells.test.ts keeps the two alike). */
+export const EVAL_CELLS = [
+  {
+    args: { language: "py", title: "Draft selective commit", code: "d = await commit.draft()\nawait d.show()" },
+    language: "python",
+    steps: [{ op: "commit", detail: "commit.draft()" }, { op: "commit", detail: "commit.show()" }],
+    output: ["HEAD 0427c82824 on main · scope: Main (still running: Main)", "Selected: nothing", "Unrecorded: 3 path(s) changed by other programs or by hand; take(path) the ones your commands produced.", ...EVAL_FILES("·")].join("\n"),
+  },
+  {
+    args: { language: "py", code: "# d is still the draft from the cell before\nawait d.take(\"**\")\nawait d.show(\"src/app.ts\")\nawait d.show(\"src/notes.md\")\nresult = await d.commit(\"fix: listen on the configured port\")\nprint(result)" },
+    language: "python",
+    steps: [{ op: "commit", detail: "commit.take(**)" }, { op: "commit", detail: "commit.show()" }, { op: "commit", detail: "commit.show()" }, { op: "commit", detail: 'commit.commit("fix: listen on the configured port")' }],
+    output: [
+      "Selected 267 change line(s).", "HEAD 0427c82824 on main · scope: Main (still running: Main)", "Selected:", ...EVAL_FILES("✓"),
+      "src/app.ts  +3 −1 of +3 −1 selected", "@@ -2,1 +2,1 @@  hunk 1", "  1a ✓ Main", "    -const port = 3000;", "    +const port = Number(process.env.PORT ?? 3000);", "@@ -5,0 +6,2 @@  hunk 2", "  2a ✓ Main", "    +", "    +log(`listening on ${port}`);",
+      "src/notes.md  +1 of +2 selected", "@@ -1,0 +2,2 @@  hunk 1", "  1a ✓ unrecorded", "    +- the port comes from PORT", "  1b · unrecorded", "    +- a line someone else wrote",
+      "[main c9a84f17c7] fix: listen on the configured port", "3 path(s): package-lock.json, src/app.ts, src/notes.md", "", EVAL_COMMIT_PRINTED,
+    ].join("\n"),
+    views: [{ text: EVAL_COMMIT_PRINTED, view: { kind: "json", value: EVAL_COMMIT } }],
+  },
+  {
+    args: { language: "js", title: "Check the page", code: "const app = await browser.open(\"http://127.0.0.1:5173/\");\nconsole.log(await app.title());\nawait app.click(\"role/button[name=\\\"Save\\\"]\");" },
+    language: "js",
+    steps: [{ op: "browser", detail: "open app http://127.0.0.1:5173/" }, { op: "browser", detail: "app.title()" }, { op: "browser", error: "No element matches role/button[name=\"Save\"]" }],
+    output: "awui\nToolError: No element matches role/button[name=\"Save\"]\n    at click (browser-run.js:3:11)\n\nCommand exited with code 1",
+    isError: true,
+  },
+];
 
 /** Deterministic long model and job metadata for the test-only `fake-overflow` adapter. */
 const LONG_MODEL_KEY = "local/very-long-reasoning-model-with-cutting-edge-capabilities-and-safety-guardrails";
@@ -1060,6 +1095,7 @@ class FakeLiveChat implements LiveChat {
         await this.think("`nixpkgs-master.url = ...` is a one-liner — my grep for `= {` missed it. So total = 26 + 1 = 27.\n\nLet me verify with a count.", signal);
         await this.call({ name: "bash", args: { command: "nix eval .#inputs --apply builtins.length" }, output: "27" }, signal);
       }
+      if (/\bevalcells\b/i.test(text)) await this.evalCells(signal);
       if (/\bscript-one\b/i.test(text)) await this.codemodeScript(signal, {
         source: "const hit = await tools.bash({ command: \"grep -o 'Ran a script' src/shared/tool-row.ts\" });\nreturn hit;",
         inner: [{ name: "bash", args: { command: "grep -o 'Ran a script' src/shared/tool-row.ts" }, status: "ok", durationMs: 38, text: "Ran a script" }],
@@ -1896,6 +1932,32 @@ class FakeLiveChat implements LiveChat {
       ],
       output: 'Script completed\nWall time 1.3 seconds\nOutput:\n<console_output>\nmatches: 1\n</console_output>\n==> text 1/2 <==\n{"lines":1,"cases":0,"passed":false}\n==> text 2/2 <==\ndone',
     });
+  }
+
+  /** omp's eval cells through the real normalizer: start, a live update once the first step is taken, and the result a reload reads. */
+  private async evalCells(signal: AbortSignal): Promise<void> {
+    const omp = (event: Record<string, unknown>) => {
+      for (const normalized of normalizeAgentEvent(event, "session_settled")) this.emit(normalized);
+    };
+    for (const cell of EVAL_CELLS) {
+      const id = randomUUID();
+      const failed = cell.isError === true;
+      const details = (steps: number, output: string, status: string) => ({
+        language: cell.language,
+        languages: [cell.language],
+        cells: [{ index: 0, ...(cell.args.title ? { title: cell.args.title } : {}), code: cell.args.code, language: cell.language, output, status, statusEvents: cell.steps.slice(0, steps), ...(status !== "running" && cell.views ? { views: cell.views } : {}), durationMs: 184 }],
+      });
+      this.emit({ type: "assistant_start", model: this.model });
+      this.record({ role: "assistant", content: [{ type: "toolCall", id, name: "eval", arguments: cell.args }], stopReason: "toolUse" });
+      this.emit({ type: "assistant_end", text: "", thinking: "" });
+      omp({ type: "tool_execution_start", toolCallId: id, toolName: "eval", args: cell.args });
+      await this.pause(signal, 2);
+      omp({ type: "tool_execution_update", toolCallId: id, toolName: "eval", args: cell.args, partialResult: { content: [], details: details(1, "", "running") } });
+      await this.pause(signal, 2);
+      const result = { content: [{ type: "text", text: cell.output }], details: details(cell.steps.length, cell.output, failed ? "error" : "complete") };
+      this.record({ role: "toolResult", toolCallId: id, toolName: "eval", ...result, isError: failed });
+      omp({ type: "tool_execution_end", toolCallId: id, toolName: "eval", args: cell.args, result, isError: failed });
+    }
   }
 
   /**

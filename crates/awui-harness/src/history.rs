@@ -60,12 +60,13 @@ impl Tool {
         // A write to a tool device (`write xd://render_html`) changes no file: no diff, no change count.
         let edits = matches!(category, "edit" | "write") && !paths.is_empty();
         let diff = if edits { crate::tool_diff::args_diff(&raw_args) } else { None };
+        let cell = (name == "eval").then(|| crate::codemode::omp_start(&raw_args));
         Self {
             id, name: name.clone(), args: stringify_args(&raw_args, category == "edit", matches!(name.as_str(),"codemode"|"eval")), summary, paths,
             subagents: (category == "agent").then(|| crate::subagents::runs_from_args(&raw_args)).flatten(),
             plan: crate::tool_kind::plan_from_args(&name, Some(&raw_args)), raw_args, status: "running", output: String::new(), truncated: false,
             category, at, ended_at: None, diff, diff_stat: None, jobs: Vec::new(), images: Vec::new(), render: None,
-            script: matches!(name.as_str(),"codemode"|"eval").then(|| json!({"calls":[]})), exit_code: None,
+            script: cell.or_else(|| (name == "codemode").then(|| json!({"calls":[]}))), exit_code: None,
         }
     }
 
@@ -259,7 +260,7 @@ impl History {
         }
         if is_script(&tool.name) {
             let mut record = details.clone();
-            if tool.name == "eval" { record = crate::codemode::omp_changes(Some(details)); }
+            if tool.name == "eval" { record = crate::codemode::omp_script(Some(details)); }
             if let Some(nested) = result.nested { if !record.is_object() { record = json!({}); } record["nestedCalls"] = nested; }
             let previous = tool.script.clone().unwrap_or_else(||json!({"calls":[]}));
             tool.script = Some(crate::codemode::merge(&previous,Some(&record)));
