@@ -619,9 +619,10 @@ pub fn fork_session_text(entries: &[Value], through_turns: u32, new_id: &str) ->
             let boundary = head.first().and_then(|head| head.get("uuid")).and_then(Value::as_str);
             boundary.is_some() && boundary == entry.get("uuid").and_then(Value::as_str)
         }).unwrap_or(entries.len());
-        let head_ids: HashSet<String> = head.iter().filter_map(|entry| entry.get("uuid").and_then(Value::as_str).map(str::to_string)).collect();
+        // The visible branch reaches most of those rows by itself: each is kept once.
+        let kept_ids: HashSet<String> = head.iter().chain(&branch).filter_map(|entry| entry.get("uuid").and_then(Value::as_str).map(str::to_string)).collect();
         let mut appended = branch;
-        appended.extend(entries.iter().skip(last_boundary + 1).filter(|entry| !entry.get("uuid").and_then(Value::as_str).is_some_and(|id| head_ids.contains(id))
+        appended.extend(entries.iter().skip(last_boundary + 1).filter(|entry| !entry.get("uuid").and_then(Value::as_str).is_some_and(|id| kept_ids.contains(id))
             && entry.get("isSidechain").and_then(Value::as_bool) != Some(true)
             && CONVERSATION_TYPES.contains(&entry.get("type").and_then(Value::as_str).unwrap_or(""))).cloned());
         appended
