@@ -1432,8 +1432,19 @@ pub fn markdown_part_styled(s: &State, i: usize, j: usize, src: &str, streaming:
     let (blocks, tail) = feed::blocks(src, streaming);
     let last_block = blocks.len().saturating_sub(1);
     let mut body = col().w_full().gap(10.0);
+    // A long answer lays out only the blocks near the view (t3code-rune's markdown view does the same). Not only while it
+    // streams: the switch back at the end would lay every block out again and lose a reader's place.
+    if marks.is_some() && blocks.len() >= 8 {
+        body = body.growth(rune::GrowthSpec { spring: rune::Spring::NONE, edge: rune::growth::edge::NO_MASK }).virtualize(300.0);
+    }
+    // While it streams only the last block changes, so the ones above are kept as built. What they draw besides their
+    // own words is what the row's own memo is versioned by (`transcript_rows::row_version`).
+    let around = marks.filter(|_| streaming).map(|marks| {
+        let rows = s.transcript_rows();
+        (marks.key, rows.find, rows.code_actions, rows.images_version, rows.keys_version, s.appearance.text_scale.to_bits())
+    });
     for (k, block) in blocks.iter().enumerate() {
-        body = body.child(match block {
+        let draw = || match block {
             Block::Prose(source) => {
                 // The block carrying the streaming tail parses as a stream: unfinished markers
                 // and spans draw as what they are about to become and the tail's words fade in
@@ -1448,7 +1459,7 @@ pub fn markdown_part_styled(s: &State, i: usize, j: usize, src: &str, streaming:
                         .reveal(if streaming { 0.18 } else { 0.0 }),
                 );
                 if let Some(marks) = marks.and_then(|marks| crate::find_ui::markdown(s, source, marks)) { page = page.highlights(marks); }
-                page.render(style).key(format!("md-{i}-{j}-{k}"))
+                page.render(style).key(block_key(block, i, j, k))
             }
             Block::Code { lang, lines } => {
                 let scope = marks.map_or_else(|| format!("md-{i}-{j}"), |marks| marks.key.to_string());
@@ -1458,9 +1469,15 @@ pub fn markdown_part_styled(s: &State, i: usize, j: usize, src: &str, streaming:
                     .and_then(|marks| marks.key.strip_prefix("find-ans-"))
                     .and_then(|id| s.turns.iter().find(|turn| turn.id == id))
                     .is_some_and(|turn| turn.answer_streaming);
-                code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines, streaming || answer_streaming, &scope)
+                code_panel(s, block_key(block, i, j, k), lang, lines, streaming || answer_streaming, &scope)
             }
-            Block::Table { head, rows } => table_block(s, format!("table-{i}-{j}-{k}"), head, rows),
+            Block::Table { head, rows } => table_block(s, block_key(block, i, j, k), head, rows),
+        };
+        // A mermaid panel follows its own render's state, which no version here carries.
+        let still = !matches!(block, Block::Code { lang, .. } if awui_view::code_blocks::is_mermaid_fence(Some(lang)));
+        body = body.child(match around {
+            Some(around) if still && k < last_block => rune::memo(block_key(block, i, j, k), (around, block), draw),
+            _ => draw(),
         });
     }
     if !tail.is_empty() {
@@ -1473,6 +1490,12 @@ pub fn markdown_part_styled(s: &State, i: usize, j: usize, src: &str, streaming:
         );
     }
     body
+}
+
+/// A block's key: its kind and its place, so it is the same element from its first word to long after the stream.
+fn block_key(block: &Block, i: usize, j: usize, k: usize) -> String {
+    let kind = match block { Block::Prose(_) => "md", Block::Code { .. } => "code", Block::Table { .. } => "table" };
+    format!("{kind}-{i}-{j}-{k}")
 }
 
 /// A fenced block as awui draws it (`CodeBlock.tsx`): a rounded panel with its language header,

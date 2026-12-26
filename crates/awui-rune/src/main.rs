@@ -92,6 +92,8 @@ mod agents_runtime_tests;
 #[cfg(test)]
 mod reading_tools_tests;
 #[cfg(test)]
+mod long_answer_tests;
+#[cfg(test)]
 mod chat_actions_tests;
 #[cfg(test)]
 mod read_aloud_tests;

@@ -173,3 +173,52 @@ fn perf_heavy_frames() {
     measure("classic", false);
     measure("unified", true);
 }
+
+/// One word a frame into an answer that is already `kilobytes` long.
+fn long_answer(kilobytes: usize) {
+    let mut s = heavy_state(true);
+    let mut text = String::new();
+    let mut i = 0;
+    while text.len() < kilobytes * 1024 {
+        text += &format!("## Step {i}\n\nThe cache keeps **one** entry per `key{i}`, so a second reader waits for the first and then reads what it wrote. That holds for [every caller](https://example.com/{i}) we have today.\n\n- first point about step {i}\n- second point, with `code`\n\n```rust\nfn step_{i}(key: &str) -> usize {{\n    let found = cache.get(key);\n    found.map_or(0, |entry| entry.len())\n}}\n```\n\n");
+        i += 1;
+    }
+    let mut record: serde_json::Value = serde_json::from_str(&bench_record()).unwrap();
+    record["status"] = "running".into();
+    let last = record["items"].as_array_mut().unwrap().last_mut().unwrap();
+    last["text"] = (text + "Now the last part").into();
+    last["streaming"] = true.into();
+    last.as_object_mut().unwrap().remove("endedAt");
+    s.load_record(&record.to_string());
+    s.session = Some(session::Session::recorded("http://127.0.0.1:9", "bench-chat", record));
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    for _ in 0..120 { rt.frame(1.0 / 144.0); }
+    rt.update(|s, _| assert!(s.turns.last().unwrap().running));
+    let (mut fold, mut frame) = (Vec::new(), Vec::new());
+    for i in 0..frames() {
+        let at = std::time::Instant::now();
+        rt.update(|s, tx| {
+            let session = s.session.as_mut().unwrap();
+            let last = session.value["items"].as_array().and_then(|items| items.last()).map(|item| item["id"].clone());
+            assert!(session.apply_event(&serde_json::json!({"type": "delta", "itemId": last, "field": "text", "append": format!(" token{i}")})));
+            s.apply_stream(tx);
+        });
+        fold.push(at.elapsed().as_secs_f64() * 1000.0);
+        let at = std::time::Instant::now();
+        rt.frame(1.0 / 144.0);
+        frame.push(at.elapsed().as_secs_f64() * 1000.0);
+    }
+    report(&format!("{kilobytes:>3} KB answer, state"), fold);
+    report(&format!("{kilobytes:>3} KB answer, frame"), frame);
+    rt.update(|s, _| {
+        let source = &s.turns.last().unwrap().answer;
+        let at = std::time::Instant::now();
+        for _ in 0..100 { std::hint::black_box(feed::blocks(source, true)); }
+        println!("      splitting {} bytes into blocks: {:.3}ms", source.len(), at.elapsed().as_secs_f64() * 10.0);
+    });
+}
+
+#[test]
+#[ignore]
+fn perf_long_answer() { for kilobytes in [1, 5, 20, 60] { long_answer(kilobytes); } }
