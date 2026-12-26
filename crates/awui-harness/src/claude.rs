@@ -23,6 +23,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::stderr_tail::StderrTail;
+use crate::streamed_input::StreamedInput;
 use crate::types::{
     Adapter, Capabilities, DeltaField, HarnessEvent, InteractionRequest, LiveChat, NoticeLevel, OpenChat, StepUsage,
 };
@@ -261,17 +262,26 @@ impl Usage {
     }
 }
 
+/// The name a tool call block states.
+fn tool_name(block: &Value) -> String {
+    let name = str_of(block.get("name"));
+    if name.is_empty() { "tool".to_string() } else { name }
+}
+
 struct Step {
     text: String,
     thinking: String,
     start: Value,
     end: Value,
     started_at: i64,
-    tools: Vec<(String, String, Value)>,
-    /// Results that came back before the call that asked for them was closed: a quick Read can answer
-    /// ahead of `message_stop`, and its end must follow its start or the row runs forever.
-    results: Vec<HarnessEvent>,
+    /// Tool calls still being written, by content block: each already has its row, and what it says so far.
+    writing: HashMap<u64, (String, String, StreamedInput)>,
+    /// Calls whose row stands and whose whole arguments have not arrived.
+    unfinished: Vec<String>,
 }
+
+/// What a call says when Claude Code dropped the reply it was being written in and asked again.
+const CALL_DROPPED: &str = "Claude Code started this reply over before the call was finished, so it never ran.";
 
 #[derive(Default)]
 struct State {
@@ -517,6 +527,11 @@ impl Fold {
             "message_start" => {
                 let message = event.get("message").cloned().unwrap_or(Value::Null);
                 let model = str_of(message.get("model"));
+                // A reply that never closed was dropped for this one: a call it was still writing will not come.
+                let dropped = self.state.lock().ok().and_then(|mut state| state.step.take()).map(|step| step.unfinished).unwrap_or_default();
+                for tool_call_id in dropped {
+                    self.emit(HarnessEvent::ToolEnd { tool_call_id, output: CALL_DROPPED.to_string(), is_error: true, details: None });
+                }
                 if let Ok(mut state) = self.state.lock() {
                     state.step = Some(Step {
                         text: String::new(),
@@ -524,14 +539,39 @@ impl Fold {
                         start: message.get("usage").filter(|usage| is_object(usage)).cloned().unwrap_or(Value::Null),
                         end: Value::Null,
                         started_at: now_ms(),
-                        tools: Vec::new(),
-                        results: Vec::new(),
+                        writing: HashMap::new(),
+                        unfinished: Vec::new(),
                     });
                 }
                 self.emit(HarnessEvent::AssistantStart { model: (!model.is_empty()).then_some(model) });
             }
+            "content_block_start" => {
+                // A call is shown when Claude starts writing it. Its arguments can take a minute (a whole file, a long
+                // script), and the frame that carries them comes only once they are complete.
+                let block = event.get("content_block").unwrap_or(&Value::Null);
+                let id = str_of(block.get("id"));
+                if block.get("type").and_then(Value::as_str) != Some("tool_use") || id.is_empty() { return; }
+                let name = tool_name(block);
+                let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+                let shown = self.state.lock().is_ok_and(|mut state| state.step.as_mut().map(|step| {
+                    step.writing.insert(index, (id.clone(), name.clone(), StreamedInput::default()));
+                    step.unfinished.push(id.clone());
+                }).is_some());
+                if shown { self.start_call(id, name, json!({})); }
+            }
             "content_block_delta" => {
                 let delta = event.get("delta").cloned().unwrap_or(Value::Null);
+                if delta.get("type").and_then(Value::as_str) == Some("input_json_delta") {
+                    let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+                    let named = self.state.lock().ok().and_then(|mut state| {
+                        let step = state.step.as_mut()?;
+                        let (id, name, input) = step.writing.get_mut(&index)?;
+                        let fields = input.push(delta.get("partial_json").and_then(Value::as_str).unwrap_or(""))?;
+                        step.unfinished.contains(id).then(|| (id.clone(), name.clone(), fields))
+                    });
+                    if let Some((id, name, fields)) = named { self.start_call(id, name, fields); }
+                    return;
+                }
                 let mut state = match self.state.lock() {
                     Ok(state) => state,
                     Err(_) => return,
@@ -569,7 +609,17 @@ impl Fold {
         }
     }
 
-    /// Close the model call: its answer first, then the calls it made, the order the UI folds them.
+    /// Show a call, or say more about one already shown: a start for a call that is running replaces what its row
+    /// said. The row closes the words before it, so what this reply says after it is a stretch of its own.
+    fn start_call(&self, tool_call_id: String, name: String, args: Value) {
+        if let Ok(mut state) = self.state.lock() && let Some(step) = state.step.as_mut() {
+            step.text.clear();
+            step.thinking.clear();
+        }
+        self.emit(HarnessEvent::ToolStart { tool_call_id, name, args });
+    }
+
+    /// Close the model call: the words after its last tool call, if any, and what it used.
     fn end_step(&self) {
         let step = match self.state.lock() {
             Ok(mut state) => state.step.take(),
@@ -594,12 +644,6 @@ impl Fold {
         self.note_cache(&step.start, step.started_at);
         self.note_cache(&step.end, step.started_at);
         self.emit(HarnessEvent::AssistantEnd { text: step.text, thinking: step.thinking, error: None, usage: Some(usage) });
-        for (id, name, input) in step.tools {
-            self.emit(HarnessEvent::ToolStart { tool_call_id: id, name, args: input });
-        }
-        for result in step.results {
-            self.emit(result);
-        }
     }
 
     fn on_assistant(&self, frame: &Value) {
@@ -609,10 +653,7 @@ impl Fold {
                 continue;
             }
             let id = str_of(block.get("id"));
-            let name = {
-                let name = str_of(block.get("name"));
-                if name.is_empty() { "tool".to_string() } else { name }
-            };
+            let name = tool_name(block);
             let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
             if name == "TodoWrite" && is_object(&input) {
                 let list = todo_items(&input);
@@ -620,19 +661,11 @@ impl Fold {
                     state.todos = list;
                 }
             }
-            let held = self.state.lock().map(|mut state| {
-                let held = state.step.is_some();
-                if let Some(step) = state.step.as_mut() {
-                    step.tools.push((id.clone(), name.clone(), input.clone()));
-                }
-                held
-            }).unwrap_or(false);
             if let Ok(mut state) = self.state.lock() {
+                if let Some(step) = state.step.as_mut() { step.unfinished.retain(|open| *open != id); }
                 state.calls.insert(id.clone(), (name.clone(), input.clone()));
             }
-            if !held {
-                self.emit(HarnessEvent::ToolStart { tool_call_id: id, name, args: input });
-            }
+            self.start_call(id, name, input);
         }
     }
 
@@ -693,20 +726,7 @@ impl Fold {
                     }
                 }
             }
-            let end = HarnessEvent::ToolEnd {
-                tool_call_id: id.clone(),
-                output,
-                is_error: block.get("is_error").and_then(Value::as_bool) == Some(true),
-                details,
-            };
-            let end = match self.state.lock() {
-                Ok(mut state) => match state.step.as_mut().filter(|step| step.tools.iter().any(|(held, _, _)| *held == id)) {
-                    Some(step) => { step.results.push(end); None }
-                    None => Some(end),
-                },
-                Err(_) => Some(end),
-            };
-            if let Some(end) = end { self.emit(end); }
+            self.emit(HarnessEvent::ToolEnd { tool_call_id: id, output, is_error: block.get("is_error").and_then(Value::as_bool) == Some(true), details });
         }
     }
 
@@ -3040,6 +3060,43 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         chat.compact(Some("nothing")).expect("the CLI is asked");
         until(|| rows(&chat).contains(&"notice: Not enough messages to compact.".to_string())).await;
         until(|| chat.status() == Status::Idle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_call_shows_while_it_is_being_written_and_stays_one_row() {
+        let fixture = Fixture::new("claude-writing");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("writing please");
+        let call = || chat.items().into_iter().find(|item| item["kind"] == "tool");
+        until(|| call().is_some()).await;
+        let first = call().unwrap();
+        assert_eq!((first["name"].as_str(), first["status"].as_str()), (Some("Write"), Some("running")));
+        assert!(!first["args"].as_str().unwrap_or("").contains("word"), "its row is there before its arguments are: {first}");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says writing please")).await;
+        assert_eq!(rows(&chat), vec!["user: writing please", "assistant: Writing it now.", "tool", "assistant: claude says writing please"]);
+        let done = call().unwrap();
+        assert_eq!(done["status"], "done");
+        assert!(done["args"].as_str().unwrap_or("").contains("word word"));
+        let said = &chat.items()[1];
+        assert_eq!((said["thinking"].as_str(), said["streaming"].as_bool()), (Some("hmm"), Some(false)));
+        // The step a call closed is still timed.
+        assert!(chat.snapshot()["usage"]["llmMs"].is_i64(), "{}", chat.snapshot()["usage"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_call_dropped_with_its_reply_ends() {
+        let fixture = Fixture::new("claude-dropped");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("dropped call");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says dropped call")).await;
+        let calls: Vec<Value> = chat.items().into_iter().filter(|item| item["kind"] == "tool").collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["status"], "error");
+        assert_eq!(calls[0]["output"], CALL_DROPPED);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

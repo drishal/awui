@@ -189,7 +189,9 @@ nothing else. The order the reducer (`chats/chat.ts`) expects:
 session(nativeId)                     as soon as the harness names its session
 busy                                  a run started
 assistant_start → assistant_delta* → assistant_end   per model message (text and thinking)
-tool_start → tool_update* → tool_end  per tool call; facts carry the result's own say
+tool_start → tool_update* → tool_end  per tool call; send tool_start as soon as the model begins the
+                                      call and again, same id, as its arguments arrive: the row is
+                                      updated in place. facts carry the result's own say
                                       (exitCode, diff, plan, todos, jobs) and toolKind what the
                                       harness calls it; details remain the fallback for anything
                                       not yet normalized

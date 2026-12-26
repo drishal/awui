@@ -509,6 +509,31 @@ describe("claude adapter (scripted CLI)", () => {
     expect(chat.snapshot().items.filter((i) => i.kind === "notice")).toMatchObject([{ level: "warning", text: "Not enough messages to compact." }]);
   });
 
+  it("shows a call while its arguments are still being written, then whole, in one row", async () => {
+    const { chat, live } = await openChat();
+    const starts: Array<{ id: string; args: unknown }> = [];
+    live.subscribe((e) => e.type === "tool_start" && starts.push({ id: e.toolCallId, args: e.args }));
+    await chat.send("writing please", "normal");
+    await until(() => starts.length > 0);
+    // Claude has only named the tool: the row is already there, running.
+    expect(chat.snapshot().items.at(-1)).toMatchObject({ kind: "tool", name: "Write", status: "running" });
+    await until(() => chat.status === "idle" && answered(chat, "claude says writing"));
+    expect(starts.map((s) => Object.keys(s.args as object))).toEqual([[], ["file_path"], ["file_path", "content"]]);
+    expect(new Set(starts.map((s) => s.id)).size).toBe(1);
+    const items = chat.snapshot().items;
+    expect(items.map((i) => i.kind)).toEqual(["user", "assistant", "tool", "assistant"]);
+    expect(items[1]).toMatchObject({ text: "Writing it now.", thinking: "hmm", streaming: false });
+    expect(items[2]).toMatchObject({ status: "done", args: JSON.stringify({ file_path: "notes.md", content: "word ".repeat(40) }, null, 2) });
+    expect(items[3]).toMatchObject({ text: "claude says writing please" });
+  });
+
+  it("ends a call Claude Code dropped to start its reply over", async () => {
+    const { chat } = await openChat();
+    await chat.send("dropped call", "normal");
+    await until(() => chat.status === "idle" && answered(chat, "claude says dropped call"));
+    expect(chat.snapshot().items.filter((i) => i.kind === "tool")).toMatchObject([{ name: "Bash", status: "error", output: expect.stringContaining("never ran") }]);
+  });
+
   it("refuses a session that is not in the project's folder", async () => {
     await expect(adapter.openChat({ cwd: project, resumeNativeId: "00000000-0000-4000-8000-000000000000" })).rejects.toThrow(/not found/);
   });

@@ -56,6 +56,7 @@ import {
   type UsageBaseline,
 } from "./claude-sessions.js";
 import { claudeTaskReport } from "./jobs.js";
+import { StreamedInput } from "./streamed-input.js";
 import { seedTranscript, type HandoffSeed } from "./handoff.js";
 import { claudeLimits, claudeUsageLimits } from "./limits.js";
 import { promptCacheExpiresAt, promptCacheTtlMs } from "./prompt-cache.js";
@@ -385,10 +386,14 @@ interface Step {
    * or 1-hour window does not notice.
    */
   startedAt: number;
-  tools: Array<{ id: string; name: string; input: unknown }>;
-  /** Results that came back before this call closed; each is told after its own start. */
-  results: HarnessEvent[];
+  /** Tool calls still being written, by content block: each already has its row, and what it says so far. */
+  writing: Map<number, { id: string; name: string; input: StreamedInput }>;
+  /** Calls whose row stands and whose whole arguments have not arrived. */
+  unfinished: Set<string>;
 }
+
+/** What a call says when Claude Code dropped the reply it was being written in and asked again. */
+const CALL_DROPPED = "Claude Code started this reply over before the call was finished, so it never ran.";
 
 class ClaudeLiveChat implements LiveChat {
   private hub = new EventHub();
@@ -569,13 +574,32 @@ class ClaudeLiveChat implements LiveChat {
     switch (event.type) {
       case "message_start": {
         const message = isObj(event.message) ? event.message : {};
-        this.step = { ...(str(message.model) ? { model: str(message.model) } : {}), text: "", thinking: "", start: isObj(message.usage) ? message.usage : {}, end: {}, startedAt: Date.now(), tools: [], results: [] };
+        // A reply that never closed was dropped for this one: a call it was still writing will not come.
+        for (const id of this.step?.unfinished ?? []) this.emit({ type: "tool_end", toolCallId: id, output: CALL_DROPPED, isError: true });
+        this.step = { ...(str(message.model) ? { model: str(message.model) } : {}), text: "", thinking: "", start: isObj(message.usage) ? message.usage : {}, end: {}, startedAt: Date.now(), writing: new Map(), unfinished: new Set() };
         this.emit({ type: "assistant_start", ...(this.step.model ? { model: this.step.model } : {}) });
+        return;
+      }
+      case "content_block_start": {
+        // A call is shown when Claude starts writing it. Its arguments can take a minute (a whole file, a long script),
+        // and the frame that carries them comes only once they are complete.
+        const block = isObj(event.content_block) ? event.content_block : {};
+        if (!this.step || block.type !== "tool_use" || !str(block.id)) return;
+        const name = str(block.name) || "tool";
+        this.step.writing.set(num(event.index), { id: str(block.id), name, input: new StreamedInput() });
+        this.step.unfinished.add(str(block.id));
+        this.startCall(str(block.id), name, {});
         return;
       }
       case "content_block_delta": {
         const delta = isObj(event.delta) ? event.delta : {};
         if (!this.step) return;
+        if (delta.type === "input_json_delta") {
+          const call = this.step.writing.get(num(event.index));
+          const fields = call?.input.push(str(delta.partial_json));
+          if (call && fields && this.step.unfinished.has(call.id)) this.startCall(call.id, call.name, fields);
+          return;
+        }
         if (delta.type === "text_delta" && str(delta.text)) {
           this.step.text += str(delta.text);
           this.emit({ type: "assistant_delta", field: "text", delta: str(delta.text) });
@@ -596,7 +620,16 @@ class ClaudeLiveChat implements LiveChat {
     }
   }
 
-  /** Close the model call: its answer first, then the tools it called (the order the UI folds them in). */
+  /**
+   * Show a call, or say more about one already shown: a start for a call that is running replaces what its row said.
+   * The row closes the words before it, so what this reply says after it is a stretch of its own.
+   */
+  private startCall(id: string, name: string, args: unknown): void {
+    if (this.step) this.step.text = this.step.thinking = "";
+    this.emit({ type: "tool_start", toolCallId: id, name, args });
+  }
+
+  /** Close the model call: the words after its last tool call, if any, and what it used. */
   private endStep(): void {
     const step = this.step;
     if (!step) return;
@@ -612,10 +645,6 @@ class ClaudeLiveChat implements LiveChat {
     this.noteCache(step.start, step.startedAt);
     this.noteCache(step.end, step.startedAt);
     this.emit({ type: "assistant_end", text: step.text, thinking: step.thinking, usage });
-    for (const tool of step.tools) {
-      this.emit({ type: "tool_start", toolCallId: tool.id, name: tool.name, args: tool.input });
-    }
-    for (const result of step.results) this.emit(result);
   }
 
   /**
@@ -628,15 +657,15 @@ class ClaudeLiveChat implements LiveChat {
     this.cache = { ttlMs, expiresAt: promptCacheExpiresAt(ttlMs, requestedAt), requestedAt };
   }
 
-  /** Whole content blocks: tool calls (held until the call ends) and the TodoWrite list. */
+  /** Whole content blocks: tool calls, now with all their arguments, and the TodoWrite list. */
   private onAssistant(frame: Obj): void {
     const message = isObj(frame.message) ? frame.message : {};
     for (const block of Array.isArray(message.content) ? message.content : []) {
       if (!isObj(block) || block.type !== "tool_use") continue;
       const tool = { id: str(block.id), name: str(block.name) || "tool", input: block.input ?? {} };
       if (tool.name === "TodoWrite" && isObj(tool.input)) this.todos = toTodos(tool.input.todos);
-      if (this.step) this.step.tools.push(tool);
-      else this.emit({ type: "tool_start", toolCallId: tool.id, name: tool.name, args: tool.input });
+      this.step?.unfinished.delete(tool.id);
+      this.startCall(tool.id, tool.name, tool.input);
       this.calls.set(tool.id, { name: tool.name, args: tool.input });
     }
   }
@@ -679,10 +708,7 @@ class ClaudeLiveChat implements LiveChat {
       this.calls.delete(id);
       const facts = this.callFacts(call, structured, output);
       const toolKind = call?.name === "ExitPlanMode" || call?.name === "exit_plan_mode" ? "plan" : call?.name === "TodoWrite" ? "todo" : undefined;
-      const end: HarnessEvent = { type: "tool_end", toolCallId: id, output, isError: block.is_error === true, ...details, ...(facts ? { facts } : {}), ...(toolKind ? { toolKind } : {}) };
-      // A quick call can answer before the step that asked for it closed: its end waits for its start.
-      if (this.step?.tools.some((tool) => tool.id === id)) this.step.results.push(end);
-      else this.emit(end);
+      this.emit({ type: "tool_end", toolCallId: id, output, isError: block.is_error === true, ...details, ...(facts ? { facts } : {}), ...(toolKind ? { toolKind } : {}) });
     }
   }
 

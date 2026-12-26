@@ -540,7 +540,9 @@ class EventReducer {
         break;
       }
       case "tool_start": {
-        this.finishStreaming();
+        // A call shown while its arguments were being written is said again as they arrive: the same row, not a new stretch.
+        const shown = this.get(`t:${event.toolCallId}`);
+        if (shown?.kind !== "tool" || shown.status !== "running") this.finishStreaming();
         // A harness that says what the call is (ACP's kind, Codex's plan item) wins over its name.
         const category = categoryOf(event.toolKind, event.name);
         // A write to a tool device (`write xd://render_html`) changes no file: no diff, no change count.
