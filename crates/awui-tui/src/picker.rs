@@ -26,6 +26,11 @@ pub struct Picker {
     pub kind: PickerKind,
     pub choices: Vec<Choice>,
     pub selected: usize,
+    /// The value in force now, marked apart from the one the arrows are on.
+    pub applied: String,
+    /// `/` narrows the list; `None` while j and k still move.
+    pub filter: Option<String>,
+    all: Vec<Choice>,
 }
 
 impl Picker {
@@ -52,7 +57,22 @@ impl Picker {
         };
         if choices.is_empty() { return None; }
         let selected = choices.iter().position(|choice| choice.id == current).unwrap_or(0);
-        Some(Self { kind, choices, selected })
+        Some(Self { kind, all: choices.clone(), choices, selected, applied: current, filter: None })
+    }
+
+    pub fn filter_push(&mut self, ch: char) { self.filter.get_or_insert_default().push(ch); self.refine(); }
+    pub fn filter_pop(&mut self) { if let Some(filter) = &mut self.filter { filter.pop(); } self.refine(); }
+    /// Leaving the filter keeps the choice it found.
+    pub fn clear_filter(&mut self) {
+        let kept = self.selected().map(|choice| choice.id.clone());
+        self.filter = None;
+        self.choices = self.all.clone();
+        self.selected = kept.and_then(|id| self.choices.iter().position(|choice| choice.id == id)).unwrap_or(0);
+    }
+    fn refine(&mut self) {
+        let words = self.filter.as_deref().unwrap_or("").to_lowercase();
+        self.choices = self.all.iter().filter(|choice| { let text = format!("{} {} {}", choice.label, choice.detail, choice.id).to_lowercase(); words.split_whitespace().all(|word| text.contains(word)) }).cloned().collect();
+        self.selected = 0;
     }
 
     pub fn previous(&mut self) { self.selected = self.selected.saturating_sub(1); }
@@ -108,6 +128,12 @@ mod tests {
         models.previous();
         assert_eq!(models.selected, 0);
         assert_eq!(models.page(0), (0..1, 0));
+        models.next();
+        models.filter = Some(String::new());
+        for ch in "local fir".chars() { models.filter_push(ch); }
+        assert_eq!(models.selected().map(|choice| choice.id.as_str()), Some("fake/first"));
+        models.clear_filter();
+        assert_eq!((models.choices.len(), models.selected, models.applied.as_str()), (2, 0, "fake/second"));
         let permission = Picker::from_config(&source, PickerKind::Permission).expect("permission");
         assert_eq!(permission.selected().map(|choice| choice.label.as_str()), Some("Accept edits"));
         assert_eq!(permission.patch(), Some(json!({"permissionMode":"edit"})));
@@ -119,7 +145,7 @@ mod tests {
 
     #[test]
     fn a_page_keeps_a_scrolled_choice_on_the_screen() {
-        let mut picker = Picker { kind: PickerKind::Model, choices: (0..10).map(|index| Choice { id: index.to_string(), label: index.to_string(), detail: String::new() }).collect(), selected: 7 };
+        let mut picker = Picker { kind: PickerKind::Model, choices: (0..10).map(|index| Choice { id: index.to_string(), label: index.to_string(), detail: String::new() }).collect(), selected: 7, applied: String::new(), filter: None, all: Vec::new() };
         assert_eq!(picker.page(3), (5..8, 5));
         picker.selected = 9;
         let page = picker.page(4);

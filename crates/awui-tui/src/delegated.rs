@@ -8,7 +8,6 @@ use awui_view::turns::ChatItem;
 #[derive(Default)]
 pub struct Delegated {
     pub selected: usize,
-    pub scroll: u16,
     pub tasks: Option<Vec<DelegatedTaskView>>,
     pub confirming: Option<String>,
 }

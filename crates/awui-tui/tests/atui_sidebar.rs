@@ -1,20 +1,20 @@
 //! Project navigator scenarios from `tests/atui/sidebar.test.tsx` and app.test.tsx.
 mod atui_support;
 use atui_support::*;
-use awui_tui::{app::App, input::{Action, Focus}, sidebar::{drawn_rows, rows_with}, sidebar_nav};
+use awui_tui::{app::App, input::{Action, Focus}, sidebar::{Line, lines, rows_with}, sidebar_nav};
 use awui_view::{session_groups::GroupOptions, sidebar_nav::SidebarRow};
 use serde_json::json;
 use std::collections::HashSet;
 
 #[test]
-fn all_alpha_survive_project_folds_and_identity_reflow() {
+fn the_newest_alpha_survive_project_folds_and_identity_reflow() {
     let overview: awui_client::SessionsOverview = serde_json::from_value(json!({
         "workspaces":[{"id":"alpha","name":"alpha","path":"/tmp/alpha"},{"id":"beta","name":"beta","path":"/tmp/beta"}],
         "sessions": (0..8).map(|index| json!({"id":format!("a{index}"),"harnessId":"fake","title":format!("alpha session {}",index+1),"workspaceId":"alpha"})).chain([json!({"id":"b","harnessId":"fake","title":"beta session 1","workspaceId":"beta"})]).collect::<Vec<_>>()
     })).expect("sessions");
     let options = GroupOptions { current_id: Some("alpha".into()), harness_id: Some("fake".into()), ..Default::default() };
     let rows = rows_with(&overview, &options, &HashSet::new());
-    for index in 0..8 { assert!(rows.iter().any(|row| row.session().is_some_and(|s| s.title == format!("alpha session {}", index + 1)))); }
+    for index in 0..5 { assert!(rows.iter().any(|row| row.session().is_some_and(|s| s.title == format!("alpha session {}", index + 1)))); }
     // Other projects are compact cards in this navigator rather than an unbounded flat list.
     assert!(rows.iter().any(|row| matches!(row,SidebarRow::Project { workspace, .. } if workspace.id == "beta")));
     let first = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
@@ -55,13 +55,12 @@ fn long_navigation_has_no_second_toolbar_and_keeps_rows_visible() {
     })).unwrap(), awui_tui::shot::theme(false), String::new());
     app.viewport=(60,30,5);
     app.action(Action::Bottom,30);
-    let rows=drawn_rows(&app);
-    assert!(rows.len()>65);
-    assert!(drawn_rows(&app).len() > app.viewport.2 as usize);
+    assert!(lines(&app).iter().any(|line| matches!(line, Line::More(count) if *count > 50)), "the rest is one row away");
+    assert!(lines(&app).len() < 20, "a long project is cut to its newest few");
     assert!(app.selected < app.rows.len());
     assert!(app.selected > 0 || app.follow);
     let mut ui = mount(app,100,32);
-    ui.show("New chat");
+    ui.show("all sessions");
     let frame=ui.text();
     assert!(!frame.contains("Send ↑"));
 }

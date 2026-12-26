@@ -84,7 +84,7 @@ fn with_transport(value: Value, base: &str) -> App {
 }
 
 fn rows(view: &awui_tui::app::WorkView) -> String {
-    view.rows.iter().map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>()).collect::<Vec<_>>().join("\n")
+    view.text()
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn active_work_joins_the_five_routes_and_the_snapshot_sections() {
     let state = workview::active::State::open(&mut app);
     // The five routes must be reached before the rows draw; a 404 on tasks is a bug.
     for call in requests(&server) { eprintln!("call: {call}"); }
-    let view = workview::active::view(&state, &app);
+    let view = workview::active::view(&state);
     let text = rows(&view);
     eprintln!("text: {text}");
     assert!(text.contains("Port the parser"), "{text}");
@@ -173,15 +173,15 @@ fn active_work_joins_the_five_routes_and_the_snapshot_sections() {
     assert!(requests(&server).is_empty(), "each route appeared once before any extra writer");
     // The cursor moves over the drawn rows and the footer names the target.
     let state = match workview::active::handle(state, &mut app, PaneKey::Character('j')) { Some(state) => state, None => panic!("j kept the pane") };
-    let view = workview::active::view(&state, &app);
-    assert!(view.footer.contains("Esc close"), "{}", view.footer);
+    let view = workview::active::view(&state);
+    assert!(view.keys.contains("Esc back"), "{}", view.keys);
 }
 
 #[test]
 fn active_work_with_no_chat_is_the_panels_own_error_not_a_crash() {
     let mut app = App::recorded(json!({"status": "idle", "items": []}));
     let state = workview::active::State::open(&mut app);
-    let text = rows(&workview::active::view(&state, &app));
+    let text = rows(&workview::active::view(&state));
     assert!(text.contains("Open a chat first"), "{text}");
     // Esc closes the pane.
     assert!(workview::active::handle(state, &mut app, PaneKey::Close).is_none());
@@ -297,14 +297,13 @@ fn files_open_the_confined_route_and_colour_the_real_text() {
     let mut app = with_transport(snapshot(Value::Null), &server.base);
     app.recompute(true);
     let state = workview::files::State::open(&app, "src/main.rs");
-    let view = workview::files::view(&state, &app);
+    let view = workview::files::view(&state);
     let text = rows(&view);
     assert!(text.contains("src/main.rs"), "{text}");
     assert!(text.contains("fn main()"), "{text}");
     assert!(text.contains("let x = 1;"), "{text}");
     // The drawn keyword carries its own colour role, not plain text.
-    let keyword = view.rows.iter().flat_map(|line| line.spans.iter())
-        .any(|span| span.content.as_ref() == "fn" && span.style.fg.is_some());
+    let keyword = view.rows.iter().flat_map(|row| &row.cells).any(|cell| cell.text == "fn" && cell.role != awui_tui::theme::Role::Text);
     assert!(keyword, "the tokenizer coloured the keyword");
     // The mention hook lists the project through the same workspace.
     let files = workview::files::mention_files(&app, "");

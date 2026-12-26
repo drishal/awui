@@ -1,13 +1,16 @@
-//! The desktop session navigator drawn in cells. Existing SidebarRow identities own every action.
+//! The session list beside the chat: what needs you, what works, then projects, one line per session.
+//! The shared `SidebarRow` identities own every action; `lines` is the one description of what is drawn.
 use crate::app::App;
-use crate::text::{clip, span, style, width};
-use crate::theme::{Role, Theme};
+use crate::input::Action;
+use crate::sheet::split;
+use crate::text::{Cell, bold, clip, span, style, width};
+use crate::theme::Role;
 use awui_client::SessionsOverview;
 use awui_view::session_groups::ProjectSession;
 use awui_view::sidebar_nav::{SidebarRow, SectionId};
 use ratatui::Frame;
-use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui::style::Style;
+use ratatui::widgets::Paragraph;
 
 use std::collections::HashSet;
 use ratatui::layout::Rect;
@@ -70,129 +73,114 @@ mod navigation_tests {
     }
 }
 
-/// One shared row per terminal line. Mouse targets use this same list.
-/// Rows share this list with mouse targets. Header and footer chrome is excluded.
-
-const HEADER: u16 = 6;
+/// Title, search and the blank under them; the two lines at the bottom.
+const HEADER: u16 = 3;
 const FOOTER: u16 = 2;
-pub struct DrawnRow<'a> { pub index: Option<usize>, pub row: &'a SidebarRow, pub idle: bool }
 
-/// Group chrome is drawable but not a second selectable session. Model indices stay stable.
-pub fn drawn_rows(app: &App) -> Vec<DrawnRow<'_>> {
-    let mut entries = Vec::new();
+/// One screen line of the list. Only `Row` can be selected; the rest is chrome that scrolls with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line { Blank, Row(usize), /** Sessions of this project the list leaves to the history. */ More(usize) }
+
+/// The list exactly as drawn: a blank before each open group, and what a capped group leaves out.
+pub fn lines(app: &App) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut hidden = 0;
     for (index, row) in app.rows.iter().enumerate() {
-        if matches!(row, SidebarRow::Project { current: true, .. } if app.rows.iter().take(index).all(|previous| !matches!(previous, SidebarRow::Project { .. }))) { continue; }
-        if !entries.iter().any(|entry: &DrawnRow<'_>| entry.idle) && matches!(row, SidebarRow::Session { .. }) {
-            entries.push(DrawnRow { index: None, row, idle: true });
+        if row.session().is_none() {
+            let children = app.rows.iter().skip(index + 1).take_while(|row| row.session().is_some()).count();
+            let left = |count: usize| if children == 0 { 0 } else { count.saturating_sub(children) };
+            if hidden > 0 { lines.push(Line::More(hidden)); }
+            // Folded projects sit together; anything open around them gets air.
+            let folded = children == 0 && index > 0 && app.rows[index - 1].session().is_none();
+            if index > 0 && !folded { lines.push(Line::Blank); }
+            hidden = match row { SidebarRow::Section { count, .. } | SidebarRow::Project { count, .. } => left(*count), _ => 0 };
         }
-        entries.push(DrawnRow { index: Some(index), row, idle: false });
+        lines.push(Line::Row(index));
     }
-    entries
+    if hidden > 0 { lines.push(Line::More(hidden)); }
+    lines
 }
 
-pub fn row_height_before(app: &App, selected: usize) -> usize {
-    drawn_rows(app).into_iter().take_while(|entry| entry.index.is_some_and(|index| index < selected) || entry.idle).map(|entry| if entry.row.session().is_some() && !entry.idle { 2 } else { 1 }).sum::<usize>()
-}
-
-pub fn mouse_row(app: &App, scroll: u16, row: u16) -> Option<usize> {
-    if row < HEADER { return None; }
-    let mut target = scroll as usize + (row - HEADER) as usize;
-    for entry in drawn_rows(app) {
-        let height = if entry.row.session().is_some() && !entry.idle { 2 } else { 1 };
-        if target < height { return entry.index; }
-        target -= height;
-    }
-    None
+/// The first list line to show so `selected` stays visible in a sidebar `height` rows tall.
+pub fn scroll_for(app: &App, selected: usize, scroll: u16, height: u16) -> u16 {
+    let room = height.saturating_sub(HEADER + FOOTER).max(1);
+    let Some(at) = lines(app).iter().position(|line| *line == Line::Row(selected)).map(|at| at as u16) else { return 0 };
+    if selected == 0 { 0 } else { scroll.clamp((at + 2).saturating_sub(room), at.saturating_sub(1)) }
 }
 
 pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
-    let block = Block::default().borders(Borders::RIGHT).border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(app.theme.hairline.unwrap_or(ratatui::style::Color::Reset)))
-        .style(Style::default().bg(app.theme.surface.unwrap_or(ratatui::style::Color::Reset)));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new("awui").style(Style::default().fg(app.theme.text.unwrap_or(ratatui::style::Color::Reset)).add_modifier(Modifier::BOLD)), Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(1), 1));
-    frame.render_widget(Paragraph::new(crate::icons::PANEL.of(app.icons).to_string()).style(style(&app.theme, Role::Muted, false)), Rect::new(inner.right().saturating_sub(2), inner.y, 1, 1));
-    frame.render_widget(crate::view::line(&app.theme, &[span(&format!("{} ", crate::icons::NEW_CHAT.of(app.icons)), Role::Accent), span("New chat", Role::Text)]), Rect::new(inner.x + 1, inner.y + 1, inner.width.saturating_sub(1), 1));
-    frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&format!("{} ", crate::icons::SEARCH.of(app.icons)), Role::Muted), span("Search sessions", Role::Muted)])), Rect::new(inner.x + 1, inner.y + 2, inner.width.saturating_sub(1), 1));
-    frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&format!("{} ", crate::icons::TEAM.of(app.icons)), Role::Muted), span("Team", Role::Muted)])), Rect::new(inner.x + 1, inner.y + 3, inner.width.saturating_sub(1), 1));
-    frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&format!("Sessions {}", app.overview.sessions.len()), Role::Muted)])), Rect::new(inner.x + 1, inner.y + 4, inner.width.saturating_sub(1), 1));
+    if area.width < 8 || area.is_empty() { return; }
+    let theme = &app.theme;
+    crate::frame::fill(frame, area, theme.surface);
+    let rule = style(theme, Role::Muted, false).patch(theme.hairline.map(|ink| Style::default().fg(ink)).unwrap_or_default());
+    for y in area.y..area.bottom() { if let Some(cell) = frame.buffer_mut().cell_mut((area.right() - 1, y)) { cell.set_symbol("│").set_style(rule); } }
+    let inner = Rect { width: area.width - 1, ..area };
+    let row = |y: u16| Rect::new(inner.x, y, inner.width, 1);
+    // Text runs from column 2 to one cell short of the divider.
+    let total = inner.width.saturating_sub(2) as usize;
+    let put = |frame: &mut Frame, y: u16, cells: &[Cell]| if y < area.bottom() { frame.render_widget(Paragraph::new(crate::view::line(theme, cells)), Rect::new(inner.x + 1, y, total as u16, 1)); };
+    let click = |area: Rect, action: Action| app.hits.borrow_mut().push((area, action));
+    click(inner, Action::None);
+    put(frame, area.y, &split(vec![bold("awui", Role::Text)], "+ New", Role::Accent, total));
+    click(Rect::new(inner.right().saturating_sub(8), area.y, 8, 1), Action::New);
+    if area.height > 2 { put(frame, area.y + 1, &split(vec![span("Search sessions", Role::Muted)], "C-r", Role::Muted, total)); click(row(area.y + 1), Action::ShowHistory); }
 
-    let list = Rect::new(inner.x, inner.y + HEADER, inner.width, inner.height.saturating_sub(HEADER + FOOTER));
-    let mut y = list.y;
-    let mut skipped = app.sidebar_scroll;
-    for entry in drawn_rows(app) {
-        let selected = entry.index == Some(app.selected);
-        let index = entry.index.unwrap_or(app.rows.len());
-        let row = entry.row;
-        if entry.idle {
-            if skipped > 0 { skipped = skipped.saturating_sub(1); continue; }
-            if y >= list.bottom() { break; }
-            let settled = app.rows.iter().filter(|row| matches!(row, SidebarRow::Session { s, .. } if s.status.as_ref().is_some_and(|status| status.is_settled()))).count();
-            if settled > 0 {
-                frame.render_widget(crate::view::line(&app.theme, &[span(&format!("✓ Done {settled} ›"), Role::Muted)]), Rect::new(list.x + 1, y, list.width.saturating_sub(2), 1));
-                y += 1;
-            }
-            let idle = app.overview.sessions.len().saturating_sub(settled);
-            frame.render_widget(crate::view::line(&app.theme, &[span(&format!("• Idle {idle} {}", crate::icons::CHEVRON_DOWN.of(app.icons)), Role::Muted)]), Rect::new(list.x + 1, y, list.width.saturating_sub(2), 1));
-            y += 1;
-            continue;
-        }
-        match row {
-            SidebarRow::Section { id, label, count } => {
-                if selected && skipped == 0 { paint_row(frame, &app.theme, Rect::new(list.x, y, list.width, 1), false); }
-                if skipped > 0 { skipped = skipped.saturating_sub(1); continue; }
-                if y >= list.bottom() { break; }
-                let closed = group_closed(app, row, index);
-                let (mark, role) = match id { SectionId::Needs => ('▲', Role::Warn), SectionId::Working => (crate::icons::WORKING.of(app.icons), Role::Accent), SectionId::Pinned => ('✓', Role::Ok) };
-                let text = format!("{} {} {} {}", mark, if matches!(id, SectionId::Pinned) { "Done" } else { label }, count, if closed { crate::icons::CHEVRON_RIGHT.of(app.icons) } else { crate::icons::CHEVRON_DOWN.of(app.icons) });
-                frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&text, role)])), Rect::new(list.x + 1, y, list.width.saturating_sub(2), 1));
-                y += 1;
-            }
-            SidebarRow::Project { workspace, .. } => {
-                if skipped > 0 { skipped = skipped.saturating_sub(1); continue; }
-                if y >= list.bottom() { break; }
-                let open = crate::sidebar_nav::project_open(&app.sidebar_folds, &workspace.id, false);
-                let branch = app.overview.checkouts.get(&workspace.id).and_then(|checkout| checkout.get("branch")).and_then(serde_json::Value::as_str).unwrap_or("");
-                let label = format!("{} {}{}", if open { crate::icons::CHEVRON_DOWN.of(app.icons) } else { crate::icons::CHEVRON_RIGHT.of(app.icons) }, workspace.name, if branch.is_empty() { "" } else { " · " });
-                let line = crate::view::line(&app.theme, &[span(&format!("{label}{branch}"), Role::Muted)]);
-                frame.render_widget(line, Rect::new(list.x + 1, y, list.width.saturating_sub(2), 1));
-                y += 1;
-            }
-            SidebarRow::Session { s, child, project } => {
-                if skipped >= 2 { skipped -= 2; continue; }
-                if y >= list.bottom() { break; }
-                let row_area = Rect::new(list.x, y, list.width, 2.min(list.bottom().saturating_sub(y)));
-                let open = is_open(app, s);
-                if open || selected { paint_row(frame, &app.theme, row_area, open); }
-                if open { frame.render_widget(Paragraph::new("▍").style(style(&app.theme, Role::Accent, true)), Rect::new(list.x, y, 1, 1)); }
-                frame.render_widget(Paragraph::new(status(s, now, std::env::var_os("NO_MOTION").is_some(), app.icons).0.to_string()).style(style(&app.theme, status_role(s), false)), Rect::new(list.x + 1, y, 1, 1));
-                let title = format!("{} {}", if child == &Some(true) { "↳ " } else { "" }, s.title);
-                frame.render_widget(Paragraph::new(clip(&title, list.width.saturating_sub(4) as usize)).style(Style::default().fg(app.theme.text.unwrap_or(ratatui::style::Color::Reset))), Rect::new(list.x + 3, y, list.width.saturating_sub(3), 1));
-                if y + 1 < list.bottom() {
-                    let project = project.clone().unwrap_or_else(|| crate::sidebar_nav::project_of(s, &app.overview));
-                    let detail = project_detail(&app.overview, s, &project);
-                    let age = crate::sidebar_nav::age(s.updated_at.as_deref(), now);
-                    let available = list.width.saturating_sub(5) as usize;
-                    let left_width = available.saturating_sub(width(&age) + 1);
-                    let mut spans = vec![span(&clip(&detail, left_width), Role::Muted)];
-                    let used = width(&clip(&detail, left_width));
-                    if available > used + width(&age) { spans.push(span(&" ".repeat(available - used - width(&age)), Role::Muted)); }
-                    spans.push(span(&age, Role::Muted));
-                    frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &spans)), Rect::new(list.x + 3, y + 1, list.width.saturating_sub(4), 1));
-                }
-                y += 2;
+    let list = Rect::new(inner.x, area.y + HEADER.min(area.height), inner.width, area.height.saturating_sub(HEADER + FOOTER));
+    let all = lines(app);
+    let scroll = (app.sidebar_scroll as usize).min(all.len().saturating_sub(list.height as usize));
+    let focused = app.focus == crate::input::Focus::Sessions;
+    let still = app.reduced_motion;
+    for (at, line) in all.iter().skip(scroll).take(list.height as usize).enumerate() {
+        let y = list.y + at as u16;
+        match *line {
+            Line::Blank => {}
+            Line::More(count) => { put(frame, y, &split(vec![span(&format!("  {count} more"), Role::Muted)], "C-r", Role::Muted, total)); click(row(y), Action::ShowHistory); }
+            Line::Row(index) => {
+                let selected = focused && index == app.selected;
+                let label = match &app.rows[index] {
+                    SidebarRow::Section { id, label, count } => {
+                        let closed = group_closed(app, &app.rows[index], index);
+                        let role = if *id == SectionId::Needs { Role::Warn } else { Role::Muted };
+                        let words = format!("{}{label}", if closed { "› " } else { "" });
+                        put(frame, y, &split(vec![span(&words, role)], &count.to_string(), Role::Muted, total));
+                        Rect::new(inner.x + 1, y, width(&words) as u16, 1)
+                    }
+                    SidebarRow::Project { workspace, count, current, .. } => {
+                        let open = crate::sidebar_nav::project_open(&app.sidebar_folds, &workspace.id, *current);
+                        let words = format!("{}{}", if open { "" } else { "› " }, workspace.name);
+                        put(frame, y, &split(vec![if *current { bold(&words, Role::Text) } else { span(&words, Role::Muted) }], &count.to_string(), Role::Muted, total));
+                        Rect::new(inner.x + 1, y, (width(&words) as u16).min(total as u16), 1)
+                    }
+                    SidebarRow::Session { s, child, .. } => {
+                        let (mark, role) = status(s, is_open(app, s), now, still);
+                        let title = if *child == Some(true) { format!("+ {}", s.title) } else { s.title.clone() };
+                        let ink = if is_open(app, s) { bold(&title, Role::Text) } else { span(&title, Role::Text) };
+                        let age = if s.updated_at.is_some() { crate::sidebar_nav::age(s.updated_at.as_deref(), now) } else { String::new() };
+                        put(frame, y, &split(vec![span(&format!("{mark} "), role), ink], &age, Role::Muted, total));
+                        Rect::new(inner.x + 3, y, (width(&title) as u16).min(total.saturating_sub(6) as u16), 1)
+                    }
+                };
+                if selected { crate::frame::focus(frame, theme, row(y), label); }
+                click(row(y), Action::Open(index));
             }
         }
     }
-    let footer = Rect::new(inner.x + 1, area.bottom().saturating_sub(2), inner.width.saturating_sub(2), 1);
-    // A pty with no rows yet has no line above the footer; subtracting one would wrap (or panic in debug).
-    if footer.y > 0 && footer.width > 0 {
-        frame.render_widget(Paragraph::new("─".repeat(footer.width as usize)).style(Style::default().fg(app.theme.hairline.unwrap_or(ratatui::style::Color::Reset))), Rect::new(footer.x, footer.y - 1, footer.width, 1));
+    if area.height < HEADER + FOOTER { return; }
+    let foot = area.bottom() - FOOTER;
+    if focused {
+        let detail = match app.rows.get(app.selected) {
+            Some(SidebarRow::Session { s, project, .. }) => detail(app, s, project.as_deref()),
+            Some(SidebarRow::Project { workspace, .. }) => workspace.path.clone(),
+            _ => String::new(),
+        };
+        put(frame, foot, &[span(&clip(&detail, total), Role::Muted)]);
+        put(frame, foot + 1, &crate::sheet::hints(match app.rows.get(app.selected) { Some(SidebarRow::Session { .. }) => "Enter open   t tab   Esc back", _ => "Enter new   Space fold   Esc back" }));
+    } else {
+        put(frame, foot, &split(vec![span("Team", Role::Muted)], "C-x T", Role::Muted, total));
+        put(frame, foot + 1, &split(vec![span("All sessions", Role::Muted)], &app.overview.sessions.len().to_string(), Role::Muted, total));
+        click(row(foot), Action::Leader('T'));
+        click(row(foot + 1), Action::ShowHistory);
     }
-    let icons = format!("{} Usage", crate::icons::USAGE.of(app.icons));
-    let controls = format!("{}  {}", crate::icons::THEME.of(app.icons), crate::icons::SETTINGS.of(app.icons));
-    frame.render_widget(crate::view::line(&app.theme, &[span(&icons, Role::Muted), span(&" ".repeat(footer.width.saturating_sub(width(&icons) as u16 + width(&controls) as u16 + 2) as usize), Role::Muted), span(&controls, Role::Muted)]), footer);
 }
 
 fn group_closed(app: &App, row: &SidebarRow, index: usize) -> bool {
@@ -204,36 +192,19 @@ fn is_open(app: &App, session: &ProjectSession) -> bool {
     app.session.as_ref().and_then(|current| current.value.get("sessionId")).and_then(serde_json::Value::as_str) == Some(&session.id)
 }
 
-
-fn status_role(session: &ProjectSession) -> Role {
-    if session.asking == Some(true) { Role::Warn }
-    else if awui_view::session_groups::is_busy(session.status.as_ref()) { Role::Accent }
-    else if session.status.as_ref().is_some_and(|status| status.is_settled()) { Role::Ok }
-    else { Role::Muted }
+/// A session's one mark: it asks, it works, or it is the chat on screen. An idle one has none.
+/// Frame time is explicit so tests and snapshots never depend on the blink.
+pub fn status(session: &ProjectSession, open: bool, now: i64, reduced_motion: bool) -> (&'static str, Role) {
+    if session.asking == Some(true) { ("?", Role::Warn) }
+    else if awui_view::session_groups::is_busy(session.status.as_ref()) { (crate::app::activity(reduced_motion, now), Role::Accent) }
+    else if open { ("●", Role::Accent) } else { (" ", Role::Muted) }
 }
 
-/// Frame time is explicit so tests and snapshots never depend on a spinner's phase.
-pub fn status(session: &ProjectSession, now: i64, reduced_motion: bool, set: crate::icons::Set) -> (char, Role) {
-    let running = awui_view::session_groups::is_busy(session.status.as_ref());
-    let mark = if session.asking == Some(true) { crate::icons::STATUS.of(set) }
-    else if running && reduced_motion { crate::icons::WORKING.of(set) }
-    else if running && set == crate::icons::Set::Nerd { crate::icons::WORKING.of(set) }
-    else if running { ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'][(now / 120).rem_euclid(10) as usize] }
-    else if session.status.as_ref().is_some_and(|status| status.is_settled()) { '✓' } else { '•' };
-    (mark, status_role(session))
-}
-
-
-fn project_detail(overview: &SessionsOverview, session: &ProjectSession, project: &str) -> String {
-    let badge = awui_view::project_badge::project_monogram(project).letter;
-    let checkout = overview.checkouts.get(&session.workspace_id);
-    let branch = checkout.and_then(|value| value.get("branch")).and_then(serde_json::Value::as_str).unwrap_or("");
-    if branch.is_empty() { format!("{} {}", badge, project) } else { format!("{} {} · {}", badge, project, branch) }
-}
-
-fn paint_row(frame: &mut Frame, theme: &Theme, area: Rect, open: bool) {
-    let background = if open { theme.accent_wash.or(theme.surface_2) } else { theme.surface_2 };
-    frame.render_widget(Block::default().style(Style::default().bg(background.unwrap_or(ratatui::style::Color::Reset))), area);
+/// Where the selected session runs, for the line under the list.
+fn detail(app: &App, session: &ProjectSession, project: Option<&str>) -> String {
+    let project = project.map(str::to_owned).unwrap_or_else(|| crate::sidebar_nav::project_of(session, &app.overview));
+    let branch = app.overview.checkouts.get(&session.workspace_id).and_then(|value| value.get("branch")).and_then(serde_json::Value::as_str).unwrap_or("");
+    [project.as_str(), app.harness_name(&session.harness_id).as_str(), branch].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 #[cfg(test)]
@@ -241,53 +212,47 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn text(terminal: &Terminal<TestBackend>) -> String {
+    fn text(terminal: &Terminal<TestBackend>) -> Vec<String> {
         let buffer = terminal.backend().buffer();
-        (0..buffer.area.height).map(|y| (0..buffer.area.width).map(|x| buffer.cell((x, y)).map(|cell| cell.symbol()).unwrap_or(" ")).collect::<String>()).collect::<Vec<_>>().join("\n")
+        (0..buffer.area.height).map(|y| (0..buffer.area.width).map(|x| buffer.cell((x, y)).map(|cell| cell.symbol()).unwrap_or(" ")).collect::<String>()).collect()
     }
 
     #[test]
-    fn desktop_navigation_draws_two_line_rows_and_the_open_wash() {
+    fn groups_are_capped_marked_and_every_line_is_its_own_click() {
+        let mut sessions = vec![
+            serde_json::json!({"id":"open","harnessId":"fake","title":"Open chat","workspaceId":"p","status":"idle","updatedAt":"2026-12-05T00:00:00Z"}),
+            serde_json::json!({"id":"ask","harnessId":"fake","title":"Waiting chat","workspaceId":"p","asking":true}),
+            serde_json::json!({"id":"run","harnessId":"fake","title":"Running chat","workspaceId":"p","status":"running"}),
+        ];
+        sessions.extend((0..9).map(|at| serde_json::json!({"id":format!("old{at}"),"harnessId":"fake","title":format!("Old {at}"),"workspaceId":"p"})));
         let overview = serde_json::from_value(serde_json::json!({
-            "workspaces":[{"id":"p","path":"/p","name":"Project"}],
-            "checkouts":{"p":{"repo":"/p","branch":"feature"}},
-            "sessions":[
-                {"id":"open","harnessId":"fake","title":"Open chat","workspaceId":"p","status":"idle","updatedAt":"2026-12-05T00:00:00Z"},
-                {"id":"ask","harnessId":"fake","title":"Waiting chat","workspaceId":"p","asking":true},
-                {"id":"run","harnessId":"fake","title":"Running chat","workspaceId":"p","status":"running"}
-            ]
+            "workspaces":[{"id":"p","path":"/p","name":"Project"},{"id":"q","path":"/q","name":"Other"}], "checkouts":{"p":{"repo":"/p","branch":"feature"}}, "sessions": sessions
         })).expect("overview");
         let mut app = App::new("http://127.0.0.1:9".into(), awui_client::Client::new("http://127.0.0.1:9").unwrap(), overview, crate::shot::theme(false), String::new());
         app.set_session_in_tab(crate::app::fixture_session(), false);
         app.session.as_mut().expect("session").value["sessionId"] = serde_json::json!("open");
-        let mut terminal = Terminal::new(TestBackend::new(34, 30)).expect("terminal");
+        app.reduced_motion = true;
+        app.rows = rows(&app);
+        let mut terminal = Terminal::new(TestBackend::new(32, 30)).expect("terminal");
         terminal.draw(|frame| draw(frame, &app, frame.area(), 1_784_918_400_000)).expect("sidebar");
         let screen = text(&terminal);
-        assert!(screen.contains("awui"), "{screen}");
-        assert!(screen.contains("New chat") && screen.contains("Search sessions") && screen.contains("Team"));
-        assert!(screen.contains("Sessions 3"));
-        assert!(screen.contains("P Project · feature"));
-        assert!(screen.contains("Usage"));
-        assert!(screen.contains("Idle 1") || screen.contains("Done"), "{screen}");
-        let buffer = terminal.backend().buffer();
-        let open_y = (0..buffer.area.height).find(|y| (0..buffer.area.width).map(|x| buffer.cell((x, *y)).map(|cell| cell.symbol()).unwrap_or("")).collect::<String>().contains("Open chat")).expect("open row");
-        assert_eq!(buffer.cell((5, open_y)).expect("cell").style().bg, app.theme.accent_wash);
-        assert_eq!(buffer.cell((0, open_y)).expect("accent").symbol(), "▍");
-        let asking_y = (0..buffer.area.height).find(|y| (0..buffer.area.width).map(|x| buffer.cell((x, *y)).map(|cell| cell.symbol()).unwrap_or("")).collect::<String>().contains("Waiting chat")).expect("asking row");
-        assert_eq!(buffer.cell((1, asking_y)).expect("warn dot").symbol(), crate::icons::STATUS.of(app.icons).to_string());
-        assert_eq!(buffer.cell((1, asking_y)).expect("warn dot").style().fg, app.theme.warn);
-        let running_y = (0..buffer.area.height).find(|y| (0..buffer.area.width).map(|x| buffer.cell((x, *y)).map(|cell| cell.symbol()).unwrap_or("")).collect::<String>().contains("Running chat")).expect("running row");
-        assert_eq!(buffer.cell((1, running_y)).expect("spinner").symbol(), crate::icons::WORKING.of(app.icons).to_string());
-        assert_eq!(buffer.cell((1, running_y)).expect("spinner").style().fg, app.theme.accent);
-        assert!(mouse_row(&app, 0, 5).is_none());
-        let entries = drawn_rows(&app);
-        let first_session = entries.iter().find_map(|entry| entry.index.filter(|_| entry.row.session().is_some())).expect("session row");
-        let y = 6 + row_height_before(&app, first_session) as u16;
-        assert_eq!(mouse_row(&app, 0, 6), entries.first().and_then(|entry| entry.index));
-        assert_eq!(mouse_row(&app, 0, y), Some(first_session));
-        assert_eq!(mouse_row(&app, 0, y + 1), Some(first_session));
-        let next_session = entries.iter().filter_map(|entry| entry.index.filter(|_| entry.row.session().is_some())).nth(1);
-        assert_eq!(row_height_before(&app, first_session + 1), entries.iter().take_while(|entry| entry.index != Some(first_session + 1)).map(|entry| if entry.row.session().is_some() && !entry.idle { 2 } else { 1 }).sum::<usize>());
-        assert_eq!(mouse_row(&app, row_height_before(&app, first_session + usize::from(next_session.is_some())) as u16, y), next_session);
+        let at = |words: &str| screen.iter().position(|row| row.contains(words)).unwrap_or_else(|| panic!("no {words}: {screen:#?}"));
+        assert!(screen[0].starts_with(" awui") && screen[0].ends_with("+ New │"), "{screen:#?}");
+        assert!(screen[at("Waiting chat")].starts_with(" ? "), "{screen:#?}");
+        assert!(screen[at("Running chat")].starts_with(" * "), "{screen:#?}");
+        assert!(screen[at("Open chat")].starts_with(" ● Open chat"), "{screen:#?}");
+        assert!(at("more") > at("Project"));
+        assert!(screen.iter().all(|row| width(row) == 32), "{screen:#?}");
+        // Each drawn session answers its own row, and the rest goes to the history.
+        let hits = app.hits.borrow().clone();
+        let hit = |row: usize| hits.iter().rev().find(|(area, _)| area.contains((5, row as u16).into())).map(|(_, action)| action.clone());
+        let Some(Action::Open(index)) = hit(at("Running chat")) else { panic!("the running row opens") };
+        assert_eq!(app.rows[index].session().map(|s| s.id.as_str()), Some("run"));
+        assert_eq!(hit(at("more")), Some(Action::ShowHistory));
+        // The last row scrolls into view and the first one back to the top.
+        let last = app.rows.len() - 1;
+        let scroll = scroll_for(&app, last, 0, 10);
+        assert!(lines(&app).iter().skip(scroll as usize).take(5).any(|line| *line == Line::Row(last)));
+        assert_eq!(scroll_for(&app, 0, scroll, 10), 0);
     }
 }

@@ -6,6 +6,13 @@ use crate::app::App;
 use crate::input::{Action, Focus};
 
 pub const VIM_HELP: &str = "j/k scroll · gg/G top/bottom · {/} turns · SPC actions · : commands · i type";
+/// What NORMAL adds, for the key sheet: the words and the keys.
+pub const NORMAL_KEYS: &[(&str, &str)] = &[
+    ("Scroll a line", "j k"), ("Half a page", "C-d C-u"), ("A page", "C-f C-b"), ("Top, bottom", "gg G"),
+    ("Previous, next turn", "{ }  [ ]"), ("Type", "i a"), ("New chat and type", "o"), ("Sidebar, back", "h l"),
+    ("Next, previous tab", "gt gT"), ("Fold, unfold work", "za zM zR"), ("Copy the answer", "y"), ("Model, effort, permission", "m e p"),
+    ("Search sessions", "/"), ("Commands", ":"), ("Actions", "Space"),
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeybindStyle { #[default] Emacs, Vim }
@@ -111,12 +118,19 @@ pub fn saved(get: &dyn Fn(&str) -> Option<String>, home: &Path) -> Option<Keybin
     }
 }
 
+/// Whether the person turned the activity mark's blinking off here.
+pub fn saved_motion(get: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
+    std::fs::read_to_string(prefs_file(get, home)).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).and_then(|value| value.get("reducedMotion").and_then(serde_json::Value::as_bool)).unwrap_or(false)
+}
+
 /// Remember a style switch without replacing the rest of atui's preference document.
 pub fn save(app: &App, get: &dyn Fn(&str) -> Option<String>, home: &Path) {
     let file = prefs_file(get, home);
     let mut value = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).unwrap_or_else(|| serde_json::json!({}));
     if !value.is_object() { value = serde_json::json!({}); }
     value["keybinds"] = serde_json::Value::String(if app.vim.style == KeybindStyle::Vim { "vim" } else { "emacs" }.into());
+    // NO_MOTION is this shell's wish, not a preference to write down.
+    if get("NO_MOTION").is_none() { value["reducedMotion"] = serde_json::Value::Bool(app.reduced_motion); }
     let Some(parent) = file.parent() else { return };
     if std::fs::create_dir_all(parent).is_err() { return; }
     if let Some(temp) = file.file_name().map(|name| parent.join(format!("{}.{}.tmp", name.to_string_lossy(), std::process::id()))) {
@@ -157,12 +171,10 @@ pub fn normal_key(app: &mut App, key: &VimKey, viewport: usize) -> bool {
         VimAction::Top => { app.vim.mark(app.visible_scroll(app.viewport.1 as usize, app.viewport.0) as i64); app.follow = false; app.scroll = 0; }
         VimAction::Bottom => { app.vim.mark(app.visible_scroll(app.viewport.1 as usize, app.viewport.0) as i64); app.action(Action::Bottom, viewport); }
         VimAction::Turn { count } => {
-            let mut tops = Vec::new();
-            let mut at = 0i64;
-            for turn in app.folded.as_ref().map(|folded| &folded.turns).into_iter().flatten() {
-                tops.push(at);
-                at += crate::transcript::turn(turn, &app.open, app.viewport.0, None, app.icons).rows.len() as i64 + 1;
-            }
+            // The drawn rows say where each turn starts; counting them again would drift from the screen.
+            let lines = app.transcript(app.viewport.0);
+            let count_of = app.folded.as_ref().map_or(0, |folded| folded.turns.len());
+            let tops = (0..count_of).filter_map(|turn| lines.iter().position(|line| line.turn_index == Some(turn))).map(|at| at as i64).collect::<Vec<_>>();
             let top = app.visible_scroll(app.viewport.1 as usize, app.viewport.0) as i64;
             if let Some(delta) = awui_view::vim::turn_offset(&tops, top, count) {
                 app.vim.mark(top);
@@ -171,23 +183,15 @@ pub fn normal_key(app: &mut App, key: &VimKey, viewport: usize) -> bool {
             }
         }
         VimAction::Folds { open } => {
-            let processes = app.folded.as_ref().into_iter().flat_map(|folded| &folded.turns).filter_map(|turn| turn.process.as_ref()).collect::<Vec<_>>();
-            if open {
-                for process in processes {
-                    app.open.insert(process.id.clone());
-                    for step in &process.steps {
-                        match step {
-                            awui_view::model::Step::Tool(call) if call.has_body() => { app.open.insert(call.id.clone()); }
-                            awui_view::model::Step::Thought { id, .. } => { app.open.insert(id.clone()); }
-                            _ => {}
-                        }
-                    }
-                }
-            } else {
-                let ids = processes.into_iter().map(|process| process.id.clone()).collect::<Vec<_>>();
-                for id in ids { app.close_process(&id); app.open.remove(&id); }
+            let steps = app.folded.as_ref().into_iter().flat_map(|folded| &folded.turns).flat_map(|turn| turn.process.iter().chain(turn.work_after.iter())).flat_map(|process| &process.steps)
+                .filter(|step| !matches!(step, awui_view::model::Step::Tool(call) if !call.has_body())).filter_map(crate::app::step_id).map(str::to_string).collect::<Vec<_>>();
+            if open { app.show_all_runs(); app.open.extend(steps); } else {
+                for id in &steps { app.open.remove(id); }
+                let heads = app.process_heads();
+                app.open.extend(heads.iter().map(|id| crate::app::shut(id)));
             }
-            app.follow = true;
+            app.work_expanded = open;
+            app.thoughts_open = open;
         }
         VimAction::View { .. } => {
             let lines = app.transcript(app.viewport.0);
@@ -312,11 +316,11 @@ mod tests {
     fn fold_and_turn_motions_change_the_visible_transcript() {
         let mut app = app();
         for name in ["z", "R"] { normal_key(&mut app, &key(name), 12); }
-        assert!(app.open.len() > 1);
+        assert!(app.open.len() > 1 && !app.open.iter().any(|id| id.starts_with("shut:")));
         normal_key(&mut app, &VimKey { ctrl: true, ..key("b") }, 12);
         assert!(app.visible_scroll(12, 42) <= app.transcript(42).len().saturating_sub(12) as u16);
         for name in ["z", "M"] { normal_key(&mut app, &key(name), 12); }
-        assert!(app.open.is_empty());
+        assert!(!app.open.is_empty() && app.open.iter().all(|id| id.starts_with("shut:")), "every run is folded and nothing inside stays open");
         let before_jump = app.visible_scroll(12, 42);
         normal_key(&mut app, &key("G"), 12);
         normal_key(&mut app, &VimKey { ctrl: true, ..key("o") }, 12);

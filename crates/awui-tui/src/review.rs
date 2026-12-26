@@ -2,10 +2,10 @@
 //! no file is read directly and every mutation is a server-approved review-thread operation.
 use crate::app::{App, PaneKey, WorkView};
 use crate::config::Draft;
-use crate::text::{bold, clip, span};
+use crate::text::{bold, span};
 use crate::theme::Role;
 use awui_client::{DiffLine, ReviewThread, ReviewThreadStatus};
-use awui_view::atui_review::{GAP_LINES_MAX, ReviewRow, first_stop, gap_span, move_cursor, move_file, nearest_gap, open_gaps, review_rows, window_start};
+use awui_view::atui_review::{GAP_LINES_MAX, ReviewRow, first_stop, gap_span, move_cursor, move_file, nearest_gap, open_gaps, review_rows};
 use awui_view::review::{FileChanges, LineOrigin, collect_changes, group_marks};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -172,15 +172,19 @@ pub fn handle(app: &mut App, key: PaneKey) {
         }
     } else if matches!(key, PaneKey::Close | PaneKey::Character('q')) { return; }
     else {
+        state.notice.clear();
+        state.error.clear();
         let rows = rows(&state);
         let dir = match key {
-            PaneKey::Move(delta) | PaneKey::NextFile(delta) | PaneKey::NextPage(delta) => delta,
+            PaneKey::Move(delta) | PaneKey::NextFile(delta) => delta,
+            PaneKey::NextPage(delta) => delta * 10,
             PaneKey::Character(ch @ (']' | '[')) => if ch == ']' { 1 } else { -1 },
             PaneKey::Character(ch @ ('j' | 'k')) => if ch == 'j' { 1 } else { -1 },
             _ => 0,
         };
         let by_file = matches!(key, PaneKey::NextFile(_) | PaneKey::Character(']') | PaneKey::Character('['));
         match key {
+            PaneKey::Pick(at) => state.cursor = at as isize,
             _ if by_file => { state.cursor = move_file(&rows, state.cursor, dir); }
             _ if dir != 0 => { state.cursor = move_cursor(&rows, state.cursor, dir); }
             PaneKey::Activate | PaneKey::Character('c') => state.begin_comment(),
@@ -224,52 +228,47 @@ fn contiguous_highlights(rows: &[ReviewRow]) -> BTreeMap<String, Vec<crate::diff
     out
 }
 pub fn view(app: &App) -> WorkView {
-    let Some(crate::app::WorkPane::Review(state)) = &app.work_pane else { return WorkView { title: "Review changes".into(), rows: Vec::new(), footer: String::new() } };
-    let mut out = Vec::new();
-    if state.chat_id.is_empty() { out.push(crate::view::line(&app.theme, &[span(&state.notice, Role::Muted)])); }
-    else if state.files.is_empty() { out.push(crate::view::line(&app.theme, &[span("The agent has not edited any files in this chat.", Role::Muted)])); }
-    else if state.draft.is_some() {
-        let Some((key, thread, draft)) = &state.draft else { return WorkView { title: "Review changes".into(), rows: out, footer: String::new() } };
-        out.push(crate::view::line(&app.theme, &[bold(if thread.is_some() { "Add to the thread" } else { "What should change here?" }, Role::Accent)]));
-        out.push(crate::view::line(&app.theme, &[span(&format!("Comment on {key}"), Role::Muted)]));
-        out.push(crate::view::line(&app.theme, &[span(&draft.text, Role::Text)]));
-        out.push(crate::view::line(&app.theme, &[span("Enter save · Esc cancel", Role::Muted)]));
-    }
-    if !state.files.is_empty() && state.draft.is_none() {
-        let list = rows(state);
-        let at = state.cursor;
-        let height = 22;
-        let start = window_start(list.len(), at, height);
-        let highlighted = contiguous_highlights(&list);
-        for (index, row) in list.iter().enumerate().skip(start).take(height) {
-            match row {
-                ReviewRow::File { file: _, path, added, removed } => out.push(crate::view::line(&app.theme, &[bold(path, Role::Text), span(&format!("  +{} −{}", awui_view::words::js_number_to_string(*added), awui_view::words::js_number_to_string(*removed)), Role::Muted)])),
-                ReviewRow::Edit { label, .. } => out.push(crate::view::line(&app.theme, &[span(&format!("  {label}"), Role::Muted)])),
-                ReviewRow::Line { file: _, path: _, key, line, shown } => {
-                    if let Some(threads) = place_threads(state).placed.get(key) {
-                        for entry in threads {
-                            out.push(crate::view::line(&app.theme, &[span(&format!("        {} {}", if entry.thread.status == Some(ReviewThreadStatus::Resolved) { "✓" } else { "◇" }, entry.thread.notes.iter().map(|note| note.text.clone()).collect::<Vec<_>>().join(" · ")), if entry.thread.status == Some(ReviewThreadStatus::Resolved) { Role::Muted } else { Role::Warn })]));
-                        }
-                    }
-                    let number = line.line.map(|line| format!("{line:>5}")).unwrap_or_else(|| "     ".into());
-                    let mut cells = vec![span(if index as isize == state.cursor { "▌" } else { " " }, Role::Accent), span(&format!("{number} "), Role::Muted)];
-                    let (sign, role) = match line.kind.as_str() { "add" => ("+", Role::Ok), "del" => ("−", Role::Danger), "gap" | "hunk" => ("⋯", Role::Muted), _ => (" ", Role::Text) };
-                    cells.push(span(&format!("{sign} "), role));
-                    if matches!(line.kind.as_str(), "gap" | "hunk") { cells.push(span(&line.text, Role::Muted)); }
-                    else {
-                        if let Some(segments) = highlighted.get(key) { cells.extend(segments.iter().map(|segment| if segment.changed { bold(&segment.text, Role::Accent) } else { span(&segment.text, Role::Text) })); }
-                    }
-                    if stale(key, &state.marks) { cells.push(span(" ↯ changed since", Role::Warn)); }
-                    if *shown { cells.push(span("  (present file; read only)", Role::Muted)); }
-                    out.push(crate::view::line(&app.theme, &cells));
+    let mut page = WorkView::new("Review changes");
+    let Some(crate::app::WorkPane::Review(state)) = &app.work_pane else { return page };
+    page.keys = "c comment   e expand   r resolve   x delete   S send   [ ] file   Esc back".into();
+    if state.chat_id.is_empty() { page.say(&state.notice, Role::Muted); page.keys = "Esc back".into(); return page; }
+    if state.files.is_empty() { page.say("The agent has not edited any files in this chat.", Role::Muted); page.keys = "Esc back".into(); return page; }
+    let number = awui_view::words::js_number_to_string;
+    let total = |pick: fn(&FileChanges) -> f64| number(state.files.iter().map(pick).sum::<f64>());
+    let open = state.threads.iter().filter(|thread| thread.status == Some(ReviewThreadStatus::Open)).count();
+    page.right = format!("{}{} file{}  +{} -{}", if open == 0 { String::new() } else { format!("{open} open · ") }, state.files.len(), if state.files.len() == 1 { "" } else { "s" }, total(|file| file.added), total(|file| file.removed));
+    if !state.error.is_empty() { page.note = Some((state.error.clone(), Role::Danger)); }
+    else if !state.notice.is_empty() { page.note = Some((state.notice.clone(), Role::Muted)); }
+    let list = rows(state);
+    let highlighted = contiguous_highlights(&list);
+    let threads = place_threads(state);
+    for (index, row) in list.iter().enumerate() {
+        match row {
+            ReviewRow::File { path, added, removed, .. } => { page.head(path).right = Some((format!("+{} -{}", number(*added), number(*removed)), Role::Muted)); }
+            ReviewRow::Edit { label, .. } => { page.push(vec![span(label, Role::Muted)]); }
+            ReviewRow::Line { key, line, shown, .. } => {
+                let (sign, role) = match line.kind.as_str() { "add" => ("+", Role::Ok), "del" => ("-", Role::Danger), "gap" | "hunk" => ("…", Role::Muted), _ => (" ", Role::Text) };
+                let mut cells = vec![span(&format!("{} ", line.line.map(|line| format!("{line:>5}")).unwrap_or_else(|| "     ".into())), Role::Muted), span(&format!("{sign} "), role)];
+                if matches!(line.kind.as_str(), "gap" | "hunk") { cells.push(span(&line.text, Role::Muted)); }
+                else if let Some(segments) = highlighted.get(key) { cells.extend(segments.iter().map(|segment| if segment.changed { bold(&segment.text, role) } else { span(&segment.text, role) })); }
+                if index as isize == state.cursor { page.focus = Some(page.rows.len()); }
+                let entry = page.push(cells);
+                entry.pick = Some(index);
+                if stale(key, &state.marks) { entry.right = Some(("changed since".into(), Role::Warn)); } else if *shown { entry.right = Some(("from the file".into(), Role::Muted)); }
+                for placed in threads.placed.get(key).into_iter().flatten() {
+                    let resolved = placed.thread.status == Some(ReviewThreadStatus::Resolved);
+                    for note in &placed.thread.notes { page.push(vec![span("        │ ", Role::Muted), span(&note.text, if resolved { Role::Muted } else { Role::Accent })]).wrap(10); }
+                    if resolved { page.push(vec![span("        │ resolved", Role::Muted)]); }
+                }
+                if let Some((_, thread, draft)) = state.draft.as_ref().filter(|(at, ..)| at == key) {
+                    page.input("        │ ", draft, if thread.is_some() { "Add to the thread" } else { "What should change here?" }, None);
+                    page.keys = "Enter save   Esc cancel".into();
+                    page.note = (!state.error.is_empty()).then(|| (state.error.clone(), Role::Danger));
                 }
             }
         }
     }
-    let open = state.threads.iter().filter(|thread| thread.status == Some(ReviewThreadStatus::Open)).count();
-    let resolved = state.threads.len().saturating_sub(open);
-    let detail = if state.chat_id.is_empty() { String::new() } else if !state.error.is_empty() { state.error.clone() } else if !state.notice.is_empty() { state.notice.clone() } else { format!("{} files · {open} open · {resolved} resolved · ↑↓ line · ]/[ file · Enter comment · r resolve · x delete · S send · Esc close", state.files.len()) };
-    WorkView { title: "Review changes".into(), rows: out, footer: clip(&detail, 110) }
+    page
 }
 
 #[cfg(test)]

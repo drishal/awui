@@ -5,7 +5,7 @@
 use awui_view::highlight::{TokenKind, highlight_lines};
 use crate::text::{Cell, bold, span, width as cell_width, wrap, wrap_indented};
 use crate::theme::Role;
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// Render answers and opened thoughts with the same block rules. A quiet role
 /// keeps reasoning subdued; code and headings retain their useful distinction.
@@ -72,7 +72,7 @@ impl Renderer {
                 Event::HardBreak => self.finish_line(),
                 Event::TaskListMarker(done) => {
                     // Unlike a bullet, a task box gives the list's state at a glance.
-                    let marker = if done { "☑ " } else { "☐ " };
+                    let marker = if done { "[x] " } else { "[ ] " };
                     if let Some(bullet) = self.bullet.as_mut() { bullet.text.push_str(marker); } else { self.bullet = Some(span(marker, Role::Muted)); }
                 }
             }
@@ -149,12 +149,8 @@ impl Renderer {
                 self.finish_line();
                 if self.lists.is_empty() && self.tables.is_empty() { self.break_before_block = true; }
             }
-            TagEnd::Heading(level) => {
+            TagEnd::Heading(_) => {
                 self.finish_line();
-                if matches!(level, HeadingLevel::H1 | HeadingLevel::H2) {
-                    let rule = "─".repeat(self.width.saturating_sub(self.quotes.saturating_mul(2)));
-                    self.plain_row(vec![span(&rule, Role::Accent)]);
-                }
                 self.heading = false;
                 self.break_before_block = true;
             }
@@ -238,7 +234,7 @@ impl Renderer {
             if at > 0 { self.finish_line(); }
             if part.is_empty() { continue; }
             if self.line.is_empty() { self.prefix(); }
-            let role = if self.heading { Role::Accent } else if !self.links.is_empty() { Role::Link } else { self.role };
+            let role = if !self.links.is_empty() { Role::Link } else { self.role };
             let cell = if self.heading || self.strong > 0 || self.emphasis > 0 { bold(part, role) } else { span(part, role) };
             if let Some(link) = self.links.last_mut() { link.text.push_str(part); }
             if self.link_enabled && self.links.is_empty() { self.line.extend(crate::links::mark_urls(vec![cell])); } else { self.line.push(cell); }
@@ -297,49 +293,58 @@ impl Renderer {
         }
     }
 
+    /// Columns set apart by space alone under a bold header. Numbers line up on the right, and a table
+    /// too wide for its columns becomes one `Header  value` line per field.
     fn table_rows(&mut self, table: Table) {
         let columns = table.aligns.len().max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
         if columns == 0 { return; }
-        let available = self.width.saturating_sub(self.quote_indent() + columns.saturating_mul(3) + 1);
-        if available < columns { return; }
+        let words = |row: &[Vec<Cell>], column: usize| row.get(column).map(|cells| cells.iter().map(|cell| cell.text.as_str()).collect::<String>()).unwrap_or_default();
+        let available = self.width.saturating_sub(self.quote_indent() + (columns - 1) * GAP);
+        let quote = vec![span("│ ", Role::Muted); self.quotes];
         let widths = measured_columns(&table.rows, columns, available);
-        self.table_rule("╭", "┬", "╮", &widths);
-        for (index, row) in table.rows.iter().enumerate() {
-            let wrapped = (0..columns).map(|column| wrap(row.get(column).map_or(&[], Vec::as_slice), widths[column])).collect::<Vec<_>>();
-            for line in 0..wrapped.iter().map(Vec::len).max().unwrap_or(1) {
-                let mut cells = Vec::new();
-                for _ in 0..self.quotes { cells.push(span("│ ", Role::Muted)); }
-                for (column, &width) in widths.iter().enumerate() {
-                    cells.push(span("│ ", Role::Muted));
-                    let cells_in_column = wrapped.get(column).and_then(|lines| lines.get(line)).map_or(&[][..], Vec::as_slice);
-                    let used: usize = cells_in_column.iter().map(|cell| cell_width(&cell.text)).sum();
-                    let remaining = width.saturating_sub(used);
-                    let (left, right) = match table.aligns.get(column).unwrap_or(&Alignment::None) { Alignment::Right => (remaining, 1), Alignment::Center => (remaining / 2, remaining - remaining / 2 + 1), _ => (0, remaining + 1) };
-                    cells.push(span(&" ".repeat(left), Role::Muted));
-                    cells.extend_from_slice(cells_in_column);
-                    cells.push(span(&" ".repeat(right), Role::Muted));
+        let narrowed = widths.iter().enumerate().any(|(column, width)| *width < 4 && table.rows.iter().any(|row| cell_width(&words(row, column)) > *width));
+        if available < columns || narrowed {
+            let header = table.rows.first().cloned().unwrap_or_default();
+            for (index, row) in table.rows.iter().enumerate().skip(1) {
+                if index > 1 { self.rows.push(Vec::new()); }
+                for column in 0..columns {
+                    let mut cells = [quote.clone(), vec![bold(&words(&header, column), self.role), span("  ", Role::Muted)]].concat();
+                    cells.extend(row.get(column).cloned().unwrap_or_default());
+                    self.rows.extend(crate::text::wrap_indented(&cells, self.width.max(1), 2.min(self.width.saturating_sub(1))));
                 }
-                cells.push(span("│", Role::Muted));
-                self.rows.extend(wrap(&cells, self.width));
             }
-            if index == 0 { self.table_rule("├", "┼", "┤", &widths); }
+            return;
         }
-        self.table_rule("╰", "┴", "╯", &widths);
-    }
-
-    fn table_rule(&mut self, left: &str, middle: &str, right: &str, widths: &[usize]) {
-        let mut line = left.to_string();
-        for (at, width) in widths.iter().enumerate() {
-            line.push_str(&"─".repeat(width + 2));
-            line.push_str(if at + 1 == widths.len() { right } else { middle });
+        let numeric = |column: usize| table.rows.len() > 1 && table.rows.iter().skip(1).all(|row| { let text = words(row, column); let text = text.trim(); text.is_empty() || text.starts_with(|c: char| c.is_ascii_digit() || "+-−$€£~<>".contains(c)) && text.chars().any(|c| c.is_ascii_digit()) && text.chars().filter(|c| c.is_alphabetic()).count() <= 2 });
+        let aligns = (0..columns).map(|column| match table.aligns.get(column) { Some(Alignment::None) | None if numeric(column) => Alignment::Right, Some(align) => *align, None => Alignment::None }).collect::<Vec<_>>();
+        for (index, row) in table.rows.iter().enumerate() {
+            let wrapped = (0..columns).map(|column| {
+                let cells = row.get(column).cloned().unwrap_or_default();
+                wrap(&if index == 0 { cells.into_iter().map(|cell| Cell { bold: true, ..cell }).collect::<Vec<_>>() } else { cells }, widths[column])
+            }).collect::<Vec<_>>();
+            for line in 0..wrapped.iter().map(Vec::len).max().unwrap_or(1) {
+                let mut cells = quote.clone();
+                for (column, &width) in widths.iter().enumerate() {
+                    let content = wrapped[column].get(line).map_or(&[][..], Vec::as_slice);
+                    let spare = width.saturating_sub(content.iter().map(|cell| cell_width(&cell.text)).sum());
+                    let left = match aligns[column] { Alignment::Right => spare, Alignment::Center => spare / 2, _ => 0 };
+                    let right = if column + 1 == columns { 0 } else { spare - left + GAP };
+                    if left > 0 { cells.push(span(&" ".repeat(left), Role::Muted)); }
+                    cells.extend_from_slice(content);
+                    if right > 0 { cells.push(span(&" ".repeat(right), Role::Muted)); }
+                }
+                self.rows.push(cells);
+            }
         }
-        self.plain_row(vec![span(&line, Role::Muted)]);
     }
 }
 
+/// The space between two table columns.
+const GAP: usize = 3;
+
 /// Evenly narrow oversized columns, preserving a cell for every field.
 fn measured_columns(rows: &[Vec<Vec<Cell>>], columns: usize, available: usize) -> Vec<usize> {
-    let mut widths = (0..columns).map(|column| rows.iter().filter_map(|row| row.get(column)).flat_map(|row| row.iter()).map(|cell| cell_width(&cell.text)).max().unwrap_or(1).max(1)).collect::<Vec<_>>();
+    let mut widths = (0..columns).map(|column| rows.iter().filter_map(|row| row.get(column)).map(|cells| cells.iter().map(|cell| cell_width(&cell.text)).sum::<usize>()).max().unwrap_or(1).max(1)).collect::<Vec<_>>();
     while widths.iter().sum::<usize>() > available {
         let Some((at, longest)) = widths.iter().copied().enumerate().max_by_key(|(index, width)| (*width, std::cmp::Reverse(*index))) else { break };
         if longest <= 1 { break; }
@@ -370,7 +375,7 @@ mod tests {
     #[test]
     fn ordered_items_keep_their_numbers_and_following_task_markers() {
         let text = text(&rows("3. Alpha [site](https://example.test)\n4. **Beta**\n   - [x] child\n", 90, Role::Text));
-        assert_eq!(text, "3. Alpha site (https://example.test)\n4. Beta\n   • ☑ child");
+        assert_eq!(text, "3. Alpha site (https://example.test)\n4. Beta\n   • [x] child");
         let cells = rows("**strong**", 20, Role::Text);
         assert!(cells.iter().flatten().any(|cell| cell.text == "strong" && cell.bold));
     }
@@ -379,9 +384,9 @@ mod tests {
     fn answers_draw_blocks_tasks_links_and_highlighted_code() {
         let rows = rows("# Result\n\nUse **strong** and `inline()` with [docs](https://example.test).\n\n- [ ] Write\n- [x] Test\n  - nested item\n\n```rust\n// Explain\nlet answer: Answer = \"yes\";\n```\n", 80, Role::Text);
         let text = text(&rows);
-        assert!(text.contains("Result\n──"), "{text}");
+        assert!(text.starts_with("Result\nUse"), "a heading needs no rule: {text}");
         assert!(text.contains("Use strong and  inline()  with docs (https://example.test)."), "{text}");
-        assert!(text.contains("• ☐ Write\n• ☑ Test\n  • nested item"), "{text}");
+        assert!(text.contains("• [ ] Write\n• [x] Test\n  • nested item"), "{text}");
         assert!(text.contains("// Explain\n  let answer: Answer = \"yes\";"), "{text}");
         assert!(!text.contains("# Result"), "{text}");
         assert!(!text.contains("```"), "{text}");
@@ -399,9 +404,9 @@ mod tests {
     fn tables_and_narrow_text_keep_their_shape() {
         let rendered = rows("Name | State\n:--- | ---:\nApp | Ready\n", 31, Role::Text);
         let rendered_text = text(&rendered);
-        assert!(rendered_text.contains("╭"), "{rendered_text}");
-        assert!(rendered_text.contains("Name"), "{rendered_text}");
-        assert!(rendered_text.contains("Ready"), "{rendered_text}");
+        assert_eq!(rendered_text, "Name   State\nApp    Ready");
+        assert_eq!(text(&rows("| File | Lines |\n|---|---|\n| a.rs | 9 |\n| b.rs | 1200 |\n", 40, Role::Text)), "File   Lines\na.rs       9\nb.rs    1200", "numbers line up");
+        assert_eq!(text(&rows("| Name | Purpose | State |\n|---|---|---|\n| parser | reads | done |\n", 12, Role::Text)), "Name  parser\nPurpose\n  reads\nState  done");
         assert!(rendered.iter().all(|row| row.iter().map(|cell| cell_width(&cell.text)).sum::<usize>() <= 31));
         let rendered = rows("1. first item\n2. second item with **bold** and a [link](https://example.test)\n\n   continued paragraph\n", 60, Role::Text);
         assert!(text(&rendered).contains("1. first item\n2. second item with bold and a link (https://example.test)"));

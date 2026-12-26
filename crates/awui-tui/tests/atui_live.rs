@@ -113,7 +113,7 @@ fn numeric_approval_completes_the_live_fake_run() {
     let app=App::connect_project(temporary.path.join("workspaces/alpha"),&server.base).expect("connect");
     let mut ui=mount(app,150,45);
     ui.ty("please ask first");ui.enter();
-    pump(&mut ui,"Request");
+    pump(&mut ui,"Approval");
     ui.press(KeyCode::Char('1'));
     wait_for(||{ui.app.recompute(false);ui.app.session.as_ref().is_some_and(|session|session.value["status"] == "idle")},"approval settles");
     ui.show("Echo: please ask first");

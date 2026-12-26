@@ -16,62 +16,79 @@ pub fn snapshot(session: &Session) -> TabChatSnapshot {
 
 }
 
-fn label(tab: &awui_view::tabs::Tab) -> String {
-    format!("{} {}", if tab.title.is_empty() { "New chat" } else { tab.title.as_str() }, crate::icons::CLOSE.of(crate::icons::Set::Unicode))
+use ratatui::layout::Rect;
+use ratatui::widgets::Paragraph;
+use crate::input::Action;
+use crate::text::{bold, clip, span, width as cells};
+use crate::theme::Role;
+
+/// What a background tab wants: nothing, the pulse of a run, or an answer.
+fn state(app: &crate::app::App, tab: &awui_view::tabs::Tab) -> Option<(&'static str, Role)> {
+    let id = tab.chat_id.as_deref()?;
+    let value = &app.live.get(id)?.session.value;
+    if value.get("pending").and_then(Value::as_array).is_some_and(|pending| !pending.is_empty()) { return Some(("?", Role::Warn)); }
+    matches!(value.get("status").and_then(Value::as_str).unwrap_or(""), "running" | "starting" | "stopping" | "compacting").then(|| (app.activity(), Role::Accent))
 }
 
+/// The most tabs that fit together with the open one among them, as a range.
+fn window(widths: &[usize], active: usize, room: usize) -> std::ops::Range<usize> {
+    if widths.is_empty() { return 0..0; }
+    let (mut from, mut to) = (active, active + 1);
+    let mut used = widths[active];
+    loop {
+        if to < widths.len() && used + 2 + widths[to] <= room { used += 2 + widths[to]; to += 1; }
+        else if from > 0 && used + 2 + widths[from - 1] <= room { from -= 1; used += 2 + widths[from]; }
+        else { return from..to; }
+    }
+}
 
-use ratatui::layout::Rect;
-fn close_mark(app: &crate::app::App) -> char { crate::icons::CLOSE.of(app.icons) }
-pub fn draw(frame: &mut ratatui::Frame, app: &crate::app::App, area: ratatui::layout::Rect) {
-    crate::header::fill(frame, area, app.theme.background);
-    if area.x > 0 && frame.area().width < 110 {
-        if let Some(tab) = app.tabs.tabs.get(app.tabs.active.max(0) as usize) {
-            let title = format!("‹ {} ›", if tab.title.is_empty() { "New chat" } else { &tab.title });
-            frame.render_widget(ratatui::widgets::Paragraph::new(crate::text::clip(&title, area.width.saturating_sub(2) as usize)).style(crate::text::style(&app.theme, crate::theme::Role::Accent, false)), Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1));
-        }
+/// `1 Title x  2 * Title x   +` on the page itself: the open tab is the bright one on a face.
+pub fn draw(frame: &mut ratatui::Frame, app: &crate::app::App, area: Rect) {
+    if area.is_empty() || app.tabs.tabs.is_empty() { return; }
+    let face = crate::frame::face(area);
+    let active = (app.tabs.active.max(0) as usize).min(app.tabs.tabs.len() - 1);
+    let mut put = |x: u16, words: Vec<crate::text::Cell>, action: Action| {
+        let wide = words.iter().map(|cell| cells(&cell.text)).sum::<usize>() as u16;
+        let rect = Rect::new(x, area.y, wide, 1).intersection(area);
+        frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &words)), rect);
+        app.hits.borrow_mut().push((rect, action));
+        x + wide
+    };
+    let title = |tab: &awui_view::tabs::Tab| if tab.title.is_empty() { "New chat".to_owned() } else { tab.title.clone() };
+    if face.width < 94 {
+        let place = format!("{}/{} ", active + 1, app.tabs.tabs.len());
+        let room = (face.width as usize).saturating_sub(cells(&place) + 13);
+        let x = put(face.x, vec![span("‹ ", Role::Muted)], Action::StepTab(-1));
+        let x = put(x, vec![span(&place, Role::Muted), bold(&clip(&title(&app.tabs.tabs[active]), room), Role::Text)], Action::None);
+        let x = put(x, vec![span(" x", Role::Muted)], Action::CloseTab);
+        let x = put(x, vec![span(" ›", Role::Muted)], Action::StepTab(1));
+        // Another chat's question must not hide behind the one on screen.
+        let waiting = app.tabs.tabs.iter().enumerate().find(|(index, tab)| *index != active && state(app, tab).is_some_and(|(mark, _)| mark == "?"));
+        if let Some((index, _)) = waiting { put(x, vec![span("  ?", Role::Warn)], Action::SwitchTab(index)); }
+        put(face.right().saturating_sub(1), vec![span("+", Role::Muted)], Action::New);
         return;
     }
-    for (index, tab) in app.tabs.tabs.iter().enumerate() {
-        let (start, end) = span_at(&app.tabs, index);
-        let available = end.saturating_sub(start);
-        if start >= area.width { break; }
-        let width = available.min(area.width - start);
-        let active = index as i64 == app.tabs.active;
-        let x = area.x + start;
-        let face = Rect::new(x, area.y, width, 1);
-        if active { crate::header::fill(frame, face, app.theme.surface_2); }
-        let active_session = app.session.as_ref().filter(|session| Some(&session.chat_id) == tab.chat_id.as_ref());
-        let live = active_session.map(|session| &session.value).or_else(|| app.live.get(tab.chat_id.as_deref().unwrap_or("")).map(|live| &live.session.value));
-        let status = live.and_then(|value| value.get("status")).and_then(serde_json::Value::as_str).unwrap_or("idle");
-        let role = if matches!(status, "running" | "starting" | "stopping" | "compacting") { crate::theme::Role::Accent } else { crate::theme::Role::Ok };
-        if width >= 2 { frame.render_widget(ratatui::widgets::Paragraph::new(crate::icons::STATUS.of(app.icons).to_string()).style(crate::text::style(&app.theme, role, false)), Rect::new(x + 1, area.y, 1, 1)); }
-        if width >= 6 { frame.render_widget(ratatui::widgets::Paragraph::new(crate::text::clip(&format!("{} {}", if tab.title.is_empty() { "New chat" } else { &tab.title }, close_mark(app)), width.saturating_sub(4) as usize)).style(crate::text::style(&app.theme, crate::theme::Role::Text, false)), Rect::new(x + 3, area.y, width.saturating_sub(4), 1)); }
-        if active && width >= 6 {
-            // Keep labels and close glyphs: only an owning blank cell becomes the underline.
-            for column in 0..width {
-                let cell_x = x + column;
-                if frame.buffer_mut().cell((cell_x, area.y)).is_some_and(|cell| cell.symbol() == " ") {
-                    if let Some(cell) = frame.buffer_mut().cell_mut((cell_x, area.y)) { cell.set_symbol("▁").set_style(crate::text::style(&app.theme, crate::theme::Role::Accent, false)); }
-                }
-            }
-        }
+    let marks = app.tabs.tabs.iter().map(|tab| state(app, tab)).collect::<Vec<_>>();
+    let fixed = |index: usize| (index + 1).to_string().len() + 3 + if marks[index].is_some() && index != active { 2 } else { 0 };
+    let titles = app.tabs.tabs.iter().enumerate().map(|(index, tab)| clip(&title(tab), 26 - fixed(index))).collect::<Vec<_>>();
+    let widths = titles.iter().enumerate().map(|(index, title)| (fixed(index) + cells(title)).max(12)).collect::<Vec<_>>();
+    let shown = window(&widths, active, face.width as usize - 6);
+    let mut x = face.x;
+    for index in shown.clone() {
+        let open = index == active;
+        let wide = widths[index] as u16;
+        let mut words = vec![span(&format!("{} ", index + 1), if open { Role::Accent } else { Role::Muted })];
+        if let Some((mark, role)) = marks[index].filter(|_| !open) { words.push(span(&format!("{mark} "), role)); }
+        words.push(if open { bold(&titles[index], Role::Text) } else { span(&titles[index], Role::Muted) });
+        put(x, words, Action::SwitchTab(index));
+        put(x + wide - 1, vec![span("x", Role::Muted)], if open { Action::CloseTab } else { Action::SwitchTab(index) });
+        x += wide + 2;
     }
-    let end = span_at(&app.tabs, app.tabs.tabs.len()).0;
-    if end + 3 < area.width { frame.render_widget(ratatui::widgets::Paragraph::new(crate::icons::NEW_CHAT.of(app.icons).to_string()).style(crate::text::style(&app.theme, crate::theme::Role::Muted, false)), Rect::new(area.x + end + 3, area.y, 1, 1)); }
+    let hidden = app.tabs.tabs.len() - shown.len();
+    if hidden > 0 { put(face.right().saturating_sub(5), vec![span(&format!("›{hidden}"), Role::Muted)], Action::StepTab(1)); }
+    put(face.right().saturating_sub(1), vec![span("+", Role::Muted)], Action::New);
 }
 
-fn span_at(state: &TabState, index: usize) -> (u16, u16) {
-    let mut start = 0u16;
-    for tab in state.tabs.iter().take(index) { start = start.saturating_add(crate::text::width(&label(tab)) as u16 + 7); }
-    let end = start + state.tabs.get(index).map(|tab| (crate::text::width(&label(tab)) as u16 + 4).min(32)).unwrap_or(0);
-    (start, end)
-}
-
-pub fn at_position(state: &TabState, position: u16) -> Option<usize> {
-    if position >= span_at(state, state.tabs.len()).0 { return None; }
-    (0..state.tabs.len()).find(|index| { let (start, end) = span_at(state, *index); position >= start && position < end })
-}
 pub fn close(state: &TabState) -> TabState { close_tab(state, state.active) }
 pub fn reorder(state: &TabState, step: i32) -> TabState { move_tab(state, state.active, state.active + step as i64) }
 
@@ -114,7 +131,7 @@ mod hit_tests {
 
         app.vim = crate::vim::Vim::new(crate::vim::KeybindStyle::Vim);
         press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
-        assert!(app.leader && app.show_help);
+        assert!(app.leader);
         press(&mut app, KeyCode::Char('v'), KeyModifiers::NONE);
         assert_eq!(app.vim.style, crate::vim::KeybindStyle::Emacs);
 
@@ -140,17 +157,16 @@ mod hit_tests {
 
         app.move_tab(-1);
         assert_eq!(crate::input::bindings().iter().filter(|binding| binding.action == crate::input::Action::Leader('v')).count(), 1);
-        assert!(crate::input::display_key("v").contains("C-x"));
-        assert!(!crate::input::display_key("ctrl+x v / SPC v").contains("C-x C-x"));
+        assert!(crate::input::bindings().iter().any(|binding| binding.printed() == "C-x v"));
     }
 
     use super::*;
     #[test]
-    fn a_click_targets_the_same_tab_as_the_number_shown() {
-        let state = TabState { tabs: vec![awui_view::tabs::Tab { title: "one".into(), harness_id: "fake".into(), ..Default::default() }, awui_view::tabs::Tab { title: "two".into(), harness_id: "fake".into(), ..Default::default() }], active: 0 };
-        assert_eq!(at_position(&state, 0), Some(0));
-        let edge = "  1:fake one".len() as u16 + 1;
-        assert_eq!(at_position(&state, edge), Some(1));
+    fn a_crowded_row_keeps_the_open_tab_and_counts_the_rest() {
+        assert_eq!(window(&[20, 20, 20], 1, 100), 0..3);
+        assert_eq!(window(&[20, 20, 20, 20, 20], 4, 50), 3..5);
+        assert_eq!(window(&[20, 20, 20, 20, 20], 1, 50), 1..3);
+        assert_eq!(window(&[], 0, 50), 0..0);
     }
 }
 

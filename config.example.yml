@@ -51,8 +51,9 @@ auth:
 # corrects the active run, or queue holds the message until it settles. A harness
 # that cannot steer always queues; one that cannot queue always steers.
 # font is bundled (Inter and JetBrains Mono, shipped with awui, the same on every
-# device) or system (each device's own fonts). tui_icons is nerd (Nerd Font Mono)
-# or unicode; the native terminal reads it at startup, with AWUI_TUI_ICONS as override.
+# device) or system (each device's own fonts). tui_icons is unicode (words only,
+# any font) or nerd (a Nerd Font glyph before each call); the native terminal reads it
+# at startup, with AWUI_TUI_ICONS as override.
 theme: system
 # theme_scheme: gruvbox-dark
 # text_scale: 1.1
@@ -63,7 +64,7 @@ theme: system
 # status_place: panel
 # followup_mode: queue
 # font: system
-tui_icons: nerd
+# tui_icons: nerd
 
 # Continue an interrupted run when you reopen its chat after a server restart.
 # auto_resume: false

@@ -193,7 +193,7 @@ fn copy_takes_the_answer_and_the_turn_markdown_without_the_thought() {
     let awui_tui::actions::Outcome::Copied { label, text } = awui_tui::actions::Command::CopyAnswer.run(&mut app) else {
         panic!("copy answer failed");
     };
-    assert_eq!((label.as_str(), text.as_str()), ("The last answer", "second answer"));
+    assert_eq!((label.as_str(), text.as_str()), ("Answer", "second answer"));
     let awui_tui::actions::Outcome::Copied { text, .. } = awui_tui::actions::Command::CopyTurn.run(&mut app) else {
         panic!("copy turn failed");
     };

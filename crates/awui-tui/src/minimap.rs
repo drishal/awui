@@ -54,15 +54,19 @@ fn starts(lines: &[Visible], count: usize) -> Vec<usize> {
 /// Colour is information: live accent, failure, edits, then quiet conversation.
 pub fn role(tone: Tone) -> Role { match tone { Tone::Live => Role::Accent, Tone::Failed => Role::Danger, Tone::Edited => Role::Ok, Tone::Rendered => Role::Thinking, Tone::Plain => Role::Text } }
 
+fn mark(tone: Tone) -> &'static str { match tone { Tone::Live => "*", Tone::Failed => "!", Tone::Edited => "+", Tone::Rendered => "o", Tone::Plain => " " } }
+
 /// Draw the gutter beside the same paragraph rows that `view` scrolled.
 pub fn draw(app: &crate::app::App, lines: &[Visible], area: ratatui::layout::Rect, top: u16) -> Vec<ratatui::text::Line<'static>> {
     let Some(folded) = &app.folded else { return Vec::new() };
+    // Nothing scrolls, so there is nothing to map.
+    if lines.len() <= area.height as usize { return Vec::new(); }
     let tones = folded.turns.iter().enumerate().map(|(at, turn)| tone(turn, folded.source.get(at))).collect::<Vec<_>>();
     let tops = starts(lines, tones.len()).into_iter().zip(tones).collect::<Vec<_>>();
     let cells = cells(&tops, lines.len(), top as usize, area.height as usize, area.height as usize);
     cells.into_iter().map(|cell| {
-        let role = cell.tone.map_or(if cell.in_view { Role::Text } else { Role::Muted }, role);
-        ratatui::text::Line::from(ratatui::text::Span::styled(if cell.in_view { "║" } else if cell.tone.is_some() { "│" } else { " " }, crate::text::style(&app.theme, role, cell.in_view)))
+        let (mark, role) = match cell.tone { Some(tone) if tone != Tone::Plain => (mark(tone), role(tone)), _ => (if cell.in_view { "│" } else { " " }, Role::Muted) };
+        ratatui::text::Line::from(ratatui::text::Span::styled(mark, crate::text::style(&app.theme, role, false)))
     }).collect()
 }
 
@@ -74,7 +78,7 @@ pub fn hit(area: ratatui::layout::Rect, column: u16, row: u16) -> bool {
 
 /// A click jumps on the same scale as the visible gutter and stops following output.
 pub fn jump(app: &mut crate::app::App, area: ratatui::layout::Rect, row: u16) {
-    let width = area.width.saturating_sub(2) as usize;
+    let width = crate::frame::text(area).width as usize;
     let height = area.height as usize;
     let content = app.transcript(width).len();
     app.follow = false;
@@ -85,7 +89,7 @@ pub fn jump(app: &mut crate::app::App, area: ratatui::layout::Rect, row: u16) {
 mod geometry_tests {
     #[test]
     fn gutter_hit_and_jump_share_the_borderless_content_rectangle() {
-        let area = crate::view::areas_for(160, 48, true, true, 0).content(awui_view::chat_width::ChatWidth::Comfortable);
+        let area = ratatui::layout::Rect::new(44, 2, 104, 39);
         assert!(crate::minimap::hit(area, area.right() - 1, area.y));
         assert!(!crate::minimap::hit(area, area.right() - 2, area.y));
         assert!(!crate::minimap::hit(area, area.right() - 1, area.y - 1));
@@ -97,7 +101,7 @@ mod geometry_tests {
         let mut app = crate::shot::app(crate::shot::Scene::Showcase, false).expect("fixture");
         crate::minimap::jump(&mut app, area, area.bottom());
         assert!(!app.follow);
-        assert!(app.scroll <= app.transcript(area.width as usize - 2).len().saturating_sub(area.height as usize) as u16);
+        assert!(app.scroll <= app.transcript(crate::frame::text(area).width as usize).len().saturating_sub(area.height as usize) as u16);
     }
 }
 

@@ -138,7 +138,7 @@ fn the_palette_and_c_x_h_open_the_target_picker_with_only_other_available_harnes
     let entries = awui_tui::palette::catalogue(&app);
     let row = entries.iter().find(|entry| entry.item.id == "handoff").expect("handoff row");
     assert_eq!(row.item.label, "Hand off to…");
-    assert_eq!(row.item.hint.as_deref(), Some("C-x h · another harness"));
+    assert_eq!(row.item.hint.as_deref(), Some("C-x h"));
     assert_eq!(row.action, awui_tui::palette::PaletteAction::Handoff);
     assert!(row.disabled.is_none());
     assert_eq!(awui_tui::palette::leader_action('h'), awui_tui::palette::PaletteAction::Handoff);
@@ -150,10 +150,11 @@ fn the_palette_and_c_x_h_open_the_target_picker_with_only_other_available_harnes
     assert_eq!(state.targets.iter().map(|target| target.display_name.as_str()).collect::<Vec<_>>(), ["Fake B", "Pi"]);
     assert_eq!(state.targets[1].note, "Sends it compacted");
     let text = ui.show("Hand off");
-    assert!(text.contains("Continue this conversation in another harness."), "{text}");
+    assert!(text.contains("Hand off · 1/2") && text.contains("From Fake · Project"), "{text}");
     assert!(text.contains("Fake B"), "{text}");
-    assert!(text.contains("· Sends it as it is"), "{text}");
-    assert!(text.contains("· Sends it compacted"), "{text}");
+    assert!(text.contains("Sends it as it is"), "{text}");
+    ui.press(crossterm::event::KeyCode::Down);
+    ui.show("Sends it compacted");
     assert!(!text.contains("Offline"), "{text}");
     ui.esc();
     assert!(ui.app.handoff.is_none(), "Esc closes the target picker");
@@ -278,7 +279,7 @@ fn while_it_runs_progress_is_shown_and_esc_calls_handoff_stop() {
     assert!(ui.app.handoff.as_ref().is_some_and(|state| state.busy.is_some()));
     ui.app.tick();
     let text = ui.show("Handing off to Fake B…");
-    assert!(text.contains("Esc stops"), "{text}");
+    assert!(text.contains("Esc stop"), "{text}");
     assert_eq!(ui.app.notice, "Handing off to Fake B…");
     ui.esc();
     assert!(ui.app.notice.contains("Stopping the summary writer"), "{}", ui.app.notice);
@@ -288,37 +289,14 @@ fn while_it_runs_progress_is_shown_and_esc_calls_handoff_stop() {
 }
 
 #[test]
-fn the_overlay_keeps_its_text_inside_the_border_like_the_model_picker() {
+fn the_sheet_is_the_model_pickers_face_with_its_text_inside_the_padding() {
     let fake = server::fake(|_, _, _| (404, "{}".into()));
     let mut ui = mount(app_with(&fake), 100, 32);
-    if let Some(session) = ui.app.session.as_mut() { session.value["title"] = json!("Chat"); }
     ui.leader('h');
-    ui.show("Continue this conversation in another harness.");
+    ui.show("Hand off · 1/2");
     let buffer = ui.terminal.backend().buffer();
-    let grid: Vec<Vec<char>> = (0..buffer.area.height).map(|y| (0..buffer.area.width).map(|x| buffer.cell((x, y)).map_or(' ', |cell| cell.symbol().chars().next().unwrap_or(' '))).collect()).collect();
-    let rows: Vec<String> = grid.iter().map(|row| row.iter().collect::<String>()).collect();
-    let top = rows.iter().position(|row| row.contains("╭Hand off")).unwrap_or_else(|| panic!("no overlay:\n{}", rows.join("\n")));
-    let text = rows.join("\n");
-    assert!(text.contains("Enter continue · Esc close"), "{text}");
-    // Find the overlay's own box: the left border column before the title.
-    let left = grid[top].iter().position(|&ch| ch == '╭').expect("top-left corner");
-    let right = grid[top].iter().rposition(|&ch| ch == '╮').expect("top-right corner");
-    let bottom = (top + 1..grid.len()).find(|&y| grid[y][left] == '╰').unwrap_or_else(|| panic!("no bottom border:\n{}", rows.join("\n")));
-    assert!(right > left && right - left >= 20, "the overlay is a real box");
-    for y in top + 1..bottom {
-        let inside: String = grid[y][left + 1..right].iter().collect();
-        if inside.trim().is_empty() { continue; }
-        assert!(inside.starts_with(' '), "row touches its left border: {inside:?}");
-        assert!(inside.ends_with(' '), "row touches its right border: {inside:?}");
-    }
-    // The footer sits on the bottom border row, starting one cell inside the left corner, as the model picker's does.
-    assert_eq!(grid[bottom][left], '╰');
-    assert_eq!(grid[bottom][left + 1], ' ');
-    // It is the same box the model picker draws: rounded border, accent edge, surface fill.
-    let corner = buffer.cell((left as u16, top as u16)).expect("corner");
-    assert_eq!(corner.symbol(), "╭");
-    assert_eq!(corner.style().fg, ui.app.theme.accent);
-    assert_eq!(corner.style().bg, ui.app.theme.surface);
-    // The title sits one cell in from the corner, as the model picker's does.
-    assert_eq!(buffer.cell((left as u16 + 1, top as u16)).expect("title first letter").symbol(), "H");
+    let raised = ui.app.theme.raised.expect("a truecolor face");
+    let face: Vec<(u16, u16)> = (0..32).flat_map(|y| (0..100).map(move |x| (x, y))).filter(|&at| buffer.cell(at).unwrap().style().bg == Some(raised)).collect();
+    let (left, right) = (face.iter().map(|at| at.0).min().expect("face"), face.iter().map(|at| at.0).max().expect("face"));
+    for &(x, y) in face.iter().filter(|at| at.0 == left || at.0 == right) { assert!(matches!(buffer.cell((x, y)).unwrap().symbol(), " " | "▎"), "text on the sheet's edge at {x},{y}"); }
 }

@@ -428,6 +428,17 @@ mod tests {
         (directory.clone(), directory.into_os_string())
     }
 
+    /// Another test's child can hold the new script open for a moment between its fork and its exec ("Text file busy").
+    fn started(path: &OsStr) -> Recorder {
+        let from = Instant::now();
+        loop {
+            match Recorder::start(path) {
+                Err(error) if error.contains("os error 26") && from.elapsed() < Duration::from_secs(10) => std::thread::yield_now(),
+                result => return result.unwrap(),
+            }
+        }
+    }
+
     #[test]
     fn commands_and_path_precedence_select_the_system_format() {
         assert_eq!(recorder_command("pw-record", Path::new("a.wav")), ["--rate", "16000", "--channels", "1", "--format", "s16", "a.wav"]);
@@ -443,7 +454,7 @@ mod tests {
     #[test]
     fn signal_stop_repairs_sizes_and_removes_private_recording() {
         let (directory, path) = fixture("printf 'RIFF\\000\\000\\000\\000WAVEfmt \\020\\000\\000\\000\\001\\000\\001\\000\\200\\076\\000\\000\\000\\175\\000\\000\\002\\000\\020\\000data\\377\\377\\377\\377\\001\\002' > \"$7\"; trap 'exit 0' INT; while :; do :; done");
-        let recorder = Recorder::start(&path).unwrap();
+        let recorder = started(&path);
         // A fast Enter must not race the script before it writes its fixture and installs SIGINT.
         let ready = Instant::now();
         // The file is there from the moment the shell opens it, so wait for its words and not only for its name.
@@ -462,7 +473,7 @@ mod tests {
     #[test]
     fn dropping_reaps_and_removes_a_cancelled_capture() {
         let (directory, path) = fixture("printf 'started' > \"$7.started\"; while :; do :; done");
-        let recorder = Recorder::start(&path).unwrap();
+        let recorder = started(&path);
         let recording = recorder.directory.clone();
         drop(recorder);
         assert!(!recording.exists());

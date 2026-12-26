@@ -1,7 +1,7 @@
 //! Offline snapshots of the real TUI view. The fixture supplies data through
 //! the public Session seam; the interactive main.rs owns its own event loop.
 use std::path::{Path, PathBuf};
-use awui_client::{Client, ServerTheme, SessionsOverview};
+use awui_client::{Client, SessionsOverview};
 use awui_view::session::Session;
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::{Value, json};
@@ -34,18 +34,12 @@ impl Scene {
 }
 
 /// The dimensions, appearance and initial local navigation of one frame.
-pub struct Options { pub scene: Scene, pub cols: u16, pub rows: u16, pub light: bool, pub keys: String }
+pub struct Options { pub scene: Scene, pub cols: u16, pub rows: u16, pub light: bool, pub keys: String,
+    /// A running server to draw instead of a recorded scene.
+    pub live: Option<String>, }
 
-/// These are the built-in light/dark values from src/web/styles/tokens.css,
-/// fed through the same ServerTheme boundary as a real server response.
-pub fn theme(light: bool) -> Theme {
-    let values: &[(&str, &str)] = if light {
-        &[("--bg", "#f2f3f6"), ("--surface", "#ffffff"), ("--text", "#0f1115"), ("--muted", "#5b6472"), ("--accent", "#4176e6"), ("--ok", "#15803d"), ("--danger", "#c81e1e"), ("--warn", "#b45309"), ("--thinking", "#6d4fc2"), ("--link", "#2f5fcc"), ("--orange", "#c2410c"), ("--rare", "#8a5a00")]
-    } else {
-        &[("--bg", "#0e1014"), ("--surface", "#171a20"), ("--text", "#f5f6f7"), ("--muted", "#979da6"), ("--accent", "#7aaaff"), ("--ok", "#4ed17e"), ("--danger", "#f87171"), ("--warn", "#f7ad31"), ("--thinking", "#b69cff"), ("--link", "#8ab6ff"), ("--orange", "#fb923c"), ("--rare", "#d29922")]
-    };
-    Theme::from_server_at(Some(&ServerTheme { source: "built-in".into(), polarity: Some(if light { "light" } else { "dark" }.into()), vars: values.iter().map(|(key, value)| ((*key).into(), (*value).into())).collect(), ..Default::default() }), crate::theme::Depth::Truecolor)
-}
+/// The built-in palettes, at the depth a picture needs.
+pub fn theme(light: bool) -> Theme { Theme::from_server_at(Some(&crate::theme::built_in(light)), crate::theme::Depth::Truecolor) }
 
 /// Build an actual App whose recorded transport is deliberately unreachable.
 /// No server, SSE stream, config file or harness is needed for a snapshot.
@@ -148,13 +142,24 @@ fn colour(color: Option<ratatui::style::Color>) -> (Value, Value) {
     }
 }
 
+/// Let a live server's answers arrive.
+fn settle(app: &mut App) {
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(400);
+    while std::time::Instant::now() < until { app.tick(); app.recompute(false); std::thread::sleep(std::time::Duration::from_millis(20)); }
+}
+
 /// Render the fixture and put the full JSON document on stdout.
 pub fn run(options: Options) -> Result<String, String> {
     if options.cols == 0 || options.rows == 0 { return Err("cols and rows must both be greater than zero".into()); }
-    let mut app = app(options.scene, options.light)?;
-    prepare(&mut app, options.cols, options.rows)?;
+    let mut app = match &options.live {
+        Some(url) => { let mut app = App::connect_project(std::env::current_dir().map_err(|error| error.to_string())?, url)?; app.images = crate::images::Store::blocks(); if options.light { app.theme.follow_terminal((255, 255, 255)); } settle(&mut app); draw(&mut app, options.cols, options.rows)?; app }
+        None => { let mut app = app(options.scene, options.light)?; prepare(&mut app, options.cols, options.rows)?; app }
+    };
     for token in options.keys.split(|character: char| character == ',' || character.is_whitespace()).filter(|token| !token.is_empty()) {
-        press(&mut app, token)?;
+        // `text:words_like_this` types a phrase; a comma or a space would end the token.
+        if let Some(words) = token.strip_prefix("text:") { for character in words.replace('_', " ").chars() { press(&mut app, &if character == ' ' { "space".to_owned() } else { character.to_string() })?; } }
+        else if token != "wait" { press(&mut app, token)?; }
+        if options.live.is_some() { settle(&mut app); draw(&mut app, options.cols, options.rows)?; }
         if app.quit { return Err("the key sequence quit the app before it could take a screenshot".into()); }
     }
     let terminal = draw(&mut app, options.cols, options.rows)?;
@@ -167,7 +172,7 @@ pub fn run(options: Options) -> Result<String, String> {
 
 /// The --scene branch bypasses server discovery and terminal-mode setup.
 pub fn run_from_args(arguments: impl Iterator<Item = String>) -> Result<(), String> {
-    let mut options = Options { scene: Scene::Plain, cols: 160, rows: 48, light: false, keys: String::new() };
+    let mut options = Options { scene: Scene::Plain, cols: 160, rows: 48, light: false, keys: String::new(), live: None };
     let mut arguments = arguments.peekable();
     if arguments.peek().is_some_and(|arg| arg == "--scene") { options.scene = Scene::parse(&arguments.next().and_then(|_| arguments.next()).ok_or("--scene needs a name")?)?; }
     while let Some(argument) = arguments.next() {
@@ -175,10 +180,11 @@ pub fn run_from_args(arguments: impl Iterator<Item = String>) -> Result<(), Stri
             "--scene" => options.scene = Scene::parse(&arguments.next().ok_or("--scene needs a name")?)?,
             "--cols" => options.cols = arguments.next().ok_or("--cols needs a number")?.parse().map_err(|_| "--cols needs a u16".to_string())?,
             "--rows" => options.rows = arguments.next().ok_or("--rows needs a number")?.parse().map_err(|_| "--rows needs a u16".to_string())?,
+            "--live" => options.live = Some(arguments.next().ok_or("--live needs a server address")?),
             "--light" => options.light = true,
             "--keys" => options.keys = arguments.next().ok_or("--keys needs comma-separated presses")?,
             "--help" | "-h" => {
-                println!("usage: cargo run -p awui-tui --example tui-shot -- --scene plain|showcase|toolfail|planned|ask [--cols 160] [--rows 48] [--light] [--keys \"space,ctrl+x,e\"]\n\nSeparate key presses by commas or spaces. Named keys: enter, escape, tab,\nbacktab, arrows, pageup, pagedown, home, end, backspace, delete and space.\nThe complete styled terminal-cell dump is written to stdout as JSON.");
+                println!("usage: cargo run -p awui-tui --example tui-shot -- --scene plain|showcase|toolfail|planned|ask [--cols 160] [--rows 48] [--light] [--keys \"space,ctrl+x,e\"]\n\nSeparate key presses by commas or spaces. Named keys: enter, escape, tab,\nbacktab, arrows, pageup, pagedown, home, end, backspace, delete and space. text:some_words types\na phrase. --live http://127.0.0.1:PORT draws a running server from the current\nproject folder instead of a scene; wait gives it time to answer.\nThe complete styled terminal-cell dump is written to stdout as JSON.");
                 return Ok(());
             }
             other => return Err(format!("unknown screenshot option {other:?}")),
@@ -213,19 +219,11 @@ fn parse_key(token: &str) -> Result<crossterm::event::KeyEvent, String> {
     Ok(KeyEvent { code, modifiers, kind: KeyEventKind::Press, state: crossterm::event::KeyEventState::NONE })
 }
 
-/// Deliver a parsed key after the sizing frame, using the binary and library's shared handler.
+/// Deliver a parsed key after the sizing frame, exactly as the event loop does.
 fn press(app: &mut App, token: &str) -> Result<(), String> {
-    let event = parse_key(token)?;
-    let viewport = app.viewport.1 as usize;
-    if app.pane.is_some() && crate::panes::handle_key(app, &event, viewport) { app.recompute(false); return Ok(()); }
-    if crate::handle_key(app, &event, viewport) { app.recompute(false); return Ok(()); }
-    let character = match event.code { crossterm::event::KeyCode::Char(character) => Some(character), _ => None };
-    let decision = crate::input::decide(app.key_state(), &crate::key_name(&event), character, event.modifiers.contains(crossterm::event::KeyModifiers::CONTROL), app.status().working);
-    app.focus = decision.focus;
-    app.action(decision.action, viewport);
-    // Fixture assists cannot refresh from a server, so their transient notice
-    // must not masquerade as a connection error in an offline screenshot.
-    app.notice.clear();
+    crate::events::key(app, &parse_key(token)?);
+    // A recorded chat has no server, so a refused refresh must not look like a fault of the screen.
+    if app.session.as_ref().is_some_and(|session| session.chat_id == "recorded") { app.notice.clear(); }
     Ok(())
 }
 
@@ -246,8 +244,6 @@ mod tests {
         let rows = document["cells"].as_array().expect("rows");
         assert_eq!(rows.len(), 48);
         assert!(rows.iter().all(|row| row.as_array().is_some_and(|row| row.len() == 160)));
-        let tab_dot = rows.first().and_then(|row| row.as_array()).into_iter().flatten().find(|cell| cell["symbol"] == crate::icons::STATUS.of(app.icons).to_string()).expect("status glyph");
-        assert_eq!(tab_dot["style"]["fg"], json!("#4ed17e"));
         assert_eq!(document.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#171a20"));
         assert!(text(&document).contains("Echo: hello there"));
         let answer = rows.iter().flat_map(|row| row.as_array().into_iter().flatten()).find(|cell| cell["symbol"] == "E").expect("echo cell");
@@ -260,11 +256,12 @@ mod tests {
         let mut app = app(Scene::Imagecall, false).expect("imagecall app");
         prepare(&mut app, 160, 48).expect("prepare imagecall");
         let terminal = draw(&mut app, 160, 48).expect("draw imagecall");
-        let cells = terminal.backend().buffer().content();
+        // The rows over the input, whose own foot is half a row too.
+        let cells = &terminal.backend().buffer().content()[..160 * 40];
         assert!(cells.iter().any(|cell| matches!(cell.symbol(), "▀" | "▄" | "█")), "halfblocks show an actual decoded image");
         let document = frame(&terminal);
         assert!(text(&document).contains("[image 16x8 png]"), "{}", text(&document));
-        assert!(text(&document).contains('╭'));
+        assert!(!text(&document).contains('╭'), "no boxes");
         assert!(text(&document).contains("Echo: imagecall"));
         assert_eq!(app.images.len(), 1);
         let mut fallback = super::app(Scene::Imagefallback, false).expect("fallback app");
@@ -273,7 +270,7 @@ mod tests {
         let terminal = draw(&mut fallback, 160, 48).expect("draw fallback");
         let document = frame(&terminal);
         assert!(text(&document).contains("[image 16x8 png]"), "{}", text(&document));
-        assert!(!terminal.backend().buffer().content().iter().any(|cell| matches!(cell.symbol(), "▀" | "▄" | "█")), "unsupported images draw no graphics");
+        assert!(!terminal.backend().buffer().content()[..160 * 40].iter().any(|cell| matches!(cell.symbol(), "▀" | "▄" | "█")), "unsupported images draw no graphics");
         assert!(text(&document).contains("Echo: imagecall"));
         let document = text(&frame(&terminal));
         let rows = fallback.transcript(100);
@@ -306,15 +303,14 @@ mod tests {
 
     #[test]
     fn keys_and_light_change_a_recorded_frame() {
-        let mut dark = run(Options { scene: Scene::Showcase, cols: 160, rows: 48, light: false, keys: "tab,space".into() }).expect("dark frame");
+        let mut dark = run(Options { scene: Scene::Showcase, cols: 160, rows: 48, light: false, keys: "tab,space".into(), live: None }).expect("dark frame");
         let json: Value = serde_json::from_str(&dark).expect("dump JSON");
-        assert!(text(&json).contains("Used 8 tools"), "{}", text(&json));
-        assert!(text(&json).contains("Edited src/server.ts"), "{}", text(&json));
+        assert!(text(&json).contains("Edit    src/server.ts"), "{}", text(&json));
         dark.push('\n');
-        let light = run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: true, keys: String::new() }).expect("light frame");
+        let light = run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: true, keys: String::new(), live: None }).expect("light frame");
         let light: Value = serde_json::from_str(&light).expect("light JSON");
-        assert_eq!(light.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#ececec"));
+        assert_eq!(light.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#f2f3f6"));
         assert_eq!(light["appearance"], json!("light"));
-        assert!(run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: false, keys: "nonsense".into() }).is_err());
+        assert!(run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: false, keys: "nonsense".into(), live: None }).is_err());
     }
 }

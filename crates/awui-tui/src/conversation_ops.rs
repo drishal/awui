@@ -54,13 +54,20 @@ pub fn prompt(app: &App, through: u64) -> Option<Prompt> {
     prompt_of(turn)
 }
 
-/// The newest real prompt in the chat.
+/// The selected turn, while turns are being selected: every action below then means that turn.
+fn chosen(app: &App) -> Option<&SourceTurn> {
+    app.folded.as_ref()?.source.get(app.selected_turn).filter(|_| app.focus == crate::input::Focus::Turns)
+}
+
+/// The newest real prompt in the chat, or the selected turn's.
 pub fn last_prompt(app: &App) -> Option<Prompt> {
+    if app.focus == crate::input::Focus::Turns { return chosen(app).and_then(prompt_of); }
     app.folded.as_ref()?.source.iter().rev().find_map(prompt_of)
 }
 
 /// The newest turn that has both a prompt and a spoken answer; the copy and timing readers use it.
 pub fn last_done(app: &App) -> Option<&SourceTurn> {
+    if app.focus == crate::input::Focus::Turns { return chosen(app).filter(|turn| turn.answer.as_ref().is_some_and(|answer| !answer.text.is_empty())); }
     app.folded
         .as_ref()?
         .source
@@ -166,9 +173,9 @@ pub fn copy(app: &App, what: CopyWhat) -> Result<(String, String), String> {
     match what {
         CopyWhat::Answer => {
             let answer = turn.answer.as_ref().map(|answer| answer.text.clone()).filter(|text| !text.is_empty()).ok_or("The last turn has no answer to copy")?;
-            Ok(("The last answer".into(), answer))
+            Ok(("Answer".into(), answer))
         }
-        CopyWhat::Turn => Ok(("The last turn as Markdown".into(), awui_view::turn_markdown::turn_markdown(turn, workspace))),
+        CopyWhat::Turn => Ok(("Turn".into(), awui_view::turn_markdown::turn_markdown(turn, workspace))),
     }
 }
 

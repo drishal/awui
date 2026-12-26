@@ -7,17 +7,12 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use awui_client::{ApiError, Client, HandoffResult, HarnessStatus};
 use awui_view::handoff::{self as shared, HANDOFF_HINTS, HANDOFF_LABELS};
 use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::Line;
-use ratatui::widgets::{Block, Padding, Paragraph};
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::view::Areas;
-use crate::text::{bold, clip, span};
+use crate::sheet::{Item, Row, Sheet};
+use crate::text::span;
 use crate::theme::Role;
-use crate::view::line;
 
 /// One other harness this server offers as a handoff target, with awui-view's
 /// note on how it would continue.
@@ -172,6 +167,11 @@ pub fn action(app: &mut App, action: crate::input::Action) {
         Action::PickerPrevious => move_selection(app, -1),
         Action::PickerNext => move_selection(app, 1),
         Action::PickerAccept => accept(app),
+        Action::PickRow(at) => {
+            let Some(state) = app.handoff.as_mut().filter(|state| state.busy.is_none()) else { return };
+            match state.step { Step::Target => { state.selected = at; state.target_selected = at; } Step::How => state.how_selected = at }
+            accept(app);
+        }
         _ => {}
     }
 }
@@ -327,99 +327,42 @@ fn finish(app: &mut App, done: HandoffResult) {
 /// The current progress words for the overlay footer and the status line.
 pub fn busy_words(busy: &Busy) -> String { shared::handoff_busy_for(&busy.display_name) }
 
-/// The overlay itself, centred over the chat like the model picker and with the
-/// same single-cell inset inside its rounded border.
-pub fn draw(frame: &mut Frame, app: &App, areas: Areas) {
+/// Two short lists in the shared dialog: where the chat goes, then how it continues there.
+pub fn draw(frame: &mut Frame, app: &App) {
     let Some(state) = &app.handoff else { return };
-    let available = Rect { x: areas.chat.x, y: areas.chat.y + 1, width: areas.chat.width, height: areas.chat.height.saturating_sub(1) };
-    let width = (available.width * 4 / 5).min(70).min(available.width);
-    let theme = &app.theme;
-    let limit = width.saturating_sub(4) as usize;
-    let draft_has_words = !app.composer.draft.text.trim().is_empty();
-    let working = app.status().working;
-    let mut rows: Vec<Line<'static>> = Vec::new();
-    let title: String;
-    match state.step {
+    let mut notes: Vec<(String, Role)> = Vec::new();
+    let item = |index: usize, label: &str, right: String, off: bool| Row::Item(Item { index, label: label.into(), right, applied: false, off });
+    let mut sheet = match state.step {
         Step::Target => {
-            title = "Hand off".into();
-            rows.extend(wrapped(theme, "Continue this conversation in another harness.", Role::Muted, limit));
-            rows.push(Line::default());
-            if state.targets.is_empty() {
-                rows.extend(wrapped(theme, "No other harness is available here.", Role::Muted, limit));
-            }
-            for (index, target) in state.targets.iter().enumerate() {
-                let selected = index == state.selected;
-                let marker = if selected { "› " } else { "  " };
-                let text = format!("{marker}{} · {}", target.display_name, target.note);
-                rows.push(line(theme, &[span(&clip(&text, limit), if selected { Role::Accent } else { Role::Text })]));
-            }
-            let footer = line(theme, &[span(" ↑/↓ choose · Enter continue · Esc close ", Role::Muted)]);
-            let height = (rows.len() as u16 + 3).min(available.height.max(3));
-            place(frame, app, available, width, height, &title, rows, footer, &state.error, state.late);
+            let from = app.session.as_ref().map(|session| &session.value);
+            let harness = from.and_then(|value| value.get("harnessId")).and_then(Value::as_str).map(|id| app.harness_name(id)).unwrap_or_default();
+            let project = from.and_then(|value| value.pointer("/workspace/name")).and_then(Value::as_str).unwrap_or("");
+            let mut rows = vec![Row::Cells(vec![span(&format!("From {}", [harness.as_str(), project].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")), Role::Muted)]), Row::Blank];
+            rows.extend(state.targets.iter().enumerate().map(|(index, target)| item(index, &target.display_name, String::new(), false)));
+            match state.targets.get(state.selected) { Some(target) if !target.note.is_empty() => notes.push((target.note.clone(), Role::Muted)), None => notes.push(("No other harness is available here.".into(), Role::Muted)), _ => {} }
+            Sheet { title: "Hand off · 1/2".into(), right: "Esc close".into(), rows, selected: Some(state.selected), keys: "Enter choose harness".into(), ..Default::default() }
         }
         Step::How => {
             let Some(target) = &state.target else { return };
-            title = format!("Hand off to {}", target.display_name);
-            rows.extend(wrapped(theme, &format!("Continue this conversation in {}. Only Hand off changes it.", target.display_name), Role::Muted, limit));
-            rows.push(Line::default());
-            for (index, how) in state.hows.iter().enumerate() {
-                let selected = index == state.how_selected;
-                let marker = if selected { "› " } else { "  " };
-                let role = if how.disabled.is_some() { Role::Muted } else if selected { Role::Accent } else { Role::Text };
-                rows.push(line(theme, &[span(marker, if selected { Role::Accent } else { Role::Muted }), bold(how.label, role)]));
-                let hint = how.disabled.clone().unwrap_or_else(|| how.hint.into());
-                for cells in crate::text::wrap(&[span(&hint, Role::Muted)], limit.saturating_sub(4).max(1)) {
-                    let mut row = vec![span("    ", Role::Muted)];
-                    row.extend(cells);
-                    rows.push(line(theme, &row));
-                }
-            }
-            if draft_has_words {
-                rows.extend(wrapped(theme, "Your draft goes with it as the first request.", Role::Muted, limit));
-            }
-            if working {
-                rows.extend(wrapped(theme, "This stops the current run. Open questions are cancelled.", Role::Muted, limit));
-            }
-            let footer = if let Some(busy) = &state.busy {
-                line(theme, &[span(&format!(" {} · Esc stops ", busy_words(busy)), Role::Accent)])
-            } else {
-                line(theme, &[span(" ↑/↓ choose · Enter hand off · Esc back ", Role::Muted)])
-            };
-            let height = (rows.len() as u16 + 3).min(available.height.max(3));
-            place(frame, app, available, width, height, &title, rows, footer, &state.error, state.late);
+            let default = default_how_index(target, &state.hows);
+            let rows = state.hows.iter().enumerate().map(|(index, how)| item(index, how.label, if index == default { "default".into() } else { String::new() }, how.disabled.is_some())).collect();
+            if let Some(how) = state.hows.get(state.how_selected) { notes.push((how.disabled.clone().unwrap_or_else(|| how.hint.into()), Role::Muted)); }
+            if !app.composer.draft.text.trim().is_empty() { notes.push(("Your draft goes with it as the first request.".into(), Role::Muted)); }
+            if app.status().working { notes.push(("This stops the current run. Open questions are cancelled.".into(), Role::Warn)); }
+            Sheet { title: format!("Hand off to {} · 2/2", target.display_name), right: "Esc back".into(), rows, selected: Some(state.how_selected), keys: "Enter start handoff".into(), ..Default::default() }
         }
-    }
-}
-
-fn wrapped(theme: &crate::theme::Theme, text: &str, role: Role, limit: usize) -> Vec<Line<'static>> {
-    crate::text::wrap(&[span(text, role)], limit.max(1)).into_iter().map(|cells| line(theme, &cells)).collect()
-}
-
-fn place(frame: &mut Frame, app: &App, available: Rect, width: u16, height: u16, title: &str, mut rows: Vec<Line<'static>>, footer: Line<'static>, error: &Option<String>, late: bool) {
-    let theme = &app.theme;
-    let inner_width = width.saturating_sub(4) as usize;
-    if let Some(error) = error {
-        rows.extend(wrapped(theme, error, Role::Danger, inner_width));
-    }
-    if late {
-        rows.extend(wrapped(theme, shared::HANDOFF_TOO_LATE, Role::Muted, inner_width));
-    }
-    let area = Rect {
-        x: available.x + available.width.saturating_sub(width) / 2,
-        y: available.y + available.height.saturating_sub(height) / 2,
-        width,
-        height,
     };
-    let block = crate::header::surface(theme, true).title(title.to_string());
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let visible = inner.height.saturating_sub(1) as usize;
-    rows.truncate(visible);
-    if rows.is_empty() {
-        rows.push(Line::default());
+    if let Some(busy) = &state.busy {
+        sheet.rows = vec![Row::Cells(vec![span(&format!("{} ", app.activity()), Role::Accent), span(&busy_words(busy), Role::Text)])];
+        sheet.selected = None;
+        sheet.right = String::new();
+        sheet.keys = "Esc stop".into();
+        notes.clear();
     }
-    frame.render_widget(Paragraph::new(rows).block(Block::default().padding(Padding::horizontal(1))).style(Style::default()), inner);
-    frame.render_widget(Paragraph::new(footer), Rect { y: area.y + area.height.saturating_sub(1), ..inner });
+    if let Some(error) = &state.error { notes.push((error.clone(), Role::Danger)); }
+    if state.late { notes.push((shared::HANDOFF_TOO_LATE.into(), Role::Muted)); }
+    sheet.notes = notes;
+    crate::sheet::draw(frame, app, &sheet, crate::sheet::Place::Centre);
 }
 
 #[cfg(test)]

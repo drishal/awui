@@ -9,8 +9,8 @@ use awui_view::session::{Answer, Session};
 use awui_client::{Client, SessionsOverview};
 use crate::picker::{Picker, PickerKind};
 use serde_json::Value;
-use crate::config::{Draft, request_status};
-use crate::input::{Action, Focus, Status};
+use crate::config::Draft;
+use crate::input::{Action, Focus, Route, Status};
 use awui_view::sidebar_nav::SidebarRow;
 use crate::theme::Theme;
 use crate::transcript::Visible;
@@ -30,9 +30,8 @@ pub enum WorkPaneKind {
     Request(crate::request_pane::Pane),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PaneKey { Close, Move(i32), NextFile(i32), NextPage(i32), Activate, Character(char), Space, Backspace, Delete, Left, Right }
-/// A full work pane: the renderer owns its chrome, the feature owns its contents and local keys.
-pub struct WorkView { pub title: String, pub rows: Vec<ratatui::text::Line<'static>>, pub footer: String }
+pub enum PaneKey { /** A click on this row of the pane's list. */ Pick(usize), Newline, Close, Move(i32), NextFile(i32), NextPage(i32), Activate, Character(char), Space, Backspace, Delete, Left, Right }
+pub use crate::page::WorkView;
 pub enum WorkPane {
     Review(crate::review::State),
     Git(crate::git_pane::State),
@@ -76,7 +75,12 @@ pub struct App {
     pub find: Option<crate::find::Find>,
     pub work_pane: Option<WorkPane>,
     pub sidebar_visible: bool,
+    /// Whether the last frame was wide enough for the sidebar to stand beside the chat, and what the wide layout showed.
+    pub wide: Option<bool>,
+    pub sidebar_kept: bool,
     pub work_expanded: bool,
+    /// Where the open work page is scrolled to.
+    pub page: RefCell<crate::page::At>,
     /// The active leader surface. Vim's `C-x v` / `SPC v` and the shared C-x table share this flag.
     pub leader: bool,
     pub sidebar_folds: HashSet<String>,
@@ -95,7 +99,7 @@ pub struct App {
     pub viewport: (usize, u16, u16),
     pub session: Option<Session>,
     pub git: Option<awui_view::git_words::GitStatus>,
-    /// Thoughts are shown by default; the global fold retains no local per-chat exception.
+    /// Whether C-t last showed every thought. A thought starts as its one line.
     pub thoughts_open: bool,
     /// The saved reading-column choice. Unknown server words keep the comfortable rendering.
     pub chat_width: Option<awui_view::chat_width::ChatWidth>,
@@ -105,6 +109,14 @@ pub struct App {
     pub focus: Focus,
     pub scroll: u16,
     pub follow: bool,
+    /// The turn C-x R selected, by its place in the chat.
+    pub selected_turn: usize,
+    /// The request given the keys although a draft was being typed when it came.
+    pub armed: Option<String>,
+    /// What a click does where, front-most last. Filled again by every draw.
+    pub hits: RefCell<Vec<(ratatui::layout::Rect, Action)>>,
+    /// No blinking activity mark. `NO_MOTION` sets it for good; the palette toggles and saves it.
+    pub reduced_motion: bool,
     /// The choice under the request card's arrows, reset when the request is answered.
     pub request_selection: usize,
     pub notice: String,
@@ -190,7 +202,7 @@ impl App {
         let rows = crate::sidebar_nav::rows(&overview, &awui_view::session_groups::GroupOptions { current_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), harness_id: overview.sessions.first().map(|session| session.harness_id.clone()), ..Default::default() }, &HashSet::new());
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
         let chat_width = None;
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), git_rx: None, rows_rx: None, declined: Default::default() }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: false, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), git_rx: None, rows_rx: None, declined: Default::default() }
     }
 
     pub fn open_work_pane(&mut self, kind: WorkPaneKind) {
@@ -198,6 +210,7 @@ impl App {
         self.picker = None;
         self.show_help = false;
         self.find = None;
+        self.page = Default::default();
         self.work_pane = Some(match kind {
             WorkPaneKind::Review => WorkPane::Review(crate::review::State::open(self)),
             WorkPaneKind::Git => WorkPane::Git(crate::git_pane::State::open(self)),
@@ -217,7 +230,12 @@ impl App {
         self.picker = None;
         self.show_help = false;
         self.find = None;
+        self.page = Default::default();
         self.work_pane = Some(WorkPane::Request(pane));
+    }
+
+    fn reading_page(&self) -> bool {
+        match &self.work_pane { Some(WorkPane::Info(_) | WorkPane::Request(_)) => true, Some(WorkPane::Github(state)) => state.form.is_none(), _ => false }
     }
 
     pub fn close_work_pane(&mut self) {
@@ -360,25 +378,19 @@ impl App {
 
     /// The wait before the next self-driven frame, or `None` when nothing moves. Zero means due now.
     /// `needs_frame_at` takes an injected clock so tests can check every moving thing deterministically:
-    /// the sidebar spinner phase and running agent, a live subagent or background job row's elapsed
+    /// the activity mark, a live subagent or background job row's elapsed
     /// clock, the dictation clock, a pending request's expiry, a warm cache tip that appears or ages,
     /// and a sidebar age label that crosses its next boundary.
     pub fn needs_frame_at(&self, now: Instant, wall_ms: i64) -> Option<Duration> {
         let mut next: Option<Duration> = None;
+        let _ = now;
         let mut consider = |d: Duration| { next = Some(next.map_or(d, |cur| cur.min(d))); };
-        let reduced = std::env::var_os("NO_MOTION").is_some();
-        // The sidebar spinner's Unicode phase advances every 120 ms; Nerd and reduced motion keep one glyph.
-        let spinner = self.sidebar_visible && !reduced && self.icons == crate::icons::Set::Unicode && self.rows.iter().any(|row| matches!(row, SidebarRow::Session { s, .. } if s.status.as_ref().is_some_and(|status| awui_view::session_groups::is_busy(Some(status)))));
-        if spinner {
-            let rem = 120 - wall_ms.rem_euclid(120);
-            consider(Duration::from_millis(rem as u64));
-        }
-        // A running agent or streamed text catching up: redraw at the stream cadence while the fold is live.
+        // One activity mark turns over every 450 ms; with reduced motion only its seconds move. Streamed text
+        // marks the app dirty by itself, so a run costs no timed frames beyond these.
         let working = self.folded.as_ref().is_some_and(|folded| folded.working || folded.turns.iter().any(|turn| turn.running || turn.answer_streaming));
-        let live_rows = self.live_job_rows() || self.pane_delegated.as_ref().is_some_and(|pane| pane.tasks.as_deref().is_some_and(|tasks| tasks.iter().any(|task| task.state != "result_available")));
-        if working || live_rows {
-            let interval = if live_rows && !working { Duration::from_millis(100) } else { Duration::from_millis(50) };
-            consider(interval.saturating_sub(now.saturating_duration_since(self.last_draw)));
+        if working || self.live_job_rows() {
+            let step = if working && !self.reduced_motion { ACTIVITY_MS } else { 1000 };
+            consider(Duration::from_millis((step - wall_ms.rem_euclid(step)) as u64));
         }
         // A GitHub pane rereads its routes every 10 s; a Review pane rereads every 1 s.
         if let Some(WorkPane::Github(state)) = &self.work_pane {
@@ -485,6 +497,7 @@ impl App {
             }
             Move(delta) => { self.composer.move_file(delta); self.composer.move_command(delta); }
             Newline => self.composer.newline(),
+            LineEdge(end) => self.composer.draft.line_edge(end),
             Indent(outdent) => { self.composer.indent(outdent); }
             Complete(tab) => {
                 if !self.composer.file_menu().is_empty() { self.composer.choose_file(); }
@@ -538,7 +551,7 @@ impl App {
             let kept = self.folded.take().map(Into::into).unwrap_or_default();
             self.folded = self.session.as_mut().map(|session| { let from = session.take_changed(); awui_view::fold::refold(kept, &session.value, from) });
             self.dirty = true;
-            self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)));
+            self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)), &self.theme);
         }
         // Another tab's chat streaming changes the tab row, never this chat's fold.
         if changed || background { crate::delegated::refresh(self); self.dirty = true; }
@@ -569,7 +582,7 @@ impl App {
         if self.palette.is_some() {
             let mut accepted = false;
             if let Some(active) = self.palette.as_mut() {
-                match action { Action::CloseOverlay => self.palette = None, Action::PaletteInsert(ch) => active.insert(ch), Action::PaletteBackspace => active.backspace(), Action::PalettePaste(text) => active.paste(&text), Action::PickerPrevious => active.previous(), Action::PickerNext => active.next(), Action::PickerAccept => accepted = true, _ => {} }
+                match action { Action::CloseOverlay => self.palette = None, Action::PickerPage(step) => for _ in 0..8 { if step < 0 { active.previous() } else { active.next() } }, Action::PickRow(at) => { active.selected = at; accepted = true; }, Action::PaletteScope => { crate::palette::next_scope(self); return; }, Action::PaletteAcceptTab => { crate::palette::accept_in_tab(self); return; }, Action::PaletteInsert(ch) => active.insert(ch), Action::PaletteBackspace => active.backspace(), Action::PalettePaste(text) => active.paste(&text), Action::PickerPrevious => active.previous(), Action::PickerNext => active.next(), Action::PickerAccept => accepted = true, _ => {} }
             }
             if accepted { crate::palette::accept(self); }
             return;
@@ -585,6 +598,11 @@ impl App {
             Action::WorkPane(kind) => self.open_work_pane(kind),
             Action::None => {}
             Action::Dictate => crate::voice::press(self),
+            Action::Pane(PaneKey::Pick(index)) if self.pane.is_some() => crate::panes::pick(self, index),
+            // Pages without a selection of their own scroll as one.
+            Action::Pane(PaneKey::Move(by)) if self.reading_page() => crate::page::scroll(&self.page, by as isize),
+            Action::Pane(PaneKey::NextPage(by)) if self.reading_page() => crate::page::scroll(&self.page, by as isize * 10),
+            Action::Pane(PaneKey::Character(key @ ('j' | 'k'))) if self.reading_page() => crate::page::scroll(&self.page, if key == 'j' { 1 } else { -1 }),
             Action::Pane(key) => match self.work_pane.take() {
                 Some(WorkPane::Review(state)) => { self.work_pane = Some(WorkPane::Review(state)); crate::review::handle(self, key); },
                 Some(WorkPane::Git(state)) => { self.work_pane = Some(WorkPane::Git(state)); crate::git_pane::handle(self, key); },
@@ -622,20 +640,42 @@ impl App {
             Action::FindPaste(text) => crate::find::paste(self, &text),
             Action::FindLand => { crate::find::land(self); if let Some(find) = &mut self.find { find.editing = false; } },
             Action::ToggleWork => self.toggle_work(),
-            Action::PaletteInsert(_) | Action::PaletteBackspace | Action::PalettePaste(_) => {}
+            // With no palette open these belong to a chooser's filter.
+            Action::PaletteInsert(ch) => if let Some(picker) = &mut self.picker { picker.filter_push(ch); },
+            Action::PaletteBackspace => if let Some(picker) = &mut self.picker { picker.filter_pop(); },
+            Action::PickerFilter => if let Some(picker) = &mut self.picker { picker.filter.get_or_insert_default(); },
+            Action::PickerPage(step) => if let Some(picker) = &mut self.picker { for _ in 0..8 { if step < 0 { picker.previous() } else { picker.next() } } },
+            Action::PickRow(at) if self.picker.is_some() => { if let Some(picker) = &mut self.picker { picker.selected = at; } self.accept_picker(); }
+            // The only other list with clickable rows is the input's own files or commands.
+            Action::PickRow(at) => { self.composer.files.selected = at; self.composer.command_selected = at; self.edit(crate::composer::EditAction::Complete(true)); }
+            Action::PalettePaste(text) => if let Some(picker) = &mut self.picker { for ch in text.chars().filter(|ch| !ch.is_control()) { picker.filter_push(ch); } },
+            Action::PaletteScope | Action::PaletteAcceptTab => {}
+            Action::FocusTurns => { self.selected_turn = self.turn_count().saturating_sub(1).min(if self.focus == Focus::Processes { self.turn_of_process() } else { usize::MAX }); if self.turn_count() == 0 { self.notice = "This chat has no turns yet.".into(); self.focus = Focus::Composer; } else { self.focus = Focus::Turns; self.reveal_turn(); } }
+            Action::TurnMove(step) => { self.selected_turn = self.selected_turn.saturating_add_signed(step as isize).min(self.turn_count().saturating_sub(1)); self.reveal_turn(); }
+            Action::TurnEdge(last) => { self.selected_turn = if last { self.turn_count().saturating_sub(1) } else { 0 }; self.reveal_turn(); }
+            Action::SelectTurn(at) => { self.selected_turn = at.min(self.turn_count().saturating_sub(1)); self.focus = Focus::Turns; }
+            Action::TurnWork => match self.turn_run() { Some(id) => { self.focus = Focus::Processes; self.selected_process = self.process_ids().iter().position(|each| *each == id).unwrap_or(0); }, None => self.notice = "This turn ran no tools.".into() },
+            Action::TurnKey(key) => crate::palette::turn_key(self, key),
+            Action::FocusRequest => match self.request_id() { Some(id) => { self.armed = Some(id); self.focus = Focus::Composer; }, None => self.open_work_pane(WorkPaneKind::Active) },
+            Action::DenyNote => { if !self.open_denial_reason() { self.notice = "Nothing is waiting for an answer.".into(); } }
+            Action::Toggle(id) => { self.toggle_id(&id); }
+            Action::Caret(at) => { self.focus = Focus::Composer; if self.composer.draft.text.is_char_boundary(at) { self.composer.draft.cursor = at; } if self.vim.normal() { self.vim.mode = crate::vim::Mode::Insert; } }
+            Action::ToggleMotion => { self.palette = None; self.reduced_motion = !self.reduced_motion; self.notice = if self.reduced_motion { "Reduced motion on" } else { "Reduced motion off" }.into(); }
             Action::PickerPrevious => if let Some(picker) = &mut self.picker { picker.previous(); },
             Action::PickerNext => if let Some(picker) = &mut self.picker { picker.next(); },
             Action::PickerAccept => self.accept_picker(),
+            Action::CloseOverlay if self.picker.as_ref().is_some_and(|picker| picker.filter.is_some()) => { if let Some(picker) = &mut self.picker { picker.clear_filter(); } }
             Action::CloseOverlay => { self.picker = None; self.show_help = false; self.help_scroll = 0; if self.pane.is_some() { crate::panes::close(self); } }
             Action::OpenPicker(kind) => self.open_picker(kind),
             Action::Help => { self.show_help = true; self.help_scroll = 0; }
-            Action::HelpScroll(lines) => self.help_scroll = self.help_scroll.saturating_add_signed(lines.clamp(i16::MIN as i32, i16::MAX as i32) as i16).min(crate::input::bindings().len().saturating_sub(1) as u16),
+            Action::HelpScroll(lines) => self.help_scroll = self.help_scroll.saturating_add_signed(lines.clamp(i16::MIN as i32, i16::MAX as i32) as i16).min(200),
             Action::Quit => self.quit = true,
             Action::FocusNext => self.next_focus(),
             Action::FocusBack => self.focus = Focus::Composer,
             Action::Previous(_) => self.move_selection(-1),
             Action::Next(_) => self.move_selection(1),
             Action::Open(index) => { self.selected = index.min(self.rows.len().saturating_sub(1)); self.remember_selection(); self.open_selected(); },
+            Action::OpenSession(id) => self.open_session_by_id(&id, false),
             Action::New => self.new_chat(),
             Action::Enter => self.enter(_viewport_height),
             Action::Space => { if self.focus == Focus::Sessions { self.sidebar_fold_selection(); } else { self.toggle_process(); } },
@@ -643,7 +683,7 @@ impl App {
             Action::Character(character) => self.composer.insert(character),
             Action::Backspace => self.composer.backspace(),
             Action::Delete => self.composer.delete(),
-            Action::Left => { if self.focus == Focus::Sessions { self.sidebar_parent(); self.sidebar_folds = crate::sidebar_nav::fold(&self.rows, self.selected, &self.sidebar_folds, self.workspace_id.as_deref()); self.rows = crate::sidebar::rows(self); self.remember_selection(); } else { self.composer.left(); } },
+            Action::Left => { if self.focus == Focus::Processes { self.action(Action::FocusTurns, 0); } else if self.focus == Focus::Sessions { self.sidebar_parent(); self.sidebar_folds = crate::sidebar_nav::fold(&self.rows, self.selected, &self.sidebar_folds, self.workspace_id.as_deref()); self.rows = crate::sidebar::rows(self); self.remember_selection(); } else { self.composer.left(); } },
             Action::Right => { if self.focus == Focus::Sessions { self.sidebar_parent(); } else { self.composer.right(); } },
             Action::Home => { if self.focus == Focus::Sessions { self.selected = 0; self.remember_selection(); self.process_scroll(); } else { self.follow = false; self.scroll = 0; } },
             Action::Paste(text) => self.composer.paste(&text),
@@ -662,23 +702,13 @@ impl App {
                 }
             }
             Action::Choice(index) => {
-                let request = self.folded.as_ref().and_then(|folded| folded.requests.first());
-                if matches!(request.map(|request| &request.kind), Some(RequestKind::Approval)) {
-                    // atui's numbered card offers approval first, denial second.
-                    match index { 1 => self.answer(Answer::Approve), 2 => self.answer(Answer::Deny), _ => {} }
-                } else if index == usize::MAX {
-                    let choices = self.request_choices();
-                    let at = self.request_selection.min(choices.len().saturating_sub(1));
-                    self.request_selection = 0;
-                    if let Some(choice) = choices.get(at).cloned() { self.answer(Answer::Choice(choice)); }
-                } else {
-                    let choices = self.request_choices();
-                    if let Some(choice) = choices.get(index.saturating_sub(1)).cloned() { self.answer(Answer::Choice(choice)); }
-                }
+                let choices = self.request_choices();
+                let at = if index == usize::MAX { self.request_selection.min(choices.len().saturating_sub(1)) } else { index.saturating_sub(1) };
+                if let Some(choice) = choices.get(at).cloned() { self.request_selection = 0; self.answer(Answer::Choice(choice)); }
             }
             Action::RequestPrevious => self.request_selection = self.request_selection.saturating_sub(1),
             Action::RequestNext => self.request_selection = (self.request_selection + 1).min(self.request_choices().len().saturating_sub(1)),
-            Action::ProcessPrevious => { self.selected_process = self.selected_process.saturating_sub(1); self.follow = true; }
+            Action::ProcessPrevious => self.selected_process = self.selected_process.saturating_sub(1),
             Action::ProcessNext => { self.selected_process = (self.selected_process + 1).min(self.process_ids().len().saturating_sub(1)); }
         }
         if scrolling {
@@ -688,9 +718,33 @@ impl App {
         if edit { self.update_assist(); }
     }
 
-    pub fn status(&self) -> Status {
-        let request = self.folded.as_ref().and_then(|folded| folded.requests.first());
-        Status { working: self.folded.as_ref().is_some_and(|folded| folded.working), approval: request.is_some() || self.folded.as_ref().and_then(crate::fallback::pending).is_some(), choices: request_status(request) }
+    /// The one mark every live row shares, for this moment.
+    pub fn activity(&self) -> &'static str { activity(self.reduced_motion, now_ms()) }
+
+    /// A harness by the name its own settings give it, or its id before the server has listed them.
+    pub fn harness_name(&self, id: &str) -> String {
+        self.boot.as_ref().and_then(|boot| boot.harnesses.iter().find(|harness| harness.id == id)).map(|harness| harness.display_name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| id.to_owned())
+    }
+
+    pub fn status(&self) -> Status { Status { working: self.folded.as_ref().is_some_and(|folded| folded.working) } }
+
+    /// The request, or the usage-limit offer, that waits for an answer.
+    pub fn request_id(&self) -> Option<String> {
+        let folded = self.folded.as_ref()?;
+        folded.requests.first().map(|request| request.id.clone()).or_else(|| crate::fallback::pending(folded).map(|notice| notice.id.clone()))
+    }
+    /// What the waiting request takes from the keyboard. A request that arrives while a draft is being
+    /// typed takes nothing until C-x D gives it the keys, so a letter of that draft can never approve it.
+    pub fn request_route(&self) -> Option<Route> {
+        let folded = self.folded.as_ref()?;
+        let id = self.request_id()?;
+        if !self.composer.draft.text.is_empty() && self.armed.as_deref() != Some(id.as_str()) { return None; }
+        Some(match folded.requests.first().map(|request| &request.kind) {
+            None => Route::Fallback,
+            Some(RequestKind::Approval) => Route::Approval,
+            Some(RequestKind::Question { choices }) => Route::Question(choices.len()),
+            Some(_) => Route::Typed,
+        })
     }
     pub fn chat_config(&self) -> Option<awui_client::ChatConfig> {
         self.session.as_ref().and_then(|session| session.value.get("config")).cloned().and_then(|value| serde_json::from_value(value).ok())
@@ -719,15 +773,15 @@ impl App {
         has_models: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/models").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
         has_permission_modes: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/permissionModes").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
         has_effort: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/thinkingLevels").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
-        approval: self.status().approval,
-        choices: self.status().choices,
+        filtering: self.picker.as_ref().is_some_and(|picker| picker.filter.is_some()),
+        request: self.request_route(),
     }
     }
 
     /// Drop cached transcript rows after a direct edit to `folded` outside a fold.
     pub fn invalidate_transcript(&mut self) { *self.transcript_cache.borrow_mut() = None; }
     pub fn transcript(&self, width: usize) -> Rc<Vec<Visible>> {
-        let selected = if self.focus == Focus::Processes { self.selected_process_id() } else { None };
+        let selected = match self.focus { Focus::Turns => Some(format!("turn:{}", self.selected_turn)), _ => None };
         let links = self.links.enabled();
         let workspace = if links { self.session.as_ref().and_then(|session| session.value.pointer("/workspace/path")).and_then(serde_json::Value::as_str).unwrap_or("").to_string() } else { String::new() };
         let revision = self.folded.as_ref().map_or(0, |folded| folded.revision);
@@ -738,15 +792,15 @@ impl App {
         {
             return cached.lines.clone();
         }
-        let rows = self.build_transcript(width, selected.as_deref(), links, &workspace);
+        let rows = self.build_transcript(width, links, &workspace);
         let lines = Rc::new(rows);
         *self.transcript_cache.borrow_mut() = Some(TranscriptCache { revision, width, open: self.open.clone(), selected, icons: self.icons, links, images, workspace, lines: lines.clone() });
         lines
     }
-    fn build_transcript(&self, width: usize, selected: Option<&str>, links: bool, workspace: &str) -> Vec<Visible> {
-        let Some(folded) = &self.folded else { return vec![Visible::plain(crate::text::span("Choose a session with Tab, ↑/↓ and Enter. Or create a chat there.", crate::theme::Role::Muted))] };
-        if folded.title.is_empty() && folded.turns.is_empty() { return vec![Visible::plain(crate::text::span("What should the agent do? Type a prompt and press Enter.", crate::theme::Role::Muted))] };
-        let mut rows = crate::transcript::flat_with_images(&folded.turns, &folded.source, &self.open, width, selected, self.icons, &self.images, links);
+    fn build_transcript(&self, width: usize, links: bool, workspace: &str) -> Vec<Visible> {
+        let Some(folded) = &self.folded else { return Vec::new() };
+        let picked = (self.focus == Focus::Turns).then(|| (self.selected_turn, crate::palette::turn_keys(self)));
+        let mut rows = crate::transcript::rows(&folded.turns, &folded.source, &crate::transcript::Look { open: &self.open, width, picked, images: &self.images, links, icons: self.icons, base: &self.base, chat: self.session.as_ref().map_or("", |session| session.chat_id.as_str()) });
         if links && !workspace.is_empty() {
             for row in &mut rows {
                 for cell in &mut row.cells {
@@ -768,24 +822,22 @@ impl App {
 
     fn next_focus(&mut self) {
         self.focus = match self.focus {
-            Focus::Composer => Focus::Sessions,
-            Focus::Sessions if !self.process_ids().is_empty() => Focus::Processes,
-            Focus::Sessions => Focus::Composer,
-            Focus::Processes => Focus::Composer,
+            Focus::Composer if self.sidebar_visible => Focus::Sessions,
+            Focus::Composer | Focus::Sessions if !self.process_ids().is_empty() => Focus::Processes,
+            Focus::Composer | Focus::Sessions => Focus::Composer,
+            Focus::Processes | Focus::Turns => Focus::Composer,
         };
+        if self.focus == Focus::Processes { self.selected_process = self.latest_process().and_then(|id| self.process_ids().iter().position(|each| *each == id)).unwrap_or(0); }
         self.process_scroll();
     }
 
     fn enter(&mut self, _height: usize) {
-        if self.open_request_answer() { return; }
-        // Enter is the card's interact key: an approval's optional denial note opens here,
-        // never on the numeric y/n shortcuts, which deny immediately.
-        if self.open_denial_reason() { return; }
         match self.focus {
             Focus::Sessions => self.open_selected(),
             Focus::Processes => self.toggle_process(),
-            Focus::Composer if self.folded.as_ref().map_or(true, |f| f.requests.is_empty()) => self.send(),
-            Focus::Composer => self.toggle_process(),
+            Focus::Turns => crate::palette::turn_key(self, '\n'),
+            Focus::Composer if self.request_route() == Some(Route::Typed) => { self.open_request_answer(); }
+            Focus::Composer => self.send(),
         }
     }
 
@@ -799,7 +851,7 @@ impl App {
 
     fn open_denial_reason(&mut self) -> bool {
         let Some(request) = self.folded.as_ref().and_then(|f| f.requests.first()).cloned() else { return false };
-        if !matches!(&request.kind, awui_view::model::RequestKind::Approval) { return false }
+        if !matches!(&request.kind, RequestKind::Approval | RequestKind::Question { .. }) { return false }
         self.work_pane = Some(WorkPane::Answer(crate::request_answer::State::denying(&request)));
         true
     }
@@ -811,10 +863,7 @@ impl App {
     }
 
     fn process_scroll(&mut self) {
-        let rendered_height = crate::sidebar::row_height_before(self, self.selected) as u16;
-        let (_, _, visible) = self.viewport;
-        self.sidebar_scroll = rendered_height.saturating_add(1).saturating_sub(visible);
-        if self.selected == 0 { self.sidebar_scroll = 0; }
+        self.sidebar_scroll = crate::sidebar::scroll_for(self, self.selected, self.sidebar_scroll, self.viewport.2);
     }
 
     pub(crate) fn remember_selection(&mut self) { self.selected_session = awui_view::sidebar_nav::sidebar_key(self.rows.get(self.selected), self.selected, &self.rows); }
@@ -878,7 +927,7 @@ impl App {
 
     pub fn set_session_in_tab(&mut self, session: Session, new_tab: bool) {
         if new_tab { self.stash_tab(); }
-        self.images.request(&self.client, &crate::images::references(&session.value));
+        self.images.request(&self.client, &crate::images::references(&session.value), &self.theme);
         let snapshot = crate::tabs::snapshot(&session);
         let tab = awui_view::tabs::Tab { key: String::new(), chat_id: snapshot.chat_id.clone(), session_id: snapshot.session_id.clone(), harness_id: snapshot.harness_id, workspace_path: snapshot.workspace.path, title: snapshot.title, ..Default::default() };
         self.tabs = awui_view::tabs::place_tab(&self.tabs, &tab, new_tab, now_ms().max(0) as u64, &mut self.tab_counter);
@@ -897,7 +946,7 @@ impl App {
         self.git_rx = None;
         self.session = Some(live.session);
         crate::voice::stop_reading_for_chat(self);
-        self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)));
+        self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)), &self.theme);
         self.git = None;
         self.last_list = Instant::now().checked_sub(Duration::from_secs(4)).unwrap_or_else(Instant::now);
         self.open = std::mem::take(&mut live.open);
@@ -1019,10 +1068,10 @@ impl App {
 
     pub fn toggle_thoughts(&mut self) {
         self.thoughts_open = !self.thoughts_open;
-        let ids: Vec<String> = self.folded.as_ref().into_iter().flat_map(|folded| &folded.turns).filter_map(|turn| turn.process.as_ref()).flat_map(|process| process.steps.iter()).filter_map(|step| match step { Step::Thought { id, .. } => Some(id.clone()), _ => None }).collect();
-        if self.thoughts_open { self.open.extend(ids); } else { for id in ids { self.open.remove(&id); } }
+        let ids: Vec<String> = self.folded.as_ref().into_iter().flat_map(|folded| &folded.turns).flat_map(|turn| turn.process.iter().chain(turn.work_after.iter())).flat_map(|process| process.steps.iter()).filter_map(|step| match step { Step::Thought { id, .. } => Some(id.clone()), _ => None }).collect();
+        if self.thoughts_open { self.open.extend(ids); self.show_all_runs(); } else { for id in ids { self.open.remove(&id); } }
         self.palette = None;
-        self.notice = if self.thoughts_open { "Reasoning shown".into() } else { "Reasoning folded · C-t to show".into() };
+        self.notice = if self.thoughts_open { "Reasoning shown".into() } else { "Reasoning folded".into() };
     }
 
     /// The composer command owns its draft; sending only happens on the next Enter.
@@ -1032,16 +1081,38 @@ impl App {
     pub fn show_failed_call(&mut self) {
         self.palette = None;
         let Some((head, failed)) = self.folded.as_ref().into_iter().flat_map(|folded| &folded.turns).filter_map(|turn| turn.process.as_ref()).rev().find_map(|process| process.steps.iter().rev().find_map(|step| match step { Step::Tool(call) if call.status == awui_view::model::Status::Failed => Some((process.id.clone(), call.id.clone())), _ => None })) else { self.notice = "No call has failed in this chat".into(); return };
-        self.open.insert(head);
+        self.open.remove(&shut(&head));
         self.focus = Focus::Processes;
         self.selected_process = self.process_ids().iter().position(|id| id == &failed).unwrap_or(0);
-        self.follow = true;
     }
 
+    /// Fold every run to its summary, or show every run again. What was opened inside a run stays opened.
     pub fn toggle_work(&mut self) {
-        let ids = self.process_heads();
-        if self.work_expanded { self.open.clear(); self.work_expanded = false; self.focus = Focus::Composer; }
-        else { self.open.extend(ids); self.work_expanded = true; }
+        if self.work_expanded { self.open.extend(self.process_heads().iter().map(|id| shut(id))); } else { self.show_all_runs(); }
+        self.work_expanded = !self.work_expanded;
+        if self.focus == Focus::Processes { self.focus = Focus::Composer; }
+    }
+    pub(crate) fn show_all_runs(&mut self) { self.open.retain(|id| !id.starts_with(SHUT)); }
+
+    fn turn_count(&self) -> usize { self.folded.as_ref().map_or(0, |folded| folded.turns.len()) }
+    fn turn_of_process(&self) -> usize {
+        let id = self.process_ids().get(self.selected_process).cloned().unwrap_or_default();
+        self.folded.as_ref().and_then(|folded| folded.turns.iter().position(|turn| turn.process.iter().chain(turn.work_after.iter()).any(|process| process.id == id || process.steps.iter().any(|step| step_id(step) == Some(id.as_str()))))).unwrap_or(usize::MAX)
+    }
+    fn turn_run(&self) -> Option<String> { self.folded.as_ref()?.turns.get(self.selected_turn)?.process.iter().chain(self.folded.as_ref()?.turns.get(self.selected_turn)?.work_after.iter()).next().map(|process| process.id.clone()) }
+    /// Scroll no further than the selected turn needs: its end when it fits, its start when it does not.
+    fn reveal_turn(&mut self) {
+        let (width, height, _) = self.viewport;
+        let lines = self.transcript(width);
+        let Some(first) = lines.iter().position(|line| line.turn_index == Some(self.selected_turn)) else { return };
+        let last = lines.iter().rposition(|line| line.turn_index == Some(self.selected_turn)).unwrap_or(first);
+        self.reveal(first, last, lines.len(), height as usize);
+    }
+    fn reveal(&mut self, first: usize, last: usize, total: usize, height: usize) {
+        let top = self.visible_scroll(height, self.viewport.0) as usize;
+        let wanted = if first < top || last + 1 - first >= height { first } else if last + 2 > top + height { last + 2 - height } else { return };
+        self.follow = false;
+        self.scroll = wanted.min(total.saturating_sub(height)) as u16;
     }
 
     pub fn patch_choice(&mut self, patch: serde_json::Value, notice: &str) {
@@ -1071,8 +1142,9 @@ impl App {
             self.composer.draft.text = text;
         }
         crate::voice::stop_reading(self);
+        // A chat that could not be made leaves the draft where it was.
+        let Some(session) = &self.session else { self.composer.draft.cursor = self.composer.draft.text.len(); return };
         let text = std::mem::take(&mut self.composer.draft.text);
-        let Some(session) = &self.session else { return };
         if text.trim().is_empty() { self.notice = "Type a prompt first.".into(); return; }
         if let Some(title) = text.trim().strip_prefix("/rename ") {
             match session.rename(title.trim()) { Ok(_) => { self.composer.clear(); self.notice = "Chat renamed".into(); }, Err(error) => { self.composer.set_text(text); self.notice = format!("Could not rename: {error}"); } }
@@ -1103,7 +1175,7 @@ impl App {
     }
 
     /// Every process head is a target, including the currently streaming turn.
-    fn process_heads(&self) -> Vec<String> {
+    pub(crate) fn process_heads(&self) -> Vec<String> {
         self.folded.as_ref().map(|folded| folded.turns.iter().flat_map(|turn| turn.process.iter().chain(turn.work_after.iter())).map(|process| process.id.clone()).collect()).unwrap_or_default()
     }
 
@@ -1114,37 +1186,29 @@ impl App {
         let mut ids = Vec::new();
         for process in folded.turns.iter().flat_map(|turn| turn.process.iter().chain(turn.work_after.iter())) {
             ids.push(process.id.clone());
-            if !self.open.contains(&process.id) { continue; }
-            ids.extend(process.steps.iter().filter_map(|step| match step {
-                Step::Tool(call) if call.has_body() => Some(call.id.clone()),
-                Step::Thought { id, .. } => Some(id.clone()),
-                _ => None,
-            }));
+            if !run_open(&self.open, &process.id) { continue; }
+            ids.extend(process.steps.iter().filter(|step| !matches!(step, Step::Tool(call) if !call.has_body())).filter_map(step_id).map(str::to_string));
         }
         ids
     }
 
+    /// Toggle the selected row. Without one selected, go to the newest run first.
     fn toggle_process(&mut self) {
-        let (id, is_head) = if self.focus == Focus::Processes {
-            let ids = self.process_ids();
-            let Some(id) = ids.get(self.selected_process).cloned() else { self.focus = Focus::Composer; return };
-            let is_head = self.is_process_head(&id);
-            (id, is_head)
-        } else {
+        if self.focus != Focus::Processes {
             let Some(id) = self.latest_process() else { return };
-            (id, true)
-        };
-        let was_open = self.open.contains(&id);
-        if was_open { self.open.remove(&id); } else { self.open.insert(id.clone()); }
-        if is_head {
-            // Closing the head closes its body too; reopening cannot expose a stale selection.
-            if was_open { self.close_process(&id); } else { self.open.insert(id.clone()); }
-            self.focus = if was_open { Focus::Composer } else { Focus::Processes };
-            self.selected_process = 0;
+            self.focus = Focus::Processes;
+            self.selected_process = self.process_ids().iter().position(|each| *each == id).unwrap_or(0);
+            return;
         }
-        self.follow = true;
+        let Some(id) = self.process_ids().get(self.selected_process).cloned() else { self.focus = Focus::Composer; return };
+        self.toggle_id(&id);
+        // A folded run takes its rows out of the list; the selection stays on the run itself.
+        self.selected_process = self.process_ids().iter().position(|each| *each == id).unwrap_or(0);
     }
-
+    pub fn toggle_id(&mut self, id: &str) {
+        let key = if self.is_process_head(id) { shut(id) } else { id.to_string() };
+        if !self.open.remove(&key) { self.open.insert(key); }
+    }
 
     pub fn selected_process_id(&self) -> Option<String> { (self.focus == Focus::Processes).then(|| self.process_ids().get(self.selected_process).cloned()).flatten() }
     /// Reveal the focused call as its body opens; a one-line head does not hide it below the pane.
@@ -1152,27 +1216,24 @@ impl App {
         if self.focus != Focus::Processes { return; }
         let (width, height, _) = self.viewport;
         let lines = self.transcript(width);
-        let Some(position) = lines.iter().rposition(|line| line.process.as_deref() == self.selected_process_id().as_deref()) else { return };
-        let total = lines.len().saturating_sub(height as usize);
-        let wanted = position.saturating_sub((height as usize).saturating_sub(2));
-        self.follow = false;
-        self.scroll = wanted.min(total) as u16;
+        let selected = self.selected_process_id();
+        let Some(first) = selected.and_then(|id| lines.iter().position(|line| line.process.as_ref() == Some(&id) || line.run.as_ref() == Some(&id))) else { return };
+        self.reveal(first, first, lines.len(), height as usize);
     }
     fn is_process_head(&self, id: &str) -> bool { self.process_heads().iter().any(|head| head == id) }
 
-    /// Retain independent folds in the other turns when one process closes.
-    pub(crate) fn close_process(&mut self, id: &str) {
-        if let Some(process) = self.folded.as_ref().and_then(|folded| folded.turns.iter().filter_map(|turn| turn.process.as_ref()).find(|process| process.id == id)) {
-            for step in &process.steps {
-                match step {
-                    Step::Tool(call) => { self.open.remove(&call.id); }
-                    Step::Thought { id, .. } => { self.open.remove(id); }
-                    _ => {}
-                }
-            }
-        }
-    }
 }
+
+/// A run is drawn open unless it was folded by hand, so the folded ones are what `open` remembers.
+const SHUT: &str = "shut:";
+pub fn shut(id: &str) -> String { format!("{SHUT}{id}") }
+pub fn run_open(open: &HashSet<String>, id: &str) -> bool { !open.contains(&shut(id)) }
+pub fn step_id(step: &Step) -> Option<&str> { match step { Step::Tool(call) => Some(&call.id), Step::Thought { id, .. } => Some(id), Step::Agents { id, .. } => Some(id), _ => None } }
+
+/// How long the activity mark holds one of its two shapes.
+pub const ACTIVITY_MS: i64 = 450;
+/// The one moving mark: `*` and `+` in turn, and a still `*` with reduced motion.
+pub fn activity(reduced: bool, wall_ms: i64) -> &'static str { if !reduced && wall_ms.div_euclid(ACTIVITY_MS) % 2 == 1 { "+" } else { "*" } }
 
 pub fn now_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64 }
 
@@ -1253,16 +1314,18 @@ mod tests {
 
         // A running agent (live fold) asks for the stream cadence.
         let running = App::recorded_snapshot(serde_json::json!({"status":"running","items":[{"kind":"user","id":"u","text":"go","at":1},{"kind":"tool","id":"t","name":"read","category":"read","status":"running","args":"{}"}]}));
-        assert_eq!(running.needs_frame_at(now, wall), Some(Duration::from_millis(50)), "a running agent redraws at the stream cadence");
+        assert_eq!(running.needs_frame_at(now, 450_000 + 100), Some(Duration::from_millis(350)), "a running agent turns its one mark over every 450 ms");
+        assert_ne!(activity(false, 0), activity(false, 450), "the mark has two shapes");
+        assert_eq!(activity(true, 0), activity(true, 450), "and one with reduced motion");
 
         // A live subagent row keeps the frame moving too.
         let sub = App::recorded_snapshot(serde_json::json!({"status":"idle","items":[{"kind":"user","id":"u","text":"go","at":1},{"kind":"tool","id":"t","name":"task","category":"agent","status":"done","args":"{}","subagents":{"runs":[{"id":"r","agent":"scout","task":"look","status":"running"}]}}]}));
         assert!(sub.needs_frame_at(now, wall).is_some(), "a live subagent row moves");
 
-        // A sidebar spinner on a busy session ticks every 120 ms (Unicode + motion).
+        // Another session at work is a still mark in the sidebar.
         app.overview = serde_json::from_value(serde_json::json!({"workspaces":[{"id":"p","path":"/p","name":"P"}],"sessions":[{"id":"s","harnessId":"fake","title":"Busy","workspaceId":"p","status":"running"}]})).unwrap();
         app.rows = crate::sidebar::rows(&app);
-        assert_eq!(app.needs_frame_at(now, wall + 50), Some(Duration::from_millis((120 - (wall + 50).rem_euclid(120)) as u64)), "the spinner's next 120 ms phase");
+        assert_eq!(app.needs_frame_at(now, wall + 50), None, "the sidebar never animates");
 
         // The dictation clock ticks once a second while recording.
         app.rows.clear();
@@ -1336,8 +1399,7 @@ mod tests {
         assert!(Rc::ptr_eq(&first, &again), "the same chat at the same width reuses its rows");
         let narrower = app.transcript(40);
         assert!(!Rc::ptr_eq(&first, &narrower));
-        let process = app.latest_process().expect("process");
-        app.open.insert(process);
+        app.open.insert(shut(&app.latest_process().expect("process")));
         let opened = app.transcript(60);
         assert!(!Rc::ptr_eq(&first, &opened));
         app.folded = Some(fold(&serde_json::json!({"status":"idle","items":[{"kind":"user","id":"u","text":"changed","at":1}]})));
@@ -1385,26 +1447,31 @@ mod tests {
     }
 
     #[test]
-    fn process_open_select_then_fold_and_scrolling_stays_bounded() {
+    fn work_is_shown_until_it_is_folded_and_scrolling_stays_bounded() {
         let value = serde_json::from_str(include_str!("../../../tests/fixtures/chats/showcase.json")).unwrap();
         let mut app = App::recorded(value);
         assert!(app.selected_process_id().is_none());
+        let shown = app.transcript(64).len();
         app.action(Action::Space, 20);
-        let head = app.selected_process_id().expect("opened head");
-        assert!(head.starts_with("process-"));
+        let head = app.selected_process_id().expect("the newest run is selected");
         assert_eq!(app.focus, Focus::Processes);
-        app.action(Action::ProcessNext, 20);
-        assert!(!app.selected_process_id().unwrap().starts_with("process-"));
         app.action(Action::Enter, 20);
-        assert!(app.open.len() > 1);
-        app.action(Action::ProcessPrevious, 20);
+        assert!(!run_open(&app.open, &head));
+        assert!(app.transcript(64).len() < shown, "a folded run is its summary");
+        assert_eq!(app.selected_process_id().as_deref(), Some(head.as_str()), "folding keeps the selection");
         app.action(Action::Enter, 20);
-        assert!(app.open.is_empty(), "after closing head: {:?}", app.open);
-        assert_eq!(app.focus, Focus::Composer);
-        app.action(Action::Space, 20);
+        assert_eq!(app.transcript(64).len(), shown, "and opens again");
         app.action(Action::ProcessNext, 20);
-        app.action(Action::ProcessNext, 20);
+        let call = app.selected_process_id().unwrap();
+        assert_ne!(call, head);
         app.action(Action::Enter, 20);
+        assert!(app.open.contains(&call) && app.transcript(64).len() > shown, "a call opens its own detail");
+        app.toggle_work();
+        assert!(app.process_heads().iter().all(|id| !run_open(&app.open, id)));
+        app.toggle_work();
+        assert!(app.process_heads().iter().all(|id| run_open(&app.open, id)) && app.open.contains(&call), "what was opened inside a run stays open");
+        app.action(Action::FocusTurns, 20);
+        assert_eq!(app.focus, Focus::Turns);
         app.action(Action::Home, 20);
         assert_eq!(app.visible_scroll(3, 64), 0);
         app.action(Action::Scroll(1), 20);

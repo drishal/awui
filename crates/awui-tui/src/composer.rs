@@ -15,19 +15,25 @@ use awui_view::vim::VimKey;
 use crate::input::Action;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EditAction { History(bool), Newline, Indent(bool), Move(i32), Complete(bool), Dismiss, ToggleStyle, TakeSuggestion, DeclineSuggestion }
-
-/// The key that takes a suggested prompt, drawn after its words.
-const SUGGEST_KEY: &str = "  ⇥ Tab";
+pub enum EditAction { History(bool), Newline, Indent(bool), Move(i32), Complete(bool), Dismiss, ToggleStyle, TakeSuggestion, DeclineSuggestion,
+    /// The start or the end of the draft's logical line.
+    LineEdge(bool) }
 
 /// Which composer key owns this press; the special entries here also appear in `input::bindings` for help.
 pub fn edit_action(app: &App, key: &VimKey) -> Option<Action> {
-    if key.meta || key.ctrl && !matches!(key.name.as_str(), "j" | "ctrl+j") { return None; }
-    if app.folded.as_ref().is_some_and(|folded| !folded.requests.is_empty()) {
-        return match key.name.as_str() { "y" | "Y" => Some(Action::Approve), "n" | "N" => Some(Action::Deny), "1" => Some(Action::Approve), "2" => Some(Action::Deny), _ => None };
-    }
     let file = !app.composer.file_menu().is_empty();
     let slash = app.composer.slash_menu(false).is_some_and(|menu| !menu.is_empty());
+    if key.ctrl {
+        match key.name.as_str() {
+            "a" => return Some(Action::Composer(EditAction::LineEdge(false))),
+            "e" => return Some(Action::Composer(EditAction::LineEdge(true))),
+            "b" => return Some(Action::Left),
+            "f" => return Some(Action::Right),
+            "n" if file || slash => return Some(Action::Composer(EditAction::Move(1))),
+            _ => {}
+        }
+    }
+    if key.meta || key.ctrl && !matches!(key.name.as_str(), "j" | "ctrl+j") { return None; }
     let outdent = key.shift || key.name == "backtab";
     let suggested = !key.shift && app.suggestion().is_some();
     let action = if suggested && matches!(key.name.as_str(), "tab" | "right") {
@@ -191,135 +197,169 @@ impl Composer {
         if self.size(context).is_some_and(|size| size.near) { Role::Warn } else { Role::Muted }
     }
 }
-/// The desktop's quiet filled pills are one terminal row, with the send cell at its own right edge.
-fn chip_row(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) {
-    use ratatui::{style::Style, widgets::Paragraph};
-    let Some(session) = &app.session else { return };
-    let value = &session.value;
-    let config = value.get("config");
-    let field = |name: &str| config.and_then(|config| config.get(name)).and_then(serde_json::Value::as_str).unwrap_or("");
-    let model = config.and_then(|config| config.get("models")).and_then(serde_json::Value::as_array).into_iter().flatten().find(|model| model.get("key").and_then(serde_json::Value::as_str) == Some(field("model"))).and_then(|model| model.get("name")).and_then(serde_json::Value::as_str).unwrap_or(field("model"));
-    let model = if model.is_empty() { "model" } else { model };
-    let mode = config.and_then(|config| config.get("permissionModes")).and_then(serde_json::Value::as_array).into_iter().flatten().find(|mode| mode.get("id").and_then(serde_json::Value::as_str) == Some(field("permissionMode"))).and_then(|mode| mode.get("label")).and_then(serde_json::Value::as_str).unwrap_or(field("permissionMode"));
-    let mode = if mode.is_empty() { "mode" } else { mode };
-    let levels = config.and_then(|config| config.get("thinkingLevels")).and_then(serde_json::Value::as_array).is_some_and(|levels| !levels.is_empty());
-    let level = if levels && !field("thinkingLevel").is_empty() { field("thinkingLevel") } else { "level" };
-    let down = crate::icons::CHEVRON_DOWN.of(app.icons);
-    let mut chips = vec![format!("{} attach", crate::icons::ATTACH.of(app.icons)), format!(" {} {down}", value.get("harnessId").and_then(serde_json::Value::as_str).unwrap_or("harness")), format!(" {} {model} {down}", crate::icons::MODEL.of(app.icons)), format!(" {level} {down}"), format!(" {mode} {down}")];
-    if app.vim.style == crate::vim::KeybindStyle::Vim { chips.push(if app.vim.normal() { " NORMAL ".into() } else { " INSERT ".into() }); }
-    let context: Option<ContextUsage> = value.get("context").cloned().and_then(|value| serde_json::from_value(value).ok());
-    let context = context_mark(context.as_ref(), app.icons);
-    let working = app.status().working;
-    let send = if working { " Stop ".to_string() } else { format!(" {} ", crate::icons::SEND.of(app.icons)) };
-    let send_width = crate::text::width(&send) as u16;
-    let send_x = area.right().saturating_sub(send_width + 1);
-    let context = context.trim().to_owned();
-    let context_x = send_x.saturating_sub(crate::text::width(&context) as u16 + 2);
-    let text = app.theme.text.unwrap_or(ratatui::style::Color::Reset);
-    let fill = app.theme.surface_2.unwrap_or(ratatui::style::Color::Reset);
-    let mut x = area.x;
-    for (index, chip) in chips.into_iter().enumerate() {
-        let mut width = crate::text::width(&chip) as u16 + 3;
-        if x + width > context_x {
-            if index != 5 { continue; }
-            width = crate::text::width(chip.trim()) as u16 + 2;
-            if x + width > context_x { x = area.x; }
-            let chip = chip.trim().to_owned();
-            frame.render_widget(Paragraph::new(chip).style(Style::default().fg(text).bg(fill)), ratatui::layout::Rect::new(x, area.y, width, 1));
-            continue;
+
+/// The draft's screen rows as byte ranges. Words wrap whole, a space may hang past the edge, and every
+/// byte belongs to one row, so the caret and a click read the same table.
+fn layout(text: &str, width: usize) -> Vec<std::ops::Range<usize>> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let (mut start, mut word, mut used, mut used_word) = (0, 0, 0, 0);
+    for (at, character) in text.char_indices() {
+        if character == '\n' { rows.push(start..at); start = at + 1; word = start; used = 0; used_word = 0; continue; }
+        let wide = crate::text::width(character.encode_utf8(&mut [0; 4]));
+        if character != ' ' && used + wide > width {
+            if word > start { rows.push(start..word); start = word; used -= used_word; } else { rows.push(start..at); start = at; used = 0; }
+            word = start; used_word = 0;
         }
-        frame.render_widget(Paragraph::new(format!(" {chip} ")).style(Style::default().fg(text).bg(fill)), ratatui::layout::Rect::new(x, area.y, width - 1, 1));
-        x += width;
+        used += wide;
+        if character == ' ' { word = at + 1; used_word = used; }
     }
-    frame.render_widget(Paragraph::new(context).style(Style::default().fg(app.theme.muted.or(app.theme.text).unwrap_or(ratatui::style::Color::Reset))), ratatui::layout::Rect::new(context_x, area.y, send_x.saturating_sub(context_x), 1));
-    let send_bg = if working { app.theme.danger } else { app.theme.accent }.unwrap_or(fill);
-    let send_fg = if working || matches!(app.theme.accent, Some(ratatui::style::Color::Rgb(red,green,blue)) if u16::from(red) + u16::from(green) + u16::from(blue) > 380) { app.theme.background } else { app.theme.text }.unwrap_or(ratatui::style::Color::Reset);
-    frame.render_widget(Paragraph::new(send).style(Style::default().fg(send_fg).bg(send_bg).add_modifier(ratatui::style::Modifier::BOLD)), ratatui::layout::Rect::new(send_x, area.y, send_width, 1));
-}
-fn context_mark(context: Option<&ContextUsage>, set: crate::icons::Set) -> String { context.and_then(|context| context.percent.map(|percent| format!("{} {}%  ", crate::icons::CONTEXT.of(set), awui_view::words::js_round(percent)))).unwrap_or_default() }
-
-/// The prompt box, its completion card, and its chip row. No state changes happen here.
-pub fn draw(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) {
-    use crate::{text::{span, wrap}, view::line};
-    use ratatui::widgets::{Block, Padding, Paragraph};
-    use ratatui::style::Style;
-    let typing = app.focus == crate::input::Focus::Composer && !app.vim.normal();
-    let mode = app.vim.style == crate::vim::KeybindStyle::Vim;
-    let block_height = 4u16.min(area.height);
-    let area = ratatui::layout::Rect { y: area.bottom().saturating_sub(block_height), height: block_height, ..area };
-    let edge = if typing { app.theme.accent } else { app.theme.hairline };
-    let block = Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).border_style(Style::default().fg(edge.unwrap_or(ratatui::style::Color::Reset))).style(Style::default().bg(app.theme.surface.unwrap_or(ratatui::style::Color::Reset)));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let before = &app.composer.draft.text[..app.composer.draft.cursor.min(app.composer.draft.text.len())];
-    let after = &app.composer.draft.text[app.composer.draft.cursor.min(app.composer.draft.text.len())..];
-    let ghost = app.composer.ghost();
-    let mut cells = Vec::new();
-    // The box shows one row of text, so a long suggestion is cut and the key that takes it never is.
-    let suggestion = app.suggestion().map(|words| clip_to_width(&words.split_whitespace().collect::<Vec<_>>().join(" "), (inner.width as usize).saturating_sub(2 + SUGGEST_KEY.chars().count())));
-    if let Some(words) = &suggestion {
-        cells.push(span(words, Role::Muted));
-        cells.push(span(SUGGEST_KEY, Role::Accent));
-    } else if app.composer.draft.text.is_empty() { cells.push(span("Message the agent...", Role::Muted)); }
-    cells.push(span(before, Role::Text));
-    if typing { cells.push(span(&ghost, Role::Muted)); }
-    cells.push(span(after, Role::Text));
-    let rows = wrap(&cells, inner.width.saturating_sub(2) as usize).into_iter().map(|cells| line(&app.theme, &cells)).collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(rows).block(Block::default().padding(Padding::horizontal(1))), inner);
-    if typing {
-        let before_rows = wrap(&[span(before, Role::Text)], inner.width.saturating_sub(2) as usize);
-        let cursor_row = before_rows.len().saturating_sub(1).min(inner.height.saturating_sub(1) as usize) as u16;
-        let last = before_rows.last().map(|row| row.iter().map(|cell| crate::text::width(&cell.text)).sum::<usize>()).unwrap_or(0);
-        let x = last.min(inner.width.saturating_sub(3) as usize) as u16;
-        frame.set_cursor_position((inner.x + 1 + x, inner.y + cursor_row));
-    }
-    let context: Option<ContextUsage> = app.session.as_ref().and_then(|session| session.value.get("context").cloned()).and_then(|value| serde_json::from_value(value).ok());
-    let sizing = app.composer.size(context.as_ref()).map(|size| size.label).unwrap_or_default();
-    let hint = if mode && app.vim.normal() { crate::vim::VIM_HELP.into() } else { sizing };
-    let voice = crate::voice::status(app);
-    let words = clip_to_width(voice.as_ref().map_or(&hint, |(words, _)| words), inner.width.saturating_sub(2) as usize);
-    let chips = ratatui::layout::Rect { x: area.x + 1, width: area.width.saturating_sub(2), y: area.y + area.height.saturating_sub(2), height: 1, ..area };
-    chip_row(frame, app, chips);
-    // Draft estimates and navigation hints belong beside the input, not on the border-mounted mode.
-    if !words.is_empty() { frame.render_widget(Paragraph::new(line(&app.theme, &[span(&words, voice.map_or_else(|| app.composer.size_role(context.as_ref()), |(_, role)| role))])), ratatui::layout::Rect { y: chips.y.saturating_sub(1), height: 1, ..inner }); }
-    completion(frame, app, area);
+    rows.push(start..text.len());
+    rows
 }
 
-fn completion(frame: &mut ratatui::Frame, app: &App, composer_area: ratatui::layout::Rect) {
-    use crate::{text::{clip, span, style}, view::line};
+/// Where the caret is: its row, and its column in cells.
+fn caret_at(text: &str, rows: &[std::ops::Range<usize>], cursor: usize, width: usize) -> (usize, usize) {
+    let row = rows.iter().rposition(|row| row.start <= cursor).unwrap_or(0);
+    (row, crate::text::width(&text[rows[row].start..cursor.clamp(rows[row].start, rows[row].end)]).min(width.saturating_sub(1)))
+}
+
+/// How many text rows the draft wants. `Inset` adds the rows around them.
+pub fn rows(app: &App, width: usize) -> u16 { layout(&app.composer.draft.text, width).len().min(u16::MAX as usize) as u16 }
+
+/// The input's own rows around the draft: air above it and under it, the settings, and the half row its face ends on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Inset { pub top: u16, pub gap: u16, pub settings: u16, pub foot: u16 }
+impl Inset {
+    /// Every row an input with room for it has.
+    pub const FULL: u16 = 4;
+    /// With no room for them all, a longer draft takes the foot, then the air above it, then the air under it.
+    pub fn of(height: u16, draft: u16) -> Self {
+        let spare = if height >= 6 { Self::FULL } else { height.saturating_sub(draft) };
+        Self { foot: u16::from(spare >= 4), top: u16::from(spare >= 3), gap: u16::from(spare >= 2), settings: u16::from(height >= 2) }
+    }
+    fn rows(self) -> u16 { self.top + self.gap + self.settings + self.foot }
+}
+
+/// Harness, model, effort and permissions, each a click on its own chooser; what the draft costs at the right.
+fn settings(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect, ending: Option<&str>) {
+    use crate::picker::PickerKind;
+    use crate::text::{clip, span, width};
     use ratatui::layout::Rect;
-    use ratatui::widgets::{Block, Clear, Padding, Paragraph};
+    use ratatui::widgets::Paragraph;
+    let value = app.session.as_ref().map(|session| &session.value);
+    let config = value.and_then(|value| value.get("config"));
+    let field = |name: &str| config.and_then(|config| config.get(name)).and_then(Value::as_str).unwrap_or("");
+    let named = |list: &str, key: &str, id: &str, name: &str| config.and_then(|config| config.get(list)).and_then(Value::as_array).into_iter().flatten().find(|entry| entry.get(key).and_then(Value::as_str) == Some(id)).and_then(|entry| entry.get(name)).and_then(Value::as_str).unwrap_or(id).to_owned();
+    let context: Option<ContextUsage> = value.and_then(|value| value.get("context").cloned()).and_then(|value| serde_json::from_value(value).ok());
+    let voice = crate::voice::status(app);
+    let size = app.composer.size(context.as_ref()).map(|size| size.label);
+    let (right, role) = match (voice, ending) {
+        (Some((words, role)), _) => (words, role),
+        (None, Some(words)) => (words.to_owned(), Role::Muted),
+        (None, None) => (size.unwrap_or_default(), app.composer.size_role(context.as_ref())),
+    };
+    let total = area.width as usize;
+    let right = clip(&right, total);
+    let room = total.saturating_sub(width(&right) + 2);
+    let levels = config.and_then(|config| config.get("thinkingLevels")).and_then(Value::as_array).is_some_and(|levels| !levels.is_empty());
+    let harness = value.and_then(|value| value.get("harnessId")).and_then(Value::as_str).map(|id| app.harness_name(id)).unwrap_or_default();
+    let mut pieces = vec![(harness, None), (named("models", "key", field("model"), "name"), Some(PickerKind::Model)), (if levels { field("thinkingLevel").to_owned() } else { String::new() }, Some(PickerKind::Effort)), (named("permissionModes", "id", field("permissionMode"), "label"), Some(PickerKind::Permission))];
+    // A narrow input keeps the model and the permission mode whole longest.
+    let wide = |pieces: &[(String, Option<PickerKind>)]| pieces.iter().filter(|(words, _)| !words.is_empty()).map(|(words, _)| width(words) + 3).sum::<usize>().saturating_sub(3);
+    if wide(&pieces) > room { pieces[2].0.clear(); }
+    if wide(&pieces) > room { pieces[0].0.clear(); }
+    if wide(&pieces) > room { let over = wide(&pieces) - room; let keep = width(&pieces[1].0).saturating_sub(over).max(6); pieces[1].0 = clip(&pieces[1].0, keep); }
+    let mut x = area.x;
+    let end = area.x + room as u16;
+    for (at, (words, kind)) in pieces.into_iter().filter(|(words, _)| !words.is_empty()).enumerate() {
+        if at > 0 { frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(" · ", Role::Muted)])), Rect::new(x, area.y, 3, 1).intersection(area)); x += 3; }
+        if x >= end { break; }
+        let rect = Rect::new(x, area.y, (width(&words) as u16).min(end - x), 1);
+        frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&words, if kind == Some(PickerKind::Model) { Role::Text } else { Role::Muted })])), rect);
+        if let Some(kind) = kind { app.hits.borrow_mut().push((rect, Action::OpenPicker(kind))); }
+        x += rect.width;
+    }
+    let from = area.right().saturating_sub(width(&right) as u16).max(area.x);
+    frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&right, role)])), Rect::new(from, area.y, area.right() - from, 1));
+}
+
+pub fn draw(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) { input(frame, app, area, None); }
+
+/// The input: a flat face with one accent stroke, the draft, and its settings on the last row.
+/// `ending` replaces the settings row's right-hand words (the start screen's `Enter start`).
+pub fn input(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect, ending: Option<&str>) {
+    use crate::text::span;
+    use ratatui::layout::Rect;
+    use ratatui::widgets::Paragraph;
+    if area.is_empty() { return; }
+    let normal = app.vim.style == crate::vim::KeybindStyle::Vim && app.vim.normal();
+    let focused = app.focus == crate::input::Focus::Composer && !app.find.as_ref().is_some_and(|find| find.editing);
+    let typing = focused && !normal;
+    let inset = Inset::of(area.height, rows(app, crate::frame::text(area).width as usize));
+    let foot = area.bottom() - inset.foot;
+    crate::frame::card(frame, &app.theme, area, inset.foot, if typing { ["┃", "╹"] } else { ["│", "╵"] }, if focused { Role::Accent } else { Role::Muted });
+    let text = crate::frame::text(area);
+    if text.is_empty() { return; }
+    let body = Rect { y: area.y + inset.top, height: area.height - inset.rows(), ..text };
+    let draft = &app.composer.draft;
+    let cursor = draft.cursor.min(draft.text.len());
+    let table = layout(&draft.text, body.width as usize);
+    let (row, column) = caret_at(&draft.text, &table, cursor, body.width as usize);
+    let top = (row + 1).saturating_sub(body.height as usize);
+    app.hits.borrow_mut().push((area, Action::Caret(draft.text.len())));
+    for (at, range) in table.iter().enumerate().skip(top).take(body.height as usize) {
+        let y = body.y + (at - top) as u16;
+        let words = &draft.text[range.clone()];
+        let mut cells = vec![span(words, Role::Text)];
+        if typing && range.end == draft.text.len() && cursor == draft.text.len() { cells.push(span(&app.composer.ghost(), Role::Muted)); }
+        frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &cells)), Rect { y, height: 1, ..body });
+        // One target per character, so a click lands the caret between the two it was nearest.
+        let mut x = body.x;
+        for (at, character) in words.char_indices() {
+            let wide = crate::text::width(character.encode_utf8(&mut [0; 4])) as u16;
+            if x + wide > body.right() { break; }
+            if wide > 0 { app.hits.borrow_mut().push((Rect::new(x, y, wide, 1), Action::Caret(range.start + at))); }
+            x += wide;
+        }
+        app.hits.borrow_mut().push((Rect::new(x, y, body.right().saturating_sub(x), 1), Action::Caret(range.end)));
+    }
+    if draft.text.is_empty() {
+        let suggestion = app.suggestion().map(|words| words.split_whitespace().collect::<Vec<_>>().join(" "));
+        let harness = app.session.as_ref().and_then(|session| session.value.get("harnessId")).and_then(Value::as_str).map(|id| app.harness_name(id));
+        let cells = match (&suggestion, harness) {
+            (Some(words), _) => crate::sheet::split(vec![span(words, Role::Muted)], "Tab use it", Role::Accent, body.width as usize),
+            (None, None) => vec![span("Start a chat…", Role::Muted)],
+            (None, Some(_)) if app.status().working => vec![span("Send a follow-up…", Role::Muted)],
+            (None, Some(harness)) => vec![span(&format!("Message {harness}…   / for commands, @ for files"), Role::Muted)],
+        };
+        frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &cells)), Rect { height: 1, ..body });
+    }
+    if typing && !app.overlay() { frame.set_cursor_position((body.x + column as u16, body.y + (row - top) as u16)); }
+    if inset.settings > 0 { settings(frame, app, Rect { y: foot - 1, height: 1, ..text }, ending); }
+    if !app.overlay() { completion(frame, app, area); }
+}
+
+/// The files or commands the word at the caret could become, directly above the input.
+fn completion(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) {
+    use crate::sheet::{Item, Place, Row, Sheet};
     let files = app.composer.file_menu();
     let slash = app.composer.slash_menu(false).unwrap_or_default();
     if files.is_empty() && slash.is_empty() { return; }
-    let block = Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).title(if files.is_empty() { "Commands · Tab complete · Esc close" } else { "Project files · ↑/↓ choose · Tab or Enter insert" }).border_style(style(&app.theme, Role::Muted, false));
-    let height = (files.len().max(slash.len()) as u16 + 3).min(app.viewport.1.saturating_sub(1)).max(3);
-    let area = Rect { x: composer_area.x, y: composer_area.y.saturating_sub(height), width: composer_area.width, height };
-    let inner = block.inner(area);
-    frame.render_widget(Clear, area);
-    frame.render_widget(block, area);
-    let mut rows = Vec::new();
-    if !files.is_empty() {
-        for (index, file) in files.iter().enumerate() {
-            let selected = index == app.composer.files.selected;
-            let folder = file.rfind('/').map(|at| &file[..at + 1]).unwrap_or("");
-            let name = &file[folder.len()..];
-            rows.push(line(&app.theme, &[span(if selected { "› " } else { "  " }, if selected { Role::Accent } else { Role::Muted }), span("@", Role::Muted), span(folder, Role::Muted), span(name, if selected { Role::Accent } else { Role::Text })]));
-        }
+    let item = |(index, (label, right)): (usize, (String, String))| Row::Item(Item { index, label, right, ..Default::default() });
+    let (title, selected, rows): (_, _, Vec<Row>) = if !files.is_empty() {
+        ("Project files", app.composer.files.selected, files.iter().map(|file| (file.clone(), String::new())).enumerate().map(item).collect())
     } else {
-        for (index, command) in slash.iter().enumerate() {
-            let selected = index == app.composer.command_selected;
+        ("Commands", app.composer.command_selected.min(slash.len() - 1), slash.iter().map(|command| {
             let name = format!("/{}", command.name);
-            let detail = command.description.as_deref().unwrap_or("");
-            let hint = command.hint.as_deref().unwrap_or("");
-            let text = format!("{} {name: <18} {hint} {detail}", if selected { "›" } else { " " });
-            rows.push(line(&app.theme, &[span(&clip(&text, inner.width.saturating_sub(2) as usize), if selected { Role::Accent } else { Role::Text })]));
-        }
-    }
-    frame.render_widget(Paragraph::new(rows).block(Block::default().padding(Padding::horizontal(1))), inner);
+            let words = command.description.as_deref().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+            (format!("{name}{}{words}", " ".repeat(14usize.saturating_sub(name.len()).max(2))), command.hint.clone().unwrap_or_default())
+        }).enumerate().map(item).collect())
+    };
+    let most = if frame.area().height <= 24 { 4 } else { 6 };
+    let face = crate::frame::face(area);
+    crate::sheet::draw(frame, app, &Sheet { title: title.into(), right: "Tab insert   Esc dismiss".into(), rows, selected: Some(selected), ..Default::default() }, Place::Above(ratatui::layout::Rect { x: face.x - 1, width: face.width + 1, ..face }, most));
 }
-
-fn clip_to_width(text: &str, width: usize) -> String { crate::text::clip(text, width) }
 
 #[cfg(test)]
 mod tests {
@@ -381,15 +421,15 @@ mod tests {
         let suggest = |app: &mut App, words: &str| app.session.as_mut().expect("a chat").value["suggestion"] = words.into();
         let mut terminal = Terminal::new(TestBackend::new(100, 35)).expect("test terminal");
         let mut shown = |app: &mut App| { terminal.draw(|frame| crate::view::draw(frame, app)).expect("draw"); screen(&terminal) };
-        assert!(shown(&mut app).contains("Message the agent..."));
+        assert!(shown(&mut app).contains("Message fake…"));
         suggest(&mut app, &format!("run the tests {}", "again ".repeat(40)));
         let text = shown(&mut app);
-        assert!(text.contains("run the tests") && text.contains("⇥ Tab"), "a long one is cut, its key is not: {text}");
-        assert!(!text.contains("Message the agent..."), "{text}");
+        assert!(text.contains("run the tests") && text.contains("Tab use it"), "a long one is cut, its key is not: {text}");
+        assert!(!text.contains("Message fake…"), "{text}");
 
         suggest(&mut app, "run the tests");
         press(&mut app, &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(shown(&mut app).contains("Message the agent..."), "Escape puts it away");
+        assert!(shown(&mut app).contains("Message fake…"), "Escape puts it away");
         press(&mut app, &KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         assert!(app.draft().text.is_empty(), "and Tab is Tab again");
         app.focus = crate::input::Focus::Composer;
@@ -485,31 +525,48 @@ mod tests {
     }
 
     #[test]
-    fn desktop_composer_draws_chips_context_and_send_inside_a_compact_card() {
+    fn the_settings_row_names_what_a_prompt_runs_with_and_each_piece_opens_its_chooser() {
         let mut app = crate::shot::app(crate::shot::Scene::Showcase, false).expect("fixture");
         crate::shot::prepare(&mut app, 160, 48).expect("prepare");
-        let terminal = crate::shot::draw(&mut app, 160, 48).expect("draw");
-        let text = screen(&terminal);
-        let chips = text.lines().find(|row| row.contains("attach")).expect("chip row");
-        assert!(chips.contains("fake") && chips.contains("Echo") && chips.contains("high") && chips.contains("Build"), "{chips}");
-        let down = crate::icons::CHEVRON_DOWN.of(app.icons);
-        assert!(chips.contains(down), "chevron {down} in {chips}");
-        let ring = crate::icons::CONTEXT.of(app.icons);
-        let arrow = crate::icons::SEND.of(app.icons);
-        assert!(chips.contains(ring) && chips.contains("33%"), "{chips}");
-        let composer_y = text.lines().position(|row| row.contains("attach")).expect("chips row") as u16;
-        let row = chips;
-        assert!(row.contains(ring) && row.contains("33%") && row.contains("Build"), "{text}");
-        let (x, y) = (composer_y..terminal.backend().buffer().area.height).flat_map(|y| (0..terminal.backend().buffer().area.width).map(move |x| (x, y))).find(|&(x, y)| terminal.backend().buffer().cell((x, y)).is_some_and(|cell| cell.symbol() == arrow.to_string())).expect("send arrow cell");
-        let cell = terminal.backend().buffer().cell((x, y)).expect("send cell");
-        assert_eq!(cell.style().bg, app.theme.accent);
-        assert_eq!(cell.symbol(), crate::icons::SEND.of(app.icons).to_string());
-        assert!(!text.contains("Message the agent…"), "the browser placeholder uses three dots");
-        app.session.as_mut().expect("session").value["status"] = serde_json::json!("running");
-        app.session.as_mut().expect("session").value["items"] = serde_json::json!([{"kind":"user","id":"u","text":"working"}]);
-        app.recompute(true);
-        let terminal = crate::shot::draw(&mut app, 160, 48).expect("running frame");
-        assert!(screen(&terminal).contains("Stop"), "{}", screen(&terminal));
+        let text = screen(&crate::shot::draw(&mut app, 160, 48).expect("draw"));
+        assert!(text.lines().any(|row| row.contains("Echo · high · Build")), "{text}");
+        for kind in [crate::picker::PickerKind::Model, crate::picker::PickerKind::Effort, crate::picker::PickerKind::Permission] { assert!(app.hits.borrow().iter().any(|(_, action)| *action == Action::OpenPicker(kind)), "{kind:?}"); }
+        let narrow = screen(&crate::shot::draw(&mut app, 36, 24).expect("draw"));
+        assert!(narrow.lines().any(|row| row.contains("Echo") && !row.contains("high")), "{narrow}");
+    }
+
+    #[test]
+    fn the_input_has_air_on_every_side_and_the_footer_keeps_its_edges() {
+        let mut app = crate::shot::app(crate::shot::Scene::Showcase, false).expect("fixture");
+        app.composer.clear();
+        app.focus = crate::input::Focus::Composer;
+        crate::shot::prepare(&mut app, 160, 48).expect("prepare");
+        let text = screen(&crate::shot::draw(&mut app, 160, 48).expect("draw"));
+        let rows = text.lines().map(|row| row.chars().collect::<Vec<_>>()).collect::<Vec<_>>();
+        let stroke = rows[42].iter().position(|cell| *cell == '┃').expect("stroke");
+        let at = |y: usize| rows[y][stroke..].iter().collect::<String>().trim_end().to_owned();
+        assert_eq!(at(41), "", "a row of air above the input");
+        assert_eq!(at(42), "┃");
+        assert!(at(43).starts_with("┃ Message"), "{text}");
+        assert_eq!(at(44), "┃");
+        assert!(at(45).starts_with("┃ ") && at(45).contains("Echo"), "{text}");
+        assert!(at(46).starts_with("╹▀▀") && !rows[47][stroke].is_whitespace(), "{text}");
+        let end = rows[46].iter().rposition(|cell| *cell == '▀').expect("foot");
+        assert!(!rows[47][end].is_whitespace() && rows[47][end + 1..].iter().all(|cell| cell.is_whitespace()) && at(47).contains("33% context"), "{text}");
+        assert_eq!(Inset::of(3, 2), Inset { settings: 1, ..Default::default() }, "a short input keeps the draft's rows");
+        assert_eq!(Inset::of(3, 1), Inset { settings: 1, gap: 1, ..Default::default() });
+    }
+
+    #[test]
+    fn the_draft_wraps_whole_words_and_the_caret_follows_its_byte() {
+        let text = "one two three\n\nabcdefghij x";
+        let rows = layout(text, 8);
+        assert_eq!(rows.iter().map(|row| &text[row.clone()]).collect::<Vec<_>>(), ["one two ", "three", "", "abcdefgh", "ij x"]);
+        assert_eq!(caret_at(text, &rows, 8, 8), (1, 0));
+        assert_eq!(caret_at(text, &rows, 7, 8), (0, 7));
+        assert_eq!(caret_at(text, &rows, text.len(), 8), (4, 4));
+        assert_eq!(layout("", 8), vec![0..0]);
+        assert_eq!(caret_at("a\n", &layout("a\n", 8), 2, 8), (1, 0), "a new empty line takes the caret");
     }
 
     #[test]

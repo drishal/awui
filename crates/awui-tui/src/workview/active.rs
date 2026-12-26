@@ -4,7 +4,7 @@
 //! second native harness writer, no live SSE of its own. Targets name what a row opens;
 //! nothing here starts a run, answers a request or changes a review.
 use crate::app::{App, PaneKey, WorkView};
-use crate::text::{bold, clip, span};
+use crate::text::span;
 use crate::theme::Role;
 use awui_view::work::{self, StatusTone, WorkRow, WorkSection, WorkTarget};
 
@@ -19,8 +19,6 @@ pub struct State {
     snapshot: Vec<WorkSection>,
     /// The cursor over every drawn row, flat.
     cursor: usize,
-    /// The rows the last `view` produced, so keys route without a second fold.
-    drawn: Vec<WorkRow>,
     error: String,
 }
 
@@ -69,7 +67,7 @@ impl State {
     }
 
     fn total_rows(&self) -> usize {
-        self.sections().iter().map(|section| section.rows.len()).sum()
+        self.sections().iter().map(|section| section.rows.len().min(MAX_ROWS)).sum()
     }
 
     fn move_cursor(&mut self, by: i32) {
@@ -78,13 +76,24 @@ impl State {
         self.cursor = (self.cursor as i64 + i64::from(by)).clamp(0, total.saturating_sub(1) as i64) as usize;
     }
 
-    /// What the cursor's row opens. The integrator turns the target into a pane or a
-    /// notice; this module grants no action itself.
-    pub fn selected(&self) -> Option<&WorkRow> { self.drawn.get(self.cursor) }
+    fn selected(&self) -> Option<&WorkRow> { self.sections().into_iter().flat_map(|section| section.rows.iter().take(MAX_ROWS)).nth(self.cursor) }
 
-    /// The section the cursor's row sits in, for a footer word.
-    fn section_of(&self, row: &WorkRow) -> Option<&WorkSection> {
-        self.sections().into_iter().find(|section| section.rows.iter().any(|entry| entry.id == row.id))
+    /// Open what the selected row names, or say where it is worked on.
+    fn activate(self, app: &mut App) -> Option<Self> {
+        let Some(target) = self.selected().map(|row| row.target.clone()) else { return Some(self) };
+        let here = app.session.as_ref().map(|session| session.chat_id.clone()).unwrap_or_default();
+        match target {
+            // A run, a job or a question is in this chat, behind the page.
+            WorkTarget::Chat(id) if id == here => None,
+            WorkTarget::Chat(id) => match awui_view::session::Session::open(&app.base, &id) {
+                Ok(session) => { app.set_session_in_tab(session, false); None }
+                Err(error) => { app.notice = format!("Could not open that chat: {error}"); Some(self) }
+            },
+            WorkTarget::Task(_) => { app.notice = "This worker has no chat of its own yet.".into(); Some(self) }
+            WorkTarget::SideChat(_) => { app.notice = "Side chats open from the web or the desktop app.".into(); Some(self) }
+            WorkTarget::Race(_) => { app.notice = "Comparisons open from the web or the desktop app.".into(); Some(self) }
+            WorkTarget::Review(_) => { app.notice = "Review threads are in Review changes.".into(); Some(self) }
+        }
     }
 }
 
@@ -159,6 +168,8 @@ pub fn handle(mut state: State, app: &mut App, key: PaneKey) -> Option<State> {
         PaneKey::NextPage(by) => { state.move_cursor(by * 6); Some(state) }
         PaneKey::Character('j') => { state.move_cursor(1); Some(state) }
         PaneKey::Character('k') => { state.move_cursor(-1); Some(state) }
+        PaneKey::Activate => state.activate(app),
+        PaneKey::Pick(at) => { state.cursor = at; Some(state) }
         PaneKey::Character('r') => { state.refresh(app); Some(state) }
         _ => Some(state),
     }
@@ -174,38 +185,21 @@ fn tone_role(tone: StatusTone) -> Role {
     }
 }
 
-pub fn view(state: &State, app: &App) -> WorkView {
-    let mut out = Vec::new();
-    let mut drawn = Vec::new();
+pub fn view(state: &State) -> WorkView {
+    let mut page = WorkView::new("Active work").keys("↑↓ move   Enter open   r refresh   Esc back");
     let sections = state.sections();
-    let total_attention = sections.iter().any(|section| section.attention);
-    if sections.is_empty() {
-        out.push(crate::view::line(&app.theme, &[span(if state.error.is_empty() { "Nothing is running in this chat".into() } else { &state.error }, Role::Muted)]));
-    }
+    if sections.is_empty() { page.say(if state.error.is_empty() { "Nothing is running in this chat." } else { &state.error }, Role::Muted); page.keys = "r refresh   Esc back".into(); }
+    let mut index = 0;
     for section in sections {
-        out.push(crate::view::line(&app.theme, &[bold(
-            &format!("{} · {}{}", section.label, section.count, if section.attention { " · needs you" } else { "" }),
-            if section.attention { Role::Warn } else { Role::Accent })]));
+        page.head(section.label).right = Some((section.count.to_string(), if section.attention { Role::Warn } else { Role::Muted }));
         for row in section.rows.iter().take(MAX_ROWS) {
-            let selected = drawn.len() == state.cursor;
-            out.push(crate::view::line(&app.theme, &[
-                span(if selected { "▌" } else { " " }, Role::Accent),
-                span(&clip(&row.title, 44), Role::Text),
-                span(&format!("  {}", row.meta), Role::Muted),
-                span(&format!("  · {}", row.readout.word), tone_role(row.readout.tone)),
-            ]));
-            drawn.push(row.clone());
+            if index == state.cursor { page.focus = Some(page.rows.len()); }
+            let line = page.push(vec![span(&row.title, Role::Text), span(&format!("  {}", row.meta), Role::Muted)]);
+            line.right = Some((row.readout.word.into(), tone_role(row.readout.tone)));
+            line.pick = Some(index);
+            index += 1;
         }
+        if section.count > section.rows.len().min(MAX_ROWS) { page.push(vec![span(&format!("{} more", section.count - section.rows.len().min(MAX_ROWS)), Role::Muted)]); }
     }
-    let footer = match state.drawn.get(state.cursor).map(|row| (row, state.section_of(row))) {
-        Some((row, _)) => match &row.target {
-            WorkTarget::Task(id) => format!("Task {id} · j/k move · r refresh · Esc close"),
-            WorkTarget::Chat(id) => format!("Opens chat {id} · j/k move · r refresh · Esc close"),
-            WorkTarget::SideChat(id) => format!("Side chat {id} · j/k move · r refresh · Esc close"),
-            WorkTarget::Race(id) => format!("Comparison {id} · j/k move · r refresh · Esc close"),
-            WorkTarget::Review(id) => format!("Review thread {id} · j/k move · r refresh · Esc close"),
-        },
-        None => format!("{} · r refresh · Esc close", if total_attention { "work needs you" } else { "no active work" }),
-    };
-    WorkView { title: "Active work".into(), rows: out, footer: clip(&footer, 120) }
+    page
 }

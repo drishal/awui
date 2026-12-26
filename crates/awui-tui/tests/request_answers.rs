@@ -157,19 +157,7 @@ fn submit_control(mut state: State, app: &mut App) -> State {
     state
 }
 
-fn rows(state: &State, app: &App) -> String {
-    view(state, app)
-        .rows
-        .iter()
-        .map(|row| {
-            row.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
+fn rows(state: &State, _app: &App) -> String { view(state).text() }
 
 #[test]
 fn text_input_and_secret_input_post_exactly_one_input_answer() {
