@@ -113,7 +113,8 @@ fn candidate(key: &str, value: Value, evidence: Option<&str>) -> ToolCandidate {
 fn num_candidate(key: &str, n: f64, line: Option<&str>) -> ToolCandidate { candidate(key, serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number), line) }
 fn finish(facts: ToolFacts, candidates: Vec<ToolCandidate>) -> ToolFacts { ToolFacts { candidates: (!candidates.is_empty()).then_some(candidates), ..facts } }
 
-fn strip_ansi(text: &str) -> String {
+pub(crate) fn strip_ansi(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\u{1b}') { return text.into(); }
     let bytes = text.as_bytes();
     let mut out = String::new();
     let mut at = 0;
@@ -128,7 +129,7 @@ fn strip_ansi(text: &str) -> String {
             at += c.len_utf8();
         }
     }
-    out
+    out.into()
 }
 
 fn js_tests(lines: &[&str]) -> Option<ToolFacts> {
@@ -394,7 +395,7 @@ fn compiler(lines: &[&str]) -> Option<ToolFacts> {
     Some(finish(ToolFacts { kind: Some("build".into()), facts, error: first, failed: (e > 0.0).then_some(true), ..none() }, found))
 }
 fn compiler_error(line: &str) -> Option<(String, f64, String, String)> {
-    if line.is_empty() || line.starts_with(char::is_whitespace) { return None; }
+    if line.is_empty() || line.starts_with(char::is_whitespace) || !line.contains(" error ") { return None; }
     for (marker, close) in [("): error ", '('), (": error ", ':')] {
         if let Some(at) = line.find(marker) {
             if close != '(' { continue; }
@@ -641,11 +642,13 @@ pub fn tool_facts(item: &ToolItem) -> ToolFacts {
     let all = text.split('\n').collect::<Vec<_>>();
     let lines = all.iter().take(MAX_LINES).copied().collect::<Vec<_>>();
     let seen = if item.truncated { lines.iter().take(100).chain(all.iter().rev().take(200).rev()).copied().collect::<Vec<_>>() } else { lines.clone() };
+    // Most outputs name no error and no package, and one look at the whole text says so for all its lines.
+    let says = |words: &[&str]| words.iter().any(|word| text.contains(word));
     let args = tool_args(&item.args);
     let command = args.get("command").or_else(|| args.get("cmd")).map(|value| js_string(value)).unwrap_or_default();
     if matches!(item.category.as_str(), "command" | "other" | "search") {
         if item.category != "search" {
-            if let Some(found) = js_tests(&seen).or_else(|| playwright(&seen)).or_else(|| pytest(&seen)).or_else(|| cargo_or_go(&seen)).or_else(|| compiler(&seen)).or_else(|| git(&seen, &command)).or_else(|| gh_pr(&seen, &command)).or_else(|| install(&seen)) { return found; }
+            if let Some(found) = js_tests(&seen).or_else(|| playwright(&seen)).or_else(|| pytest(&seen)).or_else(|| cargo_or_go(&seen)).or_else(|| says(&["error", " problem"]).then(|| compiler(&seen)).flatten()).or_else(|| git(&seen, &command)).or_else(|| gh_pr(&seen, &command)).or_else(|| says(&["ackage", "Successfully installed ", "up to date, "]).then(|| install(&seen)).flatten()) { return found; }
             if item.status == "error" && let Some(found) = npm_error(&seen) { return found; }
         }
         if !item.truncated && let Some(found) = grep_hits(&lines).or_else(|| json_facts(&text)) {

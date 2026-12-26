@@ -24,6 +24,7 @@ pub(crate) struct SideState {
     pub recording_title: String,
     pub turns: Vec<awui_view::model::Turn>,
     pub source: Vec<awui_view::turns::Turn>,
+    items: Vec<awui_view::turns::ChatItem>,
     pub requests: Vec<Request>,
     pub working: bool,
     /// Disclosure keys owned by this pane, never `State.open`.
@@ -45,9 +46,20 @@ impl SideState {
         self.requests = folded.requests;
         self.working = folded.working;
     }
+    /// Show a chat a worker opened and folded.
+    pub fn adopt(&mut self, (session, page): crate::chat_page::Opened) {
+        self.session = Some(session);
+        let kept = page.into_kept();
+        (self.turns, self.source, self.items) = (kept.turns, kept.source, kept.items);
+        self.fold();
+    }
+    /// Read what changed since the last fold, as the main chat does.
     pub fn fold(&mut self) {
-        let Some(session) = self.session.as_ref() else { return };
-        let folded = awui_view::fold::fold(&session.value);
+        let Some(session) = self.session.as_mut() else { return };
+        let from = session.take_changed();
+        let kept = awui_view::fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut self.source), items: std::mem::take(&mut self.items) };
+        let folded = awui_view::fold::refold(kept, &session.value, from);
+        self.items = folded.items;
         self.recording_title.clear();
         self.turns = folded.turns;
         self.source = folded.source;
@@ -90,7 +102,7 @@ fn open_session(s: &mut State, session: &awui_view::session_groups::ProjectSessi
             Some(id) => session::Session::open(&base, id),
             None => session::Session::resume(&base, &session.harness_id, &session.workspace_id, &session.id),
         };
-        let _ = out.send(crate::r2::Reply::Open { destination: crate::r2::Destination::Side, serial: expected, source: String::new(), session: result });
+        let _ = out.send(crate::r2::Reply::Open { destination: crate::r2::Destination::Side, serial: expected, source: String::new(), session: crate::chat_page::opened(result) });
     });
 }
 

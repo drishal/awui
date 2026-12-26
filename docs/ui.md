@@ -760,8 +760,8 @@ Nothing that waits on the server or folds a record runs on the window's thread. 
 highlight at once; `State::open_off_thread` then opens the chat and folds it on a worker, under the loading screen
 (`splash_ui.rs`) once the wait passes 150 ms. An open that fails goes back to the tab before it. `chat_page.rs` keeps the folded
 page of the last eight open tabs, so switching back folds only what arrived since. Every chat is drawn in the one `transcript`
-scroller, so a switch always places it: at the saved line, or at the end for a chat that was following it. Two opens still wait
-on the window's thread: a new chat's first prompt and a chat continued from another computer.
+scroller, so a switch always places it: at the saved line, or at the end for a chat that was following it. A new
+chat's first prompt, a chat continued from another computer and a chat beside the main one open the same way.
 
 ## 3b. Rune's motion against the web's
 

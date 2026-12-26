@@ -18,7 +18,17 @@ pub(crate) struct ChatPage {
     drawn: Vec<Turn>,
 }
 
+/// A chat a worker opened, with its page.
+pub(crate) type Opened = (Session, ChatPage);
+
+/// Fold a chat on the worker that opened it, so the window's thread only has to show it.
+pub(crate) fn opened(session: Result<Session, String>) -> Result<Opened, String> {
+    session.map(|mut session| { let page = ChatPage::of(&mut session); (session, page) })
+}
+
 impl ChatPage {
+    pub(crate) fn into_kept(self) -> fold::Kept { self.kept }
+
     pub(crate) fn is_of(&self, chat_id: Option<&str>) -> bool { chat_id == Some(self.chat_id.as_str()) }
 
     /// Fold a chat just opened, away from the window's own thread.

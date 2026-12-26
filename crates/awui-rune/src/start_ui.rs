@@ -894,7 +894,27 @@ impl Default for StartState {
 pub(crate) enum StartReply {
     Bootstrap(Result<(Vec<awui_client::HarnessStatus>, Option<awui_client::Workspace>, std::collections::BTreeMap<String, awui_view::model_prefs::ModelPrefs>), String>),
     Catalog { seq: u64, result: Result<(awui_client::ModelCatalog, Option<awui_client::Workspace>), String> },
-    Created { base: String, result: Result<(String, Option<serde_json::Value>), (Option<serde_json::Value>, String)> },
+    Created { base: String, result: Result<Started, String> },
+}
+
+/// A chat the start screen made, opened by the worker that made it. `refused`: its first message was turned down.
+pub(crate) struct Started { chat: String, opened: Result<crate::chat_page::Opened, String>, refused: Option<String> }
+
+impl Started {
+    pub(crate) fn open(base: &str, chat: &str, snapshot: Option<&serde_json::Value>, refused: Option<String>) -> Started {
+        let opened = if chat.is_empty() { Err(String::new()) } else {
+            crate::chat_page::opened(match snapshot.filter(|value| value.get("computer").is_some()) {
+                Some(snapshot) => crate::session::Session::from_remote(base, chat, snapshot.clone()),
+                None => crate::session::Session::open(base, chat),
+            })
+        };
+        Started { chat: chat.to_string(), opened, refused }
+    }
+    /// A create that failed: with the chat it left behind, when there is one.
+    fn refused(base: &str, error: awui_client::StartChatError) -> Result<Started, String> {
+        let Some(left) = serde_json::to_value(error.chat).ok().filter(|value| !value.is_null()) else { return Err(error.error.to_string()) };
+        Ok(Started::open(base, left.get("chatId").and_then(serde_json::Value::as_str).unwrap_or_default(), left.get("snapshot"), Some(error.error.to_string())))
+    }
 }
 
 impl State {
@@ -1041,55 +1061,42 @@ impl State {
                 if self.session.is_some() { return false; }
                 self.opening = None;
                 match result {
-                    Ok((chat, snapshot)) => {
-                        if chat.is_empty() {
-                            self.start.remote_attempt = None;
-                            self.start.error = Some("The computer did not name its chat".into());
-                            return true;
-                        }
+                    Ok(started) if started.chat.is_empty() => {
+                        self.start.remote_attempt = None;
+                        self.start.error = Some(started.refused.map_or_else(|| "The computer did not name its chat".into(), |error| format!("The chat was created, but could not be opened: {error}")));
+                    }
+                    Ok(started) => {
                         // The first send went through: drop the staged images so they don't re-attach on retry.
-                        crate::composer_send::clear_after_send(&mut self.composer);
-                        self.open_started_chat(&base, &chat, snapshot.as_ref(), None);
+                        if started.refused.is_none() { crate::composer_send::clear_after_send(&mut self.composer); }
+                        self.show_started_chat(&base, started);
                     }
-                    Err((Some(opened), error)) => {
-                        let draft = self.start.pending.clone().unwrap_or_default();
-                        let Some(chat) = opened.get("chatId").and_then(serde_json::Value::as_str) else {
-                            self.start.remote_attempt = None;
-                            self.start.error = Some(format!("The chat was created, but could not be opened: {error}"));
-                            return true;
-                        };
-                        let chat = chat.to_string();
-                        self.open_started_chat(&base, &chat, opened.get("snapshot"), Some((draft, error)));
-                    }
-                    Err((None, error)) => { self.start.error = Some(error); }
+                    Err(error) => { self.start.error = Some(error); }
                 }
             }
         }
         true
     }
-    /// Open the id the server returned, even when its first message was refused. The error is
+    /// Show the id the server returned, even when its first message was refused. The error is
     /// attached to the new chat and its draft restored, so Retry never creates a second session.
-    fn open_started_chat(&mut self, base: &str, chat: &str, snapshot: Option<&serde_json::Value>, failed: Option<(String, String)>) {
+    fn show_started_chat(&mut self, base: &str, Started { chat, opened, refused }: Started) {
         self.picker = None;
         self.remote = crate::remote_ui::RemoteLink::default();
         self.start.remote_attempt = None;
-        let opened = match snapshot.filter(|value| value.get("computer").is_some()) {
-            Some(snapshot) => crate::session::Session::from_remote(base, chat, snapshot.clone()),
-            None => crate::session::Session::open(base, chat),
-        };
         match opened {
-            Ok(opened) => {
+            Ok((opened, page)) => {
                 self.capture_tab_session();
                 self.base = Some(base.to_string());
+                self.keep_page(page);
                 self.adopt_native_session(opened);
-                self.opening = self.start.pending.take().map(|prompt| Opening { chat_id: chat.to_string(), prompt, at: self.now, fixture: false });
-                self.draft = TextEdit::new(failed.as_ref().map_or("", |(draft, _)| draft));
+                let draft = self.start.pending.clone().filter(|_| refused.is_some()).unwrap_or_default();
+                self.opening = self.start.pending.take().map(|prompt| Opening { chat_id: chat, prompt, at: self.now, fixture: false });
+                self.draft = TextEdit::new(&draft);
                 self.draft.focused = true;
                 if let Some(session) = &self.session {
                     let title = session.value.get("title").and_then(serde_json::Value::as_str).unwrap_or_else(|| self.tabs.get(self.active_tab).map_or("New chat", String::as_str)).to_string();
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) { *tab = title; }
                 }
-                if let Some((_, error)) = failed { self.toasts.push("start-send", &error, crate::toasts::Kind::Danger, self.now); }
+                if let Some(error) = refused { self.toasts.push("start-send", &error, crate::toasts::Kind::Danger, self.now); }
             }
             Err(error) => self.start.error = Some(format!("The chat was created, but could not be opened: {error}. Chat id: {chat}")),
         }
@@ -1165,10 +1172,8 @@ impl State {
                 "model": choices.get("model"), "thinkingLevel": choices.get("thinkingLevel"), "permissionMode": choices.get("permissionMode"), "readOnly": false, "clientRequestId": attempt,
             });
             std::thread::spawn(move || {
-                let result = client.start_remote_chat(&computer, &workspace.id, &body).map_err(|e| (None, e.to_string())).map(|opened| {
-                    let chat = opened.get("chatId").and_then(serde_json::Value::as_str).map(str::to_string).unwrap_or_default();
-                    (chat, opened.get("snapshot").cloned())
-                });
+                let result = client.start_remote_chat(&computer, &workspace.id, &body).map_err(|e| e.to_string())
+                    .map(|opened| Started::open(&base, opened.get("chatId").and_then(serde_json::Value::as_str).unwrap_or_default(), opened.get("snapshot"), None));
                 let _ = tx.send(StartReply::Created { base, result });
             });
             return;
@@ -1182,10 +1187,10 @@ impl State {
             self.start_rx = Some(rx);
             self.start.pending = Some(draft.clone());
             std::thread::spawn(move || {
-                let boot = client.bootstrap().map_err(|e| (None, e.to_string()));
-                let result = boot.and_then(|boot| {
+                let result = client.bootstrap().map_err(|e| e.to_string()).and_then(|boot| {
                     let workspace = awui_client::Workspace { id: "__home".into(), path: boot.home, name: "home".into(), direnv: None };
-                    client.create_chat_with_message(&workspace.path, &choices, &draft).map(|chat| (chat.chat_id.clone(), serde_json::to_value(chat).ok())).map_err(|error| (serde_json::to_value(error.chat).ok().filter(|value| !value.is_null()), error.error.to_string()))
+                    client.create_chat_with_message(&workspace.path, &choices, &draft)
+                        .map_or_else(|error| Started::refused(&base, error), |chat| Ok(Started::open(&base, &chat.chat_id, serde_json::to_value(&chat).ok().as_ref(), None)))
                 });
                 let _ = tx.send(StartReply::Created { base, result });
             });
@@ -1204,7 +1209,8 @@ impl State {
         self.start_rx = Some(rx);
         std::thread::spawn(move || {
             let send_body = crate::composer_send::body_for(&draft, "normal", &prepared_images, &attachment_ids, false);
-            let result = client.create_chat_with_body(&workspace.path, &choices, &send_body).map(|chat| (chat.chat_id, None)).map_err(|error| (serde_json::to_value(error.chat).ok().filter(|value| !value.is_null()), error.error.to_string()));
+            let result = client.create_chat_with_body(&workspace.path, &choices, &send_body)
+                .map_or_else(|error| Started::refused(&base, error), |chat| Ok(Started::open(&base, &chat.chat_id, None, None)));
             let _ = tx.send(StartReply::Created { base, result });
         });
     }

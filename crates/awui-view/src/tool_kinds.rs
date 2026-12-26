@@ -160,28 +160,10 @@ fn script_call_kinds(item: &ToolItem) -> Vec<&str> {
 /// Whether output-facts.ts's conservative test parsers would claim this output. This is not a loose "passed" search.
 fn is_test_output(item: &ToolItem) -> bool {
     if item.status == "running" || crate::strings::trim_js(&item.output).is_empty() { return false; }
-    let text = strip_ansi(&item.output);
+    let text = crate::output_facts::strip_ansi(&item.output);
     let all = text.split('\n').take(600).collect::<Vec<_>>();
     let lines = if item.truncated { all.iter().take(100).chain(all.iter().rev().take(200).rev()).copied().collect() } else { all };
     js_tests(&lines) || playwright(&lines) || pytest(&lines) || cargo_or_go(&lines)
-}
-
-fn strip_ansi(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = String::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == 0x1b && bytes.get(at + 1) == Some(&b'[') {
-            at += 2;
-            while at < bytes.len() && (bytes[at].is_ascii_digit() || bytes[at] == b';' || bytes[at] == b'?') { at += 1; }
-            if at < bytes.len() && bytes[at].is_ascii_alphabetic() { at += 1; }
-        } else {
-            let c = text[at..].chars().next().expect("a valid string boundary");
-            out.push(c);
-            at += c.len_utf8();
-        }
-    }
-    out
 }
 
 fn count(line: &str, word: &str) -> u32 {

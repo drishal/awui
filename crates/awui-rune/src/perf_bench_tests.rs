@@ -140,10 +140,35 @@ fn breakdown(label: &str, unified: bool) {
     time("one streamed word", &mut || { word(&mut s); s.apply_session(); });
 }
 
+/// Two chats taking turns: the frame that switches, and the one after it.
+fn switching(label: &str, unified: bool) {
+    let mut s = heavy_state(unified);
+    let mut other = serde_json::from_str::<serde_json::Value>(&bench_record()).unwrap();
+    for key in ["chatId", "sessionId", "title"] { other[key] = serde_json::json!("other-chat"); }
+    for native in [("bench-chat", serde_json::from_str(&bench_record()).unwrap()), ("other-chat", other)] {
+        s.adopt_native_session(session::Session::recorded("http://127.0.0.1:9", native.0, native.1));
+    }
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    for _ in 0..60 { rt.frame(1.0 / 144.0); }
+    let mut parts = [const { Vec::new() }; 3];
+    for i in 0..frames().min(40) {
+        let ms = |at: std::time::Instant| at.elapsed().as_secs_f64() * 1000.0;
+        let at = std::time::Instant::now();
+        rt.update(|s, _| s.activate_tab(i % 2));
+        parts[0].push(ms(at));
+        for part in 1..3 { let at = std::time::Instant::now(); rt.frame(1.0 / 144.0); parts[part].push(ms(at)); }
+        for _ in 0..10 { rt.frame(1.0 / 30.0); }
+    }
+    for (name, times) in ["press", "first frame", "second frame"].into_iter().zip(parts) { report(&format!("{label} switch {name}"), times); }
+}
+
 #[test]
 #[ignore]
 fn perf_heavy_frames() {
     breakdown("classic", false);
+    switching("classic", false);
+    switching("unified", true);
     breakdown("unified", true);
     measure("classic", false);
     measure("unified", true);
