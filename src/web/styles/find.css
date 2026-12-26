@@ -35,12 +35,30 @@
   text-align: right;
 }
 
-::highlight(awui-find) {
+/* The same count and steps, in the head of a transcript sheet. */
+.run-panel-find {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted-text);
+}
+
+/* What the conversation from before a compaction holds. */
+.find-earlier {
+  padding: 4px 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+::highlight(awui-find),
+::highlight(awui-find-sheet) {
   background-color: color-mix(in srgb, var(--warn) 30%, transparent);
   color: inherit;
 }
 
-::highlight(awui-find-current) {
+::highlight(awui-find-current),
+::highlight(awui-find-sheet-current) {
   background-color: color-mix(in srgb, var(--warn) 70%, transparent);
   color: var(--bg);
 }

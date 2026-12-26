@@ -98,17 +98,17 @@ pub(crate) fn panel_turn(s: &State, t: &Turn, i: usize, prompt_label: &str) -> E
         body = body.child(
             col().key("run-panel-brief").w_full().px(12.0).py(10.0).gap(4.0).radius(12.0).fill(th.surface_2)
                 .child(text(prompt_label).key("run-panel-brief-label").font(theme::label()).color(th.muted))
-                .child(crate::ui::markdown_part(s, i, 250, &t.prompt, false, None)),
+                .child(crate::find_earlier::marked(s, i, 250, |marks| crate::ui::markdown_part(s, i, 250, &t.prompt, false, marks))),
         );
     }
     if let Some(p) = &t.process {
-        body = body.child(process_card(s, t, p));
+        body = body.child(crate::find_earlier::work(s, process_card(s, t, p), &p.id));
     }
     if !t.answer.is_empty() {
-        body = body.child(crate::ui::markdown_part(s, i, 251, &t.answer, t.running, None));
+        body = body.child(crate::find_earlier::marked(s, i, 251, |marks| crate::ui::markdown_part(s, i, 251, &t.answer, t.running, marks)));
     }
     if let Some(p) = &t.work_after {
-        body = body.child(process_card(s, t, p));
+        body = body.child(crate::find_earlier::work(s, process_card(s, t, p), &p.id));
     }
     body
 }

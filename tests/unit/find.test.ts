@@ -1,7 +1,7 @@
 // Find in chat (find.ts): matching, stepping, and the folds a query opens.
 import { describe, expect, it } from "vitest";
 import type { ChatItem } from "../../src/shared/protocol.js";
-import { findOffsets, findSnippet, findTurns, foldsToOpen, stepMatch } from "../../src/web/find.js";
+import { findOffsets, findSnippet, findTurns, foldsToOpen, stepMatch, thoughtsWith } from "../../src/web/find.js";
 import { buildTurns } from "../../src/web/turns.js";
 
 const user = (id: string, text: string): ChatItem => ({ kind: "user", id, text });
@@ -47,5 +47,10 @@ describe("find in chat", () => {
     expect(findSnippet("a".repeat(100) + "needle" + "b".repeat(100), "needle", 5)).toBe("…aaaaaneedlebbbbb…");
     // A work fold's calls are one line each: the snippet ends where the matched call does.
     expect(findSnippet("read src/a.ts\nedit src/needle.ts done\nread src/b.ts", "needle", 30)).toBe("edit src/needle.ts done");
+  });
+
+  it("names the thoughts that hold a match, so a sheet opens them", () => {
+    const said = (id: string, thinking: string): ChatItem => ({ kind: "assistant", id, text: "needle", thinking, streaming: false });
+    expect(thoughtsWith([said("a", "first line\nthen a Needle"), said("b", ""), said("c", "nothing")], "needle")).toEqual({ a: true });
   });
 });

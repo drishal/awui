@@ -6,7 +6,8 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ChatItem, SubagentRun, SubagentsInfo, ToolItem } from "../../shared/protocol.js";
 import { api } from "../api.js";
-import { IconAgents, IconCheck, IconChevronDown, IconX, Spinner } from "../icons.js";
+import { findRanges, highlights, stepMatch } from "../find.js";
+import { IconAgents, IconCheck, IconChevronDown, IconChevronUp, IconX, Spinner } from "../icons.js";
 import { Collapse } from "./Collapse.js";
 import { formatDuration } from "../turns.js";
 import { Markdown } from "./Markdown.js";
@@ -191,12 +192,14 @@ interface TranscriptSheetProps {
   empty: string;
   /** Still being written: read again while it is open. */
   live?: boolean;
+  /** A word to mark in it, opened on its newest place, with steps in the head. */
+  find?: string;
   renderItem: (item: ChatItem) => React.ReactNode;
   onClose: () => void;
 }
 
 /** A transcript for reading only, in a sheet at the window's right edge: a run's own, or what came before a compaction. */
-export function TranscriptSheet({ path, label, icon, title, detail, prompt, empty, live = false, renderItem, onClose }: TranscriptSheetProps) {
+export function TranscriptSheet({ path, label, icon, title, detail, prompt, empty, live = false, find = "", renderItem, onClose }: TranscriptSheetProps) {
   const chatId = useContext(ChatIdContext);
   const [items, setItems] = useState<ChatItem[] | null>(null);
   const [truncated, setTruncated] = useState(false);
@@ -234,6 +237,27 @@ export function TranscriptSheet({ path, label, icon, title, detail, prompt, empt
     };
   }, [chatId, path, live]);
 
+  const body = useRef<HTMLDivElement>(null);
+  const [places, setPlaces] = useState<Range[]>([]);
+  const [at, setAt] = useState(-1);
+  useEffect(() => {
+    if (!find || !items || !body.current) return;
+    // The label over a prompt is not part of the conversation.
+    const found = findRanges(body.current, find, '[aria-hidden="true"], .run-panel-brief > h4');
+    highlights?.set("awui-find-sheet", new Highlight(...found));
+    setPlaces(found);
+    setAt(found.length - 1);
+    return () => void highlights?.delete("awui-find-sheet");
+  }, [find, items]);
+  useEffect(() => {
+    const range = places[at];
+    if (!range || !body.current) return;
+    highlights?.set("awui-find-sheet-current", new Highlight(range));
+    const view = body.current.getBoundingClientRect();
+    body.current.scrollTop += range.getBoundingClientRect().top - view.top - view.height / 3;
+    return () => void highlights?.delete("awui-find-sheet-current");
+  }, [places, at]);
+
   const close = () => {
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return onClose();
     setClosing(true);
@@ -261,11 +285,22 @@ export function TranscriptSheet({ path, label, icon, title, detail, prompt, empt
             <strong>{title}</strong>
             <span>{detail}</span>
           </div>
+          {places.length > 0 ? (
+            <div className="run-panel-find">
+              <span className="find-count" aria-live="polite">{`${at + 1} of ${places.length}`}</span>
+              <button type="button" className="icon-btn" aria-label="Previous match" onClick={() => setAt(stepMatch(at, places.length, -1))}>
+                <IconChevronUp size={14} />
+              </button>
+              <button type="button" className="icon-btn" aria-label="Next match" onClick={() => setAt(stepMatch(at, places.length, 1))}>
+                <IconChevronDown size={14} />
+              </button>
+            </div>
+          ) : null}
           <button type="button" className="icon-btn" aria-label="Close" onClick={close}>
             <IconX size={15} />
           </button>
         </header>
-        <div className="run-panel-body">
+        <div className="run-panel-body" ref={body}>
           {items === null && !error ? <p className="muted">Loading the transcript…</p> : null}
           {error ? <p className="run-error">{error}</p> : null}
           {items && items.length === 0 ? <p className="muted">{empty}</p> : null}

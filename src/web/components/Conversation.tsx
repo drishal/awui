@@ -9,7 +9,7 @@ import type { AssistantItem, ChatItem, ChatStatus, ImageRef, NoticeAction, Notic
 import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconClock, IconCopy, IconEdit, IconFile, IconFork, IconImage, IconInfo, IconLink, IconMore, IconRefresh, IconSearch, IconSidebar, IconSpark, IconSpeaker, IconStop, IconTool, IconUndo, IconWarning, IconX, RaySpinner, Spinner, ToolIcon } from "../icons.js";
 import { api, errorText } from "../api.js";
 import { promptLink } from "../prompt-link.js";
-import { findOffsets, foldsToOpen, stepMatch } from "../find.js";
+import { findRanges, findTurns, foldsToOpen, highlights as paint, stepMatch, thoughtsWith } from "../find.js";
 import { useToolStyle } from "../tool-style.js";
 import { setBackdropSource } from "../backdrop-live.js";
 import {
@@ -386,6 +386,29 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
   );
 });
 
+/** The conversation from before a compaction, for reading. `find` marks a word in it and steps through its places; the thoughts in `opened` start open, so theirs are drawn. */
+function EarlierSheet({ workspace, find, opened, onClose }: { workspace: string; find?: string; opened?: Record<string, boolean>; onClose: () => void }) {
+  // Its rows keep an open state of their own: an id here can be one on the page behind.
+  const [rowOpen, setRowOpen] = useState<Record<string, boolean>>(opened ?? {});
+  const rows = useMemo(() => ({ values: rowOpen, set: (id: string, open: boolean) => setRowOpen((prev) => ({ ...prev, [id]: open })) }), [rowOpen]);
+  return (
+    <RowOpenContext.Provider value={rows}>
+      <TranscriptSheet
+        path="/earlier"
+        label="Earlier conversation"
+        icon={<IconArchive size={15} />}
+        title="Earlier conversation"
+        detail="Before the compaction, for reading only"
+        prompt="You"
+        empty="The session holds nothing from before the compaction."
+        {...(find ? { find } : {})}
+        renderItem={(it) => (it.kind === "user" ? it.images?.length ? <SentImages images={it.images} /> : null : <ProcessItem item={it} workspace={workspace} />)}
+        onClose={onClose}
+      />
+    </RowOpenContext.Provider>
+  );
+}
+
 function CompactionDivider({ item, workspace }: { item: NoticeItem; workspace: string }) {
   const [reading, setReading] = useState(false);
   const title = item.text.startsWith("Earlier") ? "Earlier conversation compacted" : item.text;
@@ -400,22 +423,7 @@ function CompactionDivider({ item, workspace }: { item: NoticeItem; workspace: s
           Show earlier conversation
         </button>
       ) : null}
-      {reading ? (
-        // Its rows keep their own open state: an id here can be one on the page behind.
-        <RowOpenContext.Provider value={null}>
-          <TranscriptSheet
-            path="/earlier"
-            label="Earlier conversation"
-            icon={<IconArchive size={15} />}
-            title="Earlier conversation"
-            detail="Before the compaction, for reading only"
-            prompt="You"
-            empty="The session holds nothing from before the compaction."
-            renderItem={(it) => (it.kind === "user" ? it.images?.length ? <SentImages images={it.images} /> : null : <ProcessItem item={it} workspace={workspace} />)}
-            onClose={() => setReading(false)}
-          />
-        </RowOpenContext.Provider>
-      ) : null}
+      {reading ? <EarlierSheet workspace={workspace} onClose={() => setReading(false)} /> : null}
     </div>
   );
 }
@@ -2173,11 +2181,10 @@ export function Conversation({
   const [matchCount, setMatchCount] = useState(0);
   const ranges = useRef<Range[]>([]);
   const findInput = useRef<HTMLInputElement>(null);
-  const paint = typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined" ? CSS.highlights : null;
   const clearPaint = useCallback(() => {
     paint?.delete("awui-find");
     paint?.delete("awui-find-current");
-  }, [paint]);
+  }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!isModKey(e) || e.altKey || e.shiftKey || e.code !== "KeyF") return;
@@ -2208,6 +2215,24 @@ export function Conversation({
     const t = window.setTimeout(() => setSearched(query), query ? 120 : 0);
     return () => window.clearTimeout(t);
   }, [query]);
+  // A chat reopened after a compaction starts at its summary: what came before is read once, for the first word looked for.
+  const cut = items[0]?.kind === "notice" && items[0].earlier === true;
+  const [earlier, setEarlier] = useState<{ chatId: string; items: ChatItem[]; turns: Turn[] } | null>(null);
+  const [readingEarlier, setReadingEarlier] = useState(false);
+  const wanted = cut && searched !== "";
+  useEffect(() => {
+    if (!wanted) return;
+    let stopped = false;
+    // A failed read leaves the bar to the transcript it has; the divider's own sheet says what went wrong.
+    void api<{ items: ChatItem[] }>(`/api/chats/${encodeURIComponent(chatId)}/earlier`).then((res) => !stopped && setEarlier({ chatId, items: res.items, turns: buildTurns(res.items, "idle") }), () => undefined);
+    return () => {
+      stopped = true;
+    };
+  }, [wanted, chatId]);
+  const earlierCount = useMemo(
+    () => (wanted && earlier?.chatId === chatId ? findTurns(earlier.turns, searched, 0, workspace).reduce((sum, turn) => sum + turn.count, 0) : 0),
+    [wanted, earlier, chatId, searched, workspace],
+  );
   // A query reaches what is not drawn or folded: every turn, and the folds holding a match.
   useEffect(() => {
     if (!searched) return;
@@ -2224,25 +2249,14 @@ export function Conversation({
       return;
     }
     const frame = window.requestAnimationFrame(() => {
-      const found: Range[] = [];
-      const walker = document.createTreeWalker(thread, NodeFilter.SHOW_TEXT, {
-        acceptNode: (n) => (n.parentElement?.closest('[aria-hidden="true"]') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
-      });
-      for (let node = walker.nextNode(); node && found.length < 5000; node = walker.nextNode()) {
-        for (const at of findOffsets(node.nodeValue ?? "", searched)) {
-          const range = document.createRange();
-          range.setStart(node, at);
-          range.setEnd(node, at + searched.length);
-          found.push(range);
-        }
-      }
+      const found = findRanges(thread, searched);
       ranges.current = found;
       setMatchCount(found.length);
       paint?.set("awui-find", new Highlight(...found));
       setFind((f) => (f ? { ...f, current: found.length === 0 ? -1 : Math.min(Math.max(f.current, 0), found.length - 1) } : f));
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [searched, from, overrides, items, clearPaint, paint]);
+  }, [searched, from, overrides, items, clearPaint]);
   // The current match: painted apart, and brought into view a third of the way down.
   const current = find?.current ?? -1;
   useEffect(() => {
@@ -2261,7 +2275,7 @@ export function Conversation({
       jumpingRef.current = false;
       el.scrollTop += box.top - view.top - view.height / 3;
     }
-  }, [current, matchCount, paint]);
+  }, [current, matchCount]);
   const closeFind = () => {
     setFind(null);
     clearPaint();
@@ -2296,6 +2310,11 @@ export function Conversation({
           <span className="find-count" data-testid="find-count" aria-live="polite">
             {searched ? (matchCount > 0 ? `${current + 1} of ${matchCount}` : "No matches") : ""}
           </span>
+          {earlierCount > 0 ? (
+            <button type="button" className="link-btn find-earlier" aria-label={`${earlierCount} in the earlier conversation`} onClick={() => setReadingEarlier(true)}>
+              {earlierCount} earlier
+            </button>
+          ) : null}
           <button type="button" className="icon-btn" aria-label="Previous match" disabled={matchCount === 0} onClick={() => step(-1)}>
             <IconChevronUp size={14} />
           </button>
@@ -2306,6 +2325,11 @@ export function Conversation({
             <IconX size={12} />
           </button>
         </div>
+      ) : null}
+      {readingEarlier ? (
+        <ChatIdContext.Provider value={chatId}>
+          <EarlierSheet workspace={workspace} find={searched} opened={thoughtsWith(earlier?.items ?? [], searched)} onClose={() => setReadingEarlier(false)} />
+        </ChatIdContext.Provider>
       ) : null}
       <div className="conversation" ref={readScroller} onScroll={onScroll} role="log" aria-live="polite" aria-relevant="additions">
         <ChatIdContext.Provider value={chatId}>

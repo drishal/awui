@@ -15,7 +15,7 @@ use super::prompt::{copy_icon, ghost_icon};
 pub(super) fn answer(s: &State, t: &Turn) -> El {
     let th = &s.theme;
     let find_key = format!("find-ans-{}", t.id);
-    let marks = crate::find_ui::Marks { current: crate::find_ui::holds_answer(s, &t.id), key: &find_key };
+    let marks = crate::find_ui::Marks { current: crate::find_ui::holds_answer(s, &t.id), spot: s.find.spot, key: &find_key };
     let body = crate::ui::markdown_part(s, 0, 0, t.answer.as_str(), t.running, Some(marks));
     let hover = t.id.clone();
     let mut col_ = col().key(format!("ans-{}", t.id)).w_full().gap(8.0).child(body);

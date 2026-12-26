@@ -3,6 +3,7 @@
 // folded "Worked for …" process opens that fold first, which the browser's own
 // find cannot do. Matching is pure here; the component walks the DOM's text
 // and paints with the CSS Custom Highlight API, so the page is never rewritten.
+import type { ChatItem } from "../shared/protocol.js";
 import { toolSentence } from "../shared/tool-row.js";
 import type { Turn } from "./turns.js";
 
@@ -87,9 +88,37 @@ export function foldsToOpen(turns: readonly Turn[], query: string, workspace = "
   return turns.filter((t) => findOffsets(processText(t, workspace), query).length > 0).map((t) => t.id);
 }
 
+/** The thoughts that hold a match, as open rows: only a thought's first line is drawn while it is folded. */
+export function thoughtsWith(items: readonly ChatItem[], query: string): Record<string, boolean> {
+  return Object.fromEntries(items.flatMap((item) => (item.kind === "assistant" && findOffsets(item.thinking, query).length > 0 ? [[item.id, true]] : [])));
+}
+
 /** The next match to show, from `current`, wrapping around; -1 when there are none. */
 export function stepMatch(current: number, count: number, step: 1 | -1): number {
   if (count === 0) return -1;
   if (current < 0) return step === 1 ? 0 : count - 1;
   return (current + step + count) % count;
 }
+
+/**
+ * Every drawn place of `query` under `root`, in order, as ranges to paint. Text said to be hidden (a clone kept for its
+ * width) is left out, and so is whatever matches `skip`.
+ */
+export function findRanges(root: Element, query: string, skip = '[aria-hidden="true"]'): Range[] {
+  const found: Range[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement?.closest(skip) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  for (let node = walker.nextNode(); node && found.length < 5000; node = walker.nextNode()) {
+    for (const at of findOffsets(node.nodeValue ?? "", query)) {
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + query.length);
+      found.push(range);
+    }
+  }
+  return found;
+}
+
+/** The CSS Custom Highlight registry (styles/find.css paints its names), where the browser has one. */
+export const highlights = typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined" ? CSS.highlights : null;
