@@ -2141,6 +2141,12 @@
   border-top: 1px dashed var(--hairline);
 }
 
+/* A compaction right after the answer brings its own rule: a second one 18px above it reads as a stray line. */
+.turn-after:has(> .compaction-marker:first-child) {
+  padding-top: 0;
+  border-top: 0;
+}
+
 /* Markdown */
 .md > :first-child {
   margin-top: 0;

@@ -5468,7 +5468,8 @@ fn scene_chat_compacted(s: &mut State, light: bool) {
             {"kind":"tool","id":"t2","name":"bash","category":"command","status":"done","args":"{\"command\":\"npm test\"}","paths":[],"summary":"npm test","output":"ok","at":1800,"endedAt":4000},
             {"kind":"assistant","id":"a1","text":"The cache key is fixed and the tests pass.","thinking":"","streaming":false,"at":4000,"endedAt":5000},
             {"kind":"user","id":"u1","text":"Now write the note","at":6000},
-            {"kind":"assistant","id":"a2","text":"Done.","thinking":"","streaming":false,"at":6100,"endedAt":7000}
+            {"kind":"assistant","id":"a2","text":"Done.","thinking":"","streaming":false,"at":6100,"endedAt":7000},
+            {"kind":"notice","id":"n-post","level":"info","text":"Compacted conversation","ambient":true,"at":9000}
         ],"pending":[]}"#;
     s.load_record(snapshot);
     s.session = Some(session::Session::recorded("http://127.0.0.1:9", "chat-notices", serde_json::from_str(snapshot).expect("the scene's chat is JSON")));

@@ -889,6 +889,9 @@ test("compaction has a live row and a lasting boundary after it finishes", async
   await expect(marker).toContainText("The agent continued from a summary");
   await expect(marker.getByRole("button", { name: "Dismiss notice" })).toHaveCount(0);
   await expect(panel.getByTestId("compacting-context")).toHaveCount(0);
+  // The divider is the only rule under the answer: nothing else draws a line right above it.
+  await expect(marker).toHaveCSS("border-top-width", "1px");
+  await expect(marker.locator("..")).toHaveCSS("border-top-width", "0px");
   await page.getByTestId("context-ring").click();
   await page.reload();
   await expect(page.getByTestId("compaction-marker")).toContainText("The agent continued from a summary");

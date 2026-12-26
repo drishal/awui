@@ -311,14 +311,20 @@ pub(super) fn error_rows(s: &State, t: &Turn) -> El {
 }
 
 /// A turn's ambient notices after its changed files (`.turn-after`): the dashed rule's stand-in
-/// is the hairline, 14 px over the files and 8 px under the rule, then the rows.
+/// is the hairline, 14 px over the files and 8 px under the rule, then the rows. A compaction
+/// first among them brings its own rule, so it gets no second one standing 8 px above it.
 pub(super) fn after_rows(s: &State, t: &Turn) -> El {
     let th = &s.theme;
+    let divides = |notice: &Notice| awui_view::fold::is_compaction_notice(notice);
     let mut r = col().key(format!("after-{}", t.id)).w_full();
-    r = r.child(el().key("rule").w_full().h(1.0).fill(th.hairline()));
-    let mut rows = col().key("rows").w_full().pt(8.0);
-    for notice in &t.after {
-        rows = rows.child(notice_row(s, notice, false));
+    let own_rule = t.after.first().is_some_and(divides);
+    if !own_rule {
+        r = r.child(el().key("rule").w_full().h(1.0).fill(th.hairline()));
+    }
+    let mut rows = col().key("rows").w_full().pt(if own_rule { 0.0 } else { 8.0 });
+    for (at, notice) in t.after.iter().enumerate() {
+        // One boundary under another keeps the web's 10 px, or its top rule doubles the last one's bottom.
+        rows = rows.child(notice_row(s, notice, false).mt(if at > 0 && divides(notice) { 10.0 } else { 0.0 }));
     }
     r.child(rows)
 }

@@ -197,6 +197,30 @@ fn only_the_stretch_a_compaction_stands_in_wears_the_chip() {
     assert!(chips[0] > top("reply r1") && chips[0] < top("reply r2"), "on the fold it happened in");
 }
 
+/// `/compact` typed after an answer stands under it as the boundary alone: no turn rule of its own above the divider's.
+#[test]
+fn a_compaction_after_an_answer_brings_only_its_own_rule() {
+    let after = |notices: Vec<serde_json::Value>| {
+        let mut items = vec![
+            json!({"id":"u1","kind":"user","text":"go","at":1000u64}),
+            json!({"id":"a1","kind":"assistant","text":"done","thinking":"","streaming":false,"at":1100u64,"endedAt":1400u64}),
+        ];
+        items.extend(notices);
+        let mut rt = runtime_with_snapshot(json!({"items":items,"status":"idle","title":"compact","workspace":{"path":"/workspace/demo"}}));
+        settle(&mut rt, 12);
+        rt
+    };
+    let compacted = |id: &str| json!({"id":id,"kind":"notice","level":"info","text":"Compacted conversation","ambient":true,"at":3000u64});
+    let warned = json!({"id":"n-amb","kind":"notice","level":"warning","text":"trust check skipped","ambient":true,"at":2900u64});
+    let one = after(vec![compacted("c1")]);
+    let (row, divider) = (rect(&one, "after-u1").expect("the row"), rect(&one, "compaction-c1").expect("the divider"));
+    assert!((divider[1] - row[1]).abs() < 0.5, "the divider's own rule is the row's first line ({} vs {})", divider[1], row[1]);
+    let two = after(vec![warned, compacted("c1"), compacted("c2")]);
+    let (row, first, second) = (rect(&two, "after-u1").unwrap(), rect(&two, "compaction-c1").unwrap(), rect(&two, "compaction-c2").unwrap());
+    assert!(first[1] > row[1] + 9.0, "a notice before it keeps the turn's rule");
+    assert!((second[1] - first[1] - first[3] - 10.0).abs() < 0.5, "two boundaries keep 10 px between their rules");
+}
+
 #[test]
 fn a_chat_compacting_now_wears_the_live_line_at_the_threads_end() {
     let snapshot = json!({"items":[
