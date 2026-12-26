@@ -21,10 +21,10 @@ pub struct SideAnswer {
 pub enum Reply {
     SideAction(SideAnswer),
     WorkerPlan(crate::worker_plan_ui::PlanReply),
-    Open { destination: Destination, serial: u64, source: String, session: Result<Session, String> },
+    Open { destination: Destination, serial: u64, source: String, session: Result<crate::chat_page::Opened, String> },
     /// A sidebar row's chat opened on a worker (a resume POST can take seconds while its harness
     /// starts), so the UI thread keeps drawing and answering Wayland while it waits.
-    RowOpen { serial: u64, row_id: String, opened: Result<(Session, crate::chat_page::ChatPage), String> },
+    RowOpen { serial: u64, row_id: String, opened: Result<crate::chat_page::Opened, String> },
     /// The sidebar's list, read again after a change this window made.
     Listing(awui_view::session_groups::SessionsOverview),
     Handoff { source: String, target: awui_api::HarnessStatus, bootstrap: Result<awui_client::Bootstrap, String>, models: Result<Value, String>, limits: Result<Value, String> },
@@ -33,7 +33,7 @@ pub enum Reply {
     ContinueComputers { source: String, result: Result<awui_client::ComputersResponse, String> },
     ContinueCatalog { source: String, computer: String, result: Result<awui_client::RemoteCatalogResponse, String> },
     /// A continue-on transfer landed: its proxy chat, opened on arrival. A bring-back's ref is a toast.
-    Continued { source: String, result: Result<awui_client::ContinueOnResult, String> },
+    Continued { source: String, result: Result<Result<crate::chat_page::Opened, String>, String> },
     BroughtBack { source: String, result: Result<awui_client::BringBackResult, String> },
     Points { chat_id: String, result: Result<Value, String> },
     Compare { chat_id: String, preview: bool, from: u64, to: End, result: Result<Value, String> },
@@ -78,7 +78,7 @@ impl State {
         let id = chat_id.to_string();
         self.ops.spawn(move |out| {
             let session = Session::open(&base, &id);
-            let _ = out.send(Reply::Open { destination: Destination::Side, serial: expected, source, session });
+            let _ = out.send(Reply::Open { destination: Destination::Side, serial: expected, source, session: crate::chat_page::opened(session) });
         });
     }
     pub(crate) fn open_overview_side(&mut self) {
@@ -90,7 +90,7 @@ impl State {
         self.side.open = true;
         self.ops.spawn(move |out| {
             let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.side_thread(&parent, "", None).map_err(|e| e.to_string())).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
-            let _ = out.send(Reply::Open { destination: Destination::Side, serial, source: String::new(), session: result });
+            let _ = out.send(Reply::Open { destination: Destination::Side, serial, source: String::new(), session: crate::chat_page::opened(result) });
         });
     }
     pub(crate) fn ask_about_turn(&mut self) {
@@ -106,7 +106,7 @@ impl State {
         self.side.opening = Some("your question".into());
         self.ops.spawn(move |out| {
             let opened = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.side_thread(&chat, &prompt, Some(turn)).map_err(|e| e.to_string())).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
-            let _ = out.send(Reply::Open { destination: Destination::Side, serial, source, session: opened });
+            let _ = out.send(Reply::Open { destination: Destination::Side, serial, source, session: crate::chat_page::opened(opened) });
         });
     }
 
@@ -150,7 +150,12 @@ impl State {
             let Some(computer) = self.handoff.computer.clone().filter(|_| self.handoff_computer_ready()) else { self.handoff.busy = false; return };
             let body = self.handoff.continue_body(Some(&prompt));
             self.ops.spawn(move |out| {
-                let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.continue_on(&source, &computer, &body).map_err(|e| e.to_string()));
+                let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.continue_on(&source, &computer, &body).map_err(|e| e.to_string())).map(|made| {
+                    crate::chat_page::opened(match serde_json::to_value(&made.snapshot) {
+                        Ok(snapshot) if snapshot.get("computer").is_some() => Session::from_remote(&base, &made.chat_id, snapshot),
+                        _ => Session::open(&base, &made.chat_id),
+                    })
+                });
                 let _ = out.send(Reply::Continued { source, result });
             });
             return;
@@ -166,7 +171,7 @@ impl State {
                 },
                 Err(error) => Err(error.to_string()),
             };
-            let _ = out.send(Reply::Open { destination: Destination::Main, serial, source, session: result });
+            let _ = out.send(Reply::Open { destination: Destination::Main, serial, source, session: crate::chat_page::opened(result) });
         });
     }
 
@@ -297,11 +302,12 @@ impl State {
             Reply::Open { destination, serial, source, session } => {
                 if self.ops.expected[destination as usize] != serial { return; }
                 match (destination, session) {
-                    (Destination::Main, Ok(session)) => {
+                    (Destination::Main, Ok((session, page))) => {
                         if self.session.as_ref().is_some_and(|x| x.chat_id != source) { return; }
                         self.handoff.busy = false;
                         self.handoff.open = false;
                         self.draft = rune::TextEdit::new("");
+                        self.keep_page(page);
                         self.adopt_native_session(session);
                     }
                     (Destination::Main, Err(error)) => {
@@ -319,8 +325,7 @@ impl State {
                                 Ok(session) => {
                                     self.side_question.turn = None;
                                     self.side_question.text = rune::TextEdit::new("");
-                                    self.side.session = Some(session);
-                                    self.side.fold();
+                                    self.side.adopt(session);
                                 }
                                 Err(error) => self.side_question.error = Some(error),
                             }
@@ -328,7 +333,7 @@ impl State {
                         }
                         self.side.opening = None;
                         match result {
-                            Ok(session) => { self.side.session = Some(session); self.side.fold(); }
+                            Ok(session) => self.side.adopt(session),
                             Err(error) => self.side.error = Some(error),
                         }
                     }
@@ -400,7 +405,7 @@ impl State {
                 if self.session.as_ref().is_none_or(|s| s.chat_id != source) { return; }
                 self.handoff.busy = false;
                 match result {
-                    Ok(made) => {
+                    Ok(opened) => {
                         self.handoff.open = false;
                         self.handoff.linked = false;
                         self.handoff.computer = None;
@@ -408,15 +413,11 @@ impl State {
                         self.handoff.computers_read = false;
                         self.handoff_catalog_read_for = None;
                         self.handoff.target_repo = rune::TextEdit::new("");
-                        let base = self.session.as_ref().map(|s| s.base.clone()).unwrap_or_default();
-                        let opened = match serde_json::to_value(&made.snapshot) {
-                            Ok(snapshot) if snapshot.get("computer").is_some() => Session::from_remote(&base, &made.chat_id, snapshot),
-                            _ => Session::open(&base, &made.chat_id),
-                        };
                         match opened {
-                            Ok(session) => {
+                            Ok((session, page)) => {
                                 self.capture_tab_session();
                                 self.draft = rune::TextEdit::new("");
+                                self.keep_page(page);
                                 self.adopt_native_session(session);
                                 self.open_row = self.rows.iter().position(|row| row.id == self.tab_lifecycle.current_id().unwrap_or_default());
                                 self.refresh_listing();

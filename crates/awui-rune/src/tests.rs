@@ -597,7 +597,7 @@ fn first_send_matches_the_start_card_into_the_dock_then_lets_the_prompt_land() {
         assert!(text.starts_with("GET /api/chats/start-1 "), "{text}");
         snapshot_request(&mut socket, &response);
     });
-    assert!(rt.update_if(|s, _| s.receive_start(start_ui::StartReply::Created { base, result: Ok(("start-1".into(), Some(snapshot))) })));
+    assert!(rt.update_if(|s, _| s.receive_start({ let result = Ok(start_ui::Started::open(&base, "start-1", Some(&snapshot), None)); start_ui::StartReply::Created { base, result } })));
     rt.frame(0.1);
     let after = rt.elements().iter().map(|e| (e.key.clone(), e.rect)).collect::<Vec<_>>();
     assert_eq!(rt.state.turns.iter().map(|turn| turn.prompt.as_str()).collect::<Vec<_>>(), ["Inspect the native start handoff"], "exactly one real user record");
@@ -620,7 +620,7 @@ fn first_send_matches_the_start_card_into_the_dock_then_lets_the_prompt_land() {
     let snapshot = serde_json::json!({"chatId":"reduced-1","harnessId":"fake-b","status":"idle","title":"A reduced-motion first send","items":[{"kind":"user","at":2,"id":"r1","text":"A reduced-motion first send"}],"pending":[],"capabilities":{},"workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"config":{}});
     let response = snapshot.to_string();
     let server = std::thread::spawn(move || { let (mut socket, _) = listener.accept().unwrap(); let _ = request(&mut socket); snapshot_request(&mut socket, &response); });
-    rt.update(|s, _| { assert!(s.receive_start(start_ui::StartReply::Created { base, result: Ok(("reduced-1".into(), Some(snapshot))) })); });
+    rt.update(|s, _| { assert!(s.receive_start({ let result = Ok(start_ui::Started::open(&base, "reduced-1", Some(&snapshot), None)); start_ui::StartReply::Created { base, result } })); });
     rt.frame(0.3);
     assert_eq!(rt.state.session.as_ref().map(|session| session.chat_id.as_str()), Some("reduced-1"));
     let dock = rt.elements().iter().find(|e| e.key.as_deref() == Some("dock")).map(|e| e.rect).expect("settled dock");

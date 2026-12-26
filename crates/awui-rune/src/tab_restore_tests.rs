@@ -128,6 +128,18 @@ fn a_chat_opened_on_the_worker_lands_already_folded() {
 }
 
 #[test]
+fn a_chat_beside_the_main_one_keeps_its_page_and_folds_what_arrives() {
+    let mut side = crate::side_ui::SideState::default();
+    for (id, turns) in [("fake:a", 3), ("fake:b", 2)] {
+        side.adopt(crate::chat_page::opened(Ok(long_chat(id, turns))).unwrap());
+        assert_eq!(side.turns.len(), turns);
+    }
+    assert!(side.session.as_mut().unwrap().apply_event(&json!({"type":"item","item":{"kind":"user","id":"late","text":"One more thing"}})));
+    side.fold();
+    assert_eq!((side.turns.len(), side.turns.last().unwrap().prompt.as_str()), (3, "One more thing"));
+}
+
+#[test]
 fn a_tab_keeps_its_page_and_shows_what_reached_it_unfolded() {
     let mut s = State::new();
     s.prefs = crate::prefs::Prefs::memory();

@@ -3347,14 +3347,13 @@ impl State {
         let serial = self.ops.expected[crate::r2::Destination::Main as usize];
         self.begin_splash(title, harness_id, workspace, serial);
         self.ops.spawn(move |out| {
-            let opened = open().map(|mut session| { let page = chat_page::ChatPage::of(&mut session); (session, page) });
-            let _ = out.send(crate::r2::Reply::RowOpen { serial, row_id, opened });
+            let _ = out.send(crate::r2::Reply::RowOpen { serial, row_id, opened: chat_page::opened(open()) });
         });
     }
 
     /// A row's open landed: adopt its reader, keep its tab mementos and apply the record. An error
     /// says so in a toast, leaving the screen's chat where it was.
-    pub(crate) fn finish_row_open(&mut self, row_id: &str, opened: Result<(session::Session, chat_page::ChatPage), String>) {
+    pub(crate) fn finish_row_open(&mut self, row_id: &str, opened: Result<chat_page::Opened, String>) {
         let from = self.open_from.take();
         let index = self.rows.iter().position(|row| row.id == row_id);
         let covered = splash_ui::covers(self);

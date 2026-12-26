@@ -453,32 +453,33 @@ fn tool_call(item: &Value, workspace: &str) -> ToolCall {
     let mut hasher = DefaultHasher::new();
     (item, workspace).hash(&mut hasher);
     let key = hasher.finish();
-    let kept = ROWS.with_borrow_mut(|rows| rows.get_mut(&key).map(|(row, used)| { *used = true; row.clone() }));
+    let kept = rows().get_mut(&key).map(|(row, used)| { *used = true; row.clone() });
     if let Some(mut row) = kept {
         row.output = bounded(string_at(item, "output"), MAX_OUTPUT);
         return row;
     }
     let mut row = read_tool_call(item, workspace);
     let output = std::mem::take(&mut row.output);
-    ROWS.with_borrow_mut(|rows| rows.insert(key, (row.clone(), true)));
+    rows().insert(key, (row.clone(), true));
     row.output = output;
     row
 }
 
-thread_local! {
-    /// Rows `tool_call` read, and whether the fold going on now used them.
-    static ROWS: std::cell::RefCell<HashMap<u64, (ToolCall, bool)>> = std::cell::RefCell::default();
+/// Rows `tool_call` read, and whether a fold since the last tidy used them. One store for every thread: a chat opened on
+/// a worker leaves its rows for the window's own folds.
+fn rows() -> std::sync::MutexGuard<'static, HashMap<u64, (ToolCall, bool)>> {
+    static ROWS: std::sync::LazyLock<std::sync::Mutex<HashMap<u64, (ToolCall, bool)>>> = std::sync::LazyLock::new(Default::default);
+    ROWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 /// Rows of other chats kept beside the open one's.
 const SPARE_ROWS: usize = 2_000;
 
 /// After a fold: once the rows it did not use outnumber the ones it did, only its own are kept.
 fn forget_old_rows() {
-    ROWS.with_borrow_mut(|rows| {
-        let used = rows.values().filter(|(_, used)| *used).count();
-        if rows.len() > 2 * used + SPARE_ROWS { rows.retain(|_, (_, used)| *used); }
-        for (_, used) in rows.values_mut() { *used = false; }
-    });
+    let mut rows = rows();
+    let used = rows.values().filter(|(_, used)| *used).count();
+    if rows.len() > 2 * used + SPARE_ROWS { rows.retain(|_, (_, used)| *used); }
+    for (_, used) in rows.values_mut() { *used = false; }
 }
 
 fn read_tool_call(item: &Value, workspace: &str) -> ToolCall {
@@ -1845,8 +1846,8 @@ mod long_chat_tests {
         assert_eq!(row(&done), first, "the kept row is the row, output and all");
         assert!(row(&chat("t", "running", "", 1)).contains("Running"));
         assert!(row(&chat("t", "error", "test result: FAILED. 1 passed; 3 failed; 0 ignored;", 1)).contains("3 failed"));
-        fold(&chat("other", "done", "x", SPARE_ROWS + 10));
+        fold(&chat("other", "done", "x", SPARE_ROWS + 1_000));
         fold(&done);
-        assert_eq!(ROWS.with_borrow(HashMap::len), 1, "another chat's rows do not pile up");
+        assert!(rows().len() < SPARE_ROWS, "another chat's rows do not pile up");
     }
 }
