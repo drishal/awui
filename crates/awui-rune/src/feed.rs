@@ -427,7 +427,7 @@ fn fence_open(src: &str) -> bool {
 /// One drawn block of a message: prose goes to the Markdown parser, a fence to a numbered code panel
 /// and a pipe table to the table renderer, so a block that is still arriving never redraws the ones
 /// above it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Block {
     Prose(String),
     Code { lang: String, lines: Vec<String> },
