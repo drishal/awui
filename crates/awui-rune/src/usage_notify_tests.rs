@@ -92,7 +92,7 @@ fn heatmap_arrows_step_between_days_and_the_metric_toggle_reshades() {
     let mut rt = runtime(1280.0, 800.0);
     open_sample_usage(&mut rt);
     // The active cell stands on the last day by default: focus it by clicking, then step a week back.
-    let last_day = "2026-12-14";
+    let last_day = rt.state.usage.report.as_ref().and_then(|report| report["byDay"][29]["day"].as_str()).unwrap().to_string();
     let key = format!("heat-{last_day}-tokens");
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(key.as_str())), "the last day's cell draws");
     rt.click_by_role("gridcell", &rt.elements().iter().find(|e| e.key.as_deref() == Some(key.as_str())).and_then(|e| e.label.clone()).unwrap_or_default());
@@ -166,6 +166,9 @@ fn report_charts_use_the_servers_harness_hues_and_keep_small_values_visible() {
 fn daily_chart_keeps_full_dates_and_distinct_report_harness_colors() {
     let mut rt = runtime(1280.0, 800.0);
     open_sample_usage(&mut rt);
+    // Thirty days to 2026-12-14.
+    rt.update(|s, _tx| s.usage.report = Some(crate::usage_ui::sample_to(20801.0)));
+    settle(&mut rt, 12);
     for day in ["Nov 15", "Nov 20", "Nov 25", "Dec 1", "Dec 5", "Dec 10", "Dec 14"] {
         let labels: Vec<_> = rt.elements().into_iter().filter(|e| e.text.as_deref() == Some(day)).collect();
         assert!(!labels.is_empty(), "the chart keeps {day} whole, not 'No…'");
