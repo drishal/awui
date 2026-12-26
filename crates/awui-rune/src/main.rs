@@ -94,6 +94,8 @@ mod reading_tools_tests;
 #[cfg(test)]
 mod long_answer_tests;
 #[cfg(test)]
+mod long_run_tests;
+#[cfg(test)]
 mod lanes_tests;
 #[cfg(test)]
 mod chat_actions_tests;
@@ -3522,9 +3524,6 @@ impl State {
             self.fallback.chat_id.hash(&mut hasher);
             self.fallback.busy.hash(&mut hasher);
             self.fallback.error.hash(&mut hasher);
-            for notice in self.turns.iter().flat_map(|turn| turn.after.iter().chain(&turn.errors)) {
-                if notice.fallback.is_some() { awui_view::fallback::card(notice, self.wall_now()).hash(&mut hasher); }
-            }
             hasher.finish()
         };
         transcript_rows::TranscriptRows {
@@ -3535,6 +3534,7 @@ impl State {
             keys_version: self.ledger.keys_version(),
             find: find_ui::version(self),
             fallback_version,
+            now: self.wall_now(),
             images_version: self.images.version(),
             code_actions,
             pages_version: render_ui::version(self),

@@ -75,7 +75,6 @@ pub(crate) fn step_id(step: &Step) -> &str {
 
 struct Fresh {
     at: f64,
-    turn: String,
     entrance: Entrance,
 }
 
@@ -90,8 +89,8 @@ pub(crate) struct Arrivals {
     fresh: HashMap<String, Fresh>,
     /// Calls seen running while the chat was on screen (the web's `is-live`, fixed at mount).
     running: HashSet<String>,
-    /// Calls that settled while on screen, popping their glyph in, with the turn that holds them.
-    pops: HashMap<String, (f64, String)>,
+    /// Calls that settled while on screen, popping their glyph in.
+    pops: HashMap<String, f64>,
     now: f64,
 }
 
@@ -99,14 +98,12 @@ pub(crate) struct Arrivals {
 const POP: f64 = 0.38;
 
 impl Arrivals {
-    /// Where a turn's arriving rows are (each one's time in whole milliseconds), so its transcript row
-    /// rebuilds once a frame while one lands and never otherwise.
-    pub(crate) fn phase(&self, turn: &str) -> u64 {
-        let rows = self.fresh.iter().filter(|(_, f)| f.turn == turn).map(|(id, f)| (id, f.at));
-        let pops = self.pops.iter().filter(|(_, (_, t))| t == turn).map(|(id, (at, _))| (id, *at));
-        rows.chain(pops).fold(0u64, |acc, (id, at)| {
-            let ms = ((self.now - at).max(0.0) * 1000.0) as u64;
-            acc.wrapping_add(ms.wrapping_mul(31).wrapping_add(id.len() as u64 + 1))
+    /// Where the arriving ones among `steps` are (each one's time in whole milliseconds), so the transcript row that
+    /// draws them rebuilds once a frame while one lands and never otherwise.
+    pub(crate) fn phase(&self, steps: &[Step]) -> u64 {
+        if self.fresh.is_empty() && self.pops.is_empty() { return 0; }
+        steps.iter().map(step_id).flat_map(|id| [self.fresh.get(id).map(|f| f.at), self.pops.get(id).copied()]).enumerate().fold(0u64, |acc, (i, at)| {
+            at.map_or(acc, |at| acc.wrapping_add((((self.now - at).max(0.0) * 1000.0) as u64).wrapping_mul(31).wrapping_add(i as u64 + 1)))
         })
     }
 
@@ -129,8 +126,8 @@ impl Arrivals {
             self.running.clear();
             self.pops.clear();
         }
-        let mut added: Vec<(String, String, Entrance)> = Vec::new();
-        let mut settled: Vec<(String, String)> = Vec::new();
+        let mut added: Vec<(String, Entrance)> = Vec::new();
+        let mut settled: Vec<String> = Vec::new();
         for turn in turns {
             // A settled turn that was already here gains nothing; only a running one, one that ran last frame, or one new
             // to the chat is read.
@@ -144,30 +141,30 @@ impl Arrivals {
                 if !self.known.contains(id) {
                     self.known.insert(id.to_string());
                     if !switched {
-                        added.push((id.to_string(), turn.id.clone(), Entrance::of(step)));
+                        added.push((id.to_string(), Entrance::of(step)));
                     }
                 }
                 if let Step::Tool(call) = step {
                     if call.status == Status::Running {
                         self.running.insert(call.id.clone());
                     } else if self.running.remove(&call.id) {
-                        settled.push((call.id.clone(), turn.id.clone()));
+                        settled.push(call.id.clone());
                     }
                 }
             }
         }
         self.fresh.retain(|_, f| clock - f.at < f.entrance.from().1);
-        self.pops.retain(|_, (at, _)| clock - *at < POP);
+        self.pops.retain(|_, at| clock - *at < POP);
         if !reduced {
-            for (id, turn) in settled {
-                self.pops.insert(id, (clock, turn));
+            for id in settled {
+                self.pops.insert(id, clock);
             }
         }
         if added.len() > BULK {
             self.fresh.clear();
         } else if !reduced {
-            for (id, turn, entrance) in added {
-                self.fresh.insert(id, Fresh { at: clock, turn, entrance });
+            for (id, entrance) in added {
+                self.fresh.insert(id, Fresh { at: clock, entrance });
             }
         }
         self.active() || !self.pops.is_empty()
@@ -198,7 +195,7 @@ pub(crate) fn arrive(s: &State, id: &str, row: El) -> El {
 /// zen's on `--spring` over `--dur-spring` (`icon-in` from nothing, 0.4 of its size, turned −30°).
 pub(crate) fn pop(s: &State, id: &str, zen: bool, mark: El) -> El {
     let arrivals = &s.gives.arrivals;
-    let Some((at, _)) = arrivals.pops.get(id) else { return mark };
+    let Some(at) = arrivals.pops.get(id) else { return mark };
     let t = arrivals.now - at;
     let e = if zen {
         Easing::Piecewise(&theme::SPRING_STOPS).eval(((t / POP) as f32).clamp(0.0, 1.0))

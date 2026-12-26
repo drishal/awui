@@ -49,60 +49,133 @@ pub(super) fn process_card(s: &State, t: &Turn, p: &Process) -> El {
     }
     let key = format!("proc-{}", p.id);
     let open = fold_open(s, &key, p.live);
-    fold_card(s, t, &key, &p.label, &p.steps, p, open, None)
+    fold_card(s, t, &key, &p.label, &p.steps, p, open, None, p.live)
 }
 
-/// One stretch of work and the reply that follows it (the web's `WorkSegment`).
-struct Segment<'a> {
-    steps: &'a [Step],
-    reply: Option<&'a Step>,
+/// One row of a run drawn in stretches (the web's `SegmentedWork`): a stretch's card, a stretch of thinking alone, or the
+/// reply that ends a stretch. A long run has hundreds, so the transcript mounts, versions and rebuilds each by itself.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Stretch {
+    /// The key its element draws under, which is also its row's.
+    pub(crate) key: String,
+    /// Which stretch of the run it belongs to.
+    n: usize,
+    /// The steps it draws.
+    pub(crate) steps: std::ops::Range<usize>,
+    shape: Shape,
 }
 
-fn split_segments(steps: &[Step], live: bool) -> Vec<Segment<'_>> {
-    let mut segments = Vec::new();
-    let mut start = 0;
-    for (i, step) in steps.iter().enumerate() {
-        if matches!(step, Step::Reply { .. }) {
-            segments.push(Segment { steps: &steps[start..i], reply: Some(step) });
-            start = i + 1;
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    /// A fold of its own; `live` is the stretch the run is working in.
+    Card { live: bool },
+    /// Thinking alone, unfolded (`process-inline`).
+    Inline,
+    Reply,
+}
+
+impl Stretch {
+    /// The fold a step of this row stands in, if it stands in one.
+    pub(crate) fn fold(&self) -> Option<&str> { matches!(self.shape, Shape::Card { .. }).then_some(self.key.as_str()) }
+
+    /// A height to stand in for a row that has not been laid out yet.
+    fn estimate(&self, steps: &[Step]) -> f32 {
+        match (&self.shape, steps.get(self.steps.start)) {
+            (Shape::Reply, Some(Step::Reply { text, .. })) => text.lines().map(|line| (line.len() / 100 + 1) as f32 * 24.0).sum(),
+            (Shape::Inline, _) => 33.0 * self.steps.len() as f32,
+            _ => 40.0,
         }
     }
-    if start < steps.len() || segments.is_empty() {
-        segments.push(Segment { steps: &steps[start..], reply: None });
-    } else if live {
-        // The run goes on after its reply: a live stretch with nothing in it yet owns the spinner.
-        segments.push(Segment { steps: &[], reply: None });
+}
+
+/// A run split at its replies, in the order its rows draw; empty when it has none and draws as one card.
+pub(crate) fn stretches(p: &Process) -> Vec<Stretch> {
+    let is_reply = |step: &Step| matches!(step, Step::Reply { .. });
+    let Some(last_reply) = p.steps.iter().rposition(is_reply) else { return Vec::new() };
+    let replies = p.steps.iter().filter(|step| is_reply(step)).count();
+    // Steps after the last reply are a stretch of their own, and a live run always has one: with nothing in it yet it owns the spinner.
+    let last = if last_reply + 1 < p.steps.len() || p.live { replies } else { replies - 1 };
+    let mut out = Vec::with_capacity(replies * 2 + 1);
+    let mut start = 0;
+    for n in 0..=last {
+        let end = p.steps[start..].iter().position(is_reply).map_or(p.steps.len(), |at| start + at);
+        let steps = &p.steps[start..end];
+        let key = format!("proc-{}-seg{n}", p.id);
+        let live = p.live && n == last && end == p.steps.len();
+        if !steps.is_empty() && !live && steps.iter().all(|step| matches!(step, Step::Thought { .. })) {
+            out.push(Stretch { key: format!("{key}-inline"), n, steps: start..end, shape: Shape::Inline });
+        } else if !steps.is_empty() || live {
+            out.push(Stretch { key, n, steps: start..end, shape: Shape::Card { live } });
+        }
+        if let Some(Step::Reply { id, .. }) = p.steps.get(end) {
+            out.push(Stretch { key: format!("interim-{id}"), n, steps: end..end + 1, shape: Shape::Reply });
+        }
+        start = end + 1;
     }
-    segments
+    out
+}
+
+/// The way to a step of `turn` in the transcript: the fold it stands in, and the rows to go through to it. A long run lays
+/// out only its rows near the view, so its column, then the step's own row, are each there only once the one before is.
+pub(crate) fn way_to(turn: &Turn, step: &str) -> Option<(String, Vec<String>)> {
+    let (p, at) = turn.work_after.iter().chain(&turn.process).find_map(|p| Some((p, p.steps.iter().position(|s| crate::arrivals::step_id(s) == step)?)))?;
+    let run = format!("proc-{}", p.id);
+    let Some(row) = stretches(p).into_iter().find(|row| row.steps.contains(&at)) else { return Some((run.clone(), vec![run])) };
+    Some((row.fold().unwrap_or(&run).to_string(), vec![run, row.key]))
+}
+
+/// The column a run's stretches stand in, before its rows.
+fn stretch_column(s: &State, p: &Process) -> El {
+    col().key(format!("proc-{}", p.id)).w_full().growth(crate::fold_give::growth(s)).gap(10.0)
 }
 
 fn segmented_card(s: &State, t: &Turn, p: &Process) -> El {
-    let key = format!("proc-{}", p.id);
-    let segments = split_segments(&p.steps, p.live);
-    let seg_keys: Vec<String> = segments.iter().enumerate().map(|(n, _)| format!("{key}-seg{n}")).collect();
-    let last = segments.len() - 1;
-    let mut out = col().key(key.clone()).w_full().growth(crate::fold_give::growth(s)).gap(10.0);
-    for (n, segment) in segments.iter().enumerate() {
-        let live_seg = p.live && n == last && segment.reply.is_none();
-        let thought_only = !segment.steps.is_empty() && segment.steps.iter().all(|step| matches!(step, Step::Thought { .. }));
-        if thought_only && !live_seg {
-            // A stretch of thinking alone stands as its rows, unfolded into a card (`process-inline`).
-            let mut rows = col().key(format!("{key}-seg{n}-inline")).w_full().gap(1.0);
-            for step in segment.steps {
-                rows = rows.child(step_row(s, t, p, 0, step, false));
-            }
-            out = out.child(crate::fold_give::riding(s, rows));
-        } else if !segment.steps.is_empty() || live_seg {
-            let open = fold_open(s, &seg_keys[n], live_seg);
+    stretches(p).iter().fold(stretch_column(s, p), |out, stretch| out.child(crate::fold_give::riding(s, stretch_row(s, t, p, stretch))))
+}
+
+/// The transcript's run at `turn` (its work after the answer when `after`), its stretches lazy rows of their own: a run of
+/// hundreds of calls mounts the few near the view, and a fold, an arriving row or a word rebuilds only the rows it moves.
+/// The column keeps the keys and gaps the eager one ([`segmented_card`]) draws.
+pub(crate) fn run_rows(s: &State, turn: usize, t: &Turn, after: bool) -> El {
+    let Some(p) = (if after { &t.work_after } else { &t.process }) else { return el() };
+    let rows: std::rc::Rc<[Stretch]> = if is_preamble(t) { Vec::new() } else { stretches(p) }.into();
+    if rows.is_empty() { return crate::find_ui::mark(s, process_card(s, t, p), &format!("proc-{}", p.id)); }
+    let (count, version) = (rows.len(), s.ledger.revisions.get(turn).copied().unwrap_or(0));
+    let (keys, sizes) = (rows.clone(), rows.clone());
+    stretch_column(s, p)
+        .virtual_rows(count, 60.0,
+            move |_: &State, i| keys.get(i).map_or("", |row| row.key.as_str()).to_string().into(),
+            move |s: &State, i| {
+                let source = s.transcript_rows();
+                let (Some(row), Some(t)) = (rows.get(i), source.index.turns.get(turn)) else { return el() };
+                let Some(p) = (if after { &t.work_after } else { &t.process }) else { return el() };
+                let version = source.stretch_version(turn, p, row);
+                let drawn = rune::memo(format!("transcript-{}", row.key), version, || crate::find_ui::mark(s, stretch_row(s, t, p, row), &row.key)).arrives_whole();
+                crate::fold_give::riding(s, drawn)
+            })
+        .virtual_rows_version(version)
+        .virtual_row_estimates(move |s: &State, i| {
+            let steps = s.turns.get(turn).and_then(|t| if after { t.work_after.as_ref() } else { t.process.as_ref() }).map_or(&[][..], |p| &p.steps);
+            sizes.get(i).map_or(60.0, |row| row.estimate(steps))
+        })
+        .virtual_row_estimates_version(version)
+        .virtual_overscan(0.5, 0.25)
+}
+
+fn stretch_row(s: &State, t: &Turn, p: &Process, stretch: &Stretch) -> El {
+    let steps = p.steps.get(stretch.steps.clone()).unwrap_or(&[]);
+    match (stretch.shape, steps.first()) {
+        (Shape::Reply, Some(Step::Reply { id, text, streaming })) => crate::arrivals::arrive(s, id, interim_reply(s, id, text, *streaming)),
+        // A stretch of thinking alone stands as its rows, unfolded into a card (`process-inline`).
+        (Shape::Inline, _) => steps.iter().fold(col().key(stretch.key.clone()).w_full().gap(1.0), |rows, step| rows.child(step_row(s, t, p, 0, step, false))),
+        (Shape::Card { live }, _) => {
+            let open = fold_open(s, &stretch.key, live);
             // Only the first fold carries the duration; a settled later stretch's head is its counts.
-            let label = if n == 0 || live_seg { p.label.as_str() } else { "" };
-            out = out.child(crate::fold_give::riding(s, fold_card(s, t, &seg_keys[n], label, segment.steps, p, open, Some(n))));
+            let label = if stretch.n == 0 || live { p.label.as_str() } else { "" };
+            fold_card(s, t, &stretch.key, label, steps, p, open, Some(stretch.n), live)
         }
-        if let Some(Step::Reply { id, text, streaming }) = segment.reply {
-            out = out.child(crate::fold_give::riding(s, crate::arrivals::arrive(s, id, interim_reply(s, id, text, *streaming))));
-        }
+        (Shape::Reply, _) => el(),
     }
-    out
 }
 
 /// A reply between calls (`InterimReply`): the answer's Markdown, no actions, after its stretch.
@@ -118,7 +191,7 @@ fn interim_reply(s: &State, id: &str, text: &str, streaming: bool) -> El {
 /// settled stretch), a chevron that turns with the body's spring, and when open one row per step.
 /// The head moves its own fold only: a turn's stretches open and shut one by one, as the web's do.
 #[allow(clippy::too_many_arguments)]
-fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Process, open: bool, segment: Option<usize>) -> El {
+fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Process, open: bool, segment: Option<usize>, live_here: bool) -> El {
     let th = &s.theme;
     let count = steps.iter().map(|step| match step {
         Step::Tool(_) => 1,
@@ -133,7 +206,6 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
     // One call is its own card, live or settled (`is-single`): a head saying "Used 1 tool" over
     // the row that says the same would only say it twice, so no head draws and the body stands open.
     let single = is_single(steps);
-    let live_here = p.live && segment.map_or(true, |n| n >= split_segments(&p.steps, p.live).len() - 1);
     // The three skins (`tool-card.css`): the card's held head, the line skin's
     // flat rule-under head, and zen's 26 px head with its chevron behind the words.
     let style = crate::appearance_ui::tool_style(s);

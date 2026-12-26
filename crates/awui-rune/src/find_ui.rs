@@ -252,10 +252,11 @@ pub fn step(s: &mut State, dir: i32, tx: &mut rune::Tx) {
     };
     if let Some(hit) = &mut hit {
         if let Some(turn) = s.turns.iter().find(|turn| turn.id == turn_id) { crate::find_exact::bind_process(hit, turn); }
-        for key in crate::find_exact::open_keys(hit) { s.open.insert(key); }
+        let turn = s.turns.iter().find(|turn| turn.id == turn_id);
+        for key in crate::find_exact::open_keys(hit).into_iter().chain(crate::find_exact::stretch_fold(hit, turn)) { s.open.insert(key); }
         // Land the hit itself (its row, or the very words in a long answer) at the clearance, not at the viewport's top edge: `scroll_into_view` stops at the
         // first pixel of the row, which is where the find card floats. Instant, as the web's find scroll is.
-        let mut places = vec![crate::find_exact::scroll_key(hit)];
+        let mut places = crate::find_exact::places(hit, turn);
         let prompts = source.and_then(|turn| turn.prompt.as_ref()).map(|prompt| prompt.text.as_str())
             .or_else(|| s.turns.iter().find(|turn| turn.id == turn_id).map(|turn| turn.prompt.as_str())).map_or(0, |prompt| find_offsets(prompt, &query).len());
         if let crate::find_exact::Target::Answer { turn_id } = hit
