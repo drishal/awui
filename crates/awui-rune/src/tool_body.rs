@@ -362,6 +362,24 @@ fn section_body(s: &State, item: &ToolItem, head: Option<El>) -> El {
     out.child(output_section(s, item, ""))
 }
 
+/// A project file's name as a link (`FileLink`): pressing it opens the viewer, resting on it previews the file, and a
+/// path the viewer cannot open stays plain text. `anchor` is the link's own key, unique on the page.
+pub(crate) fn file_link(s: &State, anchor: String, rel: String, range: Option<&str>) -> El {
+    let ink = s.theme.text_2;
+    let font = rune::TextStyle::new(12.0, 400.0).lh(18.0).mono();
+    if !awui_view::tool_body_words::file_linkable(&rel) {
+        return text(rel).key("file-plain").font(font).color(ink).truncate().min_w(0.0);
+    }
+    let label = format!("Open {rel}{}", range.map_or_else(String::new, |range| format!(", {range}")));
+    let open_path = rel.clone();
+    let hover_path = rel.clone();
+    let hover_anchor = anchor.clone();
+    let press_anchor = anchor.clone();
+    text(rel).key(anchor).role("button").label(label).focusable(true).font(font).color(ink).truncate().min_w(0.0).hover(s.theme.hover())
+        .on_hover_change(move |st: &mut State, inside: bool, _tx: &mut rune::Tx| crate::file_preview_ui::hover(st, &hover_anchor, &hover_path, inside))
+        .on_press(move |st: &mut State| { crate::file_preview_ui::hide(st, &press_anchor); st.read_file(&open_path); })
+}
+
 /// A read: the file's link and its line range over the file's text. The link opens the project
 /// file in the viewer (the web's `FileLink`); a path outside the project stays plain text.
 fn read_body(s: &State, item: &ToolItem, raw_path: &str) -> El {
@@ -369,20 +387,8 @@ fn read_body(s: &State, item: &ToolItem, raw_path: &str) -> El {
     let rel = awui_view::words::relative_path(raw_path, &s.workspace_path).into_owned();
     let range = awui_view::tool_body_words::line_range(&args(item));
     let mut head = row().key("read-head").w_full().px(12.0).pt(7.0).gap(8.0).center_y();
-    if awui_view::tool_body_words::file_linkable(&rel) {
-        let label = format!("Open {rel}{}", range.as_deref().map_or_else(String::new, |range| format!(", {range}")));
-        let open_path = rel.clone();
-        // One anchor key per item, so resting this read's link never shows another read's card.
-        let anchor = format!("file-link-{}", item.id);
-        let hover_path = rel.clone();
-        let hover_anchor = anchor.clone();
-        let press_anchor = anchor.clone();
-        head = head.child(text(rel).key(anchor).role("button").label(label).focusable(true).font(rune::TextStyle::new(12.0, 400.0).lh(18.0).mono()).color(th.text_2).truncate().grow(1.0).min_w(0.0).hover(th.hover())
-            .on_hover_change(move |st: &mut State, inside: bool, _tx: &mut rune::Tx| crate::file_preview_ui::hover(st, &hover_anchor.clone(), &hover_path.clone(), inside))
-            .on_press(move |st: &mut State| { crate::file_preview_ui::hide(st, &press_anchor); st.read_file(&open_path); }));
-    } else {
-        head = head.child(text(rel).key("file-plain").font(rune::TextStyle::new(12.0, 400.0).lh(18.0).mono()).color(th.text_2).truncate().grow(1.0).min_w(0.0));
-    }
+    // One anchor key per item, so resting this read's link never shows another read's card.
+    head = head.child(file_link(s, format!("file-link-{}", item.id), rel, range.as_deref()).grow(1.0));
     if let Some(range) = range {
         head = head.child(text(range).key("read-range").font(rune::TextStyle::new(11.0, 400.0).lh(16.5)).color(th.muted));
     }

@@ -104,3 +104,46 @@ test("a codemode script reads as one row: its calls, its source, and what it log
   const again = page.getByTestId("tool-row").last();
   await expect(again).toContainText("4 calls · 1 failed");
 });
+
+test("omp's eval cells read as what they did: a title or their steps, the files and hunks they showed, and an error of their own", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "evalcells");
+  await openFold(page);
+  const rows = page.getByTestId("tool-row");
+  await expect(rows).toHaveCount(3);
+  // omp's own title for a cell is its row's; a cell without one is named by the calls it made.
+  await expect(rows.nth(0)).toContainText("Draft selective commit");
+  await expect(rows.nth(1)).toContainText("Made 4 calls: commit.take, commit.show ×2, commit.commit");
+  await expect(rows.nth(2)).toContainText("Check the page");
+
+  // The untitled one: its steps, Python as Python, the listing as rows, each shown file as a diff, the value as a tree.
+  const commit = rows.nth(1);
+  await commit.getByRole("button").first().click();
+  await expect(commit.locator(".script-call")).toHaveCount(4);
+  await expect(commit.locator(".script-call").nth(0)).toHaveAccessibleName("Ran commit.take(**), done");
+  await expect(commit.locator(".script-source .tk-comment").first()).toHaveText("# d is still the draft from the cell before");
+  const files = commit.getByRole("list", { name: "Files" }).getByRole("listitem");
+  await expect(files).toHaveCount(3);
+  await expect(files.nth(1)).toContainText("src/app.ts");
+  await expect(files.nth(1).getByRole("img", { name: "selected", exact: true })).toBeVisible();
+  const diffs = commit.getByRole("table", { name: "Changes" });
+  await expect(diffs).toHaveCount(2);
+  await expect(diffs.nth(0)).toContainText("const port = Number(process.env.PORT ?? 3000);");
+  await expect(commit.getByRole("tree", { name: "Shown value as JSON" })).toBeVisible();
+  await expect(commit.locator(".script-output")).not.toContainText("hunk 1");
+  await expect(commit.getByText("Returned", { exact: true })).toHaveCount(0);
+
+  // The failed one: what it printed first stays output, and the error is a section of its own.
+  const browser = rows.nth(2);
+  await expect(browser).toHaveClass(/is-failed/);
+  await browser.getByRole("button").first().click();
+  await expect(browser.locator(".script-output")).toContainText("awui");
+  await expect(browser.locator(".io-text.is-error")).toContainText("ToolError: No element matches");
+
+  // A reload reads the stored transcript the same way.
+  await page.reload();
+  await openFold(page);
+  await expect(page.getByTestId("tool-row").nth(0)).toContainText("Draft selective commit");
+  await expect(page.getByTestId("tool-row").nth(1)).toContainText("Made 4 calls: commit.take, commit.show ×2, commit.commit");
+});

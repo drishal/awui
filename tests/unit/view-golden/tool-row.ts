@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import type { ScriptCall, ToolCategory, ToolItem } from "../../../src/shared/protocol.js";
 import { toolFacts, toolArgs, testProgress } from "../../../src/shared/output-facts.js";
-import { awuiDelegation, callDuration, callTime, changeFact, commandLine, echoesDiff, errorLine, isPlanCall, isScriptCall, orchestrationTool, scriptCallKinds, scriptFacts, scriptPurpose, scriptSource, scriptSummary, TOOK_AFTER_MS, toolSentence, toolWords } from "../../../src/shared/tool-row.js";
+import { awuiDelegation, callDuration, callTime, changeFact, commandLine, echoesDiff, errorLine, isPlanCall, isScriptCall, orchestrationTool, scriptCallKinds, scriptCallSentence, scriptFacts, scriptPurpose, scriptSource, scriptSummary, TOOK_AFTER_MS, toolSentence, toolWords } from "../../../src/shared/tool-row.js";
 import type { Fn, GoldenModule } from "./types.js";
 
 const WS = "/home/me/proj";
@@ -105,6 +105,16 @@ for (const out of [null, "Edited +0 -0", "Edited a.ts (+12 -3)junk", "Edited a.t
 for (const output of ["x".repeat(300), "\n  \n", "Running 1 test using 1 worker\n  ✘ 1 failed\n  Error: port 4791 is already in use\n  at x", "compiling...\nsegmentation fault", "0\n", "ab", "abc", "ERRORS!", "abc...", "timeout 😀 " + "x".repeat(160)]) cases.push(["errorLine", [output]]);
 for (const [cmd, cut] of [["# check it\nrg -n listen src\nwc -l", undefined], ["cd /home/me && git status", undefined], ['cd "/tmp/a b"; cd src && ls', undefined], ["cdk deploy", undefined], ["#! /bin/sh\necho hello", undefined], ["# only", undefined], ["   ", undefined], [`echo ${"x".repeat(100)}`, undefined], ["echo hello", 0], ["echo 😀" + "x".repeat(60), 60]] as const) cases.push(["commandLine", cut === undefined ? [cmd] : [cmd, cut]]);
 for (const source of ["// Find the order\nconst a = 1", "// @options: {}\nconst a = 1", "/**\n heading\n*/\nconst x = 1", "", "// abc😀" + "x".repeat(60), "// ab\nconst x = 1", "/* only", "// abc"]) cases.push(["scriptPurpose", [source]]);
+for (const source of ["# Find the order\nx = 1", "#!/usr/bin/env python\nx = 1", "# 1\n# more words\nx = 1", "## Two\nx = 1", "x = 1", "# only words", "# %%", "", "// not python\nx = 1"]) cases.push(["scriptPurpose", [source, 60, "py"]]);
+// omp's eval: a title, steps on the objects in scope, and tools beside them.
+const step = (id: string, summary: string, extra: Partial<ScriptCall> = {}): ScriptCall => ({ ...call(id, "command", { command: summary }), name: summary.startsWith("commit") ? "commit" : "browser", summary, step: true, ...extra });
+const cell = (calls: ScriptCall[], script: Partial<NonNullable<ToolItem["script"]>> = {}, extra: Partial<ToolItem> = {}) => tool("eval", "command", { toolKind: "script", args: "# Count the inputs\nd = await commit.draft()", script: { calls, ...script }, ...extra });
+for (const item of [
+  cell([], { title: "Draft selective commit", language: "py" }), cell([step("1", "commit.draft()")], { title: "Draft selective commit", language: "py" }, { status: "running" }), cell([step("1", "commit.draft()")], { title: "Draft it" }, { status: "error", output: "boom" }),
+  cell([], { language: "py" }), cell([], {}), cell([step("1", "commit.draft()")], { language: "py" }), cell([step("1", "open app http://127.0.0.1:5173/")], {}, { status: "running" }),
+  cell([step("1", "commit.take(**)"), step("2", "commit.show()"), step("3", "commit.show()")]), cell([step("1", "app.title()"), step("2", "browser", { status: "error", error: "busy" })], {}, { status: "error" }),
+  cell([step("1", "app.title()"), call("2", "read", { path: "/home/me/proj/src/a.ts" })]), cell([call("1", "read", { path: "/home/me/proj/src/a.ts" }), step("2", "app.title()"), step("3", "app.url()")]),
+]) cases.push(["toolSentence", [item, WS]], ["scriptCallKinds", [item]], ["scriptCallSentence", [(item.script?.calls[0] ?? step("0", "commit.show()")), WS]]);
 for (const [a, b] of [[0, 0], [1, 0], [0, 1], [12, 3]]) cases.push(["changeFact", [a, b]]);
 for (const text of ["Edited src/a.ts (+12 -3)", "Edited a path with spaces.ts (+12 −3)\n", "Edited a.ts (+12 -4)", "Edited a.ts (+12 -3) and warns", "Wrote a.ts (+12 -3)", "", undefined]) cases.push(["echoesDiff", [text, { added: 12, removed: 3 }]]);
 for (const call of [{ brief: "x" }, { harness: "pi" }, { profile: "reviewer" }, { taskId: " ab " }, { title: "  " }, { title: "Hello" }, { brief: 3 }, {}]) for (const format of ["object", "json"]) cases.push(["awuiDelegation", [format === "json" ? JSON.stringify(call) : call]]);
@@ -114,4 +124,4 @@ for (const ms of [-1, 0, 500, 760, 1000, 1200, 9999, 10_000, 38_000, 64_000]) ca
 for (const raw of ["{}", "not json", "null", "1", "[]", "true", '{"code":"// yes"}', '{"x":1}']) cases.push(["toolArgs", [raw]]);
 for (const out of ["Running 27 tests using 4 workers\n[1/27] [chromium] › a.spec.ts › first\n  ✓  2 [chromium] › a.spec.ts › second (1.2s)\n  ✘  3 [chromium] › a.spec.ts › bad (20ms)", "collected 10 items\ntest_a.py .FE.. [50%]\ntest_a.py::test_x PASSED [60%]", "running 2 tests\ntest a ... ok\ntest b ... FAILED\nrunning 1 test\ntest c ... ignored", "[1] Running 5 tests using 2 workers\n[2] Running 7 tests using 2 workers\n[1] [2/5] [a] › a.ts › x\n[2] [3/7] [b] › b.ts › y", "", "collected 1 item\ntest_x.py F [100%]"]) cases.push(["testProgress", [out]]);
 // Keep dependency and row exports under this module's fixture: output-facts is internal to the port's same commit.
-export const golden: GoldenModule = { name: "tool-row", fns: { toolSentence, toolFacts, toolArgs, testProgress, toolWords, orchestrationTool, awuiDelegation, errorLine, commandLine, scriptPurpose, scriptFacts, scriptSource, isScriptCall, scriptCallKinds, scriptSummary, changeFact, echoesDiff, isPlanCall, callTime, callDuration } as unknown as Record<string, Fn>, cases };
+export const golden: GoldenModule = { name: "tool-row", fns: { scriptCallSentence, toolSentence, toolFacts, toolArgs, testProgress, toolWords, orchestrationTool, awuiDelegation, errorLine, commandLine, scriptPurpose, scriptFacts, scriptSource, isScriptCall, scriptCallKinds, scriptSummary, changeFact, echoesDiff, isPlanCall, callTime, callDuration } as unknown as Record<string, Fn>, cases };

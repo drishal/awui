@@ -1,16 +1,19 @@
-//! A script's body (Pi's codemode, `ScriptBody.tsx`): its inner calls as small
+//! A script's body (Pi's codemode, omp's eval, `ScriptBody.tsx`): its inner calls as small
 //! rows in the row's own words, newest eight first behind "Show N earlier
 //! calls"; the source coloured and folded past ten lines behind "Show all";
 //! the diff its edits made, drawn by the shared diff renderer; then Console,
 //! Error and Returned. The folds' counts and words are
 //! `awui_view::script_output`'s, shared with the web's. Section presence and
 //! the failed/running/empty fallbacks follow the web's exactly: a fallback
-//! draws only when nothing before the output pieces drew either.
+//! draws only when nothing before the output pieces drew either. omp prints
+//! rather than returns, so an eval cell has Output (`awui_view::eval_output`,
+//! `EvalOutput.tsx`) in place of Console and Returned.
 
+use awui_view::eval_output::{EvalFile, EvalPiece, Selected, eval_output};
 use awui_view::highlight;
 use awui_view::json_tree::parse_json_container;
 use awui_view::script_output;
-use awui_view::tool_row::tool_sentence;
+use awui_view::tool_row::script_call_sentence;
 use awui_view::turns::ToolItem;
 use rune::{Color, El, col, el, row, text};
 use serde_json::Value;
@@ -47,17 +50,7 @@ fn call_time_word(call: &Value) -> Option<String> {
 fn call_row(s: &State, call: &Value, i: usize) -> El {
     let th = &s.theme;
     let status = call.get("status").and_then(Value::as_str).unwrap_or("done");
-    let mut inner = ToolItem::new(call.get("id").and_then(Value::as_str).unwrap_or(""), call.get("name").and_then(Value::as_str).unwrap_or(""), call.get("category").and_then(Value::as_str).unwrap_or("other"));
-    inner.args = call.get("args").and_then(Value::as_str).unwrap_or("{}").into();
-    inner.status = match status {
-        "running" => "running".into(),
-        "error" => "error".into(),
-        _ => "done".into(),
-    };
-    inner.output = call.get("error").and_then(Value::as_str).unwrap_or("").into();
-    inner.summary = call.get("summary").and_then(Value::as_str).unwrap_or("").into();
-    inner.paths = call.get("paths").and_then(Value::as_array).map(|paths| paths.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-    let sentence = tool_sentence(&inner, &s.workspace_path);
+    let sentence = script_call_sentence(call, &s.workspace_path);
     let state = match status {
         "running" => "running",
         "error" => "failed",
@@ -69,7 +62,7 @@ fn call_row(s: &State, call: &Value, i: usize) -> El {
             crate::chat_ui::spinner(s, "script-call-mark", 12.0, th.muted)
         }
         "error" => icon("script-call-mark", icons::ALERT_CIRCLE, 13.0, th.danger),
-        _ => icon("script-call-mark", category_glyph(inner.category.as_str()), 13.0, th.muted),
+        _ => icon("script-call-mark", category_glyph(call.get("category").and_then(Value::as_str).unwrap_or("other")), 13.0, th.muted),
     };
     // One truncating text, so the sentence ellipsises once: verb quiet, the
     // target firm (mono where the sentence marks it code), the rest quiet.
@@ -97,7 +90,8 @@ fn call_row(s: &State, call: &Value, i: usize) -> El {
     }
     let mut line = row().key(format!("script-call-{i}")).w_full().gap(8.0).items_start()
         .label(format!("{}, {state}", sentence.text))
-        .child(el().key(format!("script-call-mark-{i}")).size(14.0, 14.0).center().child(mark))
+        // As tall as the sentence's line, so the mark centres on its words.
+        .child(el().key(format!("script-call-mark-{i}")).size(14.0, 20.15).center().child(mark))
         .child(El::rich_shared(content, std::rc::Rc::from(spans)).key(format!("script-call-text-{i}")).font(rune::TextStyle::new(13.0, 400.0).lh(20.15)).color(th.muted).truncate().grow(1.0).min_w(0.0));
     if let Some(time) = call_time_word(call) {
         line = line.child(text(time).key(format!("script-call-time-{i}")).font(rune::TextStyle::new(11.0, 400.0).lh(17.05)).color(th.muted));
@@ -191,6 +185,76 @@ fn labelled(s: &State, key: &str, label: &str, content: String, ink: Color) -> E
     crate::tool_body::labelled_text(s, label, content, ink).key(key.to_string())
 }
 
+/// A file's `+3 −1` (`DiffBadge`): two right-aligned columns at least three characters wide, so a list's counts line up,
+/// and a side with nothing in it stays empty rather than reading "−0".
+fn tally_badge(s: &State, added: usize, removed: usize) -> El {
+    let side = |sign: &str, count: usize, ink: Color| {
+        let words = if count > 0 { format!("{sign}{count}") } else { String::new() };
+        row().min_w(21.6).justify_end().child(text(words).font(crate::theme::mono_small()).color(ink))
+    };
+    row().key("eval-tally").gap(6.0).center_y().shrink()
+        .child(side("+", added, s.theme.ok)).child(side("\u{2212}", removed, s.theme.danger))
+}
+
+/// `commit`'s file listing (`eval-files`): whether the file goes into the commit, its name, omp's note and the tally.
+fn eval_files(s: &State, item: &ToolItem, at: usize, files: &[EvalFile]) -> El {
+    let th = &s.theme;
+    let mut list = col().key(format!("eval-files-{at}")).w_full().gap(1.0).role("list").label("Files");
+    for (i, file) in files.iter().enumerate() {
+        let (glyph, ink, words) = match file.selected {
+            Selected::All => (icons::CHECK, th.ok, "selected"),
+            Selected::Some => (icons::DOT, th.muted, "partly selected"),
+            Selected::None => (icons::CIRCLE, th.muted, "not selected"),
+        };
+        let mut line = row().key(format!("eval-file-{at}-{i}")).w_full().gap(8.0).center_y()
+            .child(el().key("eval-file-mark").size(14.0, 14.0).center().label(words).child(icon("eval-file-glyph", glyph, 13.0, ink)))
+            .child(crate::tool_body::file_link(s, format!("file-link-{}-{at}-{i}", item.id), file.path.clone(), None).shrink())
+            .child(el().grow(1.0));
+        if let Some(note) = &file.note {
+            line = line.child(text(note.clone()).key("eval-file-note").font(rune::TextStyle::new(11.0, 400.0).lh(16.5)).color(th.muted).truncate().max_w(240.0));
+        }
+        list = list.child(line.child(tally_badge(s, file.added, file.removed)));
+    }
+    list
+}
+
+/// One file's hunks from `commit.show()` (`eval-diff`): its name and tally over the transcript's own diff, framed so
+/// several files read apart. The diff's fold and language come off a stand-in item of its own.
+fn eval_diff(s: &State, item: &ToolItem, at: usize, path: &str, tally: (usize, usize), note: Option<&str>, lines: &[awui_view::unified_diff::DiffLine]) -> El {
+    let th = &s.theme;
+    let mut own = ToolItem::new(&format!("{}:{at}", item.id), "edit", "edit");
+    own.status = "done".into();
+    own.paths = vec![path.to_string()];
+    let mut head = row().key("eval-diff-head").w_full().px(12.0).pt(7.0).gap(8.0).center_y()
+        .child(crate::tool_body::file_link(s, format!("file-link-{}-{at}", item.id), path.to_string(), None).shrink())
+        .child(el().grow(1.0));
+    if let Some(note) = note {
+        head = head.child(text(note.to_string()).key("eval-diff-note").font(rune::TextStyle::new(11.0, 400.0).lh(16.5)).color(th.muted));
+    }
+    col().key(format!("eval-diff-{at}")).w_full().radius(8.0).clip_rounded(8.0).outline(1.0, -1.0, th.hairline())
+        .child(head.child(tally_badge(s, tally.0, tally.1)))
+        .child(crate::diff_ui::tool_diff(s, &own, lines))
+}
+
+/// What an omp cell printed (`EvalOutput.tsx`): text as it came, a shown value as a tree, `commit`'s files as rows and
+/// its hunks as diffs.
+fn eval_pieces(s: &State, item: &ToolItem, pieces: &[EvalPiece]) -> El {
+    let plain = |i: usize, words: &str| text(words.to_string()).key(format!("eval-text-{i}")).font(rune::TextStyle::new(12.0, 400.0).lh(18.0).mono()).color(s.theme.text_2).wrap();
+    let mut out = col().key("eval-pieces").w_full().gap(8.0);
+    for (i, piece) in pieces.iter().enumerate() {
+        out = out.child(match piece {
+            EvalPiece::Text { text } => plain(i, text),
+            EvalPiece::Json { json } => match parse_json_container(json) {
+                Some(value) => crate::tool_body::json_tree(s, format!("shown-{}-{i}", item.id), &value, json, "Shown value as JSON"),
+                None => plain(i, json),
+            },
+            EvalPiece::Files { files } => eval_files(s, item, i, files),
+            EvalPiece::Diff { path, added, removed, note, lines } => eval_diff(s, item, i, path, (*added, *removed), note.as_deref(), lines),
+        });
+    }
+    out
+}
+
 /// One codemode script's opened body. `changes` is the diff the script's edits
 /// made, drawn by the shared diff renderer when the record carries one.
 pub fn script_body(s: &State, c: &ToolCall, item: &ToolItem) -> El {
@@ -206,8 +270,9 @@ pub fn script_body(s: &State, c: &ToolCall, item: &ToolItem) -> El {
         }
     }
     let source = awui_view::tool_row::script_source(item);
+    let language = item.extra.get("script").and_then(|script| script.get("language")).and_then(Value::as_str).unwrap_or("js");
     if !source.trim().is_empty() {
-        sections.push(source_section(s, item, &source, "js", "Script"));
+        sections.push(source_section(s, item, &source, language, "Script"));
         before += 1;
     }
     // The diff the script's edits made, on the shared renderer (typed lines
@@ -219,8 +284,22 @@ pub fn script_body(s: &State, c: &ToolCall, item: &ToolItem) -> El {
         sections.push(col().key("script-changes").w_full().py(2.0).child(crate::chat_ui::diff(&s.theme, &c.diff)));
         before += 1;
     }
-    let parts = awui_view::script_output::script_output_parts(&item.output);
+    // omp prints rather than returns, in shapes of its own: an eval cell has Output, and what is left for Pi's shape is
+    // only its failure.
+    let cell = (item.name == "eval").then(|| {
+        let views = item.extra.get("script").and_then(|script| script.get("views")).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        eval_output(&item.output, views, item.status == "error")
+    });
     let mut drew_output = false;
+    let parts = match &cell {
+        Some(cell) => script_output::ScriptOutputParts { error: cell.error.clone(), ..Default::default() },
+        None => script_output::script_output_parts(&item.output),
+    };
+    if let Some(cell) = cell.as_ref().filter(|cell| !cell.printed.is_empty()) {
+        let label = format!("Output{}", if item.truncated { " (truncated)" } else { "" });
+        sections.push(crate::tool_body::io_section(s, &label, eval_pieces(s, item, &cell.printed)).key("output"));
+        drew_output = true;
+    }
     if !parts.console.is_empty() {
         sections.push(labelled(s, "console", "Console", parts.console.clone(), th.text_2));
         drew_output = true;
@@ -263,7 +342,7 @@ pub fn script_body(s: &State, c: &ToolCall, item: &ToolItem) -> El {
             }
             sections.push(crate::tool_body::io_section(s, "Output", dots).key("output"));
         } else {
-            sections.push(labelled(s, "returned", "Returned", "(nothing)".to_string(), th.muted));
+            sections.push(labelled(s, "returned", if cell.is_some() { "Output" } else { "Returned" }, "(nothing)".to_string(), th.muted));
         }
     }
     let mut inner = col().key("script-card").w_full();

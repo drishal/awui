@@ -2897,6 +2897,8 @@ impl Chat {
                 // The arguments already name the agents a delegation starts and the plan handed over.
                 if (category == "agent" || crate::subagents::is_agent_tool(&name)) && let Some(runs) = crate::subagents::runs_from_args(&args) { item["subagents"] = runs; }
                 if let Some(plan) = crate::tool_kind::plan_from_args(&name,Some(&args)) { item["plan"] = json!(plan); }
+                // An omp cell states its title and its language before it runs.
+                if name == "eval" { item["script"] = crate::codemode::omp_start(&args); }
                 if self.live().is_some_and(|live| live.raw_tool_names()) {
                     if name.eq_ignore_ascii_case("codemode") && let Some(code) = args.get("code").and_then(Value::as_str) { item["args"] = json!(code); item["script"] = json!({"calls":[]}); }
                     if name == "exec" && let Some(source) = args.as_str().map(str::to_string).or_else(|| crate::codex_exec::source(&args)) {
@@ -3349,9 +3351,9 @@ impl Chat {
         let name = item.get("name").and_then(Value::as_str).unwrap_or("");
         if matches!(name.to_ascii_lowercase().as_str(),"codemode"|"eval") || name == "exec" {
             let previous = item.get("script").cloned().unwrap_or_else(||json!({"calls":[]}));
-            // omp's eval records its calls as `changes`, beside whatever else its result says.
-            let changes = details.filter(|details| details.get("changes").is_some()).map(|details| {
-                let mut record = crate::codemode::omp_changes(Some(details));
+            // omp's eval records its steps and calls in shapes of its own, beside whatever else its result says.
+            let changes = details.filter(|details| name.eq_ignore_ascii_case("eval") || details.get("changes").is_some()).map(|details| {
+                let mut record = crate::codemode::omp_script(Some(details));
                 if let Some(nested) = details.get("nestedCalls") { record["nestedCalls"] = nested.clone(); }
                 record
             });
@@ -6212,6 +6214,49 @@ mod tests {
             let viewed: awui_view::turns::ToolItem = serde_json::from_value(item.clone()).unwrap();
             let text = awui_view::tool_row::tool_sentence(&viewed,"/home/drishal/awui").text;
             assert!(text.starts_with("Wrote 29 files: assist.ts"),"{text}");
+        }
+    }
+
+    /// omp 19.8's cells: a title, steps, shown values and a failure read as the TypeScript server reads them
+    /// (`tests/fixtures/chats/evalcells.json` is its snapshot of the same chat), live and from the saved file.
+    #[tokio::test(flavor = "current_thread")]
+    async fn omp_cells_keep_their_title_steps_and_values_live_and_stored() {
+        let cells = serde_json::from_str::<Vec<Value>>(crate::fake::EVAL_CELLS).unwrap();
+        let recorded = serde_json::from_str::<Value>(include_str!("../../../tests/fixtures/chats/evalcells.json")).unwrap();
+        let expected = recorded["items"].as_array().unwrap().iter().filter(|item| item["kind"] == "tool").cloned().collect::<Vec<_>>();
+        let mut fold = crate::pi_events::PiFold::default();
+        let chats = Chats::new();
+        let live = chats.create(&FakeAdapter::default(),workspace());
+        live.seed(Vec::new());
+        let mut file = String::new();
+        let mut parent = None::<String>;
+        for (i, cell) in cells.iter().enumerate() {
+            let id = format!("fake-eval-{}", i + 1);
+            let failed = cell["isError"] == true;
+            let result = crate::fake::eval_result(cell, usize::MAX, true);
+            for event in [
+                json!({"type":"tool_execution_start","toolCallId":id,"toolName":"eval","args":cell["args"]}),
+                json!({"type":"tool_execution_update","toolCallId":id,"toolName":"eval","partialResult":crate::fake::eval_result(cell, 1, false)}),
+                json!({"type":"tool_execution_end","toolCallId":id,"toolName":"eval","result":result,"isError":failed}),
+            ] { for event in fold.record(&event,true) { live.apply(event); } }
+            for message in [
+                json!({"role":"assistant","content":[{"type":"toolCall","id":id,"name":"eval","arguments":cell["args"]}]}),
+                json!({"role":"toolResult","toolCallId":id,"toolName":"eval","content":result["content"],"details":result["details"],"isError":failed}),
+            ] {
+                let row = format!("{id}-{}", message["role"].as_str().unwrap());
+                file.push_str(&json!({"type":"message","id":row,"parentId":parent,"message":message}).to_string());
+                file.push('\n');
+                parent = Some(row);
+            }
+        }
+        let stored = crate::history::pi_items(&file);
+        let rows = |items: &[Value]| items.iter().filter(|item| item["kind"] == "tool").cloned().collect::<Vec<_>>();
+        let current = live.items().iter().map(|item| json!(item)).collect::<Vec<_>>();
+        for items in [rows(&current), rows(&stored)] {
+            assert_eq!(items.len(), expected.len());
+            for (item, wanted) in items.iter().zip(&expected) {
+                for key in ["args", "output", "status", "toolKind", "script"] { assert_eq!(item[key], wanted[key], "{key} of {}", wanted["id"]); }
+            }
         }
     }
 

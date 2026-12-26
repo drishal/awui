@@ -62,7 +62,10 @@ pub fn row_mark(kind: &ToolKindChip) -> RowMark { RowMark { category: kind.categ
 pub struct RowMark { pub category: String, pub test: bool, pub plan: bool, pub script: bool }
 
 /// A script's inner call family as the category chip the row's lead draws.
-fn chip_for_call_kind(kind: &str) -> ToolKindChip { ToolKindChip::plain(match kind { "read" | "edit" | "write" | "command" | "search" => kind, "fetch" | "websearch" => "web", "agents" => "agent", _ => "other" }, match kind { "read" | "edit" | "write" | "command" | "search" => kind, "fetch" | "websearch" => "web", "agents" => "agent", _ => "other" }) }
+fn chip_for_call_kind(kind: &str) -> ToolKindChip {
+    if kind == "step" { return ToolKindChip { script: Some(true), ..ToolKindChip::plain("script", "command") }; }
+    ToolKindChip::plain(match kind { "read" | "edit" | "write" | "command" | "search" => kind, "fetch" | "websearch" => "web", "agents" => "agent", _ => "other" }, match kind { "read" | "edit" | "write" | "command" | "search" => kind, "fetch" | "websearch" => "web", "agents" => "agent", _ => "other" })
+}
 
 /// The distinct inner-call kinds a script made, as chips for the row's lead (not marked as script).
 pub fn script_call_chips(item: &ToolItem) -> Vec<ToolKindChip> {
@@ -144,6 +147,7 @@ fn script_call_kinds(item: &ToolItem) -> Vec<&str> {
     for call in item.extra.get("script").and_then(|script| script.get("calls")).and_then(Value::as_array).into_iter().flatten() {
         let category = call.get("category").and_then(Value::as_str).unwrap_or("");
         let kind = match category {
+            _ if call.get("step").and_then(Value::as_bool) == Some(true) => "step",
             "read" | "edit" | "write" | "command" | "search" => category,
             "web" => {
                 let args = call.get("args").and_then(Value::as_str).and_then(|args| serde_json::from_str::<Map<String, Value>>(args).ok()).unwrap_or_default();

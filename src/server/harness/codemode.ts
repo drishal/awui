@@ -7,8 +7,10 @@
 // None of them carries an inner call's result (Pi hands that only to the script), so nothing here invents one.
 // The script's own output opens with Pi's report header ("Script completed / Wall time / Output:"), which the
 // row already says through its status and time; it is taken off so the output starts with what the script said.
+// omp's `eval` is the same kind of call in its own shape, read here too (`ompStart`, `ompScript`): a cell of
+// Python or JavaScript with a title, the steps it took as `statusEvents`, and the values it showed as `views`.
 // Pure, apart from the `describe` callback that words a call the way agent-events.ts words a row.
-import type { ScriptCall, ScriptInfo, ToolCategory } from "../../shared/protocol.js";
+import type { ScriptCall, ScriptInfo, ScriptView, ToolCategory } from "../../shared/protocol.js";
 
 /** How many inner calls a row keeps (the newest); Pi records up to 256. */
 export const MAX_SCRIPT_CALLS = 64;
@@ -104,6 +106,85 @@ export function ompChanges(details: unknown, describe: DescribeCall): ScriptCall
   });
 }
 
+/** The harness objects an omp cell calls methods on; every other step is a tool it ran, named by its `op`. */
+const SCOPE_OBJECTS = new Set(["browser", "commit"]);
+/** What a status event says of a tool's result rather than of its arguments. */
+const RESULT_KEYS = new Set(["op", "error", "hasError", "chars", "bytes", "preview"]);
+const TITLE_CUT = 120;
+const STEP_CUT = 200;
+/** Values kept as data beside the output, and how long one may be: past it the output's own text is the record. */
+const MAX_VIEWS = 8;
+const VIEW_TEXT_CUT = 4000;
+const VIEW_JSON_CUT = 8000;
+
+/** What an eval cell is written in, as the highlighter names it. */
+function languageOf(raw: unknown): string | undefined {
+  const name = typeof raw === "string" ? raw.toLowerCase() : "";
+  if (name === "py" || name === "python") return "py";
+  if (name === "js" || name === "javascript") return "js";
+  return name ? cut(name, 20) : undefined;
+}
+
+/** What an eval call's own arguments say before anything ran: its title and its language. */
+export function ompStart(args: unknown): ScriptInfo {
+  const title = isObj(args) && typeof args.title === "string" ? args.title.replace(/\s+/g, " ").trim() : "";
+  const language = isObj(args) ? languageOf(args.language) : undefined;
+  return { calls: [], ...(title ? { title: cut(title, TITLE_CUT) } : {}), ...(language ? { language } : {}) };
+}
+
+/**
+ * The steps an eval cell took, from its `statusEvents`. omp states each as `{ op, detail }` for a call on an object
+ * in scope (`commit.take(**)`, `tab.click(…)`), else as the tool's name with its arguments; `error` when it failed.
+ * An `agent` step is a subagent, which the row draws as one (subagents.ts).
+ */
+function ompSteps(details: Record<string, unknown>, describe: DescribeCall): ScriptCall[] {
+  const cells = Array.isArray(details.cells) ? details.cells.filter(isObj) : [];
+  return cells.flatMap((cell, c) =>
+    (Array.isArray(cell.statusEvents) ? cell.statusEvents : []).flatMap((event: unknown, i): ScriptCall[] => {
+      if (!isObj(event) || typeof event.op !== "string" || !event.op || event.op === "agent") return [];
+      const id = `step-${c}-${i}`;
+      const error = typeof event.error === "string" && event.error.trim() ? event.error : undefined;
+      const failed = error !== undefined || event.hasError === true;
+      if (SCOPE_OBJECTS.has(event.op)) {
+        const summary = cut((typeof event.detail === "string" ? event.detail.replace(/\s+/g, " ").trim() : "") || event.op, STEP_CUT);
+        // Stated as a command as well, so a client that does not know a step still words it as one.
+        return [{ id, name: event.op, args: JSON.stringify({ command: summary }), category: "command", summary, paths: [], status: failed ? "error" : "done", ...(error ? { error: cut(error.trim(), ERROR_CUT) } : {}), step: true }];
+      }
+      const args = Object.fromEntries(Object.entries(event).filter(([key]) => !RESULT_KEYS.has(key)));
+      const call = callFrom({ id, name: event.op, arguments: args, status: failed ? "error" : "ok", error }, describe);
+      return call ? [call] : [];
+    }),
+  );
+}
+
+/** The values an eval cell showed, kept as data where they are short enough to be kept whole. */
+function ompViews(details: Record<string, unknown>): ScriptView[] {
+  const cells = Array.isArray(details.cells) ? details.cells.filter(isObj) : [];
+  return cells
+    .flatMap((cell) => (Array.isArray(cell.views) ? cell.views : []))
+    .flatMap((raw: unknown): ScriptView[] => {
+      if (!isObj(raw) || typeof raw.text !== "string" || !raw.text.trim() || !isObj(raw.view) || raw.view.kind !== "json") return [];
+      // Only a container is worth a tree: a number or a word reads the same as it was printed.
+      if (typeof raw.view.value !== "object" || raw.view.value === null) return [];
+      const json = JSON.stringify(raw.view.value, null, 2);
+      return raw.text.length <= VIEW_TEXT_CUT && json.length <= VIEW_JSON_CUT ? [{ text: raw.text, json }] : [];
+    })
+    .slice(0, MAX_VIEWS);
+}
+
+/**
+ * omp's `eval` from its result's details: the tools it ran (`changes`), the steps it took, the values it showed.
+ * An older omp recorded `changes`; where it did, its tools are not counted a second time from the status events.
+ */
+export function ompScript(details: unknown, describe: DescribeCall): ScriptInfo {
+  if (!isObj(details)) return { calls: [] };
+  const changes = ompChanges(details, describe);
+  const steps = ompSteps(details, describe).filter((step) => step.step || changes.length === 0);
+  const language = languageOf(details.language);
+  const views = ompViews(details);
+  return { ...bound([...changes, ...steps]), ...(language ? { language } : {}), ...(views.length > 0 ? { views } : {}) };
+}
+
 /** One inner call from its own live event (`tool_execution_start|update|end` with a `parentToolCallId`). */
 export function scriptCallFromEvent(event: Record<string, unknown>, describe: DescribeCall): ScriptCall | null {
   const end = event.type === "tool_execution_end";
@@ -155,7 +236,16 @@ export function mergeScript(prev: ScriptInfo | undefined, next: ScriptInfo | Scr
     byId.set(call.id, { ...old, ...call, args, status, ...(call.summary ? {} : { summary: old.summary }), ...(call.paths.length > 0 ? {} : { paths: old.paths }) });
   }
   const dropped = (prev?.dropped ?? 0) + (Array.isArray(next) ? 0 : (next.dropped ?? 0));
-  return bound([...byId.values()], dropped, prev?.incomplete === true || (!Array.isArray(next) && next.incomplete === true));
+  const said = Array.isArray(next) ? undefined : next;
+  const title = said?.title ?? prev?.title;
+  const language = said?.language ?? prev?.language;
+  const views = said?.views ?? prev?.views;
+  return {
+    ...bound([...byId.values()], dropped, prev?.incomplete === true || said?.incomplete === true),
+    ...(title ? { title } : {}),
+    ...(language ? { language } : {}),
+    ...(views ? { views } : {}),
+  };
 }
 
 /** A settled script's calls: one still running when the script ended was cut off with it. */

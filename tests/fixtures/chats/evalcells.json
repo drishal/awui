@@ -1,0 +1,182 @@
+{
+ "items": [
+  {
+   "kind": "user",
+   "id": "evalcells-i1",
+   "text": "evalcells",
+   "at": 1798290750009
+  },
+  {
+   "kind": "tool",
+   "id": "fake-eval-1",
+   "name": "eval",
+   "args": "d = await commit.draft()\nawait d.show()",
+   "status": "done",
+   "output": "HEAD 0427c82824 on main · scope: Main (still running: Main)\nSelected: nothing\nUnrecorded: 3 path(s) changed by other programs or by hand; take(path) the ones your commands produced.\n  · package-lock.json  +131 −131  [unrecorded]\n  · src/app.ts  +3 −1  [Main]\n  · src/notes.md  +2  [unrecorded]",
+   "truncated": false,
+   "category": "command",
+   "summary": "d = await commit.draft() await d.show()",
+   "paths": [],
+   "at": 1798290750010,
+   "script": {
+    "calls": [
+     {
+      "id": "step-0-0",
+      "name": "commit",
+      "args": "{\"command\":\"commit.draft()\"}",
+      "category": "command",
+      "summary": "commit.draft()",
+      "paths": [],
+      "status": "done",
+      "step": true
+     },
+     {
+      "id": "step-0-1",
+      "name": "commit",
+      "args": "{\"command\":\"commit.show()\"}",
+      "category": "command",
+      "summary": "commit.show()",
+      "paths": [],
+      "status": "done",
+      "step": true
+     }
+    ],
+    "title": "Draft selective commit",
+    "language": "py"
+   },
+   "toolKind": "script",
+   "endedAt": 1798290750016
+  },
+  {
+   "kind": "tool",
+   "id": "fake-eval-2",
+   "name": "eval",
+   "args": "# d is still the draft from the cell before\nawait d.take(\"**\")\nawait d.show(\"src/app.ts\")\nawait d.show(\"src/notes.md\")\nresult = await d.commit(\"fix: listen on the configured port\")\nprint(result)",
+   "status": "done",
+   "output": "Selected 267 change line(s).\nHEAD 0427c82824 on main · scope: Main (still running: Main)\nSelected:\n  ✓ package-lock.json  +131 −131  [unrecorded]\n  ✓ src/app.ts  +3 −1  [Main]\n  ✓ src/notes.md  +2  [unrecorded]\nsrc/app.ts  +3 −1 of +3 −1 selected\n@@ -2,1 +2,1 @@  hunk 1\n  1a ✓ Main\n    -const port = 3000;\n    +const port = Number(process.env.PORT ?? 3000);\n@@ -5,0 +6,2 @@  hunk 2\n  2a ✓ Main\n    +\n    +log(`listening on ${port}`);\nsrc/notes.md  +1 of +2 selected\n@@ -1,0 +2,2 @@  hunk 1\n  1a ✓ unrecorded\n    +- the port comes from PORT\n  1b · unrecorded\n    +- a line someone else wrote\n[main c9a84f17c7] fix: listen on the configured port\n3 path(s): package-lock.json, src/app.ts, src/notes.md\n\n{'sha': 'c9a84f17c7fcc526d611bf669ba2b081ac673a1e', 'subject': 'fix: listen on the configured port', 'paths': ['package-lock.json', 'src/app.ts', 'src/notes.md'], 'indexNotes': []}",
+   "truncated": false,
+   "category": "command",
+   "summary": "# d is still the draft from the cell before await d.take(\"**\") await d.show(\"src/app.ts\") await d.show(\"src/notes.md\") result = await d.commit(\"fix: listen on t",
+   "paths": [],
+   "at": 1798290750017,
+   "script": {
+    "calls": [
+     {
+      "id": "step-0-0",
+      "name": "commit",
+      "args": "{\"command\":\"commit.take(**)\"}",
+      "category": "command",
+      "summary": "commit.take(**)",
+      "paths": [],
+      "status": "done",
+      "step": true
+     },
+     {
+      "id": "step-0-1",
+      "name": "commit",
+      "args": "{\"command\":\"commit.show()\"}",
+      "category": "command",
+      "summary": "commit.show()",
+      "paths": [],
+      "status": "done",
+      "step": true
+     },
+     {
+      "id": "step-0-2",
+      "name": "commit",
+      "args": "{\"command\":\"commit.show()\"}",
+      "category": "command",
+      "summary": "commit.show()",
+      "paths": [],
+      "status": "done",
+      "step": true
+     },
+     {
+      "id": "step-0-3",
+      "name": "commit",
+      "args": "{\"command\":\"commit.commit(\\\"fix: listen on the configured port\\\")\"}",
+      "category": "command",
+      "summary": "commit.commit(\"fix: listen on the configured port\")",
+      "paths": [],
+      "status": "done",
+      "step": true
+     }
+    ],
+    "language": "py",
+    "views": [
+     {
+      "text": "{'sha': 'c9a84f17c7fcc526d611bf669ba2b081ac673a1e', 'subject': 'fix: listen on the configured port', 'paths': ['package-lock.json', 'src/app.ts', 'src/notes.md'], 'indexNotes': []}",
+      "json": "{\n  \"sha\": \"c9a84f17c7fcc526d611bf669ba2b081ac673a1e\",\n  \"subject\": \"fix: listen on the configured port\",\n  \"paths\": [\n    \"package-lock.json\",\n    \"src/app.ts\",\n    \"src/notes.md\"\n  ],\n  \"indexNotes\": []\n}"
+     }
+    ]
+   },
+   "toolKind": "script",
+   "endedAt": 1798290750022
+  },
+  {
+   "kind": "tool",
+   "id": "fake-eval-3",
+   "name": "eval",
+   "args": "const app = await browser.open(\"http://127.0.0.1:5173/\");\nconsole.log(await app.title());\nawait app.click(\"role/button[name=\\\"Save\\\"]\");",
+   "status": "error",
+   "output": "awui\nToolError: No element matches role/button[name=\"Save\"]\n    at click (browser-run.js:3:11)\n\nCommand exited with code 1",
+   "truncated": false,
+   "category": "command",
+   "summary": "const app = await browser.open(\"http://127.0.0.1:5173/\"); console.log(await app.title()); await app.click(\"role/button[name=\\\"Save\\\"]\");",
+   "paths": [],
+   "at": 1798290750023,
+   "script": {
+    "calls": [
+     {
+      "id": "step-0-0",
+      "name": "browser",
+      "args": "{\"command\":\"open app http://127.0.0.1:5173/\"}",
+      "category": "command",
+      "summary": "open app http://127.0.0.1:5173/",
+      "paths": [],
+      "status": "done",
+      "step": true
+     },
+     {
+      "id": "step-0-1",
+      "name": "browser",
+      "args": "{\"command\":\"app.title()\"}",
+      "category": "command",
+      "summary": "app.title()",
+      "paths": [],
+      "status": "done",
+      "step": true
+     },
+     {
+      "id": "step-0-2",
+      "name": "browser",
+      "args": "{\"command\":\"browser\"}",
+      "category": "command",
+      "summary": "browser",
+      "paths": [],
+      "status": "error",
+      "error": "No element matches role/button[name=\"Save\"]",
+      "step": true
+     }
+    ],
+    "title": "Check the page",
+    "language": "js"
+   },
+   "toolKind": "script",
+   "endedAt": 1798290750027
+  },
+  {
+   "kind": "assistant",
+   "id": "evalcells-i2",
+   "text": "Echo: evalcells\n\n- line 1 with **markdown**",
+   "thinking": "Considering: Echo: evalcells",
+   "streaming": false,
+   "at": 1798290750029,
+   "model": "fake/echo",
+   "endedAt": 1798290750047
+  }
+ ],
+ "title": "evalcells",
+ "status": "idle",
+ "pending": []
+}

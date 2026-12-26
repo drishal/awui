@@ -1,6 +1,8 @@
 //! Pi codemode inner calls: native child tool results merge into the owning script's
 //! normalized `ScriptInfo`. Unlike result summaries, live results carry useful native
 //! details, output, and errors; those are never mistaken for the outer script's output.
+//! omp's `eval` is the same kind of call in its own shape, read here too: a cell with a title, the steps it took as
+//! `statusEvents`, and the values it showed as `views`.
 use serde_json::{Value,json};
 use crate::types::TodoItem;
 
@@ -19,6 +21,77 @@ pub fn omp_changes(details: Option<&Value>) -> Value {
         Some(row)
     }).collect::<Vec<_>>();
     json!({"calls":calls})
+}
+
+/// The harness objects an omp cell calls methods on; every other step is a tool it ran, named by its `op`.
+const SCOPE_OBJECTS: [&str; 2] = ["browser", "commit"];
+/// What a status event says of a tool's result rather than of its arguments.
+const RESULT_KEYS: [&str; 6] = ["op", "error", "hasError", "chars", "bytes", "preview"];
+const TITLE_CUT: usize = 120;
+const STEP_CUT: usize = 200;
+/// Values kept as data beside the output, and how long one may be: past it the output's own text is the record.
+const MAX_VIEWS: usize = 8;
+const VIEW_TEXT_CUT: usize = 4000;
+const VIEW_JSON_CUT: usize = 8000;
+
+fn one_line(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ") }
+
+/// What an eval cell is written in, as the highlighter names it.
+fn language(raw: Option<&Value>) -> Option<String> {
+    let name = raw.and_then(Value::as_str)?.to_lowercase();
+    Some(match name.as_str() { "" => return None, "py" | "python" => "py".into(), "js" | "javascript" => "js".into(), other => cut(other, 20) })
+}
+
+/// What an eval call's own arguments say before anything ran: its title and its language.
+pub fn omp_start(args: &Value) -> Value {
+    let mut script = json!({"calls":[]});
+    if let Some(title) = args.get("title").and_then(Value::as_str).map(one_line).filter(|title| !title.is_empty()) { script["title"] = json!(cut(&title, TITLE_CUT)); }
+    if let Some(language) = language(args.get("language")) { script["language"] = json!(language); }
+    script
+}
+
+/// omp's `eval` from its result's details: the tools it ran (`changes`), the steps it took, the values it showed. omp
+/// states a step as `{ op, detail }` for a call on an object in scope (`commit.take(**)`), else as the tool's name with
+/// its arguments. An `agent` step is a subagent, which the row draws as one. An older omp recorded `changes`; where it
+/// did, its tools are not counted a second time from the status events.
+pub fn omp_script(details: Option<&Value>) -> Value {
+    let mut script = omp_changes(details);
+    let cells: Vec<&Value> = details.and_then(|details| details.get("cells")).and_then(Value::as_array).into_iter().flatten().filter(|cell| cell.is_object()).collect();
+    let recorded = script["calls"].as_array().is_some_and(|calls| !calls.is_empty());
+    let mut steps = Vec::new();
+    for (c, cell) in cells.iter().enumerate() {
+        for (i, event) in cell.get("statusEvents").and_then(Value::as_array).into_iter().flatten().enumerate() {
+            let Some(op) = event.get("op").and_then(Value::as_str).filter(|op| !op.is_empty() && *op != "agent") else { continue };
+            let error = event.get("error").and_then(Value::as_str).filter(|error| !error.trim().is_empty());
+            let status = if error.is_some() || event.get("hasError") == Some(&Value::Bool(true)) { "error" } else { "ok" };
+            let mut row = json!({"id":format!("step-{c}-{i}"),"name":op,"status":status});
+            if SCOPE_OBJECTS.contains(&op) {
+                let detail = event.get("detail").and_then(Value::as_str).map(one_line).filter(|detail| !detail.is_empty()).unwrap_or_else(|| op.to_string());
+                // Stated as a command as well, so a client that does not know a step still words it as one.
+                row["arguments"] = json!({"command":cut(&detail, STEP_CUT)});
+                row["step"] = json!(true);
+            } else if recorded {
+                continue;
+            } else {
+                let args: serde_json::Map<String,Value> = event.as_object().into_iter().flatten().filter(|(key,_)| !RESULT_KEYS.contains(&key.as_str())).map(|(key,value)| (key.clone(),value.clone())).collect();
+                row["arguments"] = Value::Object(args);
+            }
+            if let Some(error) = error { row["error"] = json!(error); }
+            steps.push(row);
+        }
+    }
+    if let Some(calls) = script["calls"].as_array_mut() { calls.extend(steps); }
+    if let Some(language) = language(details.and_then(|details| details.get("language"))) { script["language"] = json!(language); }
+    let views = cells.iter().filter_map(|cell| cell.get("views")).filter_map(Value::as_array).flatten().filter_map(|raw| {
+        let text = raw.get("text").and_then(Value::as_str).filter(|text| !text.trim().is_empty())?;
+        let view = raw.get("view").filter(|view| view.get("kind").and_then(Value::as_str) == Some("json"))?;
+        // Only a container is worth a tree: a number or a word reads the same as it was printed.
+        let value = view.get("value").filter(|value| value.is_object() || value.is_array())?;
+        let json = serde_json::to_string_pretty(&*crate::history::js_numbers(value)).ok()?;
+        (text.encode_utf16().count() <= VIEW_TEXT_CUT && json.encode_utf16().count() <= VIEW_JSON_CUT).then(|| json!({"text":text,"json":json}))
+    }).take(MAX_VIEWS).collect::<Vec<_>>();
+    if !views.is_empty() { script["views"] = json!(views); }
+    script
 }
 
 /// One bounded normalized native inner row. The result paths are shared with direct
@@ -42,6 +115,12 @@ pub fn call(row: &Value) -> Option<Value> {
     let mut result = json!({"id":id,"name":name,"args":cut(&args, 1000),"category":crate::tool_kind::tool_category(name).as_str(),"summary":summary,"paths":paths,
         "status":match row.get("status").and_then(Value::as_str).unwrap_or("running") { "ok"|"done" => "done", "error" => "error", "running" => "running", _ => "stopped" }});
     for key in ["details","output"] { if let Some(value) = row.get(key) { result[key] = value.clone(); } }
+    if row.get("step") == Some(&Value::Bool(true)) {
+        // A call on an object the harness put in the script's scope, not a tool: its summary is the call as code.
+        result["step"] = json!(true);
+        result["category"] = json!("command");
+        result["summary"] = json!(parsed.get("command").and_then(Value::as_str).unwrap_or(name));
+    }
     if let Some(duration) = row.get("durationMs").and_then(Value::as_f64) { result["durationMs"] = json!(duration.round() as i64); }
     if let Some(error) = row.get("error").and_then(Value::as_str).filter(|error| !error.trim().is_empty()) { result["error"] = json!(cut(error.trim(), 500)); }
     Some(result)
@@ -110,6 +189,7 @@ pub fn merge(previous: &Value, details: Option<&Value>) -> Value {
     let dropped = extra + previous.get("dropped").and_then(Value::as_u64).unwrap_or(0) as usize;
     script.insert("calls".into(),Value::Array(all.into_iter().skip(extra).collect()));
     if dropped > 0 { script.insert("dropped".into(),json!(dropped)); } else { script.remove("dropped"); }
+    for key in ["title","language","views"] { if let Some(value) = details.and_then(|details| details.get(key)).filter(|value| value.is_string() && key != "views" || value.is_array() && key == "views") { script.insert(key.into(),value.clone()); } }
     let complete = details.and_then(|details| details.get("nestedCalls")).and_then(|nested| nested.get("complete")).and_then(Value::as_bool);
     if complete == Some(false) { script.insert("incomplete".into(),json!(true)); }
     Value::Object(script)

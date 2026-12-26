@@ -78,6 +78,8 @@ function chipForCallKind(kind: CallKind): ToolKindChip {
       return { key: "web", category: "web" };
     case "agents":
       return { key: "agent", category: "agent" };
+    case "step":
+      return { key: "script", category: "command", script: true };
     default:
       return { key: "other", category: "other" };
   }

@@ -1212,6 +1212,85 @@
   margin-bottom: 2px;
 }
 
+/* An omp cell's output (EvalOutput.tsx): one scroller as tall as a diff's own, so a diff inside it never scrolls apart. */
+.tool-card.is-script .script-output {
+  max-height: 440px;
+}
+
+.eval-files {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.eval-file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  line-height: 1.55;
+}
+
+.eval-file-mark {
+  display: inline-flex;
+  flex: none;
+  align-self: center;
+  color: var(--muted-text);
+}
+
+.eval-file.is-all .eval-file-mark {
+  color: var(--ok);
+}
+
+.eval-file-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The link is a button, which its parent's ellipsis would cut rather than shorten. */
+.eval-file-path > .file-link {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The note gives way before the path does. */
+.eval-file-note {
+  flex: 0 6 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--muted-text);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A lockfile's three-digit counts fill both columns, so the gap between them is the badge's own space here. */
+.eval-file > .diff-stat {
+  column-gap: 6px;
+}
+
+.eval-diff {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+}
+
+.eval-diff > .diff {
+  max-height: none;
+  overflow: visible;
+}
+
 /* The source's last shown lines fade out where it is folded, so it reads as continuing past the button. */
 .script-source.is-folded {
   mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent);

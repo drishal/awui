@@ -150,10 +150,16 @@ fn strip_cd_prefix(line: &mut &str) -> bool {
     else { false }
 }
 
-/// What a script is for: its opening useful comment, else its first line of code.
-pub fn script_purpose(source: &str, cut_at: Option<f64>) -> Option<ScriptPurpose> {
+/// What a script is for: its opening useful comment (`//`, or `#` in Python), else its first line of code.
+pub fn script_purpose(source: &str, cut_at: Option<f64>, language: Option<&str>) -> Option<ScriptPurpose> {
     let lines = split_trimmed_lines(source);
     let fit = |text: &str| cut_at.map_or_else(|| cut(text, COMMAND_CUT), |n| if n.is_finite() { cut(text, n.max(0.0) as usize) } else { text.into() });
+    if language == Some("py") {
+        let said = lines.first().filter(|line| line.starts_with('#') && !line.starts_with("#!")).map(|line| line.trim_start_matches('#').trim_start());
+        if let Some(said) = said.filter(|said| has_three_ascii_letters(said)) { return Some(ScriptPurpose { text: fit(said), code: false }); }
+        let line = lines.into_iter().find(|line| !line.starts_with('#'))?;
+        return Some(ScriptPurpose { text: fit(line), code: true });
+    }
     if let Some(first) = lines.first().filter(|line| line.starts_with("//")) {
         let comment = first.trim_start_matches('/').trim_start();
         if !comment.starts_with('@') && has_three_ascii_letters(comment) { return Some(ScriptPurpose { text: fit(comment), code: false }); }
@@ -190,13 +196,16 @@ pub fn script_facts(item: &ToolItem) -> Vec<String> {
 
 /// An inner call's family; a page read is told from a web query by its arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallKind { Read, Edit, Write, Command, Search, Fetch, Websearch, Agents, Other }
+pub enum CallKind { Read, Edit, Write, Command, Search, Fetch, Websearch, Agents, Step, Other }
 impl CallKind {
-    pub fn as_str(self) -> &'static str { match self { Self::Read => "read", Self::Edit => "edit", Self::Write => "write", Self::Command => "command", Self::Search => "search", Self::Fetch => "fetch", Self::Websearch => "websearch", Self::Agents => "agents", Self::Other => "other" } }
+    pub fn as_str(self) -> &'static str { match self { Self::Read => "read", Self::Edit => "edit", Self::Write => "write", Self::Command => "command", Self::Search => "search", Self::Fetch => "fetch", Self::Websearch => "websearch", Self::Agents => "agents", Self::Step => "step", Self::Other => "other" } }
     fn verb(self) -> &'static str { self.as_str() }
-    fn noun(self) -> &'static str { match self { Self::Read | Self::Edit | Self::Write => "file", Self::Command => "command", Self::Search => "pattern", Self::Fetch => "page", Self::Websearch => "query", Self::Agents => "agent", Self::Other => "tool" } }
+    fn noun(self) -> &'static str { match self { Self::Read | Self::Edit | Self::Write => "file", Self::Command => "command", Self::Search => "pattern", Self::Fetch => "page", Self::Websearch => "query", Self::Agents => "agent", Self::Step => "call", Self::Other => "tool" } }
 }
+/// A call on an object the harness put in the script's scope (omp's `commit`, `browser`), not a tool.
+fn is_step(call: &Value) -> bool { call.get("step").and_then(Value::as_bool) == Some(true) }
 fn script_call_kind(call: &Value) -> CallKind {
+    if is_step(call) { return CallKind::Step; }
     match call.get("category").and_then(Value::as_str).unwrap_or("") {
         "read" => CallKind::Read, "edit" => CallKind::Edit, "write" => CallKind::Write, "command" => CallKind::Command, "search" => CallKind::Search,
         "web" => {
@@ -214,6 +223,13 @@ pub fn script_call_kinds(item: &ToolItem) -> Vec<&'static str> {
         if !kinds.contains(&kind) { kinds.push(kind); }
     }
     kinds.into_iter().map(CallKind::as_str).collect()
+}
+/// An inner call worded exactly as its own row would be. A step is the code it called, whatever its arguments look like.
+pub fn script_call_sentence(call: &Value, workspace: &str) -> ToolSentence {
+    let sentence = sentence_of(&call_item(call), workspace, false);
+    if !is_step(call) { return sentence; }
+    let target = call.get("summary").and_then(Value::as_str).unwrap_or("").to_string();
+    ToolSentence { text: format!("{} {target}", sentence.verb), target, code: true, ..sentence }
 }
 fn call_item(call: &Value) -> ToolItem {
     let id = call.get("id").and_then(Value::as_str).unwrap_or("");
@@ -245,6 +261,7 @@ fn verb(kind: &str, tense: &str) -> &'static str {
         "thread_send" => ["Messaging", "Messaged", "Couldn't message"], "thread_read" => ["Reading", "Read", "Couldn't read"],
         "thread_wait" => ["Waiting on", "Waited on", "Couldn't wait on"], "list_profiles" => ["Listing", "Listed", "Couldn't list"],
         "script" => ["Running a script", "Ran a script", "Script failed"], "script_goal" => ["Running a script:", "Ran a script:", "Script failed:"],
+        "step" => ["Making", "Made", "Couldn't make"],
         _ => ["Using", "Used", "Couldn't use"],
     };
     match tense { "running" => words[0], "done" => words[1], _ => words[2] }
@@ -256,6 +273,8 @@ fn later_verb(kind: CallKind, tense: &str) -> String {
 }
 
 fn call_name(kind: CallKind, target: &str) -> String {
+    // "commit.take(**)" is a `commit.take`, "open app http://…" an `open`.
+    if kind == CallKind::Step { return target.split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or(target).into(); }
     let name = if kind == CallKind::Command { target.split_whitespace().next().unwrap_or(target) } else if matches!(kind, CallKind::Read | CallKind::Edit | CallKind::Write) { target.split('/').next_back().unwrap_or(target) } else { target };
     cut(name, COMMAND_CUT)
 }
@@ -283,7 +302,7 @@ pub fn script_summary(item: &ToolItem, workspace: &str) -> Option<ToolSentence> 
     if calls.is_empty() { return None; }
     let facts = script_facts(item);
     if calls.len() == 1 {
-        let mut sentence = sentence_of(&call_item(&calls[0]), workspace, false);
+        let mut sentence = script_call_sentence(&calls[0], workspace);
         sentence.facts = facts;
         sentence.error = None;
         sentence.failed = None;
@@ -292,7 +311,7 @@ pub fn script_summary(item: &ToolItem, workspace: &str) -> Option<ToolSentence> 
     let mut groups: Vec<(CallKind, Vec<ToolSentence>)> = Vec::new();
     for call in calls {
         let kind = script_call_kind(call);
-        let row = sentence_of(&call_item(call), workspace, false);
+        let row = script_call_sentence(call, workspace);
         if let Some((_, rows)) = groups.iter_mut().find(|(seen, _)| *seen == kind) { rows.push(row); } else { groups.push((kind, vec![row])); }
     }
     if groups.len() == 1 {
@@ -384,7 +403,10 @@ fn sentence_of(item: &ToolItem, workspace: &str, script: bool) -> ToolSentence {
     }
     if let Some(render) = &item.html_render { return make("render", &render.title, false, None, Vec::new(), item, &parsed); }
     if script && is_script_call(item) {
-        let sentence = script_summary(item, workspace).unwrap_or_else(|| script_purpose(&script_source(item), None).map_or_else(|| make("script", "", false, None, Vec::new(), item, &parsed), |purpose| make("script_goal", &purpose.text, purpose.code, None, Vec::new(), item, &parsed)));
+        // What the agent called it (omp's title), else the calls it made, else what it was for.
+        let said = |key: &str| item.extra.get("script").and_then(|script| script.get(key)).and_then(Value::as_str).filter(|text| !text.is_empty());
+        let titled = said("title").map(|title| make("script_goal", title, false, None, Vec::new(), item, &parsed));
+        let sentence = titled.or_else(|| script_summary(item, workspace)).unwrap_or_else(|| script_purpose(&script_source(item), None, said("language")).map_or_else(|| make("script", "", false, None, Vec::new(), item, &parsed), |purpose| make("script_goal", &purpose.text, purpose.code, None, Vec::new(), item, &parsed)));
         return ToolSentence { failed: None, facts: script_facts(item), ..sentence };
     }
     let jobs = extra_tools(item, "jobs");

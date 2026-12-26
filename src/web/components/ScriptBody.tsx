@@ -1,20 +1,23 @@
-// A script's body (Pi's codemode): one call on the transcript that stood for many. It reads top to bottom as what
+// A script's body (Pi's codemode, omp's eval): one call on the transcript that stood for many. It reads top to bottom as what
 // the script did, what it was, and what came of it:
 //   - Calls: each inner call as a small row in the same words its own row would use (shared/tool-row.ts), with its
 //     status and time; Pi never hands awui an inner call's result, so a row has nothing to open.
 //   - Script: the source, coloured, folded past a dozen lines (it is the model's code, not something to run here).
 //   - the diff the script's edits made, when it made any (the row counts it too);
 //   - Console, Error, Returned: the output split into what was logged, the failure, and the value(s) returned
-//     (script-output.ts), a JSON value as a tree.
+//     (script-output.ts), a JSON value as a tree. omp prints rather than returns, in shapes of its own, so an eval
+//     cell has Output instead: the pieces shared/eval-output.ts finds, drawn by EvalOutput.tsx, then its Error.
 // Drawing only; the record (ScriptInfo) is built and bounded on the server (server/harness/codemode.ts).
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import type { ScriptCall, ToolItem } from "../../shared/protocol.js";
 import { formatSpan } from "../../shared/time-words.js";
-import { scriptSource, toolSentence } from "../../shared/tool-row.js";
+import { evalOutput } from "../../shared/eval-output.js";
+import { scriptCallSentence, scriptSource } from "../../shared/tool-row.js";
 import { highlightLines } from "../highlight.js";
 import { IconAlertCircle, Spinner, ToolIcon } from "../icons.js";
 import { parseJsonContainer } from "../json-tree.js";
 import { scriptOutputParts } from "../script-output.js";
+import { EvalPieces } from "./EvalOutput.js";
 import { JsonTree } from "./JsonTree.js";
 
 /** Calls shown before "Show all": the newest, which is where a running script is. */
@@ -27,24 +30,8 @@ function callTime(ms: number): string {
   return ms < 1000 ? `${Math.max(0, Math.round(ms))}ms` : formatSpan(ms);
 }
 
-/** An inner call as a ToolItem, so it is worded exactly as its own row would be. */
-function asItem(call: ScriptCall): ToolItem {
-  return {
-    kind: "tool",
-    id: call.id,
-    name: call.name,
-    args: call.args,
-    status: call.status === "running" ? "running" : call.status === "error" ? "error" : "done",
-    output: call.error ?? "",
-    truncated: false,
-    category: call.category,
-    summary: call.summary,
-    paths: call.paths,
-  };
-}
-
 function CallRow({ call, workspace }: { call: ScriptCall; workspace: string }) {
-  const sentence = toolSentence(asItem(call), workspace);
+  const sentence = scriptCallSentence(call, workspace);
   const mark = call.status === "running" ? <Spinner size={12} /> : call.status === "error" ? <IconAlertCircle size={13} /> : <ToolIcon category={call.category} size={13} />;
   const state = call.status === "running" ? "running" : call.status === "error" ? "failed" : call.status === "stopped" ? "stopped" : "done";
   return (
@@ -85,9 +72,9 @@ function Calls({ item, workspace }: { item: ToolItem; workspace: string }) {
   );
 }
 
-function Source({ code }: { code: string }) {
+function Source({ code, language }: { code: string; language: string }) {
   const [all, setAll] = useState(false);
-  const lines = useMemo(() => highlightLines(code.replace(/\n+$/, ""), "js"), [code]);
+  const lines = useMemo(() => highlightLines(code.replace(/\n+$/, ""), language), [code, language]);
   const folded = !all && lines.length > SOURCE_SHOWN + 2;
   const shown = folded ? lines.slice(0, SOURCE_SHOWN) : lines;
   return (
@@ -121,12 +108,14 @@ function Value({ text, truncated }: { text: string; truncated: boolean }) {
 /** `changes`: the diff the script's edits made, drawn by ToolBody (which owns the diff view). */
 export function ScriptBody({ item, workspace, changes }: { item: ToolItem; workspace: string; changes?: ReactNode }) {
   const code = scriptSource(item);
-  const parts = useMemo(() => scriptOutputParts(item.output), [item.output]);
   const failed = item.status === "error";
+  const cell = useMemo(() => (item.name === "eval" ? evalOutput(item.output, item.script?.views ?? [], failed) : null), [item.name, item.output, item.script?.views, failed]);
+  // An eval's output is read above, whole: what is left for Pi's shape is only its failure.
+  const parts = useMemo(() => (cell ? { console: "", error: cell.error, results: [] } : scriptOutputParts(item.output)), [cell, item.output]);
   const running = item.status === "running";
   const sections: ReactNode[] = [];
   if ((item.script?.calls.length ?? 0) > 0 || (item.script?.dropped ?? 0) > 0) sections.push(<Calls key="calls" item={item} workspace={workspace} />);
-  if (code.trim()) sections.push(<Source key="source" code={code} />);
+  if (code.trim()) sections.push(<Source key="source" code={code} language={item.script?.language ?? "js"} />);
   if (changes) {
     sections.push(
       <div key="changes" className="script-changes">
@@ -135,6 +124,14 @@ export function ScriptBody({ item, workspace, changes }: { item: ToolItem; works
     );
   }
   const before = sections.length;
+  if (cell && cell.printed.length > 0) {
+    sections.push(
+      <div key="output" className="io-section script-section script-output">
+        <span className="io-label">Output{item.truncated ? " (truncated)" : ""}</span>
+        <EvalPieces pieces={cell.printed} />
+      </div>,
+    );
+  }
   if (parts.console) {
     sections.push(
       <div key="console" className="io-section script-section">
@@ -191,7 +188,7 @@ export function ScriptBody({ item, workspace, changes }: { item: ToolItem; works
   if (sections.length === before && !running && !failed) {
     sections.push(
       <div key="none" className="io-section">
-        <span className="io-label">Returned</span>
+        <span className="io-label">{cell ? "Output" : "Returned"}</span>
         <pre className="io-text script-empty">(nothing)</pre>
       </div>,
     );
