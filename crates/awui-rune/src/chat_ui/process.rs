@@ -209,7 +209,9 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
         let count_font = rune::TextStyle::new(13.0, 500.0).lh(19.5);
         head = head.child(text(if label.is_empty() { words } else { format!("·  {words}") }).key("count").font(count_font).color(th.muted));
     }
-    if p.compacted() {
+    // This fold's own steps, never the whole run's: a turn split by its replies draws a fold per stretch, and only the one
+    // the boundary stands in says so (`Conversation.tsx`'s `compacted` reads the segment's items the same way).
+    if steps.iter().any(|step| matches!(step, Step::Notice(notice) if awui_view::fold::is_compaction_notice(notice))) {
         head = head.child(compaction_chip(s));
     }
     // The leading fold repeats the turn's change counts while it runs (the settled turn's file

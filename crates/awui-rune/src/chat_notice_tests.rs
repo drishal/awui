@@ -177,6 +177,26 @@ fn a_plain_notice_dismisses_in_this_view_and_a_compaction_marks_its_shut_fold() 
     assert!(rect(&rt, "compaction-n-auto").is_some(), "the divider is not dismissible");
 }
 
+/// A turn its replies split into stretches draws a fold each: only the stretch the compaction stands in wears the chip.
+#[test]
+fn only_the_stretch_a_compaction_stands_in_wears_the_chip() {
+    let read = |id: &str, at: u64| json!({"id":id,"kind":"tool","name":"read","category":"read","status":"done","args":"{}","paths":["a.ts"],"at":at,"endedAt":at + 50});
+    let reply = |id: &str, at: u64| json!({"id":id,"kind":"assistant","text":format!("reply {id}"),"thinking":"","streaming":false,"at":at,"endedAt":at + 50});
+    let mut rt = runtime_with_snapshot(json!({"items":[
+        {"id":"u1","kind":"user","text":"go","at":1000u64},
+        read("t1", 1100), read("t2", 1200), reply("r1", 1300),
+        {"id":"n-auto","kind":"notice","level":"info","text":"Compacted conversation automatically","at":1400u64},
+        read("t3", 1500), read("t4", 1600), reply("r2", 1700),
+        read("t5", 1800), read("t6", 1900), reply("a1", 2000)
+    ],"status":"idle","title":"compact","workspace":{"path":"/workspace/demo"}}));
+    settle(&mut rt, 12);
+    let elements = rt.elements();
+    let chips: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("compact-chip")).map(|e| e.rect[1]).collect();
+    assert_eq!(chips.len(), 1, "one compaction, one chip");
+    let top = |words: &str| elements.iter().find(|e| e.text.as_deref() == Some(words)).unwrap_or_else(|| panic!("{words}")).rect[1];
+    assert!(chips[0] > top("reply r1") && chips[0] < top("reply r2"), "on the fold it happened in");
+}
+
 #[test]
 fn a_chat_compacting_now_wears_the_live_line_at_the_threads_end() {
     let snapshot = json!({"items":[
