@@ -31,6 +31,8 @@ pub enum Act {
     WorkerPlan,
     CloseChat,
     Beside,
+    PopOut,
+    PopBack,
     Document,
     Worktrees,
     Terminal,
@@ -91,6 +93,8 @@ pub const ITEMS: &[Item] = &[
     Item { label: "Worker plan…", glyph: icons::AGENTS, detail: "Review the lead/worker proposal; only Confirm starts workers", keys: &[], section: "Chat", act: Act::WorkerPlan },
     Item { label: "Close chat", glyph: icons::X, detail: "Close this chat tab", keys: &["Ctrl", "W"], section: "Chat", act: Act::CloseChat },
     Item { label: "Open a chat beside this one", glyph: icons::SPLIT, detail: "split", keys: &[], section: "Chat", act: Act::Beside },
+    Item { label: crate::popout::OUT, glyph: icons::NEW_TAB, detail: "Pop this chat out; the run goes on", keys: &[], section: "Chat", act: Act::PopOut },
+    Item { label: crate::popout::BACK, glyph: icons::NEW_TAB, detail: "Close this window and show its chat there", keys: &[], section: "Chat", act: Act::PopBack },
     Item { label: "Read a project document", glyph: icons::FILE, detail: "Open a project document beside the chat", keys: &[], section: "Work", act: Act::Document },
     Item { label: "Worktrees…", glyph: icons::BRANCH, detail: "Manage isolated Git checkouts", keys: &[], section: "Work", act: Act::Worktrees },
     Item { label: "Terminal", glyph: icons::TERMINAL, detail: "Open a terminal in this project", keys: &[], section: "Work", act: Act::Terminal },
@@ -148,6 +152,8 @@ fn visible(s: &State, act: Act) -> bool {
         Act::NextTab => s.has_tab_step(1),
         Act::Reopen => s.tab_lifecycle.has_closed_tab(),
         Act::Memory => s.memory_enabled,
+        Act::PopOut => !crate::popout::is_child() && s.session.is_some(),
+        Act::PopBack => crate::popout::is_child(),
         _ => true,
     }
 }
@@ -224,6 +230,8 @@ fn run_command(s: &mut State, index: usize) {
                 s.close_tab(at);
             }
             Act::Beside => crate::open_beside(s),
+            Act::PopOut => crate::popout::out_shown(s),
+            Act::PopBack => crate::popout::give_back(s),
             Act::Document => s.toggle_document(),
             Act::Worktrees => crate::worktree_ui::open(s),
             Act::Terminal => s.open_terminal(),

@@ -282,6 +282,7 @@ mod code_ui;
 mod file_preview_ui;
 mod document_ui;
 mod inbox;
+mod popout;
 mod prefs;
 mod feed;
 mod frames;
@@ -629,6 +630,7 @@ struct State {
     /// The sidebar's refresh: a thread reads the listing every few seconds and sends it here.
     rows_rx: Option<std::sync::mpsc::Receiver<awui_view::session_groups::SessionsOverview>>,
     /// Second launches of the desktop app (`desktop.rs`), and whether the window is in front (notifications wait for it not to be).
+    popouts: popout::Popouts,
     activations: Option<std::sync::mpsc::Receiver<awui_desktop::single_instance::Activation>>,
     /// The tray's menu picks (`desktop::TRAY_ACTS`), taken on the first poll: the tray starts after the state.
     tray_acts: Option<std::sync::mpsc::Receiver<desktop::TrayAct>>,
@@ -1245,6 +1247,7 @@ impl State {
             tab_rows: Vec::new(),
             tab_ids: Vec::new(),
             rows_rx: None,
+            popouts: popout::Popouts::default(),
             activations: desktop::ACTIVATIONS.lock().ok().and_then(|mut slot| slot.take()),
             tray_acts: None,
             window_focused: true,
@@ -3199,7 +3202,8 @@ impl State {
             toasts::row_arrival(prev, row.state).filter(|a| *a == toasts::Arrival::Finished).map(|_| row.id.clone())
         }).collect::<Vec<_>>();
         if !finished.is_empty() { self.tab_lifecycle.mark_finished(&finished); }
-        toasts::apply_arrivals(&mut self.toasts, &self.rows, &rows, open_chat_id.as_deref(), self.now, Some(overview));
+        // The main window already says so.
+        if !popout::is_child() { toasts::apply_arrivals(&mut self.toasts, &self.rows, &rows, open_chat_id.as_deref(), self.now, Some(overview)); }
         if DESKTOP.load(Ordering::Relaxed) {
             let ids = |keep: &dyn Fn(&awui_view::session_groups::ProjectSession) -> bool| overview.sessions.iter().filter(|s| keep(s)).map(|s| s.id.clone()).collect::<Vec<_>>();
             desktop::set_attention(&ids(&|s| s.asking == Some(true)), &ids(&|s| s.unread == Some(true)));
@@ -3241,6 +3245,8 @@ impl State {
         self.sync_tab_projection();
         self.tab_lifecycle.save(&mut self.prefs);
         if self.tabs.is_empty() {
+            // A window opened for one chat has nothing left to show.
+            if popout::is_child() { self.popouts.quit = true; }
             // The last tab leaves a start screen rather than touching other harnesses.
             self.show_start();
             return;
@@ -3743,6 +3749,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     crate::composer_ui::save_draft_now(s);
     if let Some(left) = s.prefs.settle() { wake_again(tx, left); }
     crate::context_ui::sync_autopen(s);
+    let popped = popout::poll(s, tx);
     s.take_operations(tx);
     if let Some(rx) = &s.worker_plan.models_rx {
         match rx.try_recv() {
@@ -4654,7 +4661,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         changed = true;
         tx.animated();
     }
-    changed |= s.toasts.sweep(t);
+    changed |= popped | s.toasts.sweep(t);
     if let Some(d) = s.toasts.next_deadline() {
         wake_again(tx, Duration::from_secs_f64((d - t).max(0.016)));
     }
@@ -6217,7 +6224,7 @@ fn scene_target(s: &mut State) {
     s.harnesses = vec![harness_fixture(false, "fake-b", "Fake B"), harness_fixture(false, "pi", "Pi"), harness_fixture(true, "awui", "Awui")];
 }
 
-fn setup(_s: &mut State, _waker: Waker) {}
+fn setup(s: &mut State, waker: Waker) { s.popouts.waker = Some(waker); }
 
 /// A tiny PNG the demo scenes use for composer image chips: the bytes don't need to decode for the
 /// chips to render, only to satisfy the protocol's sniff on a live send (an 8×8 red PNG here).
@@ -6421,6 +6428,7 @@ fn main() {
     };
     let _ = LIVE.set(live_base);
     DEMO.store(args.iter().any(|a| a == "--demo") || std::env::var_os("AWUI_RUNE_DEMO").is_some_and(|v| !v.is_empty() && v != "0"), Ordering::Relaxed);
+    popout::CHILD.store(args.iter().any(|a| a == "--popout"), Ordering::Relaxed);
     let reduced = args.iter().any(|a| a == "--reduced-motion");
     SPIKE_OPEN.store(args.iter().any(|a| a == "--spike-panel"), Ordering::Relaxed);
     NO_STREAM.store(no_stream, Ordering::Relaxed);
@@ -6448,7 +6456,7 @@ fn main() {
                     rune_args.push(format!("{secs:.3}"));
                 }
             }
-            "--no-stream" | "--reduced-motion" | "--spike-panel" | "--light" | "--demo" => {}
+            "--no-stream" | "--reduced-motion" | "--spike-panel" | "--light" | "--demo" | "--popout" => {}
             _ => rune_args.push(a.clone()),
         }
     }
@@ -8337,20 +8345,21 @@ fn main() {
         poll: Some(poll),
         on_key: Some(on_key),
         setup: Some(setup),
-        ..AppSpec::new("awui spike (rune)", (1280.0, 800.0), start_state, view)
+        ..AppSpec::new("awui", if popout::is_child() { (960.0, 760.0) } else { (1280.0, 800.0) }, start_state, view)
     })
     .args(rune_args)
     .on_key_up_capture(crate::voice_ui::key_up)
     .wheel_curve(theme::WHEEL_CURVE)
     // Seen but not in use (beside an editor, say): keep it live without drawing at the display's full rate.
     .unfocused_fps(60.0)
-    .on_quit(|s: &mut State, _tx: &mut Tx| { lanes::finish(s); s.prefs.flush(); })
+    .on_quit(|s: &mut State, _tx: &mut Tx| { lanes::finish(s); composer_ui::save_draft_now(s); popout::finish(s); s.prefs.flush(); })
     .on_frame_observation_when(performance::FRAME_GATE.clone(), performance::frame_observation);
     // A desktop launch lives in the tray: the close button hides the window (or quits, with desktop_background off).
     if shell.is_some() {
         app = app.keep_running().on_close_request(desktop::close_request);
         desktop::tray(app.handle());
     }
+    if popout::is_child() { popout::follow(app.handle()); }
     app.run();
     desktop::drop_tray();
     // The window is gone: an owned server stops and the instance socket is removed (an adopted server keeps running).
@@ -8452,6 +8461,7 @@ fn start_state() -> State {
                         }
                     }
                 });
+                popout::adopt(&mut s.prefs);
                 s.tab_lifecycle.restore(awui_view::tabs::load_tabs(&s.prefs.value("tabs")), &s.sessions.sessions, base.as_str(), &s.prefs);
                 s.rows_rx = Some(rx);
                 // Existing sessions remain in their rows until a person chooses one. The empty
@@ -8473,6 +8483,10 @@ fn start_state() -> State {
             s.restore_tab_mementos(&native);
             s.apply_session();
             s.sync_tab_projection();
+        } else if popout::is_child() && !s.tab_lifecycle.state.tabs.is_empty() {
+            // The one chat this window is for, resumed when it was not running.
+            s.sync_tab_projection();
+            s.activate_tab(0);
         } else {
             s.show_start();
         }

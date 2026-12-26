@@ -254,6 +254,26 @@ impl Prefs {
         let _ = self.save();
     }
 
+    /// The folder this file is in; `None` for a store kept in memory.
+    pub(crate) fn dir(&self) -> Option<PathBuf> { self.path.as_ref()?.parent().map(PathBuf::from) }
+
+    pub(crate) fn entries(&self) -> &BTreeMap<String, Value> { &self.values }
+
+    /// Change one value, on disk by the next `settle` or `flush`.
+    pub(crate) fn put(&mut self, key: &str, value: Option<Value>) {
+        match value {
+            Some(value) => { self.values.insert(key.to_string(), value); }
+            None => { self.values.remove(key); }
+        }
+        self.save_soon();
+    }
+
+    /// Write this whole set in place of what the file held.
+    pub(crate) fn replace(&mut self, values: BTreeMap<String, Value>) -> std::io::Result<()> {
+        self.values = values;
+        self.save()
+    }
+
     fn save(&mut self) -> std::io::Result<()> {
         let saved = self.write();
         self.unsaved = saved.is_err().then(Instant::now);

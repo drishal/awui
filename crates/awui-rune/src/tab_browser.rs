@@ -259,6 +259,7 @@ fn action_menu(s: &State, key: &str) -> Option<El> {
     menu = menu.child(action(s, index, "tab-pin-action", if pinned { "Unpin tab" } else { "Pin tab" }, Action::Pin, false));
     menu = menu.child(action(s, index, "tab-move-left", "Move tab left", Action::Left, start == index as i64));
     menu = menu.child(action(s, index, "tab-move-right", "Move tab right", Action::Right, end == index as i64));
+    if tab.session_id.is_some() && !crate::popout::is_child() { menu = menu.child(action(s, index, "tab-popout", crate::popout::OUT, Action::PopOut, false)); }
     if !pinned { menu = menu.child(action(s, index, "tab-close-action", "Close tab", Action::Close, false)); }
     if s.base.is_some() && s.tab_lifecycle.has_closed_tab() {
         menu = menu.child(menu_item("tab-reopen", "Reopen closed tab", s, false)
@@ -269,7 +270,7 @@ fn action_menu(s: &State, key: &str) -> Option<El> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Action { Pin, Left, Right, Close }
+enum Action { Pin, Left, Right, PopOut, Close }
 
 fn action(s: &State, index: usize, key: &str, label: &str, action: Action, disabled: bool) -> El {
     menu_item(key, label, s, disabled).on_press(move |s: &mut State| {
@@ -280,9 +281,10 @@ fn action(s: &State, index: usize, key: &str, label: &str, action: Action, disab
             Action::Pin => s.tab_lifecycle.pin(index),
             Action::Left => s.tab_lifecycle.moved(index, -1),
             Action::Right => s.tab_lifecycle.moved(index, 1),
+            Action::PopOut => crate::popout::out(s, index),
             Action::Close => s.close_tab(index),
         }
-        if action != Action::Close {
+        if !matches!(action, Action::Close | Action::PopOut) {
             if let Some(index) = shown.and_then(|key| s.tab_lifecycle.state.tabs.iter().position(|tab| tab.key == key)) {
                 s.tab_lifecycle.select_index(index);
             }
