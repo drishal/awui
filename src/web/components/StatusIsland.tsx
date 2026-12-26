@@ -17,7 +17,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { stepSpring, type SpringState } from "../effort-spring.js";
 import { appear, bloom, damped, neckPath, OUT, SHAPES, type Axis, type Shape, type ShapeMotion } from "../island-motion.js";
 import { useDismiss, useLeave } from "../hooks.js";
-import { IconAlertCircle, IconBranch, IconCheck, IconChevronDown, IconFile, IconQueue, IconTerminal, Spinner } from "../icons.js";
+import { IconAlertCircle, IconBranch, IconCheck, IconChevronDown, IconDirenv, IconFile, IconQueue, Spinner } from "../icons.js";
 import { COALESCE_MS, islandBubble, islandEvent, islandNotes, NO_PEEK, peekAt, SECTION_LABEL, VOICE_NOTE, type IslandEvent, type IslandInput, type IslandMark, type IslandNote, type IslandSection } from "../island.js";
 import { motionOff, tokenMs } from "../morph.js";
 import { pourFrom, pressedIn } from "../sheet-pour.js";
@@ -71,7 +71,7 @@ function Mark({ note }: { note: IslandNote }) {
     queue: <IconQueue size={14} />,
     recap: <IconFile size={14} />,
     git: <IconBranch size={14} />,
-    env: <IconTerminal size={14} />,
+    env: <IconDirenv size={16} />,
     context: null,
     full: null,
     voice: null,

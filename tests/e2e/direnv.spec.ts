@@ -67,8 +67,9 @@ test("the direnv row and the git panel share their edges", async ({ page }) => {
   await signInAndOpen(page, "direnvgit");
   await newChat(page);
   await sendAndWait(page, "hello");
-  // The branch is the pill, the environment the bubble beside it; the bubble opens the section that holds both.
-  await expect(page.getByTestId("git-row")).toBeVisible();
+  // One pill: the branch, with the environment as a mark in it. A press opens the section that holds both.
+  await expect(page.getByTestId("git-row").getByRole("img", { name: "direnv environment loaded" })).toBeVisible();
+  await expect(page.getByTestId("island-bubble")).toHaveCount(0);
   await openIsland(page, "Git");
   await expect(page.getByTestId("direnv-row")).toBeVisible();
   await expect(page.getByTestId("git-where")).toBeVisible();

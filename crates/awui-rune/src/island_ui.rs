@@ -520,7 +520,7 @@ fn pill(s: &State, note: &Note, open: bool, tall: f32) -> El {
     let t = &s.theme;
     let (id, section) = (note.id.clone(), note.section);
     let alone = note.id == "git";
-    let label = if alone && !open { "Git status: open for files and diffs".to_string() } else { format!("Chat status: {}", note.words()) };
+    let label = if alone && !open { format!("Git status: open for files and diffs{}", if git_panel_ui::env_loaded(s) { ", direnv environment loaded" } else { "" }) } else { format!("Chat status: {}", note.words()) };
     let mut pill = row()
         .key("island-pill")
         .role("button")
@@ -590,7 +590,7 @@ fn words(s: &State, note: &Note, open: bool, tall: f32) -> El {
         .transition_opacity_motion(theme::ENTER, AWAY);
     let git = (note.id == "git").then(|| git_panel_ui::git_words(s)).flatten();
     words = match git {
-        Some(parts) => words.children(parts),
+        Some(parts) => words.children(parts).children(git_panel_ui::env_loaded(s).then(|| git_panel_ui::direnv_mark("git-env").help("direnv environment loaded"))),
         None => words
             .child(mark(s, note))
             .child(text(note.label.clone()).key("island-label").font(TextStyle::new(13.0, 600.0).lh(18.0)).color(t.text).truncate().min_w(0.0).shrink())
@@ -627,7 +627,7 @@ fn mark(s: &State, note: &Note) -> El {
         (Mark::Queue, _) => icon("m", icons::QUEUE, 14.0, t.muted),
         (Mark::Recap, _) => icon("m", icons::FILE, 14.0, t.muted),
         (Mark::Git, _) => icon("m", icons::BRANCH, 14.0, t.accent),
-        (Mark::Env, _) => icon("m", icons::TERMINAL, 14.0, t.ok),
+        (Mark::Env, _) => git_panel_ui::direnv_mark("m"),
         (Mark::Context | Mark::Full, _) => icon("m", icons::GAUGE, 14.0, t.muted),
     };
     // A new mark lands a beat after its words, and comes forward under the pointer.

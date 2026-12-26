@@ -86,6 +86,19 @@ fn the_island_shows_the_notice_direnv_and_the_git_panel() {
 }
 
 #[test]
+fn a_loaded_environment_is_a_mark_in_the_branchs_pill_and_no_second_pill() {
+    let mut s = state("http://127.0.0.1:4783/");
+    crate::island_ui::scene_clean(&mut s, false);
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    for _ in 0..4 { rt.frame(0.0); }
+    let elements = rt.elements();
+    let rect = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
+    let (pill, mark) = (rect("island-pill"), rect("git-env"));
+    assert!(mark[0] > pill[0] && mark[0] + mark[2] < pill[0] + pill[2], "{mark:?} in {pill:?}");
+    assert!(!any_key(&elements, "island-bubble"));
+}
+
+#[test]
 fn the_git_section_holds_facts_groups_and_file_rows() {
     let mut s = state("http://127.0.0.1:4783/");
     s.island.open_at(Section::Git);

@@ -392,6 +392,11 @@ pub fn git_row(s: &State) -> Option<El> {
     )
 }
 
+/// direnv's logo, in its own teal and green under every theme (the web's `IconDirenv` and its two tokens).
+pub(crate) fn direnv_mark(key: &'static str) -> El {
+    el().key(key).size(16.0, 16.0).shrink_by(0.0).shape(rune::Shape::new().view_box(16.0, 16.0).fill_svg(icons::DIRENV_LEAF.fill, theme::hex_color("#75cd53")).fill_svg(icons::DIRENV_FOLDER.fill, theme::hex_color("#3bbfd2")))
+}
+
 /// Whether the project's environment is loaded into its agents (`DirenvRow` has something to say).
 pub(crate) fn env_loaded(s: &State) -> bool {
     s.git_ui.reading.as_ref().and_then(|reading| reading.direnv.as_ref()).is_some_and(|direnv| direnv.rc_path.is_some() && !direnv.blocked && direnv_shown(direnv))
@@ -438,7 +443,7 @@ pub fn direnv_row(s: &State) -> Option<El> {
     Some(
         row
             .help(format!("direnv loads {path} into every agent this project starts"))
-            .child(icon("direnv-icon", icons::TERMINAL, 14.0, t.muted))
+            .child(direnv_mark("direnv-icon"))
             .child(text("direnv").font(theme::small()).color(t.text_2))
             .child(text(direnv_file(&path).to_string()).key("direnv-file").font(theme::mono_small()).color(t.muted).truncate().min_w(0.0).shrink())
             .child(el().grow(1.0).min_w(0.0))

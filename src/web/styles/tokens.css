@@ -82,6 +82,9 @@
   --ok: #15803d;
   --ok-hover: #116432;
   --info: #0e7490;
+  /* direnv's logo keeps its own colours (the middle of its two gradients) under every theme. */
+  --direnv-folder: #3bbfd2;
+  --direnv-leaf: #75cd53;
   --orange: #c2410c;
   --thinking: #6d4fc2;
   --rare: #8a5a00;

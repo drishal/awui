@@ -10,7 +10,7 @@ import { GROUP_LABEL, branchWords, commitWords, countsLine, groupFiles, OPERATIO
 import { ago } from "../turns.js";
 import { useNow, useSheetClose } from "../hooks.js";
 import { POUR_BACK_MS, usePourStart, useSheetPour } from "../sheet-pour.js";
-import { IconBranch, IconCheck, IconChevronDown, IconChevronRight, IconRefresh, IconTerminal, IconX } from "../icons.js";
+import { IconBranch, IconCheck, IconChevronDown, IconChevronRight, IconDirenv, IconRefresh, IconX } from "../icons.js";
 import { Collapse } from "./Collapse.js";
 import { DiffBadge, DiffView } from "./ToolBody.js";
 import { Dot, dotted } from "./Dot.js";
@@ -37,7 +37,7 @@ function Counts({ git }: { git: GitStatus }) {
 }
 
 /** The branch in one line, for the status island's pill: the same words as the row, none of its width. */
-export function GitWords({ git }: { git: GitStatus }) {
+export function GitWords({ git, env = false }: { git: GitStatus; /** direnv loads an environment here: a mark at the end, its row one press away. */ env?: boolean }) {
   return (
     <>
       <IconBranch size={14} className="git-branch-icon" />
@@ -48,6 +48,7 @@ export function GitWords({ git }: { git: GitStatus }) {
         <Counts git={git} />
       </span>
       <DiffBadge added={git.added} removed={git.removed} />
+      {env ? <span className="git-env" role="img" aria-label="direnv environment loaded" title="direnv environment loaded" data-testid="git-env"><IconDirenv size={16} /></span> : null}
     </>
   );
 }
@@ -67,7 +68,7 @@ export function DirenvRow({ direnv }: { direnv: DirenvState }) {
   const slash = direnv.rcPath.lastIndexOf("/");
   return (
     <div className="direnv-row" data-testid="direnv-row" title={`direnv loads ${direnv.rcPath} into every agent this project starts`}>
-      <IconTerminal size={14} className="direnv-row-icon" />
+      <IconDirenv size={16} className="direnv-row-icon" />
       <span className="direnv-row-text">direnv</span>
       <span className="direnv-row-file">{direnv.rcPath.slice(slash + 1)}</span>
       <IconCheck size={13} className="direnv-row-check" />

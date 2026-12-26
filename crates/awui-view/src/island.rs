@@ -218,7 +218,8 @@ pub fn notes(input: &Input) -> Vec<Note> {
         note.progress = Some((share.unwrap_or(0), 100));
         notes.push(note);
     }
-    if input.env {
+    // A branch carries its environment as a mark in its own words; without one, direnv says it here.
+    if input.env && input.git.is_none() {
         notes.push(Note::new("env", Section::Git, Mark::Env, "direnv", "direnv").detail("Environment loaded"));
     }
     notes
@@ -263,7 +264,7 @@ fn git_note(git: &Git) -> Note {
 /// ring already says how full the context is, so its note waits here only once that is worth saying twice.
 pub fn bubble(notes: &[Note]) -> Option<&Note> {
     let main = notes.first()?;
-    notes[1..].iter().find(|note| note.mark != Mark::Context && (note.section != main.section || main.id == "ask" || note.id == "env"))
+    notes[1..].iter().find(|note| note.mark != Mark::Context && (note.section != main.section || main.id == "ask"))
 }
 
 /// The sections that hold something, in their one order.
@@ -374,6 +375,13 @@ mod tests {
         assert_eq!(ids(&idle()), ["git"]);
         assert_eq!(bubble(&notes(&idle())), None);
         assert!(notes(&Input::default()).is_empty());
+    }
+
+    #[test]
+    fn direnv_is_left_to_the_branchs_own_pill_and_named_only_where_there_is_no_branch() {
+        assert_eq!(ids(&Input { env: true, ..idle() }), ["git"]);
+        assert_eq!(bubble(&notes(&Input { env: true, ..idle() })), None);
+        assert_eq!(ids(&Input { env: true, ..Default::default() }), ["env"]);
     }
 
     #[test]

@@ -95,6 +95,9 @@ pub const SHIELD: Glyph = Glyph { stroke: "M8 1.75l5.25 2v4.1c0 3-2.2 5.3-5.25 6
 pub const INFO: Glyph = Glyph { stroke: "M1.75 8a6.25 6.25 0 1 0 12.5 0a6.25 6.25 0 1 0 -12.5 0M8 7.25v4M8 4.75v.01", fill: "" };
 /// `IconFolder`.
 pub const FOLDER: Glyph = Glyph { stroke: "M1.75 4.25a1.5 1.5 0 011.5-1.5h3l1.5 1.75h5a1.5 1.5 0 011.5 1.5v6.25a1.5 1.5 0 01-1.5 1.5h-9.5a1.5 1.5 0 01-1.5-1.5z", fill: "" };
+/// `IconDirenv`: direnv's official logo (Peter Waller, CC BY 4.0), the leaf that stands behind the folder and the folder.
+pub const DIRENV_LEAF: Glyph = Glyph { stroke: "", fill: "M5.1 2.78c-0.71 0.65 -1.49 1.58 -0.29 2.89c1.2 1.3 2.19 0.6 2.9 -0.05c0.71 -0.65 1.38 -2.65 1.36 -3.87c-1.21 -0.13 -3.26 0.37 -3.97 1.03z" };
+pub const DIRENV_FOLDER: Glyph = Glyph { stroke: "", fill: "M1.73 4.58v.96h-.48v8.68h13.5V5.54H5.59v-.96z" };
 /// `IconRefresh`.
 pub const REFRESH: Glyph = Glyph { stroke: "M13.25 8a5.25 5.25 0 11-1.6-3.77M13.25 2.75v3h-3", fill: "" };
 /// `IconSettings`.

@@ -282,6 +282,13 @@ export const IconFolder = (p: IconProps) => (
     <path d="M1.75 4.25a1.5 1.5 0 011.5-1.5h3l1.5 1.75h5a1.5 1.5 0 011.5 1.5v6.25a1.5 1.5 0 01-1.5 1.5h-9.5a1.5 1.5 0 01-1.5-1.5z" />
   </Svg>
 );
+/** direnv's official logo (Peter Waller, CC BY 4.0), its shapes flat and in its own teal and green: under a warm base16 theme the theme's two would be one green. */
+export const IconDirenv = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5.1 2.78c-0.71 0.65 -1.49 1.58 -0.29 2.89c1.2 1.3 2.19 0.6 2.9 -0.05c0.71 -0.65 1.38 -2.65 1.36 -3.87c-1.21 -0.13 -3.26 0.37 -3.97 1.03z" fill="var(--direnv-leaf)" stroke="none" />
+    <path d="M1.73 4.58v.96h-.48v8.68h13.5V5.54H5.59v-.96z" fill="var(--direnv-folder)" stroke="none" />
+  </Svg>
+);
 export const IconRefresh = (p: IconProps) => (
   <Svg {...p}>
     <path d="M13.25 8a5.25 5.25 0 11-1.6-3.77" />

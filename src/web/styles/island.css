@@ -292,8 +292,7 @@
   color: var(--danger);
 }
 
-.island-mark.is-done,
-.island-mark.is-env {
+.island-mark.is-done {
   color: var(--ok);
 }
 
