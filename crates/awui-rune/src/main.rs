@@ -2300,7 +2300,10 @@ impl State {
     fn restore_tab_mementos(&mut self, native: &str) {
         if native.is_empty() || self.memento_session.as_deref() == Some(native) { return; }
         self.open = self.prefs.tab_folds(native).into_iter().collect();
-        self.draft.text = self.tab_lifecycle.take_draft(native).unwrap_or_default();
+        // A whole new edit, so the caret stands after the words that came back.
+        let focused = self.draft.focused;
+        self.draft = TextEdit::new(&self.tab_lifecycle.take_draft(native).unwrap_or_default());
+        self.draft.focused = focused;
         let (images, refs, pastes) = self.attachment_drafts.restore(native);
         self.composer.images = images;
         self.composer.refs = refs;
@@ -8416,6 +8419,9 @@ fn start_state() -> State {
             Ok(overview) => {
                 eprintln!("awui: --live {base}: {} sessions", overview.sessions.len());
                 s.tabs = Vec::new();
+                // The demo's: a real chat with no messages yet would show them as its own.
+                s.messages.clear();
+                s.approvals.clear();
                 s.base = Some(base.clone());
                 let boot = awui_client::Client::new(base.as_str()).and_then(|client| client.bootstrap()).ok();
                 if let Some(boot) = boot.as_ref() {
