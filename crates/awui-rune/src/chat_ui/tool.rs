@@ -147,6 +147,15 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
     if !phone && !line_skin && (!c.fact.is_empty() || outcome_failed) {
         line = line.child(fact_text(c, th, false, outcome_failed));
     }
+    // How long the call has been going, then how long it took (`tool-time`), after the threshold the web shares. An open
+    // command says it beside its timeout instead (`tool_body::stopwatch`), so the time never stands in two places.
+    let mut time = crate::tool_body::call_item(s, t, c)
+        .filter(|item| !(open && crate::tool_body::keeps_clock(c, item)))
+        .and_then(|item| awui_view::tool_row::call_duration(item, s.wall_now()))
+        .map(|time| row().min_w(26.0).justify_end().child(crate::island_ui::rolling("tool-time", &time, if zen { rune::TextStyle::new(12.0, 400.0).lh(18.0) } else { theme::small() }, th.muted)));
+    if !phone || line_skin {
+        line = line.children(time.take());
+    }
     if line_skin && !zen {
         // The status column stays on the right (`margin-left: auto` in the line skin).
         line = line.child(el().grow(1.0));
@@ -196,8 +205,9 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
     // Only a card's fact drops under the sentence at a phone width; the flat
     let mut head = if phone && !line_skin {
         let mut head = col().key(format!("{key}-head")).w_full().child(line);
-        if !c.fact.is_empty() || outcome_failed {
-            head = head.child(row().key("fact-line").w_full().justify_end().pr(12.0).pb(5.0).child(fact_text(c, th, false, outcome_failed)));
+        let fact = (!c.fact.is_empty() || outcome_failed).then(|| fact_text(c, th, false, outcome_failed));
+        if fact.is_some() || time.is_some() {
+            head = head.child(row().key("fact-line").w_full().justify_end().gap(10.0).pr(12.0).pb(5.0).children(fact).children(time));
         }
         head_attrs(head)
     } else {

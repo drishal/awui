@@ -776,6 +776,14 @@ page of the last eight open tabs, so switching back folds only what arrived sinc
 scroller, so a switch always places it: at the saved line, or at the end for a chat that was following it. A new
 chat's first prompt, a chat continued from another computer and a chat beside the main one open the same way.
 
+## 3a. Rune: a call's time
+
+A row says how long its call has been going and then how long it took, from the same 1.5 s threshold as the web's `tool-time`.
+Rune adds one thing: an opened command carries that time as a chip beside its timeout (`tool_body::stopwatch`: a clock and digits
+that roll each second, in the accent while it runs, then quiet), and its row leaves the time to the chip so it never stands
+twice. The web keeps it on the row, open or shut. A quiet command changes nothing between seconds, so `poll` counts the second
+itself as a change while a call runs, focused window or not.
+
 ## 3b. Rune's motion against the web's
 
 Web `SlidingIndicator` and Rune `sliding_indicator.rs` share the horizontal face for tabs and segmented controls. The leading edge eases out over 160 ms. The tail starts 80 ms later on the 380 ms spring and stops at its first crossing of the target. Both edges restart from their drawn positions. Distant keyboard selections arrive in place over 200 ms. Simple bars and reduced motion land immediately.

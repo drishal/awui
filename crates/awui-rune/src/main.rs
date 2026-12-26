@@ -865,6 +865,8 @@ struct State {
     /// The tool-card Test's answer, while one is out.
     probe_rx: Option<std::sync::mpsc::Receiver<Result<awui_api::NormalizerProbe, String>>>,
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>, Result<serde_json::Value, String>)>>,
+    /// The wall second the running calls' stopwatches were last drawn at.
+    stopwatch_second: u64,
     /// One file or review pane owns the Active work panel's slot, never both at once.
     file_open: Option<FileOpen>,
     /// Measured main chat width and per-pane slot widths from the last layout, for handler bounds.
@@ -1225,6 +1227,7 @@ impl State {
             term_rx: None,
             term_targets_rx: None,
             usage_rx: None,
+            stopwatch_second: 0,
             side: Default::default(), sessions: Default::default(), timeline: Default::default(), handoff: Default::default(), handoff_catalog_read_for: None, bring_back_busy: false, handover: Default::default(), ops: Default::default(), harnesses: Vec::new(),
             side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None, turn_retry_sent: None, opinions: Vec::new(), opinions_chat: None, opinions_version: 0, opinions_seen_at: 0.0, opinions_fetching: false, opinion_ask: None, pending_open_url: None, review_chat: None, review_signature: String::new(), review_marks: Default::default(), review_refresh_rx: None,
             file_open: None,
@@ -4646,6 +4649,13 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.window_focused && s.session.is_some() {
         wake_again(tx, clocks::next_second_after(wall_ms()));
     }
+    // A running call's stopwatch: a wake alone draws nothing, and a quiet command changes nothing else, so the second is the
+    // change. Focus does not matter here: a build is often watched from another window.
+    if s.working && s.turns.last().is_some_and(crate::transcript_rows::has_running_call) {
+        let second = (wall_ms() / 1000.0) as u64;
+        if s.stopwatch_second != second { s.stopwatch_second = second; changed = true; }
+        wake_again(tx, clocks::next_second_after(wall_ms()));
+    }
     // The ring is measured state, never a clock-driven approximation. Context events update it through the fold.
     if let Some(context) = crate::context_details::data(s) {
         let share = context.share().unwrap_or(0.0);
@@ -5843,6 +5853,32 @@ fn scene_eval_cells(s: &mut State, light: bool, call: &str) {
     s.open.extend(ids);
     s.open.insert(format!("call-{call}"));
     s.scene_into = Some(("transcript".into(), format!("call-{call}")));
+}
+
+/// Two commands running at once beside one that has settled: the stopwatch by the timeout in an opened body, and on the row
+/// of a shut one.
+fn scene_stopwatch(s: &mut State, light: bool) {
+    let now = wall_ms();
+    let call = |id: &str, args: serde_json::Value, status: &str, began: f64, took: Option<f64>, output: &str| {
+        let mut item = serde_json::json!({"id":id,"kind":"tool","name":"Bash","category":"command","toolKind":"command","status":status,
+            "args":args.to_string(),"paths":[],"output":output,"summary":args["command"],"truncated":false,"at":now - began});
+        if let Some(took) = took { item["endedAt"] = serde_json::json!(now - began + took); }
+        item
+    };
+    let record = serde_json::json!({
+        "items": [
+            {"id":"u-watch","kind":"user","text":"run every suite","at":now - 90_000.0},
+            call("watch-1", serde_json::json!({"command":"npm run typecheck","timeout":120000}), "done", 88_000.0, Some(4_200.0), "clean\n"),
+            call("watch-2", serde_json::json!({"command":"npm run test:e2e:fast","description":"Run the browser suite","timeout":560000}), "running", 72_000.0, None, ""),
+            call("watch-3", serde_json::json!({"command":"cargo test -p awui-view"}), "running", 9_000.0, None, "")
+        ], "title":"stopwatch","status":"running","pending":[]
+    }).to_string();
+    s.load_record(&record);
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    let ids: Vec<String> = s.turns.iter().filter_map(|turn| turn.process.as_ref()).map(|process| format!("proc-{}", process.id)).collect();
+    s.open.extend(ids);
+    s.open.extend(["call-watch-1".to_string(), "call-watch-2".to_string()]);
 }
 
 /// Codex 0.178's code mode feeds the same normalized script card, with its own text only.
@@ -7456,6 +7492,8 @@ fn main() {
             // CHAT-06c: a codemode script's calls, folded source, diff and output.
             ("script-record", |s| scene_script_record(s, false)),
             ("script-record-light", |s| scene_script_record(s, true)),
+            ("stopwatch", |s| scene_stopwatch(s, false)),
+            ("stopwatch-light", |s| scene_stopwatch(s, true)),
             ("eval-cells", |s| scene_eval_cells(s, false, "fake-eval-1")),
             ("eval-cells-light", |s| scene_eval_cells(s, true, "fake-eval-1")),
             ("eval-diff", |s| scene_eval_cells(s, false, "fake-eval-2")),

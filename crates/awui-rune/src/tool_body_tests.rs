@@ -246,3 +246,54 @@ fn opened_calls_keep_their_failure_reason_only_in_the_body() {
     rt.frame(0.0);
     assert!(rt.elements().iter().all(|e| !e.path.ends_with("call-t2/sentence") || e.text.as_deref().is_none_or(|text| !text.contains("boom"))), "the head no longer repeats the body's failure");
 }
+
+/// A command's stopwatch sits by its timeout and moves on its own each second, though nothing else in the row changes; the
+/// row leaves the time to it while open and says it while shut; a settled call keeps the time it took.
+#[test]
+fn a_running_command_wears_a_stopwatch_beside_its_timeout() {
+    let now = crate::wall_ms();
+    let call = |id: &str, status: &str, at: f64, ended: Option<f64>| {
+        let mut item = serde_json::json!({"id":id,"kind":"tool","name":"Bash","category":"command","toolKind":"command","status":status,
+            "args":"{\"command\":\"npm test\",\"timeout\":560000}","paths":[],"output":"","summary":"npm test","truncated":false,"at":at});
+        if let Some(ended) = ended { item["endedAt"] = serde_json::json!(ended); }
+        item
+    };
+    let record = serde_json::json!({"items":[
+        {"id":"u","kind":"user","text":"test it","at":now - 90_000.0},
+        call("w1", "done", now - 80_000.0, Some(now - 75_800.0)),
+        call("w2", "running", now - 72_000.0, None)
+    ],"title":"watch","status":"running","pending":[]}).to_string();
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.load_record(&record);
+    let folds: Vec<String> = s.turns.iter().filter_map(|turn| turn.process.as_ref()).map(|process| format!("proc-{}", process.id)).collect();
+    s.open.extend(folds);
+    s.open.insert("call-w2".into());
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
+    // The window's own update loop: a second passing is what redraws the row.
+    rt.poll = Some(crate::poll);
+    for _ in 0..3 { rt.frame(0.0); }
+    let label = |rt: &Runtime<State>| by_key(&rt.elements(), "stopwatch").label.clone().unwrap_or_default();
+    let elements = rt.elements();
+    let (watch, timeout) = (by_key(&elements, "stopwatch"), by_key(&elements, "chip-timeout 560000"));
+    assert!(watch.rect[0] + watch.rect[2] <= timeout.rect[0], "left of the timeout");
+    assert!((watch.rect[1] + watch.rect[3] / 2.0 - timeout.rect[1] - timeout.rect[3] / 2.0).abs() < 0.6, "on its line");
+    assert!((watch.rect[3] - timeout.rect[3]).abs() < 0.6, "and as tall: {} vs {}", watch.rect[3], timeout.rect[3]);
+    let first = label(&rt);
+    assert!(first.starts_with("Running for 1m 1"), "{first}");
+    assert_eq!(elements.iter().filter(|e| e.key.as_deref() == Some("tool-time")).count(), 1, "the open call's row leaves its time to the stopwatch");
+    std::thread::sleep(std::time::Duration::from_millis(1_050));
+    for _ in 0..3 { rt.frame(0.35); }
+    assert_ne!(label(&rt), first, "a second later the stopwatch has moved");
+    // What redraws a quiet command in the live window is the poll calling the new second a change, and only the once.
+    let poll = |rt: &mut Runtime<State>| { let mut changed = false; rt.update(|s, tx| changed = crate::poll(s, 5.0, tx)); changed };
+    let second = || (crate::wall_ms() / 1000.0) as u64;
+    let quiet = (0..400).find(|_| { let at = second(); !poll(&mut rt) && second() == at });
+    assert!(quiet.is_some(), "with nothing new, the poll settles");
+    std::thread::sleep(std::time::Duration::from_millis(1_005));
+    assert!(poll(&mut rt), "a new second is a change while a call runs");
+
+    rt.update(|s, _| { s.open.insert("call-w1".into()); s.open.remove("call-w2"); });
+    for _ in 0..3 { rt.frame(0.35); }
+    assert_eq!(label(&rt), "Took 4.2s");
+}

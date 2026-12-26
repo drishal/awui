@@ -558,7 +558,7 @@ fn pill(s: &State, note: &Note, open: bool, tall: f32) -> El {
 }
 
 /// A count whose changed characters roll up into place while the rest stand still (the web's `Rolling`).
-fn rolling(key: &str, words: &str, font: TextStyle, color: Color) -> El {
+pub(crate) fn rolling(key: &str, words: &str, font: TextStyle, color: Color) -> El {
     row().key(key.to_string()).shrink_by(0.0).child_exit(Transition::offset(0.0, -10.0).combined(Transition::opacity())).child_exit_motion(AWAY).children(
         words.chars().enumerate().map(|(at, letter)| {
             text(letter.to_string())
