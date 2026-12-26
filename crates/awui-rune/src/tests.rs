@@ -747,6 +747,7 @@ fn remove_goes_through_a_worker_and_preserves_rows_until_the_queue_event() {
     assert_eq!(s.queued.len(),2,"removal is not optimistic");
     server.join().unwrap();
     for _ in 0..1000 {
+        lanes::pump(&mut s);
         if s.receive_queue() { break }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }

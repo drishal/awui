@@ -176,7 +176,7 @@ pub fn give(s: &mut State, command: Command) {
 }
 
 /// Start what may leave and settle what was answered. `true` when something the window draws has changed.
-fn pump(s: &mut State) -> bool {
+pub fn pump(s: &mut State) -> bool {
     let mut settled = Vec::new();
     let mut changed = false;
     s.lanes.0.retain(|chat, lane| {
