@@ -97,7 +97,7 @@ pub fn request_logos(s: &mut State) {
         .sessions
         .icons
         .iter()
-        .filter(|(id, value)| s.images.state(&logo_key(id)).is_none() && parse_icon(value).is_some_and(|icon| icon.logo == Some(true)))
+        .filter(|(id, value)| s.images.absent(&logo_key(id)) && parse_icon(value).is_some_and(|icon| icon.logo == Some(true)))
         .map(|(id, _)| id.clone())
         .collect();
     // Asked from every poll, so a client is made only when a logo is still unread.

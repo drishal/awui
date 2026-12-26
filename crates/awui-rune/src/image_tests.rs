@@ -123,9 +123,9 @@ fn the_store_keeps_its_count_and_forgets_the_oldest() {
     for index in 0..image_store::MAX_ENTRIES + 4 {
         store.admit(&format!("k{index}"), Picture::rgba(1, 1, vec![0, 0, 0, 255]));
     }
-    assert!(store.state("k0").is_none(), "the oldest picture left the budget");
-    assert!(store.state(&format!("k{}", image_store::MAX_ENTRIES + 3)).is_some(), "the newest is kept");
-    let kept = (0..image_store::MAX_ENTRIES + 4).filter(|index| store.state(&format!("k{index}")).is_some()).count();
+    assert!(store.picture("k0").is_none(), "the oldest picture left the budget");
+    assert!(store.picture(&format!("k{}", image_store::MAX_ENTRIES + 3)).is_some(), "the newest is kept");
+    let kept = (0..image_store::MAX_ENTRIES + 4).filter(|index| store.picture(&format!("k{index}")).is_some()).count();
     assert_eq!(kept, image_store::MAX_ENTRIES);
 }
 
@@ -138,9 +138,10 @@ fn the_store_keeps_its_byte_budget() {
     for index in 0..8 {
         store.admit(&format!("big{index}"), Picture { bytes: each, ..Picture::rgba(1, 1, vec![0, 0, 0, 255]) });
     }
-    let kept = (0..8).filter(|index| store.state(&format!("big{index}")).is_some()).count();
+    let kept = (0..8).filter(|index| store.picture(&format!("big{index}")).is_some()).count();
     assert!(kept >= 5 && kept < 8, "the byte budget evicted the oldest, keeping {kept}");
-    assert!(store.state("big0").is_none(), "the oldest picture is the one that goes");
+    assert!(store.picture("big0").is_none(), "the oldest picture is the one that goes");
+    assert_eq!(store.size("big0"), Some((1, 1)), "its size stays, so its tile keeps its place");
 }
 
 // ---- the decode bounds ----
@@ -151,11 +152,12 @@ fn every_prompt_picture_format_decodes_and_a_long_side_is_scaled_down() {
         let picture = image_store::decode(&encoded(format)).unwrap_or_else(|error| panic!("{format:?}: {error}"));
         assert_eq!((picture.width, picture.height), (2, 2), "{format:?}");
     }
-    // 4096 px on the long side is over the kept side, so the store holds a scaled picture, and its
-    // bytes are what the budget charges.
+    // 4096 px on the long side is over the kept side, so the store holds a scaled copy under the
+    // picture's own size, and the copy's bytes are what the budget charges.
     let wide = image_store::decode(&png(4096, 4)).expect("a wide picture decodes");
-    assert_eq!((wide.width, wide.height), (image_store::MAX_SIDE, 2));
-    assert_eq!(wide.bytes, u64::from(wide.width) * u64::from(wide.height) * 4);
+    assert_eq!((wide.width, wide.height), (4096, 4));
+    assert_eq!(wide.pixels.size(), (image_store::MAX_SIDE, 2));
+    assert_eq!(wide.bytes, u64::from(image_store::MAX_SIDE) * 2 * 4);
 }
 
 #[test]
@@ -378,4 +380,79 @@ fn viewer_pins_close_top_right_centers_stage_and_bolds_image_tags() {
     let caption_tag = elements.iter().filter(|e| e.text.as_deref() == Some("#1")).last().expect("viewer caption tag");
     assert_eq!(caption_tag.text_style.as_ref().map(|st| (st.size, st.weight)), Some((12.0, 700.0)), "caption #1 is 12px bold");
     server.join().unwrap();
+}
+
+// ---- the workers and the two copies ----
+
+/// Run the window's clock until `done` says so.
+fn until(rt: &mut rune::Runtime<crate::State>, what: &str, done: impl Fn(&Store) -> bool) {
+    let start = std::time::Instant::now();
+    while !done(&rt.state.images) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "never: {what}");
+        rt.update(|s, _tx| { crate::image_store::tick(s); });
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+}
+
+#[test]
+fn a_chat_opens_newest_picture_first_on_four_workers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = awui_client::Client::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let (now, most) = (std::sync::Arc::new(AtomicUsize::new(0)), std::sync::Arc::new(AtomicUsize::new(0)));
+    let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (counts, seen) = ((now, most.clone()), order.clone());
+    std::thread::spawn(move || for socket in listener.incoming().flatten() {
+        let ((now, most), seen) = (counts.clone(), seen.clone());
+        std::thread::spawn(move || {
+            let mut socket = socket;
+            most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            let mut head = [0; 2048];
+            let read = socket.read(&mut head).unwrap_or(0);
+            seen.lock().unwrap().push(String::from_utf8_lossy(&head[..read]).split(' ').nth(1).unwrap_or_default().to_string());
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            now.fetch_sub(1, Ordering::SeqCst);
+            let body = png(2, 2);
+            let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).and_then(|()| socket.write_all(&body));
+        });
+    });
+    let mut store = Store::default();
+    for index in 0..20 { store.request(&format!("id:{index}"), image_store::Source::Server { client: client.clone(), id: index.to_string() }); }
+    let start = std::time::Instant::now();
+    while store.any_loading() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "the pictures never came");
+        store.drain();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    assert!((0..20).all(|index| store.picture(&format!("id:{index}")).is_some()));
+    assert!(most.load(Ordering::SeqCst) <= image_store::WORKERS, "{} at once", most.load(Ordering::SeqCst));
+    // The first few were taken while the list was still being asked for; of the rest, the newest went first.
+    let order = order.lock().unwrap();
+    assert!(order.iter().position(|path| path.ends_with("/19")) < order.iter().position(|path| path.ends_with("/10")), "{order:?}");
+}
+
+#[test]
+fn a_tile_keeps_a_small_copy_the_viewer_asks_for_the_sharp_one_and_a_dropped_picture_comes_back() {
+    let mut s = crate::State::new();
+    crate::composer_images::add_image_from_bytes(&mut s, "image/png", &png(1800, 900), Some(1800.0), Some(900.0));
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let (tile, sharp) = (image_store::pending_key(1.0), format!("sharp:{}", image_store::pending_key(1.0)));
+    until(&mut rt, "the tile's copy", |images| images.picture(&tile).is_some());
+    assert_eq!(rt.state.images.picture(&tile).map(|p| p.pixels.size()), Some((image_store::TILE_SIDE, 480)));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1800×900")), "the label says the picture's own size");
+    rt.click("image-chip-1-face");
+    until(&mut rt, "the viewer's copy", |images| images.picture(&sharp).is_some());
+    assert_eq!(rt.state.images.picture(&sharp).map(|p| p.pixels.size()), Some((1800, 900)));
+    rt.update(|s, _| image_store::close(s));
+    // Other pictures push both copies out of the budget: the tile keeps its place, and drawing it asks again.
+    for index in 0..3 { rt.state.images.admit(&format!("big{index}"), Picture { bytes: image_store::MAX_BYTES / 3, ..Picture::rgba(1, 1, vec![0, 0, 0, 255]) }); }
+    assert!(rt.state.images.picture(&tile).is_none(), "let go");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.find_all_by_role("button", "View image #1").len(), 1, "the tile stays");
+    until(&mut rt, "the picture again", |images| images.picture(&tile).is_some());
+    for _ in 0..5 { rt.frame(1.0 / 60.0); rt.update(|s, _tx| { crate::image_store::tick(s); }); }
+    assert!(!rt.state.images.any_loading(), "one asking settles it");
 }
