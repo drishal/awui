@@ -762,6 +762,10 @@ for a minute when the server cannot be reached. The `sending-card` above the com
 says a prompt is still on its way after 150 ms. The web has no such row (an intended difference): the browser sends each
 request itself and keeps the prompt in its composer until the server has taken it.
 
+Pictures (`image_store.rs`) are fetched and decoded on at most four threads, newest first. A tile draws a copy no longer
+than 960 px; the viewer asks for the sharp one (2048 px) when it opens. A picture let go to keep the budget leaves its size,
+so its tile keeps its place, and drawing that tile asks for it again.
+
 ## 3a. Rune: opening and switching chats
 
 Nothing that waits on the server or folds a record runs on the window's thread. A press moves the tab strip and the sidebar's

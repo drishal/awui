@@ -340,7 +340,7 @@ pub fn composer_chips(s: &State) -> Option<El> {
     // The strip has no motion of its own (`.composer-pastes`, `.composer-images`): each chip settles in by itself.
     let mut strip = row().key("composer-chips").w_full().gap(8.0).center_y().flex_wrap().transition(rune::Transition::none());
     let pending: Vec<String> = s.composer.images.iter().map(|image| crate::image_store::pending_key(image.id)).collect();
-    let shown: Vec<(usize, String)> = pending.iter().enumerate().filter(|(_, key)| s.images.picture(key).is_some()).map(|(at, key)| (at, key.clone())).collect();
+    let shown: Vec<(usize, String)> = pending.iter().enumerate().filter(|(_, key)| s.images.size(key).is_some()).map(|(at, key)| (at, key.clone())).collect();
     for (at, image) in s.composer.images.iter().enumerate() {
         strip = strip.child(settling(composer_image_tile(s, image, &shown, at)));
     }
@@ -367,7 +367,8 @@ fn composer_image_tile(s: &State, image: &awui_view::images::PendingImage, shown
     let t = &s.theme;
     let id = image.id as i64;
     let ordinal = at + 1;
-    let picture = s.images.picture(&crate::image_store::pending_key(image.id));
+    let key = crate::image_store::pending_key(image.id);
+    let picture = s.images.draw(&key);
     let blind = file_only(s);
     let mut face = rune::el().key(format!("image-chip-{id}-face")).role("button").label(if blind { format!("View image #{ordinal}. {FILE_ONLY_HINT}") } else { format!("View image #{ordinal}") }).focusable(true).w_full().h_full().cursor(rune::Cursor::ZoomIn);
     if let Some(picture) = picture {
@@ -376,7 +377,7 @@ fn composer_image_tile(s: &State, image: &awui_view::images::PendingImage, shown
     let keys: Vec<String> = shown.iter().map(|(_, key)| key.clone()).collect();
     let position = shown.iter().position(|(index, _)| *index == at).unwrap_or(0);
     face = face.on_press(move |s: &mut State| crate::image_store::open(s, keys.clone(), position));
-    let size = picture.map(|picture| format!("{}×{}", picture.width, picture.height))
+    let size = s.images.size(&key).map(|(width, height)| format!("{width}×{height}"))
         .or_else(|| image.width.zip(image.height).map(|(w, h)| format!("{}×{}", awui_view::words::js_number_to_string(w), awui_view::words::js_number_to_string(h))));
     let mut label = rune::el().key("image-label").pin(Some(6.0), None, None, Some(6.0)).gap(5.0).px(7.0).py(2.0).radius(999.0).center_y().fill(rune::Color::BLACK.alpha(0.62))
         .child(text(format!("#{ordinal}")).font(theme::mono_small()).color(rune::Color::WHITE));

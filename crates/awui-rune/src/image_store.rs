@@ -9,13 +9,17 @@
 //! a 404, which the row draws as nothing at all — where the web removes the broken thumbnail.
 //!
 //! The budgets are counted per store: entries, decoded bytes, and pixels per picture (checked
-//! before decoding, so a 60000×60000 header cannot allocate). Pictures over `MAX_SIDE` on their
-//! longest side are downscaled once, on the worker, so a row of thumbnails never keeps a 12 MP
-//! screenshot's full raster.
+//! before decoding, so a 60000×60000 header cannot allocate). A chat's pictures are kept as copies
+//! no larger than a tile can show (`TILE_SIDE`); the viewer asks for the sharp one (`MAX_SIDE`) when
+//! it opens. A picture the budgets let go keeps its size, so its tile keeps its place, and drawing
+//! that tile asks for the picture again. At most `WORKERS` threads fetch and decode, newest first.
 
-use std::collections::{HashMap, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
 use awui_view::turns::{ImageRef, ToolItem};
 use rune::{El, Pixels, SurfaceFit, Transition, col, el, row, text};
 
@@ -24,15 +28,21 @@ use crate::ui::{icon, icons};
 use crate::State;
 
 /// How many pictures one window keeps decoded. A longer chat refetches the oldest when drawn again.
-pub const MAX_ENTRIES: usize = 48;
+pub const MAX_ENTRIES: usize = 200;
 /// The decoded-byte budget across every kept picture (RGBA, so four bytes a pixel).
 pub const MAX_BYTES: u64 = 48 * 1024 * 1024;
 /// The largest picture that may be decoded at all, checked before any allocation.
 pub const MAX_PIXELS: u64 = 24_000_000;
 /// The longest side a kept picture is scaled down to.
 pub const MAX_SIDE: u32 = 2048;
+/// The longest side of the copy a tile draws: its widest, 480 points, on a 2x screen.
+pub const TILE_SIDE: u32 = 960;
+/// A project badge's copy.
+const LOGO_SIDE: u32 = 128;
+/// Threads that fetch and decode at once.
+pub const WORKERS: usize = 4;
 
-/// What one fetch or decode produced, and what it can be drawn with.
+/// What one fetch or decode produced, and what it can be drawn with. The size is the picture's own, whatever copy is kept.
 #[derive(Clone)]
 pub struct Picture {
     pub pixels: Pixels,
@@ -58,8 +68,11 @@ impl std::fmt::Debug for Picture {
 /// Where a picture is in its life. `Loading` draws the tile's empty face, `Lost` draws nothing.
 #[derive(Clone, Debug)]
 pub enum Load {
-    Loading,
+    /// On its way, with its size when it was here before.
+    Loading(Option<(u32, u32)>),
     Ready(Picture),
+    /// Let go to keep the budgets; it had this size.
+    Dropped(u32, u32),
     Lost,
 }
 
@@ -77,7 +90,40 @@ pub enum Source {
     Bytes(Vec<u8>),
 }
 
-/// The bounded picture cache and its one worker channel.
+impl Source {
+    fn read(self, side: u32) -> Result<Picture, String> {
+        match self {
+            Source::Server { client, id } => client.image(&id).map_err(|error| error.to_string()).and_then(|bytes| decode_to(&bytes, side)),
+            Source::ProjectLogo { client, id } => client.project_logo(&id).map_err(|error| error.to_string()).and_then(|bytes| decode_to(&bytes, LOGO_SIDE)),
+            Source::Bytes(bytes) => decode_to(&bytes, side),
+        }
+    }
+}
+
+/// What waits for a worker, last in first out: a chat opens at its end, so its newest pictures come first.
+#[derive(Default)]
+struct Jobs {
+    waiting: Vec<(String, Source, u32)>,
+    running: usize,
+}
+
+/// One worker: it ends when nothing waits, and a later request starts another.
+fn work(jobs: &Mutex<Jobs>, tx: &Sender<Reply>) {
+    loop {
+        let (key, source, side) = {
+            let Ok(mut jobs) = jobs.lock() else { return };
+            match jobs.waiting.pop() {
+                Some(job) => job,
+                None => { jobs.running -= 1; return; }
+            }
+        };
+        // A decoder that panics on a broken file loses that picture, not the worker's place.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.read(side))).unwrap_or_else(|_| Err("The image could not be decoded".into()));
+        if tx.send((key, result)).is_err() { return; }
+    }
+}
+
+/// The bounded picture cache and its workers' channel.
 pub struct Store {
     entries: HashMap<String, Load>,
     /// Insertion order, oldest first: what the budgets evict.
@@ -86,6 +132,9 @@ pub struct Store {
     /// Bumped whenever a picture arrives, is lost, or is forgotten: the transcript's drawn rows
     /// read it, so a thumbnail appears the moment its decode lands.
     version: u64,
+    /// Pictures a frame wanted and did not have: `tick` asks for them.
+    wanted: RefCell<BTreeSet<String>>,
+    jobs: Arc<Mutex<Jobs>>,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
 }
@@ -93,7 +142,7 @@ pub struct Store {
 impl Default for Store {
     fn default() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
-        Store { entries: HashMap::new(), order: VecDeque::new(), bytes: 0, version: 0, tx, rx }
+        Store { entries: HashMap::new(), order: VecDeque::new(), bytes: 0, version: 0, wanted: RefCell::default(), jobs: Arc::default(), tx, rx }
     }
 }
 
@@ -116,34 +165,57 @@ impl Store {
         }
     }
 
+    /// The picture's own size, here or let go.
+    pub fn size(&self, key: &str) -> Option<(u32, u32)> {
+        match self.entries.get(key)? {
+            Load::Ready(picture) => Some((picture.width, picture.height)),
+            Load::Dropped(width, height) => Some((*width, *height)),
+            Load::Loading(size) => *size,
+            Load::Lost => None,
+        }
+    }
+
+    /// The pixels for something being drawn now. One that is not here is asked for.
+    pub fn draw(&self, key: &str) -> Option<&Picture> {
+        let picture = self.picture(key);
+        if picture.is_none() && !matches!(self.entries.get(key), Some(Load::Loading(_) | Load::Lost)) { self.wanted.borrow_mut().insert(key.to_string()); }
+        picture
+    }
+
+    /// Not here, and nobody is fetching it.
+    pub fn absent(&self, key: &str) -> bool {
+        matches!(self.entries.get(key), None | Some(Load::Dropped(..)))
+    }
+
     /// Whether anything at all is still in flight, so `poll` keeps waking.
     pub fn any_loading(&self) -> bool {
-        self.entries.values().any(|entry| matches!(entry, Load::Loading))
+        self.entries.values().any(|entry| matches!(entry, Load::Loading(_)))
     }
 
     /// Ask for one picture, once: a key that is loading, ready, or already lost is not asked again
     /// (the web's `<img>` tries once per mount; a new chat clears the store, as a remount would).
     pub fn request(&mut self, key: &str, source: Source) {
-        if self.entries.contains_key(key) { return; }
-        self.entries.insert(key.to_string(), Load::Loading);
+        let was = match self.entries.get(key) {
+            None => None,
+            Some(Load::Dropped(width, height)) => Some((*width, *height)),
+            Some(_) => return,
+        };
+        self.entries.insert(key.to_string(), Load::Loading(was));
         self.order.push_back(key.to_string());
-        let tx = self.tx.clone();
-        let key = key.to_string();
-        std::thread::spawn(move || {
-            let result = match source {
-                Source::Server { client, id } => client.image(&id).map_err(|error| error.to_string()).and_then(|bytes| decode(&bytes)),
-                Source::ProjectLogo { client, id } => client.project_logo(&id).map_err(|error| error.to_string()).and_then(|bytes| decode(&bytes)),
-                Source::Bytes(bytes) => decode(&bytes),
-            };
-            let _ = tx.send((key, result));
-        });
+        let side = if key.starts_with(SHARP) { MAX_SIDE } else { TILE_SIDE };
+        let Ok(mut jobs) = self.jobs.lock() else { return };
+        jobs.waiting.push((key.to_string(), source, side));
+        if jobs.running < WORKERS {
+            jobs.running += 1;
+            let (jobs, tx) = (self.jobs.clone(), self.tx.clone());
+            std::thread::spawn(move || work(&jobs, &tx));
+        }
     }
 
     /// Take every finished picture, or mark it lost. Returns whether anything changed.
     pub fn drain(&mut self) -> bool {
         let mut changed = false;
         while let Ok((key, result)) = self.rx.try_recv() {
-            if self.entries.len() > MAX_ENTRIES { self.trim(); }
             let Some(slot) = self.entries.get_mut(&key) else { continue };
             match result {
                 Ok(picture) => *slot = Load::Ready(picture),
@@ -166,19 +238,17 @@ impl Store {
         self.trim();
     }
 
-    /// Drop the oldest entries the budgets no longer allow: the byte count is summed from what is
+    /// Let go of the oldest pictures the budgets no longer allow; their sizes stay. The byte count is summed from what is
     /// actually kept, so an evicted or replaced picture never leaves a stale charge behind.
     fn trim(&mut self) {
         loop {
-            let kept = self.entries.len();
-            let bytes: u64 = self.entries.values().filter_map(|entry| match entry {
-                Load::Ready(picture) => Some(picture.bytes),
-                _ => None,
-            }).sum();
+            let kept = self.entries.values().filter_map(|entry| match entry { Load::Ready(picture) => Some(picture.bytes), _ => None });
+            let (count, bytes) = kept.fold((0, 0), |(count, bytes), more| (count + 1, bytes + more));
             self.bytes = bytes;
-            if kept <= MAX_ENTRIES && bytes <= MAX_BYTES { break; }
-            let Some(oldest) = self.order.pop_front() else { break };
-            self.entries.remove(&oldest);
+            if count <= MAX_ENTRIES && bytes <= MAX_BYTES { break; }
+            let Some(at) = self.order.iter().position(|key| self.picture(key).is_some()) else { break };
+            let Some(key) = self.order.remove(at) else { break };
+            if let Some((width, height)) = self.size(&key) { self.entries.insert(key, Load::Dropped(width, height)); }
         }
     }
 
@@ -186,6 +256,8 @@ impl Store {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+        self.wanted.borrow_mut().clear();
+        if let Ok(mut jobs) = self.jobs.lock() { jobs.waiting.clear(); }
         self.bytes = 0;
         self.version = self.version.wrapping_add(1);
     }
@@ -194,6 +266,11 @@ impl Store {
 /// Decode the server's bytes into Rune pixels: PNG, JPEG, GIF (its first frame) or WebP, refused
 /// before decoding when its header declares more pixels than the store may allocate.
 pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
+    decode_to(bytes, MAX_SIDE)
+}
+
+/// [`decode`], keeping a copy no longer than `side`.
+fn decode_to(bytes: &[u8], side: u32) -> Result<Picture, String> {
     let reader = || image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|error| format!("The image could not be read: {error}"));
     let (declared_width, declared_height) = reader()?.into_dimensions().map_err(|error| format!("The image could not be read: {error}"))?;
     if declared_width == 0 || declared_height == 0 {
@@ -203,14 +280,15 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
         return Err(format!("That image is too large to show ({declared_width}×{declared_height})"));
     }
     let decoded = reader()?.decode().map_err(|error| format!("The image could not be decoded: {error}"))?;
-    let decoded = if decoded.width().max(decoded.height()) > MAX_SIDE { decoded.thumbnail(MAX_SIDE, MAX_SIDE) } else { decoded };
+    let own = (decoded.width(), decoded.height());
+    let decoded = if own.0.max(own.1) > side { decoded.thumbnail(side, side) } else { decoded };
     let rgba = decoded.into_rgba8();
     let (width, height) = rgba.dimensions();
     let rgba = rgba.into_raw();
     if width == 0 || height == 0 {
         return Err("The image was empty".into());
     }
-    Ok(Picture::rgba(width, height, rgba))
+    Ok(Picture { width: own.0, height: own.1, ..Picture::rgba(width, height, rgba) })
 }
 
 // ---- what the transcript asks for ----
@@ -226,12 +304,27 @@ pub fn pending_key(id: f64) -> String {
     format!("pending:{id}")
 }
 
+/// The key prefix of a picture's sharp copy, the viewer's.
+const SHARP: &str = "sharp:";
+
+/// Where a chat's or the composer's picture comes from.
+fn source_of(s: &State, key: &str) -> Option<Source> {
+    let key = key.strip_prefix(SHARP).unwrap_or(key);
+    if let Some(id) = key.strip_prefix("id:") {
+        return Some(Source::Server { client: s.session.as_ref()?.action_client().0, id: id.to_string() });
+    }
+    let image = s.composer.images.iter().find(|image| pending_key(image.id) == key)?;
+    base64::engine::general_purpose::STANDARD.decode(&image.data).ok().map(Source::Bytes)
+}
+
+fn ask(s: &mut State, key: &str) {
+    if let Some(source) = source_of(s, key) { s.images.request(key, source); }
+}
+
 /// Every picture the open chat's transcript names: a prompt's images and a call's result pictures.
 /// Called from `poll`; a key the store already knows is skipped.
 pub fn sync(s: &mut State) {
-    let Some(session) = s.session.as_ref() else { return };
-    let (client, _) = session.action_client();
-    let mut wanted: Vec<String> = Vec::new();
+    if s.session.is_none() { return; }
     let mut keys: Vec<String> = Vec::new();
     for turn in &s.source {
         if let Some(prompt) = turn.prompt.as_ref() {
@@ -247,10 +340,7 @@ pub fn sync(s: &mut State) {
         }
     }
     for key in keys {
-        if s.images.state(&key).is_none() { wanted.push(key); }
-    }
-    for key in wanted {
-        s.images.request(&key, Source::Server { client: client.clone(), id: key.trim_start_matches("id:").to_string() });
+        if s.images.state(&key).is_none() { ask(s, &key); }
     }
 }
 
@@ -264,6 +354,7 @@ pub fn tick(s: &mut State) -> bool {
         s.images_sync_at = s.now + 0.25;
         sync(s);
     }
+    for key in s.images.wanted.take() { ask(s, &key); }
     changed || s.images.any_loading()
 }
 
@@ -287,7 +378,7 @@ pub fn prompt_images<'a>(s: &'a State, turn_id: &str) -> (Vec<ImageRef>, Option<
 /// server no longer holds is not drawn at all; with every one gone the strip is absent.
 pub fn thumbs(s: &State, scope: &str, images: &[ImageRef], max_w: f32, place: Place) -> Option<El> {
     if images.is_empty() { return None; }
-    let shown: Vec<usize> = (0..images.len()).filter(|index| s.images.picture(&key(&images[*index].id)).is_some()).collect();
+    let shown: Vec<usize> = (0..images.len()).filter(|index| s.images.size(&key(&images[*index].id)).is_some()).collect();
     if shown.is_empty() { return None; }
     let keys: Vec<String> = shown.iter().filter_map(|index| images.get(*index)).map(|image| key(&image.id)).collect();
     // A prompt's pictures sit on the person's side (right); a call's result pictures sit at the
@@ -330,14 +421,14 @@ pub fn count_line(s: &State, scope: &str, images: &[ImageRef], image_count: Opti
 fn tile(s: &State, key: String, index: usize, image: &ImageRef, place: Place, max_w: f32, keys: Vec<String>, position: usize) -> El {
     let t = &s.theme;
     let store_key = self_key(image);
-    let picture = s.images.picture(&store_key);
+    let picture = s.images.draw(&store_key);
     // A prompt's one picture shows as the web's preview card: up to 480 px wide at its own aspect,
     // no taller than 260 px; several are the 132 × 100 tiles. A call's result picture is always
     // the 168 × 112 tile the tool body gives it.
     let (w, h) = match place {
         Place::Prompt if keys.len() == 1 => {
             let w = max_w.min(480.0);
-            let aspect = picture.map(|picture| picture.height as f32 / picture.width.max(1) as f32).unwrap_or(0.62);
+            let aspect = s.images.size(&store_key).map(|(width, height)| height as f32 / width.max(1) as f32).unwrap_or(0.62);
             (w, (w * aspect).min(260.0))
         }
         Place::Prompt => (132.0, 100.0),
@@ -370,7 +461,7 @@ fn label_pill(s: &State, key: String, store_key: &str, index: usize) -> El {
     let mut pill = el().key(key).pin(Some(6.0), None, None, Some(6.0))
         .gap(5.0).px(7.0).py(2.0).radius(999.0).center_y().fill(rune::Color::BLACK.alpha(0.62))
         .child(text(format!("#{}", index + 1)).font(rune::TextStyle::new(11.0, 700.0).lh(16.5).mono()).color(rune::Color::WHITE));
-    if let Some(size) = s.images.picture(store_key).map(|picture| format!("{}×{}", picture.width, picture.height)) {
+    if let Some(size) = s.images.size(store_key).map(|(width, height)| format!("{width}×{height}")) {
         pill = pill.child(text(size).font(theme::mono_small()).color(rune::Color::WHITE.alpha(0.75)));
     }
     pill
@@ -401,6 +492,13 @@ pub fn open(s: &mut State, keys: Vec<String>, index: usize) {
     let refocus = s.draft.focused;
     s.draft.focused = false;
     s.image_viewer = Some(Viewer { keys, index, refocus });
+    sharpen(s);
+}
+
+/// Ask for the sharp copy of the picture that is up, when its tile's copy is a smaller one.
+fn sharpen(s: &mut State) {
+    let Some(key) = s.image_viewer.as_ref().and_then(|viewer| viewer.keys.get(viewer.index)).cloned() else { return };
+    if s.images.size(&key).is_some_and(|(width, height)| width.max(height) > TILE_SIDE) { ask(s, &format!("{SHARP}{key}")); }
 }
 
 /// Step to the next (`by` 1) or previous (`by` -1) picture, wrapping at the ends as the web's
@@ -411,6 +509,7 @@ pub fn step(s: &mut State, by: i32) {
     if count < 2 { return; }
     let at = viewer.index as i64 + i64::from(by);
     viewer.index = at.rem_euclid(count as i64) as usize;
+    sharpen(s);
 }
 
 /// Close the viewer, handing the keyboard back to the composer when it had it.
@@ -442,25 +541,23 @@ pub fn count_words(index: usize, total: usize) -> Option<String> {
 pub fn viewer(s: &State, window: (f32, f32)) -> Option<El> {
     let viewer = s.image_viewer.as_ref()?;
     let store_key = viewer.keys.get(viewer.index)?;
-    let picture = s.images.picture(store_key)?;
+    let (width, height) = s.images.size(store_key)?;
+    let picture = s.images.picture(&format!("{SHARP}{store_key}")).or_else(|| s.images.draw(store_key));
     let many = viewer.keys.len() > 1;
     // A phone has no room beside the picture (`@media (max-width: 640px)`): the width is the whole
     // window less its margin, and the step buttons move to the bottom corners.
     let phone = window.0 <= 640.0;
     let (max_w, max_h) = if phone { ((window.0 - 24.0).max(120.0), (window.1 - 150.0).max(80.0)) } else { ((window.0 - 140.0).max(120.0).min(window.0 - 24.0), (window.1 - 120.0).max(80.0)) };
-    let scale = (max_w / picture.width.max(1) as f32).min(max_h / picture.height.max(1) as f32).min(1.0);
-    let (w, h) = ((picture.width as f32 * scale).max(1.0), (picture.height as f32 * scale).max(1.0));
+    let scale = (max_w / width.max(1) as f32).min(max_h / height.max(1) as f32).min(1.0);
+    let (w, h) = ((width as f32 * scale).max(1.0), (height as f32 * scale).max(1.0));
     let mut stage = row().key("image-viewer-stage").w_full().gap(14.0).center();
     if many && !phone {
         stage = stage.child(round_button("Previous image", icons::CHEVRON_LEFT, |s: &mut State| step(s, -1)));
     }
+    let mut face = el().key("image-viewer-picture").w(w).h(h).radius(12.0).clip_rounded(12.0);
+    if let Some(picture) = picture { face = face.pixels_fit(&picture.pixels, SurfaceFit::Fill); }
     stage = stage.child(
-        el().key("image-viewer-picture")
-            .w(w)
-            .h(h)
-            .radius(12.0)
-            .clip_rounded(12.0)
-            .pixels_fit(&picture.pixels, SurfaceFit::Fill)
+        face
             .border(1.0, rune::Color::WHITE.alpha(0.12))
             .box_shadow(rune::Shadow { x: 0.0, y: 24.0, blur: 60.0, spread: 0.0, color: rune::Color::BLACK.alpha(0.5), inset: false }),
     );
@@ -471,7 +568,7 @@ pub fn viewer(s: &State, window: (f32, f32)) -> Option<El> {
     let tag_font = rune::TextStyle::new(12.0, 700.0).lh(18.0).mono();
     let mut caption = row().key("image-viewer-caption").gap(10.0).px(12.0).py(6.0).radius(999.0).center_y().fill(rune::Color::BLACK.alpha(0.45))
         .child(text(format!("#{}", viewer.index + 1)).font(tag_font).color(rune::Color::WHITE));
-    caption = caption.child(text(format!("{}×{}", picture.width, picture.height)).font(caption_font).color(rune::Color::WHITE.alpha(0.85)));
+    caption = caption.child(text(format!("{width}×{height}")).font(caption_font).color(rune::Color::WHITE.alpha(0.85)));
     if let Some(words) = count_words(viewer.index, viewer.keys.len()) {
         caption = caption.child(text(words).font(caption_font).color(rune::Color::WHITE.alpha(0.55)));
     }
