@@ -1136,7 +1136,8 @@
 .thought-body .md .code-actions { margin-left: auto; }
 .thought-body .md .code-actions:not(:hover):not(:focus-within) { opacity: 0.65; }
 .thought-body .md .code-action[title="Wrap long lines"],
-.thought-body .md .code-action[title="Scroll long lines sideways"] { display: none; }
+.thought-body .md .code-action[title="Scroll long lines sideways"],
+.thought-body .md .code-action.is-picture { display: none; }
 
 @media (pointer: coarse) {
   .thought-body .md .code-block.is-bare .code-action { min-width: 44px; min-height: 44px; }

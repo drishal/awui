@@ -277,6 +277,7 @@ mod terminal_ui;
 mod sidebar_ui;
 #[path = "sidebar_unified.rs"]
 mod unified_sidebar;
+mod code_picture;
 mod code_ui;
 mod file_preview_ui;
 mod document_ui;
@@ -597,6 +598,8 @@ struct State {
     queue_rx: Option<std::sync::mpsc::Receiver<(u64, Result<awui_api::QueueState, String>)>>,
     /// Each chat's commands on their way to its server, in order (`lanes.rs`).
     lanes: lanes::Lanes,
+    /// The code block a picture is being taken of.
+    code_picture: Option<code_picture::Shot>,
     queue_serial: u64,
     /// `StatusStack`'s recoverable lost edit notice. It stays until dismissed, unlike a transient toast.
     lost_queue_notice: bool,
@@ -1099,6 +1102,7 @@ impl State {
             queue_focus: None,
             queue_rx: None,
             lanes: Default::default(),
+            code_picture: None,
             queue_serial: 0,
             lost_queue_notice: false,
             lost_queue_chat: None,
@@ -4162,6 +4166,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // store asks for what the open chat lists (at most four walks a second, plus right after a chat).
     if image_store::tick(s) { changed = true; }
     if s.images.any_loading() { tx.wake_after(Duration::from_millis(16)); }
+    if code_picture::poll(s, tx) { changed = true; }
     // Agent pages: a landed picture or pin, and the next page in view that still needs its picture.
     if render_ui::tick(s) { changed = true; }
     if git_panel_ui::poll(s, tx) { changed = true; s.island.dirty = true; }
