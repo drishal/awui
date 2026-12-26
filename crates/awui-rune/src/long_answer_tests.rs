@@ -15,7 +15,7 @@ fn section(i: usize) -> String {
 fn answer(sections: usize) -> String { (0..sections).map(section).collect() }
 
 fn item(id: &str, kind: &str, text: &str, streaming: bool) -> serde_json::Value {
-    serde_json::json!({ "id": id, "kind": kind, "text": text, "streaming": streaming, "startedAt": 1000 })
+    serde_json::json!({ "id": id, "kind": kind, "text": text, "thinking": "", "streaming": streaming, "startedAt": 1000 })
 }
 
 /// Two short turns, then the long answer, still arriving.
@@ -139,4 +139,43 @@ fn a_selection_outlives_new_words_and_the_end_and_copies_whole() {
     for _ in 0..10 { rt.wheel(550.0, 300.0, -300.0); settle(&mut rt, 4); }
     finish(&mut rt); settle(&mut rt, 10);
     assert_eq!(rt.selected_text().as_deref(), Some(picked.as_str()), "and after the end");
+}
+
+/// Where the words find has stepped to stand on screen.
+fn stepped(rt: &mut Runtime<State>) -> Option<[f32; 4]> {
+    let lines = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = lines.clone();
+    rt.update(move |_, tx| tx.read_highlights_after_layout("transcript", ["find-ans-u2-now".to_string()], move |_: &mut State, batch, _| {
+        *sink.borrow_mut() = batch.highlights.first().and_then(|hit| hit.as_ref()).map(|hit| batch.window_lines(hit)).unwrap_or_default();
+    }));
+    settle(rt, 2);
+    let line = lines.borrow().first().copied();
+    line
+}
+
+#[test]
+fn find_steps_to_the_very_words_of_a_long_answer_while_it_streams_and_after() {
+    let mut text = answer(30);
+    for word in ["needle early", "a needle and one more needle"] {
+        let at = text.len() / 3 + text[text.len() / 3..].find("\n\n").unwrap();
+        text.insert_str(at, &format!("\n\nHere is {word}, in a line of its own."));
+    }
+    text.push_str("\n\n```sh\nfind . -name needle\n```\n\nDone.\n");
+    let mut rt = chat(&text);
+    for done in [false, true] {
+        if done { finish(&mut rt); settle(&mut rt, 10); }
+        rt.update(|s, _| { crate::find_ui::open(s); s.find.text = rune::TextEdit::new("needle"); });
+        settle(&mut rt, 6);
+        assert_eq!(crate::find_ui::hits(&rt.state).len(), 4, "done={done}");
+        for step in 0..3 {
+            rt.update(|s, tx| crate::find_ui::step(s, 1, tx));
+            settle(&mut rt, 20);
+            let at = stepped(&mut rt).unwrap_or_else(|| panic!("done={done} step {step}: the words are not drawn"));
+            assert!(at[1] > 50.0 && at[1] < 600.0, "done={done} step {step}: {at:?}");
+        }
+        rt.update(|s, tx| crate::find_ui::step(s, 1, tx));
+        settle(&mut rt, 20);
+        let code = rt.elements().into_iter().find(|e| e.visible[3] > 1.0 && e.text.as_deref().is_some_and(|t| t.contains("-name needle"))).map(|e| e.rect);
+        assert!(code.is_some(), "done={done}: the code that holds the last one is on screen");
+    }
 }

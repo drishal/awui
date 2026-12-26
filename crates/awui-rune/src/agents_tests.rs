@@ -147,7 +147,7 @@ fn transcript_sheet_draws_the_runs_turns_and_escape_closes_it() {
         turns,
         error: None,
         loading: false,
-        fetched_at: 0.0, earlier: false, truncated: false,
+        fetched_at: 0.0, earlier: false, truncated: false, at: None, spot: None,
     });
     let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);

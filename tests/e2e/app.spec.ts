@@ -938,6 +938,20 @@ test("a chat reopened at a compaction shows what came before it, apart", async (
   await expect(sheet).not.toContainText("after the cut");
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
+  // Find reaches it too: counted beside the chat's own places, and opened on the newest one.
+  await page.keyboard.press("Control+f");
+  const word = page.getByRole("searchbox", { name: "Find in chat" });
+  await word.fill("before the cut");
+  await expect(page.getByTestId("find-count")).toHaveText("No matches");
+  // By keyboard: the notice that the chat was closed can still lie over the bar. The thought, the prompt and the answer hold it.
+  await page.getByRole("button", { name: "3 in the earlier conversation" }).press("Enter");
+  await expect(sheet).toContainText("3 of 3");
+  await sheet.getByRole("button", { name: "Previous match" }).click();
+  await expect(sheet).toContainText("2 of 3");
+  await sheet.getByRole("button", { name: "Close" }).click();
+  await expect(sheet).toHaveCount(0);
+  await word.fill("nowhere at all");
+  await expect(page.getByRole("button", { name: "in the earlier conversation" })).toHaveCount(0);
 });
 
 test("a folded run keeps a mid-run compaction visible", async ({ page }) => {

@@ -79,7 +79,7 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
     };
     let lead_box = if zen { 16.0 } else if line_skin { 20.0 } else { 14.0 };
     let quiet = looks_only(c.kind);
-    let matching = s.find_hit.as_ref().is_some_and(|hit| matches!(hit, crate::find_exact::Target::Call { call_id, .. } if call_id == &c.id));
+    let matching = s.find_hit.as_ref().is_some_and(|hit| matches!(hit, crate::find_exact::Target::Call { call_id, .. } if call_id == &c.id)) || crate::find_earlier::at_call(s, &c.id);
     // One truncating text (the web's `.tool-sentence`): at a phone width the whole sentence
     // ellipsises once, never word by word; the fact beside it gives way first (`fact_text`).
     let sentence = sentence_text(c, th, quiet, zen, line_skin, hovered || open, outcome_failed, open);

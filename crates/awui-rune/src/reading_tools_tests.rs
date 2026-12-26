@@ -285,7 +285,7 @@ fn a_stepped_hit_never_sits_under_the_find_card() {
     fn check(rt: &mut Runtime<State>, what: &str) {
         let key = match rt.state.find_hit.as_ref().expect("a current hit") {
             Target::Prompt { turn_id } => format!("find-hit-turn-{turn_id}-0"),
-            Target::Answer { turn_id } => format!("find-ans-{turn_id}-0"),
+            Target::Answer { turn_id } => format!("find-ans-{turn_id}-now"),
             other => other.key(),
         };
         let card = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("find-card")).expect("the find card draws").rect;

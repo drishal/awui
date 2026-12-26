@@ -38,6 +38,9 @@ pub struct Panel {
     pub earlier: bool,
     /// The server left out the oldest part.
     pub truncated: bool,
+    /// Which of find's places in it is current, and where in that body it stands (`find_earlier.rs`).
+    pub at: Option<usize>,
+    pub spot: Option<(usize, usize)>,
 }
 
 impl Panel {
@@ -70,6 +73,8 @@ pub fn open(s: &mut State, tool_id: &str, run: &RunView) {
         fetched_at: s.now,
         earlier: false,
         truncated: false,
+        at: None,
+        spot: None,
     });
     kick(s, &chat_id, tool_id, &run.id);
 }
@@ -97,6 +102,8 @@ pub(crate) fn earlier_panel(chat_id: &str, now: f64) -> Panel {
         fetched_at: now,
         earlier: true,
         truncated: false,
+        at: None,
+        spot: None,
     }
 }
 
@@ -232,7 +239,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     if !subtitle.is_empty() {
         title_col = title_col.child(text(subtitle.join(" · ")).key("run-panel-facts").font(theme::small()).color(t.muted).truncate());
     }
-    head = head.child(title_col)
+    head = head.child(title_col).children(crate::find_earlier::steps(s))
         .child(icon_button("run-panel-close", icons::X, "Close", t.muted, t).on_press(|s: &mut State| close(s)));
     let mut body = col().key("run-panel-body").w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false }).px(18.0).pt(14.0).pb(32.0).gap(4.0);
     if panel.loading && panel.turns.is_empty() && panel.error.is_none() {

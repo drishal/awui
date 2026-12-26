@@ -265,7 +265,7 @@ fn the_agent_transcript_sheet_slides_in_and_stays_through_its_exit() {
             chat_id: "fake:a".into(), tool_id: "call-1".into(), run_id: "r1".into(),
             title: "scout".into(), agent: "scout".into(), model: None,
             status: awui_view::subagent_words::RunStatus::Done,
-            facts: Vec::new(), turns: Vec::new(), error: None, loading: false, fetched_at: 0.0, earlier: false, truncated: false,
+            facts: Vec::new(), turns: Vec::new(), error: None, loading: false, fetched_at: 0.0, earlier: false, truncated: false, at: None, spot: None,
         });
     });
     rt.frame(0.0);

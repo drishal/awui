@@ -36,11 +36,15 @@ pub struct FindState {
     /// The occurrence being stepped, or `None` before the first step: the web starts at -1 and shows "0 of N", so the
     /// first Enter lands on the first match instead of skipping it.
     pub at: Option<usize>,
+    /// Where in its answer that occurrence stands: the answer's block, and which of the block's own matches it is.
+    pub spot: Option<(usize, usize)>,
+    /// What the chat holds from before its compaction, once a word has been looked for.
+    pub earlier: Option<crate::find_earlier::Earlier>,
 }
 
 impl Default for FindState {
     fn default() -> Self {
-        FindState { open: false, text: TextEdit::new(""), at: None }
+        FindState { open: false, text: TextEdit::new(""), at: None, spot: None, earlier: None }
     }
 }
 
@@ -105,27 +109,63 @@ pub fn mark(s: &State, row: El, key: &str) -> El {
 }
 
 /// How find marks a Markdown body: whether it holds the occurrence being stepped (the stronger ink), and the key
-/// its highlights take (`{key}-{block}`), so a step or a test can name the very glyphs that matched.
+/// its highlights take (`{key}-{part}-{block}`), so a step or a test can name the very glyphs that matched.
 #[derive(Clone, Copy)]
 pub struct Marks<'a> {
     pub current: bool,
+    /// Which block, and which of its own matches, is that occurrence; `None` marks the whole body as holding it.
+    pub spot: Option<(usize, usize)>,
     pub key: &'a str,
 }
 
 /// The marks a Markdown body takes while find is open, or `None` when the bar is closed or the source holds no match.
 /// The kit's own finder maps the query onto the *drawn* words (emphasis marks, backticks and link syntax are gone by
 /// then), so an answer's marks land on the glyphs the parse drew, not on the source's punctuation. The ranges go into
-/// the Markdown builder, whose cache is keyed on them, so a keystroke re-renders exactly the bodies it marks.
-pub fn markdown(s: &State, source: &str, marks: Marks<'_>) -> Option<Vec<(Vec<std::ops::Range<usize>>, rune_kit::Highlight)>> {
+/// the Markdown builder, whose cache is keyed on them, so a keystroke re-renders exactly the bodies it marks. `part` is
+/// the block's place in its answer; the occurrence being stepped is marked apart, under `{key}-now`.
+pub fn markdown(s: &State, source: &str, marks: Marks<'_>, part: usize) -> Option<Vec<(Vec<std::ops::Range<usize>>, rune_kit::Highlight)>> {
     let query = s.find.text.text.trim();
     if !s.find.open || query.is_empty() { return None; }
-    let (back, ink) = if marks.current { (s.theme.warn.alpha(0.70), Some(s.theme.bg)) } else { (s.theme.warn.alpha(0.30), None) };
-    let blocks = crate::markdown_ui::find(source, query);
-    (!blocks.is_empty()).then(|| blocks.into_iter().enumerate().map(|(block, ranges)| {
-        let mut highlight = rune_kit::Highlight::new().bg(back).radius(2.0).key(format!("{}-{block}", marks.key));
-        if let Some(ink) = ink { highlight = highlight.color(ink); }
-        (ranges, highlight)
-    }).collect())
+    let paint = |strong: bool, key: String| {
+        let highlight = rune_kit::Highlight::new().bg(s.theme.warn.alpha(if strong { 0.70 } else { 0.30 })).radius(2.0).key(key);
+        if strong { highlight.color(s.theme.bg) } else { highlight }
+    };
+    let mut blocks = crate::markdown_ui::find(source, query);
+    if blocks.is_empty() { return None; }
+    let now = marks.spot.filter(|spot| marks.current && spot.0 == part).and_then(|(_, nth)| {
+        let mut left = nth.min(blocks.iter().map(Vec::len).sum::<usize>().checked_sub(1)?);
+        blocks.iter_mut().find_map(|ranges| if left < ranges.len() { Some(ranges.remove(left)) } else { left -= ranges.len(); None })
+    });
+    let whole = marks.current && marks.spot.is_none();
+    Some(blocks.into_iter().enumerate().filter(|(_, ranges)| !ranges.is_empty())
+        .map(|(block, ranges)| (ranges, paint(whole, format!("{}-{part}-{block}", marks.key))))
+        .chain(now.map(|range| (vec![range], paint(true, format!("{}-now", marks.key)))))
+        .collect())
+}
+
+/// Where the `ordinal`th occurrence in a Markdown body stands (its block, and which of the block's own it is), and the
+/// places to go through to it from the body's `row`: the block, then the words. Code and a table mark none, so a step
+/// lands on the block itself. `(i, j)` is what the body's blocks are keyed by.
+pub fn places_in(source: &str, streaming: bool, query: &str, mut ordinal: usize, row: &str, key: &str, (i, j): (usize, usize)) -> Option<((usize, usize), [String; 2])> {
+    use crate::feed::Block;
+    let (blocks, _) = crate::feed::blocks(source, streaming);
+    let mut last = None;
+    for (at, block) in blocks.iter().enumerate() {
+        let here = match block {
+            Block::Prose(source) => find_offsets(source, query).len(),
+            Block::Code { lines, .. } => find_offsets(&lines.join("\n"), query).len(),
+            Block::Table { head, rows } => std::iter::once(head).chain(rows).flatten().map(|cell| find_offsets(cell, query).len()).sum(),
+        };
+        let spot = |nth| {
+            let block_key = crate::ui::block_key(block, i, j, at);
+            let words = if matches!(block, Block::Prose(_)) { format!("{key}-now") } else { block_key.clone() };
+            Some(((at, nth), [format!("{key}-blocks/{block_key}"), format!("{row}/{words}")]))
+        };
+        if ordinal < here { return spot(ordinal); }
+        ordinal -= here;
+        if here > 0 { last = spot(here - 1); }
+    }
+    last // words the blocks do not draw, a fence's language among them
 }
 
 /// Whether this turn's answer draws the occurrence being stepped: the row `ans-{id}` is what find reveals.
@@ -141,6 +181,7 @@ pub fn version(s: &State) -> u64 {
     s.find.open.hash(&mut hasher);
     s.find.text.text.hash(&mut hasher);
     s.find.at.hash(&mut hasher);
+    s.agent_panel.as_ref().and_then(|panel| panel.at).hash(&mut hasher);
     s.find_hit.as_ref().map(crate::find_exact::Target::key).hash(&mut hasher);
     std::hash::Hasher::finish(&hasher)
 }
@@ -164,6 +205,7 @@ pub fn open(s: &mut State) {
     s.find.open = true;
     s.find.text.focused = true;
     s.find.at = None;
+    s.find.spot = None;
     s.find_hit = None;
     s.draft.focused = false;
 }
@@ -171,6 +213,8 @@ pub fn open(s: &mut State) {
 pub fn close(s: &mut State) {
     s.find.open = false;
     s.find.at = None;
+    s.find.spot = None;
+    s.find.earlier = None;
     s.find_hit = None;
     s.draft.focused = true;
 }
@@ -209,11 +253,30 @@ pub fn step(s: &mut State, dir: i32, tx: &mut rune::Tx) {
     if let Some(hit) = &mut hit {
         if let Some(turn) = s.turns.iter().find(|turn| turn.id == turn_id) { crate::find_exact::bind_process(hit, turn); }
         for key in crate::find_exact::open_keys(hit) { s.open.insert(key); }
-        // Land the hit's own row at the clearance, not at the viewport's top edge: `scroll_into_view` stops at the
+        // Land the hit itself (its row, or the very words in a long answer) at the clearance, not at the viewport's top edge: `scroll_into_view` stops at the
         // first pixel of the row, which is where the find card floats. Instant, as the web's find scroll is.
-        tx.scroll_key_to(crate::find_exact::scroll_key(hit), CLEARANCE);
+        let mut places = vec![crate::find_exact::scroll_key(hit)];
+        let prompts = source.and_then(|turn| turn.prompt.as_ref()).map(|prompt| prompt.text.as_str())
+            .or_else(|| s.turns.iter().find(|turn| turn.id == turn_id).map(|turn| turn.prompt.as_str())).map_or(0, |prompt| find_offsets(prompt, &query).len());
+        if let crate::find_exact::Target::Answer { turn_id } = hit
+            && let Some(turn) = s.turns.iter().find(|turn| turn.id == *turn_id)
+            && let Some((spot, more)) = places_in(&turn.answer, turn.running, &query, ordinal - prompts, &places[0], &format!("find-ans-{turn_id}"), (0, 0)) {
+            s.find.spot = Some(spot);
+            places.extend(more);
+        }
+        land(places.into(), "transcript", CLEARANCE, tx);
     }
     s.find_hit = hit;
+}
+
+/// Go to each place in turn. A long answer lays out only the blocks near the view, so its row, then the block, then the
+/// words are each there to go to only once the one before is laid out.
+pub fn land(mut places: std::collections::VecDeque<String>, scroller: &'static str, at: f32, tx: &mut rune::Tx) {
+    let Some(place) = places.pop_front() else { return };
+    tx.scroll_key_to(place, at);
+    if !places.is_empty() {
+        tx.read_highlights_after_layout(scroller, [String::new()], move |_: &mut State, _, tx| land(places, scroller, at, tx));
+    }
 }
 
 /// The card: a search mark, the field, the count, previous and next, close. Absent while closed.
@@ -242,6 +305,7 @@ pub fn bar(s: &State) -> Option<El> {
         .placeholder("Find in chat")
         .on_edit(|s: &mut State| {
             s.find.at = None;
+            s.find.spot = None;
             s.find_hit = None;
             &mut s.find.text
         })
@@ -272,6 +336,7 @@ pub fn bar(s: &State) -> Option<El> {
         .child(icon("find-mark", icons::SEARCH, 14.0, t.muted))
         .child(field)
         .child(text(word).font(TextStyle::new(12.0, 500.0).lh(16.0)).color(if query && found.is_empty() { t.danger } else { t.muted }))
+        .children(crate::find_earlier::button(s))
         .child(icon_button("find-prev", icons::CHEVRON_UP, "Previous match", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| step(s, -1, tx)))
         .child(icon_button("find-next", icons::CHEVRON_DOWN, "Next match", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| step(s, 1, tx)))
         .child(icon_button("find-close", icons::X, "Close find", t.muted, t).on_press(|s: &mut State| close(s)));

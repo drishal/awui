@@ -337,6 +337,7 @@ mod code_ui_actions;
 mod markdown_ui;
 mod transcript_nav;
 mod find_exact;
+mod find_earlier;
 mod reading_scene;
 mod restore_notice;
 mod transcript_rows;
@@ -3868,6 +3869,7 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The dashboard's per-project pull-request reads land here (dashboard_ui.rs).
     changed |= dashboard_ui::poll(s, tx);
     changed |= agent_transcript_ui::poll(s, tx);
+    changed |= find_earlier::poll(s, tx);
     // Request cards own typed state: forms arrive from their worker, a folded answer sinks on its timer.
     changed |= s.request_data(t);
     request_ui::focus_front(s, tx);
@@ -5452,6 +5454,13 @@ fn scene_chat_compacted(s: &mut State, light: bool) {
     s.session = Some(session::Session::recorded("http://127.0.0.1:9", "chat-notices", serde_json::from_str(snapshot).expect("the scene's chat is JSON")));
 }
 
+/// That chat with find open on a word its earlier conversation holds, and with the sheet open on it.
+fn scene_find_earlier(s: &mut State, light: bool, open: bool) {
+    scene_chat_earlier(s, light);
+    let turns = s.agent_panel.take().map(|panel| panel.turns).unwrap_or_default();
+    find_earlier::scene(s, turns, "cache", open);
+}
+
 /// That chat with the sheet its divider opens: the conversation from before the compaction.
 fn scene_chat_earlier(s: &mut State, light: bool) {
     scene_chat_compacted(s, light);
@@ -6261,7 +6270,7 @@ fn scene_subagents(s: &mut State, light: bool, panel: bool) {
             chat_id: "scene-chat".into(), tool_id: "fake-subagents".into(), run_id: "0".into(),
             title: "scout".into(), agent: "scout".into(), model: Some("fake/echo".into()),
             status: awui_view::subagent_words::RunStatus::Done, facts: vec!["1 tool".into(), "2.3k tok".into()],
-            turns: awui_view::fold::fold(&items).turns, error: None, loading: false, fetched_at: 0.0, earlier: false, truncated: false,
+            turns: awui_view::fold::fold(&items).turns, error: None, loading: false, fetched_at: 0.0, earlier: false, truncated: false, at: None, spot: None,
         });
     }
 }
@@ -6460,6 +6469,10 @@ fn main() {
             ("chat-compacted-light", |s| scene_chat_compacted(s, true)),
             ("chat-earlier", |s| scene_chat_earlier(s, false)),
             ("chat-earlier-light", |s| scene_chat_earlier(s, true)),
+            ("find-earlier", |s| scene_find_earlier(s, false, false)),
+            ("find-earlier-light", |s| scene_find_earlier(s, true, false)),
+            ("find-earlier-open", |s| scene_find_earlier(s, false, true)),
+            ("find-earlier-open-light", |s| scene_find_earlier(s, true, true)),
             ("chat-notices-light", |s| scene_chat_notices(s, true, false)),
             ("chat-notices-top", |s| { scene_chat_notices(s, false, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-compacting", |s| scene_chat_notices(s, false, true)),

@@ -1390,7 +1390,7 @@ fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {
         body = match part {
             Part::Markdown(src) => {
                 let key = format!("find-turn-{i}");
-                let marks = crate::find_ui::Marks { current: crate::find_ui::wash(s, &format!("turn-{i}")) == 2, key: &key };
+                let marks = crate::find_ui::Marks { current: crate::find_ui::wash(s, &format!("turn-{i}")) == 2, spot: None, key: &key };
                 body.child(markdown_part(s, i, j, src, streaming && j + 1 == m.parts.len(), Some(marks)))
             }
             Part::Diff(lines) => body.child(diff_block(s, lines)),
@@ -1435,8 +1435,9 @@ pub fn markdown_part_styled(s: &State, i: usize, j: usize, src: &str, streaming:
     let mut body = col().w_full().gap(10.0);
     // A long answer lays out only the blocks near the view (t3code-rune's markdown view does the same). Not only while it
     // streams: the switch back at the end would lay every block out again and lose a reader's place.
-    if marks.is_some() && blocks.len() >= 8 {
-        body = body.growth(rune::GrowthSpec { spring: rune::Spring::NONE, edge: rune::growth::edge::NO_MASK }).virtualize(300.0);
+    if let Some(marks) = marks.filter(|_| blocks.len() >= 8) {
+        // Named, so that find can go to a block that is not laid out yet.
+        body = body.key(format!("{}-blocks", marks.key)).growth(rune::GrowthSpec { spring: rune::Spring::NONE, edge: rune::growth::edge::NO_MASK }).virtualize(300.0);
     }
     // While it streams only the last block changes, so the ones above are kept as built. What they draw besides their
     // own words is what the row's own memo is versioned by (`transcript_rows::row_version`).
@@ -1459,7 +1460,7 @@ pub fn markdown_part_styled(s: &State, i: usize, j: usize, src: &str, streaming:
                         .selectable(true)
                         .reveal(if streaming { 0.18 } else { 0.0 }),
                 );
-                if let Some(marks) = marks.and_then(|marks| crate::find_ui::markdown(s, source, marks)) { page = page.highlights(marks); }
+                if let Some(marks) = marks.and_then(|marks| crate::find_ui::markdown(s, source, marks, k)) { page = page.highlights(marks); }
                 page.render(style).key(block_key(block, i, j, k))
             }
             Block::Code { lang, lines } => {
@@ -1494,7 +1495,7 @@ pub fn markdown_part_styled(s: &State, i: usize, j: usize, src: &str, streaming:
 }
 
 /// A block's key: its kind and its place, so it is the same element from its first word to long after the stream.
-fn block_key(block: &Block, i: usize, j: usize, k: usize) -> String {
+pub(crate) fn block_key(block: &Block, i: usize, j: usize, k: usize) -> String {
     let kind = match block { Block::Prose(_) => "md", Block::Code { .. } => "code", Block::Table { .. } => "table" };
     format!("{kind}-{i}-{j}-{k}")
 }
