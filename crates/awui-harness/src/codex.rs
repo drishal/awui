@@ -994,7 +994,9 @@ impl CodexAdapter {
         Some(json!({ "mcp_servers": servers }))
     }
     fn open_spawn(&self, resume: Option<&str>, cwd: &Path, options: &OpenChat, client: Arc<Transport>, events: UnboundedSender<HarnessEvent>, mut incoming: tokio::sync::mpsc::UnboundedReceiver<In>, catalog: Option<Catalog>, managed: bool) -> CodexChat {
-        let state = Arc::new(Mutex::new(State { thread: resume.unwrap_or("").to_string(), models: catalog.as_ref().map(|catalog| catalog.models.clone()).unwrap_or_default(), configured_default: catalog.as_ref().map(|catalog| catalog.default_model.clone()), model: catalog.as_ref().map(|catalog| catalog.default_model.clone()).filter(|model| !model.is_empty()), effort: catalog.as_ref().and_then(|catalog| catalog.default_effort.clone()), mode: if options.read_only { "read-only".to_string() } else { "auto".to_string() }, usage: Some(State::usage()), ..State::default() }));
+        // The mode the person last picked in this session, when Codex still has it.
+        let kept_mode = options.permission_mode.clone().filter(|mode| !options.read_only && policy(mode).is_some());
+        let state = Arc::new(Mutex::new(State { thread: resume.unwrap_or("").to_string(), models: catalog.as_ref().map(|catalog| catalog.models.clone()).unwrap_or_default(), configured_default: catalog.as_ref().map(|catalog| catalog.default_model.clone()), model: catalog.as_ref().map(|catalog| catalog.default_model.clone()).filter(|model| !model.is_empty()), effort: catalog.as_ref().and_then(|catalog| catalog.default_effort.clone()), mode: if options.read_only { "read-only".to_string() } else { kept_mode.clone().unwrap_or_else(|| "auto".to_string()) }, picked_mode: kept_mode.clone(), usage: Some(State::usage()), ..State::default() }));
         let requests: Arc<Mutex<HashMap<String, (Value, RequestKind)>>> = Default::default();
         let event_state = Arc::clone(&state); let event_requests = Arc::clone(&requests); let event_client = Arc::clone(&client); let event_sink = events.clone();
         // Both transports have a frame stream: the stdio child's reader and the managed
@@ -1092,6 +1094,10 @@ impl CodexAdapter {
                 };
                 if let (Some(current), Some(original)) = (&model, result.get("model").and_then(Value::as_str)) {
                     if current != original { let _ = client.call("thread/settings/update", json!({ "threadId": id, "model": current })).await; }
+                }
+                // Before a prompt can start a turn under the mode the thread came back with.
+                if let Some((approval, _, sandbox)) = kept_mode.as_deref().and_then(policy) {
+                    client.call("thread/settings/update", json!({ "threadId": id, "approvalPolicy": approval, "sandboxPolicy": sandbox })).await?;
                 }
                 // The start/resume has answered: from here this chat owns the thread, and its
                 // native id is real. Before this, the resume preset names a thread this chat
@@ -1533,6 +1539,29 @@ mod tests {
         assert_eq!(resumed.history().iter().filter(|item| item["kind"] == "user").count(), 4);
         fixture.until(|| fixture.record("calls").into_iter().any(|call| call["method"] == "thread/resume" && call["params"]["threadId"] == json!(native))).await;
         resumed.dispose();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resumed_thread_goes_back_to_the_picked_permission_mode() {
+        let fixture = Fixture::new(); let adapter = fixture.adapter();
+        let (chat, _) = adapter.open(None, &fixture.project(), OpenChat::default());
+        fixture.ready(&chat).await;
+        let native = chat.native_id();
+        chat.dispose();
+        let kept = OpenChat { permission_mode: Some("full-access".into()), ..Default::default() };
+        let (chat, _) = adapter.open(Some(&native), &fixture.project(), kept.clone());
+        assert_eq!(chat.config().unwrap()["permissionMode"], "full-access", "shown while Codex starts");
+        fixture.ready(&chat).await;
+        assert_eq!(chat.config().unwrap()["permissionMode"], "full-access");
+        let settings = || fixture.record("calls").into_iter().filter(|call| call["method"] == "thread/settings/update").collect::<Vec<_>>();
+        assert!(settings().iter().any(|call| call["params"]["approvalPolicy"] == "never" && call["params"]["sandboxPolicy"]["type"] == "dangerFullAccess"));
+        chat.dispose();
+        // A read-only open is a mode of its own.
+        let before = settings().len();
+        let (chat, _) = adapter.open(Some(&native), &fixture.project(), OpenChat { read_only: true, ..kept });
+        fixture.ready(&chat).await;
+        assert_eq!(settings().len(), before);
+        chat.dispose();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

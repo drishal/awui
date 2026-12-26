@@ -210,6 +210,7 @@ import { HerdrError, type Herdr } from "./herdr.js";
 import type { DeviceHost } from "./device-host.js";
 import { SessionMarks } from "./session-marks.js";
 import { Handovers } from "./handover.js";
+import { SessionModes } from "./session-modes.js";
 import { AgentStatuses } from "./agent-status.js";
 import { HandoffGrants } from "./handoff-grants.js";
 import { SessionOrder } from "./session-order.js";
@@ -376,6 +377,8 @@ export interface AppDeps {
   boards?: BoardManager;
   /** Agent-set status lines (agent-status.ts); in memory when absent (tests). */
   agentStatuses?: AgentStatuses;
+  /** The permission mode picked in each session; absent, kept in memory only. */
+  sessionModes?: SessionModes;
   /** Which projects' `awui.yml` versions a person trusted (project-config.ts); in memory when absent (tests). */
   projectConfigTrust?: ProjectConfigTrust;
   /** The orchestration surface's bounds, read at each use; config.yml's `orchestration:` (none: the defaults). */
@@ -532,6 +535,12 @@ export async function createApp(deps: AppDeps) {
   const budgetNotes = deps.budgetNotes ?? (deps.stateDir ? await BudgetNotes.open(deps.stateDir) : BudgetNotes.inMemory());
   const claimBudgetLine = (key: string): boolean => budgetNotes.claim(key);
   const agentStatuses = deps.agentStatuses ?? AgentStatuses.inMemory();
+  const sessionModes = deps.sessionModes ?? SessionModes.inMemory();
+  const keepMode = (chat: Chat): void => {
+    if (chat.sessionId && chat.keptMode !== null) sessionModes.set(chat.sessionId, chat.keptMode);
+  };
+  manager.modeForSession = (sessionId) => sessionModes.get(sessionId);
+  manager.onKeptMode = keepMode;
   // Where each handed-off chat came from, for its agent's handoff_read.
   const handoffGrants = HandoffGrants.open(deps.stateDir ? path.join(deps.stateDir, "handoff-grants.json") : null);
   const projectTrust = deps.projectConfigTrust ?? ProjectConfigTrust.inMemory();
@@ -633,6 +642,8 @@ export async function createApp(deps: AppDeps) {
     const sessionId = chat.sessionId;
     if (!sessionId) return;
     noteInbox(chat);
+    // A mode picked before the harness named its session, or in a chat that has moved on to a new one.
+    keepMode(chat);
     // A chat started as a bot profile tags its session here: the id can appear long after the
     // chat did (on its first prompt, on most harnesses), and this hook runs for both the case
     // where it was already there at registration and the one where it arrived later. First tag
@@ -3548,7 +3559,8 @@ export async function createApp(deps: AppDeps) {
     if (Object.keys(config).length > 0) {
       // A start-screen pick applies now, before any model call—including a primary role alone.
       try {
-        await chat.setConfig(config);
+        // A profile's permission mode is the person's own pick, so a reopened chat keeps it as one made here.
+        await chat.pickConfig(config);
       } catch (error) {
         await chat.dispose("The chosen model, thinking level, or primary agent was refused").catch(() => undefined);
         throw error;
@@ -3816,7 +3828,7 @@ export async function createApp(deps: AppDeps) {
 
   app.patch("/api/chats/:id/config", requireGrant("chat.write"), async (req, res) => {
     const chat = manager.get(req.params.id);
-    await chat.setConfig(body(patchConfigSchema, req));
+    await chat.pickConfig(body(patchConfigSchema, req));
     res.json(chat.snapshot().config);
   });
 
@@ -4084,6 +4096,8 @@ export async function createApp(deps: AppDeps) {
     if (!chat.adapter.capabilities.supportsFork) throw new ChatError(400, "unsupported", `${chat.adapter.displayName} sessions cannot be forked`);
     if (!chat.nativeId) throw new ChatError(409, "not_started", "This chat has no session to fork yet");
     const forked = await chat.adapter.forkSession({ cwd: chat.workspace.path, nativeId: chat.nativeId, throughTurns: through });
+    // An edited or retried prompt carries on as the chat it came from: the same mode, not the harness's default.
+    if (chat.keptMode !== null) sessionModes.set(`${chat.harnessId}:${forked.nativeId}`, chat.keptMode);
     res.status(201).json((await manager.resume(chat.adapter, chat.workspace, forked.nativeId, undefined, chat.bot ? { bot: chat.bot } : undefined)).snapshot());
   });
 
@@ -4105,6 +4119,7 @@ export async function createApp(deps: AppDeps) {
     const forked = await adapter.forkBranch({ cwd: chat.workspace.path, nativeId: chat.nativeId, leafId }).catch((error: unknown) => {
       throw new ChatError(404, "no_branch", errorMessage(error));
     });
+    if (chat.keptMode !== null) sessionModes.set(`${chat.harnessId}:${forked.nativeId}`, chat.keptMode);
     res.status(201).json((await manager.resume(adapter, chat.workspace, forked.nativeId, undefined, chat.bot ? { bot: chat.bot } : undefined)).snapshot());
   });
 
@@ -4510,6 +4525,7 @@ export async function createApp(deps: AppDeps) {
     if (chat.adapter.capabilities.supportsModelSelection && snap.config.model) config.model = snap.config.model;
     if (chat.adapter.capabilities.supportsThinkingLevel && snap.config.thinkingLevel) config.thinkingLevel = snap.config.thinkingLevel;
     if (Object.keys(config).length > 0) await fresh.setConfig(config).catch(() => undefined);
+    if (chat.keptMode !== null) await fresh.pickConfig({ permissionMode: chat.keptMode }).catch(() => undefined);
     res.status(201).json({ snapshot: fresh.snapshot() } satisfies RotateResult);
   });
 

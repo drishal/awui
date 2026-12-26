@@ -1255,7 +1255,7 @@ impl Adapter for ClaudeAdapter {
             death_told: Default::default(),
         });
         let fold = Arc::new(Fold {
-            state: Mutex::new(State { session: session.clone(), model: Some("default".to_string()), permission_mode: "default".to_string(), ..State::default() }),
+            state: Mutex::new(State { session: session.clone(), model: Some("default".to_string()), permission_mode: options.permission_mode.clone().unwrap_or_else(|| "default".to_string()), ..State::default() }),
             events: events.clone(),
             compact: Mutex::new(None),
         });
@@ -1292,7 +1292,7 @@ impl Adapter for ClaudeAdapter {
             }
             let ready = Arc::clone(&chat.ready);
             std::thread::spawn(move || {
-                match start(rpc.as_ref(), fold.as_ref(), &session, options.suggest) {
+                match start(rpc.as_ref(), fold.as_ref(), &session, &options) {
                     Ok(()) => fold.emit(HarnessEvent::Config { config: fold.with(State::config) }),
                     Err(error) => {
                         let error = rpc.startup_failure(error);
@@ -1305,7 +1305,7 @@ impl Adapter for ClaudeAdapter {
             });
             return (Box::new(chat), rx);
         }
-        if let Err(error) = start(rpc.as_ref(), fold.as_ref(), &session, options.suggest) {
+        if let Err(error) = start(rpc.as_ref(), fold.as_ref(), &session, &options) {
             // Startup refused (or the child died): report before disposal, or the fatal notice is lost.
             let error = rpc.startup_failure(error);
             if !rpc.death_told.swap(true, Ordering::SeqCst) { let _ = events.send(HarnessEvent::Fatal { message: error.clone() }); }
@@ -2197,21 +2197,28 @@ fn resume_state(fold: &Fold, resumed: Resumed) {
 }
 
 /// The handshake: the initialize answer, then settings and context, then the session's name.
-fn start(rpc: &Rpc, fold: &Fold, session: &str, suggest: bool) -> Result<(), String> {
+fn start(rpc: &Rpc, fold: &Fold, session: &str, options: &OpenChat) -> Result<(), String> {
     let mut hello = json!({"subtype": "initialize"});
-    if suggest { hello["promptSuggestions"] = json!(true); }
+    if options.suggest { hello["promptSuggestions"] = json!(true); }
     let init = rpc.request(hello, READY_TIMEOUT)?;
     let init = if init.is_object() { init } else { json!({}) };
     let raw_models = init.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
     let models: Vec<Value> = raw_models.iter().filter_map(model_info).collect();
     let auto = auto_models(&raw_models);
     let mode = str_of(init.get("current_permission_mode"));
+    let mode = if mode.is_empty() { "default".to_string() } else { mode };
+    // The mode the person picked in this session, before anything can run under the CLI's own. One it refuses (an
+    // organisation's policy, a model without auto mode) leaves it in its own, which the picker then shows.
+    let mode = match options.permission_mode.as_ref().filter(|kept| **kept != mode) {
+        Some(kept) if rpc.request(json!({"subtype": "set_permission_mode", "mode": kept}), Duration::from_secs(10)).is_ok() => kept.clone(),
+        _ => mode,
+    };
     let commands: Vec<Value> = init.get("commands").and_then(Value::as_array).into_iter().flatten().filter_map(command_info).collect();
     if let Ok(mut state) = fold.state.lock() {
         state.models = models;
         state.auto_models = auto;
         state.commands = commands;
-        state.permission_mode = if mode.is_empty() { "default".to_string() } else { mode };
+        state.permission_mode = mode;
     }
     if rpc.exited.load(Ordering::SeqCst) {
         return Err(match rpc.reason() { Some(reason) => format!("claude stopped during startup: {reason}"), None => "claude stopped during startup".to_string() });
@@ -3097,6 +3104,32 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0]["status"], "error");
         assert_eq!(calls[0]["output"], CALL_DROPPED);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reopened_chat_starts_in_the_mode_the_person_picked() {
+        let fixture = Fixture::new("claude-kept-mode");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("first prompt");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says")).await;
+        let native = native_of(&chat);
+        chat.dispose("done");
+        let history = adapter.history(&fixture.project(), &native);
+        let options = crate::types::OpenChat { permission_mode: Some("bypassPermissions".into()), ..Default::default() };
+        let again = Chats::new().create_with_options(&adapter, workspace(&fixture.project()), Some(&native), history, Some(options));
+        assert_eq!(again.config_json()["permissionMode"], "bypassPermissions", "shown while the CLI is still starting");
+        until(|| again.status() == Status::Idle).await;
+        assert_eq!(again.config_json()["permissionMode"], "bypassPermissions");
+        again.send("still there");
+        until(|| again.status() == Status::Idle && answered(&again, "claude says still there")).await;
+        assert_eq!(again.config_json()["permissionMode"], "bypassPermissions", "the CLI's own init says the same");
+        // Nobody picked here again, yet the chat follows what its mode becomes (an approved plan leaves plan mode).
+        assert_eq!(again.kept_mode().as_deref(), Some("bypassPermissions"));
+        again.send("exitplan now");
+        until(|| again.status() == Status::Idle && answered(&again, "claude says exitplan now")).await;
+        assert_eq!(again.kept_mode().as_deref(), Some("acceptEdits"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -99,6 +99,40 @@ async fn checkpoint_take_compare_restore_and_put_back_use_a_shadow_repository() 
     assert!(!std::fs::read_to_string(repo.join(".git/HEAD")).unwrap().contains("awui"));
 }
 
+/// The permission mode a chat shows once it is ready.
+async fn settled_mode(f: &Fixture, id: &str) -> Value {
+    let until = Instant::now() + Duration::from_secs(6);
+    while f.state.chats().get(id).is_none_or(|chat| chat.status() != Status::Idle) { assert!(Instant::now() < until, "never ready"); tokio::time::sleep(Duration::from_millis(10)).await; }
+    f.state.chats().get(id).unwrap().config_json()["permissionMode"].clone()
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_picked_permission_mode_outlives_the_chat_and_goes_along_with_a_fork() {
+    let f = fixture().await; let chat = chat(&f).await; let id = chat["chatId"].as_str().unwrap();
+    send(&f, id, "hello").await;
+    let session = f.state.chats().get(id).unwrap().session_id().unwrap();
+    let reopen = async |id: &str| {
+        request(&f, "POST", &format!("/api/chats/{id}/dispose"), None).await;
+        let (code, resumed) = request(&f, "POST", "/api/chats/resume", Some(json!({"harnessId":"fake","workspaceId":f.workspace.id,"sessionId":session}))).await;
+        assert_eq!(code, 201, "{resumed}");
+        resumed["chatId"].as_str().unwrap().to_string()
+    };
+    // The server's own change is not a pick.
+    f.state.chats().get(id).unwrap().set_config(&json!({"permissionMode":"acceptEdits"})).unwrap();
+    let id = reopen(id).await;
+    assert_eq!(settled_mode(&f, &id).await, "default");
+    let (code, picked) = request(&f, "PATCH", &format!("/api/chats/{id}/config"), Some(json!({"permissionMode":"bypass"}))).await;
+    assert_eq!((code, &picked["permissionMode"]), (200, &json!("bypass")));
+    let id = reopen(&id).await;
+    assert_eq!(settled_mode(&f, &id).await, "bypass");
+    // The next server reads the same file.
+    let state_dir = f.state.config().state_dir.clone();
+    assert_eq!(awui_http::session_modes::SessionModes::open(&state_dir).get(&session).as_deref(), Some("bypass"));
+    let (code, forked) = request(&f, "POST", &format!("/api/chats/{id}/fork"), Some(json!({"through":1}))).await;
+    assert_eq!(code, 201, "{forked}");
+    assert_eq!(settled_mode(&f, forked["chatId"].as_str().unwrap()).await, "bypass");
+}
+
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn account_commands_and_model_refresh_are_the_adapter_not_empty_stubs() {
     let f = fixture().await; let chat = chat(&f).await; let id = chat["chatId"].as_str().unwrap();

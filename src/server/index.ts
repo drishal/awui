@@ -32,6 +32,7 @@ import { runMcpBridge } from "./mcp-bridge.js";
 import { applyOneTimeSetup, gatherMcpSetup, renderSetup, setupJson, type ApplyResult } from "./mcp-setup.js";
 import { runHeadlessCli } from "./cli-run.js";
 import { SessionMarks, staleSessions, type SweepCandidate } from "./session-marks.js";
+import { SessionModes } from "./session-modes.js";
 import { AgentStatuses } from "./agent-status.js";
 import { ProjectConfigTrust } from "./project-config.js";
 import { autoResumeEnabled, ResumeIntents, sessionsToResume } from "./resume-intent.js";
@@ -248,6 +249,7 @@ async function main(): Promise<void> {
   const terminals = new TerminalManager();
   const marks = await SessionMarks.open(config.stateDir);
   const agentStatuses = await AgentStatuses.open(path.join(config.stateDir, "agent-status.json"));
+  const sessionModes = await SessionModes.open(config.stateDir);
   const projectConfigTrust = await ProjectConfigTrust.open(path.join(config.stateDir, "project-config-trust.json"));
   const resumeIntents = await ResumeIntents.open(config.stateDir);
   if (!autoResumeEnabled(config.configDir)) await resumeIntents.clear();
@@ -415,6 +417,7 @@ async function main(): Promise<void> {
     herdr,
     marks,
     agentStatuses,
+    sessionModes,
     projectConfigTrust,
     resumeIntents,
     handovers,
@@ -558,7 +561,7 @@ async function main(): Promise<void> {
       // child's group (MCP servers, tool processes) go with the leader, not left behind.
       await drainOwnedHarnesses().catch(() => undefined);
       await flushFoldStores().catch(() => undefined);
-      await Promise.all([marks.flush(), order.flush(), modelCatalog.flush()]).catch(() => undefined);
+      await Promise.all([marks.flush(), sessionModes.flush(), order.flush(), modelCatalog.flush()]).catch(() => undefined);
       // A shell that ignored the hang-up still gets its SIGKILL: wait out the grace (it ran alongside the work above).
       await terminals.drain().catch(() => undefined);
     } finally {

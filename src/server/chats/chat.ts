@@ -1031,6 +1031,9 @@ export class Chat implements CheckpointHost {
   unviewedSince: number | null = Date.now();
   onSession?: (chat: Chat) => void;
   onDisposed?: (chat: Chat) => void;
+  /** The permission mode a person picked here, followed as the chat's mode changes; null while nobody has. Kept past the harness's process (session-modes.ts). */
+  keptMode: string | null = null;
+  onKeptMode?: (chat: Chat) => void;
   /** A wake finished: the manager resets the chat's monotonic idle clock. */
   onWoke?: (chat: Chat) => void;
   /** An admitted child command ran: the manager resets the chat's monotonic idle clock. */
@@ -1543,7 +1546,8 @@ export class Chat implements CheckpointHost {
     const actual = await live.getConfig();
     const wanted = this.parkedConfig;
     if (!wanted) return actual;
-    // Never replayed: a permission mode is a grant, so a session that came back with another one is opened afresh.
+    // Only a mode the person picked here is put back (the manager's restoreMode, before this). One that is still
+    // another is never replayed: a mode is a grant, so such a session is opened afresh.
     if ((actual.permissionMode ?? null) !== wanted.permissionMode) throw new ChatError(409, "session_changed", `${this.adapter.displayName} resumed this session with another permission mode: open it again to check it`);
     const caps = this.adapter.capabilities;
     const patch: ConfigPatch = {};
@@ -1723,6 +1727,7 @@ export class Chat implements CheckpointHost {
   }
 
   apply(event: HarnessEvent): void {
+    if (event.type === "config" && event.config.permissionMode && this.keptMode !== null && event.config.permissionMode !== this.keptMode) this.keepMode(event.config.permissionMode);
     const checkLimit = event.type === "settled" && this.awaitingSettle && this.status !== "stopping" && !this.quiet;
     if (event.type === "settled" || this.status === "stopping") this.awaitingSettle = false;
     if (event.type === "limits") {
@@ -2311,6 +2316,17 @@ export class Chat implements CheckpointHost {
 
   async setConfig(patch: ConfigPatch): Promise<void> {
     await this.withLiveCommand((live) => this.setConfigInner(live, patch));
+  }
+
+  /** A person's own change from the chat's pickers: a permission mode among it is this session's from now on. */
+  async pickConfig(patch: ConfigPatch): Promise<void> {
+    await this.setConfig(patch);
+    if (patch.permissionMode !== undefined) this.keepMode(patch.permissionMode);
+  }
+
+  private keepMode(mode: string): void {
+    this.keptMode = mode;
+    this.onKeptMode?.(this);
   }
 
   private async setConfigInner(live: LiveChat, patch: ConfigPatch): Promise<void> {
