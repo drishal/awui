@@ -141,7 +141,7 @@ const PERMISSION_MODES: PermissionModeInfo[] = [
 ];
 /**
  * Offered on every chat: the child is launched able to switch to it (claudePermissionArgs), and the switch itself
- * goes through set_permission_mode. The mode lasts for that process only.
+ * goes through set_permission_mode. The mode lasts for that process only; session-modes.ts remembers a picked one.
  */
 const BYPASS_MODE: PermissionModeInfo = { id: "bypassPermissions", label: "Skip all permissions", description: "Runs everything without asking or checking", caution: true };
 const BYPASS_FLAGS = ["--allow-dangerously-skip-permissions", "--dangerously-skip-permissions"];

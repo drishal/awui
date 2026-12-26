@@ -833,7 +833,7 @@ impl LocalHost for LocalComputerHost {
             if let Some((_, seed))=seed.as_ref() && adapter.capabilities().supports_rename && let Some(title)=seed.title.clone() { let _=chat.rename(&title); }
             let mut patch=serde_json::Map::new();
             for (field,entry) in [("model",request.model.clone()),("thinkingLevel",request.thinking_level.clone()),("permissionMode",request.permission_mode.clone())] {if let Some(value)=entry{patch.insert(field.into(),json!(value));}}
-            if !patch.is_empty() {chat.set_config(&Value::Object(patch)).map_err(|(_,code)|refusal(ErrorCode::InvalidParams,code))?;}
+            if !patch.is_empty() {chat.pick_config(&Value::Object(patch)).map_err(|(_,code)|refusal(ErrorCode::InvalidParams,code))?;}
             if let Some(own)=self.state.orchestration() {own.attach_chat(&chat).await;}
             if let Some(caller)=self.caller.as_deref() {
                 let mut lineage=chat.lineage().unwrap_or_else(||json!({}));lineage["origin"]=json!(format!("link:{caller}"));
@@ -904,7 +904,7 @@ impl LocalHost for LocalComputerHost {
                     self.require_permission_mode(permission_mode.as_deref())?;
                     let mut patch=serde_json::Map::new();
                     for (key,value) in [("model",model),("thinkingLevel",thinking_level),("permissionMode",permission_mode),("agent",agent)] { if let Some(value)=value {patch.insert(key.into(),json!(value));} }
-                    let config=chat.set_config(&Value::Object(patch)).map_err(command_error_short)?;
+                    let config=chat.pick_config(&Value::Object(patch)).map_err(command_error_short)?;
                     Ok(SessionCommandResponse::Configure(config))
                 },
                 SessionCommand::Rename{name}=>{let name=bounded_required(&name,MAX_TITLE_CHARS,"name")?.trim().to_string();if name.is_empty(){return Err(refusal(ErrorCode::InvalidParams,"name must be non-empty"));}chat.rename(&name).map_err(command_error_short)?;self.chats_announce(&chat);Ok(SessionCommandResponse::Rename(RenameAccepted{title:name}))},

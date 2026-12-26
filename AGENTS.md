@@ -196,6 +196,8 @@ src/server/
   project-config.ts           A project's checked-in `awui.yml` (base ref, shared symlinks, one setup command) as
                               untrusted input: its hash, the trust recorded in the state folder, and its status.
   suggestion.ts               The suggested next prompt: the setting, the instruction a harness without its own feature is asked, and which answers may be offered.
+  session-modes.ts            The permission mode a person picked, per native session (state folder, newest 500), put back on resume and carried by
+                              a fork; never for a read-only open or a room's chat.
   resume-intent.ts            Sessions that were running when the process stopped: one "Resume working." on their next open, never a harness started by a restart.
   idempotency.ts             An `Idempotency-Key` on a mutating request: one answer per key, ten minutes, in memory.
   review-threads.ts           Review threads per chat in the state folder (pins, notes, resolve, line moves), bounded and pruned.

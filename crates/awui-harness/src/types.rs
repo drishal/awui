@@ -548,6 +548,9 @@ pub struct OpenChat {
     pub deferred: bool,
     /// Ask a harness that writes its own next-prompt suggestions (Claude Code) for them: a person's chat, with the setting on.
     pub suggest: bool,
+    /// The permission mode the person last picked in this session: the harness goes back to it before it takes a
+    /// prompt, and stays in its own when it no longer offers this one. Never beside `read_only`, a mode of its own.
+    pub permission_mode: Option<String>,
 }
 
 impl OpenChat {

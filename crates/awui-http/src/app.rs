@@ -596,6 +596,7 @@ impl AppState {
                 crate::book_routes::book_service(&AppState { inner }).enabled()
             }
         }));
+        self.chats().set_kept_modes(std::sync::Arc::new(crate::session_modes::SessionModes::open(&self.config().state_dir)));
         self.chats().set_suggestions_hook(std::sync::Arc::new({
             let inner = inner.clone();
             move || inner.upgrade().is_some_and(|inner| {
@@ -4635,7 +4636,7 @@ pub(crate) async fn patch_chat_config(
             error_response(StatusCode::NOT_FOUND, "chat_not_found", "No such chat", None)
         });
     };
-    match chat.set_config(&body) {
+    match chat.pick_config(&body) {
         Ok(config) => Json(config).into_response(),
         Err((status, code)) => {
             let message = match code {
@@ -5296,6 +5297,7 @@ async fn fork_chat(
         }
     };
     let (native_id, history) = forked;
+    state.chats().carry_mode(&chat, &native_id);
     let forked = state.chats().create_with(adapter.as_ref(),chat.workspace.clone(),Some(&native_id),history);
     (StatusCode::CREATED,Json(forked.snapshot_json())).into_response()
 }
@@ -8465,6 +8467,7 @@ async fn fork_branch(State(state):State<AppState>, axum::extract::Path(id):axum:
     }).await;
     match forked {
         Ok(Ok((native_id, history))) => {
+            state.chats().carry_mode(&chat, &native_id);
             let forked = state.chats().create_with(adapter.as_ref(),chat.workspace.clone(),Some(&native_id),history);
             (StatusCode::CREATED,Json(forked.snapshot_json())).into_response()
         }

@@ -386,6 +386,8 @@ pub struct Chat {
     /// The session was given something a fresh child would not come back with: a pinned account, another
     /// permission mode. Its child stays.
     unreplayable: std::sync::atomic::AtomicBool,
+    /// The permission mode a person picked here, followed as the chat's mode changes; None while nobody has.
+    kept_mode: Mutex<Option<String>>,
     /// When this chat last did anything, in milliseconds: the idle cleanup's clock.
     idle_since: std::sync::atomic::AtomicI64,
     /// Bumped on every release and wake, so a late event from an old child is dropped.
@@ -1790,7 +1792,8 @@ impl Chat {
         }
         let Some(wanted) = wanted else { return Ok(()) };
         let actual = live.config().unwrap_or(Value::Null);
-        // Never replayed: a permission mode is a grant, so a session that came back with another one is opened afresh.
+        // Only a mode the person picked here is put back (`OpenChat::permission_mode`, before this). One that is still
+        // another is never replayed: a mode is a grant, so such a session is opened afresh.
         if actual["permissionMode"] != wanted["permissionMode"] {
             return Err(WakeError::new(409, "session_changed", format!("{name} resumed this session with another permission mode: open it again to check it")));
         }
@@ -2010,6 +2013,35 @@ impl Chat {
     /// a mode the chat does not offer is `400 unsupported` too, rather than stored and ignored.
     /// An empty thinking level clears an override only when the harness declares
     /// `supportsThinkingDefault`; otherwise it is not silently reinterpreted as "default".
+    /// A person's own change from the chat's pickers: a permission mode among it is this session's from now on, past
+    /// this harness process ([`KeptModes`]).
+    pub fn pick_config(&self, patch: &Value) -> Result<Value, (u16, &'static str)> {
+        let config = self.set_config(patch)?;
+        if let Some(mode) = patch.get("permissionMode").and_then(Value::as_str) { self.keep_mode(mode); }
+        Ok(config)
+    }
+
+    /// The permission mode a person picked in this chat, if anyone did.
+    pub fn kept_mode(&self) -> Option<String> {
+        self.kept_mode.lock().ok().and_then(|kept| kept.clone())
+    }
+
+    fn keep_mode(&self, mode: &str) {
+        if let Ok(mut kept) = self.kept_mode.lock() { *kept = Some(mode.to_string()); }
+        // A sleeping chat wakes with the options it was opened with.
+        if let Ok(mut options) = self.open_options.lock() && !options.read_only { options.permission_mode = Some(mode.to_string()); }
+        self.store_mode();
+    }
+
+    /// Record the kept mode under the session as it is named now: once it has a name, and again when it moves to another.
+    fn store_mode(&self) {
+        if let (Some(mode), Some(session), Some(chats)) = (self.kept_mode(), self.session_id(), self.registry.as_ref().and_then(std::sync::Weak::upgrade))
+            && let Some(kept) = chats.kept_modes.get()
+        {
+            kept.keep_mode(&session, &mode);
+        }
+    }
+
     pub fn set_config(&self, patch: &Value) -> Result<Value, (u16, &'static str)> {
         let _child = self.with_child().map_err(|error| (error.status, error.code))?;
         let idle = matches!(self.status(), Status::Idle | Status::Error);
@@ -2814,6 +2846,11 @@ impl Chat {
                         state.thinking_level = level.to_string();
                     }
                 }
+                if let Some(mode) = config.get("permissionMode").and_then(Value::as_str)
+                    && self.kept_mode().is_some_and(|kept| kept != mode)
+                {
+                    self.keep_mode(mode);
+                }
                 self.publish(json!({ "type": "config", "config": current }));
             }
             HarnessEvent::PromptSuggestion { text } => {
@@ -3234,6 +3271,7 @@ impl Chat {
                 if let Some(checkpoints) = &self.checkpoints {
                     checkpoints.set_native_id(&native_id);
                 }
+                self.store_mode();
                 self.publish(json!({ "type": "title", "title": self.title(), "sessionId": session_id }));
                 self.changed();
             }
@@ -3884,6 +3922,12 @@ fn tool_category(name: &str) -> &'static str {
     crate::tool_kind::tool_category(name).as_str()
 }
 
+/// The permission mode a person last picked in each session, kept by the server past the harness's process.
+pub trait KeptModes: Send + Sync {
+    fn mode_of(&self, session_id: &str) -> Option<String>;
+    fn keep_mode(&self, session_id: &str, mode: &str);
+}
+
 /// The chats this process keeps, one live chat per native session, and the
 /// metadata-only overview stream every tab shares (no transcripts in it).
 pub struct Chats {
@@ -3922,6 +3966,7 @@ pub struct Chats {
     /// Per-chat monotonic idle timestamp (initialized at open, reset on commands/wake/settle/work clearing).
     /// Told after a true automatic removal to set the durable parked mark.
     on_parked: std::sync::OnceLock<ChatParkHook>,
+    kept_modes: std::sync::OnceLock<Arc<dyn KeptModes>>,
 }
 
 /// The metadata-only overview stream and its replay window: one per server, shared by
@@ -3977,6 +4022,7 @@ impl Chats {
             busy_hook: std::sync::OnceLock::new(),
             park_hook: std::sync::OnceLock::new(),
             on_parked: std::sync::OnceLock::new(),
+            kept_modes: std::sync::OnceLock::new(),
         }
     }
 
@@ -4059,6 +4105,12 @@ impl Chats {
     pub fn set_suggestions_hook(&self, hook: Arc<dyn Fn() -> bool + Send + Sync>) { let _ = self.suggestions_hook.set(hook); }
     /// Server-owned work that keeps a chat out of automatic cleanup (a handover lock, a fallback offer).
     pub fn set_busy_hook(&self, hook: ChatBusyHook) { let _ = self.busy_hook.set(hook); }
+    /// Where the permission mode picked in each session is kept, so a reopened chat goes back to it.
+    pub fn set_kept_modes(&self, kept: Arc<dyn KeptModes>) { let _ = self.kept_modes.set(kept); }
+    /// An edited or retried prompt carries on as the chat it came from: its new session keeps the picked mode.
+    pub fn carry_mode(&self, from: &Chat, native_id: &str) {
+        if let (Some(kept), Some(mode)) = (self.kept_modes.get(), from.kept_mode()) { kept.keep_mode(&format!("{}:{native_id}", from.harness_id), &mode); }
+    }
     /// Told when a chat parks its child, so old per-chat tool tokens can be dropped.
     pub fn set_park_hook(&self, hook: ChatParkHook) { let _ = self.park_hook.set(hook); }
     /// Told when automatic removal (or explicit early hibernation) truly removes a chat, to set `parked`.
@@ -4225,6 +4277,11 @@ impl Chats {
         // A harness that replays the session shows nothing until it is up, so that chat is starting too.
         let awaiting_replay = resume.is_some() && history.is_empty() && adapter.replays_on_open();
         options.deferred = resume.is_some() && (!history.is_empty() || awaiting_replay);
+        // A session a person picked a mode in goes back to it; never over a read-only open, which is a mode of its own.
+        if options.permission_mode.is_none() && !options.read_only && let (Some(native), Some(kept)) = (resume, self.kept_modes.get()) {
+            options.permission_mode = kept.mode_of(&format!("{}:{native}", adapter.id()));
+        }
+        let kept_mode = options.permission_mode.clone();
         let (live, rx) = blocking(|| adapter.open(resume,std::path::Path::new(&workspace.path),options.clone()));
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let checkpoint_native = std::sync::Arc::new(Mutex::new(resume.map(str::to_string)));
@@ -4273,6 +4330,7 @@ impl Chats {
             moved: std::sync::Condvar::new(),
             parked: Mutex::new(None),
             unreplayable: std::sync::atomic::AtomicBool::new(false),
+            kept_mode: Mutex::new(kept_mode.clone()),
             idle_since: std::sync::atomic::AtomicI64::new(now_ms()),
             generation: std::sync::atomic::AtomicU64::new(0),
             pump: Mutex::new(None),
@@ -4290,7 +4348,7 @@ impl Chats {
                 stream_item: None,
                 current_model: None,
                 picked_model: None,
-                permission_mode: "default".to_string(),
+                permission_mode: kept_mode.unwrap_or_else(|| "default".to_string()),
                 thinking_level: "low".to_string(),
                 queue: (Vec::new(), Vec::new()),
                 links: Default::default(),
@@ -4379,6 +4437,7 @@ impl Chats {
         if capabilities.supports_model_selection && let Some(model) = config.get("model").and_then(Value::as_str) { patch.insert("model".into(),json!(model)); }
         if capabilities.supports_thinking_level && let Some(level) = config.get("thinkingLevel").and_then(Value::as_str) { patch.insert("thinkingLevel".into(),json!(level)); }
         if !patch.is_empty() { let _ = fresh.set_config(&Value::Object(patch)); }
+        if let Some(mode) = source.kept_mode() { let _ = fresh.pick_config(&json!({ "permissionMode": mode })); }
         if capabilities.supports_rename && let Some(title) = seed.title { let _ = fresh.rename(&title); }
         Ok(fresh)
     }

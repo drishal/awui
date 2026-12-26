@@ -81,6 +81,17 @@ function toolEnvFor(tools: { render?: ChatTools; orchestration?: ChatTools } | u
   return Object.keys(env).length > 0 ? env : undefined;
 }
 
+/**
+ * Put a reopened harness back in the permission mode the person picked, before any prompt can reach it. A mode the
+ * harness no longer offers, or refuses (an organisation's policy), leaves it in its own: the picker shows which.
+ */
+async function restoreMode(live: LiveChat, mode: string | null): Promise<void> {
+  if (mode === null) return;
+  const config = await live.getConfig().catch(() => null);
+  if (!config?.permissionModes?.some((m) => m.id === mode) || config.permissionMode === mode) return;
+  await live.setConfig({ permissionMode: mode }).catch(() => undefined);
+}
+
 export class ChatManager {
   private chats = new Map<string, Chat>();
   private bySession = new Map<string, string>();
@@ -189,6 +200,10 @@ export class ChatManager {
    * exists; a deleted profile keeps its id so the tag stays.
    */
   botForSession?: (sessionId: string) => Promise<BotAttachment | undefined>;
+  /** The permission mode a person last picked in a session (session-modes.ts): a reopened chat goes back to it before it takes a prompt. */
+  modeForSession?: (sessionId: string) => string | null;
+  /** A chat's kept mode changed: picked, or moved on from by the harness. */
+  onKeptMode?: (chat: Chat) => void;
   /**
    * A session handed to a native CLI (handover.ts): the exact line that took it over.
    * A resume refuses it — whichever side path asked (a PR watch, a guest poll, a guest
@@ -370,6 +385,7 @@ export class ChatManager {
     this.chats.set(chat.chatId, chat);
     this.idleSince.set(chat.chatId, this.clock());
     chat.wakeFactory = () => this.openWake(chat);
+    chat.onKeptMode = () => this.onKeptMode?.(chat);
     const dispose = chat.dispose.bind(chat);
     chat.dispose = (reason: string) => {
       const promise = dispose(reason);
@@ -552,6 +568,8 @@ export class ChatManager {
       // Read-only is re-applied on every open, deferred included: only an adapter that declares it gets it.
       const readOnly = side?.readOnly === true && adapter.capabilities.supportsReadOnlyOpen;
       const req = { cwd: workspace.path, resumeNativeId: nativeId, toolEnv: toolEnvFor(tools, this.memory?.enabled() ?? false), ...(delegated ? { delegated: true } : {}), ...(readOnly ? { readOnly: true } : {}), ...(!owner && !options?.bare && !side && !delegated && this.suggestions?.() ? { suggest: true } : {}) };
+      // Never over a read-only open, which is a mode of its own, nor in a chat the server drives itself.
+      const keptMode = owner || readOnly || options?.bare ? null : (this.modeForSession?.(`${adapter.id}:${nativeId}`) ?? null);
       // From the file when the adapter can read it: the chat shows now and the
       // harness starts behind it; the file read also proves the session is this project's.
       const transcript = adapter.readTranscript ? await adapter.readTranscript({ cwd: workspace.path, nativeId }).catch(() => null) : null;
@@ -561,6 +579,7 @@ export class ChatManager {
         live = new DeferredLiveChat(nativeId, transcript, async () => {
           await prepareSpawnEnv(workspace.path);
           const real = await adapter.openChat(req);
+          await restoreMode(real, keptMode);
           void real.getConfig().then((config) => this.configLearned?.(adapter.id, workspace.path, config), () => undefined);
           return real;
         }, (error) => `${adapter.displayName} failed to resume: ${errorMessage(error)}`, placeholder ?? null);
@@ -572,6 +591,7 @@ export class ChatManager {
         try {
           await prepareSpawnEnv(workspace.path);
           live = await adapter.openChat(req);
+          await restoreMode(live, keptMode);
         } catch (error) {
           throw new ChatError(502, "harness_init_failed", `${adapter.displayName} failed to resume: ${errorMessage(error)}`);
         }
@@ -581,6 +601,7 @@ export class ChatManager {
       chat.hasToolEnvelope = tools !== undefined || owner?.kind === "room";
       // Re-attach the bot resolved above: the tag and the per-send contract must survive the restart.
       if (bot && !chat.bot) chat.bot = bot;
+      chat.keptMode = keptMode;
       this.register(chat);
       return chat;
     })();
@@ -645,6 +666,7 @@ export class ChatManager {
     let live: LiveChat;
     try {
       live = await adapter.openChat(req);
+      if (!readOnly) await restoreMode(live, chat.keptMode);
     } catch (error) {
       releaseReserved();
       throw new ChatError(502, "harness_init_failed", `${adapter.displayName} failed to resume: ${errorMessage(error)}`);

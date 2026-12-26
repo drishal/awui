@@ -253,7 +253,7 @@ impl Adapter for AcpAdapter{
                 // A disposed child no longer owns a writer; discard it from the registry
                 // only then, even while a read task briefly retains the shared transport.
                 if let Ok(mut live)=self.live.lock(){live.push(Arc::downgrade(&shared))}
-                let resume=resume.map(str::to_string);let cwd=cwd.to_path_buf();fold_updates(&shared);watch_exit(&shared);start_handshake(Arc::clone(&shared),resume,cwd);
+                let resume=resume.map(str::to_string);let cwd=cwd.to_path_buf();fold_updates(&shared);watch_exit(&shared);start_handshake(Arc::clone(&shared),resume,cwd,options.permission_mode);
                 (Box::new(AcpChat{shared}),rx)
             }
             Err(error)=>{let(tx,rx)=tokio::sync::mpsc::unbounded_channel();let message=format!("{} could not start: {error}",self.display_name);let _=tx.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:message.clone()});(Box::new(crate::types::DeadChat{message,events:tx}),rx)}
@@ -275,7 +275,7 @@ fn fold_updates(shared:&Arc<Shared>){
         }
     });
 }
-fn start_handshake(shared:Arc<Shared>,resume:Option<String>,cwd:PathBuf){tokio::spawn(async move{
+fn start_handshake(shared:Arc<Shared>,resume:Option<String>,cwd:PathBuf,kept_mode:Option<String>){tokio::spawn(async move{
     let init=shared.client.call("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"awui","version":"dev"}})).await;
     let init=match init{Ok(init)=>init,Err(error)=>{fatal(&shared,error);shared.ready.notify_one();return}};
     let probe=probe_from(&init);shared.tool_http.store(probe.mcp_http,Ordering::SeqCst);*shared.probe.lock().unwrap()=probe.clone();
@@ -284,7 +284,13 @@ fn start_handshake(shared:Arc<Shared>,resume:Option<String>,cwd:PathBuf){tokio::
     if let Some(method)=shared.auth_method.as_ref(){if !probe.auth_methods.contains(method){fatal(&shared,format!("{} does not offer the auth method \"{}\" (offered: {})",shared.display,method,if probe.auth_methods.is_empty(){"none".into()}else{probe.auth_methods.join(", ")}));shared.ready.notify_one();return}else if let Err(error)=shared.client.call("authenticate",json!({"methodId":method})).await{fatal(&shared,error);shared.ready.notify_one();return}}
     let servers=crate::tool_launch::generic_acp_servers(&shared.tool_env,probe.mcp_http);let method=if resume.is_some(){if probe.resume_session&&!probe.load_session{"session/resume"}else{"session/load"}}else{"session/new"};
     let mut params=json!({"cwd":cwd.to_string_lossy(),"mcpServers":servers});if let Some(id)=resume.as_deref(){params["sessionId"]=json!(id)}
-    match shared.client.call(method,params).await{Ok(result)=>{let id=resume.filter(|s|!s.is_empty()).or_else(||result.get("sessionId").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();*shared.native_id.lock().unwrap()=id.clone();let options=result.get("configOptions").cloned().unwrap_or_else(||json!([]));*shared.modes.lock().unwrap()=modes_from(result.get("modes").unwrap_or(&Value::Null));let modes=shared.modes.lock().unwrap().clone();{let map=options_from(&options);*shared.config.lock().unwrap()=config_of(&map,&modes,&shared.display);*shared.options.lock().unwrap()=map;}shared.accepting.store(true,Ordering::SeqCst);
+    match shared.client.call(method,params).await{Ok(result)=>{let id=resume.filter(|s|!s.is_empty()).or_else(||result.get("sessionId").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();*shared.native_id.lock().unwrap()=id.clone();let options=result.get("configOptions").cloned().unwrap_or_else(||json!([]));*shared.modes.lock().unwrap()=modes_from(result.get("modes").unwrap_or(&Value::Null));let modes=shared.modes.lock().unwrap().clone();{let map=options_from(&options);*shared.config.lock().unwrap()=config_of(&map,&modes,&shared.display);*shared.options.lock().unwrap()=map;}
+        // The mode the person last picked in this session, before a prompt can run under the agent's own.
+        if let Some(mode)=kept_mode.filter(|mode|modes.as_ref().is_some_and(|modes|modes["current"]!=mode.as_str()&&modes["available"].as_array().is_some_and(|all|all.iter().any(|entry|entry["id"]==mode.as_str()))))
+            &&shared.client.call("session/set_mode",json!({"sessionId":id,"modeId":mode})).await.is_ok(){
+            if let Some(modes)=shared.modes.lock().unwrap().as_mut(){modes["current"]=json!(mode);}shared.config.lock().unwrap()["permissionMode"]=json!(mode);
+        }
+        shared.accepting.store(true,Ordering::SeqCst);
         // What the agent replayed is the reopened chat's transcript: nothing else will ever show it.
         if shared.resumed{shared.send(HarnessEvent::History{items:shared.replayed()});}
         if let Some(title)=shared.replayed_title(){shared.send(HarnessEvent::Title{title});}
@@ -453,6 +459,22 @@ mod tests {
         let events = events_until(&mut rx, |event| matches!(event, HarnessEvent::Fatal { .. })).await;
         assert_eq!(ends(&events), ["Fake ACP stopped unexpectedly"]);
         chat.dispose();
+    }
+
+    /// The mode a person picked goes to the agent before the chat takes a prompt; one it does not offer is never sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_kept_mode_is_set_before_the_chat_is_ready() {
+        for (kept, runs, sent) in [("yolo", "yolo", true), ("no-such-mode", "default", false)] {
+            let scratch = crate::testing::Scratch::new("acp-kept-mode");
+            let options = OpenChat { permission_mode: Some(kept.to_string()), ..OpenChat::default() };
+            let (chat, mut rx) = scripted(&scratch, &[]).open(None, &scratch.path, options);
+            let events = events_until(&mut rx, |event| matches!(event, HarnessEvent::Config { .. })).await;
+            assert!(ends(&events).is_empty(), "{events:?}");
+            assert_eq!(chat.config().unwrap()["permissionMode"], runs);
+            let state: Value = std::fs::read_to_string(scratch.path.join("state.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
+            assert_eq!(state["modeValues"].as_array().is_some_and(|modes| modes.iter().any(|mode| mode["modeId"] == kept)), sent, "{state}");
+            chat.dispose();
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
