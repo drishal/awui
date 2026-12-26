@@ -290,6 +290,8 @@ pub enum HarnessEvent {
     SubagentReports {
         reports: Vec<serde_json::Value>,
     },
+    /// The harness's reading of its context window changed: the chat reads it back through `context()`.
+    ContextChanged,
     /// The harness's todo list changed on its own; the chat reads it back through `todos()`.
     TodosChanged,
     /// Pictures a call's result carried (a read of a screenshot): the chat keeps them and

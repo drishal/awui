@@ -30,13 +30,14 @@ import {
   type TodoItem,
   type ToolResultFacts,
 } from "../../shared/protocol.js";
-import { historyToItems, isObj, textOf, type Obj } from "./agent-events.js";
+import { commandOutputEvents, historyToItems, isObj, textOf, type Obj } from "./agent-events.js";
 import { resultDiff } from "./tool-diff.js";
 import { jobsFromCall } from "./jobs.js";
 import { planFromArgs } from "./plans.js";
 import { PendingRequests, StderrTail, terminateChild } from "./child-process.js";
 import { foldJsonlFile, FoldStore, parseJsonlLine, readJsonlEntries, scanJsonlLines } from "./jsonl.js";
 import {
+  classifyUser,
   forkSessionText,
   latestTodos,
   finishMeta,
@@ -653,8 +654,14 @@ class ClaudeLiveChat implements LiveChat {
         this.queued.splice(fallback, 1);
         this.emitQueue();
       }
+      // The CLI replays its own bookkeeping the same way (a command as tags, what it printed): read as the session file is.
+      const kind = classifyUser(frame);
+      if (kind.kind === "command_output") for (const event of commandOutputEvents("", kind.text).slice(1)) this.emit(event);
+      if (kind.kind !== "prompt") return;
+      this.emit({ type: "user_message", text: kind.command ? kind.text : text, interjected, ...(images ? { imageCount: images } : {}) });
+      // A compaction is over when its command is replayed: that starts no run.
+      if (kind.command && kind.text.startsWith("/compact")) return;
       this.running = true;
-      this.emit({ type: "user_message", text, interjected, ...(images ? { imageCount: images } : {}) });
       this.emit({ type: "busy" });
       return;
     }
@@ -739,6 +746,11 @@ class ClaudeLiveChat implements LiveChat {
       }
       case "status":
         if (frame.status === "compacting") this.emit({ type: "compacting", active: true });
+        // A compaction that did not happen draws no boundary, so it says why.
+        if (frame.compact_result === "failed") {
+          this.emit({ type: "compacting", active: false });
+          this.emit({ type: "notice", level: "warning", text: str(frame.compact_error) || "Claude Code could not compact this conversation" });
+        }
         // Every mode change is announced here, the CLI's own too (an approved plan leaves plan mode).
         this.notePermissionMode(str(frame.permissionMode));
         return;

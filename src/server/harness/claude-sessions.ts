@@ -84,11 +84,14 @@ const INTERRUPTED = /^\[Request interrupted by user[^\]]*\]$/;
 
 /** What a user entry is, as the transcript shows it. */
 export type UserEntryKind =
-  | { kind: "prompt"; text: string; content: unknown }
+  | { kind: "prompt"; text: string; content: unknown; /** A slash command: `text` is what was typed, not the tags it is stored as. */ command?: true }
   | { kind: "tool_results"; results: Obj[] }
   | { kind: "command_output"; text: string }
   | { kind: "compact_summary" }
   | { kind: "hidden" };
+
+/** How a slash command's entry begins. */
+const COMMAND_ENTRY = /^<command-(?:name|message|args)>/;
 
 const tag = (text: string, name: string): string | null => {
   const m = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(text);
@@ -108,15 +111,19 @@ export function classifyUser(entry: Obj): UserEntryKind {
   const hasImage = Array.isArray(content) && content.some((b) => isObj(b) && b.type === "image");
   if (!text && !hasImage) return { kind: "hidden" };
   if (INTERRUPTED.test(text)) return { kind: "hidden" };
-  // A slash command is stored as tags; it reads as the command the user typed.
-  const command = tag(text, "command-name");
+  // A slash command is stored as tags; it reads as the command the user typed. The tags open the entry: a prompt that
+  // quotes one somewhere in it is still a prompt.
+  const command = COMMAND_ENTRY.test(text) ? tag(text, "command-name") : null;
   if (command !== null) {
     const args = tag(text, "command-args");
     const typed = `${command.startsWith("/") ? command : `/${command}`}${args ? ` ${args}` : ""}`;
-    return { kind: "prompt", text: typed, content: typed };
+    // The boundary is what a compaction leaves in the transcript. A bare /compact after it says nothing more.
+    if (typed === "/compact") return { kind: "hidden" };
+    return { kind: "prompt", text: typed, content: typed, command: true };
   }
-  const stdout = tag(text, "local-command-stdout");
-  if (stdout !== null) return stdout ? { kind: "command_output", text: stdout } : { kind: "hidden" };
+  const stdout = text.startsWith("<local-command-stdout>") ? tag(text, "local-command-stdout") : null;
+  // What /compact prints is "Compacted" and its hooks' own command lines.
+  if (stdout !== null) return stdout && !/^Compacted\b/.test(stdout) ? { kind: "command_output", text: stdout } : { kind: "hidden" };
   if (/^<(local-command-caveat|local-command-stderr|system-reminder)>/.test(text)) return { kind: "hidden" };
   return { kind: "prompt", text, content };
 }

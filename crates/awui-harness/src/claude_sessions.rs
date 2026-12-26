@@ -323,17 +323,28 @@ struct RawHead<'a> {
     attachment: Option<&'a serde_json::value::RawValue>,
 }
 
+/// How a slash command's entry begins.
+const COMMAND_ENTRY: [&str; 3] = ["<command-name>", "<command-message>", "<command-args>"];
+const COMMAND_OUTPUT: &str = "<local-command-stdout>";
+
+/// The command a person typed, when this entry is one stored as tags. The tags open the entry: a prompt that quotes
+/// one somewhere in it is still a prompt.
+fn typed_command(trimmed: &str) -> Option<String> {
+    if !COMMAND_ENTRY.iter().any(|open| trimmed.starts_with(open)) { return None; }
+    let command = tag(trimmed, "command-name")?;
+    let name = if command.starts_with('/') { command } else { format!("/{command}") };
+    Some(match tag(trimmed, "command-args").filter(|args| !args.trim().is_empty()) { Some(args) => format!("{name} {args}"), None => name })
+}
+
 /// The tail of classify_user, on the text and marks a shallow read already took.
 fn classify_tail(text: &str, has_tool_result: bool, has_image: bool) -> Option<String> {
     if has_tool_result { return None; }
     let trimmed = text.trim();
     if trimmed.is_empty() && !has_image { return None; }
     if trimmed.starts_with("[Request interrupted by user") && trimmed.ends_with(']') { return None; }
-    if let Some(command) = tag(trimmed, "command-name") {
-        let name = if command.starts_with('/') { command } else { format!("/{command}") };
-        return Some(match tag(trimmed, "command-args").filter(|args| !args.trim().is_empty()) { Some(args) => format!("{name} {args}"), None => name });
-    }
-    if tag(trimmed, "local-command-stdout").is_some() { return None; }
+    // The boundary is what a compaction leaves in the transcript. A bare /compact after it says nothing more.
+    if let Some(typed) = typed_command(trimmed) { return (typed != "/compact").then_some(typed); }
+    if trimmed.starts_with(COMMAND_OUTPUT) { return None; }
     for marker in ["<local-command-caveat>", "<local-command-stderr>", "<system-reminder>"] {
         if trimmed.starts_with(marker) { return None; }
     }
@@ -1067,13 +1078,26 @@ fn queued_prompt(entry: &Value) -> Option<String> {
 }
 
 /// The CLI's stdout for a slash command is an assistant message, not the person's prompt.
-fn user_command_output(entry: &Value) -> Option<String> {
+pub(crate) fn user_command_output(entry: &Value) -> Option<String> {
     if entry.get("isMeta").and_then(Value::as_bool) == Some(true)
         || entry.get("isVisibleInTranscriptOnly").and_then(Value::as_bool) == Some(true)
         || entry.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
     { return None }
     let text = text_of(entry.get("message")?.get("content")?);
-    tag(text.trim(), "local-command-stdout").filter(|text| !text.is_empty()).map(|text| text.trim().to_string())
+    if !text.trim_start().starts_with(COMMAND_OUTPUT) { return None; }
+    // What /compact prints is "Compacted" and its hooks' own command lines.
+    tag(text.trim(), "local-command-stdout").map(|text| text.trim().to_string()).filter(|text| !text.is_empty() && !compaction_printed(text))
+}
+
+fn compaction_printed(text: &str) -> bool {
+    text.strip_prefix("Compacted").is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_'))
+}
+
+/// A prompt the running CLI echoed, as the transcript shows it; `None` when what it echoed is its own bookkeeping.
+/// `said` is the words as they were sent: only a command, stored as tags, reads differently.
+pub(crate) fn echoed_prompt(frame: &Value, said: &str) -> Option<String> {
+    let shown = classify_user(frame)?;
+    Some(if typed_command(said.trim()).is_some() { shown } else { said.to_string() })
 }
 
 /// A prompt's own text, typed, a slash command, or injected mid-turn; `None` when the entry is not a prompt.
@@ -1100,35 +1124,8 @@ fn classify_user(entry: &Value) -> Option<String> {
             return None;
         }
     }
-    let text = text_of(content);
-    let trimmed = text.trim();
-    let has_image = content
-        .as_array()
-        .map(|blocks| blocks.iter().any(|block| block.get("type").and_then(Value::as_str) == Some("image")))
-        .unwrap_or(false);
-    if trimmed.is_empty() && !has_image {
-        return None;
-    }
-    if trimmed.starts_with("[Request interrupted by user") && trimmed.ends_with(']') {
-        return None;
-    }
-    // A slash command is stored as tags; it reads as the command the person typed.
-    if let Some(command) = tag(trimmed, "command-name") {
-        let name = if command.starts_with('/') { command } else { format!("/{command}") };
-        return Some(match tag(trimmed, "command-args").filter(|args| !args.trim().is_empty()) {
-            Some(args) => format!("{name} {args}"),
-            None => name,
-        });
-    }
-    if tag(trimmed, "local-command-stdout").is_some() {
-        return None;
-    }
-    for marker in ["<local-command-caveat>", "<local-command-stderr>", "<system-reminder>"] {
-        if trimmed.starts_with(marker) {
-            return None;
-        }
-    }
-    Some(trimmed.to_string())
+    let has_image = content.as_array().is_some_and(|blocks| blocks.iter().any(|block| block.get("type").and_then(Value::as_str) == Some("image")));
+    classify_tail(&text_of(content), false, has_image)
 }
 /// An image block in the Pi-family shape: Claude keeps the bytes in `source`
 /// (`{type: "base64", media_type, data}`), the shared readers want them on the block.
@@ -1629,7 +1626,7 @@ mod tests {
         d.parent = old_leaf;
         let after = vec![
             d.user(json!("<command-name>/compact</command-name>"), json!({})),
-            d.user(json!("<local-command-stdout>Compacted </local-command-stdout>"), json!({})),
+            d.user(json!("<local-command-stdout>Compacted PostCompact [./hook.sh] completed successfully</local-command-stdout>"), json!({})),
             d.user(json!("new prompt"), json!({})),
             d.assistant("m1", json!({"type": "text", "text": "new answer"})),
         ];
@@ -1643,9 +1640,9 @@ mod tests {
             Some("user") | Some("assistant") => item.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
             other => other.unwrap_or("").to_string(),
         }).collect();
-        assert_eq!(texts, vec!["notice", "/compact", "```text\nCompacted\n```", "new prompt", "new answer"]);
+        assert_eq!(texts, vec!["notice", "new prompt", "new answer"]);
         // A fork keeps the boundary and summary, re-linked into one chain, so the copy has the same context.
-        let fork: Vec<Value> = fork_session_text(&entries, 2, "s9").unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let fork: Vec<Value> = fork_session_text(&entries, 1, "s9").unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         let uuids: Vec<&str> = fork.iter().filter_map(|entry| entry.get("uuid").and_then(Value::as_str)).collect();
         let expected = vec![
             boundary.get("uuid").and_then(Value::as_str).unwrap(),
@@ -1657,7 +1654,7 @@ mod tests {
         ];
         assert_eq!(uuids, expected);
         assert_eq!(fork[2].get("parentUuid").and_then(Value::as_str), summary.get("uuid").and_then(Value::as_str));
-        assert_eq!(items_of(&fork).iter().map(|i| i.get("kind").and_then(Value::as_str).unwrap_or("")).collect::<Vec<_>>(), vec!["notice", "user", "assistant", "user", "assistant"]);
+        assert_eq!(items_of(&fork).iter().map(|i| i.get("kind").and_then(Value::as_str).unwrap_or("")).collect::<Vec<_>>(), vec!["notice", "user", "assistant"]);
     }
 
     #[test]
@@ -1690,6 +1687,7 @@ mod tests {
             r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"meta"}}"#,
             r#"{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"summary"}}"#,
             r#"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Compacted </local-command-stdout>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>"}}"#,
             r#"{"type":"user","message":{"role":"user","content":"[Request interrupted by user for tool use]"}}"#,
             r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification><summary>done</summary></task-notification>"}}"#,
         ];
@@ -1702,6 +1700,9 @@ mod tests {
     fn a_slash_command_reads_as_the_command_the_person_typed() {
         let entry = r#"{"type":"user","message":{"role":"user","content":"<command-name>/review</command-name>\n<command-args>the diff</command-args>"}}"#;
         assert_eq!(session_meta(entry, "f").unwrap().title, "/review the diff");
+        // One that only quotes such a tag is the person's own words.
+        let quoting = r#"{"type":"user","message":{"role":"user","content":"why is <command-name>/compact</command-name> shown?"}}"#;
+        assert_eq!(session_meta(quoting, "f").unwrap().title, "why is <command-name>/compact</command-name> shown?");
     }
 
     #[test]

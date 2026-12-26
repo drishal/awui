@@ -8,7 +8,7 @@
 //   "tool"  read a file first        "ask"       a Bash call that needs approval
 //   "slow"  stream many chunks       "fail"      end the turn with an error
 //   "todo"  write a TodoWrite list   "question"  an AskUserQuestion call
-//   "/compact"  compact the conversation
+//   "/compact"  compact the conversation ("/compact nothing" is refused, as one with too little to compact)
 //   "exitplan"  leave plan mode by itself (as an approved plan does), announced in a status frame
 //   "render"    call render_html through the MCP server --mcp-config names, as the CLI does
 // A message sent while a turn runs is queued: priority "next" lands after the
@@ -105,6 +105,8 @@ let permissionMode = flag("--permission-mode") ?? (argv.includes("--dangerously-
 /** As 2.1.301 announces a mode change, the CLI's own or the host's. */
 const announceMode = () => out({ type: "system", subtype: "status", status: null, permissionMode, uuid: randomUUID(), session_id: sessionId });
 let busy = false;
+/** The context reads smaller after a compaction, as the real one does. */
+let compacted = false;
 let aborted = false;
 const steering = [];
 const followUps = [];
@@ -183,7 +185,7 @@ function drainSteering() {
 
 /** The CLI takes a prompt: echo it, and record it (injected ones as queued_command attachments). */
 function consume(m, injected, keep = true) {
-  out({ type: "user", message: m.message, parent_tool_use_id: null, session_id: sessionId, uuid: m.uuid, isReplay: true, timestamp: new Date().toISOString() });
+  if (keep) out({ type: "user", message: m.message, parent_tool_use_id: null, session_id: sessionId, uuid: m.uuid, isReplay: true, timestamp: new Date().toISOString() });
   const text = typeof m.message.content === "string" ? m.message.content : m.message.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
   if (Array.isArray(m.message.content)) record("prompts", m.message.content);
   if (!keep) return text;
@@ -231,16 +233,32 @@ async function runTurn(m) {
   let error = null;
   let answer = "";
   if (text.startsWith("/compact")) {
+    // As recorded from 2.1.358: /compact is never echoed as it was typed. What replays is its bookkeeping, after the boundary.
+    const tags = `<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args>${text.slice("/compact".length).trim()}</command-args>`;
+    const replay = (content, uuid, more = {}) => out({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: sessionId, uuid, timestamp: new Date().toISOString(), isReplay: true, ...more });
     out({ type: "system", subtype: "status", status: "compacting", session_id: sessionId });
     await sleep(5);
+    if (/\bnothing\b/.test(text)) {
+      out({ type: "system", subtype: "status", status: null, compact_result: "failed", compact_error: "Not enough messages to compact.", session_id: sessionId });
+      replay(tags, m.uuid);
+      out({ type: "result", subtype: "success", is_error: false, duration_ms: 1, num_turns: 0, result: "", session_id: sessionId, total_cost_usd: 0.01, usage: {} });
+      busy = false;
+      return;
+    }
+    const printed = "<local-command-stdout>Compacted PostCompact [if [ -x hook.sh ]; then ./hook.sh; fi] completed successfully</local-command-stdout>";
+    out({ type: "system", subtype: "status", status: null, compact_result: "success", session_id: sessionId });
     // As recorded from print mode: boundary → summary on a new chain, the
     // command's own entries still appended to the old leaf.
     const boundary = randomUUID();
+    compacted = true;
     write({ type: "system", subtype: "compact_boundary", uuid: boundary, parentUuid: null, cwd, timestamp: new Date().toISOString() });
     write({ type: "user", uuid: randomUUID(), parentUuid: boundary, isCompactSummary: true, cwd, timestamp: new Date().toISOString(), message: { role: "user", content: "Summary of the conversation so far" } });
-    chained({ type: "user", message: { role: "user", content: `<command-name>/compact</command-name>\n<command-args>${text.slice("/compact".length).trim()}</command-args>` } });
-    chained({ type: "user", message: { role: "user", content: "<local-command-stdout>Compacted </local-command-stdout>" } });
+    chained({ type: "user", message: { role: "user", content: tags } });
+    chained({ type: "user", message: { role: "user", content: printed } });
     out({ type: "system", subtype: "compact_boundary", session_id: sessionId });
+    replay("Summary of the conversation so far", randomUUID(), { isReplay: false, isSynthetic: true });
+    replay(printed, randomUUID(), { local_command_run: true });
+    replay(tags, m.uuid, { local_command_run: true });
   } else {
     if (/\bquickread\b/.test(text)) {
       const id = `toolu_${randomUUID().slice(0, 8)}`;
@@ -369,13 +387,13 @@ function control(frame) {
       });
     case "get_context_usage":
       return ok({
-        totalTokens: 3000,
+        totalTokens: compacted ? 2100 : 3000,
         maxTokens: 200000,
-        percentage: 1.5,
+        percentage: compacted ? 1.05 : 1.5,
         categories: [
           { name: "System prompt", tokens: 2000, kind: "used" },
           { name: "System tools (deferred)", tokens: 9000, kind: "deferred" },
-          { name: "Messages", tokens: 1000, kind: "used" },
+          { name: "Messages", tokens: compacted ? 100 : 1000, kind: "used" },
           { name: "Free space", tokens: 197000, kind: "free" },
         ],
       });
