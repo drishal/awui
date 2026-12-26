@@ -4,7 +4,7 @@
 # Dry run by default; pass --apply to delete. Never touches a dirty worktree, one with unmerged commits, or
 # one a live harness or build process still has as its cwd (a Linux /proc walk; no /proc, no guard).
 #   scripts/disk-cleanup.sh [--apply] [--base rust] [--max-age-days 1] [--hard]
-# --hard also removes the shared awui-target-rel (31G+) when the disk is still above 85% after the rest.
+# --hard also removes the shared awui-target-rel (31G+) when the disk is still under 15 GB free after the rest.
 # --wt-busy <dir> runs only the liveness predicate (exit 0: a live process has its cwd there) and prints
 # nothing; AWUI_CLEANUP_REPO points the worktree stages at another repo. Both exist for the test suite.
 set -euo pipefail
@@ -19,7 +19,9 @@ done
 repo=${AWUI_CLEANUP_REPO:-$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)}
 g() { git -C "$repo" -c core.fsmonitor=false "$@"; }
 run() { if [ "$apply" = 1 ]; then "$@"; else echo "would: $*"; fi; }
-pct() { df --output=pcent / | tail -1 | tr -dc 0-9; }
+# Free space in whole GB, not a percentage: what a build needs is a size, and 7% of a 2 TB disk is ten builds.
+min_free=15
+free_gb() { df -Pk / | awk 'NR == 2 { print int($4 / 1000000 * 1.024) }'; }
 
 # A worktree a live harness or build process still has as its cwd is not finished, however merged and clean it
 # looks: a T3 delegate's agent runs for hours with its cwd inside the worktree, and worktree remove --force
@@ -47,7 +49,7 @@ wt_busy() {
 }
 if [ "$wt_busy_mode" = 1 ]; then wt_busy "$wt_busy_dir"; exit $?; fi
 
-echo "disk before: $(pct)% used"
+echo "disk before: $(free_gb) GB free"
 # 1. Worktrees whose branch is merged into $base and whose tree is clean.
 g worktree prune
 g worktree list --porcelain | awk '/^worktree /{p=$2} /^branch /{print p" "$2}' | while read -r path ref; do
@@ -71,5 +73,5 @@ find "$HOME/.cache" -maxdepth 1 -name 'awui-target-*' ! -name 'awui-target-rel' 
   echo "target: $d ($(du -sh "$d" | cut -f1))"; run rm -rf "$d"
 done
 # 4. The shared release target, only when asked and still short of space.
-if [ "$hard" = 1 ] && [ "$(pct)" -ge 85 ]; then run rm -rf "$HOME/.cache/awui-target-rel"; fi
-echo "disk after: $(pct)% used"
+if [ "$hard" = 1 ] && [ "$(free_gb)" -lt "$min_free" ]; then run rm -rf "$HOME/.cache/awui-target-rel"; fi
+echo "disk after: $(free_gb) GB free"
