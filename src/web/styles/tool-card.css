@@ -1097,6 +1097,12 @@
   max-height: 340px;
 }
 
+/* A script's card stacks sections with words of different lengths: one label column (Rune's 52 px), so what stands
+   beside them shares a left edge. A longer label ("Output (truncated)") wraps under itself. */
+.tool-card.is-script .io-section {
+  grid-template-columns: 52px minmax(0, 1fr);
+}
+
 .script-calls,
 .script-results,
 .script-source-wrap {
