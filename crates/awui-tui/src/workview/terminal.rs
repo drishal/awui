@@ -5,7 +5,6 @@
 //! rather than as appended lines. The stream and its writer live on one worker thread; the emulator stays on
 //! the UI thread, because a screen owns a native effect handler and is not `Send`.
 use crate::app::{App, PaneKey, WorkPane, WorkView};
-use crate::text::clip;
 use crate::theme::{Role, Theme};
 use awui_client::{SseFrame, TerminalStream, TerminalStreamStop};
 use awui_vt::{Cell, Cursor, Direction, Grid, Input, Screen, MAX_COLS, MAX_ROWS, MIN_COLS, MIN_ROWS};
@@ -384,14 +383,14 @@ pub fn handle(state: State, app: &App, key: PaneKey) -> Option<State> {
 }
 
 pub fn view(state: &State, app: &App) -> WorkView {
-    let rows = (0..state.grid.rows).map(|row| grid_line(&app.theme, &state.grid, row)).collect::<Vec<_>>();
-    let (cols, rows_count) = (state.grid.cols, state.grid.rows);
-    let mode = if state.screen.scrolled_back() { "history · type to return" } else { "live" };
-    let footer = match &state.exit {
-        Some(word) => format!("Terminal {} · {cols}×{rows_count} · {word} · Ctrl+B close", clip(&state.terminal_id, 24)),
-        None => format!("Terminal {} · {cols}×{rows_count} · {mode} · Ctrl+B close · Shift+PageUp/Down or wheel history", clip(&state.terminal_id, 24)),
+    let mut page = WorkView::new("Terminal").keys("S-PgUp history   C-b close");
+    page.screen = (0..state.grid.rows).map(|row| grid_line(&app.theme, &state.grid, row)).collect();
+    page.right = match &state.exit {
+        Some(word) => word.clone(),
+        None if state.screen.scrolled_back() => "history · type to return".into(),
+        None => format!("{}×{}", state.grid.cols, state.grid.rows),
     };
-    WorkView { title: format!("Terminal · {cols}×{rows_count}"), rows, footer: clip(&footer, 120) }
+    page
 }
 
 /// One grid row as ratatui spans. A run is a stretch of cells with one style; a wide glyph's tail is
@@ -522,8 +521,8 @@ mod tests {
         // The cursor is the host terminal's block, not a space appended to every row it ends.
         assert_eq!(state.cursor_cell(), Some((4, 0)));
         let view = view(&state, &App::recorded(json!({"status": "idle", "items": []})));
-        assert_eq!(line_text(&view.rows[0]), "last");
-        assert_eq!(view.rows[0].width(), 4);
+        assert_eq!(line_text(&view.screen[0]), "last");
+        assert_eq!(view.screen[0].width(), 4);
     }
 
     #[test]
@@ -555,8 +554,8 @@ mod tests {
         assert_eq!(state.cursor().col, 8);
         assert_eq!(state.cursor_cell(), Some((8, 0)));
         let view = view(&state, &App::recorded(json!({"status": "idle", "items": []})));
-        assert_eq!(line_text(&view.rows[0]), "ab漢字cd");
-        assert_eq!(view.rows[0].width(), 8);
+        assert_eq!(line_text(&view.screen[0]), "ab漢字cd");
+        assert_eq!(view.screen[0].width(), 8);
     }
 
     #[test]
@@ -611,7 +610,7 @@ mod tests {
         let mut state = fixture(20, 4);
         feed(&mut state, "ok\x1b[44m      \x1b[0m");
         let view = view(&state, &App::recorded(json!({"status": "idle", "items": []})));
-        let line = &view.rows[0];
+        let line = &view.screen[0];
         // The six painted cells keep their wash; the default blanks after them stay out of the row.
         assert_eq!(line_text(line), "ok      ");
         for col in 2..8 { assert!(state.grid.cell(0, col).expect("a painted cell").bg.is_some(), "cell {col} lost its background"); }
@@ -689,7 +688,7 @@ mod tests {
         let Some(WorkPane::Terminal(state)) = &app.work_pane else { panic!("terminal") };
         assert!(state.screen.scrolled_back());
         let view = view(state, &app);
-        assert!(view.footer.contains("history"), "{}", view.footer);
+        assert!(view.right.contains("history"), "{}", view.right);
         assert!(handle_key(&mut app, &KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)));
         let Some(WorkPane::Terminal(state)) = &app.work_pane else { panic!("terminal") };
         assert!(!state.screen.scrolled_back());

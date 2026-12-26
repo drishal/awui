@@ -13,7 +13,6 @@ pub struct Undo {
     pub selected: usize,
     pub skipped: BTreeSet<String>,
     pub confirming: bool,
-    pub scroll: u16,
 }
 
 #[derive(Clone)]

@@ -1,9 +1,9 @@
 //! The terminal Git panel, backed by the same chat-scoped routes as the reference.
 //! Status is real git data, commits are explicit, and the only open-file diff is for a listed path.
 use crate::app::{App, PaneKey, WorkView};
-use crate::text::{bold, clip, span};
+use crate::text::span;
 use crate::theme::Role;
-use awui_view::atui_git::{GitRow, git_rows, move_cursor, move_group, row_words, settle_cursor, window_start};
+use awui_view::atui_git::{GitRow, git_rows, move_cursor, move_group, row_words, settle_cursor};
 use awui_view::git_words::{GitDiffSide, GitFileState, GitStatus, branch_words, counts_line, sync_words_of};
 
 #[derive(Clone)]
@@ -102,8 +102,11 @@ pub fn handle(app: &mut App, key: PaneKey) {
         }
     } else if matches!(key, PaneKey::Close | PaneKey::Character('q')) { return; }
     else {
+        state.notice.clear();
+        state.error.clear();
         let rows = state.rows();
         match key {
+            PaneKey::Pick(at) => state.cursor = at as isize,
             PaneKey::Move(by) => state.cursor = move_cursor(&rows, state.cursor, if by.abs() > 2 { by * 4 } else { by }),
             PaneKey::NextPage(by) => state.cursor = move_cursor(&rows, state.cursor, by * 4),
             PaneKey::Character(ch @ ('j' | 'k')) => state.cursor = move_cursor(&rows, state.cursor, if ch == 'j' { 1 } else { -1 }),
@@ -123,54 +126,68 @@ pub fn handle(app: &mut App, key: PaneKey) {
     app.work_pane = Some(crate::app::WorkPane::Git(state));
 }
 
+/// The upstream branch and how far this one is from it.
+pub fn upstream(name: Option<&str>, ahead: f64, behind: f64) -> String {
+    name.map_or_else(|| "none, not pushed yet".into(), |name| format!("{name} · {}", sync_words_of(Some(name), ahead, behind)))
+}
+
 pub fn view(app: &App) -> WorkView {
-    let mut out = Vec::new();
-    let Some(crate::app::WorkPane::Git(state)) = &app.work_pane else { return WorkView { title: "Git".into(), rows: out, footer: String::new() }; };
-    if let Some(message) = &state.message {
-        out.push(crate::view::line(&app.theme, &[bold("Write a commit message", Role::Accent)]));
-        out.push(crate::view::line(&app.theme, &[span(&message.text, Role::Text)]));
-        out.push(crate::view::line(&app.theme, &[span("Enter commit · Esc cancel", Role::Muted)]));
-        return WorkView { title: "Git".into(), rows: out, footer: String::new() };
-    }
+    let mut page = WorkView::new("Git");
+    let Some(crate::app::WorkPane::Git(state)) = &app.work_pane else { return page };
+    if !state.error.is_empty() { page.note = Some((state.error.clone(), Role::Danger)); }
+    else if !state.notice.is_empty() { page.note = Some((state.notice.clone(), Role::Muted)); }
     if let Some(diff) = &state.diff {
-        out.push(crate::view::line(&app.theme, &[bold(&diff.path, Role::Text), span(&format!(" · {}", diff.side), Role::Muted)]));
-        if let Some(body) = &diff.body {
-            if let Some(tool_diff) = &body.diff {
-                let lines = &tool_diff.lines;
-                let start = diff.offset.max(0).min(lines.len().saturating_sub(1) as isize) as usize;
-                for line in lines.iter().skip(start).take(20) {
-                    let (prefix, role) = match line.kind.as_str() { "add" => ("+", Role::Ok), "del" => ("−", Role::Danger), _ => (" ", Role::Text) };
-                    out.push(crate::view::line(&app.theme, &[span(&format!("{:>5} {prefix} ", line.line.map_or_else(String::new, |line| line.to_string())), Role::Muted), span(&line.text, role)]));
+        page = WorkView::new(diff.path.clone()).keys("↑↓ scroll   Esc back");
+        page.right = diff.side.to_string();
+        match &diff.body {
+            Some(body) => {
+                for line in body.diff.iter().flat_map(|diff| &diff.lines) {
+                    let (sign, role) = match line.kind.as_str() { "add" => ("+", Role::Ok), "del" => ("-", Role::Danger), _ => (" ", Role::Text) };
+                    page.push(vec![span(&format!("{:>5} ", line.line.map_or_else(String::new, |line| line.to_string())), Role::Muted), span(&format!("{sign} "), role), span(&line.text, role)]);
                 }
+                if let Some(note) = &body.note { page.say(note, Role::Warn); }
             }
-            if let Some(note) = &body.note { out.push(crate::view::line(&app.theme, &[span(note, Role::Warn)])); }
-        } else { out.push(crate::view::line(&app.theme, &[span("Loading the diff…", Role::Muted)])); }
-        return WorkView { title: "Git".into(), rows: out, footer: "↑↓ scroll · Esc/q/d back".into() };
-    }
-    if let Some(status) = &state.status {
-        out.push(crate::view::line(&app.theme, &[span("Branch      ", Role::Muted), span(&branch_words(status.branch.as_deref(), status.head.as_deref()), Role::Text)]));
-        out.push(crate::view::line(&app.theme, &[span("Upstream    ", Role::Muted), span(&format!("{} · {}", status.upstream.as_deref().unwrap_or("none: this branch has not been pushed"), sync_words_of(status.upstream.as_deref(), status.ahead, status.behind)), Role::Text)]));
-        out.push(crate::view::line(&app.theme, &[span("Changes     ", Role::Muted), span(&counts_line(status.files.len(), status.counts), Role::Text)]));
-        if let Some(commit) = &status.last_commit { out.push(crate::view::line(&app.theme, &[span("Last commit ", Role::Muted), span(&format!("{} · {}", commit.hash, commit.subject), Role::Text)])); }
-        let rows = git_rows(status);
-        if rows.is_empty() { out.push(crate::view::line(&app.theme, &[span("Nothing to commit — the working tree is clean", Role::Ok)])); }
-        for (index, row) in rows.iter().enumerate().skip(window_start(rows.len(), state.cursor, 22).max(0) as usize).take(22) {
-            match &row.entry {
-                None => out.push(crate::view::line(&app.theme, &[bold(&row.group, Role::Muted)])),
-                Some(entry) => {
-                    let (letter, path, added, removed, note) = row_words(entry);
-                    let role = match entry.state { GitFileState::Deleted | GitFileState::Conflict => Role::Danger, GitFileState::Added | GitFileState::Untracked => Role::Ok, _ => Role::Warn };
-                    let selected = index as isize == state.cursor;
-                    out.push(crate::view::line(&app.theme, &[
-                        span(if selected { "▌" } else { " " }, Role::Accent), span(&format!("{letter} "), role), span(&path, Role::Text),
-                        span(&format!("  {added} {removed} {} {}", note, if entry.side == GitDiffSide::Staged { "Unstage" } else { "Stage" }), Role::Muted),
-                    ]));
-                }
-            }
+            None => { page.say("Loading the diff…", Role::Muted); }
         }
-    } else { out.push(crate::view::line(&app.theme, &[span(if state.notice.is_empty() { "Reading the project's status…" } else { &state.notice }, Role::Muted)])); }
-    let footer = if !state.error.is_empty() { state.error.clone() } else { format!("{}  ↑↓ file · {{/}} group · Enter stage/unstage · a all · u unstage · c commit · d diff · r refresh · Esc close", state.notice) };
-    WorkView { title: "Git".into(), rows: out, footer: clip(&footer, 120) }
+        return page;
+    }
+    let Some(status) = &state.status else {
+        // Without a status the reason is the page.
+        match page.note.take() { Some((note, role)) => { page.say(&note, role); } None => { page.say("Reading the project's status…", Role::Muted); } }
+        return page.keys("r refresh   Esc back");
+    };
+    page.right = branch_words(status.branch.as_deref(), status.head.as_deref());
+    if let Some(message) = &state.message {
+        page.head("Commit message");
+        page.input("", message, "What this commit does", None);
+        page.blank();
+        page.say(&counts_line(status.files.len(), status.counts), Role::Muted);
+        return page.keys("Enter commit   Esc cancel");
+    }
+    page.field("Branch", &branch_words(status.branch.as_deref(), status.head.as_deref()), Role::Text);
+    page.field("Upstream", &upstream(status.upstream.as_deref(), status.ahead, status.behind), Role::Text);
+    page.field("Changes", &counts_line(status.files.len(), status.counts), Role::Text);
+    if let Some(commit) = &status.last_commit { page.field("Last commit", &format!("{} · {}", commit.hash, commit.subject), Role::Text); }
+    let rows = git_rows(status);
+    if rows.is_empty() { page.blank(); page.say("Nothing to commit. The working tree is clean.", Role::Ok); }
+    for (index, row) in rows.iter().enumerate() {
+        let Some(entry) = &row.entry else {
+            // The shared model names groups in lower case; here one heads a section.
+            let mut name = row.group.to_string();
+            if let Some(first) = name.get_mut(..1) { first.make_ascii_uppercase(); }
+            page.head(&name);
+            continue;
+        };
+        let (letter, path, added, removed, note) = row_words(entry);
+        let role = match entry.state { GitFileState::Deleted | GitFileState::Conflict => Role::Danger, GitFileState::Added | GitFileState::Untracked => Role::Ok, _ => Role::Warn };
+        if index as isize == state.cursor { page.focus = Some(page.rows.len()); }
+        let facts = [note, format!("{added} {removed}").trim()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("  ");
+        let line = page.push(vec![span(&format!("{letter} "), role), span(&path, Role::Text)]);
+        line.right = Some((facts, Role::Muted));
+        line.pick = Some(index);
+    }
+    let verb = match rows.get(state.cursor.max(0) as usize).and_then(|row| row.entry.as_ref()) { Some(entry) if entry.side == GitDiffSide::Staged => "Enter unstage   ", Some(_) => "Enter stage   ", None => "" };
+    page.keys(format!("{verb}d diff   c commit   a stage all   u unstage all   {{ }} group   r refresh   Esc back"))
 }
 
 #[cfg(test)]
@@ -193,13 +210,13 @@ mod tests {
         assert!(text.contains("Branch"), "{text}");
         assert!(text.contains("main"), "{text}");
         assert!(text.contains("new.rs"), "{text}");
-        assert!(text.contains("untracked"), "{text}");
+        assert!(text.contains("Untracked"), "{text}");
         let message = crate::config::Draft::default();
         crate::git_pane::handle(&mut app, PaneKey::Character('c'));
         let Some(crate::app::WorkPane::Git(state)) = &app.work_pane else { unreachable!() };
         assert!(state.message.is_none(), "commit waits for a staged change");
         if let Some(crate::app::WorkPane::Git(state)) = &mut app.work_pane { state.message = Some(message); }
         terminal.draw(|frame| crate::view::draw(frame, &mut app)).unwrap();
-        assert!(screen_text(&terminal).contains("Write a commit message"));
+        assert!(screen_text(&terminal).contains("Commit message"));
     }
 }

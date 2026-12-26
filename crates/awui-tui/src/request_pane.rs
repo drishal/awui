@@ -19,10 +19,13 @@ pub enum Tone {
 pub struct Row {
     pub text: String,
     pub tone: Tone,
+    /// Flush with the right edge.
+    pub right: String,
 }
 
 impl Row {
-    fn new(text: impl Into<String>, tone: Tone) -> Self { Self { text: text.into(), tone } }
+    fn new(text: impl Into<String>, tone: Tone) -> Self { Self { text: text.into(), tone, right: String::new() } }
+    fn fact(text: impl Into<String>, right: impl Into<String>) -> Self { Self { text: text.into(), tone: Tone::Normal, right: right.into() } }
 }
 
 /// One read-only surface's content. `footer` is the hint a pane shows under the rows.
@@ -35,10 +38,24 @@ pub struct Pane {
     pub error: Option<String>,
 }
 
+/// The pane's rows on the shared page.
+pub fn view(pane: &Pane) -> crate::page::WorkView {
+    use crate::theme::Role;
+    let mut page = crate::page::WorkView::new(pane.title.clone()).keys(pane.footer.clone());
+    for row in &pane.rows {
+        let role = match row.tone {
+            Tone::Heading => { page.head(&row.text).right = (!row.right.is_empty()).then(|| (row.right.clone(), Role::Muted)); continue }
+            Tone::Normal => Role::Text, Tone::Muted => Role::Muted, Tone::Good => Role::Ok, Tone::Bad => Role::Danger,
+        };
+        page.push(vec![crate::text::span(&row.text, role)]).right = (!row.right.is_empty()).then(|| (row.right.clone(), Role::Muted));
+    }
+    page
+}
+
 impl Pane {
     pub fn failure(title: impl Into<String>, error: impl Into<String>) -> Self {
         let error = error.into();
-        Self { title: title.into(), rows: vec![Row::new(error.clone(), Tone::Bad)], footer: "Esc closes".into(), error: Some(error) }
+        Self { title: title.into(), rows: vec![Row::new(error.clone(), Tone::Bad)], footer: "Esc back".into(), error: Some(error) }
     }
 }
 
@@ -80,7 +97,7 @@ pub fn file(app: &App, path: &str) -> Pane {
         }
         _ => rows.push(Row::new("Binary file: the server sends no text for it.", Tone::Muted)),
     }
-    Pane { title, rows, footer: "↑/↓ browse · type to filter · Esc closes".into(), error: None }
+    Pane { title, rows, footer: "↑↓ scroll   Esc back".into(), error: None }
 }
 
 /// Timing of the prompt numbered `through`: the same waterfall rows the browser draws, as words.
@@ -106,7 +123,7 @@ pub fn timing(app: &App, through: u64) -> Pane {
         let text = format!("{indent}{}  {}", awui_view::waterfall::at_label(row.start), awui_view::waterfall::row_name(row));
         rows.push(Row::new(text, if row.failed == Some(true) { Tone::Bad } else if row.running { Tone::Good } else { Tone::Normal }));
     }
-    Pane { title, rows, footer: format!("{} steps · Esc closes", fall.rows.len()), error: None }
+    Pane { title, rows, footer: "↑↓ scroll   Esc back".into(), error: None }
 }
 
 /// Usage across chats for the last `days` days: totals, harnesses, models and the busiest chats.
@@ -127,7 +144,7 @@ pub fn usage(app: &App, days: u32) -> Pane {
         for harness in &by_harness {
             let id = harness.get("harnessId").and_then(Value::as_str).unwrap_or("?");
             let totals = harness.get("totals").cloned().unwrap_or_default();
-            rows.push(Row::new(format!("  {id} · {} · {}", awui_view::usage::short_tokens(tokens(&totals)), figure(&totals)), Tone::Normal));
+            rows.push(Row::fact(id, format!("{} · {}", awui_view::usage::short_tokens(tokens(&totals)), figure(&totals))));
         }
     }
     let by_model = report.get("byModel").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -136,7 +153,7 @@ pub fn usage(app: &App, days: u32) -> Pane {
         for model in by_model.iter().take(12) {
             let name = model.get("model").and_then(Value::as_str).unwrap_or("?");
             let totals = model.get("totals").cloned().unwrap_or_default();
-            rows.push(Row::new(format!("  {name} · {} · {}", awui_view::usage::short_tokens(tokens(&totals)), figure(&totals)), Tone::Normal));
+            rows.push(Row::fact(name, format!("{} · {}", awui_view::usage::short_tokens(tokens(&totals)), figure(&totals))));
         }
     }
     let by_day = report.get("byDay").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -145,7 +162,7 @@ pub fn usage(app: &App, days: u32) -> Pane {
         for day in &by_day {
             let label = day.get("day").and_then(Value::as_str).unwrap_or("?");
             let totals = day.get("totals").cloned().unwrap_or_default();
-            rows.push(Row::new(format!("  {label} · {}", awui_view::usage::short_tokens(tokens(&totals))), Tone::Normal));
+            rows.push(Row::fact(label, awui_view::usage::short_tokens(tokens(&totals))));
         }
     }
     let top = report.get("top").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -154,13 +171,13 @@ pub fn usage(app: &App, days: u32) -> Pane {
         for entry in top.iter().take(8) {
             let title = entry.pointer("/session/title").and_then(Value::as_str).unwrap_or("Untitled");
             let totals = entry.get("totals").cloned().unwrap_or_default();
-            rows.push(Row::new(format!("  {title} · {}", awui_view::usage::short_tokens(tokens(&totals))), Tone::Normal));
+            rows.push(Row::fact(title, awui_view::usage::short_tokens(tokens(&totals))));
         }
     }
     if by_harness.is_empty() && by_model.is_empty() && by_day.is_empty() && top.is_empty() && tokens(&totals) == 0.0 {
         rows.push(Row::new("No calls were recorded in this range.", Tone::Muted));
     }
-    Pane { title, rows, footer: format!("Last {days} days · Esc closes"), error: None }
+    Pane { title, rows, footer: "↑↓ scroll   Esc back".into(), error: None }
 }
 
 fn tokens(totals: &Value) -> f64 {

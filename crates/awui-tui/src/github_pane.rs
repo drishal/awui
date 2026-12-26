@@ -2,7 +2,7 @@
 //! Shared GithubView and github_words supply server-confirmed status and wording.
 use crate::app::{App, PaneKey, WorkView};
 use crate::config::Draft;
-use crate::text::{bold, clip, span};
+use crate::text::span;
 use crate::theme::Role;
 
 #[derive(Clone, Default)]
@@ -93,37 +93,39 @@ pub fn handle(app: &mut App, key: PaneKey) {
 
 
 pub fn view(app: &App) -> WorkView {
-    let mut rows = Vec::new();
-    let Some(crate::app::WorkPane::Github(state)) = &app.work_pane else { return WorkView { title: "GitHub".into(), rows, footer: String::new() } };
+    let mut page = WorkView::new("GitHub");
+    let Some(crate::app::WorkPane::Github(state)) = &app.work_pane else { return page };
+    if !state.error.is_empty() { page.note = Some((state.error.clone(), Role::Danger)); }
+    else if !state.noticed.is_empty() { page.note = Some((state.noticed.clone(), Role::Ok)); }
     if let Some(form) = &state.form {
-        let (label, value) = match form.field { 0 => ("Title", &form.title), 1 => ("Target branch", &form.base), _ => ("Description", &form.body) };
-        rows.push(crate::view::line(&app.theme, &[bold("New pull request", Role::Accent), span(&format!("  {label}: "), Role::Muted), span(&value.text, Role::Text)]));
-        rows.push(crate::view::line(&app.theme, &[span("Enter next · Esc cancel", Role::Muted)]));
-        return WorkView { title: "GitHub".into(), rows, footer: String::new() };
+        page.title = "New pull request".into();
+        page.right = format!("{} of 3", form.field + 1);
+        for (at, (label, draft)) in [("Title", &form.title), ("Target branch", &form.base), ("Description", &form.body)].into_iter().enumerate() {
+            if at == form.field as usize { page.input(&format!("{label:<14}"), draft, "", None); } else { page.field(label, if draft.text.is_empty() { "–" } else { &draft.text }, Role::Muted); }
+        }
+        return page.keys(format!("Enter {}   Esc cancel", if form.field >= 2 { "create" } else { "next" }));
     }
     let Some(status) = &state.status else {
-        rows.push(crate::view::line(&app.theme, &[span(if state.error.is_empty() { "Reading the repository's status…" } else { &state.error }, Role::Muted)]));
-        return WorkView { title: "GitHub".into(), rows, footer: String::new() };
+        match page.note.take() { Some((note, role)) => { page.say(&note, role); } None => { page.say("Reading the repository's status…", Role::Muted); } }
+        return page.keys("r refresh   Esc back");
     };
     let github = awui_view::github::GithubView::from_responses(status, state.pr.as_ref(), &state.checks, status.remote_url.as_deref().is_some_and(|url| url.contains("github.com")));
-    rows.push(crate::view::line(&app.theme, &[span("Branch     ", Role::Muted), span(&format!("{}{}", status.branch.as_deref().unwrap_or("no branch"), status.upstream.as_ref().map(|up| format!(" → {up}")).unwrap_or_default()), Role::Text)]));
-    rows.push(crate::view::line(&app.theme, &[span("Upstream   ", Role::Muted), span(&awui_view::github_words::upstream_words(status.upstream.as_deref(), status.remote_ahead as f64), Role::Text)]));
-    rows.push(crate::view::line(&app.theme, &[span("Checks     ", Role::Muted), span(&awui_view::github_words::check_words(&state.checks), Role::Text)]));
-    if let Some(reason) = &github.refusal { rows.push(crate::view::line(&app.theme, &[span(reason, Role::Danger)])); }
+    if !state.checks.is_empty() { page.right = github.summary.clone(); }
+    page.field("Branch", &format!("{}{}", status.branch.as_deref().unwrap_or("no branch"), status.upstream.as_ref().map(|up| format!(" → {up}")).unwrap_or_default()), Role::Text);
+    page.field("Upstream", &awui_view::github_words::upstream_words(status.upstream.as_deref(), status.remote_ahead as f64), Role::Text);
+    if let Some(reason) = &github.refusal { page.say(reason, Role::Danger); }
     if let Some(pr) = &github.pr {
-        rows.push(crate::view::line(&app.theme, &[span("Pull request  ", Role::Muted), span(&pr.url, Role::Link)]));
-        rows.push(crate::view::line(&app.theme, &[span(&format!("#{} {} · {}", pr.number.map(|number| number.to_string()).unwrap_or_else(|| "?".into()), pr.title, pr.state), Role::Text)]));
+        page.head(&format!("#{} {}", pr.number.map(|number| number.to_string()).unwrap_or_else(|| "?".into()), pr.title)).right = Some((pr.state.to_string(), Role::Muted));
+        page.push(vec![crate::text::Cell { link: Some(pr.url.clone()), ..span(&pr.url, Role::Link) }]);
     }
-    rows.push(crate::view::line(&app.theme, &[span(&github.summary, Role::Muted)]));
-    if state.checks.is_empty() { rows.push(crate::view::line(&app.theme, &[span("No reported checks", Role::Muted)])); }
-    else { rows.push(crate::view::line(&app.theme, &[bold("Checks", Role::Muted)])); }
+    page.head("Checks").right = (!state.checks.is_empty()).then(|| (awui_view::github_words::check_words(&state.checks), Role::Muted));
+    if state.checks.is_empty() { page.say("No reported checks", Role::Muted); }
     for check in &state.checks {
-        let state_word = match &check.state { awui_client::GithubCheckState::Pass => "pass", awui_client::GithubCheckState::Fail => "fail", awui_client::GithubCheckState::Pending => "pending", awui_client::GithubCheckState::Skipped => "skipped", awui_client::GithubCheckState::Other(state) => state };
-        rows.push(crate::view::line(&app.theme, &[span(&check.name, Role::Text), span(state_word, if check.state == awui_client::GithubCheckState::Pass { Role::Ok } else if awui_view::github_words::check_failed(state_word) { Role::Danger } else { Role::Warn })]));
+        let word = match &check.state { awui_client::GithubCheckState::Pass => "pass", awui_client::GithubCheckState::Fail => "fail", awui_client::GithubCheckState::Pending => "pending", awui_client::GithubCheckState::Skipped => "skipped", awui_client::GithubCheckState::Other(state) => state };
+        let role = if check.state == awui_client::GithubCheckState::Pass { Role::Ok } else if awui_view::github_words::check_failed(word) { Role::Danger } else { Role::Muted };
+        page.push(vec![span(&check.name, Role::Text)]).right = Some((word.into(), role));
     }
-    if !state.noticed.is_empty() { rows.push(crate::view::line(&app.theme, &[span(&state.noticed, Role::Ok)])); }
-    if !state.error.is_empty() { rows.push(crate::view::line(&app.theme, &[span(&state.error, Role::Danger)])); }
-    WorkView { title: "GitHub".into(), rows, footer: clip("p push · n new PR · r refresh · Esc close", 110) }
+    page.keys("p push   n new pull request   r refresh   Esc back")
 }
 
 pub fn tick(app: &mut App) -> bool {

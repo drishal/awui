@@ -37,9 +37,9 @@ pub fn handle(state: WorkPaneState, app: &mut App, key: PaneKey) -> Option<WorkP
 pub fn view(state: &WorkPaneState, app: &App) -> WorkView {
     match state {
         WorkPaneState::Info(inner) => info::view(inner, app),
-        WorkPaneState::Active(inner) => active::view(inner, app),
+        WorkPaneState::Active(inner) => active::view(inner),
         WorkPaneState::Terminal(inner) => terminal::view(inner, app),
-        WorkPaneState::Files(inner) => files::view(inner, app),
+        WorkPaneState::Files(inner) => files::view(inner),
     }
 }
 

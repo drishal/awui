@@ -5,11 +5,10 @@
 use crate::actions::{Command, Outcome};
 use crate::app::App;
 use crate::conversation_ops;
-use crate::input::KeyBinding;
+use crate::input::{Action, KeyBinding};
 use crate::picker::PickerKind;
 use crate::request_pane;
 use awui_view::palette::{PaletteItem, rank_items};
-use std::ops::Range;
 
 pub const UNAVAILABLE: &str = "That command needs a surface this Rust client does not have yet. See docs/terminal.md.";
 
@@ -23,6 +22,8 @@ pub enum PaletteAction {
     WorkPane(crate::app::WorkPaneKind),
     /// A server-backed command this module and a key both route.
     Run(Command),
+    /// A shared key's own action, for the commands that are a place to go rather than a setting.
+    Press(Action),
     /// The two-step searches: open the query sheet, run its text, then open a hit.
     SearchChats, SearchNow, OpenFound { harness: String, workspace: String, session: String, live: Option<String> },
     /// The prompt editor: the palette is the text field, `SubmitEdit` replaces the message.
@@ -48,59 +49,74 @@ pub struct Palette {
     pub selected: usize,
     /// A content surface closes on Enter instead of running the selected row.
     pub content: bool,
+    /// The history's reach; every other list has one scope.
+    pub scope: Option<Scope>,
     entries: Vec<Entry>,
     matches: Vec<Entry>,
     retain: bool,
     limit: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scope { pub all: bool }
+
 impl Palette {
     pub fn new(title: &str, entries: Vec<Entry>) -> Self {
         let matches = rank(&entries, "", 60);
-        Self { title: title.into(), query: String::new(), selected: 0, content: false, entries, matches, retain: false, limit: 60 }
+        Self { title: title.into(), query: String::new(), selected: 0, content: false, scope: None, entries, matches, retain: false, limit: 60 }
     }
     /// A sheet whose rows do not filter: the query is the text being typed (a search, or the prompt
     /// an edit replaces), so the one row under it must stay reachable through every keystroke.
     pub fn querying(title: &str, query: &str, entries: Vec<Entry>) -> Self {
-        Self { title: title.into(), query: query.into(), selected: 0, content: false, matches: entries.clone(), entries, retain: true, limit: 400 }
+        Self { title: title.into(), query: query.into(), selected: 0, content: false, scope: None, matches: entries.clone(), entries, retain: true, limit: 400 }
     }
     /// Read-only server content: searchable, one row per line, Enter closes.
     pub fn content(title: &str, entries: Vec<Entry>) -> Self {
-        Self { title: title.into(), query: String::new(), selected: 0, content: true, matches: rank(&entries, "", 400), entries, retain: false, limit: 400 }
+        Self { title: title.into(), query: String::new(), selected: 0, content: true, scope: None, matches: rank(&entries, "", 400), entries, retain: false, limit: 400 }
     }
     pub fn selected(&self) -> Option<&Entry> { self.matches.get(self.selected) }
     pub fn matches(&self) -> &[Entry] { &self.matches }
+    pub fn total(&self) -> usize { self.entries.len() }
     pub fn insert(&mut self, character: char) { self.query.push(character); self.refine(); }
     pub fn backspace(&mut self) { self.query.pop(); self.refine(); }
     pub fn paste(&mut self, text: &str) { self.query.push_str(text); self.refine(); }
     fn refine(&mut self) {
+        let kept = self.selected().map(|entry| entry.item.id.clone()).filter(|_| !self.query.is_empty());
         self.matches = if self.retain { self.entries.clone() } else { rank(&self.entries, &self.query, self.limit) };
-        self.selected = 0;
+        // The best match leads, but a row the arrows already chose stays chosen while it still matches.
+        self.selected = kept.filter(|_| self.selected > 0).and_then(|id| self.matches.iter().position(|entry| entry.item.id == id)).unwrap_or(0);
     }
     pub fn previous(&mut self) { self.selected = self.selected.saturating_sub(1); }
     pub fn next(&mut self) { self.selected = (self.selected + 1).min(self.matches.len().saturating_sub(1)); }
-    pub fn page(&self, height: usize) -> (Range<usize>, usize) {
-        let height = height.max(1);
-        let start = self.selected.saturating_sub(height.saturating_sub(1));
-        (start..(start + height).min(self.matches.len()), start)
-    }
 }
 
 fn rank(entries: &[Entry], query: &str, limit: usize) -> Vec<Entry> {
     let items = entries.iter().map(|entry| entry.item.clone()).collect::<Vec<_>>();
-    rank_items(&items, query, limit).iter().filter_map(|item| entries.iter().find(|entry| entry.item.id == item.id).cloned()).collect()
+    let at = entries.iter().enumerate().map(|(index, entry)| (entry.item.id.as_str(), index)).collect::<std::collections::HashMap<_, _>>();
+    rank_items(&items, query, limit).iter().filter_map(|item| at.get(item.id.as_str()).map(|index| entries[*index].clone())).collect()
 }
 
-/// The same LEADER_KEYS labels as `src/atui/keys.ts`; every key invokes the same table lookup.
-pub const LEADER_KEYS: &[(&str, &str)] = &[
-    ("b", "side panel"), ("s", "browse sessions"), ("r", "+history"), ("i", "info tab"),
-    ("n", "new chat"), ("a", "new tab"), ("]", "next tab"), ("[", "previous tab"), ("w", "close tab"),
-    ("m", "+model"), ("o", "reasoning"), ("t", "+thinking"), ("h", "hand off"), ("H", "GitHub"), ("c", "compact context"),
-    ("z", "restore undone files"), ("d", "review changes"), ("j", "delegated work"), ("k", "agents dashboard"),
-    ("T", "team: bots, threads"), ("p", "active work panel"), ("u", "git panel"), ("x", "run a command"),
-    ("f", "compact or full"), ("e", "show all work"), ("v", "keybinds"), ("g", "glass mode"),
-    ("l", "chat width"), ("q", "quit atui"),
+/// Every C-x key, by the group the which-key sheet draws it in.
+pub const LEADER_GROUPS: &[&str] = &["Chat", "Go", "View", "Project"];
+pub const LEADER_KEYS: &[(&str, &str, &str)] = &[
+    ("Chat", "n", "New chat"), ("Chat", "m", "Model"), ("Chat", "a", "New tab"), ("Chat", "t", "Effort"),
+    ("Chat", "h", "Hand off"), ("Chat", "c", "Compact"), ("Chat", "w", "Close tab"), ("Chat", "!", "Deny note"),
+    ("Go", "b", "Sidebar"), ("Go", "s", "Sessions"), ("Go", "r", "History"), ("Go", "R", "Read turns"),
+    ("Go", "[", "Prev tab"), ("Go", "]", "Next tab"), ("Go", "P", "Prev tab"), ("Go", "N", "Next tab"),
+    ("View", "o", "Reasoning"), ("View", "e", "Work"), ("View", "l", "Chat width"), ("View", "v", "Key style"),
+    ("View", "D", "Requests"), ("View", "i", "Info"), ("View", "?", "Help"), ("View", "q", "Quit"),
+    ("Project", "d", "Review"), ("Project", "u", "Git"), ("Project", "H", "GitHub"), ("Project", "x", "Terminal"),
+    ("Project", "p", "Active work"), ("Project", "j", "Delegated"), ("Project", "T", "Team"), ("Project", "k", "Board"),
+    ("Project", "z", "Put back"), ("Project", "M", "Permissions"),
 ];
+/// Space's own keys. The rest of C-x is behind `SPC ;`, and Vim's motions keep their meaning after Space.
+pub const SPACE_KEYS: &[(&str, &str)] = &[
+    ("b", "Sidebar"), ("s", "Sessions"), ("r", "History"), ("n", "New chat"), ("m", "Model"), ("t", "Effort"), ("M", "Permissions"), ("R", "Read turns"),
+    ("d", "Review"), ("u", "Git"), ("H", "GitHub"), ("x", "Terminal"), ("T", "Team"), ("p", "Active work"), ("D", "Requests"), ("w", "Close tab"),
+    ("v", "Emacs keys"), ("c", "Compact"), ("e", "Work"), ("f", "Info"),
+];
+/// The leader keys Space takes; a few work without being drawn.
+pub const SPACE_LEADERS: &str = "bsrnwmtHcdTpuxfeNPRDM!v";
 
 pub fn leader_action(key: char) -> PaletteAction {
     match key {
@@ -125,32 +141,49 @@ pub fn leader_action(key: char) -> PaletteAction {
         'v' => PaletteAction::ToggleStyle, 'g' => PaletteAction::Unavailable(UNAVAILABLE), 'l' => PaletteAction::CycleWidth,
         'N' => PaletteAction::StepTab(1), 'P' => PaletteAction::StepTab(-1),
         'q' => PaletteAction::Quit,
-        _ => PaletteAction::Unavailable("That Ctrl+X key is undefined"),
+        'R' => PaletteAction::Press(Action::FocusTurns), 'D' => PaletteAction::Press(Action::FocusRequest), '!' => PaletteAction::Press(Action::DenyNote), '?' => PaletteAction::Press(Action::Help),
+        'M' => PaletteAction::Picker(PickerKind::Permission),
+        _ => PaletteAction::Unavailable("That C-x key does nothing. C-x lists the keys."),
     }
 }
 
 pub fn leader_bindings() -> Vec<KeyBinding> {
-    LEADER_KEYS.iter().map(|(key, label)| {
+    LEADER_KEYS.iter().map(|(_, key, label)| {
         let character = key.chars().next().unwrap_or('?');
-        KeyBinding { key, help: label.trim_start_matches('+'), action: crate::input::Action::Leader(character) }
+        KeyBinding { key, help: label, action: Action::Leader(character) }
     }).collect()
 }
 
 fn group(id: &str) -> &'static str {
     match id {
-        "dictate" | "read-aloud" | "new" | "new-tab" | "next-tab" | "prev-tab" | "close-tab" | "history" | "find" | "queue" | "timing" | "copy-answer" | "copy-turn" | "sessions" | "retry" | "edit" | "undo" | "fork" | "branches" | "put-back" | "quote" | "search-chats" => "Chats",
+        "dictate" | "read-aloud" | "new" | "new-tab" | "next-tab" | "prev-tab" | "close-tab" | "history" | "find" | "queue" | "timing" | "copy-answer" | "copy-turn" | "open-page" | "sessions" | "retry" | "edit" | "undo" | "fork" | "branches" | "put-back" | "quote" | "search-chats" => "Chats",
         "stop" | "review" | "board" | "rooms" | "team" | "delegated" | "active-work" | "run" | "compact" | "model" | "thinking" | "permission" | "refresh-models" | "handoff" | "harness" | "presets" => "Agent",
         "sidebar" | "panel" | "work" | "thoughts" | "keybinds" | "glass" | "icons" => "View",
         "git" | "github" | "usage" | "compare" | "race" | "open-file" | "refresh" => "Project",
+        "turns" | "requests" | "motion" | "help" => "View",
         _ if id.starts_with("width:") => "View",
+        _ if id.starts_with("model:") => "Model",
+        _ if id.starts_with("thinking:") => "Effort",
+        _ if id.starts_with("harness:") => "New chat with",
         _ => "More",
     }
 }
 
+/// A hint is `keys then search words`: the keys are drawn at the row's edge, the rest only helps to find it.
+fn key_hint(hint: &str) -> (String, String) {
+    let words = hint.split_whitespace().collect::<Vec<_>>();
+    let mut end = 0;
+    while let Some(word) = words.get(end) {
+        if word.starts_with("C-") || word.starts_with("M-") || matches!(*word, "Esc" | "/") || end > 0 && words[end - 1] == "C-x" && word.chars().count() == 1 { end += 1; } else { break; }
+    }
+    (words[..end].join(" ").replace(" / ", "  "), words[end..].join(" "))
+}
+
 fn command(items: &mut Vec<Entry>, id: &str, label: &str, hint: &str, action: PaletteAction, disabled: Option<String>) {
     let section = group(id).into();
-    let search_only = (disabled.is_some() || matches!(action, PaletteAction::Unavailable(_)) || matches!(id, "prev-tab" | "quit" | "tab-move-left" | "tab-move-right")).then_some(true);
-    items.push(Entry { item: PaletteItem { id: id.into(), section, label: label.into(), hint: (!hint.is_empty()).then(|| hint.into()), search_only, ..Default::default() }, action, disabled });
+    let search_only = (disabled.is_some() || matches!(action, PaletteAction::Unavailable(_) | PaletteAction::PickModel(_) | PaletteAction::PickThinking(_)) || matches!(id, "prev-tab" | "quit" | "tab-move-left" | "tab-move-right")).then_some(true);
+    let (keys, words) = key_hint(hint);
+    items.push(Entry { item: PaletteItem { id: id.into(), section, label: label.into(), hint: (!keys.is_empty()).then_some(keys), keywords: (!words.is_empty()).then_some(words), search_only }, action, disabled });
 }
 
 fn unsupported(items: &mut Vec<Entry>, id: &str, label: &str, hint: &str, available: bool) {
@@ -172,7 +205,7 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     let caps = |key: &str| chat.and_then(|chat| chat.get("capabilities")).and_then(|caps| caps.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(false);
     command(&mut items, "new", "New chat", "C-x n", PaletteAction::New, None);
     command(&mut items, "new-tab", "New chat in a new tab", "C-x a", PaletteAction::NewTab, None);
-    command(&mut items, "dictate", "Dictate", "alt+d", PaletteAction::Dictate, crate::voice::availability(app));
+    command(&mut items, "dictate", "Dictate", "M-d", PaletteAction::Dictate, crate::voice::availability(app));
     // Offered only when the server can speak (bootstrap's voiceSpeak and the chat.write grant).
     if crate::voice::speaks(app) {
         let label = if app.voice.reading.is_some() { "Stop reading" } else { "Read the last reply aloud" };
@@ -204,14 +237,15 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     command(&mut items, "delegated", "Delegated work: workers, runs and jobs", "C-x j cancel", PaletteAction::Delegated, (!has_chat).then(|| "Open a chat first".into()));
     command(&mut items, "active-work", "Active work", "C-x p", PaletteAction::WorkPane(crate::app::WorkPaneKind::Active), (!has_chat).then(|| "Open a chat first".into()));
     if has_chat { command(&mut items, "git", "Git", "C-x u", PaletteAction::WorkPane(crate::app::WorkPaneKind::Git), None); }
-    command(&mut items, "github", "GitHub", "C-x H · pull request and checks", PaletteAction::WorkPane(crate::app::WorkPaneKind::Github), None);
-    unsupported(&mut items, "run", "Run a command from the answer…", "C-x x", has_chat);
+    command(&mut items, "github", "GitHub", "C-x H pull request checks", PaletteAction::WorkPane(crate::app::WorkPaneKind::Github), None);
+    unsupported(&mut items, "run", "Run a command from the answer…", "", has_chat);
     unsupported(&mut items, "quote", "Quote the selection into the message", "M-q", has_chat);
     if app.undo_receipt.is_some() { command(&mut items, "put-back", "Put the undone files back", "C-x z", PaletteAction::PutBack, None); }
     if conversation_ops::last_done(app).is_some() {
         run_row(&mut items, app, Command::CopyAnswer, "clipboard");
         run_row(&mut items, app, Command::CopyTurn, "markdown clipboard");
     }
+    if page(app).is_some() { command(&mut items, "open-page", "Open the rendered page in the browser", "html preview", PaletteAction::Press(Action::TurnKey('o')), None); }
     if let Some(done) = conversation_ops::last_done(app) {
         run_row(&mut items, app, Command::Timing { through: done.through as u64 }, "waterfall slow speed duration steps calls");
     }
@@ -233,7 +267,7 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     command(&mut items, "panel", "Show info: context, usage, git, limits", "C-x i", PaletteAction::WorkPane(crate::app::WorkPaneKind::Info), None);
     command(&mut items, "work", if app.work_expanded { "Fold the work" } else { "Show the work of every turn" }, "C-x e", PaletteAction::ToggleWork, None);
     if has_chat { command(&mut items, "thoughts", if app.thoughts_open { "Fold all reasoning" } else { "Show all reasoning" }, "C-t / C-x o", PaletteAction::ToggleThoughts, None); }
-    command(&mut items, "keybinds", if app.vim.style == crate::vim::KeybindStyle::Vim { "Vim keybinds: NORMAL keys, Space actions" } else { "Emacs keybinds: C-x actions" }, "emacs vim keys mode style C-x v", PaletteAction::ToggleStyle, None);
+    command(&mut items, "keybinds", if app.vim.style == crate::vim::KeybindStyle::Vim { "Vim keybinds: NORMAL keys, Space actions" } else { "Emacs keybinds: C-x actions" }, "C-x v emacs vim keys mode style", PaletteAction::ToggleStyle, None);
     unsupported(&mut items, "glass", "Glass on: see the terminal through", "C-x g", true);
     command(&mut items, "icons", if app.icons == crate::icons::Set::Unicode { "Icons: Nerd Font glyphs (needs a Nerd Font)" } else { "Icons: plain Unicode (works in any font)" }, "toggle nerd glyph unicode pencil", PaletteAction::ToggleIcons, None);
     unsupported(&mut items, "presets", "Presets: start a chat with a saved agent setup…", "preset role agent profile bundle model thinking harness save", true);
@@ -242,10 +276,10 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     }
     if has_chat && caps("supportsCompact") { command(&mut items, "compact", "Compact context", "C-x c", PaletteAction::Compact, working.then(|| "Wait until the agent is idle".into())); }
     if has_chat {
-        command(&mut items, "model", "Choose model…", "m", PaletteAction::Picker(PickerKind::Model), None);
+        command(&mut items, "model", "Choose model…", "C-x m", PaletteAction::Picker(PickerKind::Model), None);
         if let Some(config) = app.chat_config() {
-            if !config.thinking_levels.is_empty() { command(&mut items, "thinking", "Choose thinking level…", "e", PaletteAction::Picker(PickerKind::Effort), None); }
-            if !config.permission_modes.is_empty() { command(&mut items, "permission", "Choose permission mode…", "approvals ask auto accept edits", PaletteAction::Picker(PickerKind::Permission), None); }
+            if !config.thinking_levels.is_empty() { command(&mut items, "thinking", "Choose thinking level…", "C-x t effort", PaletteAction::Picker(PickerKind::Effort), None); }
+            if !config.permission_modes.is_empty() { command(&mut items, "permission", "Choose permission mode…", "C-x M approvals ask auto accept edits", PaletteAction::Picker(PickerKind::Permission), None); }
         }
     }
     unsupported(&mut items, "queue", "Edit queued messages…", "steering follow-up pending waiting", has_chat);
@@ -255,19 +289,20 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
         let harnesses = app.boot.as_ref().map(|boot| boot.harnesses.clone()).unwrap_or_default();
         crate::handoff::availability(chat, &app.composer.draft.text, &harnesses)
     };
-    command(&mut items, "handoff", "Hand off to…", "C-x h · another harness", PaletteAction::Handoff, handoff_reason);
+    command(&mut items, "handoff", "Hand off to…", "C-x h another harness", PaletteAction::Handoff, handoff_reason);
     if let Some(boot) = &app.boot {
         for harness in boot.harnesses.iter().filter(|harness| harness.available) {
             command(&mut items, &format!("harness:{}", harness.id), &format!("Harness: {}", harness.display_name), "new chat", PaletteAction::PickHarness(harness.id.clone()), None);
         }
     }
+    command(&mut items, "turns", "Read and act on turns", "C-x R select copy retry fork", PaletteAction::Press(Action::FocusTurns), (!has_chat).then(|| "Open a chat first".into()));
+    command(&mut items, "requests", "Go to the waiting request", "C-x D approval question answer", PaletteAction::Press(Action::FocusRequest), None);
+    command(&mut items, "motion", if app.reduced_motion { "Motion: let the activity mark move" } else { "Motion: keep the activity mark still" }, "reduced animation blink", PaletteAction::Press(Action::ToggleMotion), None);
+    command(&mut items, "help", "Every key", "C-x ? help keyboard shortcuts", PaletteAction::Press(Action::Help), None);
     command(&mut items, "quit", "Quit atui", "C-x q", PaletteAction::Quit, None);
-    for (at, session) in app.overview.sessions.iter().enumerate() {
-        let workspace = app.overview.workspaces.iter().find(|workspace| Some(&workspace.id) == session.workspace_id.as_ref()).map(|workspace| workspace.name.clone()).unwrap_or_default();
-        let id = format!("session:{at}:{}", session.id);
-        let item = PaletteItem { id: id.clone(), section: "Sessions".into(), label: session.title.clone(), hint: Some(workspace), keywords: Some(session.harness_id.clone()), search_only: (at >= 8).then_some(true) };
-        let action = if let Some(index) = app.tabs.tabs.iter().position(|tab| tab.session_id.as_deref() == Some(session.id.as_str()) || (session.live_chat_id.is_some() && tab.chat_id == session.live_chat_id)) { PaletteAction::SwitchTab(index) } else { PaletteAction::OpenSession(session.id.clone()) };
-        items.push(Entry { item, action, disabled: None });
+    for (at, mut entry) in sessions(app).into_iter().enumerate() {
+        entry.item.search_only = (at >= 8).then_some(true);
+        items.push(entry);
     }
     if let Some(config) = app.chat_config() {
         for model in config.models {
@@ -280,7 +315,7 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     for (id, from, to) in [("tab-move-left", "Move tab left", -1), ("tab-move-right", "Move tab right", 1)] {
         if app.tabs.tabs.len() >= 2 { command(&mut items, id, from, "reorder", PaletteAction::MoveTab(to), None); }
     }
-    let place = |section: &str| ["Chats", "Tabs", "Agent", "View", "Project", "More"].iter().position(|known| known == &section).map_or(6, |at| at);
+    let place = |section: &str| ["Chats", "Tabs", "Agent", "Project", "View", "New chat with", "Sessions", "Model", "Effort", "More"].iter().position(|known| known == &section).unwrap_or(10);
     let mut entries = items.into_iter().enumerate().collect::<Vec<_>>();
     entries.sort_by_key(|(index, entry)| (place(&entry.item.section), *index));
     entries.into_iter().map(|(_, entry)| entry).collect()
@@ -288,13 +323,117 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
 
 pub fn open(app: &mut App) { app.palette = Some(Palette::new("Commands", catalogue(app))); app.picker = None; app.show_help = false; app.leader = false; }
 
-/// Ctrl+R shares the palette's real session entries and actions, only its title and initial group differ.
-pub fn open_history(app: &mut App) {
-    let entries = catalogue(app).into_iter().filter(|entry| entry.item.id.starts_with("session:")).collect();
-    app.palette = Some(Palette::new("History · sessions newest first", entries));
+/// Every listed session, newest first, with its project, harness and age as the row's right-hand fact.
+fn sessions(app: &App) -> Vec<Entry> {
+    let now = crate::app::now_ms();
+    let names = app.overview.workspaces.iter().map(|workspace| (workspace.id.as_str(), (workspace.name.as_str(), workspace.path.as_str()))).collect::<std::collections::HashMap<_, _>>();
+    let mut listed = app.overview.sessions.iter().enumerate().map(|(at, session)| (session.updated_at.as_deref().map(crate::sidebar_nav::parse_iso).unwrap_or(0), at, session)).collect::<Vec<_>>();
+    listed.sort_by_key(|(updated, at, _)| (std::cmp::Reverse(*updated), *at));
+    listed.into_iter().map(|(updated, at, session)| {
+        let (project, path) = session.workspace_id.as_deref().and_then(|id| names.get(id)).copied().unwrap_or_default();
+        let harness = app.harness_name(&session.harness_id);
+        let age = if updated > 0 { crate::sidebar_nav::age(session.updated_at.as_deref(), now) } else { String::new() };
+        let facts = [project, harness.as_str(), age.as_str()].into_iter().filter(|fact| !fact.is_empty()).collect::<Vec<_>>().join(" · ");
+        let open = app.tabs.tabs.iter().position(|tab| tab.session_id.as_deref() == Some(session.id.as_str()) || (session.live_chat_id.is_some() && tab.chat_id == session.live_chat_id));
+        Entry {
+            item: PaletteItem { id: format!("session:{at}:{}", session.id), section: "Sessions".into(), label: session.title.clone(), hint: Some(facts), keywords: Some(format!("{} {path}", session.harness_id)), search_only: None },
+            action: open.map_or_else(|| PaletteAction::OpenSession(session.id.clone()), PaletteAction::SwitchTab), disabled: None,
+        }
+    }).collect()
+}
+
+/// Every session in one list, unlike the command palette's eight; Tab narrows it to this project.
+pub fn open_history(app: &mut App) { history(app, true, ""); }
+
+fn history(app: &mut App, all: bool, query: &str) {
+    let here = conversation_ops::workspace_id(app).or_else(|| app.workspace_id.clone());
+    let mut entries = sessions(app);
+    let title = if all { "History · newest first".to_owned() } else {
+        let name = app.overview.workspaces.iter().find(|workspace| Some(&workspace.id) == here.as_ref()).map(|workspace| workspace.name.clone()).unwrap_or_else(|| "this project".into());
+        let inside = app.overview.sessions.iter().filter(|session| session.workspace_id == here).map(|session| session.id.as_str()).collect::<std::collections::HashSet<_>>();
+        entries.retain(|entry| entry.item.id.splitn(3, ':').nth(2).is_some_and(|id| inside.contains(id)));
+        format!("History · {name}")
+    };
+    let mut palette = Palette::new(&title, Vec::new());
+    palette.limit = usize::MAX;
+    palette.entries = entries;
+    palette.scope = Some(Scope { all });
+    palette.query = query.into();
+    palette.refine();
+    app.palette = Some(palette);
     app.picker = None;
     app.show_help = false;
     app.leader = false;
+}
+
+/// Tab in the history: every project, or only the one this chat works in.
+pub fn next_scope(app: &mut App) {
+    let Some((all, query)) = app.palette.as_ref().and_then(|palette| palette.scope.as_ref().map(|scope| (scope.all, palette.query.clone()))) else { return };
+    history(app, !all, &query);
+}
+
+/// Alt+Enter: the chosen session beside this one. Anything else runs as Enter would.
+pub fn accept_in_tab(app: &mut App) {
+    match app.palette.as_ref().and_then(|palette| palette.selected()).map(|entry| entry.action.clone()) {
+        Some(PaletteAction::OpenSession(id)) => { app.palette = None; app.open_session_by_id(&id, true); }
+        _ => accept(app),
+    }
+}
+
+/// The keys that work on the selected turn, in the order they are drawn.
+pub fn turn_keys(app: &App) -> Vec<(char, &'static str)> {
+    let Some(turn) = app.folded.as_ref().and_then(|folded| folded.turns.get(app.selected_turn)) else { return Vec::new() };
+    let through = conversation_ops::last_prompt(app).map(|prompt| prompt.through);
+    let can = |command: Command| command.availability(app).is_none();
+    [('y', "copy", !turn.answer.is_empty()), ('f', "files", !turn.files.is_empty()), ('o', "open page", !turn.pages.is_empty()), ('r', "retry", through.is_some_and(|through| can(Command::Retry { through }))),
+     ('b', "fork", through.is_some_and(|through| can(Command::Fork { through }))), ('u', "undo", through.is_some() && !turn.files.is_empty())].into_iter().filter(|(_, _, shown)| *shown).map(|(key, words, _)| (key, words)).collect()
+}
+
+/// One key on the selected turn. The commands read the same selection, so a key and its palette row agree.
+pub fn turn_key(app: &mut App, key: char) {
+    if key == 'f' {
+        let Some(id) = app.folded.as_ref().and_then(|folded| folded.turns.get(app.selected_turn)).filter(|turn| !turn.files.is_empty()).map(|turn| format!("files:{}", turn.id)) else { app.notice = "This turn changed no files.".into(); return };
+        app.toggle_id(&id);
+        return;
+    }
+    if key == 'o' { open_page(app); return; }
+    if key == '\n' {
+        let wanted = ["copy-answer", "open-page", "copy-turn", "retry", "edit", "fork", "undo", "timing", "read-aloud", "review"];
+        let entries = catalogue(app).into_iter().filter(|entry| wanted.contains(&entry.item.id.as_str())).map(|mut entry| { entry.item.search_only = None; entry.item.section.clear(); entry }).collect();
+        app.palette = Some(Palette::new(&format!("Turn {}", app.selected_turn + 1), entries));
+        return;
+    }
+    let through = conversation_ops::last_prompt(app).map(|prompt| prompt.through);
+    let command = match (key, through) {
+        ('y', _) => Command::CopyAnswer,
+        ('r', Some(through)) => Command::Retry { through },
+        ('b', Some(through)) => Command::Fork { through },
+        ('u', Some(through)) => { crate::undo::open(app, through); return; }
+        _ => { app.notice = "This turn has no prompt to act on.".into(); return; }
+    };
+    if let Some(reason) = command.availability(app) { app.notice = reason; return; }
+    run(app, command);
+}
+
+/// The page the selected turn rendered, else the chat's newest one.
+fn page(app: &App) -> Option<&awui_view::turns::HtmlRenderRef> {
+    let turns = &app.folded.as_ref()?.turns;
+    if app.focus == crate::input::Focus::Turns { return turns.get(app.selected_turn)?.pages.last(); }
+    turns.iter().rev().find_map(|turn| turn.pages.last())
+}
+
+/// Open a rendered page live in the browser, in this client's colours.
+fn open_page(app: &mut App) {
+    let (Some(page), Some(session)) = (page(app), app.session.as_ref()) else { app.notice = "This turn rendered no page.".into(); return };
+    let paper = app.theme.paper();
+    let url = awui_view::rendered_page::live_url(&app.base, &awui_client::endpoints::chat_page_path(&session.chat_id, &page.id), paper.appearance, &paper.variables);
+    let title = awui_view::rendered_page::page_title(&page.title);
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let quiet = std::process::Stdio::null;
+    app.notice = match std::process::Command::new(opener).arg(&url).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn() {
+        Ok(mut child) => { std::thread::spawn(move || child.wait()); format!("Opened “{title}” in the browser.") }
+        Err(error) => format!("Could not run {opener}: {error}"),
+    };
 }
 
 pub fn accept(app: &mut App) {
@@ -497,6 +636,7 @@ pub fn execute(app: &mut App, action: PaletteAction) {
         PaletteAction::ToggleStyle => app.toggle_style(),
         PaletteAction::Quit => app.quit = true,
         PaletteAction::Run(command) => run(app, command),
+        PaletteAction::Press(action) => app.action(action, app.viewport.1 as usize),
         PaletteAction::SearchChats => open_search(app),
         PaletteAction::SearchNow => open_search(app),
         PaletteAction::SubmitEdit { through } => open_edit(app, through),
@@ -549,7 +689,6 @@ mod tests {
         let app = crate::app::App::recorded(serde_json::json!({}));
         assert!(catalogue(&app).iter().any(|entry| entry.item.id == "github" && entry.action == PaletteAction::WorkPane(crate::app::WorkPaneKind::Github)));
         assert_eq!(leader_action('H'), PaletteAction::WorkPane(crate::app::WorkPaneKind::Github));
-        assert_eq!(crate::input::display_key("H"), "C-x H");
         assert!(!crate::input::bindings().iter().any(|binding| binding.key == "H" && binding.action != crate::input::Action::Leader('H')));
     }
 

@@ -68,7 +68,6 @@ fn picker_shortcuts_and_permission_backtab_choose_real_modes() {
 }
 
 #[test]
-#[test]
 fn usage_limit_choices_post_the_fallback_route_and_expire_wait() {
     let mut app = App::recorded_snapshot(json!({"status":"idle","items":[
         {"kind":"user","id":"u1","text":"go"},
@@ -92,13 +91,14 @@ fn usage_limit_choices_post_the_fallback_route_and_expire_wait() {
     assert_eq!(write.lock().expect("requests").len(), count, "a cleared notice is ordinary, not another fallback POST");
 }
 
+#[test]
 fn denial_sends_confirmed_false_and_never_a_question_value() {
     let mut app = App::recorded_snapshot(serde_json::from_str(include_str!("../../../tests/fixtures/chats/ask.json")).expect("ask fixture"));
     app.focus = Focus::Composer;
     let (write, base) = mutation_transport(false);
     app.set_recorded_transport(&base);
     let mut ui = mount(app, 120, 34);
-    ui.show("Request");
+    ui.show("Approval");
     ui.press(KeyCode::Char('2'));
     let text = write.lock().expect("requests").join("\n");
     assert!(text.contains("answer"), "{text}");
@@ -113,7 +113,7 @@ fn a_question_enter_uses_the_second_choice() {
     let (write, base) = mutation_transport(false);
     app.set_recorded_transport(&base);
     let mut ui = mount(app, 140, 40);
-    ui.show("Request");
+    ui.show("Only text size shared");
     ui.press(KeyCode::Down);
     assert_eq!(ui.app.request_selection, 1);
     ui.enter();
@@ -127,8 +127,8 @@ fn reasoning_icons_rename_and_failed_call_commands_act() {
     let mut app = awui_tui::shot::app(Scene::Showcase, false).expect("showcase");
     app.session.as_mut().unwrap().value["capabilities"]["supportsRename"] = json!(true);
     let mut ui = mount(app, 150, 44);
-    ui.leader('o'); assert!(!ui.app.thoughts_open);
-    ui.ctrl('t'); assert!(ui.app.thoughts_open);
+    ui.leader('o'); assert!(ui.app.thoughts_open);
+    ui.ctrl('t'); assert!(!ui.app.thoughts_open);
     ui.palette("toggle nerd");
     for _ in 0..20 {
         if ui.app.palette.as_ref().and_then(|palette| palette.selected()).is_some_and(|entry| entry.item.id == "icons") { break; }

@@ -358,7 +358,7 @@ pub struct SettingsValues {
 }
 
 fn default_true() -> bool { true }
-fn default_tui_icons() -> String { "nerd".into() }
+fn default_tui_icons() -> String { "unicode".into() }
 
 /// `GET /api/settings` and a successful `PUT` share this complete document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -528,7 +528,7 @@ mod tests {
         assert_eq!(settings.values.port, 4800);
         assert_eq!(settings.values.host, ListenHost::Everywhere);
         assert_eq!(settings.values.normalizer_backend, NormalizerBackend::WorkersAiClefFlash);
-        assert_eq!(settings.values.tui_icons, "nerd");
+        assert_eq!(settings.values.tui_icons, "unicode");
         assert_eq!(settings.values.followup_mode, Some(FollowupMode::Queue));
         assert_eq!(settings.restart_pending[1], RestartSetting::Other("futureRestart".into()));
         assert_eq!(settings.extra["futureServer"], json!({"kept":true}));

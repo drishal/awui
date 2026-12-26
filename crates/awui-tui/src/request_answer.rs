@@ -4,12 +4,11 @@
 //! shared `native_form_data` reads it, so editing or selecting cannot move text to another control.
 use crate::app::{App, PaneKey, WorkView};
 use crate::config::Draft;
-use crate::text::{bold, span};
-use crate::theme::{Role, Theme};
+use crate::text::span;
+use crate::theme::Role;
 use awui_view::interaction_form::{native_form_data, parse_native_form, FormControl, NativeForm};
 use awui_view::model::{Request, RequestKind};
 use awui_view::session::Answer;
-use ratatui::text::Line;
 use serde_json::Value;
 
 pub struct State {
@@ -446,6 +445,8 @@ pub fn handle(mut state: State, app: &mut App, key: PaneKey) -> Option<State> {
         return (!matches!(key, PaneKey::Close)).then_some(state);
     }
     match key {
+        // A row is numbered by its control, a thousand apart, then by its option.
+        PaneKey::Pick(at) => { state.selected = at / 1_000; state.cursor = at % 1_000; Some(state) }
         PaneKey::Close | PaneKey::Character('q')
             if state.editing_control() && state.selected == state.form.controls.len() =>
         {
@@ -470,8 +471,8 @@ pub fn handle(mut state: State, app: &mut App, key: PaneKey) -> Option<State> {
                 }
             }
         }
-        PaneKey::Character('\n') if matches!(state.kind, RequestKind::Editor) && !state.denial => {
-            state.text.insert('\n');
+        PaneKey::Newline => {
+            if matches!(state.kind, RequestKind::Editor) && !state.denial { state.text.insert('\n'); }
             Some(state)
         }
         PaneKey::Character(ch) => {
@@ -510,184 +511,54 @@ pub fn handle(mut state: State, app: &mut App, key: PaneKey) -> Option<State> {
     }
 }
 
-fn line(text: &str, role: Role, theme: &Theme) -> Line<'static> {
-    crate::view::line(theme, &[span(text, role)])
-}
-
-pub fn view(state: &State, app: &App) -> WorkView {
-    let theme = &app.theme;
-    let mut rows = vec![
-        line(&state.subject, Role::SurfaceMuted, theme),
-        crate::view::line(theme, &[]),
-    ];
+pub fn view(state: &State) -> WorkView {
+    let mut page = WorkView::new(state.title.clone());
+    if !state.subject.is_empty() { page.say(&state.subject, Role::SurfaceMuted); page.blank(); }
     if !state.form_state() {
-        let prefix = if state.denial {
-            "Reason for denial (optional): "
-        } else {
-            "> "
-        };
-        if state.secret() {
-            // The mask is recomputed from the whole draft; neither original nor previously typed
-            // plaintext is ever styled or retained in the WorkView, including between redraws.
-            rows.push(crate::view::line(
-                theme,
-                &[
-                    span(prefix, Role::Muted),
-                    span(&"*".repeat(state.text.text.chars().count()), Role::Text),
-                ],
-            ));
-        } else {
-            let shown = if state.text.text.is_empty() {
-                state.placeholder.as_str()
-            } else {
-                state.text.text.as_str()
-            };
-            for (at, text) in shown.split('\n').enumerate() {
-                rows.push(crate::view::line(
-                    theme,
-                    &[
-                        span(if at == 0 { prefix } else { "  " }, Role::Muted),
-                        span(text, Role::Text),
-                    ],
-                ));
-            }
-        }
-    } else {
-        for intro in &state.form.intro {
-            rows.push(line(intro, Role::SurfaceMuted, theme));
-        }
-        for (at, control) in state.form.controls.iter().enumerate() {
-            let active = state.selected == at;
-            let marker = if active { "›" } else { " " };
-            match control {
-                FormControl::Group {
-                    legend,
-                    radio,
-                    options,
-                    checked,
-                    ..
-                } => {
-                    rows.push(crate::view::line(
-                        theme,
-                        &[bold(
-                            &format!("{marker} {}", legend.as_deref().unwrap_or("Choose")),
-                            Role::Muted,
-                        )],
-                    ));
-                    for (option_at, option) in options.iter().enumerate() {
-                        let on = if *radio {
-                            option.checked
-                        } else {
-                            checked.contains(&option.value)
-                        };
-                        let mark = if *radio {
-                            if on {
-                                "(•)"
-                            } else {
-                                "( )"
-                            }
-                        } else if on {
-                            "[x]"
-                        } else {
-                            "[ ]"
-                        };
-                        let arrow = if active && option_at == state.cursor {
-                            "›"
-                        } else {
-                            " "
-                        };
-                        let label = if option.label.is_empty() {
-                            &option.value
-                        } else {
-                            &option.label
-                        };
-                        rows.push(line(
-                            &format!("  {arrow} {mark} {label}"),
-                            Role::Text,
-                            theme,
-                        ));
-                    }
-                }
-                FormControl::Field {
-                    label,
-                    placeholder,
-                    number,
-                    min,
-                    max,
-                    ..
-                } => {
-                    let draft = state
-                        .fields
-                        .iter()
-                        .find(|(field_at, _)| *field_at == at)
-                        .map(|(_, draft)| draft);
-                    let value = draft.map_or(String::new(), |draft| draft.text.clone());
-                    let masked;
-                    let shown = if state.secret_fields.contains(&at) {
-                        masked = "*".repeat(value.chars().count());
-                        &masked
-                    } else if value.is_empty() {
-                        placeholder
-                    } else {
-                        &value
-                    };
-                    let bounds = if *number {
-                        match (min, max) {
-                            (Some(min), Some(max)) => format!(" ({min}–{max})"),
-                            (Some(min), None) => format!(" (at least {min})"),
-                            (None, Some(max)) => format!(" (at most {max})"),
-                            (None, None) => String::new(),
-                        }
-                    } else {
-                        String::new()
-                    };
-                    rows.push(crate::view::line(
-                        theme,
-                        &[
-                            span(&format!("{marker} {label}{bounds}: "), Role::Muted),
-                            span(
-                                shown,
-                                if value.is_empty() {
-                                    Role::Muted
-                                } else {
-                                    Role::Text
-                                },
-                            ),
-                        ],
-                    ));
-                }
-                FormControl::Select {
-                    label, selected, ..
-                } => {
-                    let selected = if selected.is_empty() {
-                        "None"
-                    } else {
-                        selected
-                    };
-                    rows.push(line(
-                        &format!("{marker} {label}: ‹ {selected} ›"),
-                        Role::Text,
-                        theme,
-                    ));
+        // The mask covers the whole draft; no typed character of a secret ever reaches a row.
+        page.input("", &state.text, if state.denial { "Reason for denial (optional)" } else { &state.placeholder }, state.secret().then_some('*'));
+        page.keys = if matches!(state.kind, RequestKind::Editor) { "Enter submit   S-Enter new line   Esc cancel" } else { "Enter submit   Esc cancel" }.into();
+        return page;
+    }
+    for intro in &state.form.intro { page.say(intro, Role::SurfaceMuted); }
+    for (at, control) in state.form.controls.iter().enumerate() {
+        let active = state.selected == at;
+        match control {
+            FormControl::Group { legend, radio, options, checked, .. } => {
+                page.head(legend.as_deref().unwrap_or("Choose"));
+                for (index, option) in options.iter().enumerate() {
+                    let on = if *radio { option.checked } else { checked.contains(&option.value) };
+                    if active && index == state.cursor { page.focus = Some(page.rows.len()); }
+                    let mark = match (*radio, on) { (true, true) => "(•)", (true, false) => "( )", (false, true) => "[x]", (false, false) => "[ ]" };
+                    page.push(vec![span(&format!("{mark} "), if on { Role::Accent } else { Role::Muted }), span(if option.label.is_empty() { &option.value } else { &option.label }, Role::Text)]).pick_at(at * 1_000 + index);
                 }
             }
-        }
-        if state.selected == state.form.controls.len() {
-            rows.push(crate::view::line(theme, &[bold("› Submit", Role::Accent)]));
+            FormControl::Field { label, placeholder, number, min, max, .. } => {
+                let bounds = match (min, max) {
+                    _ if !*number => String::new(),
+                    (Some(min), Some(max)) => format!(" ({min}–{max})"), (Some(min), None) => format!(" (at least {min})"), (None, Some(max)) => format!(" (at most {max})"), (None, None) => String::new(),
+                };
+                page.blank();
+                let empty = Draft::default();
+                let draft = state.fields.iter().find(|(field, _)| *field == at).map_or(&empty, |(_, draft)| draft);
+                if active { page.focus = Some(page.rows.len()); }
+                page.input(&format!("{label}{bounds}: "), draft, placeholder, state.secret_fields.contains(&at).then_some('*'));
+                if let Some(row) = page.rows.last_mut() { row.pick_at(at * 1_000); }
+                if !active { page.caret = None; }
+            }
+            FormControl::Select { label, selected, .. } => {
+                page.blank();
+                if active { page.focus = Some(page.rows.len()); }
+                page.push(vec![span(&format!("{label}: "), Role::Muted), span(&format!("‹ {} ›", if selected.is_empty() { "None" } else { selected }), Role::Text)]).pick_at(at * 1_000);
+            }
         }
     }
-    let footer = if matches!(state.kind, RequestKind::Editor) {
-        "Enter submits · Shift+Enter newline · ←/→ caret · Esc cancels".into()
-    } else if state.form_state() {
-        "↑/↓ controls · ←/→ choose or caret · Space toggles · Enter submits · Esc cancels".into()
-    } else {
-        "Type answer · ←/→ caret · Enter submits · Esc cancels".into()
-    };
-    WorkView {
-        title: state.title.clone(),
-        rows,
-        footer,
-    }
+    page.blank();
+    if state.selected == state.form.controls.len() { page.focus = Some(page.rows.len()); page.caret = None; }
+    page.push(vec![span("Submit", Role::Text)]).pick_at(state.form.controls.len() * 1_000);
+    // A caret belongs to one field; a group or a choice that is selected after it has none.
+    if page.caret.map(|(row, _)| row) != page.focus { page.caret = page.caret.filter(|(row, _)| page.focus.is_some_and(|focus| *row >= focus) && matches!(state.form.controls.get(state.selected), Some(FormControl::Field { .. }))); }
+    page.keys("↑↓ move   ←→ choose   Space toggle   Enter submit   Esc cancel")
 }
 
 #[cfg(test)]
@@ -707,19 +578,7 @@ mod tests {
             expires_at: None,
         }
     }
-    fn rendered(state: &State) -> String {
-        view(state, &App::recorded(serde_json::json!({})))
-            .rows
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
+    fn rendered(state: &State) -> String { view(state).text() }
 
     #[test]
     fn a_secret_discards_its_prefill_and_masks_every_redraw() {

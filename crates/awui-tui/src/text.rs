@@ -16,13 +16,13 @@ pub struct Cell {
 
 pub fn span(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bold: false, link: None } }
 pub fn bold(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bold: true, link: None } }
-/// A fenced-code span. `view::line` gives these the theme's surface tint.
+/// A fenced-code span; its row carries the code face.
 pub fn code(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bold: false, link: None } }
 
 pub fn style(theme: &Theme, role: Role, bold: bool) -> Style {
     let mut style = Style::default();
     if let Some(color) = theme.colour(role) { style = style.fg(color); }
-    if let Some(color) = theme.surface_for(role).or_else(|| theme.background_for(role)) { style = style.bg(color); }
+    if let Some(color) = theme.background_for(role) { style = style.bg(color); }
     if bold { style = style.add_modifier(Modifier::BOLD); }
     style
 }

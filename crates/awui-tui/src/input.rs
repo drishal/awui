@@ -1,19 +1,45 @@
 //! Keyboard decisions with no terminal or HTTP dependency. The drawing layer
 //! supplies focus and state; executing an action stays in `app`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Focus { Sessions, Processes, #[default] Composer }
+pub enum Focus { Sessions, Processes, /// One whole turn, for its own actions (C-x R).
+    Turns, #[default] Composer }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Overlay { #[default] None, Picker, Palette, Help }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Status { pub working: bool, pub choices: usize, pub approval: bool }
+pub struct Status { pub working: bool }
 
+/// What a waiting request lets the keyboard do. It exists only while the request owns the keys,
+/// so nothing here can be reached from a draft being typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route { Approval, Question(usize), Typed, Fallback }
+
+/// One request key, routed by the request's real kind. `None` leaves the press to the shared table.
+pub fn request_key(route: Route, name: &str, ch: Option<char>) -> Option<Action> {
+    let digit = ch.and_then(|ch| ch.to_digit(10)).map(|digit| digit as usize);
+    Some(match (route, name, ch) {
+        (_, _, Some('?')) => Action::Help,
+        (Route::Approval | Route::Fallback, _, Some('y' | 'Y' | '1')) => Action::Approve,
+        (Route::Approval | Route::Fallback, _, Some('n' | 'N' | '2')) | (Route::Approval | Route::Fallback, "enter" | "escape", _) => Action::Deny,
+        (Route::Question(count), _, _) if digit.is_some_and(|digit| (1..=count).contains(&digit)) => Action::Choice(digit.unwrap_or(0)),
+        (Route::Question(_), "up", _) => Action::RequestPrevious,
+        (Route::Question(_), "down", _) => Action::RequestNext,
+        (Route::Question(_), "enter", _) => Action::Choice(usize::MAX),
+        (Route::Typed, "enter", _) => Action::Enter,
+        (Route::Question(_) | Route::Typed, "escape", _) => Action::FocusTurns,
+        // A letter that answers nothing is dropped: it must not start a draft under the question.
+        (_, _, Some(_)) => Action::None,
+        _ => return None,
+    })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Dictate,
     WorkPane(crate::app::WorkPaneKind),
     None, Quit, New, Open(usize), Previous(usize), Next(usize), FocusNext, FocusBack,
+    /// Open one session by its id (a click on the start page).
+    OpenSession(String),
     LeaderStart, Leader(char), OpenPalette, SwitchTab(usize), StepTab(i32), CloseTab, MoveTab(i32),
     SidebarOpenTab,
     ShowHistory, ShowFailedCall, ToggleThoughts, RenameDraft, ToggleIcons, CyclePermission,
@@ -22,6 +48,16 @@ pub enum Action {
     Pane(crate::app::PaneKey),
     Enter, Space, Character(char), Backspace, Delete, Left, Right, Home, Paste(String),
     Scroll(i32), Bottom, Stop, Approve, Deny, Choice(usize), RequestPrevious, RequestNext, ProcessPrevious, ProcessNext,
+    /// Turn selection: enter it, move by turns, its first or last, one of its letters, into its work, a click.
+    FocusTurns, TurnMove(i32), TurnEdge(bool), TurnKey(char), TurnWork, SelectTurn(usize),
+    /// Give the waiting request the keys, or open its optional denial note.
+    FocusRequest, DenyNote,
+    /// Open or fold one run, call or thought by its id (a click on its row).
+    Toggle(String),
+    /// A click in the draft puts the caret at this byte.
+    Caret(usize), ToggleMotion,
+    /// A page in a list, a click on one of its rows, the history's scope, open in a new tab, and a chooser's filter.
+    PickerPage(i32), PickRow(usize), PaletteScope, PaletteAcceptTab, PickerFilter,
     OpenPicker(crate::picker::PickerKind), PickerPrevious, PickerNext, PickerAccept, CloseOverlay, Help, HelpScroll(i32),
     Composer(crate::composer::EditAction),
 }
@@ -31,82 +67,80 @@ pub struct KeyBinding {
     pub help: &'static str,
     pub action: Action,
 }
+impl KeyBinding {
+    /// The whole press as it is typed, the leader included.
+    pub fn printed(&self) -> String { if matches!(self.action, Action::Leader(_)) { format!("C-x {}", self.key) } else { display_key(self.key) } }
+}
 
 /// One table names the key, action and description, and help draws it, so a new key
 /// cannot have an invented label.
 pub fn bindings() -> Vec<KeyBinding> {
     let mut rows = vec![
-        ("m", Action::OpenPicker(crate::picker::PickerKind::Model), "Model picker (vim NORMAL, process list)"),
-        ("p", Action::OpenPicker(crate::picker::PickerKind::Permission), "Permission-mode picker (vim NORMAL, process list)"),
-        ("e", Action::OpenPicker(crate::picker::PickerKind::Effort), "Effort picker (vim NORMAL, process list; when levels exist)"),
-        ("?", Action::Help, "Open help"),
-        ("tab", Action::FocusNext, "Next pane; in an empty prompt, take the suggested one"),
-        ("backtab", Action::CyclePermission, "Cycle permission mode; Shift+Tab elsewhere returns to composer"),
-        ("up", Action::Previous(0), "Previous session / scroll up"),
-        ("down", Action::Next(0), "Next session / scroll down"),
-        ("enter", Action::Enter, "Open session / send prompt; apply a picker option"),
-        ("space", Action::Space, "Open or close process"),
-        ("k", Action::ProcessPrevious, "Previous session or picker option"),
-        ("j", Action::ProcessNext, "Next session or picker option"),
-        ("n", Action::New, "New chat (sessions list, or before any chat is open)"),
-        ("home", Action::Home, "Start of transcript"),
-        ("end / G", Action::Bottom, "End of transcript; resume following output"),
-        ("pageup", Action::Scroll(-10), "Scroll up a page"),
-        ("pagedown", Action::Scroll(10), "Scroll down a page"),
-        ("y", Action::Approve, "Approve a request"),
-        ("N", Action::Deny, "Deny a request"),
-        ("1–9", Action::Choice(1), "Answer a numbered question"),
-        ("left", Action::Left, "← / move draft left / previous pane"),
-        ("right", Action::Right, "→ / move draft right / next pane"),
-        ("backspace", Action::Backspace, "Delete before the caret"),
-        ("delete", Action::Delete, "Delete at the caret"),
-        ("escape", Action::Stop, "Close overlay / stop a run / next pane"),
+        ("?", Action::Help, "Open help (empty draft, or any list)"),
+        ("ctrl+k", Action::OpenPalette, "Command palette (also C-p, M-k)"),
+        ("ctrl+x", Action::LeaderStart, "Every C-x command; press again to cancel"),
+        ("enter", Action::Enter, "Send the prompt; open or toggle the selected row"),
+        ("ctrl+j", Action::Composer(crate::composer::EditAction::Newline), "New line in the draft (also Shift+Enter)"),
+        ("ctrl+a / ctrl+e", Action::Composer(crate::composer::EditAction::LineEdge(false)), "Start or end of the draft's line"),
+        ("ctrl+b / ctrl+f", Action::Left, "Move the caret back or forward"),
+        ("tab", Action::FocusNext, "Next pane: composer, sessions, work"),
+        ("backtab", Action::CyclePermission, "Cycle permission mode"),
+        ("escape", Action::Stop, "Close, go back, or stop a run"),
         ("ctrl+c", Action::Stop, "Stop a run; otherwise quit"),
-        ("ctrl+x v / SPC v", Action::Composer(crate::composer::EditAction::ToggleStyle), "Toggle Emacs / vim mode (NORMAL, INSERT, counts, gg/G, turns, jumplist)"),
-        ("ctrl+r", Action::ShowHistory, "Search all sessions"),
-        ("ctrl+t / ctrl+x o", Action::ToggleThoughts, "Show or fold all reasoning"),
-        ("ctrl+x v / SPC v", Action::Composer(crate::composer::EditAction::ToggleStyle), "Toggle Emacs / vim mode (NORMAL, INSERT, counts, gg/G, turns, jumplist)"),
-        ("alt+d", Action::Dictate, "Dictate into the composer"),
+        ("up", Action::Previous(0), "Prompt history; in a list, the row above"),
+        ("down", Action::Next(0), "Prompt history; in a list, the row below"),
+        ("pageup", Action::Scroll(-10), "Scroll up ten rows"),
+        ("pagedown", Action::Scroll(10), "Scroll down ten rows"),
+        ("home", Action::Home, "Start of the chat"),
+        ("end / G", Action::Bottom, "End of the chat; follow new output"),
+        ("ctrl+r", Action::ShowHistory, "Search every session"),
+        ("ctrl+s", Action::FindOpen, "Find in this chat"),
+        ("alt+n", Action::StepMatch(1), "Next match"),
+        ("alt+p", Action::StepMatch(-1), "Previous match"),
+        ("ctrl+t", Action::ToggleThoughts, "Show or fold all reasoning"),
+        ("alt+m", Action::OpenPicker(crate::picker::PickerKind::Model), "Choose the model"),
+        ("alt+t", Action::OpenPicker(crate::picker::PickerKind::Effort), "Choose the thinking level"),
         ("alt+h", Action::Leader('h'), "Hand off to another harness"),
-        ("alt+m", Action::OpenPicker(crate::picker::PickerKind::Model), "Model"),
-        ("alt+t", Action::OpenPicker(crate::picker::PickerKind::Effort), "Thinking"),
+        ("alt+d", Action::Dictate, "Dictate into the draft"),
+        ("alt+1–9", Action::SwitchTab(0), "Open tab 1 to 9"),
+        ("alt+left", Action::MoveTab(-1), "Move the tab left"),
+        ("alt+right", Action::MoveTab(1), "Move the tab right"),
+        ("y", Action::Approve, "Approve a request (also 1)"),
+        ("N", Action::Deny, "Deny a request (also 2, Enter, Esc)"),
+        ("1–9", Action::Choice(1), "Answer a question with that option"),
+        ("j", Action::ProcessNext, "Next row in a list"),
+        ("k", Action::ProcessPrevious, "Previous row in a list"),
+        ("space", Action::Space, "Open or fold the selected row"),
+        ("t", Action::SidebarOpenTab, "Sessions: open in a new tab"),
+        ("n", Action::New, "Sessions: new chat in that project"),
+        ("m", Action::OpenPicker(crate::picker::PickerKind::Model), "NORMAL and work: model"),
+        ("e", Action::OpenPicker(crate::picker::PickerKind::Effort), "NORMAL and work: thinking level"),
+        ("p", Action::OpenPicker(crate::picker::PickerKind::Permission), "NORMAL and work: permission mode"),
     ].into_iter().map(|(key, action, help)| KeyBinding { key, help, action }).collect::<Vec<_>>();
     rows.extend(crate::palette::leader_bindings());
-    rows.extend([
-        ("alt+k", Action::OpenPalette, "Command palette (Ctrl+K)"),
-        ("ctrl+s", Action::FindOpen, "Find in chat"),
-        ("alt+n", Action::StepMatch(1), "Next find match"),
-        ("alt+p", Action::StepMatch(-1), "Previous find match"),
-        ("alt+1–9", Action::SwitchTab(0), "Switch to tab 1–9"),
-        ("alt+left", Action::MoveTab(-1), "Move tab left"),
-        ("alt+right", Action::MoveTab(1), "Move tab right"),
-        ("ctrl+k", Action::OpenPalette, "Command palette (Ctrl+P / Alt+K)"),
-    ].into_iter().map(|(key, action, help)| KeyBinding { key, help, action }));
     rows
 }
 
-pub fn display_key(key: &str) -> &str {
-    if !key.starts_with("ctrl+") && crate::palette::LEADER_KEYS.iter().any(|(leader, _)| leader == &key) { return Box::leak(format!("C-x {key}").into_boxed_str()); }
+/// The key as it is printed everywhere: `C-` and `M-` chords, one name per key.
+pub fn display_key(key: &str) -> String {
     match key {
-        "tab" => "Tab", "backtab" => "Shift+Tab", "up" => "↑ / k", "down" => "↓ / j",
-        "enter" => "Enter", "space" => "Space", "home" => "Home", "end / G" => "End / G",
-        "pageup" => "PgUp", "pagedown" => "PgDn", "1–9" => "1–9", "left" => "←",
-        "right" => "→", "k" => "k / ↑", "j" => "j / ↓", "backspace" => "Backspace", "delete" => "Delete",
-        "escape" => "Esc",
-        "ctrl+c" => "Ctrl+C", other => other,
+        "tab" => "Tab".into(), "backtab" => "S-Tab".into(), "up" => "↑".into(), "down" => "↓".into(),
+        "enter" => "Enter".into(), "space" => "Space".into(), "home" => "Home".into(), "end / G" => "End G".into(),
+        "pageup" => "PgUp".into(), "pagedown" => "PgDn".into(), "escape" => "Esc".into(), "N" => "n".into(),
+        "alt+left" => "M-←".into(), "alt+right" => "M-→".into(),
+        other => other.replace("ctrl+", "C-").replace("alt+", "M-").replace(" / ", " "),
     }
 }
 fn action_for(key: &str) -> Option<Action> {
     bindings().into_iter().find(|binding| binding.key == key).map(|binding| binding.action)
-}
-pub fn hint(has_effort: bool) -> String {
-    format!("Alt+M model · Shift+Tab mode{} · ? help", if has_effort { " · Alt+T effort" } else { "" })
 }
 /// startup sequence can then be replayed as key/actions in a regression test.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyState {
     pub leader: bool,
     pub finding: bool,
+    /// A chooser's filter is taking letters, so j and k are text.
+    pub filtering: bool,
     pub focus: Focus,
     /// The composer takes ordinary typing (Emacs style, or vim's INSERT); false only in vim's NORMAL.
     pub insert_mode: bool,
@@ -116,9 +150,8 @@ pub struct KeyState {
     pub has_models: bool,
     pub has_permission_modes: bool,
     pub has_effort: bool,
-    /// The pending request's shape; numeric approvals count their options without becoming question choices.
-    pub approval: bool,
-    pub choices: usize,
+    /// The request that owns the keys, when one does.
+    pub request: Option<Route>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,11 +163,11 @@ pub struct KeyDecision {
 /// Apply deterministic local effects as well as translating a key. App confirms
 /// new-chat readiness before this trusts the returned focus.
 pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working: bool) -> KeyDecision {
-    let status = Status { working, approval: state.approval, choices: state.choices };
+    let status = Status { working };
     if state.finding {
         let action = match (name, ch) {
             ("escape", _) => Action::CloseOverlay, ("enter", _) => Action::FindLand,
-            ("up", _) => Action::PickerPrevious, ("down", _) => Action::PickerNext,
+            ("up" | "ctrl+p", _) => Action::PickerPrevious, ("down" | "ctrl+n", _) => Action::PickerNext,
             ("backspace", _) => Action::FindBackspace,
             (_, Some(ch)) if !ctrl => Action::FindChar(ch),
             _ => Action::None,
@@ -146,26 +179,15 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
         return KeyDecision { action, focus: state.focus };
     }
     if name == "ctrl+x" && state.overlay == Overlay::None { return KeyDecision { action: Action::LeaderStart, focus: state.focus }; }
-    if (name == "ctrl+k" || name == "ctrl+p") && matches!(state.overlay, Overlay::None | Overlay::Palette) { return KeyDecision { action: Action::OpenPalette, focus: state.focus }; }
+    if matches!(name, "ctrl+k" | "ctrl+p" | "alt+k") && state.overlay == Overlay::None || name == "ctrl+k" && state.overlay == Overlay::Palette { return KeyDecision { action: Action::OpenPalette, focus: state.focus }; }
     if name == "ctrl+r" && matches!(state.overlay, Overlay::None | Overlay::Palette) { return KeyDecision { action: Action::ShowHistory, focus: state.focus }; }
     if name == "ctrl+t" && state.overlay == Overlay::None { return KeyDecision { action: Action::ToggleThoughts, focus: state.focus }; }
     if state.overlay == Overlay::None {
         match name { "alt+d" => return KeyDecision { action: Action::Dictate, focus: state.focus }, "alt+h" => return KeyDecision { action: Action::Leader('h'), focus: state.focus }, "alt+m" => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Model), focus: state.focus }, "alt+t" => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Effort), focus: state.focus }, _ => {} }
     }
     if name == "ctrl+s" && matches!(state.overlay, Overlay::None | Overlay::Palette) { return KeyDecision { action: Action::FindOpen, focus: state.focus }; }
-    if state.overlay == Overlay::None && state.focus == Focus::Composer && state.choices >= 2 {
-        match name {
-            "enter" => return KeyDecision { action: Action::Choice(usize::MAX), focus: state.focus },
-            "up" => return KeyDecision { action: Action::RequestPrevious, focus: state.focus },
-            "down" => return KeyDecision { action: Action::RequestNext, focus: state.focus },
-            _ => {}
-        }
-        if let Some(digit) = ch.and_then(|ch| ch.to_digit(10)).filter(|digit| (1..=9).contains(digit)) {
-            return KeyDecision { action: Action::Choice(digit as usize), focus: state.focus };
-        }
-    }
-    if state.overlay == Overlay::None && state.focus == Focus::Composer && state.approval {
-        match name { "escape" => return KeyDecision { action: Action::Deny, focus: state.focus }, _ if ch == Some('y') || ch == Some('Y') => return KeyDecision { action: Action::Approve, focus: state.focus }, _ if ch == Some('n') || ch == Some('N') => return KeyDecision { action: Action::Deny, focus: state.focus }, "1" => return KeyDecision { action: Action::Approve, focus: state.focus }, "2" => return KeyDecision { action: Action::Deny, focus: state.focus }, _ => {} }
+    if let Some(action) = state.request.filter(|_| state.overlay == Overlay::None && state.focus == Focus::Composer).and_then(|route| request_key(route, name, ch.filter(|_| !ctrl))) {
+        return KeyDecision { action, focus: state.focus };
     }
     if state.overlay != Overlay::None {
         if name == "alt+n" { return KeyDecision { action: Action::StepMatch(1), focus: state.focus }; }
@@ -176,7 +198,9 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
     }
     if state.overlay == Overlay::Palette {
         let action = match (name, ch) {
-            ("escape", _) => Action::CloseOverlay, ("up", _) => Action::PickerPrevious, ("down", _) => Action::PickerNext,
+            ("escape", _) => Action::CloseOverlay, ("up" | "ctrl+p", _) => Action::PickerPrevious, ("down" | "ctrl+n", _) => Action::PickerNext,
+            ("pageup", _) => Action::PickerPage(-1), ("pagedown", _) => Action::PickerPage(1),
+            ("tab", _) => Action::PaletteScope, ("alt+enter", _) => Action::PaletteAcceptTab,
             ("enter", _) => Action::PickerAccept, ("backspace", _) => Action::PaletteBackspace,
             (_, Some(ch)) if !ctrl => Action::PaletteInsert(ch),
             _ => Action::None,
@@ -186,9 +210,12 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
     if state.overlay == Overlay::Picker {
         let action = match (name, ch) {
             ("escape", _) => Action::CloseOverlay,
-            ("up", _) | ("k", _) => Action::PickerPrevious,
-            ("down", _) | ("j", _) => Action::PickerNext,
+            ("up" | "ctrl+p", _) => Action::PickerPrevious, ("down" | "ctrl+n", _) => Action::PickerNext,
+            ("pageup", _) => Action::PickerPage(-1), ("pagedown", _) => Action::PickerPage(1),
             ("enter", _) => Action::PickerAccept,
+            ("backspace", _) if state.filtering => Action::PaletteBackspace,
+            (_, Some(ch)) if state.filtering && !ctrl => Action::PaletteInsert(ch),
+            ("k", _) => Action::PickerPrevious, ("j", _) => Action::PickerNext, ("/", _) => Action::PickerFilter,
             _ => Action::None,
         };
         return KeyDecision { action, focus: state.focus };
@@ -224,16 +251,22 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
     if (!typing || !state.has_chat) && name == "n" && ch == Some('n') && state.draft_empty {
         return KeyDecision { action: Action::New, focus: state.focus };
     }
-    let action = key(name, ch, ctrl, state.focus, &Status { working: working && !state.approval && state.choices == 0, ..status });
-    let focus = match action {
-        Action::FocusNext if state.has_chat => match state.focus {
-            Focus::Composer => Focus::Sessions,
-            Focus::Sessions => Focus::Composer,
-            Focus::Processes => Focus::Composer,
-        },
-        Action::FocusBack if state.has_chat => Focus::Composer,
-        _ => state.focus,
-    };
+    if state.focus == Focus::Turns && !ctrl {
+        let action = match (name, ch) {
+            ("up", _) | (_, Some('k')) => Action::TurnMove(-1), ("down", _) | (_, Some('j')) => Action::TurnMove(1),
+            ("home", _) => Action::TurnEdge(false), ("end", _) | (_, Some('G')) => Action::TurnEdge(true),
+            ("left", _) | (_, Some('h')) => Action::TurnWork, ("right", _) | (_, Some('l')) => Action::None,
+            ("escape", _) => Action::FocusBack, ("enter" | "space", _) => Action::TurnKey('\n'),
+            (_, Some(ch @ ('y' | 'f' | 'o' | 'r' | 'b' | 'u'))) => Action::TurnKey(ch),
+            (_, Some('/')) => Action::ShowHistory,
+            ("pageup" | "pagedown" | "tab" | "backtab", _) => key(name, ch, ctrl, state.focus, &status),
+            _ => Action::None,
+        };
+        return KeyDecision { action, focus: state.focus };
+    }
+    let action = key(name, ch, ctrl, state.focus, &status);
+    // The app moves the focus: it alone knows whether there is work to step through.
+    let focus = state.focus;
     KeyDecision { action, focus }
 }
 
@@ -242,32 +275,23 @@ pub fn key(name: &str, ch: Option<char>, ctrl: bool, focus: Focus, status: &Stat
     match (name, ctrl) {
         ("alt+d", _) => return Action::Dictate,
         ("ctrl+c", true) => return if status.working { Action::Stop } else { Action::Quit },
-        ("escape" | "enter", false) if status.approval && !status.working && focus == Focus::Composer => return Action::Deny,
-        ("escape", false) => return match focus { Focus::Sessions | Focus::Processes => Action::FocusNext, _ if status.working => Action::Stop, _ => Action::None },
-        ("enter", _) if status.choices >= 2 && focus != Focus::Sessions => return Action::Choice(usize::MAX),
-        ("space", _) if focus == Focus::Composer && !status.approval => return Action::Character(' '),
-        ("tab", _) | ("backtab", _) | ("pageup", _) | ("pagedown", _) | ("home", _) | ("end", _) | ("backspace", _) | ("delete", _) => return if name == "end" { action_for("end / G").unwrap_or(Action::None) } else { action_for(name).unwrap_or(Action::None) },
-        ("enter", _) if focus != Focus::Composer || !status.approval => return action_for(name).unwrap_or(Action::None),
+        ("escape", false) => return match focus { Focus::Processes => Action::FocusTurns, Focus::Sessions | Focus::Turns => Action::FocusBack, _ if status.working => Action::Stop, _ => Action::None },
+        ("space", _) if focus == Focus::Composer => return Action::Character(' '),
+        ("tab", _) | ("backtab", _) | ("pageup", _) | ("pagedown", _) | ("home", _) | ("end", _) | ("backspace", _) | ("delete", _) => return if name == "end" { action_for("end / G").unwrap_or(Action::None) } else { match name { "backspace" => Action::Backspace, "delete" => Action::Delete, _ => action_for(name).unwrap_or(Action::None) } },
+        ("enter", _) => return action_for(name).unwrap_or(Action::None),
         ("space", _) => return action_for("space").unwrap_or(Action::None),
         ("end / G", _) => return action_for("end / G").unwrap_or(Action::None),
         ("alt+k", _) => return Action::OpenPalette,
-        ("up", _) => return match focus { Focus::Composer if status.choices >= 2 => Action::RequestPrevious, Focus::Composer => Action::Scroll(-1), Focus::Processes => action_for("k").unwrap_or(Action::None), _ => action_for("up").unwrap_or(Action::None) },
-        ("down", _) => return match focus { Focus::Composer if status.choices >= 2 => Action::RequestNext, Focus::Composer => Action::Scroll(1), Focus::Processes => action_for("j").unwrap_or(Action::None), _ => action_for("down").unwrap_or(Action::None) },
-        ("left", _) => return if focus == Focus::Sessions { Action::Left } else { action_for("left").unwrap_or(Action::None) },
-        ("right", _) => return if focus == Focus::Sessions { Action::FocusNext } else { action_for("right").unwrap_or(Action::None) },
+        ("up", _) => return match focus { Focus::Composer => Action::Scroll(-1), Focus::Processes => action_for("k").unwrap_or(Action::None), _ => action_for("up").unwrap_or(Action::None) },
+        ("down", _) => return match focus { Focus::Composer => Action::Scroll(1), Focus::Processes => action_for("j").unwrap_or(Action::None), _ => action_for("down").unwrap_or(Action::None) },
+        ("left", _) => return Action::Left,
+        ("right", _) => return match focus { Focus::Sessions => Action::FocusBack, Focus::Processes => Action::FocusTurns, _ => Action::Right },
         _ => {}
-    }
-    if status.approval && focus == Focus::Composer {
-        return match ch {
-            Some('y') | Some('Y') => Action::Approve,
-            Some('n') | Some('N') => Action::Deny,
-            Some(digit @ '1'..='9') => Action::Choice(digit.to_digit(10).unwrap_or(0) as usize),
-            _ => Action::None,
-        };
     }
     if focus != Focus::Composer {
         return match ch {
             Some('t') if focus == Focus::Sessions => Action::SidebarOpenTab,
+            Some('/') if focus == Focus::Sessions => Action::ShowHistory,
             Some('n') => Action::New,
             Some('k') => action_for("k").unwrap_or(Action::None),
             Some('j') => action_for("j").unwrap_or(Action::None),
@@ -287,7 +311,7 @@ mod tests {
     fn help_and_bottom_follow_come_from_the_shared_bindings() {
         assert_eq!(action_for("?"), Some(Action::Help));
         assert_eq!(action_for("end / G"), Some(Action::Bottom));
-        assert!(bindings().iter().any(|binding| binding.key == "?" && binding.help == "Open help"));
+        assert!(bindings().iter().any(|binding| binding.key == "?" && binding.help.starts_with("Open help")));
         let ordinary = KeyState { focus: Focus::Composer, ..KeyState::default() };
         assert_eq!(decide(ordinary, "?", Some('?'), false, false).action, Action::Help);
         assert_eq!(decide(ordinary, "G", Some('G'), false, false).action, Action::Bottom);
@@ -295,9 +319,8 @@ mod tests {
         assert_eq!(decide(help, "?", Some('?'), false, false).action, Action::CloseOverlay);
         assert_eq!(decide(help, "down", None, false, false).action, Action::HelpScroll(1));
         assert_eq!(decide(help, "m", Some('m'), false, false).action, Action::None);
-        assert!(hint(true).contains("Alt+T effort"));
-        assert!(!hint(false).contains("effort"));
-        assert!(hint(true).contains("? help"));
+        assert_eq!(display_key("ctrl+x"), "C-x");
+        assert_eq!(display_key("ctrl+a / ctrl+e"), "C-a C-e");
     }
     #[test]
     fn process_navigation_uses_process_steps() {
@@ -331,8 +354,8 @@ mod tests {
         state = KeyState { has_chat: true, focus: first.focus, ..state };
         let tab = decide(state, "tab", None, false, false);
         assert_eq!(tab.action, Action::FocusNext);
-        assert_eq!(tab.focus, Focus::Composer);
-        state.focus = tab.focus;
+        assert_eq!(tab.focus, Focus::Sessions, "the app alone moves the focus, so Tab advances once");
+        state.focus = Focus::Composer;
         for ch in "new models, Gemma? please".chars() {
             let decision = decide(state, &ch.to_string(), Some(ch), false, false);
             assert_eq!(decision.action, Action::Character(ch), "the first prompt must stay editable after Tab");
@@ -344,21 +367,32 @@ mod tests {
         assert_eq!(enter.focus, Focus::Composer, "sending must not depend on an accidental session-opening key");
     }
     #[test]
-    fn typing_never_leaks_into_request_or_navigation_shortcuts() {
-        let status = Status { working: true, approval: true, choices: 0 };
-        assert_eq!(key("y", Some('y'), false, Focus::Composer, &status), Action::Approve);
-        assert_eq!(key("n", Some('n'), false, Focus::Sessions, &status), Action::New);
-        assert_eq!(key("n", Some('y'), false, Focus::Composer, &Status { approval: false, ..status.clone() }), Action::Character('y'));
-        assert_eq!(key("n", Some('n'), false, Focus::Composer, &Status { approval: false, ..status.clone() }), Action::Character('n'));
+    fn a_request_is_answered_by_its_own_kind_and_never_from_a_draft() {
+        let asking = |route| KeyState { insert_mode: true, has_chat: true, request: Some(route), ..KeyState::default() };
+        let press = |route, name: &str| decide(asking(route), name, (name.chars().count() == 1).then(|| name.chars().next().unwrap()), false, true).action;
+        for yes in ["y", "Y", "1"] { assert_eq!(press(Route::Approval, yes), Action::Approve); }
+        for no in ["n", "N", "2", "enter", "escape"] { assert_eq!(press(Route::Approval, no), Action::Deny); }
+        assert_eq!(press(Route::Question(3), "1"), Action::Choice(1), "a question's 1 is its first option, not an approval");
+        assert_eq!(press(Route::Question(3), "2"), Action::Choice(2));
+        assert_eq!(press(Route::Question(1), "1"), Action::Choice(1));
+        assert_eq!(press(Route::Question(3), "4"), Action::None, "an option that is not offered answers nothing");
+        assert_eq!(press(Route::Question(3), "y"), Action::None);
+        assert_eq!(press(Route::Question(3), "enter"), Action::Choice(usize::MAX));
+        assert_eq!(press(Route::Typed, "enter"), Action::Enter);
+        assert_eq!(press(Route::Typed, "y"), Action::None);
+        assert_eq!(press(Route::Approval, "pageup"), Action::Scroll(-10), "reading stays possible while it waits");
+        let draft = KeyState { insert_mode: true, has_chat: true, ..KeyState::default() };
+        for ch in ['y', 'n', '1', '2'] { assert_eq!(decide(draft, &ch.to_string(), Some(ch), false, true).action, Action::Character(ch)); }
+        assert_eq!(decide(KeyState { focus: Focus::Sessions, ..asking(Route::Approval) }, "y", Some('y'), false, true).action, Action::None);
+        let status = Status { working: true };
         assert_eq!(key("escape", None, false, Focus::Composer, &status), Action::Stop);
         assert_eq!(key("ctrl+c", None, true, Focus::Composer, &status), Action::Stop);
-        assert_eq!(key("3", Some('3'), false, Focus::Composer, &status), Action::Choice(3));
-        assert_eq!(key("escape", None, false, Focus::Sessions, &status), Action::FocusNext);
+        assert_eq!(key("escape", None, false, Focus::Sessions, &status), Action::FocusBack);
     }
     #[test]
     fn space_and_printable_letters_stay_in_the_composer() {
-        assert_eq!(key("space", Some(' '), false, Focus::Composer, &Status { working: false, approval: false, choices: 0 }), Action::Character(' '));
-        assert_eq!(key("space", Some(' '), false, Focus::Sessions, &Status { working: false, approval: false, choices: 0 }), Action::Space);
+        assert_eq!(key("space", Some(' '), false, Focus::Composer, &Status { working: false }), Action::Character(' '));
+        assert_eq!(key("space", Some(' '), false, Focus::Sessions, &Status { working: false }), Action::Space);
         let state = KeyState { insert_mode: true, focus: Focus::Composer, ..KeyState::default() };
         assert_eq!(decide(state, "p", Some('p'), false, false).action, Action::Character('p'));
         assert_eq!(decide(state, "G", Some('G'), false, false).action, Action::Character('G'));

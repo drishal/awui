@@ -4,7 +4,7 @@
 //! server's own read (512 KB, cut at a line); a larger file reads its first lines. The
 //! mention hook is exposed for the composer; this pane grants no write.
 use crate::app::{App, PaneKey, WorkView};
-use crate::text::{bold, clip, span};
+use crate::text::span;
 use crate::theme::Role;
 use awui_view::highlight::{language_of, highlight_lines, TokenKind};
 use serde_json::Value;
@@ -101,31 +101,28 @@ fn cells(line: &[awui_view::highlight::Token]) -> Vec<crate::text::Cell> {
     }).collect()
 }
 
-pub fn view(state: &State, app: &App) -> WorkView {
-    let mut out = Vec::new();
+pub fn view(state: &State) -> WorkView {
     let Some(body) = &state.body else {
-        out.push(crate::view::line(&app.theme, &[span(if state.error.is_empty() { "Reading…" } else { &state.error }, Role::Muted)]));
-        return WorkView { title: format!("File · {}", state.path), rows: out, footer: "Esc close".into() };
+        let mut page = WorkView::new(state.path.clone()).keys("r refresh   Esc back");
+        page.say(if state.error.is_empty() { "Reading…" } else { &state.error }, if state.error.is_empty() { Role::Muted } else { Role::Danger });
+        return page;
     };
-    out.push(crate::view::line(&app.theme, &[bold(&body.shown, Role::Text), span(
-        &format!(" · {} lines · {} bytes{}", body.lines, body.size, if body.truncated { " · cut by the server" } else { "" }), Role::Muted)]));
+    let mut page = WorkView::new(body.shown.clone()).keys("↑↓ scroll   g top   r refresh   Esc back");
+    page.right = format!("{} lines{}", body.lines, if body.truncated { " · cut by the server" } else { "" });
     match (&body.text, body.binary) {
         (Some(text), false) => {
             let marked = highlight_lines(text, lang(&body.shown));
-            let all = marked.len();
-            let start = state.scroll.min(all.saturating_sub(1));
+            let start = state.scroll.min(marked.len().saturating_sub(1));
             for (at, line) in marked.iter().enumerate().skip(start).take(MAX_ROWS) {
-                let number = format!("{:>5}  ", at + 1);
-                let mut row = vec![span(&number, Role::Muted)];
+                let mut row = vec![span(&format!("{:>5}  ", at + 1), Role::Muted)];
                 row.extend(cells(line));
-                out.push(crate::view::line(&app.theme, &row));
+                page.push(row);
             }
-            if all == 0 { out.push(crate::view::line(&app.theme, &[span("The file is empty.", Role::Muted)])); }
+            if marked.is_empty() { page.say("The file is empty.", Role::Muted); }
         }
-        _ => out.push(crate::view::line(&app.theme, &[span("Binary file: the server sends no text for it.", Role::Muted)])),
+        _ => { page.say("Binary file: the server sends no text for it.", Role::Muted); }
     }
-    let footer = format!("j/k scroll · g top · r refresh · Esc/q close · {}", clip(&body.shown, 48));
-    WorkView { title: format!("File · {}", clip(&body.shown, 60)), rows: out, footer: clip(&footer, 120) }
+    page
 }
 
 /// The mention hook: the composer's own `@path` completion feeding this pane. Returns
@@ -177,13 +174,12 @@ mod tests {
             binary: value.get("binary").and_then(Value::as_bool).unwrap_or(false),
             text: value.get("text").and_then(Value::as_str).map(str::to_string),
         }), error: String::new(), scroll: 0 };
-        let view = view(&state, &app);
-        let text = view.rows.iter().map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        let view = view(&state);
+        let text = view.text();
         assert!(text.contains("src/main.rs"), "{text}");
         assert!(text.contains("fn main()"), "{text}");
         assert!(text.contains("let x = 1;"), "{text}");
-        let keyword = view.rows.iter().flat_map(|line| line.spans.iter())
-            .any(|span| span.content.as_ref() == "fn" && span.style.fg.is_some());
+        let keyword = view.rows.iter().flat_map(|row| &row.cells).any(|cell| cell.text == "fn" && cell.role != Role::Text);
         assert!(keyword, "the tokenizer colours a keyword");
     }
 
@@ -191,8 +187,8 @@ mod tests {
     fn a_missing_workspace_or_file_is_the_panels_own_error_line() {
         let app = App::recorded_snapshot(json!({"status": "idle", "items": []}));
         let state = State::open(&app, "src/main.rs");
-        let view = view(&state, &app);
-        let text = view.rows.iter().map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        let view = view(&state);
+        let text = view.text();
         assert!(text.contains("no project"), "{text}");
     }
 

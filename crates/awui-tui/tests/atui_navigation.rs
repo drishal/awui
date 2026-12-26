@@ -10,15 +10,15 @@ fn palette_leader_and_history_are_reachable_without_drafting() {
     let mut ui = mount_scene(Scene::Showcase);
     ui.leader('e');
     assert!(!ui.app.open.is_empty());
-    ui.ctrl('k'); ui.ty("Fold all reasoning");
-    ui.show("Fold all reasoning");
+    ui.ctrl('k'); ui.ty("all reasoning");
+    ui.show("all reasoning");
     ui.esc();
     ui.ctrl('r');
-    ui.show("History · sessions newest");
+    ui.show("History");
     ui.show("showcase");
     ui.esc();
     assert!(ui.app.composer.draft.text.is_empty());
-    for (key, wanted) in LEADER_KEYS {
+    for (_, key, wanted) in LEADER_KEYS {
         let action = leader_action(key.chars().next().expect("leader"));
         if *key == "r" { assert_eq!(action, PaletteAction::History); }
         if *key == "o" { assert_eq!(action, PaletteAction::ToggleThoughts); }
@@ -35,7 +35,7 @@ fn find_counts_lands_in_open_work_and_steps_with_wraparound() {
         {"kind":"assistant","id":"a2","text":"answer two","at":4}
     ]})), 140, 42);
     ui.find("needle");
-    ui.show("turn 1");
+    ui.show("Turn 1");
     assert_eq!(ui.app.find.as_ref().map(|find| find.matches.len()), Some(1));
     ui.enter();
     assert_eq!(ui.app.find.as_ref().map(|find| find.editing), Some(false));
@@ -59,8 +59,7 @@ fn an_open_edit_in_find_keeps_its_contents_on_real_rows() {
     let mut ui = mount_scene(Scene::Showcase);
     ui.find("src/server.ts");
     ui.enter();
-    ui.show("Edited src/server.ts");
-    assert!(ui.app.open.iter().any(|id| id.starts_with("process-")));
+    ui.show("Edit    src/server.ts");
     assert!(ui.app.find.as_ref().and_then(|find| find.selected()).is_some_and(|found| found.in_work));
 }
 
@@ -91,7 +90,7 @@ fn tabs_switch_close_reorder_and_preserve_drafts_and_history() {
 
 #[test]
 fn normal_vim_motions_tabs_jumps_and_style_switch_use_real_dispatch() {
-    let mut app = App::recorded_snapshot(json!({"status":"idle","items":(0..4).flat_map(|index| vec![
+    let mut app = App::recorded_snapshot(json!({"status":"idle","items":(0..12).flat_map(|index| vec![
         json!({"kind":"user","id":format!("u{index}"),"text":"a long prompt for a vim motion"}),
         json!({"kind":"assistant","id":format!("a{index}"),"text":"answer with enough rows for a vim jump"})
     ]).collect::<Vec<_>>()}));
@@ -121,13 +120,13 @@ fn all_leader_columns_stay_inside_80_cells() {
     let mut ui = mount(app, 80, 40);
     ui.ctrl('x');
     for row in ui.rows() { assert!(awui_tui::text::width(&row) <= 80, "{row}"); }
-    ui.show("which key");
-    ui.show("chat width");
+    ui.show("C-x");
+    ui.show("Chat width");
 }
 
 #[test]
 fn key_decisions_do_not_answer_from_another_focus() {
-    let state = awui_tui::input::KeyState { focus: Focus::Sessions, approval: true, ..Default::default() };
+    let state = awui_tui::input::KeyState { focus: Focus::Sessions, ..Default::default() };
     assert_eq!(decide(state, "enter", None, false, true).action, awui_tui::input::Action::Enter);
     assert_eq!(decide(state, "1", Some('1'), false, true).action, awui_tui::input::Action::None);
     let state = awui_tui::input::KeyState { overlay: Overlay::Picker, ..Default::default() };

@@ -17,7 +17,30 @@ pub fn rows(overview: &SessionsOverview, opts: &GroupOptions, folded: &HashSet<S
     let sessions = overview.sessions.iter().map(project_session).collect::<Vec<_>>();
     let checkouts = overview.checkouts.iter().filter_map(|(id, value)| serde_json::from_value(value.clone()).ok().map(|checkout| (id.clone(), checkout))).collect();
     let view = ViewOverview { workspaces: overview.workspaces.clone(), sessions, errors: overview.errors.clone(), checkouts, ..Default::default() };
-    awui_view::sidebar_nav::sidebar_rows(&view, opts, folded)
+    capped(awui_view::sidebar_nav::sidebar_rows(&view, opts, folded), opts.active_ids.as_deref().unwrap_or(&[]))
+}
+
+/// Projects by their newest session, each group cut to what a glance reads; the history has every one.
+/// The chat on screen is never the row that is cut.
+fn capped(rows: Vec<SidebarRow>, open: &[String]) -> Vec<SidebarRow> {
+    let mut groups: Vec<Vec<SidebarRow>> = Vec::new();
+    for row in rows {
+        if row.session().is_none() || groups.is_empty() { groups.push(Vec::new()); }
+        if let Some(group) = groups.last_mut() { group.push(row); }
+    }
+    // A stable sort by key keeps the attention sections first and in their own order.
+    groups.sort_by_cached_key(|group| match &group[0] {
+        SidebarRow::Project { newest, .. } => (1, std::cmp::Reverse(newest.as_ref().and_then(|session| session.updated_at.as_deref()).map(parse_iso).unwrap_or(0))),
+        _ => (0, std::cmp::Reverse(0)),
+    });
+    groups.into_iter().flat_map(|group| {
+        let most = if matches!(group[0], SidebarRow::Project { .. }) { 5 } else { 3 };
+        let mut shown = 0;
+        group.into_iter().filter(move |row| match row.session() {
+            Some(session) => { shown += 1; shown <= most || open.contains(&session.id) }
+            None => true,
+        }).collect::<Vec<_>>()
+    }).collect()
 }
 
 pub fn project_session(session: &SessionSummary) -> ProjectSession {

@@ -37,18 +37,20 @@ The web is the reference. Rune and the terminal client draw the same design with
 
 | Role | Web (`tokens.css`) | Rune (`crates/awui-rune`) | Terminal (`crates/awui-tui`) |
 |---|---|---|---|
-| Inset inside any bordered, filled or rounded container (text, dots, glyphs, nested cards) | 12 px (`padding: 6px 12px` for a compact row, never 0, never 8) | 12 px: wrap a nested block in `.px(12.0)` | 1 cell left and right of the border column, nothing on the border |
-| Small control radius (buttons, chips, fields, pickers) | `--r-control` 8 | `.radius(8.0)` | rounded border cell |
-| In-page tile / compact row | `--r-sm` 8 or `--r-md` 10 | 8 or 10 | rounded box |
-| Menu, status-dock card | `--r-lg` 12 | 12 | rounded box |
-| Dialog, prompt bubble | `--r-xl` 14 | 14 | rounded box, centred |
-| Approval card, panel | `--r-panel` 16 | 16 | rounded box |
-| Action chip inside a rounded bar (bulk bar, toolbar) | fully round (`--pill-h` / 2) | `.radius(h / 2)` | rounded box |
-| Composer | `--r-panel` + 4: the page's softest object | 24 (`composer_ui.rs` header): its capsules are the web's (`CAPSULE_R`) | the one box with the accent border while focused |
-| Control height | `--pill-h` 32 (the composer's pills); a list row's head is at least 38 | `pill()` is 32 (`ui.rs`); compact controls 28 to 30 | 1 row (2 with a subtitle) |
+| Inset inside any bordered, filled or rounded container (text, dots, glyphs, nested cards) | 12 px (`padding: 6px 12px` for a compact row, never 0, never 8) | 12 px: wrap a nested block in `.px(12.0)` | 1 cell beside the stroke and at the right edge; a row above the text and half a row under it (`frame::card`) |
+| Small control radius (buttons, chips, fields, pickers) | `--r-control` 8 | `.radius(8.0)` | none: a control is a word, its key beside it |
+| In-page tile / compact row | `--r-sm` 8 or `--r-md` 10 | 8 or 10 | none: rows, never tiles |
+| Menu, status-dock card | `--r-lg` 12 | 12 | a flat face (`sheet.rs`); the dock is plain rows |
+| Dialog, prompt bubble | `--r-xl` 14 | 14 | a flat face, centred, over a dimmed page; a prompt is one filled row |
+| Approval card, panel | `--r-panel` 16 | 16 | a flat face with a warn stroke, in the input's place |
+| Action chip inside a rounded bar (bulk bar, toolbar) | fully round (`--pill-h` / 2) | `.radius(h / 2)` | words with their keys |
+| Composer | `--r-panel` + 4: the page's softest object | 24 (`composer_ui.rs` header): its capsules are the web's (`CAPSULE_R`) | a flat face with a thin stroke (`┃`), accent while focused; the footer keeps its two edges |
+| Control height | `--pill-h` 32 (the composer's pills); a list row's head is at least 38 | `pill()` is 32 (`ui.rs`); compact controls 28 to 30 | 1 row |
 | Hairline | `--hairline`, `--hairline-strong` | `theme.hairline()`, `hairline_strong()` | `Role::SurfaceBorder` |
 | Colours | CSS custom properties, derived with `color-mix` from the base16 seeds | `theme.rs` methods (`card()`, `raised()`, `dock()` …) from the same server theme | `Role` enum, true colour with a 256 and 16 colour fallback |
 | Motion | `--spring`, `--ease-out`, `--spring-press`, `--pill-press`, `--dur-hover`, `motion.css` | `SPRING_ANIM`, `EASE_OUT`, `ENTER`, `LEAVE` (0.12 s), `TAB_IN`, `SETTLE_IN`, `LIMIT_IN`, `FOLD_AWAY`, `FOLD_TURN`, `PILL_TURN`, `PRESS_DOWN`/`PRESS_UP`/`PILL_PRESS`, `HOVER`, `pop_down()`/`pop_up()`, `settle_in()` in `theme.rs` | none, except cursor and spinner |
+
+The terminal draws no boxes at all: rounded corners made of characters cost two rows and two columns each and never line up with a fill.
 
 Prefer rounded corners (owner's rule): a filled bar, strip or banner gets a radius too, never a square fill, and its actions are pills.
 

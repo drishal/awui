@@ -32,21 +32,7 @@ pub fn resize(ui: &mut Ui, width: u16, height: u16) {
 
 impl Ui {
     pub fn key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
-        let event = KeyEvent::new(code, modifiers);
-        let viewport = self.app.viewport.1 as usize;
-        if self.app.pane.is_some() && awui_tui::panes::handle_key(&mut self.app, &event, viewport) {
-            self.app.recompute(false);
-            return;
-        }
-        if awui_tui::handle_key(&mut self.app, &event, viewport) {
-            self.app.recompute(false);
-            return;
-        }
-        let character = match code { KeyCode::Char(character) => Some(character), _ => None };
-        let decision = awui_tui::input::decide(self.app.key_state(), &awui_tui::key_name(&event), character, modifiers.contains(KeyModifiers::CONTROL), self.app.status().working);
-        self.app.focus = decision.focus;
-        self.app.action(decision.action, viewport);
-        self.app.recompute(false);
+        awui_tui::events::key(&mut self.app, &KeyEvent::new(code, modifiers));
     }
 
     pub fn press(&mut self, code: KeyCode) { self.key(code, KeyModifiers::NONE); }
@@ -122,12 +108,17 @@ pub fn snapshot_transport(app: &mut App, settings: serde_json::Value) -> std::sy
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut socket) = stream else { break };
-            let mut data = [0u8;32768];
-            let count = match socket.read(&mut data) { Ok(count) => count, Err(_) => break };
-            let request = String::from_utf8_lossy(&data[..count]).to_string();
+            // The head and the body may arrive apart: read until the stated length is here.
+            let (mut request, mut data) = (String::new(), [0u8; 32768]);
+            loop {
+                let Ok(count) = socket.read(&mut data) else { break };
+                request.push_str(&String::from_utf8_lossy(&data[..count]));
+                let length = request.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|value| value.trim().parse::<usize>().ok())).unwrap_or(0);
+                if count == 0 || request.split_once("\r\n\r\n").is_some_and(|(_, body)| body.len() >= length) { break; }
+            }
             sender.send(request.clone()).expect("request capture");
             let path = request.split_whitespace().nth(1).unwrap_or("");
-            let body = if path == "/api/settings" && request.starts_with("GET") { settings.to_string() } else if let Some(patch) = request.split("\r\n\r\n").nth(1) {
+            let body = if path == "/api/settings" && request.starts_with("GET") { settings.to_string() } else if let Some(patch) = request.split("\r\n\r\n").nth(1).filter(|body| !body.is_empty()) {
                 let mut value: serde_json::Value = serde_json::from_str(patch).expect("settings patch");
                 value["values"] = settings.clone();
                 value["values"]["chatWidth"] = value.pointer("/chatWidth").cloned().unwrap_or(serde_json::Value::Null);

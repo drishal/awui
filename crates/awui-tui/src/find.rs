@@ -100,11 +100,8 @@ fn reveal(app: &mut App, turn_id: &str) {
     let opens = folds_to_open(&folded.source, &query, |tool| said.get(&tool.id).cloned().unwrap_or_else(|| sentence(tool, &ws)));
     if !opens.iter().any(|id| id == turn_id) { scroll_to_turn(app, turn_id); return; }
     let Some(process) = folded.turns.iter().find(|turn| turn.id == turn_id).and_then(|turn| turn.process.as_ref()) else { return };
-    let opens_process = app.open.insert(process.id.clone());
-    if opens_process {
-        app.focus = crate::input::Focus::Processes;
-        app.selected_process = app.process_ids().iter().position(|id| id == &process.id).unwrap_or(0);
-    }
+    let key = crate::app::shut(&process.id);
+    app.open.remove(&key);
     scroll_to_turn(app, turn_id);
 }
 
@@ -131,23 +128,17 @@ fn notice(app: &mut App) {
     let Some(find) = &app.find else { return };
     if let Some(found) = find.selected() {
         let work = if found.in_work { " · in the work" } else { "" };
-        app.notice = format!("{} “{}” · match {}/{} · {}×{work} · M-n / M-p", crate::icons::SEARCH.of(app.icons), find.query, find.selected + 1, find.matches.len(), found.count, work=work);
+        app.notice = format!("“{}” · match {}/{} · {}×{work} · M-n / M-p", find.query, find.selected + 1, find.matches.len(), found.count, work=work);
     }
 }
 
 fn scroll_to_turn(app: &mut App, turn_id: &str) {
     let Some(folded) = app.folded.as_ref() else { return };
-    let width = app.viewport.0;
-    let mut offset = 0usize;
-    for (index, turn) in folded.turns.iter().enumerate() {
-        if index > 0 { offset += 1; }
-        if turn.id == turn_id {
-            app.follow = false;
-            app.scroll = offset.min(app.transcript(width).len().saturating_sub(app.viewport.1 as usize)) as u16;
-            return;
-        }
-        offset += crate::transcript::turn(turn, &app.open, width, None, app.icons).rows.len();
-    }
+    let Some(index) = folded.turns.iter().position(|turn| turn.id == turn_id) else { return };
+    let lines = app.transcript(app.viewport.0);
+    let Some(first) = lines.iter().position(|line| line.turn_index == Some(index)) else { return };
+    app.follow = false;
+    app.scroll = first.min(lines.len().saturating_sub(app.viewport.1 as usize)) as u16;
 }
 
 #[cfg(test)]
@@ -176,11 +167,12 @@ mod tests {
         app.tabs = awui_view::tabs::TabState { tabs: vec![awui_view::tabs::Tab { key: "recorded".into(), chat_id: Some("recorded".into()), title: "Recorded".into(), ..Default::default() }], active: 0 };
         app.tab_id = "recorded".into();
         app.viewport = (60, 40, 20);
+        app.action(crate::input::Action::ToggleWork, 40);
+        assert!(!app.transcript(60).iter().any(|line| line.cells.iter().any(|cell| cell.text.contains("src/server.ts"))), "the run is folded first");
         open(&mut app);
         for character in "src/server.ts".chars() { app.action(crate::input::Action::FindChar(character), 40); }
         assert_eq!(app.find.as_ref().map(|find| find.matches.len()), Some(1), "session={} query={:?} find={:?}", app.session.is_some(), app.find.as_ref().map(|find| &find.query), app.find.as_ref().map(|find| &find.matches));
         land(&mut app);
-        assert!(app.open.iter().any(|id| id.starts_with("process-")), "work must open for a match in it");
         assert!(app.transcript(60).iter().any(|line| line.cells.iter().any(|cell| cell.text.contains("src/server.ts"))));
         assert!(app.visible_scroll(40, 60) < 5);
     }

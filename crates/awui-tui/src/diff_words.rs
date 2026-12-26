@@ -85,17 +85,21 @@ fn whitespace(unit: u16) -> bool {
     matches!(unit, 0x0009..=0x000d | 0x0020 | 0x00a0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff)
 }
 
-/// Measure pairs, including unpaired lines, then mark only the changed runs bold.
+/// Old and new line numbers, a sign, then the text with only its changed words bold. A narrow row keeps
+/// one number: the new line's, or the old one's for a line that is gone.
 pub fn rows(lines: &[DiffRow], width: usize) -> Vec<Vec<Cell>> {
+    let field = lines.iter().map(|row| row.old.max(row.new)).max().unwrap_or(0).to_string().len().max(3);
+    let both = width >= 48;
+    let number = |at: u32| if at == 0 { " ".repeat(field) } else { format!("{at:>field$}") };
     let mut out = Vec::new();
     for (row, segments) in lines.iter().zip(paired(lines)) {
         let (mark, role) = match row.kind { DiffKind::Add => ("+", Role::Ok), DiffKind::Remove => ("-", Role::Danger), DiffKind::Context => (" ", Role::Muted), DiffKind::Hunk => ("…", Role::Muted) };
-        let mut cells = vec![span("    ", Role::Muted), span(mark, role), span(" ", Role::Muted)];
-        for segment in segments {
-            let cell = if segment.changed { bold(&segment.text, Role::Accent) } else { span(&segment.text, role) };
-            cells.push(cell);
-        }
-        out.extend(crate::text::wrap_indented(&cells, width, 6));
+        let (old, new) = match row.kind { DiffKind::Add => (0, row.new), DiffKind::Remove => (row.old, 0), DiffKind::Hunk => (0, 0), DiffKind::Context => (row.old, row.new) };
+        let numbers = if both { format!("{} {} ", number(old), number(new)) } else { format!("{} ", number(old.max(new))) };
+        let mut cells = vec![span(&numbers, Role::Muted), span(mark, role), span(" ", Role::Muted)];
+        let changed = matches!(row.kind, DiffKind::Add | DiffKind::Remove);
+        cells.extend(segments.iter().map(|segment| if segment.changed && changed && segments.len() > 1 { bold(&segment.text, role) } else { span(&segment.text, role) }));
+        out.extend(crate::text::wrap_indented(&cells, width, crate::text::width(&numbers) + 2));
     }
     out
 }
@@ -158,8 +162,9 @@ mod tests {
         let rows = rows(&lines, 100);
         assert!(rows.iter().flatten().any(|cell| cell.bold && cell.text == "qty"));
         assert!(rows.iter().flatten().any(|cell| cell.bold && cell.text == "quantity"));
-        assert!(rows.iter().flatten().any(|cell| cell.text.contains("+")));
-        assert!(rows.iter().flatten().any(|cell| cell.text.contains("-")));
+        let text = |rows: &[Vec<Cell>]| rows.iter().map(|row| row.iter().map(|cell| cell.text.as_str()).collect::<String>()).collect::<Vec<_>>();
+        assert_eq!(text(&rows), ["  1   1   const x = 1;", "  2     - const total = qty;", "      2 + const total = quantity;", "        … more lines"]);
+        assert_eq!(text(&super::rows(&lines, 40))[1], "  2 - const total = qty;");
         assert!(rows.iter().all(|row| row.iter().map(|cell| width(&cell.text)).sum::<usize>() <= 100));
     }
 }

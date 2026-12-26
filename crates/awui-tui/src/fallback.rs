@@ -1,40 +1,20 @@
-//! The terminal's usage-limit offer, drawn with the approval card's rounded border and one-cell
-//! inset. `y` continues with the offered target; `n` waits while the known reset is in the future.
+//! The terminal's usage-limit offer, drawn in the request's place above the input. `y` continues with the offered target; `n` waits while the known reset is in the future.
 //! The blocking call follows the terminal's existing approval transport; a refusal stays in place.
 
 use awui_view::model::Notice;
-use crate::text::{Cell, span};
+use crate::text::{Cell, bold, span, wrap};
 use crate::theme::Role;
-use crate::turn_cards::card_row;
 
 /// Render the offer against the current wall clock, never as a normal pending-request approval.
 pub fn rows(notice: &Notice, width: usize, now: i64) -> Vec<Vec<Cell>> {
     let Some(model) = awui_view::fallback::card(notice, now as f64) else { return Vec::new() };
-    let inner = width.saturating_sub(4);
-    let mut out = vec![card_row(&[], width, Some(true))];
-    for (text, role) in [("⚠ Usage limit reached", Role::Warn)] {
-        for line in crate::text::wrap(&[span(text, role)], inner) {
-            let mut content = vec![span("  ", Role::SurfaceMuted)];
-            content.extend(line);
-            out.push(card_row(&crate::turn_cards::fit(content, "", inner), width, None));
-        }
-    }
-    for line in crate::text::wrap(&[span(&model.message, Role::SurfaceMuted)], inner) {
-        let mut content = vec![span("  ", Role::SurfaceMuted)];
-        content.extend(line);
-        out.push(card_row(&crate::turn_cards::fit(content, "", inner), width, None));
-    }
-    let choices = if model.can_wait { format!("y Continue with {}   n Wait until reset", model.target) } else { format!("y Continue with {}", model.target) };
-    let pieces = [Some(span(&format!("y Continue with {}", model.target), Role::SurfaceText)), model.can_wait.then(|| span("n Wait until reset", Role::SurfaceText))];
-    for piece in pieces.into_iter().flatten() {
-        let joined = crate::text::wrap(&[piece], inner.saturating_sub(1));
-        for line in joined {
-            let mut content = vec![span("  ", Role::SurfaceMuted)];
-            content.extend(line);
-            out.push(card_row(&crate::turn_cards::fit(content, "", inner), width, None));
-        }
-    }
-    out.push(card_row(&[], width, Some(false)));
+    let mut out = vec![vec![bold("Usage limit reached", Role::Warn)]];
+    out.extend(wrap(&[span(&model.message, Role::Text)], width));
+    out.push(Vec::new());
+    // Beside each other where they fit; a key never parts from its words.
+    let (go, wait) = (format!("y continue with {}", model.target), "n wait for the reset");
+    let keys = if !model.can_wait { vec![go] } else if crate::text::width(&go) + 3 + wait.len() <= width { vec![format!("{go}   {wait}")] } else { vec![go, wait.into()] };
+    for line in keys { out.extend(wrap(&crate::sheet::hints(&line), width)); }
     out
 }
 
@@ -75,18 +55,15 @@ mod tests {
     fn visible(rows: &[Vec<Cell>]) -> String { rows.iter().map(|row| row.iter().map(|cell| cell.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n") }
 
     #[test]
-    fn framed_at_sixty_and_one_twenty_columns_without_text_on_the_border() {
-        for width in [60, 120] {
-            let frame = visible(&rows(&notice(Some(3_601_000)), width, 1000));
-            assert!(frame.contains("⚠ Usage limit reached"));
-            assert!(frame.contains("y Continue with Claude · acme/sonnet") && frame.contains("n Wait until reset"));
-            assert!(frame.contains("The limit resets in 1h 0m."), "{width}: {frame}");
-            assert_eq!(frame.lines().count(), 6, "{width}: {frame}");
-            assert!(frame.lines().all(|line| crate::text::width(line) == width), "{width}: {frame}");
-            assert!(frame.lines().nth(1).unwrap().starts_with("│  ⚠"), "the header is one cell inside the border");
+    fn the_offer_names_its_keys_and_drops_waiting_once_the_reset_has_passed() {
+        for width in [40, 120] {
+            let frame = rows(&notice(Some(3_601_000)), width, 1000);
+            assert!(frame.iter().all(|row| crate::text::width(&visible(std::slice::from_ref(row))) <= width));
+            let frame = visible(&frame);
+            assert!(frame.starts_with("Usage limit reached\n") && frame.contains("The limit resets in 1h 0m."), "{width}: {frame}");
+            assert!(frame.contains("y continue with Claude") && frame.contains("n wait"), "{width}: {frame}");
         }
         let expired = visible(&rows(&notice(Some(1000)), 60, 1000));
-        assert!(expired.contains("No upcoming reset time is known."));
-        assert!(!expired.contains("n Wait until reset"));
+        assert!(expired.contains("No upcoming reset time is known.") && !expired.contains("n wait"), "{expired}");
     }
 }

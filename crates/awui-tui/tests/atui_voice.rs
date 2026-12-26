@@ -160,7 +160,7 @@ fn escape_discards_with_an_idle_agent_and_before_a_waiting_approval() {
             ui.app.session.as_mut().expect("session").value["pending"] = json!([{"id":"ask","kind":"select","title":"Run it?","options":["Approve","Deny"]}]);
             ui.app.recompute(true);
         }
-        assert_eq!(ui.app.status().approval, waiting);
+        assert_eq!(ui.app.request_route().is_some(), waiting);
         let fixture = recorder();
         start_recording(&mut ui, &fixture);
         let directory = recording_directory(&ui.app);
@@ -196,7 +196,7 @@ fn voice_off_palette_has_the_reason_and_never_runs_a_recorder() {
     ui.palette("dictate");
     let entry = ui.app.palette.as_ref().and_then(|palette| palette.selected()).expect("dictate row");
     assert_eq!(entry.item.section, "Chats");
-    assert_eq!(entry.item.hint.as_deref(), Some("alt+d"));
+    assert_eq!(entry.item.hint.as_deref(), Some("M-d"));
     assert_eq!(entry.disabled.as_deref(), Some("Voice is off in Settings"));
     ui.enter();
     assert_eq!(ui.app.notice, "Voice is off in Settings");
@@ -292,7 +292,7 @@ fn recording_and_transcribing_status_fit_the_composers_status_row() {
     std::fs::write(directory.join("recording.json"), serde_json::to_string_pretty(&awui_tui::shot::frame(&ui.terminal)).expect("recording cells")).expect("recording json");
     ui.enter();
     let transcribing = ui.row("Transcribing…");
-    assert_eq!(transcribing.find("Transcribing…"), recording.find("● rec"));
+    assert_eq!(awui_tui::text::width(&transcribing), awui_tui::text::width(&recording), "both end at the same edge");
     std::fs::write(directory.join("transcribing.txt"), ui.text()).expect("transcribing frame");
     std::fs::write(directory.join("transcribing.json"), serde_json::to_string_pretty(&awui_tui::shot::frame(&ui.terminal)).expect("transcribing cells")).expect("transcribing json");
     assert!(transcribing.find("Transcribing…").is_some_and(|x| x > 0));

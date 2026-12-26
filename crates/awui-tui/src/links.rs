@@ -3,7 +3,8 @@
 //! Others see readable labels plus destinations exactly as ordinary terminal text.
 use crate::text::Cell;
 use crate::theme::Role;
-use std::io::{self, Write};
+use ratatui::buffer::{Buffer, CellDiffOption};
+use ratatui::style::Modifier;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkSetting { Auto, On, Off }
@@ -54,16 +55,18 @@ impl Uri {
 fn escape(target: &str) -> String { format!("\x1b]8;;{target}\x1b\\") }
 pub const END: &str = "\x1b]8;;\x1b\\";
 
-/// Replace only the link-position bytes. Prefixes and suffixes have zero visual
-/// width, so ratatui's retained text cells never lose their eventual cursor position.
-pub fn write(writer: &mut impl Write, links: &[Hot]) -> io::Result<()> {
-    let mut sorted: Vec<&Hot> = links.iter().filter(|link| safe_target(&link.target)).collect();
-    sorted.sort_by_key(|link| (link.y, link.left));
-    for hot in sorted {
-        crossterm::queue!(writer, crossterm::cursor::MoveTo(hot.left, hot.y), crossterm::style::Print(escape(&hot.target)))?;
-        crossterm::queue!(writer, crossterm::cursor::MoveTo(hot.right, hot.y), crossterm::style::Print(END))?;
+/// Wrap each drawn cell of a link in its own escape, so any part of a row can be repainted alone and
+/// the cursor stays where the frame put it. A cell something else was drawn over has lost its underline.
+pub fn mark(buffer: &mut Buffer, links: &[Hot]) {
+    for hot in links.iter().filter(|link| safe_target(&link.target)) {
+        let open = escape(&hot.target);
+        for x in hot.left..hot.right.min(buffer.area.right()) {
+            let Some(cell) = buffer.cell_mut((x, hot.y)).filter(|cell| cell.modifier.contains(Modifier::UNDERLINED)) else { continue };
+            let Some(width) = std::num::NonZeroU16::new(crate::text::width(cell.symbol()) as u16) else { continue };
+            let symbol = format!("{open}{}{END}", cell.symbol());
+            cell.set_symbol(&symbol).set_diff_option(CellDiffOption::ForcedWidth(width));
+        }
     }
-    writer.flush()
 }
 
 pub fn mark_urls(cells: Vec<Cell>) -> Vec<Cell> {
@@ -156,9 +159,22 @@ mod tests {
         assert_eq!(file_target("README.md"), None);
     }
     #[test]
-    fn the_writer_places_escape_boundaries_around_cells() {
+    fn a_link_is_part_of_its_own_cells_and_never_moves_the_cursor() {
+        use ratatui::{Terminal, TerminalOptions, Viewport, backend::CrosstermBackend, layout::Rect, style::Style, widgets::Paragraph};
         let mut written = Vec::new();
-        write(&mut written, &[Hot { y: 3, left: 10, right: 15, target: "https://example.test".into() }]).expect("write");
-        assert_eq!(String::from_utf8(written).unwrap(), "\x1b[4;11H\x1b]8;;https://example.test\x1b\\\x1b[4;16H\x1b]8;;\x1b\\");
+        {
+            let mut terminal = Terminal::with_options(CrosstermBackend::new(&mut written), TerminalOptions { viewport: Viewport::Fixed(Rect::new(0, 0, 20, 2)) }).unwrap();
+            for words in ["ab c", "ab d"] {
+                terminal.draw(|frame| {
+                    frame.render_widget(Paragraph::new(ratatui::text::Line::from(vec![ratatui::text::Span::styled("ab", Style::default().add_modifier(Modifier::UNDERLINED)), words[2..].into()])), frame.area());
+                    mark(frame.buffer_mut(), &[Hot { y: 0, left: 0, right: 4, target: "https://example.test".into() }]);
+                    frame.set_cursor_position((3, 1));
+                }).unwrap();
+            }
+        }
+        let text = String::from_utf8(written).unwrap();
+        for letter in ["a", "b"] { assert_eq!(text.matches(&format!("\x1b]8;;https://example.test\x1b\\{letter}\x1b]8;;\x1b\\")).count(), 1, "once, and not again while it stays: {text:?}"); }
+        assert_eq!(text.matches("]8;;https").count(), 2, "only the underlined cells: {text:?}");
+        assert!(text.ends_with("\x1b[2;4H"), "the cursor is the last thing placed: {text:?}");
     }
 }

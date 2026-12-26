@@ -12,28 +12,31 @@ pub mod delegated;
 pub mod diff_words;
 pub mod dock;
 pub mod endpoint;
+pub mod events;
 pub mod find;
 pub mod fallback;
 pub mod frame;
 pub mod git_pane;
 pub mod github_pane;
 pub mod handoff;
-pub mod header;
 pub mod icons;
 pub mod images;
 pub mod input;
 pub mod links;
 pub mod markdown;
 pub mod minimap;
+pub mod page;
 pub mod palette;
 pub mod panes;
 pub mod picker;
 pub mod request_pane;
 pub mod request_answer;
 pub mod review;
+pub mod sheet;
 pub mod shot;
 pub mod sidebar;
 pub mod sidebar_nav;
+pub mod start;
 pub mod tabs;
 pub mod team;
 pub mod text;
@@ -41,7 +44,6 @@ pub mod theme;
 pub mod transcript;
 pub mod turn_cards;
 pub mod turn_changes;
-pub mod turn_surfaces;
 pub mod undo;
 pub mod voice;
 pub mod view;
@@ -50,6 +52,7 @@ pub mod workview;
 
 use app::{App, PaneKey};
 use crossterm::event::{KeyCode, KeyModifiers};
+use input::{Action, Focus};
 
 /// Composer keys are mode-sensitive. They return `false` when the legacy global table still owns the press.
 pub fn handle_key(app: &mut App, event: &crossterm::event::KeyEvent, viewport: usize) -> bool {
@@ -62,6 +65,9 @@ pub fn handle_key(app: &mut App, event: &crossterm::event::KeyEvent, viewport: u
         // Work panes own their keys. A form's text is never the hidden chat composer.
         let key = vim::event_key(event);
         let mapped = match event.code {
+            KeyCode::Enter if event.modifiers.contains(KeyModifiers::SHIFT) => PaneKey::Newline,
+            KeyCode::Char('j') if key.ctrl && matches!(app.work_pane, Some(app::WorkPane::Answer(_))) => PaneKey::Newline,
+            KeyCode::Char('c') if key.ctrl => return false,
             KeyCode::Esc => PaneKey::Close,
             KeyCode::Up => PaneKey::Move(-1),
             KeyCode::Down => PaneKey::Move(1),
@@ -91,68 +97,102 @@ pub fn handle_key(app: &mut App, event: &crossterm::event::KeyEvent, viewport: u
         if event.code == KeyCode::Enter && app.voice.recording() { voice::press(app); return true; }
     }
     let key = vim::event_key(event);
-    if key.ctrl && matches!(key.name.as_str(), "x" | "k" | "p" | "s") {
-        // The shared palette, find, and C-x bindings precede vim and composer editing in every mode.
-        let decision = input::decide(app.key_state(), &format!("ctrl+{}", key.name), None, true, app.status().working);
-        app.focus = decision.focus;
-        app.action(decision.action, viewport);
+    if app.leader { return prefix_key(app, &key, viewport); }
+    if key.ctrl && matches!(key.name.as_str(), "x" | "k" | "p" | "s" | "r" | "t") {
+        // The shared chords come before vim and composer editing in every mode.
+        run_shared(app, &format!("ctrl+{}", key.name), viewport);
         return true;
     }
-    if key.meta && !app.leader {
-        let name = match event.code {
-            KeyCode::Left => "alt+left".into(), KeyCode::Right => "alt+right".into(),
-            KeyCode::Char(character) => format!("alt+{}", character.to_ascii_lowercase()),
-            _ => return true,
-        };
-        let decision = input::decide(app.key_state(), &name, None, false, app.status().working);
-        app.focus = decision.focus;
-        app.action(decision.action, viewport);
+    if key.meta {
+        run_shared(app, &key_name(event), viewport);
         return true;
     }
-    if app.leader && app.vim.pending != "SPC" {
-        app.notice.clear();
-        app.leader = false;
-        if key.ctrl && key.name == "g" || key.name == "escape" { app.vim.pending.clear(); return true; }
-        if let Some(character) = key.sequence.chars().next().filter(|_| !key.ctrl) {
-            let action = palette::leader_bindings().into_iter().find(|binding| binding.key == key.sequence).map(|binding| binding.action).unwrap_or(input::Action::Leader(character));
+    // Ctrl+C stops or quits in every mode; the shared table decides which.
+    if key.ctrl && key.name == "c" { return false; }
+    // A waiting request and a focused list take their keys before NORMAL reads them as motions.
+    if app.focus == Focus::Composer && !key.ctrl && app.vim.pending.is_empty() {
+        if let Some(action) = app.request_route().and_then(|route| input::request_key(route, &key_name(event), match event.code { KeyCode::Char(ch) => Some(ch), _ => None })) {
             app.action(action, viewport);
-        }
-        // A leader command that opens a picker keeps it open; otherwise the leader surface closes.
-        if !app.overlay() { app.action(input::Action::CloseOverlay, viewport); }
-        app.vim.pending.clear();
-        return true;
-    }
-    if app.vim.normal() {
-        if app.vim.pending == "SPC" {
-            app.vim.pending.clear();
-            app.leader = false;
-            app.show_help = false;
-            app.help_scroll = 0;
-            if key.sequence == "v" { app.toggle_style(); return true; }
-        }
-        if matches!(key.sequence.as_str(), " " | "?") && app.vim.pending.is_empty() {
-            app.action(input::Action::Help, viewport);
-            app.vim.pending = if key.sequence == " " { "SPC".into() } else { String::new() };
-            app.leader = key.sequence == " ";
-            app.notice = if key.sequence == " " { "SPC: v changes keybind style, Escape cancels".into() } else { String::new() };
             return true;
         }
+    }
+    if app.vim.normal() {
+        if app.vim.pending.is_empty() && normal_first(app, event, &key, viewport) { return true; }
         return vim::normal_key(app, &key, viewport);
     }
-    if app.focus == input::Focus::Composer {
+    if app.focus == Focus::Composer {
         if let Some(action) = composer::edit_action(app, &key) {
             app.action(action, viewport);
             return true;
         }
-        // '?' belongs to the prompt in INSERT; NORMAL reserves it for the leader as atui does.
-        if app.vim.style == vim::KeybindStyle::Vim && key.sequence == "?" { app.action(input::Action::Character('?'), viewport); return true; }
+        // '?' belongs to the prompt in INSERT; NORMAL reserves it for help.
+        if app.vim.style == vim::KeybindStyle::Vim && key.sequence == "?" { app.action(Action::Character('?'), viewport); return true; }
     }
     false
 }
 
+fn run_shared(app: &mut App, name: &str, viewport: usize) {
+    let decision = input::decide(app.key_state(), name, None, name.starts_with("ctrl+"), app.status().working);
+    app.focus = decision.focus;
+    app.action(decision.action, viewport);
+}
+
+/// The keys NORMAL has that the shared vim parser does not: a focused list's own, the pickers, copy, paging.
+/// Returns `false` for a real motion, which the parser then reads with its counts and prefixes.
+fn normal_first(app: &mut App, event: &crossterm::event::KeyEvent, key: &awui_view::vim::VimKey, viewport: usize) -> bool {
+    let character = match event.code { KeyCode::Char(ch) => Some(ch), _ => None };
+    if app.focus != Focus::Composer {
+        let decision = input::decide(app.key_state(), &key_name(event), character, key.ctrl, app.status().working);
+        if decision.action != Action::None { app.action(decision.action, viewport); return true; }
+        if app.focus == Focus::Turns { return true; }
+        return false;
+    }
+    let action = match event.code {
+        KeyCode::Char(' ') => { app.vim.pending = "SPC".into(); app.leader = true; app.notice.clear(); return true; }
+        KeyCode::Char('?') => Action::Help,
+        KeyCode::Char('m') if !key.ctrl => Action::OpenPicker(picker::PickerKind::Model),
+        KeyCode::Char('e') if !key.ctrl => Action::OpenPicker(picker::PickerKind::Effort),
+        KeyCode::Char('p') if !key.ctrl => Action::OpenPicker(picker::PickerKind::Permission),
+        KeyCode::Char('y') if !key.ctrl => Action::TurnKey('y'),
+        KeyCode::Char('/') => Action::ShowHistory,
+        KeyCode::Enter => { app.vim.mode = vim::Mode::Insert; return true; }
+        KeyCode::Home => Action::Home,
+        KeyCode::End => Action::Bottom,
+        KeyCode::PageUp => Action::Scroll(-10),
+        KeyCode::PageDown => Action::Scroll(10),
+        KeyCode::BackTab => Action::CyclePermission,
+        KeyCode::Esc => Action::Stop,
+        _ => return false,
+    };
+    if action == Action::Stop && !app.status().working && app.find.is_none() { app.notice.clear(); return true; }
+    app.action(action, viewport);
+    true
+}
+
+/// The key after `C-x`, `SPC`, or `SPC ;`. Every key has one meaning and an unknown one says so.
+fn prefix_key(app: &mut App, key: &awui_view::vim::VimKey, viewport: usize) -> bool {
+    let space = app.vim.pending == "SPC";
+    if key.name == "escape" || key.ctrl && matches!(key.name.as_str(), "g" | "x") { app.action(Action::CloseOverlay, viewport); return true; }
+    if space && key.sequence == ";" { app.vim.pending = "SPC ;".into(); return true; }
+    app.notice.clear();
+    app.leader = false;
+    app.vim.pending.clear();
+    if space && !palette::SPACE_LEADERS.contains(key.sequence.as_str()) {
+        // Vim's own keys keep their meaning after Space: SPC o is a new chat, SPC ; o is reasoning.
+        let motion = key.ctrl || matches!(key.name.as_str(), "up" | "down" | "left" | "right" | "tab" | "enter" | "home" | "end" | "pageup" | "pagedown")
+            || key.sequence.chars().count() == 1 && "iIaAohljkgzZG[]{}q:/?0123456789".contains(key.sequence.as_str());
+        if !motion { app.notice = format!("SPC {} does nothing. SPC lists the keys.", key.sequence); return true; }
+        if key.sequence == "?" { app.action(Action::Help, viewport); return true; }
+        return vim::normal_key(app, key, viewport);
+    }
+    let Some(character) = key.sequence.chars().next().filter(|_| !key.ctrl && key.sequence.chars().count() == 1) else { app.notice = "That C-x key does nothing. C-x lists the keys.".into(); return true };
+    app.action(Action::Leader(character), viewport);
+    true
+}
+
 pub fn key_name(event: &crossterm::event::KeyEvent) -> String {
     if event.modifiers.contains(KeyModifiers::ALT) {
-        return match event.code { KeyCode::Left => "alt+left".into(), KeyCode::Right => "alt+right".into(), KeyCode::Char(c) => format!("alt+{}", c.to_ascii_lowercase()), _ => "alt".into() };
+        return match event.code { KeyCode::Left => "alt+left".into(), KeyCode::Right => "alt+right".into(), KeyCode::Enter => "alt+enter".into(), KeyCode::Char(c) => format!("alt+{}", c.to_ascii_lowercase()), _ => "alt".into() };
     }
     if event.modifiers.contains(KeyModifiers::CONTROL) {
         return match event.code { KeyCode::Char('c') => "ctrl+c".into(), KeyCode::Char(c) => format!("ctrl+{c}"), _ => "control".into() };

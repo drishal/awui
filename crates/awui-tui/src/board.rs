@@ -28,7 +28,6 @@ pub struct Rooms {
     pub selected: usize,
     pub open: Option<String>,
     pub state: Option<RoomState>,
-    pub scroll: u16,
     pub draft: String,
     pub composing: bool,
     /// Waiting for an explicit second Enter, rather than sending on the first by accident.
@@ -42,7 +41,7 @@ pub fn open(app: &mut App, rooms: bool) {
     app.pane = Some(crate::panes::PaneKind::Board);
     if rooms {
         match app.client.rooms() {
-            Ok(rooms) => { app.rooms = Some(Rooms { rooms: rooms.into_iter().filter_map(|room| serde_json::from_value(room).ok()).collect(), ..Default::default() }); app.notice = "Rooms listed below the agents. Enter opens a room's snapshot; o opens the selected card.".into(); }
+            Ok(rooms) => { app.rooms = Some(Rooms { rooms: rooms.into_iter().filter_map(|room| serde_json::from_value(room).ok()).collect(), ..Default::default() }); }
             Err(error) => app.notice = format!("Could not read the rooms: {error}"),
         }
     } else { app.notice.clear(); }
@@ -88,7 +87,7 @@ pub fn open_room(app: &mut App) {
     match app.client.room(&room.id) {
         Ok(snapshot) => {
             let state = awui_view::room_state::apply_events(None, &[serde_json::json!({"type":"snapshot", "snapshot": snapshot})]);
-            if let Some(rooms) = &mut app.rooms { rooms.state = state; rooms.open = Some(room.id.clone()); rooms.scroll = 0; rooms.draft.clear(); rooms.composing = false; rooms.submit_ready = false; }
+            if let Some(rooms) = &mut app.rooms { rooms.state = state; rooms.open = Some(room.id.clone()); rooms.draft.clear(); rooms.composing = false; rooms.submit_ready = false; }
         }
         Err(error) => app.notice = format!("Could not open the room: {error}"),
     }

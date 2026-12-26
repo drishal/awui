@@ -1565,10 +1565,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "icy_sixel"
-version = "0.5.1"
+name = "icy_sixel_indexed"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bfb5a63225620b59df34a235d1fb56ff7b766909c3212a8ff927511a22b181d"
+checksum = "73a25b00b7018b4765d8a2faea8e1d47ed26fe67d5bc8cc2b2fed6d812edd3a4"
 dependencies = [
  "quantette",
  "thiserror 2.0.21",
@@ -2444,13 +2444,13 @@ dependencies = [
 
 [[package]]
 name = "ratatui-image"
-version = "13.0.0-rc.0"
+version = "13.0.0-rc.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "349701ba7b2a2223958dc68a464ba9fea79261f8fa22fba869f791c47714c22d"
+checksum = "aef185bc1ef6dba9a8ce711b0f447bf4c200ef7685ad4e46c5c8aa5f155e9d15"
 dependencies = [
  "base64-simd",
  "flate2",
- "icy_sixel",
+ "icy_sixel_indexed",
  "image",
  "rand 0.10.5",
  "ratatui",

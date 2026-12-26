@@ -30,6 +30,10 @@ pub enum Role {
     InlineCode,
 }
 
+impl Role {
+    pub fn is_code(self) -> bool { matches!(self, Role::CodeComment | Role::CodeString | Role::CodeNumber | Role::CodeKeyword | Role::CodeType | Role::CodePlain) }
+}
+
 /// True colour where the terminal advertises it, with explicit reduced-palette fallbacks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Depth { Truecolor, Ansi256, #[default] Ansi16 }
@@ -52,6 +56,26 @@ pub struct Theme {
     pub link: Option<Color>,
     pub orange: Option<Color>,
     pub rare: Option<Color>,
+    /// The one raised face: input, menus, requests. `None` below true colour, where shapes carry the layout.
+    pub raised: Option<Color>,
+    /// The focused row's face, and the prompt strip's.
+    pub focused: Option<Color>,
+    pub prompt: Option<Color>,
+    /// Text behind an open dialog.
+    pub behind: Option<Color>,
+    /// The server names no theme, so these are awui's own colours.
+    pub built_in: bool,
+}
+
+/// awui's own colours, the light and dark values of `src/web/styles/tokens.css`. A server without a
+/// theme sends none, and a page without them would be one grey.
+pub fn built_in(light: bool) -> ServerTheme {
+    let values: [(&str, &str); 13] = if light {
+        [("--bg", "#f2f3f6"), ("--surface", "#ffffff"), ("--surface-2", "#e8ecf1"), ("--text", "#0f1115"), ("--muted", "#5b6472"), ("--accent", "#4176e6"), ("--ok", "#15803d"), ("--danger", "#c81e1e"), ("--warn", "#b45309"), ("--thinking", "#6d4fc2"), ("--link", "#2f5fcc"), ("--orange", "#c2410c"), ("--rare", "#8a5a00")]
+    } else {
+        [("--bg", "#0e1014"), ("--surface", "#171a20"), ("--surface-2", "#22262e"), ("--text", "#f5f6f7"), ("--muted", "#979da6"), ("--accent", "#7aaaff"), ("--ok", "#4ed17e"), ("--danger", "#f87171"), ("--warn", "#f7ad31"), ("--thinking", "#b69cff"), ("--link", "#8ab6ff"), ("--orange", "#fb923c"), ("--rare", "#d29922")]
+    };
+    ServerTheme { source: "built-in".into(), polarity: Some(if light { "light" } else { "dark" }.into()), vars: values.map(|(key, value)| (key.into(), value.into())).into(), ..Default::default() }
 }
 
 impl Theme {
@@ -61,7 +85,7 @@ impl Theme {
     }
 
     pub fn from_server_at(server: Option<&ServerTheme>, depth: Depth) -> Theme {
-        let Some(server) = server.filter(|theme| !theme.vars.is_empty()) else { return Theme::default() };
+        let Some(server) = server.filter(|theme| !theme.vars.is_empty()) else { return Self { built_in: true, ..Self::from_server_at(Some(&built_in(false)), depth) } };
         let colour = |name: &str| server.vars.get(name).and_then(|value| hex(value));
         let background = colour("--bg");
         let surface = colour("--surface");
@@ -70,15 +94,19 @@ impl Theme {
         let surface_2 = colour("--surface-2").or_else(|| mix(surface, text, 8)).or(background);
         let hairline = colour("--hairline").or_else(|| mix(background, text, 13));
         let accent_wash = mix(surface_2, accent, 12).or(surface_2).or(surface);
+        let raised = surface.or_else(|| mix(background, text, 6));
+        // A reduced palette cannot hold these close greys, so it paints no face at all.
+        let paint = |color: Option<Color>| color.filter(|_| depth == Depth::Truecolor);
+        let ink = |color: Option<Color>| color.filter(|_| depth == Depth::Truecolor);
         Theme {
-            background: background.map(|color| reduce(color, depth)),
-            surface: surface.map(|color| reduce(color, depth)),
-            surface_2: surface_2.map(|color| reduce(color, depth)),
-            code_bg: colour("--code-bg").map(|color| reduce(color, depth)),
-            hairline: hairline.map(|color| reduce(color, depth)),
-            accent_wash: accent_wash.map(|color| reduce(color, depth)),
-            text: text.map(|color| reduce(color, depth)),
-            muted: colour("--muted-text").or_else(|| colour("--muted")).map(|color| reduce(color, depth)),
+            background: paint(background),
+            surface: paint(surface),
+            surface_2: paint(surface_2),
+            code_bg: paint(colour("--code-bg").or(raised)),
+            hairline: hairline.filter(|_| depth != Depth::Ansi16).map(|color| reduce(color, depth)),
+            accent_wash: paint(accent_wash),
+            text: ink(text),
+            muted: colour("--muted-text").or_else(|| colour("--muted")).filter(|_| depth != Depth::Ansi16).map(|color| reduce(color, depth)),
             accent: accent.map(|color| reduce(color, depth)),
             ok: colour("--ok").map(|color| reduce(color, depth)),
             danger: colour("--danger").map(|color| reduce(color, depth)),
@@ -87,7 +115,30 @@ impl Theme {
             link: colour("--link").map(|color| reduce(color, depth)),
             orange: colour("--orange").map(|color| reduce(color, depth)),
             rare: colour("--rare").or(accent).map(|color| reduce(color, depth)),
+            raised: paint(raised),
+            focused: paint(mix(raised, accent, 12).or(raised)),
+            prompt: paint(mix_fraction(raised, background, 0.55).or(raised)),
+            behind: ink(mix(background, text, 50)),
+            built_in: false,
         }
+    }
+
+    /// The colours an agent's page is drawn in, so it sits in this terminal as it does in the web UI.
+    /// A reduced palette knows no exact colours; the page then keeps its own.
+    pub fn paper(&self) -> crate::images::Paper {
+        let light = matches!(self.background, Some(Color::Rgb(r, g, b)) if u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 > 127_500);
+        let named = [("--bg", self.background), ("--surface", self.surface), ("--surface-2", self.surface_2), ("--border", self.hairline), ("--text", self.text), ("--muted", self.muted), ("--accent", self.accent), ("--link", self.link),
+            ("--ok", self.ok), ("--danger", self.danger), ("--warn", self.warn), ("--orange", self.orange), ("--thinking", self.thinking)];
+        crate::images::Paper { appearance: if light { "light" } else { "dark" }, variables: named.into_iter().filter_map(|(name, colour)| match colour? { Color::Rgb(r, g, b) => Some((name, format!("#{r:02x}{g:02x}{b:02x}"))), _ => None }).collect() }
+    }
+
+    /// Match awui's own colours to a light or a dark terminal. A theme the server names stays as it is.
+    pub fn follow_terminal(&mut self, background: (u8, u8, u8)) {
+        if !self.built_in { return; }
+        let (r, g, b) = (u32::from(background.0), u32::from(background.1), u32::from(background.2));
+        if r * 299 + g * 587 + b * 114 <= 127_500 { return; }
+        let depth = terminal_depth(|name| std::env::var(name).ok());
+        *self = Self { built_in: true, ..Self::from_server_at(Some(&built_in(true)), depth) };
     }
 
     pub fn colour(&self, role: Role) -> Option<Color> {
@@ -113,26 +164,12 @@ impl Theme {
         }
     }
 
-    /// Filled roles let the existing one-line renderer paint a card without knowing the frame.
-    pub fn surface_for(&self, role: Role) -> Option<Color> {
+    /// The only cell-owned face is inline code; rows and panels paint their own.
+    pub fn background_for(&self, role: Role) -> Option<Color> {
         match role {
-            Role::RaisedText | Role::RaisedMuted | Role::RaisedBorder => Some(self.surface_2.unwrap_or_else(|| self.fallback_surface(true))),
             Role::InlineCode => self.code_bg.or_else(|| mix_fraction(self.surface_2.or(self.surface), self.background, 0.45)),
             _ => None,
         }
-    }
-
-    /// Cards use only their background from a surface role; semantic foregrounds stay semantic.
-    pub fn background_for(&self, role: Role) -> Option<Color> {
-        match role {
-            Role::SurfaceText | Role::SurfaceMuted | Role::SurfaceBorder => Some(self.surface.unwrap_or_else(|| self.fallback_surface(false))),
-            Role::RaisedText | Role::RaisedMuted | Role::RaisedBorder => Some(self.surface_2.unwrap_or_else(|| self.fallback_surface(true))),
-            _ => None,
-        }
-    }
-
-    fn fallback_surface(&self, raised: bool) -> Color {
-        mix_fraction(self.text, self.background, if raised { 0.06 } else { 0.025 }).unwrap_or(Color::Reset)
     }
 
     pub fn hairline(&self) -> Option<Color> { self.hairline.or_else(|| mix_fraction(self.text, self.background, 0.13)) }
@@ -236,8 +273,6 @@ mod tests {
         assert_eq!(theme.colour(Role::Danger), theme.text);
         assert_eq!(hex("#12xy00"), None);
         assert_eq!(hex("red"), None);
-        assert_eq!(theme.background_for(Role::SurfaceText), Some(Color::Rgb(32, 32, 32)));
-        assert_eq!(theme.surface_for(Role::Text), None);
     }
 
     #[test]
@@ -246,12 +281,29 @@ mod tests {
             vars: [("--bg".into(), "#0e1014".into()), ("--surface".into(), "#171a20".into()), ("--surface-2".into(), "#22262e".into())].into(), ..Default::default()
         };
         assert_eq!(Theme::from_server_at(Some(&server), Depth::Truecolor).surface_2, Some(Color::Rgb(0x22, 0x26, 0x2e)));
-        assert_eq!(Theme::from_server_at(Some(&server), Depth::Ansi256).surface_2, Some(Color::Indexed(ansi256(0x22, 0x26, 0x2e))));
+        let reduced = Theme::from_server_at(Some(&server), Depth::Ansi256);
+        assert_eq!((reduced.raised, reduced.focused, reduced.prompt, reduced.behind), (None, None, None, None), "a reduced palette paints no faces");
         assert!(!theme_ansi16_is_rgb(&server));
         assert_eq!(terminal_depth(|name| (name == "COLORTERM").then(|| "truecolor".into())), Depth::Truecolor);
         assert_eq!(terminal_depth(|name| (name == "TERM").then(|| "xterm-256color".into())), Depth::Ansi256);
         assert_eq!(terminal_depth(|_| None), Depth::Ansi16);
         assert_eq!(Theme::from_server_at(None, Depth::Ansi256).background, None);
+    }
+
+    #[test]
+    fn a_server_without_a_theme_still_gets_colours_that_suit_the_terminal() {
+        let mut theme = Theme::from_server_at(Some(&ServerTheme { source: "none".into(), ..Default::default() }), Depth::Truecolor);
+        assert_eq!(theme.colour(Role::Accent), Some(Color::Rgb(0x7a, 0xaa, 0xff)));
+        assert!(theme.raised.is_some() && theme.colour(Role::Muted) != theme.colour(Role::Text));
+        let dark = theme.clone();
+        theme.follow_terminal((30, 30, 46));
+        assert_eq!(theme, dark, "a dark terminal keeps the dark colours");
+        theme.follow_terminal((250, 250, 245));
+        assert_ne!(theme.colour(Role::Accent), dark.colour(Role::Accent));
+        let mut named = Theme::from_server_at(Some(&built_in(false)), Depth::Truecolor);
+        let before = named.clone();
+        named.follow_terminal((255, 255, 255));
+        assert_eq!(named, before, "the server's own theme wins over the terminal");
     }
 
     fn theme_ansi16_is_rgb(server: &ServerTheme) -> bool {
