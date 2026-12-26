@@ -278,6 +278,12 @@ fn weekday_short(ms: f64) -> String {
     DAYS[days.rem_euclid(7) as usize].to_string()
 }
 
+/// A "YYYY-MM-DD" day for an epoch-ms time (UTC).
+pub fn iso(ms: f64) -> String {
+    let (y, m, d) = civil(ms);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// A civil date (year, month, day) for an epoch-ms time (UTC): Howard Hinnant's days-to-civil.
 fn civil(ms: f64) -> (i64, i64, i64) {
     let days = (ms / 86_400_000.0).floor() as i64 + 719_468;
@@ -374,12 +380,6 @@ mod tests {
         // Active but all older than the recent span: not a cohort for the next week.
         let old: Vec<UsageDay> = [20, 19, 18, 17].iter().map(|n| day(&iso(NOW - *n as f64 * DAY), totals(50_000.0, 0.0, 3.0, 0.0))).collect();
         assert_eq!(runway(&old, &RunwayOptions { now: Some(NOW), ..Default::default() }), None);
-    }
-
-    /// A "YYYY-MM-DD" day for an epoch-ms time (UTC), for the tests.
-    fn iso(ms: f64) -> String {
-        let (y, m, d) = civil(ms);
-        format!("{y:04}-{m:02}-{d:02}")
     }
 
     #[test]
