@@ -140,6 +140,26 @@ pub fn bind_process(target: &mut Target, turn: &Turn) {
 
 pub fn scroll_key(target: &Target) -> String { target.key() }
 
+/// The step a work target names.
+fn step(target: &Target) -> Option<&str> {
+    match target {
+        Target::Call { call_id: id, .. } | Target::Thought { thought_id: id, .. } | Target::Reply { reply_id: id, .. } => Some(id),
+        _ => None,
+    }
+}
+
+/// The rows of the transcript to go through to `target`, itself last: a run lays out only the stretches near the view.
+pub fn places(target: &Target, turn: Option<&Turn>) -> Vec<String> {
+    let mut places = way(target, turn).map_or_else(Vec::new, |(_, rows)| rows);
+    if places.last() != Some(&target.key()) { places.push(target.key()); }
+    places
+}
+
+/// The fold `target` stands in, when a run in stretches gives it one of its own.
+pub fn stretch_fold(target: &Target, turn: Option<&Turn>) -> Option<String> { way(target, turn).map(|(fold, _)| fold) }
+
+fn way(target: &Target, turn: Option<&Turn>) -> Option<(String, Vec<String>)> { crate::chat_ui::way_to(turn?, step(target)?) }
+
 pub fn open_keys(target: &Target) -> Vec<String> {
     let mut keys = Vec::new();
     let process = match target { Target::Call { process_id, .. } | Target::Thought { process_id, .. } | Target::Reply { process_id, .. } => Some(process_id), _ => None };

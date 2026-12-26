@@ -128,7 +128,8 @@ fn step(s: &mut State, dir: i64, tx: &mut Tx) {
     let mut places = vec![format!("run-panel-turns/{row}")];
     match &hit.part {
         Part::Work(target) => {
-            for key in open_keys(target) { s.open.insert(key); }
+            let fold = s.agent_panel.as_ref().and_then(|panel| crate::find_exact::stretch_fold(target, panel.turns.get(hit.turn)));
+            for key in open_keys(target).into_iter().chain(fold) { s.open.insert(key); }
             places.push(format!("{row}/{}", target.key()));
         }
         Part::Prompt(nth) | Part::Answer(nth) => {

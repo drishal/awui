@@ -1,7 +1,8 @@
 //! The live chat as Rune's index-built lazy virtual rows (`El::virtual_rows`).
 //!
-//! A prompt, its whole run (including every opened call), plan, answer and file summary are
-//! separate rows. Layout calls the builder only for rows in the mounted window, so a commit
+//! A prompt, its run, plan, answer and file summary are separate rows, and a run with replies in it is a lazy
+//! list of its own (`chat_ui::run_rows`): one agent run can hold hundreds of calls, and as a single row every
+//! fold frame, scroll step and key press built and laid out all of them. Layout calls the builder only for rows in the mounted window, so a commit
 //! costs one key call per turn plus the rows it mounts, however long the chat is: the old
 //! eager column built all 2 000 turns' elements every frame. `El::virtual_row_estimates`
 //! supplies the doc-named heuristic per-part estimates (`estimates.rs`: "such as text-length
@@ -25,7 +26,7 @@ use std::collections::HashSet;
 
 use rune::{GrowthSpec, col, el};
 
-use crate::model::Turn;
+use crate::model::{Process, Step, Turn};
 use crate::State;
 
 /// The complete parts a turn may own. `Tail` is scroll clearance, not transcript content.
@@ -74,10 +75,12 @@ pub struct TranscriptRows<'a> {
     /// The find bar's own epoch (`find_ui::version`): the query, its open state, and the current occurrence. A row
     /// paints its own matches, so this is the only part of find a mounted row's memo reads.
     pub find: u64,
-    /// The picture store's own epoch (`image_store::Store::version`): a prompt's or a call's
-    /// thumbnail appears when its decode lands, so a row that draws pictures reads it too.
     /// A usage-limit card's busy/error state, so its own version never waits for another transcript edit.
     pub fallback_version: u64,
+    /// The wall clock a usage-limit card counts down from.
+    pub now: f64,
+    /// The picture store's own epoch (`image_store::Store::version`): a prompt's or a call's
+    /// thumbnail appears when its decode lands, so a row that draws pictures reads it too.
     pub images_version: u64,
     /// The code actions' own epoch: the device wrap choice and the last copy's feedback, which a
     /// row draws as its Wrap toggle's name/face and its Copy buttons' check swap.
@@ -137,20 +140,59 @@ impl<'a> RowIndex<'a> {
 }
 
 impl TranscriptRows<'_> {
-    /// A mounted row's memo version: this turn's content revision over the chat's key epoch,
-    /// plus the disclosure state of exactly the folds the row draws (`row_fold_version`).
-    /// A status-clock tick or another chat's fold never versions this row, but a row holding an opened running call is a second
-    /// older each second: its stopwatch is drawn there.
+    /// A mounted row's memo version: this turn's content revision over the chat's key epoch, plus the disclosure state of
+    /// exactly the folds the row draws ([`Folds`]). A fold moving in the turn's run is nothing to its answer or its prompt.
     pub(crate) fn row_version(&self, turn_index: usize, part: Part) -> u64 {
         let turn = &self.index.turns[turn_index];
-        let fold_bits = fold_version(self.folds, self.gives, turn);
-        let base = self.revisions.get(turn_index).copied().unwrap_or(0);
-        let running = matches!(part, Part::Process | Part::WorkAfter) && has_ticking_call(self.folds, turn);
-        let clock_bits = if running { (crate::wall_ms() / 1000.0) as u64 } else { 0 };
-        // One hasher over independent words; wrapping keeps it cheap and total.
+        let process = match part { Part::Process => turn.process.as_ref(), Part::WorkAfter => turn.work_after.as_ref(), _ => None };
+        let folds = match (process, part) {
+            // A run in stretches is a column of rows with versions of their own; only how the column glides is its own.
+            (Some(process), _) if process.steps.iter().any(|step| matches!(step, Step::Reply { .. })) => u64::from(self.gives.landing()),
+            (Some(process), _) => {
+                let mut folds = Folds::new(self);
+                folds.fold(&["proc-", &process.id]);
+                folds.steps(&process.steps);
+                folds.finish()
+            }
+            // The turn's foot notices open and dismiss like steps do.
+            (None, Part::Errors | Part::After) => {
+                let mut folds = Folds::new(self);
+                let notices = if part == Part::Errors { &turn.errors } else { &turn.after };
+                for notice in notices {
+                    folds.notice(&notice.id);
+                    if notice.fallback.is_some() { std::hash::Hash::hash(&awui_view::fallback::card(notice, self.now), &mut folds.hasher); }
+                }
+                folds.finish()
+            }
+            _ => 0,
+        };
         let retry_bits = u64::from(part == Part::Answer && self.retry_sent == Some(turn.id.as_str()));
         let pages_bits = if part == Part::Pages { self.pages_version } else { 0 };
-        pages_bits.rotate_left(17) ^ clock_bits.rotate_left(27) ^ base ^ fold_bits.rotate_left(21) ^ self.keys_version.rotate_left(42) ^ self.fallback_version.rotate_left(47) ^ self.find.rotate_left(11) ^ self.images_version.rotate_left(31) ^ self.code_actions.rotate_left(53) ^ retry_bits.rotate_left(59) ^ self.opinions_version.rotate_left(7) ^ self.read_aloud_version.rotate_left(61)
+        let clock_bits = process.map_or(0, |process| self.clock(&process.steps));
+        pages_bits.rotate_left(17) ^ clock_bits.rotate_left(27) ^ self.shared_version(turn_index) ^ folds.rotate_left(21) ^ retry_bits.rotate_left(59)
+    }
+
+    /// The memo version of one stretch of a run (`chat_ui::run_rows`): the turn's content, the folds of its own steps, and how
+    /// its card's growth glides while a fold is driven or a row arrives (`fold_give::growth`).
+    pub(crate) fn stretch_version(&self, turn_index: usize, process: &Process, stretch: &crate::chat_ui::Stretch) -> u64 {
+        let steps = process.steps.get(stretch.steps.clone()).unwrap_or(&[]);
+        let mut folds = Folds::new(self);
+        folds.fold(&[&stretch.key]);
+        folds.steps(steps);
+        self.clock(steps).rotate_left(27) ^ self.shared_version(turn_index) ^ folds.finish().rotate_left(21) ^ u64::from(self.gives.landing())
+    }
+
+    /// What every row of a turn reads: its content's revision and the epochs of what rows draw from outside their turn.
+    /// One hasher's worth of independent words; rotating keeps it cheap and total.
+    fn shared_version(&self, turn_index: usize) -> u64 {
+        let base = self.revisions.get(turn_index).copied().unwrap_or(0);
+        base ^ self.keys_version.rotate_left(42) ^ self.fallback_version.rotate_left(47) ^ self.find.rotate_left(11) ^ self.images_version.rotate_left(31) ^ self.code_actions.rotate_left(53) ^ self.opinions_version.rotate_left(7) ^ self.read_aloud_version.rotate_left(61)
+    }
+
+    /// The second it is, for a row whose steps hold an opened running call: its stopwatch is drawn there. Any other row
+    /// is not versioned by a status-clock tick.
+    fn clock(&self, steps: &[Step]) -> u64 {
+        if ticking(self.folds, steps) { (crate::wall_ms() / 1000.0) as u64 } else { 0 }
     }
 }
 
@@ -212,75 +254,89 @@ fn estimate_of(turn: &Turn, part: Part) -> f32 {
 
 /// Whether a turn holds an opened call that is still going: the only kind that draws a stopwatch for the clock to move.
 pub(crate) fn has_ticking_call(folds: &HashSet<String>, turn: &Turn) -> bool {
-    turn.process.iter().chain(turn.work_after.iter()).any(|process| process.tools().any(|call| call.status == crate::model::Status::Running && folds.contains(&format!("call-{}", call.id))))
+    turn.process.iter().chain(turn.work_after.iter()).any(|process| ticking(folds, &process.steps))
 }
 
-/// Hash only the disclosure state of the folds this turn's row draws, in a deterministic order,
-/// so a sidebar fold or another chat's card never versions this row's memo.
-pub(crate) fn fold_version(folds: &HashSet<String>, gives: &crate::fold_give::Gives, turn: &Turn) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    // A run's rows still landing (`arrivals`) move the row once a frame.
-    std::hash::Hash::hash(&gives.arrivals.phase(&turn.id), &mut hasher);
-    for process in turn.process.iter().chain(turn.work_after.iter()) {
-        // Openness and its `-shut` marker, as the card draws it (a click on a live fold shuts it).
-        std::hash::Hash::hash(&folds.contains(&format!("proc-{}", process.id)), &mut hasher);
-        std::hash::Hash::hash(&gives.phase(&format!("proc-{}", process.id)), &mut hasher);
-        std::hash::Hash::hash(&folds.contains(&format!("proc-{}-shut", process.id)), &mut hasher);
-        // A segmented turn's stretches open together under their seg keys; each moves the row.
-        if process.steps.iter().any(|step| matches!(step, crate::model::Step::Reply { .. })) {
-            for n in 0..process.steps.len() + 1 {
-                std::hash::Hash::hash(&folds.contains(&format!("proc-{}-seg{n}", process.id)), &mut hasher);
-                std::hash::Hash::hash(&gives.phase(&format!("proc-{}-seg{n}", process.id)), &mut hasher);
-                std::hash::Hash::hash(&folds.contains(&format!("proc-{}-seg{n}-shut", process.id)), &mut hasher);
-            }
+fn ticking(folds: &HashSet<String>, steps: &[Step]) -> bool {
+    steps.iter().any(|step| matches!(step, Step::Tool(call) if call.status == crate::model::Status::Running && folds.contains(&format!("call-{}", call.id))))
+}
+
+/// The disclosure state of the folds a row draws, hashed in the order it draws them, so a sidebar fold or another row's
+/// card never versions it. Every mounted row asks on every view, a keypress in the composer included, so the names are
+/// written into one buffer rather than allocated: a run of 160 calls spent a quarter of each frame formatting them.
+struct Folds<'a> {
+    open: &'a HashSet<String>,
+    gives: &'a crate::fold_give::Gives,
+    /// Whether any fold is driven at all: with none, no name is looked up for its phase.
+    driven: bool,
+    hasher: std::collections::hash_map::DefaultHasher,
+    name: String,
+}
+
+impl<'a> Folds<'a> {
+    fn new(rows: &TranscriptRows<'a>) -> Self {
+        Self { open: rows.folds, gives: rows.gives, driven: rows.gives.active(), hasher: Default::default(), name: String::with_capacity(96) }
+    }
+
+    /// Whether the fold named by `parts` is open.
+    fn open(&mut self, parts: &[&str]) {
+        self.name.clear();
+        parts.iter().for_each(|part| self.name.push_str(part));
+        std::hash::Hash::hash(&self.open.contains(&self.name), &mut self.hasher);
+    }
+
+    /// Whether it is open, and where a press has it.
+    fn moves(&mut self, parts: &[&str]) {
+        self.open(parts);
+        if self.driven { std::hash::Hash::hash(&self.gives.phase(&self.name), &mut self.hasher); }
+    }
+
+    /// A card's own fold: its openness and its `-shut` marker, as the card draws it (a click on a live fold shuts it), and
+    /// whether it shows more than its last steps.
+    fn fold(&mut self, key: &[&str]) {
+        self.moves(key);
+        for more in ["-shut", "-all"] {
+            self.name.clear();
+            key.iter().for_each(|part| self.name.push_str(part));
+            self.name.push_str(more);
+            std::hash::Hash::hash(&self.open.contains(&self.name), &mut self.hasher);
         }
-        for step in &process.steps {
+    }
+
+    fn notice(&mut self, id: &str) {
+        self.moves(&["notice-", id]);
+        self.open(&["notice-off-", id]);
+    }
+
+    fn steps(&mut self, steps: &[Step]) {
+        // The ones still landing (`arrivals`) move the row once a frame.
+        std::hash::Hash::hash(&self.gives.arrivals.phase(steps), &mut self.hasher);
+        for step in steps {
             match step {
-                crate::model::Step::Tool(call) => {
-                    std::hash::Hash::hash(&folds.contains(&format!("call-{}", call.id)), &mut hasher);
-                    std::hash::Hash::hash(&gives.phase(&format!("call-{}", call.id)), &mut hasher);
-                    // A diff body's 400-line fold (`diff_ui.rs`): opening it rebuilds the row.
-                    std::hash::Hash::hash(&folds.contains(&format!("diff-{}", call.id)), &mut hasher);
-                    // A script body's calls and source folds (`script_ui.rs`): opening either rebuilds the row.
-                    std::hash::Hash::hash(&folds.contains(&format!("script-calls-{}", call.id)), &mut hasher);
-                    std::hash::Hash::hash(&folds.contains(&format!("script-source-{}", call.id)), &mut hasher);
-                    // The zen skin's hover-lit segment and chevron (`tool.rs`): resting there rebuilds the row.
-                    std::hash::Hash::hash(&folds.contains(&format!("zen-hover-{}", call.id)), &mut hasher);
-                    std::hash::Hash::hash(&call.has_body(), &mut hasher);
+                Step::Tool(call) => {
+                    self.moves(&["call-", &call.id]);
+                    // A diff body's 400-line fold (`diff_ui.rs`), a script body's calls and source folds (`script_ui.rs`), and
+                    // the zen skin's hover-lit segment and chevron (`tool.rs`): each rebuilds the row.
+                    for fold in ["diff-", "script-calls-", "script-source-", "zen-hover-"] { self.open(&[fold, &call.id]); }
+                    std::hash::Hash::hash(&call.has_body(), &mut self.hasher);
                 }
-                crate::model::Step::Thought { id, .. } => {
-                    std::hash::Hash::hash(&folds.contains(&format!("thought-{id}")), &mut hasher);
-                    std::hash::Hash::hash(&gives.phase(&format!("thought-{id}")), &mut hasher);
+                Step::Thought { id, .. } => {
+                    self.moves(&["thought-", id]);
+                    self.open(&["zen-hover-thought-", id]);
                 }
-                crate::model::Step::Waiting { id, .. } | crate::model::Step::Settled { id, .. } => {
-                    std::hash::Hash::hash(&folds.contains(&format!("request-{id}")), &mut hasher);
-                    std::hash::Hash::hash(&gives.phase(&format!("request-{id}")), &mut hasher);
-                }
-                crate::model::Step::Agents { id, runs, .. } => {
-                    std::hash::Hash::hash(&folds.contains(&format!("agents-{id}")), &mut hasher);
-                    std::hash::Hash::hash(&gives.phase(&format!("agents-{id}")), &mut hasher);
+                Step::Waiting { id, .. } | Step::Settled { id, .. } => self.moves(&["request-", id]),
+                Step::Agents { id, runs, .. } => {
+                    self.moves(&["agents-", id]);
                     // A run's own disclosure (`agents.rs`): opening it rebuilds the row.
-                    for i in 0..runs.len() {
-                        std::hash::Hash::hash(&folds.contains(&format!("run-{id}-{i}")), &mut hasher);
-                        std::hash::Hash::hash(&gives.phase(&format!("run-{id}-{i}")), &mut hasher);
-                    }
+                    for i in 0..runs.len() { self.moves(&["run-", id, "-", &i.to_string()]); }
                 }
-                crate::model::Step::Notice(notice) => {
-                    std::hash::Hash::hash(&folds.contains(&format!("notice-{}", notice.id)), &mut hasher);
-                    std::hash::Hash::hash(&gives.phase(&format!("notice-{}", notice.id)), &mut hasher);
-                    std::hash::Hash::hash(&folds.contains(&format!("notice-off-{}", notice.id)), &mut hasher);
-                }
+                Step::Notice(notice) => self.notice(&notice.id),
                 _ => {}
             }
         }
     }
-    // The turn's foot notices open and dismiss like steps do.
-    for notice in turn.errors.iter().chain(&turn.after) {
-        std::hash::Hash::hash(&folds.contains(&format!("notice-{}", notice.id)), &mut hasher);
-        std::hash::Hash::hash(&gives.phase(&format!("notice-{}", notice.id)), &mut hasher);
-        std::hash::Hash::hash(&folds.contains(&format!("notice-off-{}", notice.id)), &mut hasher);
-    }
-    std::hash::Hasher::finish(&hasher)
+
+    fn finish(&self) -> u64 { std::hash::Hasher::finish(&self.hasher) }
 }
 
 /// The tail row's height: the dock's measured height plus the list's own 8 px, so the last
@@ -322,7 +378,7 @@ pub(crate) fn element(s: &State) -> rune::El {
                 // Memo rows already carry their key: the row's outer node draws `key`, and the
                 // subtree inside it is exactly the eager card every surface already addresses.
                 let row = rune::memo(format!("transcript-part-{:?}-{}", part, turn.id), version, || {
-                    crate::chat_ui::part(s, turn, part).key(key)
+                    crate::chat_ui::part(s, turn_index, turn, part).key(key)
                 }).arrives_whole();
                 // While a pressed fold moves (`fold_give`), its card's own height is the motion: every row
                 // lands on its layout at once, so the rows below ride the fold's edge as the web's reflow.
@@ -385,7 +441,7 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let revisions = vec![1u64; 2000];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 0, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 0, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         assert_eq!(rows.index.row_count(), 5001, "five thousand parts plus the tail");
 
         // Every even turn is [Prompt, Process, Answer]; every odd one [Prompt, Answer].
@@ -435,21 +491,21 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let mut revisions = vec![7u64; 3];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         let before = rows.row_version(1, Part::Answer);
 
         // An unrelated turn's revision does not version this row.
         revisions[0] = 8;
-        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         assert_eq!(rows.row_version(1, Part::Answer), before);
 
         // This turn's revision does.
         revisions[1] = 9;
-        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         assert_ne!(rows.row_version(1, Part::Answer), before);
 
         // The chat's identity epoch versions every row.
-        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 4, find: 0, fallback_version: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 4, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         let changed = TranscriptRows { fallback_version: 1, ..rows };
         assert_ne!(changed.row_version(1, Part::After), before, "a card's fallback error/busy epoch redraws it");
         let rows = changed;

@@ -150,7 +150,7 @@ pub(crate) fn jump_to_request(s: &State, tx: &mut rune::Tx) {
         _ => None,
     });
     let target = item.unwrap_or_else(|| request.id.clone());
-    tx.scroll_key_to(format!("request-{target}"), 0.0);
+    go_to_step(s, &target, format!("request-{target}"), tx);
 }
 
 /// Open the transcript call behind an agent run and scroll to it (`onSubagents`): the call's own
@@ -163,10 +163,16 @@ fn open_agent_run(s: &mut State, tool_id: &str, tx: &mut rune::Tx) {
         _ => false,
     });
     for turn in &s.turns {
-        if turn.process.as_ref().is_some_and(holds) { s.open.insert(format!("proc-{}", turn.process.as_ref().unwrap().id)); }
-        if turn.work_after.as_ref().is_some_and(holds) { s.open.insert(format!("proc-{}", turn.work_after.as_ref().unwrap().id)); }
+        if turn.process.iter().chain(&turn.work_after).any(holds) { s.open.extend(crate::chat_ui::way_to(turn, tool_id).map(|(fold, _)| fold)); }
     }
-    tx.scroll_key_to(format!("call-{tool_id}"), 0.0);
+    go_to_step(s, tool_id, format!("call-{tool_id}"), tx);
+}
+
+/// Bring the row `key` of a run's step to the top, through the rows it stands in.
+fn go_to_step(s: &State, step: &str, key: String, tx: &mut rune::Tx) {
+    let mut places = s.turns.iter().find_map(|turn| crate::chat_ui::way_to(turn, step)).map_or_else(Vec::new, |(_, rows)| rows);
+    places.push(key);
+    crate::find_ui::land(places.into(), "transcript", 0.0, tx);
 }
 
 /// The explicit float's width. The optional dock uses the remembered pane width.

@@ -30,7 +30,8 @@ mod thought;
 mod tool;
 
 use answer::{answer, edit_summary, plan_card};
-use process::process_card;
+use process::{process_card, run_rows};
+pub(crate) use process::{Stretch, stretches, way_to};
 use prompt::prompt;
 
 #[allow(unused_imports)] // kept at its old `crate::chat_ui::*` path for callers
@@ -70,15 +71,20 @@ fn looks_only(kind: Kind) -> bool {
 
 /// One whole part of a turn, drawn exactly as the eager column draws it. The virtual row's
 /// builder calls this; the cards are never summarised by an approximate height.
-pub(crate) fn part(s: &State, t: &Turn, which: transcript_rows::Part) -> El {
+pub(crate) fn part(s: &State, index: usize, t: &Turn, which: transcript_rows::Part) -> El {
+    // A run marks its own words: its stretches are rows built later than this one.
+    match which {
+        transcript_rows::Part::Process => return run_rows(s, index, t, false),
+        transcript_rows::Part::WorkAfter => return run_rows(s, index, t, true),
+        _ => {}
+    }
     let key = which.inner_key(t);
     let row = match which {
         transcript_rows::Part::Prompt => prompt(s, t),
-        transcript_rows::Part::Process => t.process.as_ref().map_or_else(el, |p| process_card(s, t, p)),
         transcript_rows::Part::Pages => crate::render_ui::pages(s, t),
         transcript_rows::Part::Plan => t.plan.as_ref().map_or_else(el, |plan| plan_card(s, t, plan)),
         transcript_rows::Part::Answer => answer(s, t),
-        transcript_rows::Part::WorkAfter => t.work_after.as_ref().map_or_else(el, |p| process_card(s, t, p)),
+        transcript_rows::Part::Process | transcript_rows::Part::WorkAfter => el(),
         transcript_rows::Part::Errors => notice::error_rows(s, t),
         transcript_rows::Part::Files => edit_summary(s, t),
         transcript_rows::Part::After => notice::after_rows(s, t),
