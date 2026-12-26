@@ -88,7 +88,10 @@ impl RemoteChats {
         response
     }
     async fn finish_receipt(&self,chat:&Proxy,key:String,result:Result<SessionCommandResponse,ComputerErrorString>) {
-        if let Some((_,sender))=chat.receipts.lock().await.get(&key){let _=sender.send(Some(result));}
+        let mut receipts=chat.receipts.lock().await;
+        // A failed command is not a receipt: the same key may be asked again once the computer is back, and it runs a key once.
+        if result.is_err() {if let Some((_,sender))=receipts.remove(&key){let _=sender.send(Some(result));}}
+        else if let Some((_,sender))=receipts.get(&key){let _=sender.send(Some(result));}
     }
     async fn receipt(&self,chat:&Proxy,key:&str,hash:&str)->Result<(tokio::sync::watch::Receiver<Option<Result<SessionCommandResponse,ComputerErrorString>>>,bool),ComputerError>{
         let mut receipts=chat.receipts.lock().await;
@@ -527,5 +530,26 @@ fn count_computer_images(value:&Value)->usize {
         Value::Array(values)=>values.iter().map(count_computer_images).sum(),
         Value::Object(fields)=>fields.get("computerProxy").and_then(Value::as_str).map_or(0,|_|1)+fields.values().map(count_computer_images).sum::<usize>(),
         _=>0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_command_that_failed_may_be_asked_again_and_one_that_ran_answers_once() {
+        let chats=RemoteChats::new();
+        let (tx,_)=broadcast::channel(1);
+        let chat=Proxy { computer:"far".into(),session:"s".into(),id:"c".into(),remote_id:Mutex::new("r".into()),receipts:Default::default(),last_update:Default::default(),seq:Default::default(),bytes:Default::default(),snapshot:Default::default(),frames:Default::default(),tx,generation:Default::default(),connection:Default::default() };
+        let first=|answer:Result<_,ComputerError>|answer.map(|(_,first):(_,bool)|first).ok();
+        assert_eq!(first(chats.receipt(&chat,"k","h").await),Some(true));
+        let (mut waiting,_)=chats.receipt(&chat,"k","h").await.ok().unwrap();
+        chats.finish_receipt(&chat,"k".into(),Err(ComputerErrorString("offline".into()))).await;
+        waiting.changed().await.unwrap();
+        assert!(matches!(*waiting.borrow(),Some(Err(_))),"who waited for it hears that it failed");
+        assert_eq!(first(chats.receipt(&chat,"k","h").await),Some(true),"asked again");
+        chats.finish_receipt(&chat,"k".into(),Ok(SessionCommandResponse::Configure(json!({})))).await;
+        assert_eq!(first(chats.receipt(&chat,"k","h").await),Some(false),"it ran, so its answer stands");
     }
 }
