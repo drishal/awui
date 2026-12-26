@@ -139,15 +139,18 @@ impl<'a> RowIndex<'a> {
 impl TranscriptRows<'_> {
     /// A mounted row's memo version: this turn's content revision over the chat's key epoch,
     /// plus the disclosure state of exactly the folds the row draws (`row_fold_version`).
-    /// A status-clock tick or another chat's fold never versions this row.
+    /// A status-clock tick or another chat's fold never versions this row, but a row holding a running call is a second
+    /// older each second: its stopwatch is drawn there.
     pub(crate) fn row_version(&self, turn_index: usize, part: Part) -> u64 {
         let turn = &self.index.turns[turn_index];
         let fold_bits = fold_version(self.folds, self.gives, turn);
         let base = self.revisions.get(turn_index).copied().unwrap_or(0);
+        let running = matches!(part, Part::Process | Part::WorkAfter) && has_running_call(turn);
+        let clock_bits = if running { (crate::wall_ms() / 1000.0) as u64 } else { 0 };
         // One hasher over independent words; wrapping keeps it cheap and total.
         let retry_bits = u64::from(part == Part::Answer && self.retry_sent == Some(turn.id.as_str()));
         let pages_bits = if part == Part::Pages { self.pages_version } else { 0 };
-        pages_bits.rotate_left(17) ^ base ^ fold_bits.rotate_left(21) ^ self.keys_version.rotate_left(42) ^ self.fallback_version.rotate_left(47) ^ self.find.rotate_left(11) ^ self.images_version.rotate_left(31) ^ self.code_actions.rotate_left(53) ^ retry_bits.rotate_left(59) ^ self.opinions_version.rotate_left(7) ^ self.read_aloud_version.rotate_left(61)
+        pages_bits.rotate_left(17) ^ clock_bits.rotate_left(27) ^ base ^ fold_bits.rotate_left(21) ^ self.keys_version.rotate_left(42) ^ self.fallback_version.rotate_left(47) ^ self.find.rotate_left(11) ^ self.images_version.rotate_left(31) ^ self.code_actions.rotate_left(53) ^ retry_bits.rotate_left(59) ^ self.opinions_version.rotate_left(7) ^ self.read_aloud_version.rotate_left(61)
     }
 }
 
@@ -205,6 +208,11 @@ fn estimate_of(turn: &Turn, part: Part) -> f32 {
         Part::After => 24.0 + turn.after.len().min(8) as f32 * 30.0,
         Part::Tail => 8.0,
     }
+}
+
+/// Whether a turn holds a call that is still going, whose stopwatch the clock redraws.
+pub(crate) fn has_running_call(turn: &Turn) -> bool {
+    turn.process.iter().chain(turn.work_after.iter()).any(|process| process.tools().any(|call| call.status == crate::model::Status::Running))
 }
 
 /// Hash only the disclosure state of the folds this turn's row draws, in a deterministic order,

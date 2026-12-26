@@ -190,7 +190,7 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
         return col().key("jobs-body").w_full().px(12.0).py(8.0).child(crate::job_ui::flat_jobs(s, &jobs));
     }
     if c.kind == Kind::Command || c.kind == Kind::Test {
-        if let Some(command) = string_arg(&args(item), &["command", "cmd", "script", "code", "input"]) {
+        if let Some(command) = command_of(item) {
             return command_body(s, c, item, &command);
         }
     }
@@ -288,11 +288,38 @@ fn generic_input(s: &State, item: &ToolItem) -> El {
     io_section(s, "Input", text_rows(s, argument_rows(object, &[]))).key("arguments")
 }
 
+fn command_of(item: &ToolItem) -> Option<String> {
+    string_arg(&args(item), &["command", "cmd", "script", "code", "input"])
+}
+
+/// Whether a call's opened body carries its own stopwatch, so its row leaves the time to it.
+pub(crate) fn keeps_clock(c: &ToolCall, item: &ToolItem) -> bool {
+    matches!(c.kind, Kind::Command | Kind::Test) && item.html_render.is_none() && awui_view::jobs::jobs_of_item(item).is_empty() && command_of(item).is_some()
+}
+
+/// How long a command has been going, as a chip beside its timeout: a clock and digits that roll each second, in the
+/// accent while it runs, then quiet with the time it took. A quick command that has settled says nothing.
+fn stopwatch(s: &State, item: &ToolItem) -> Option<El> {
+    let th = &s.theme;
+    let running = item.status == "running";
+    let now = s.wall_now();
+    let time = if running { awui_view::words::format_duration((now - item.at?).max(0.0)) } else { awui_view::tool_row::call_duration(item, now)? };
+    let ink = if running { th.accent } else { th.muted };
+    Some(row().key("stopwatch").shrink_by(0.0).radius(8.0).fill(if running { th.accent.alpha(0.08) } else { th.surface_2 }).px(7.0).py(2.0).gap(4.0).center_y()
+        .label(if running { format!("Running for {time}") } else { format!("Took {time}") })
+        .child(icon("stopwatch-glyph", icons::CLOCK, 11.0, ink))
+        .child(crate::island_ui::rolling("stopwatch-time", &time, theme::mono_small(), ink)))
+}
+
 fn command_body(s: &State, c: &ToolCall, item: &ToolItem, command: &str) -> El {
     let th = &s.theme;
     let item_args = args(item);
     let extras: serde_json::Map<String, Value> = item_args.iter().filter(|(key, _)| !["command", "cmd", "script", "code", "description"].contains(&key.as_str())).map(|(key, value)| (key.clone(), value.clone())).collect();
     let chips = awui_view::tool_body_words::arg_chips(&extras, &[]);
+    let meta = (!chips.is_empty()).then(|| arg_chips_row(s, &chips));
+    let clock = stopwatch(s, item);
+    let has_meta = meta.is_some() || clock.is_some();
+    let mut meta = has_meta.then(|| row().key("command-meta").shrink_by(0.0).gap(6.0).center_y().children(clock).children(meta));
     let description = string_arg(&item_args, &["description"]);
     // A failed test run's FAIL and × lines take the danger ink, as the web's Output colours them.
     let highlight = item.category == "command" && awui_view::output_facts::tool_facts(item).failed == Some(true);
@@ -304,14 +331,15 @@ fn command_body(s: &State, c: &ToolCall, item: &ToolItem, command: &str) -> El {
         let mut head = row().key("command-head").w_full().px(12.0).py(7.0).gap(8.0).items_start()
             .fill(th.surface_2.alpha(0.4))
             .border_sides([0.0, 0.0, 1.0, 0.0], th.hairline())
-            .child(icon("command-icon", icons::TERMINAL, 13.0, th.muted))
+            // As tall as the description's first line, so the mark centres on its words.
+            .child(el().size(13.0, 19.5).center().child(icon("command-icon", icons::TERMINAL, 13.0, th.muted)))
             .child(text(description.to_string()).key("command-description").font(theme::small()).color(th.text_2).wrap().grow(1.0).min_w(0.0));
-        if !chips.is_empty() { head = head.child(arg_chips_row(s, &chips)); }
+        head = head.children(meta.take());
         out = out.child(head);
     }
     let mut terminal = col().key("command").w_full().px(12.0).py(9.0).gap(6.0);
-    if description.is_none() && !chips.is_empty() {
-        terminal = terminal.child(row().key("term-meta").w_full().justify_end().child(arg_chips_row(s, &chips)));
+    if let Some(meta) = meta {
+        terminal = terminal.child(row().key("term-meta").w_full().justify_end().child(meta));
     }
     let mut command_row = row().key("command-row").w_full().items_start().gap(8.0)
         .child(text("$").key("term-prompt").font(rune::TextStyle::new(12.0, 600.0).lh(18.0).mono()).color(th.ok))
@@ -325,7 +353,7 @@ fn command_body(s: &State, c: &ToolCall, item: &ToolItem, command: &str) -> El {
         // the command line ends clear of them.
         let actions_w = if tail { 68.0 } else { 32.0 };
         command_row = command_row.pr(actions_w + 8.0);
-        let chips_h = if description.is_none() && !chips.is_empty() { 20.5 + 6.0 } else { 0.0 };
+        let chips_h = if description.is_none() && has_meta { 20.5 + 6.0 } else { 0.0 };
         terminal = terminal.child(command_row).child(wrap)
             .child(crate::chat_ui::output_actions(s, c, &item.output, tail).pin(None, Some(9.0 + chips_h), Some(12.0), None));
     }
