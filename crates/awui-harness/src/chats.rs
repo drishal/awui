@@ -3054,7 +3054,8 @@ impl Chat {
                         } else if matches!(name.as_str(),"codemode"|"eval") {
                         // Pi's report header ("Script completed", a wall time, "Output:") is the
                         // server's to take off: what is left is the log, a failure, and the values.
-                        if let Some(text) = item.get("output").and_then(Value::as_str)
+                        // An omp cell has no such header, and may well print that word itself.
+                        if name == "codemode" && let Some(text) = item.get("output").and_then(Value::as_str)
                             && let Some((_, body)) = text.split_once("Output:\n")
                         {
                             item["output"] = json!(body);
@@ -6212,6 +6213,15 @@ mod tests {
             let text = awui_view::tool_row::tool_sentence(&viewed,"/home/drishal/awui").text;
             assert!(text.starts_with("Wrote 29 files: assist.ts"),"{text}");
         }
+    }
+
+    /// A cell that prints "Output:" keeps what it printed before it: only Pi's report header is taken off.
+    #[tokio::test]
+    async fn an_omp_cell_may_print_the_word_pi_heads_its_report_with() {
+        let chat = Replaying::new().reopen(Vec::new());
+        chat.apply(open_call("c1", "eval", json!({ "language": "py", "code": "print(x)" })));
+        chat.apply(HarnessEvent::ToolEnd { tool_call_id: "c1".into(), output: "Input:\n1\nOutput:\n2".into(), is_error: false, details: Some(json!({ "cells": [] })) });
+        assert_eq!(row(&chat, "c1")["output"], "Input:\n1\nOutput:\n2");
     }
 
     #[tokio::test]
