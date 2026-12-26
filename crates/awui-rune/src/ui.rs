@@ -383,6 +383,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         frame = frame.child(crate::shortcuts_ui::dialog(s, cx.window_size()));
     }
     if let Some(face) = crate::output_ui::dialog(s, cx.window_size()) { frame = frame.child(face); }
+    if let Some(card) = crate::code_picture::offscreen(s) { frame = frame.child(card); }
     // The picture a thumbnail opened: a modal over everything but the palette, closing on Escape.
     if let Some(face) = crate::image_store::viewer(s, cx.window_size()) { frame = frame.child(face); }
     if let Some(face) = crate::agent_transcript_ui::dialog(s, cx.window_size()) { frame = frame.child(face); }
@@ -1509,34 +1510,7 @@ fn code_panel(s: &State, key: String, lang: &str, lines: &[String], streaming: b
     let t = &s.theme;
     let code = lines.join("\n");
     let wrap = crate::code_ui_actions::wrap(s);
-    // The web colours and numbers only a settled block under both bounds; while streaming or on a
-    // huge block it stays plain text, with no gutter.
-    let rich = !streaming && awui_view::code_blocks::rich_block(&code);
-    let lang_id = awui_view::code_blocks::highlight_language(Some(lang));
-    let tokens = rich.then(|| awui_view::highlight::highlight_lines(&code, lang_id));
-    let font = appearance_ui::scale_text(theme::mono(), s.appearance.text_scale);
-    let line_h = font.line_height;
-    let numbered = rich && lines.len() >= awui_view::code_blocks::NUMBERED_FROM;
-    let gutter = if numbered {
-        let digits = awui_view::code_blocks::gutter_digits(lines.len());
-        rune::text::measure("0", &[], font, None).0 * digits as f32
-    } else { 0.0 };
-    let mut rows = col().key(format!("code-lines-{key}"));
-    if wrap { rows = rows.w_full(); }
-    for (n, line) in lines.iter().enumerate() {
-        let line_tokens = tokens.as_ref().and_then(|all| all.get(n)).map(Vec::as_slice);
-        let content = code_line_el(t, line, line_tokens, font);
-        let mut row = row().key(format!("code-line-{n}")).min_h(line_h);
-        row = if wrap { row.w_full().items_start() } else { row.center_y() };
-        if numbered {
-            row = row.gap(14.0).child(
-                text(format!("{}", n + 1)).key(format!("code-no-{n}")).font(font).color(t.faint()).w(gutter).align(Align::End),
-            );
-        }
-        row = row.child(if wrap { content.grow(1.0).min_w(0.0).wrap_anywhere() } else { content.nowrap() });
-        rows = rows.child(row);
-    }
-    let rows = rows.px(14.0).py(12.0);
+    let rows = code_rows(s, &key, lang, lines, streaming, wrap, true, appearance_ui::scale_text(theme::mono(), s.appearance.text_scale));
     let body = if wrap {
         rows
     } else {
@@ -1570,6 +1544,39 @@ fn code_panel(s: &State, key: String, lang: &str, lines: &[String], streaming: b
         return col().key(format!("code-block-{key}")).w_full().gap(6.0).child(panel).child(result);
     }
     panel
+}
+
+/// A block's lines: its colours and, where `numbers` are wanted, its gutter once settled, wrapped or as long as they are.
+pub(crate) fn code_rows(s: &State, key: &str, lang: &str, lines: &[String], streaming: bool, wrap: bool, numbers: bool, font: TextStyle) -> El {
+    let t = &s.theme;
+    let code = lines.join("\n");
+    // The web colours and numbers only a settled block under both bounds; while streaming or on a
+    // huge block it stays plain text, with no gutter.
+    let rich = !streaming && awui_view::code_blocks::rich_block(&code);
+    let lang_id = awui_view::code_blocks::highlight_language(Some(lang));
+    let tokens = rich.then(|| awui_view::highlight::highlight_lines(&code, lang_id));
+    let line_h = font.line_height;
+    let numbered = numbers && rich && lines.len() >= awui_view::code_blocks::NUMBERED_FROM;
+    let gutter = if numbered {
+        let digits = awui_view::code_blocks::gutter_digits(lines.len());
+        rune::text::measure("0", &[], font, None).0 * digits as f32
+    } else { 0.0 };
+    let mut rows = col().key(format!("code-lines-{key}"));
+    if wrap { rows = rows.w_full(); }
+    for (n, line) in lines.iter().enumerate() {
+        let line_tokens = tokens.as_ref().and_then(|all| all.get(n)).map(Vec::as_slice);
+        let content = code_line_el(t, line, line_tokens, font);
+        let mut row = row().key(format!("code-line-{n}")).min_h(line_h);
+        row = if wrap { row.w_full().items_start() } else { row.center_y() };
+        if numbered {
+            row = row.gap(14.0).child(
+                text(format!("{}", n + 1)).key(format!("code-no-{n}")).font(font).color(t.faint()).w(gutter).align(Align::End),
+            );
+        }
+        row = row.child(if wrap { content.grow(1.0).min_w(0.0).wrap_anywhere() } else { content.nowrap() });
+        rows = rows.child(row);
+    }
+    rows.px(14.0).py(12.0)
 }
 
 /// One code line: the web's token colours when the block is rich, otherwise plain text. Spaces

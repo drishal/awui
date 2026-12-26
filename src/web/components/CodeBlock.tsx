@@ -1,19 +1,20 @@
 // A code block in an answer: a slim header with its language, Wrap (long lines
-// wrap or scroll, remembered for the device), Copy on every one, and Run on a
-// one-line shell block (T3 Code's), which runs it in the chat's project folder
-// and shows the output under it, ready to add to the message. Once the answer
+// wrap or scroll, remembered for the device), Copy on every one, as text or as a
+// picture, and Run on a one-line shell block (T3 Code's), which runs it in the
+// chat's project folder and shows the output under it, ready to add to the message. Once the answer
 // has settled a block of a known language is coloured (highlight.ts) and a long
 // one gets line numbers, drawn by CSS counters so they are never selected or
 // copied; while it streams the text stays plain and the header is already
 // there, so nothing moves but the one-time widening of a gutter at the end.
-import { useContext, useMemo, useState, useSyncExternalStore } from "react";
+import { useContext, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { RunResult } from "../../shared/protocol.js";
 import { gutterDigits, highlightLanguage, languageLabel, NUMBERED_FROM, richBlock, runnable } from "../code-blocks.js";
 import { highlightLines } from "../highlight.js";
 import { load, save } from "../storage.js";
 import { api, errorText } from "../api.js";
+import { copyCodePicture } from "../code-picture.js";
 import { addToDraft } from "../draft-bus.js";
-import { IconCopy, IconMessagePlus, IconPlay, IconWrap, IconX, Spinner } from "../icons.js";
+import { IconCopy, IconImage, IconMessagePlus, IconPlay, IconWrap, IconX, Spinner } from "../icons.js";
 // The header's actions are icon-only ghosts (28 px, `.code-action.is-icon`): each keeps its name
 // and tooltip, Copy swaps to a check through CopyButton, and Wrap wears its pressed face.
 import { formatDuration } from "../turns.js";
@@ -36,6 +37,7 @@ export const onWrap = (listener: () => void) => {
 
 export function CodeBlock({ lang, code, children, allowRun, streaming = false }: { lang: string | null; code: string; children: React.ReactNode; allowRun: boolean; streaming?: boolean }) {
   const chatId = useContext(ChatIdContext);
+  const block = useRef<HTMLDivElement>(null);
   const wrap = useSyncExternalStore(onWrap, wrapNow, () => false);
   const label = languageLabel(lang);
   // Colours and numbers wait for the answer to settle (a block that grows would shift) and skip a huge block.
@@ -62,7 +64,7 @@ export function CodeBlock({ lang, code, children, allowRun, streaming = false }:
   // Nothing to name and nothing to run: no header band, only the actions over its corner (conversation.css).
   const bare = !label && !run;
   return (
-    <div className={`code-block${wrap ? " is-wrapped" : ""}${bare ? " is-bare" : ""}`}>
+    <div ref={block} className={`code-block${wrap ? " is-wrapped" : ""}${bare ? " is-bare" : ""}`}>
       <div className="code-head">
         {label ? <span className="code-lang">{label}</span> : null}
         <div className="code-actions">
@@ -74,6 +76,7 @@ export function CodeBlock({ lang, code, children, allowRun, streaming = false }:
           <button type="button" className="code-action is-icon" aria-label="Wrap" aria-pressed={wrap} title={wrap ? "Scroll long lines sideways" : "Wrap long lines"} onClick={() => setWrap(!wrap)}>
             <IconWrap size={13} />
           </button>
+          <CopyButton className="code-action is-icon is-picture" iconSize={13} label="Copy as image" title="Copy as image" icon={<IconImage size={13} />} onCopy={() => copyCodePicture(block.current)} />
           <CopyButton className="code-action is-icon" iconSize={13} label="Copy code" title="Copy code" icon={<IconCopy size={13} />} onCopy={() => navigator.clipboard?.writeText(code.replace(/\n$/, ""))} />
         </div>
       </div>

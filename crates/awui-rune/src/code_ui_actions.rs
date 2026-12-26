@@ -66,18 +66,28 @@ fn copy_named(s: &State, key: String, label: &str, done: &str, code: &str) -> El
 }
 
 fn copy_named_r(s: &State, key: String, label: &str, done: &str, code: &str, radius: f32, strip_trailing_nl: bool) -> El {
-    let th = &s.theme;
     let content = if strip_trailing_nl { code.strip_suffix('\n').unwrap_or(code) } else { code }.to_string();
+    copy_button(s, key, icons::COPY, label, done, radius, move |_s, tx, key| {
+        tx.copy_then(content.clone(), move |s: &mut State, result, _tx| s.copy_feedback(key, result.is_ok()));
+    })
+}
+
+/// The block as a picture (`code_picture.rs`).
+fn picture(s: &State, key: &str, lang: &str, code: &str, radius: f32) -> El {
+    let (lang, code) = (lang.to_string(), code.to_string());
+    copy_button(s, format!("code-picture-{key}"), icons::IMAGE, "Copy as image", "Copied", radius, move |s, tx, key| crate::code_picture::copy(s, tx, key, &lang, &code))
+}
+
+/// A copy action whose glyph becomes a check, or a cross, once `act` has said how it went.
+fn copy_button(s: &State, key: String, rest: icons::Glyph, label: &str, done: &str, radius: f32, act: impl Fn(&mut State, &mut rune::Tx, String) + 'static) -> El {
+    let th = &s.theme;
     let feedback = s.copy_state(&key);
     let name = s.copy_button_label(&key, label, done);
     let control_key = match feedback { Some(true) => format!("{key}-check"), Some(false) => format!("{key}-fail"), None => key.clone() };
-    let glyph = if feedback == Some(false) { icons::X } else if feedback == Some(true) { icons::CHECK } else { icons::COPY };
+    let glyph = if feedback == Some(false) { icons::X } else if feedback == Some(true) { icons::CHECK } else { rest };
     let control = code_icon(control_key, glyph, &name, th.muted, th, 13.0, radius, false)
         .help(label)
-        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
-            let key = key.clone();
-            tx.copy_then(content.clone(), move |s: &mut State, result, _tx| s.copy_feedback(key, result.is_ok()));
-        });
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| act(s, tx, key.clone()));
     match feedback {
         Some(_) => control.transition(Transition::scale(0.85).combined(Transition::opacity())).transition_motion(theme::ENTER, theme::LEAVE),
         None => control,
@@ -97,6 +107,7 @@ pub fn bare_actions(s: &State, key: &str, code: &str) -> El {
         .border(1.0, th.hairline())
         .center_y()
         .child(wrap_action(s, key, 14.0))
+        .child(picture(s, key, "", code, 14.0))
         .child(copy_named_r(s, format!("code-copy-{key}"), "Copy code", "Copied", code, 14.0, true))
 }
 
@@ -118,6 +129,7 @@ pub fn panel_header(s: &State, key: &str, lang: &str, lines: usize, code: &str) 
             .child(el().grow(1.0)).child(text(facts.compact.clone()).key("code-facts").role("text").label(facts.spoken.clone()).help(facts.spoken).font(theme::mono_small()).color(th.faint()))
             .child(row().gap(2.0).center_y()
                 .child(wrap_action(s, key, 8.0))
+                .child(picture(s, key, lang, code, 8.0))
                 .child(copy(s, format!("code-copy-{key}"), code)));
     };
     let busy = s.code_runs.get(key).is_some_and(|run| run.running);
@@ -133,6 +145,7 @@ pub fn panel_header(s: &State, key: &str, lang: &str, lines: usize, code: &str) 
                 s.run_code_block(run_key.clone(), shell, command);
             }))
             .child(wrap_action(s, key, 8.0))
+            .child(picture(s, key, lang, code, 8.0))
             .child(copy(s, format!("code-copy-{key}"), code)))
 }
 

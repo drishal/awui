@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { chooseHarness, commandChat, expectDraft, newChat, openChat, openIsland, openSettings, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
 import { isolatedTest } from "./isolated-fixture.js";
@@ -1052,6 +1054,24 @@ test("a code block in an answer has a header with its language (none without one
   await copy.click();
   await expect(typed.getByRole("button", { name: "Copied" })).toBeVisible();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("const v1 = 1;");
+  // The same block as a picture: the card with room around it, twice its size, in the keyword's own ink.
+  await typed.getByRole("button", { name: "Copy as image" }).click();
+  await expect(typed.getByRole("button", { name: "Copied" })).toBeVisible();
+  const picture = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const bitmap = await createImageBitmap(await (item as ClipboardItem).getType("image/png"));
+    const canvas = Object.assign(document.createElement("canvas"), { width: bitmap.width, height: bitmap.height });
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(bitmap, 0, 0);
+    const inks = new Set<string>();
+    const data = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    for (let i = 0; i < data.length; i += 4) inks.add(`${data[i]},${data[i + 1]},${data[i + 2]}`);
+    return { width: bitmap.width, height: bitmap.height, inks: inks.size, png: canvas.toDataURL() };
+  });
+  expect(picture.width).toBe((320 + 28 + 80) * 2);
+  expect(picture.height).toBeGreaterThan(8 * 16 * 2);
+  expect(picture.inks).toBeGreaterThan(20);
+  if (process.env.AWUI_SCREENSHOTS) fs.writeFileSync(path.join(process.env.AWUI_SCREENSHOTS, "code-picture.png"), Buffer.from(picture.png.split(",")[1]!, "base64"));
   await wrap.click();
   await expect(typed).not.toHaveClass(/is-wrapped/);
 });
