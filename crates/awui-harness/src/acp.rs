@@ -163,7 +163,7 @@ impl Shared { fn emit(&self,group:HarnessEventGroup){match group{HarnessEventGro
 
 /// One configured ACP agent. Fields stay compatible with the existing registry factory.
 #[derive(Clone)]
-pub struct AcpAdapter{pub id:String,pub display_name:String,pub program:String,pub args:Vec<String>,pub env:Vec<(String,String)>,pub auth_method:Option<String>,pub state_dir:Option<PathBuf>,pub home:Option<PathBuf>,live:Arc<Mutex<Vec<std::sync::Weak<Shared>>>>,listing:Arc<Mutex<Option<(std::time::Instant,Vec<SessionRow>)>>>,relisting:Arc<AtomicBool>,
+pub struct AcpAdapter{pub id:String,pub display_name:String,pub program:String,pub args:Vec<String>,pub env:Vec<(String,String)>,pub auth_method:Option<String>,pub state_dir:Option<PathBuf>,pub home:Option<PathBuf>,live:Arc<Mutex<Vec<std::sync::Weak<Shared>>>>,listing:Arc<Mutex<Option<(std::time::Instant,Vec<SessionRow>)>>>,relisting:Arc<AtomicBool>,restored:Arc<AtomicBool>,
     /// The models a live chat's session last listed: ACP has no session-less model call, so the start screen shows these.
     catalog:Arc<Mutex<Vec<Value>>>}
 impl Default for AcpAdapter{fn default()->Self{Self::with_config("acp","ACP","")}}
@@ -173,14 +173,25 @@ const LISTING_BOUND:std::time::Duration=std::time::Duration::from_secs(8);
 /// An ACP `session/prompt` answers only when the whole model turn ends; the transport's
 /// two-minute default cut off any longer turn as if the agent had finished.
 const TURN_BOUND: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+/// Rows saved under the adapter's state folder so a restart serves the last listing at once.
+const LISTING_FILE:&str="sessions.json";
+/// The sidebar lists 200 per harness; a cap keeps a huge or hostile cache small.
+const LISTING_ROWS:usize=1000;
+/// A cache past this is not ours and is ignored whole, never read into memory on a request.
+const LISTING_BYTES:u64=2*1024*1024;
+#[derive(serde::Serialize,serde::Deserialize)]
+struct SavedListing{version:u32,sessions:Vec<SavedSession>}
+#[derive(serde::Serialize,serde::Deserialize)]
+#[serde(rename_all="camelCase")]
+struct SavedSession{native_id:String,title:String,cwd:Option<String>,updated_at:Option<i64>}
 impl AcpAdapter{
-    pub fn with_config(id:&str,name:&str,program:&str)->Self{Self{id:id.into(),display_name:name.into(),program:program.into(),args:vec![],env:vec![],auth_method:None,state_dir:None,home:None,live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None)),relisting:Arc::new(AtomicBool::new(false)),catalog:Default::default()}}
+    pub fn with_config(id:&str,name:&str,program:&str)->Self{Self{id:id.into(),display_name:name.into(),program:program.into(),args:vec![],env:vec![],auth_method:None,state_dir:None,home:None,live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None)),relisting:Arc::new(AtomicBool::new(false)),restored:Arc::new(AtomicBool::new(false)),catalog:Default::default()}}
     pub fn from_agent(agent:&awui_core::user_config::AcpAgentDef,home:&Path,state_dir:&Path)->Self{
         let name=agent.name.as_deref().unwrap_or(&agent.id);
         let command=awui_core::platform::expand_home(&agent.command,home).to_string_lossy().into_owned();
         Self::configured(&agent.id,name,&command,agent.args.clone(),agent.env.clone(),agent.auth_method.clone(),home.to_path_buf(),state_dir.join("acp").join(&agent.id))
     }
-    pub fn configured(id:&str,name:&str,command:&str,args:Vec<String>,env:Vec<(String,String)>,auth_method:Option<String>,home:PathBuf,state_dir:PathBuf)->Self{Self{id:id.into(),display_name:if name.is_empty(){id.into()}else{name.into()},program:command.into(),args,env,auth_method,home:Some(home),state_dir:Some(state_dir),live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None)),relisting:Arc::new(AtomicBool::new(false)),catalog:Default::default()}}
+    pub fn configured(id:&str,name:&str,command:&str,args:Vec<String>,env:Vec<(String,String)>,auth_method:Option<String>,home:PathBuf,state_dir:PathBuf)->Self{Self{id:id.into(),display_name:if name.is_empty(){id.into()}else{name.into()},program:command.into(),args,env,auth_method,home:Some(home),state_dir:Some(state_dir),live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None)),relisting:Arc::new(AtomicBool::new(false)),restored:Arc::new(AtomicBool::new(false)),catalog:Default::default()}}
     pub fn same_agent(&self,agent:&awui_core::user_config::AcpAgentDef)->bool{
         let command=awui_core::platform::expand_home(&agent.command,self.home.as_deref().unwrap_or_else(||Path::new(""))).to_string_lossy().into_owned();
         command==self.program&&agent.args==self.args&&agent.env==self.env&&agent.auth_method==self.auth_method&&agent.name.as_deref().unwrap_or(&agent.id)==self.display_name
@@ -188,18 +199,79 @@ impl AcpAdapter{
     pub fn child_env(&self)->Vec<(String,String)>{crate::launch::child_env(&self.env).into_iter().filter(|(key,_)|!key.starts_with("AWUI_")).collect()}
     pub async fn discover(&self)->HarnessStatus{let cwd=self.home.clone().unwrap_or_else(||PathBuf::from("."));let mut status=self.status();let Ok((client,_updates))=Client::spawn_with_env(&self.program,&self.args,&cwd,&self.child_env())else{status.available=false;status.reason=Some("The ACP agent did not answer initialize. Check its command and arguments under harnesses.acp in config.yml.".into());return status};match client.call_with_timeout("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"awui","version":"dev"}}),LISTING_BOUND).await{Ok(init)=>{let probe=probe_from(&init);status.version=probe.version.clone();status.version_detail=probe.agent_name.zip(probe.version).map(|(name,version)|format!("{name} {version}"));},Err(_)=>{status.available=false;status.reason=Some("The ACP agent did not answer initialize. Check its command and arguments under harnesses.acp in config.yml.".into());}}client.kill();status}
     pub async fn probe_agent(&self,cwd:&Path)->Result<(AcpProbe,bool,bool),String>{let(client,_updates)=Client::spawn_with_env(&self.program,&self.args,cwd,&self.child_env()).map_err(|_|"could not start ACP agent".to_string())?;let probe=match client.call_with_timeout("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"awui","version":"dev"}}),LISTING_BOUND).await{Ok(init)=>probe_from(&init),Err(error)=>{client.kill();return Err(error)}};if let Some(method)=self.auth_method.as_ref().filter(|method|probe.auth_methods.contains(method)){if let Err(error)=client.call_with_timeout("authenticate",json!({"methodId":method}),LISTING_BOUND).await{client.kill();return Err(error)}}let mut needs_sign_in=false;let mut handshake_error=None;match client.call_with_timeout("session/new",json!({"cwd":self.home.clone().unwrap_or_else(||cwd.to_path_buf()).to_string_lossy(),"mcpServers":[]}),LISTING_BOUND).await{Ok(_)=>{},Err(error)=>{let lower=error.to_ascii_lowercase();if lower.contains("authentication req")||lower.contains("authenticate req")||lower.contains("sign")&&lower.contains("in")&&lower.contains("req"){needs_sign_in=true}else{handshake_error=Some(error)}}}client.kill();if let Some(error)=handshake_error{return Err(error)}Ok((probe,!needs_sign_in,needs_sign_in))}
-    pub async fn stored_sessions(&self,cwd:&Path)->Vec<SessionRow>{let Ok((client,_updates))=Client::spawn_with_env(&self.program,&self.args,cwd,&self.child_env())else{return vec![]};let Ok(init)=client.call_with_timeout("initialize",json!({"protocolVersion":1,"clientCapabilities":{}}),LISTING_BOUND).await else{client.kill();return vec![]};if !probe_from(&init).list_sessions{client.kill();return vec![]};let mut out=Vec::new();let mut cursor=None;for _ in 0..20{let params=cursor.as_ref().map(|v|json!({"cursor":v})).unwrap_or_else(||json!({}));let Ok(result)=client.call_with_timeout("session/list",params,LISTING_BOUND).await else{break};for entry in result.get("sessions").and_then(Value::as_array).into_iter().flatten(){let id=text(entry.get("sessionId"));if id.is_empty(){continue}out.push(SessionRow{native_id:id.into(),title:one(text(entry.get("title")),200),cwd:entry.get("cwd").and_then(Value::as_str).map(str::to_string),updated_at:entry.get("updatedAt").and_then(Value::as_str).and_then(|timestamp|{
-    let parts=timestamp.split_once('T').map(|(d,_)|d).unwrap_or("");
-    let ymd=parts.split('-').filter_map(|part|part.parse::<i64>().ok()).collect::<Vec<_>>();
-    let clock=timestamp.split('T').nth(1).unwrap_or("00:00:00").trim_end_matches('Z').split(':').filter_map(|part|part.parse::<f64>().ok()).collect::<Vec<_>>();
-    if ymd.len()!=3||clock.len()<2{return None}
-    let (year,month,day)=(ymd[0],ymd[1],ymd[2]);let days_from_civil=|y:i64,m:i64,d:i64|{let y=y-(m<=2)as i64;let era=if y>=0{y}else{y-399}/400;let yoe=y-era*400;let doy=(153*(m+if m>2{-3}else{9})+2)/5+d-1;let doe=yoe*365+yoe/4-yoe/100+doy;era*146097+doe-719468};
-    Some(days_from_civil(year,month,day)*86_400_000+clock[0] as i64*3_600_000+clock[1] as i64*60_000+(clock.get(2).copied().unwrap_or(0.0)*1000.0)as i64)
-})});}let next=result.get("nextCursor").and_then(Value::as_str);if next.is_none()||next==cursor.as_deref(){break}cursor=next.map(str::to_string);}client.kill();out}
+    pub async fn stored_sessions(&self,cwd:&Path)->Vec<SessionRow>{self.fetch_stored_sessions(cwd).await.unwrap_or_default()}
+    /// None when the agent could not be asked at all; Some(empty) when it answered that it keeps no list.
+    async fn fetch_stored_sessions(&self,cwd:&Path)->Option<Vec<SessionRow>>{
+        let Ok((client,_updates))=Client::spawn_with_env(&self.program,&self.args,cwd,&self.child_env())else{return None};
+        let Ok(init)=client.call_with_timeout("initialize",json!({"protocolVersion":1,"clientCapabilities":{}}),LISTING_BOUND).await else{client.kill();return None};
+        if !probe_from(&init).list_sessions{client.kill();return Some(vec![])}
+        let mut out=Vec::new();
+        let mut cursor=None;
+        let mut answered=false;
+        for _ in 0..20{
+            let params=cursor.as_ref().map(|v|json!({"cursor":v})).unwrap_or_else(||json!({}));
+            let Ok(result)=client.call_with_timeout("session/list",params,LISTING_BOUND).await else{break};
+            answered=true;
+            for entry in result.get("sessions").and_then(Value::as_array).into_iter().flatten(){
+                let id=text(entry.get("sessionId"));
+                if id.is_empty(){continue}
+                out.push(SessionRow{native_id:id.into(),title:one(text(entry.get("title")),200),cwd:entry.get("cwd").and_then(Value::as_str).map(str::to_string),updated_at:entry.get("updatedAt").and_then(Value::as_str).and_then(|timestamp|{
+                    let parts=timestamp.split_once('T').map(|(d,_)|d).unwrap_or("");
+                    let ymd=parts.split('-').filter_map(|part|part.parse::<i64>().ok()).collect::<Vec<_>>();
+                    let clock=timestamp.split('T').nth(1).unwrap_or("00:00:00").trim_end_matches('Z').split(':').filter_map(|part|part.parse::<f64>().ok()).collect::<Vec<_>>();
+                    if ymd.len()!=3||clock.len()<2{return None}
+                    let (year,month,day)=(ymd[0],ymd[1],ymd[2]);let days_from_civil=|y:i64,m:i64,d:i64|{let y=y-(m<=2)as i64;let era=if y>=0{y}else{y-399}/400;let yoe=y-era*400;let doy=(153*(m+if m>2{-3}else{9})+2)/5+d-1;let doe=yoe*365+yoe/4-yoe/100+doy;era*146097+doe-719468};
+                    Some(days_from_civil(year,month,day)*86_400_000+clock[0] as i64*3_600_000+clock[1] as i64*60_000+(clock.get(2).copied().unwrap_or(0.0)*1000.0)as i64)
+                })});
+            }
+            let next=result.get("nextCursor").and_then(Value::as_str);
+            if next.is_none()||next==cursor.as_deref(){break}
+            cursor=next.map(str::to_string);
+        }
+        client.kill();
+        if !answered{return None}
+        Some(out)
+    }
+    fn listing_file(&self)->Option<PathBuf>{self.state_dir.as_ref().map(|dir|dir.join(LISTING_FILE))}
+    /// The last listing this adapter saved, bounded whole: a file that is not ours is ignored, never parsed far.
+    fn restore_listing(&self)->Option<Vec<SessionRow>>{
+        let file=self.listing_file()?;
+        let meta=std::fs::metadata(&file).ok()?;
+        if !meta.is_file()||meta.len()>LISTING_BYTES{return None}
+        let saved:SavedListing=serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+        if saved.version!=1{return None}
+        Some(saved.sessions.into_iter().take(LISTING_ROWS).map(|row|SessionRow{native_id:row.native_id,title:row.title,cwd:row.cwd,updated_at:row.updated_at}).collect())
+    }
+    async fn persist_listing(&self,rows:&[SessionRow]){
+        let Some(file)=self.listing_file()else{return};
+        let sessions=rows.iter().take(LISTING_ROWS).map(|row|SavedSession{native_id:row.native_id.clone(),title:row.title.clone(),cwd:row.cwd.clone(),updated_at:row.updated_at}).collect::<Vec<_>>();
+        let _=awui_core::state::write_json(&file,&SavedListing{version:1,sessions}).await;
+    }
+    fn relist_behind(&self,handle:&tokio::runtime::Handle,cwd:&Path){
+        if self.relisting.swap(true,Ordering::SeqCst){return}
+        let(agent,cwd)=(self.clone(),cwd.to_path_buf());
+        handle.spawn(async move{agent.relist(&cwd).await;agent.relisting.store(false,Ordering::SeqCst)});
+    }
     async fn relist(&self,cwd:&Path)->Vec<SessionRow>{
-        let rows=self.stored_sessions(cwd).await;
-        if let Ok(mut cached)=self.listing.lock(){*cached=Some((std::time::Instant::now(),rows.clone()))}
-        rows
+        let at=std::time::Instant::now();
+        match self.fetch_stored_sessions(cwd).await{
+            Some(rows)=>{
+                if let Ok(mut cached)=self.listing.lock(){*cached=Some((at,rows.clone()))}
+                self.persist_listing(&rows).await;
+                rows
+            }
+            None=>{
+                // A failed ask keeps the rows a person can still open, and the fresh stamp backs the next ask off.
+                let mut kept=Vec::new();
+                if let Ok(mut cached)=self.listing.lock(){
+                    match cached.as_mut(){
+                        Some((stamp,rows))=>{*stamp=at;kept=rows.clone();}
+                        None=>{*cached=Some((at,Vec::new()))}
+                    }
+                }
+                kept
+            }
+        }
     }
     /// Generic ACP does not expose usage without asking the running agent itself.
     pub fn native_usage(&self,_cwd:&Path,_id:&str)->Vec<Value>{Vec::new()}
@@ -228,19 +300,28 @@ impl Adapter for AcpAdapter{
     fn recent_sessions(&self,roots:&[PathBuf],limit:usize)->Vec<SessionRow>{
         let Some(cwd)=roots.first()else{return vec![]};
         let Some(handle)=tokio::runtime::Handle::try_current().ok()else{return vec![]};
-        let kept=self.listing.lock().ok().and_then(|cached|cached.clone());
+        let mut restored=false;
+        let kept={
+            let mut cached=match self.listing.lock(){Ok(cached)=>cached,Err(_)=>return vec![]};
+            if cached.is_none()&&!self.restored.swap(true,Ordering::SeqCst){
+                if let Some(rows)=self.restore_listing(){
+                    *cached=Some((std::time::Instant::now(),rows));
+                    restored=true;
+                }
+            }
+            cached.clone()
+        };
         let rows=match kept{
             Some((at,rows))=>{
                 let age=std::time::Duration::from_secs(if rows.is_empty(){120}else{30});
                 // Asking means starting the agent, which held the whole sidebar's listing back by half a second
                 // twice a minute. The kept rows go out now, and one ask lands behind them.
-                if at.elapsed()>=age && !self.relisting.swap(true,Ordering::SeqCst){
-                    let(agent,cwd)=(self.clone(),cwd.clone());
-                    handle.spawn(async move{agent.relist(&cwd).await;agent.relisting.store(false,Ordering::SeqCst)});
-                }
+                if restored||at.elapsed()>=age{self.relist_behind(&handle,cwd);}
                 rows
             }
-            None=>tokio::task::block_in_place(||handle.block_on(self.relist(cwd))),
+            // A cold listing must not start the agent inside the request: an empty answer goes out now
+            // and one ask lands behind it, then the next list (or the next start) carries the rows.
+            None=>{self.relist_behind(&handle,cwd);Vec::new()}
         };
         rows.into_iter().take(limit).collect()
     }
@@ -506,6 +587,62 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10).iter().all(|row| row.native_id != "old"));
+    }
+
+    /// The cold listing answers without waiting for the agent; the rows land behind it for the next request.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cold_listing_answers_at_once_and_lands_behind() {
+        let fixture = extension_file("../tests/fixtures/fake-acp.mjs");
+        let scratch = crate::testing::Scratch::new("acp-cold-list");
+        let state = scratch.path.join("state.json");
+        // The agent sleeps a beat before initialize, so a call that waited for it would already have its rows.
+        let slow = format!("sleep 1; exec node '{}'", fixture.to_string_lossy());
+        let adapter = AcpAdapter::configured("acp", "Fake ACP", "sh", vec!["-c".into(), slow], vec![("FAKE_ACP_STATE".into(), state.to_string_lossy().into())], None, scratch.path.clone(), scratch.path.join("state"));
+        let rows = adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10);
+        assert!(rows.is_empty(), "a cold listing must not wait for the agent: {rows:?}");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while adapter.listing.lock().unwrap().as_ref().is_none_or(|(_, rows)| rows.is_empty()) || adapter.relisting.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < end, "the background listing never landed");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let rows = adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10);
+        assert!(rows.iter().any(|row| row.native_id == "sess-one"), "{rows:?}");
+    }
+
+    /// A restart serves the last listing at once and asks the agent again behind it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_saved_listing_is_served_at_once_on_the_next_start() {
+        let fixture = extension_file("../tests/fixtures/fake-acp.mjs");
+        let scratch = crate::testing::Scratch::new("acp-saved-list");
+        let state = scratch.path.join("state.json");
+        let state_dir = scratch.path.join("state");
+        let vars = || vec![("FAKE_ACP_STATE".to_string(), state.to_string_lossy().into_owned())];
+        let first = AcpAdapter::configured("acp", "Fake ACP", "node", vec![fixture.to_string_lossy().into()], vars(), None, scratch.path.clone(), state_dir.clone());
+        let listed = first.relist(&scratch.path).await;
+        assert!(listed.iter().any(|row| row.native_id == "sess-one"), "{listed:?}");
+        assert!(state_dir.join("sessions.json").is_file(), "the listing was not saved");
+        let restarted = AcpAdapter::configured("acp", "Fake ACP", "node", vec![fixture.to_string_lossy().into()], vars(), None, scratch.path.clone(), state_dir);
+        let rows = restarted.recent_sessions(std::slice::from_ref(&scratch.path), 10);
+        let ids: Vec<&str> = rows.iter().map(|row| row.native_id.as_str()).collect();
+        assert_eq!(ids, ["sess-one", "sess-two", "sess-other"], "a restart serves the saved rows: {rows:?}");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while restarted.relisting.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < end, "the fresh ask never finished");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A failed ask keeps the rows a person can still open instead of wiping them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_ask_keeps_the_kept_rows() {
+        let scratch = crate::testing::Scratch::new("acp-failed-relist");
+        let adapter = AcpAdapter::configured("acp", "Fake ACP", "awui-no-such-acp-agent", vec![], vec![], None, scratch.path.clone(), scratch.path.join("state"));
+        let old = SessionRow { native_id: "old".into(), title: "Old".into(), cwd: None, updated_at: None };
+        let long_ago = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(300)).unwrap();
+        *adapter.listing.lock().unwrap() = Some((long_ago, vec![old.clone()]));
+        let rows = adapter.relist(&scratch.path).await;
+        assert_eq!(rows, vec![old.clone()]);
+        assert_eq!(adapter.listing.lock().unwrap().clone().unwrap().1, vec![old]);
     }
     #[tokio::test]async fn the_scripted_agent_completes_a_full_session_and_resume(){let fixture=extension_file("../tests/fixtures/fake-acp.mjs");assert!(fixture.exists());let scratch=crate::testing::Scratch::new("acp-full");let state=scratch.path.join("state.json");let adapter=AcpAdapter::configured("acp","Fake ACP","node",vec![fixture.to_string_lossy().to_string()],vec![("FAKE_ACP_STATE".into(),state.to_string_lossy().to_string())],None,scratch.path.clone(),scratch.path.join("state"));let(chats,workspace)=(crate::chats::Chats::new(),awui_core::workspaces::WorkspaceInfo{id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(),direnv:None});let chat=chats.create(&adapter,workspace.clone());chat.send("tool diff");let end=std::time::Instant::now()+std::time::Duration::from_secs(10);while chat.status()!=crate::chats::Status::Idle&&std::time::Instant::now()<end{tokio::time::sleep(std::time::Duration::from_millis(20)).await;}assert_eq!(chat.status(),crate::chats::Status::Idle);let tools=chat.items().into_iter().filter(|i|i["kind"]=="tool").collect::<Vec<_>>();assert_eq!(tools.len(),2);assert_eq!(tools[0]["category"],"read");assert_eq!(tools[1]["category"],"edit");assert_eq!(tools[1]["diffStat"]["added"],1);let native=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();let(live,mut events)=adapter.open(Some(&native),&scratch.path,crate::types::OpenChat::default());assert_eq!(live.native_id(),native);let end=std::time::Instant::now()+std::time::Duration::from_secs(5);while std::time::Instant::now()<end{match events.try_recv(){Ok(HarnessEvent::Session{native_id})=>{assert_eq!(native_id,native);break},Ok(_)=>{},Err(tokio::sync::mpsc::error::TryRecvError::Empty)=>tokio::time::sleep(std::time::Duration::from_millis(20)).await,Err(_)=>panic!("closed")}}let history=live.history();assert!(history.iter().any(|i|i["text"]=="first answer"));}
     /// What the server shows, not what the adapter could: nothing used to read the replay it kept.
