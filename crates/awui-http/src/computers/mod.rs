@@ -273,6 +273,8 @@ impl Computers {
         let record=store.get(&fingerprint).cloned().ok_or_else(not_found)?;
         drop(store);
         if paused { self.manager.remove_computer(&fingerprint); } else { self.manager.connection(&fingerprint); self.install(&record); }
+        // Pausing closed the link and forgot its dialer, so resuming has to start it again.
+        if old.paused && !paused { self.manager.reconnect(&fingerprint); }
         self.view(&record)
     }
 

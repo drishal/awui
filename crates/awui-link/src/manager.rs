@@ -337,6 +337,13 @@ impl LinkManager {
         for computer in self.computers.lock().expect("link computers lock poisoned").values().filter(|computer|!computer.addresses.is_empty()).cloned().collect::<Vec<_>>() { self.schedule(computer); }
     }
 
+    /// Dial one computer now, because its owner here asked for it back; the usual schedule takes over from there.
+    pub fn reconnect(self: &Arc<Self>, id: &str) {
+        let Some(computer) = self.computers.lock().expect("link computers lock poisoned").get(id).filter(|computer| !computer.addresses.is_empty()).cloned() else { return; };
+        self.explicit_dials.lock().expect("link explicit dials lock poisoned").insert(computer.id.clone());
+        self.schedule(computer);
+    }
+
     fn schedule(self: &Arc<Self>, computer: Computer) {
         if self.is_online(&computer.id) || self.reconnect_tasks.lock().expect("link reconnect lock poisoned").contains_key(&computer.id) { return; }
         let Some(remote) = computer.pin() else { return; };
