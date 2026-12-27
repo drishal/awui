@@ -772,6 +772,14 @@ impl Adapter for GrokAdapter {
     }
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> { self.transcript_shared(cwd, native_id).map(|items| (*items).clone()).unwrap_or_default() }
     fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> { self.store.transcript_shared(cwd, native_id).map(|(_, items)| items) }
+    fn search_stamp(&self, cwd: &Path, native_id: &str) -> Option<String> {
+        let dir = self.store.find(cwd, native_id)?;
+        let (size, mtime) = crate::transcript_cache::stamp(&dir.join("updates.jsonl"))?;
+        match crate::transcript_cache::stamp(&dir.join("summary.json")) {
+            Some((summary_size, summary_mtime)) => Some(format!("{size}:{mtime}:{summary_size}:{summary_mtime}")),
+            None => Some(format!("{size}:{mtime}")),
+        }
+    }
     fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> { read_summary(&self.store.find(cwd, native_id)?)?.summary.generated_title }
     fn resume_command(&self, cwd: &Path, native_id: &str) -> Option<Vec<String>> { self.store.resume_command(cwd, native_id) }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent(roots, limit) }

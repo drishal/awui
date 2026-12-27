@@ -657,6 +657,10 @@ impl Adapter for DshAdapter {
     fn default_model(&self, _cwd: &Path) -> Option<Value> { None }
     fn history(&self, cwd: &Path, id: &str) -> Vec<Value> { self.transcript_shared(cwd, id).map(|items| (*items).clone()).unwrap_or_default() }
     fn transcript_shared(&self, cwd: &Path, id: &str) -> Option<std::sync::Arc<Vec<Value>>> { parsed_session(&self.agent(), cwd, id).map(|parsed| parsed.items.clone()) }
+    fn search_stamp(&self, cwd: &Path, id: &str) -> Option<String> {
+        let (file, _, _) = log_file(&session_dir(&self.agent(), cwd, id))?;
+        crate::transcript_cache::stamp(&file).map(|(size, mtime)| format!("{size}:{mtime}"))
+    }
     fn stored_title(&self, cwd: &Path, id: &str) -> Option<String> { parsed_session(&self.agent(), cwd, id)?.title.clone() }
     fn native_usage(&self, cwd: &Path, id: &str) -> Vec<UsageEntry> {
         parsed_session(&self.agent(), cwd, id).map(|parsed| (*parsed.entries).clone()).unwrap_or_default().into_iter().map(|entry|UsageEntry {

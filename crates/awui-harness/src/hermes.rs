@@ -2290,6 +2290,10 @@ impl Adapter for HermesAdapter {
     fn search_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> {
         Some(std::sync::Arc::new(self.search_history(cwd, native_id)))
     }
+    fn search_stamp(&self, _cwd: &Path, _native_id: &str) -> Option<String> {
+        let file = self.home().join("state.db");
+        crate::file_cache::db_stamp(&file).map(|(size, mtime)| format!("{size}:{mtime}"))
+    }
 
     fn stored_title(&self, _cwd: &Path, native_id: &str) -> Option<String> {
         let row = sqlite_json(&self.home().join("state.db"), &format!("SELECT title FROM sessions WHERE id = '{}'", escape(native_id)))?.into_iter().next()?;

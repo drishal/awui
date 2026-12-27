@@ -1162,6 +1162,10 @@ impl Adapter for ClaudeAdapter {
         if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, items.clone(), meta_cwd); }
         Some(items)
     }
+    fn search_stamp(&self, cwd: &Path, native_id: &str) -> Option<String> {
+        let file = session_file(cwd, native_id, &self.env)?;
+        crate::transcript_cache::stamp(&file).map(|(size, mtime)| format!("{size}:{mtime}"))
+    }
     fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> {
         // Claude Code's own title lines only; what a listing cuts from the first prompt is not one.
         crate::claude_sessions::named_title(&session_file(cwd, native_id, &self.env)?)
