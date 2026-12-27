@@ -276,7 +276,9 @@ fn settings(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect, 
         if at > 0 { frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(" · ", Role::Muted)])), Rect::new(x, area.y, 3, 1).intersection(area)); x += 3; }
         if x >= end { break; }
         let rect = Rect::new(x, area.y, (width(&words) as u16).min(end - x), 1);
-        frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&words, if kind == Some(PickerKind::Model) { Role::Text } else { Role::Muted })])), rect);
+        // Who answers is the stroke's colour and effort is the reasoning's, so each is found without reading the row.
+        let role = match kind { None => Role::Accent, Some(PickerKind::Model) => Role::Text, Some(PickerKind::Effort) => Role::Thinking, _ => Role::Muted };
+        frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&words, role)])), rect);
         if let Some(kind) = kind { app.hits.borrow_mut().push((rect, Action::OpenPicker(kind))); }
         x += rect.width;
     }
