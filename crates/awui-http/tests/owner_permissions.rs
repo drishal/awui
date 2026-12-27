@@ -46,7 +46,9 @@ struct Fixture {
     invite_secret: String,
 }
 
-async fn fixture() -> Fixture {
+async fn fixture() -> Fixture { fixture_named("Desk").await }
+
+async fn fixture_named(name: &str) -> Fixture {
     let temporary = Temporary::new();
     let root = &temporary.0;
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -85,7 +87,7 @@ async fn fixture() -> Fixture {
     let (router, state) = build_app(options, invites, Board::open(None), SavedPrompts::open(None));
     let computers = Computers::open(state.clone(), LinkSettings {
         enabled: true,
-        name: "Desk".into(),
+        name: name.into(),
         reachable_on: Some("127.0.0.1:0".into()),
         socket: "127.0.0.1:0".parse().unwrap(),
     }).unwrap();
@@ -183,6 +185,33 @@ async fn a_full_password_session_still_manages_links() {
     f.computers.drain().await;
     drop(f.state);
     drop(f.temporary);
+}
+
+/// The computer that mints a code learns what the one redeeming it is called; it once kept its own name for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_linked_computer_is_listed_under_its_own_name() {
+    let (desk, laptop) = (fixture_named("Desk").await, fixture_named("Laptop").await);
+    for side in [&desk, &laptop] { side.computers.start().await.unwrap(); }
+    let sign_in = json!({"username": "test", "password": "test"});
+    let (at_desk, at_laptop) = (cookie_for(&desk.router, sign_in.clone()).await, cookie_for(&laptop.router, sign_in).await);
+    let (status, made) = call(&desk.router, "POST", "/api/computers/pairing", "desk.ts.net", Some(&at_desk), Some(json!({"level": "see_sessions"}))).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let (status, linked) = call(&laptop.router, "POST", "/api/computers/link", "desk.ts.net", Some(&at_laptop), Some(json!({"code": made["code"]}))).await;
+    assert_eq!(status, StatusCode::OK, "{linked}");
+    assert_eq!(linked["name"], "Desk");
+
+    let name = || desk.computers.records().first().map(|record| record.name.clone()).unwrap_or_default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while name() != "Laptop" && std::time::Instant::now() < deadline { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+    assert_eq!(name(), "Laptop");
+
+    // A name the owner gives it stays.
+    let id = desk.computers.records()[0].fingerprint[..8].to_string();
+    let (status, renamed) = call(&desk.router, "PATCH", &format!("/api/computers/{id}"), "desk.ts.net", Some(&at_desk), Some(json!({"nickname": "Travel laptop"}))).await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert_eq!(name(), "Travel laptop");
+    for side in [desk, laptop] { side.computers.drain().await; }
 }
 
 #[tokio::test]

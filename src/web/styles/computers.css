@@ -61,8 +61,9 @@
   color: var(--text);
 }
 
+/* A base width, so a narrow row wraps its controls below instead of squeezing these words to a letter a line. */
 .computers-state {
-  flex: 1;
+  flex: 1 1 120px;
   min-width: 0;
   overflow-wrap: anywhere;
   color: var(--muted-text);
@@ -90,6 +91,16 @@
   gap: 10px;
   flex: 1 1 100%;
   padding-left: 18px;
+}
+
+/* The fold takes the row's whole width, so its controls end where the row's own do. */
+.computers-row > .collapse {
+  flex: 1 1 100%;
+}
+
+/* A setting inside the fold: the fold already insets it, so its words start under the folders above it. */
+.computers-advanced .form-row {
+  padding-inline: 0;
 }
 
 .computers-folders {
@@ -180,4 +191,11 @@
   margin: 0;
   color: var(--muted-text);
   font-size: 12px;
+}
+
+/* A phone's row has no room to say the level twice: its menu says it. */
+@media (max-width: 640px) {
+  .computers-row > .computers-level {
+    display: none;
+  }
 }

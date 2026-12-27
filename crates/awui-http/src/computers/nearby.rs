@@ -121,7 +121,7 @@ impl Computers {
             self.record(AuditEvent::new("link.nearby.decline").computer(request.fingerprint).outcome("deny"));
             return Ok(None);
         }
-        let record=ComputerRecord{id:request.fingerprint.clone(),name:request.name.clone(),fingerprint:request.fingerprint.clone(),grant:grant.clone(),created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:Some(run_joiner_grant())};
+        let record=ComputerRecord{id:request.fingerprint.clone(),name:request.name.clone(),fingerprint:request.fingerprint.clone(),grant:grant.clone(),created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:Some(run_joiner_grant()),outbound_limit:None};
         self.insert(record.clone())?;
         if let Err(error)=self.manager.approve_nearby(&rpc) {let _=self.unlink(&request.fingerprint).await;return Err(nearby_rpc_error(error.into()));}
         let reply=rpc.request_typed::<_,EmptyResponse>(LinkMethod::LinkRequestReply,&LinkApprovalsRequest{id,words,grant:grant.into(),grants_to_you:run_joiner_grant().into()}).await;

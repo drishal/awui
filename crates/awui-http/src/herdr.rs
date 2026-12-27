@@ -43,10 +43,17 @@ pub fn socket_path(env_value: Option<&str>, configured: Option<&str>, home: &std
     base.join("herdr").join("herdr.sock")
 }
 
+#[cfg(unix)]
+async fn open_socket(socket: &std::path::Path) -> std::io::Result<tokio::net::UnixStream> { tokio::net::UnixStream::connect(socket).await }
+
+/// herdr has no Windows build, so there is never one to ask.
+#[cfg(not(unix))]
+async fn open_socket(_socket: &std::path::Path) -> std::io::Result<tokio::io::DuplexStream> { Err(std::io::ErrorKind::Unsupported.into()) }
+
 /// One request on herdr's socket: its `result`, or why it could not be asked.
 pub async fn request(socket: &std::path::Path, method: &str, params: Value) -> Result<Value, String> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let connect = tokio::time::timeout(Duration::from_millis(TIMEOUT_MS), tokio::net::UnixStream::connect(socket)).await;
+    let connect = tokio::time::timeout(Duration::from_millis(TIMEOUT_MS), open_socket(socket)).await;
     let mut stream = match connect {
         Ok(Ok(stream)) => stream,
         Ok(Err(error)) => return Err(format!("not_running: {error}")),

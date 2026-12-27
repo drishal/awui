@@ -215,7 +215,7 @@ export function toolCategory(name: string): ToolCategory {
   if (/(^|_)(write|create|new_file|save)($|_)/.test(n)) return "write";
   if (/grep|glob|find|search|(^|_)ls($|_)|list|lsp/.test(n)) return "search";
   if (/(^|_)(read|view|cat|open)($|_)/.test(n)) return "read";
-  if (/bash|shell|exec|run|eval|terminal|command|python|ssh/.test(n)) return "command";
+  if (/bash|shell|exec|run|eval|terminal|command|pwsh|python|ssh/.test(n)) return "command";
   // These load a named skill, not a file of their own: the row names the skill.
   if (n === "skill" || n === "load_skill") return "read";
   // Pi's hashline editor inserts text at an anchor, so it has a diff like its replacements.

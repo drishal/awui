@@ -58,7 +58,7 @@ fn read_prefix(file: &Path, at: u64, size: u64) -> Option<Vec<u8>> {
 
 fn cut_head(text: &str) -> String { text[..text.rfind('\n').map_or(0, |at| at + 1)].to_string() }
 fn cut_tail(text: &str) -> String { text[text.find('\n').map_or(text.len(), |at| at + 1)..].to_string() }
-fn realpath(path: &Path) -> PathBuf { std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()) }
+fn realpath(path: &Path) -> PathBuf { awui_core::platform::real_path(path).unwrap_or_else(|_| path.to_path_buf()) }
 /// ACP reports byte counts as JSON numbers; do not introduce a decimal for a whole token count.
 fn number(value: f64) -> Value {
     if value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= u64::MAX as f64 { json!(value as u64) } else { json!(value) }
@@ -201,7 +201,7 @@ pub fn write_flow_overlay(file: &Path, row: &Value, plugin: &str) -> Result<(), 
 
 /// A bounded CLI probe. Its stdout and stderr are capped, and it never survives the timeout.
 fn execute(program: &str, args: &[String], cwd: &Path, env: &[(String, String)], timeout: Duration) -> Result<(bool, String, String), String> {
-    let mut child = std::process::Command::new(program).args(args).current_dir(cwd).env_clear().envs(env.iter().cloned())
+    let mut child = awui_core::process::command(program, env).args(args).current_dir(cwd).env_clear().envs(env.iter().cloned())
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|error| error.to_string())?;
     fn take(read: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || { let mut bytes = Vec::new(); let _ = read.take(64 * 1024).read_to_end(&mut bytes); bytes })
@@ -290,7 +290,7 @@ impl DshAdapter {
         if let Some(node) = configured.filter(|node| !node.is_empty()) { return Some(node) }
         let path_value = env.iter().find(|(key, _)| key == "PATH").map(|(_, value)| value.clone()).unwrap_or_default();
         let path = std::env::split_paths(&path_value);
-        path.filter_map(|dir| { let node = dir.join("node"); node.is_file().then_some(node) }).next().map(|path| path.to_string_lossy().into_owned())
+        path.filter_map(|dir| { let node = dir.join(format!("node{}", std::env::consts::EXE_SUFFIX)); node.is_file().then_some(node) }).next().map(|path| path.to_string_lossy().into_owned())
     }
     /// Arguments may extend the launch, never replace its ACP profile.
     fn argv(&self) -> Vec<String> { let mut args = vec!["--profile".into(), "acp".into()]; args.extend(self.args.clone()); args }

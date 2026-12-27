@@ -6,6 +6,7 @@ describe("what approving does", () => {
   it("reads the tool a harness names in its own title", () => {
     expect(approvalConsequence("Allow tool: read")).toBe("Reads files in this project");
     expect(approvalConsequence("Allow tool: bash")).toBe("Runs a command in this project");
+    expect(approvalConsequence("Allow tool: pwsh")).toBe("Runs a command in this project");
     expect(approvalConsequence("Allow Bash?")).toBe("Runs a command in this project");
     expect(approvalConsequence("Allow Edit?")).toBe("Changes files in this project");
     expect(approvalConsequence("Allow WebFetch?")).toBe("Reaches the network from this machine");

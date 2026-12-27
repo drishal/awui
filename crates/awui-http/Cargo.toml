@@ -43,6 +43,10 @@ url = "2"
 chromiumoxide = { version = "0.9", default-features = false }
 futures = "0.3"
 
+# The LAN names Windows answers to; the link discovery already builds it.
+[target.'cfg(windows)'.dependencies]
+if-addrs = "0.15"
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

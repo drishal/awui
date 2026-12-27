@@ -455,7 +455,7 @@ fn execute(command: &Command, env: &Env, working_dir: &Path, out: &mut dyn Write
         Command::Run { prompt, harness, project, model, wait, json: json_output } => {
             let project = project.as_deref().map(PathBuf::from).unwrap_or_else(|| working_dir.to_path_buf());
             let project = if project.is_absolute() { project } else { working_dir.join(project) };
-            let path = std::fs::canonicalize(&project).unwrap_or(project).to_string_lossy().to_string();
+            let path = awui_core::platform::real_path(&project).unwrap_or(project).to_string_lossy().to_string();
             let body = json!({"path": path});
             let workspace: Workspace = client.open_workspace_with_key_at(&base, &path, Some(&receipt(&client, "POST", &workspace_route(&base), &body)?)).map_err(client_error)?;
             let harness = match harness {

@@ -25,7 +25,7 @@ impl Temporary {
     fn new(prefix: &str) -> Self {
         let root = std::env::temp_dir().join(format!("{prefix}-{}", rand::random::<u64>()));
         std::fs::create_dir_all(&root).unwrap();
-        Self(std::fs::canonicalize(&root).unwrap())
+        Self(awui_core::platform::real_path(&root).unwrap())
     }
 }
 

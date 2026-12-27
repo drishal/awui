@@ -1630,6 +1630,7 @@ pub fn read_user_config(dir: Option<&Path>) -> Result<Option<ReadUserConfig>, Us
         doc
     };
     let config = check_user_config(&doc, &file)?;
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut tightened = false;
     let holds_secret = config
         .auth

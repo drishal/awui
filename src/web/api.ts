@@ -157,6 +157,10 @@ export interface Computer {
   grant: ComputerGrant;
   /** What this computer may do on that one (its grant to us); absence is not allowed. */
   outboundGrant: ComputerGrant;
+  /** The level that computer allows this one, before the limit below; null while it has not said. */
+  outboundOffer?: ComputerLevel | null;
+  /** The most this computer may do there, set here; null uses everything that computer allows. */
+  outboundLimit?: ComputerLevel | null;
   paused: boolean;
   createdAt: number;
   lastSeen: number | null;

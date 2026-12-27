@@ -10,7 +10,7 @@ pub fn statuses(config: &ServerConfig, env: &Env) -> Vec<HarnessStatus> {
     for row in &mut rows {
         if row.id.starts_with("fake") { continue; }
         if row.id == "hermes" {
-            let home = env.non_empty("HERMES_HOME").map(|home| awui_core::platform::expand_home(home, &config.home)).unwrap_or_else(|| config.home.join(".hermes"));
+            let home = env.non_empty("HERMES_HOME").map(|home| awui_core::platform::expand_home(home, &config.home)).unwrap_or_else(|| awui_core::platform::hermes_home(&config.home));
             let verdict = crate::hermes_gateway::gateway_verdict(&home);
             if let Some(endpoint) = verdict.endpoint {
                 if verdict.attachable {

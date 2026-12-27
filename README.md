@@ -12,7 +12,7 @@ Each agent keeps its own models, logins, settings, tools, and session files. awu
 
 ### From a release (beta)
 
-Download the native `awui-serve` package for your platform from the [releases page](https://github.com/drishal/awui/releases): the tarball (any Linux, macOS, or Windows), the AppImage, or the `.deb`. The native `awui-tui` terminal client is staged beside the server and embedded in the packaged binary; the `awui-rune` desktop client is a separate package. No Node or Bun is needed for either.
+Download the native `awui-serve` package for your platform from the [releases page](https://github.com/drishal/awui/releases): the tarball (any Linux or macOS), the `.zip` (Windows), the AppImage, or the `.deb`. The native `awui-tui` terminal client is staged beside the server and embedded in the packaged binary; the `awui-rune` desktop client is a separate package. No Node or Bun is needed for either.
 
 ```bash
 tar xzf awui-serve-<version>-<triple>.tar.gz

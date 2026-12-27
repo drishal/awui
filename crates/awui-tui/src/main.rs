@@ -13,6 +13,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 fn main() {
+    awui_core::platform::adopt_home();
     if let Err(error) = run() { eprintln!("awui-tui: {error}"); std::process::exit(1); }
 }
 

@@ -11,5 +11,10 @@ export const golden: GoldenModule = {
     ["relativePath", ["/home/me/repo", "/home/me/repo"]],
     ["relativePath", ["src/a.ts", "/home/me/repo"]],
     ["relativePath", ["/home/me/repo/", "/home/me/repo"]],
+    ["relativePath", ["C:\\Users\\me\\repo\\src\\a.ts", "C:\\Users\\me\\repo"]],
+    ["relativePath", ["c:/users/me/repo/src/a.ts", "C:\\Users\\me\\repo\\"]],
+    ["relativePath", ["C:\\Users\\me\\repo2\\a.ts", "C:\\Users\\me\\repo"]],
+    ["relativePath", ["C:\\é", "C:\\repo"]],
+    ["relativePath", ["src\\a.ts", "C:\\Users\\me\\repo"]],
   ],
 };

@@ -179,6 +179,8 @@ pub struct RpcConnection {
     write_tx: mpsc::Sender<Envelope>,
     done_tx: mpsc::UnboundedSender<Finished>,
     close_tx: mpsc::UnboundedSender<CloseReason>,
+    /// Written with `send_replace`: `send` drops the value while nobody is subscribed, and a link that died before
+    /// its first subscriber would then read as open for good.
     closed: watch::Sender<Option<CloseReason>>,
     activity: Mutex<Instant>,
     bounds: RpcBounds,
@@ -286,7 +288,7 @@ impl RpcConnection {
     }
 
     pub fn close(&self, reason: CloseReason) {
-        if self.close_reason().is_none() { self.retire_if_pairing(); let _ = self.closed.send(Some(reason.clone())); }
+        if self.close_reason().is_none() { self.retire_if_pairing(); self.closed.send_replace(Some(reason.clone())); }
         let _ = self.close_tx.send(reason);
     }
     pub fn peer_fingerprint(&self) -> Option<[u8; 32]> { self.peer_fingerprint }
@@ -513,7 +515,7 @@ impl RpcConnection {
         for (_, call) in self.incoming.lock().expect("rpc calls lock poisoned").drain() { call.abort(); }
         calls.abort_all();
         while calls.join_next().await.is_some() {}
-        if self.close_reason().is_none() { let _ = self.closed.send(Some(reason)); }
+        if self.close_reason().is_none() { self.closed.send_replace(Some(reason)); }
         if let Some(writer) = self.writer.lock().expect("rpc writer lock poisoned").as_ref() { writer.abort(); }
     }
 }

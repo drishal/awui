@@ -3,7 +3,7 @@
 //! settled calls use the same functions so its wording and counts cannot disagree. Filesystem
 //! reads only resolve symlinks; this module never writes or executes anything.
 
-use std::{collections::BTreeSet, env, fs, path::{Component, Path, PathBuf}};
+use std::{collections::BTreeSet, env, path::{Component, Path, PathBuf}};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -79,7 +79,7 @@ fn real_path(path: &str, workspace: &Path) -> PathBuf {
     let mut at = abs.clone();
     let mut rest = Vec::new();
     loop {
-        match fs::canonicalize(&at) {
+        match dunce::canonicalize(&at) {
             Ok(real) => {
                 let mut out = real;
                 for component in rest.iter().rev() { out.push(component); }
@@ -177,7 +177,7 @@ pub fn tool_category(name: &str) -> ToolCategory {
     if has_delimited(&n, &["write", "create", "new_file", "save"]) { return ToolCategory::Write; }
     if ["grep", "glob", "find", "search", "list", "lsp"].iter().any(|word| n.contains(word)) || has_delimited(&n, &["ls"]) { return ToolCategory::Search; }
     if has_delimited(&n, &["read", "view", "cat", "open"]) { return ToolCategory::Read; }
-    if ["bash", "shell", "exec", "run", "eval", "terminal", "command", "python", "ssh"].iter().any(|word| n.contains(word)) { return ToolCategory::Command; }
+    if ["bash", "shell", "exec", "run", "eval", "terminal", "command", "pwsh", "python", "ssh"].iter().any(|word| n.contains(word)) { return ToolCategory::Command; }
     ToolCategory::Other
 }
 fn is_agent_tool(name: &str) -> bool { matches!(name, "Agent" | "Task" | "task" | "delegate" | "delegate_task" | "spawn_agent" | "subagent") }
@@ -376,13 +376,22 @@ pub fn scope_note(scope: Option<&TaskScope>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::fs::symlink, path::{Path, PathBuf}};
+    use std::{fs, os::unix::fs::symlink, path::{Path, PathBuf}};
     const WORKSPACE: &str = "/tmp/awui-scope-test/proj";
     fn scope(globs: &[&str]) -> TaskScope { TaskScope { globs: globs.iter().map(|glob| (*glob).into()).collect(), scratch_dir: Some(scratch_dir_for(WORKSPACE, "beef").to_string_lossy().into()), ..Default::default() } }
     fn guard(globs: &[&str]) -> ScopeGuard { make_guard(Some(scope(globs)), WORKSPACE, true, true).unwrap() }
     fn request(message: &str) -> InteractionRequest { InteractionRequest { kind: InteractionKind::Confirm, title: "Allow tool: write".into(), message: Some(message.into()), options: Vec::new() } }
     fn refusal(result: Result<(), ScopeViolationData>) -> ScopeViolationData { result.expect_err("write should be refused") }
     fn repo_move(command: &str) -> bool { judge_settled("bash", &serde_json::json!({"command": command}).to_string(), &guard(&[])).is_err() }
+
+    /// The shell a harness offers on Windows moves the repository just as well as bash does.
+    #[test]
+    fn a_repo_move_through_powershell_is_refused_too() {
+        for tool in ["bash", "pwsh", "powershell"] {
+            assert!(judge_settled(tool, r#"{"command":"git push origin main"}"#, &guard(&[])).is_err(), "{tool}");
+            assert!(judge_settled(tool, r#"{"command":"git status"}"#, &guard(&[])).is_ok(), "{tool}");
+        }
+    }
 
     #[test]
     fn normalizes_scope_and_reserves_each_task_its_own_scratch_dir() {

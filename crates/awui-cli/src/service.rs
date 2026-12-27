@@ -121,6 +121,7 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
 }
 
 fn create_private_dir(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
     let created = !path.exists();
     std::fs::create_dir_all(path).map_err(|error| format!("cannot create {}: {error}", path.display()))?;
     // The mode is the installer's wish at creation only, as the TS mkdir mode is:
@@ -157,7 +158,7 @@ fn copy_binary(self_exe: &Path, bin_path: &Path) -> Result<(), String> {
 /// too), else this binary, which looks `awui-tui` up at run time (clients.rs).
 fn atui_target(bin_dir: &Path, self_exe: &Path) -> PathBuf {
     let sibling = bin_dir.join("awui");
-    let same = match (std::fs::canonicalize(&sibling), std::fs::canonicalize(self_exe)) {
+    let same = match (awui_core::platform::real_path(&sibling), awui_core::platform::real_path(self_exe)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
@@ -172,7 +173,7 @@ fn place_companion(self_exe: &Path, bin_dir: &Path) -> Result<(), String> {
         return Ok(());
     };
     let target = bin_dir.join(&name);
-    if std::fs::canonicalize(&source).ok() == std::fs::canonicalize(&target).ok() {
+    if awui_core::platform::real_path(&source).ok() == awui_core::platform::real_path(&target).ok() {
         return Ok(());
     }
     copy_binary(&source, &target)

@@ -29,6 +29,7 @@ Flags:
 ";
 
 fn main() -> std::process::ExitCode {
+    awui_core::platform::adopt_home();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Started as `atui`, whatever follows is the terminal client's: the link `awui install` makes has no subcommand to find.
     if awui_cli::names_client(&args) || args.first().is_some_and(|arg| awui_cli::is_subcommand(arg)) {

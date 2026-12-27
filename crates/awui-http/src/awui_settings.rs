@@ -90,10 +90,12 @@ async fn share_login(agent: &Path, home: &Path) -> Result<(),SettingsError> {
     tokio::fs::create_dir_all(agent).await.map_err(io_error)?;
     let target = agent.join("auth.json");
     match tokio::fs::remove_file(&target).await { Ok(()) => {}, Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}, Err(error) => return Err(io_error(error)) }
+    let shared = home.join(".pi").join("agent").join("auth.json");
     #[cfg(unix)]
-    return tokio::fs::symlink(home.join(".pi/agent/auth.json"),&target).await.map_err(io_error);
+    return tokio::fs::symlink(shared,&target).await.map_err(io_error);
+    // Windows lets an ordinary account make a link only in Developer Mode.
     #[cfg(not(unix))]
-    Err(error(409,"sharing_unsupported","Sharing Pi's auth file requires symbolic-link support"))
+    tokio::fs::symlink_file(shared,&target).await.map_err(|_| error(409,"sharing_unsupported","Sharing pi's login needs a symbolic link, which Windows allows only with Developer Mode on"))
 }
 
 async fn unshare_login(agent: &Path) -> Result<(),SettingsError> {

@@ -33,10 +33,11 @@ The code is a 128-bit one-time secret the target's owner minted in an
 authenticated session; holding it within its window (ten minutes by default,
 30 s to 24 h by `--ttl`) is the approval, and five bad attempts or expiry burn
 it. It carries the level and folders the target's owner chose — an **inbound**
-decision about what the joiner may do here. Separately, each side chooses its
-**outbound** grant: what it may do on the other computer once linked
-(presence, see sessions, run agents in chosen folders, or full control with
-files and terminals). Discovery (Tailscale, mDNS) names computers and shows
+decision about what the joiner may do here (presence, see sessions, run agents
+in chosen folders, or full control with files and terminals). What this
+computer may do on the other one, its **outbound** grant, is that owner's
+decision in the same way: this side only learns it, and can hold itself to
+less. Discovery (Tailscale, mDNS) names computers and shows
 nearby candidates while the pairing sheet is open; it never grants trust. A key
 change shows *Identity changed* until the pair is unlinked and linked again.
 
@@ -65,8 +66,15 @@ Either machine starts:
    or mDNS discovery; the words both screens compare are derived from the
    identities, never sent in the clear).
 
-Afterwards each side picks its outbound grant from the same panel
-(`awui computer pause <name>` / `resume <name>` changes this side's links
+Either owner can change what they allow at any time (Settings → Computers, the
+level and the folders under **Advanced**). The other computer picks the change
+up at once while the two are connected, and on the next connection otherwise:
+its menus, its chats there and its agents then offer exactly what is allowed.
+**Most this computer may do there**, also under **Advanced**, holds this side
+back: *Everything* uses all that computer allows, *Run agents* and *See
+sessions* stop there even when it allows more. It never adds access, and work
+already running there can still be stopped. To use nothing there, pause the
+computer (`awui computer pause <name>` / `resume <name>` changes this side's links
 without losing pins; `awui computer unlink <name>` forgets the link — the
 other side learns when reachable).
 

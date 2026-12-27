@@ -442,6 +442,12 @@ impl LiveChat for CodexChat {
             Err(text) => { let _ = self.events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text }); return false }
         };
         let id = crate::chats::uuid_v4();
+        // A chat reads as running once its prompt is sent, a moment before Codex names the turn a steer must
+        // quote. This runs on the blocking pool, so wait for the name instead of refusing the message.
+        let named = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while self.state.lock().is_ok_and(|state| state.turn.is_none()) && std::time::Instant::now() < named {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let (thread, turn) = {
             let Ok(mut state) = self.state.lock() else { return false };
             let Some(turn) = state.turn.clone() else { return false };
@@ -1197,7 +1203,7 @@ impl Adapter for CodexAdapter {
         let home_is_set = child.iter().any(|(name, value)| name == "CODEX_HOME" && !value.is_empty());
         status.overrides.insert("CODEX_HOME".to_string(), json!(if home_is_set { "set" } else { "unset" }));
         let probe = (|| -> std::io::Result<(bool, String)> {
-            let mut child = std::process::Command::new(&self.program).arg("--version").current_dir(&self.home)
+            let mut child = awui_core::process::command(&self.program, &child).arg("--version").current_dir(&self.home)
                 .envs(child).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn()?;
             let start = std::time::Instant::now();
             loop {

@@ -24,13 +24,13 @@ impl Computers {
         if source.session_id().is_none() { return Err(refused(StatusCode::CONFLICT, "not_started", "Start this chat before continuing it on another computer")); }
         if source.side_id().is_some() { return Err(refused(StatusCode::CONFLICT, "side_chat_action", "Continue the parent chat instead")); }
         let record = self.record_remote(computer_id)?;
-        let outbound = record.outbound_grant.clone().ok_or_else(|| refused(StatusCode::FORBIDDEN, "not_granted", "The linked computer has not granted this action"))?;
+        let outbound = record.outbound().ok_or_else(|| refused(StatusCode::FORBIDDEN, "not_granted", "The linked computer has not granted this action"))?;
         for capability in [Capability::FsWrite, Capability::SessionsWrite, Capability::TaskRun] {
             if !outbound.allows(capability) { return Err(refused(StatusCode::FORBIDDEN, "not_granted", "Continue on requires full control with agent access on the linked computer")); }
         }
         let repo = requested_repo(&body).unwrap_or_else(|| PathBuf::from(&source.workspace.path));
-        let canonical_repo=std::fs::canonicalize(&repo).map_err(|_|refused(StatusCode::BAD_REQUEST,"repo_missing","The source repository does not exist"))?;
-        let canonical_workspace=std::fs::canonicalize(&source.workspace.path).map_err(|_|refused(StatusCode::NOT_FOUND,"workspace_missing","The chat's workspace no longer exists"))?;
+        let canonical_repo=awui_core::platform::real_path(&repo).map_err(|_|refused(StatusCode::BAD_REQUEST,"repo_missing","The source repository does not exist"))?;
+        let canonical_workspace=awui_core::platform::real_path(&source.workspace.path).map_err(|_|refused(StatusCode::NOT_FOUND,"workspace_missing","The chat's workspace no longer exists"))?;
         if !canonical_workspace.starts_with(&canonical_repo) {
             return Err(refused(StatusCode::FORBIDDEN, "folder_refused", "The source repository must contain this chat's workspace"));
         }
@@ -129,7 +129,7 @@ impl Computers {
         let (computer,session)=self.remotes.remote_session(chat_id).await.ok_or_else(|| refused(StatusCode::NOT_FOUND, "not_continued", "Open a continued remote chat before bringing its work back"))?;
         let record=self.record_remote(&computer)?;
         let native_session=session.clone();
-        if !record.outbound_grant.as_ref().is_some_and(|grant| grant.allows(Capability::FsRead)) { return Err(refused(StatusCode::FORBIDDEN, "not_granted", "The linked computer does not allow file reads")); }
+        if !record.outbound().is_some_and(|grant| grant.allows(Capability::FsRead)) { return Err(refused(StatusCode::FORBIDDEN, "not_granted", "The linked computer does not allow file reads")); }
         let source_chat=self.state.chats().list().into_iter().find(|chat|chat.lineage().is_some_and(|lineage|lineage["continuedSessionId"]==json!(session))).ok_or_else(||refused(StatusCode::NOT_FOUND,"not_continued","The continued session no longer belongs to a local source chat"))?;
         let local_repo=self.return_repo(&source_chat,&body).await?;
         let worktree=self.call_long::<_,ContinuationResponse>(&record.fingerprint,LinkMethod::HandoffContinued,&ContinuationRequest{session_id:native_session},BUNDLE_TIMEOUT).await?.worktree;
@@ -167,19 +167,19 @@ impl Computers {
     /// Resolve the destination from the recorded source chat before any remote export. A path in a
     /// different repository cannot read its bundle or write a return ref, even inside a granted root.
     async fn return_repo(&self, source: &awui_harness::chats::Chat, body: &Value) -> Result<PathBuf, ComputerError> {
-        let workspace = std::fs::canonicalize(&source.workspace.path).map_err(|_| refused(StatusCode::NOT_FOUND, "workspace_missing", "The source chat's workspace no longer exists"))?;
+        let workspace = awui_core::platform::real_path(&source.workspace.path).map_err(|_| refused(StatusCode::NOT_FOUND, "workspace_missing", "The source chat's workspace no longer exists"))?;
         if !self.state.workspaces().root_list().iter().any(|root| workspace.starts_with(root)) {
             return Err(refused(StatusCode::FORBIDDEN, "folder_refused", "The returned ref must stay in the source chat's configured workspace roots"));
         }
         let source_repo = git::repository_root(&workspace).await.map_err(|error| refused(StatusCode::UNPROCESSABLE_ENTITY, "workspace_unsupported", error.to_string()))?;
-        let source_repo = std::fs::canonicalize(&source_repo).map_err(|_| refused(StatusCode::NOT_FOUND, "repo_missing", "The source repository no longer exists"))?;
+        let source_repo = awui_core::platform::real_path(&source_repo).map_err(|_| refused(StatusCode::NOT_FOUND, "repo_missing", "The source repository no longer exists"))?;
         if !self.state.workspaces().root_list().iter().any(|root| source_repo.starts_with(root)) {
             return Err(refused(StatusCode::FORBIDDEN, "folder_refused", "The returned ref must stay in the source repository's configured workspace roots"));
         }
         let requested = body.get("repo").or_else(|| body.get("targetRepo")).and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(|| workspace.clone());
-        let requested = std::fs::canonicalize(&requested).map_err(|_| refused(StatusCode::BAD_REQUEST, "repo_missing", "The local repository does not exist"))?;
+        let requested = awui_core::platform::real_path(&requested).map_err(|_| refused(StatusCode::BAD_REQUEST, "repo_missing", "The local repository does not exist"))?;
         let requested_repo = git::repository_root(&requested).await.map_err(|error| refused(StatusCode::UNPROCESSABLE_ENTITY, "workspace_unsupported", error.to_string()))?;
-        let requested_repo = std::fs::canonicalize(&requested_repo).map_err(|_| refused(StatusCode::NOT_FOUND, "repo_missing", "The local repository no longer exists"))?;
+        let requested_repo = awui_core::platform::real_path(&requested_repo).map_err(|_| refused(StatusCode::NOT_FOUND, "repo_missing", "The local repository no longer exists"))?;
         if requested_repo != source_repo || !requested.starts_with(&source_repo) {
             return Err(refused(StatusCode::FORBIDDEN, "folder_refused", "The returned ref must stay in the source chat's repository"));
         }
@@ -199,7 +199,8 @@ struct FileCleanup(PathBuf);
 impl Drop for FileCleanup { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
 
 impl Computers {
-    async fn call_long<P: serde::Serialize, R: serde::de::DeserializeOwned>(&self, id: &str, method: LinkMethod, params: &P, timeout: Duration) -> Result<R, ComputerError> {
+    pub(super) async fn call_long<P: serde::Serialize, R: serde::de::DeserializeOwned>(&self, id: &str, method: LinkMethod, params: &P, timeout: Duration) -> Result<R, ComputerError> {
+        self.held_back(id, method)?;
         let rpc = self.connection(id)?;
         let request = rpc.request_typed(method, params);
         match tokio::time::timeout(timeout, request).await {

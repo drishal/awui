@@ -99,11 +99,11 @@ pub fn confine(root: &Path, rel: &str) -> Result<PathBuf, StoreError> {
     if !valid_rel(rel) {
         return Err(StoreError::new("bad_rel", "Not a valid book path", 400));
     }
-    let real_root = fs::canonicalize(root).map_err(|_| StoreError::new("bad_root", "The book directory is missing", 500))?;
+    let real_root = dunce::canonicalize(root).map_err(|_| StoreError::new("bad_root", "The book directory is missing", 500))?;
     let abs = real_root.join(rel);
     let mut cursor = abs.clone();
     loop {
-        if let Ok(real) = fs::canonicalize(&cursor) {
+        if let Ok(real) = dunce::canonicalize(&cursor) {
             if real != real_root && !real.starts_with(&real_root) {
                 return Err(StoreError::new("bad_rel", "That path leaves the book", 400));
             }
@@ -200,7 +200,7 @@ impl BookStore {
 
     /// The root string stored on a change: the folder's real path, so both servers match.
     fn root_key(&self) -> String {
-        fs::canonicalize(&self.book.root).unwrap_or_else(|_| self.book.root.clone()).to_string_lossy().to_string()
+        dunce::canonicalize(&self.book.root).unwrap_or_else(|_| self.book.root.clone()).to_string_lossy().to_string()
     }
 
     /// Run a mutation with the book lock held. The closure receives the store's
@@ -211,7 +211,7 @@ impl BookStore {
         let Self { book, log, .. } = self;
         let root_key = {
             let _ = book.ensure()?;
-            fs::canonicalize(&book.root).unwrap_or_else(|_| book.root.clone()).to_string_lossy().to_string()
+            dunce::canonicalize(&book.root).unwrap_or_else(|_| book.root.clone()).to_string_lossy().to_string()
         };
         let log = log.get_mut();
         book.batch(|book| {

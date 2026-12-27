@@ -81,6 +81,8 @@ pub struct Computers {
     pub(crate) terms: terms::SharedTerms,
     attachments: tokio::sync::Mutex<HashMap<(String,String),tokio::task::AbortHandle>>,
     stopping: tokio::sync::watch::Sender<bool>,
+    /// Counts the grants this owner changed, so a computer that is connected hears of its own at once.
+    grants_changed: tokio::sync::watch::Sender<u64>,
     pub state: AppState,
 }
 
@@ -96,7 +98,7 @@ impl Computers {
             let host: Arc<dyn PeerHost> = Arc::new(ComputerPeerHost(weak.clone()));
             let manager = LinkManager::with_peer_host(identity, certificate, host).with_config(ManagerConfig { reconnect: ReconnectIntervals { initial: Duration::from_millis(200), maximum: Duration::from_secs(1), ..Default::default() }, redeem_audit: Some({ let audit = transport_audit.clone(); Arc::new(move |event| audit.lock().expect("audit lock poisoned").record_best_effort(event)) }), ..Default::default() });
             let (stopping, _) = tokio::sync::watch::channel(false);
-            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), outbound_pairing: tokio::sync::Mutex::new(()), nearby:nearby::Nearby::new(Arc::new(awui_link::discovery::Probes(vec![Arc::new(TailscaleProbe::default()),Arc::new(MdnsProbe)])),Box::new(MdnsService)),nearby_peers:Mutex::new(HashMap::new()), revoke_lock: tokio::sync::Mutex::new(()), audit: transport_audit, remotes: remote_chats::RemoteChats::new(), pace: Default::default(), handoffs: Default::default(), writes: Default::default(), asks: Default::default(), attachments: tokio::sync::Mutex::new(HashMap::new()), terms: terms::shared(state.terminals().clone()), stopping, state }
+            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), outbound_pairing: tokio::sync::Mutex::new(()), nearby:nearby::Nearby::new(Arc::new(awui_link::discovery::Probes(vec![Arc::new(TailscaleProbe::default()),Arc::new(MdnsProbe)])),Box::new(MdnsService)),nearby_peers:Mutex::new(HashMap::new()), revoke_lock: tokio::sync::Mutex::new(()), audit: transport_audit, remotes: remote_chats::RemoteChats::new(), pace: Default::default(), handoffs: Default::default(), writes: Default::default(), asks: Default::default(), attachments: tokio::sync::Mutex::new(HashMap::new()), terms: terms::shared(state.terminals().clone()), stopping, grants_changed: tokio::sync::watch::channel(0).0, state }
         });
         for record in store_records(&this) { this.install(&record); }
         Ok(this)
@@ -185,7 +187,7 @@ impl Computers {
                     };
                     match response {
                         Ok(reply) => {
-                            let record = ComputerRecord { id: code.fingerprint.clone(), name: code.name.clone(), fingerprint: code.fingerprint.clone(), grant: run_joiner_grant(), created_at: now_ms()/1000, last_seen: Some(now_ms()/1000), revoked: false, paused: false, addresses: vec![address.to_string()], outbound_grant: Some(reply.grants_to_you.into()) };
+                            let record = ComputerRecord { id: code.fingerprint.clone(), name: code.name.clone(), fingerprint: code.fingerprint.clone(), grant: run_joiner_grant(), created_at: now_ms()/1000, last_seen: Some(now_ms()/1000), revoked: false, paused: false, addresses: vec![address.to_string()], outbound_grant: Some(reply.grants_to_you.into()), outbound_limit: None };
                             self.manager.pairing_window().close();
                             self.insert(record.clone())?;
                             if let Some(service)=self.state.orchestration(){service.attach_computers(self);}
@@ -223,16 +225,28 @@ impl Computers {
     }
 
     pub async fn call<P: Serialize,R:DeserializeOwned>(&self, id: &str, method: LinkMethod, params: &P) -> Result<R,ComputerError> {
+        self.held_back(id,method)?;
         let rpc=self.connection(id)?;
         let request=rpc.request_typed(method,params);
         timeout_call(request).await
+    }
+
+    /// Refuse what this side's owner holds this computer back from doing on another. The other computer checks its own
+    /// grant whatever happens here; this is the one place for the limit, so no route can miss it. Ending what is
+    /// already running there always goes through: a lower limit must not strand a task, a terminal or an upload.
+    pub(crate) fn held_back(&self,id:&str,method:LinkMethod)->Result<(),ComputerError>{
+        if matches!(method,LinkMethod::TaskCancel|LinkMethod::TermClose|LinkMethod::TermDetach|LinkMethod::SessionDetach|LinkMethod::HandoffAbort){return Ok(());}
+        let Some(record)=self.local_record(id)else{return Ok(())};
+        let Some(limit)=record.outbound_limit else{return Ok(())};
+        if method.capability().is_none_or(|capability|Grant::new(limit).allows(capability)){return Ok(());}
+        Err(ComputerError::new(StatusCode::FORBIDDEN,"held_back",format!("Settings → Computers holds this computer back from doing that on {}",record.name)))
     }
 
     pub fn local_fingerprint(&self) -> String { computer_fingerprint(self.manager.as_ref()) }
     pub fn local_record(&self, fingerprint: &str) -> Option<ComputerRecord> { self.store.lock().expect("computer store lock poisoned").by_fingerprint(fingerprint).cloned() }
     pub fn record_remote(&self, id: &str) -> Result<ComputerRecord,ComputerError> {
         let record = self.records().into_iter().find(|record| public_id(record)==id || record.fingerprint==id).ok_or_else(not_found)?;
-        if record.paused || record.outbound_grant.as_ref().is_some_and(|grant|!grant.allows(Capability::SessionsRead)) { return Err(ComputerError::new(StatusCode::FORBIDDEN,"sessions_not_granted","This linked computer does not allow session reads")); }
+        if record.paused || record.outbound().is_some_and(|grant|!grant.allows(Capability::SessionsRead)) { return Err(ComputerError::new(StatusCode::FORBIDDEN,"sessions_not_granted","This linked computer does not allow session reads")); }
         Ok(record)
     }
     pub fn records(&self) -> Vec<ComputerRecord> { self.store.lock().expect("computer store lock poisoned").records().to_vec() }
@@ -254,26 +268,48 @@ impl Computers {
         if self.records().is_empty() && self.pairing_lock().is_none() { self.manager.stop_listener().await; }
     }
     fn self_view(&self) -> SelfComputer { SelfComputer { enabled: self.settings.enabled, name: self.owner_name.lock().expect("owner name lock poisoned").clone(), reachable_on: self.settings.reachable_on.clone(), port: self.settings.socket.port(), fingerprint: computer_fingerprint(self.manager.as_ref()), address: self.manager.address().map(|address|address.to_string()) } }
-    pub fn view(&self, record: &ComputerRecord) -> Result<Computer,ComputerError> { Ok(Computer { id: public_id(record), name: record.name.clone(), nickname: None, state: self.state_of(record), grant: GrantDto::from(record.grant.clone()), outbound_grant: record.outbound_grant.clone().map(GrantDto::from).unwrap_or_default(), paused: record.paused, created_at: record.created_at, last_seen: record.last_seen, addresses: record_addresses(record), extra: Default::default() }) }
+    pub fn view(&self, record: &ComputerRecord) -> Result<Computer,ComputerError> { Ok(Computer { id: public_id(record), name: record.name.clone(), nickname: None, state: self.state_of(record), grant: GrantDto::from(record.grant.clone()), outbound_grant: record.outbound().map(GrantDto::from).unwrap_or_default(), outbound_offer: record.outbound_grant.as_ref().map(|grant|grant.level), outbound_limit: record.outbound_limit, paused: record.paused, created_at: record.created_at, last_seen: record.last_seen, addresses: record_addresses(record), extra: Default::default() }) }
     fn views(&self) -> Vec<Computer> { self.records().iter().filter_map(|record|self.view(record).ok()).collect() }
     /// Full fingerprints stay on link calls; HTTP uses short collison-checked ids.
     pub fn resolve_remote(&self,id:&str)->Result<String,ComputerError>{let records=self.records();let matches=records.iter().filter(|record|record.fingerprint==id||record.fingerprint.starts_with(id)).collect::<Vec<_>>();if matches.len()!=1{return Err(not_found())}Ok(matches[0].fingerprint.clone())}
     fn record(&self, event: AuditEvent) { self.audit.lock().expect("audit lock poisoned").record_best_effort(event); }
 
-    fn patch(&self, id: &str, patch: ComputerPatch) -> Result<Computer,ComputerError> {
+    fn patch(self: &Arc<Self>, id: &str, patch: ComputerPatch) -> Result<Computer,ComputerError> {
         let fingerprint=self.find_id(id)?;
         let mut store=self.store.lock().expect("computer store lock poisoned");
         let old=store.get(&fingerprint).cloned().ok_or_else(not_found)?;
-        let outbound=if let Some(update)=patch.remote_grant { Some(updated_grant(old.outbound_grant.clone().unwrap_or_default(),update,&self.state)?) } else {old.outbound_grant.clone()};
+        let limit=patch.outbound_limit.unwrap_or(old.outbound_limit);
+        if limit==Some(Level::NotAllowed) {return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_limit","Pause the computer to stop using it from here"));}
         let name=patch.nickname.or(patch.name).unwrap_or(old.name.clone());
         validate_name(&name)?;
         let grant=if let Some(update)=patch.grant { updated_grant(old.grant.clone(),update,&self.state)? } else {old.grant.clone()};
         let paused=patch.paused.unwrap_or(old.paused);
-        store.update(&fingerprint, name, grant, paused, outbound).map_err(store_error)?;
+        store.update(&fingerprint, name, grant, paused, limit).map_err(store_error)?;
         let record=store.get(&fingerprint).cloned().ok_or_else(not_found)?;
         drop(store);
         if paused { self.manager.remove_computer(&fingerprint); } else { self.manager.connection(&fingerprint); self.install(&record); }
+        // Pausing closed the link and forgot its dialer, so resuming has to start it again.
+        if old.paused && !paused { self.manager.reconnect(&fingerprint); }
+        if record.grant!=old.grant { self.grants_changed.send_modify(|changes|*changes+=1); }
+        if record.outbound_limit!=old.outbound_limit { self.outbound_changed(&fingerprint); }
         self.view(&record)
+    }
+
+    /// Take what the other computer says this one may do there, and catch up with it when that is news.
+    fn learn_grant(self:&Arc<Self>,id:&str,grant:awui_link::protocol::LinkGrant) {
+        let learned=self.store.lock().expect("computer store lock poisoned").learn_outbound(id,grant.into());
+        match learned {
+            Ok(true)=>{self.record(AuditEvent::new("link.grant").computer(id).outcome("done"));self.outbound_changed(id);}
+            Ok(false)=>{}
+            Err(error)=>self.record(AuditEvent::new("link.grant").computer(id).outcome("error").detail(error.to_string())),
+        }
+    }
+    /// What this computer may do on another one changed. Agents may now have it to delegate to, the clients list its
+    /// sessions again, and a chat open from it learns whether it can be written to.
+    fn outbound_changed(self:&Arc<Self>,id:&str) {
+        if let Some(service)=self.state.orchestration(){service.attach_computers(self);}
+        let (this,id)=(self.clone(),id.to_string());
+        tokio::spawn(async move {sessions_merge::list_again(&this).await;this.remotes.refresh_computer(&this,&id).await;});
     }
 
     async fn unlink(&self, id: &str) -> Result<(),ComputerError> {
@@ -341,26 +377,47 @@ impl Computers {
             loop {
                 if this.local_record(&id).is_none(){break;}
                 let rpc=match this.connection(&id) {Ok(rpc)=>rpc,Err(_)=>{tokio::select!{_=tokio::time::sleep(Duration::from_millis(250))=>{},_=stopping.changed()=>{if *stopping.borrow(){break;}}}continue;}};
-                let stream=format!("overview:{}:{}",computer_fingerprint(this.manager.as_ref()),id);
+                this.learn_name(&id,&rpc).await;
+                // Named by the computer that sends it, then the one it is for, as `subscribe_overview` names it there.
+                let stream=format!("overview:{}:{}",id,computer_fingerprint(this.manager.as_ref()));
                 let receiver=rpc.subscribe(&stream);
                 let guard=match rpc.open_stream(stream) {Ok(guard)=>guard,Err(_)=>{tokio::time::sleep(Duration::from_millis(250)).await;continue;}};
                 let request=rpc.request_typed::<_,OverviewSubscribeResponse>(LinkMethod::OverviewSubscribe,&EmptyRequest{});
                 let response=match timeout_call(request).await {Ok(response)=>response,Err(_)=>{drop(guard);tokio::time::sleep(Duration::from_millis(250)).await;continue;}};
+                if let Some(grant)=response.grant {this.learn_grant(&id,grant);}
                 sessions_merge::accept_overview(&this,&id,response.replayed).await;
                 let _=this.forward_overview(&id,&rpc,receiver,guard).await;
                 tokio::select!{_=tokio::time::sleep(Duration::from_millis(250))=>{},_=stopping.changed()=>{if *stopping.borrow(){break;}}}
             }
         })
     }
-    async fn forward_overview(&self,id:&str,rpc:&Arc<RpcConnection>,mut receiver:tokio::sync::mpsc::Receiver<(u64,Value)>,guard:awui_link::rpc::PushStream)->Result<(),()> {
+    /// A redeemed code says which key joined, not what that computer is called, so its name is asked for over the
+    /// link it then opens. Links made before this carry this computer's own name instead: those are asked too.
+    /// Any other name is the owner's own choice, or was in the code, and stays.
+    async fn learn_name(&self,id:&str,rpc:&Arc<RpcConnection>) {
+        let own=self.owner_name();
+        let unnamed=|name:&str|name==UNNAMED_COMPUTER||name==own;
+        if !self.local_record(id).is_some_and(|record|unnamed(&record.name)) {return;}
+        let Ok(info)=timeout_call(rpc.request_typed::<_,awui_link::protocol::LinkInfo>(LinkMethod::LinkInfo,&EmptyRequest{})).await else{return};
+        if info.name==own||validate_name(&info.name).is_err() {return;}
+        let mut store=self.store.lock().expect("computer store lock poisoned");
+        // Read again under the lock: the owner may have named it while the other computer answered.
+        if store.get(id).is_some_and(|record|unnamed(&record.name)) {let _=store.rename(id,info.name);}
+    }
+    async fn forward_overview(self:&Arc<Self>,id:&str,rpc:&Arc<RpcConnection>,mut receiver:tokio::sync::mpsc::Receiver<(u64,Value)>,guard:awui_link::rpc::PushStream)->Result<(),()> {
         let mut stopping=self.stopping.subscribe(); let mut closed=rpc.subscribe_closed();
         loop { tokio::select! {
-            event=receiver.recv()=>{let Some((_seq,payload))=event else{return Err(())};let overview:OverviewEvent=serde_json::from_value(payload).map_err(|_|())?;sessions_merge::accept_overview(self,id,vec![overview]).await;},
+            event=receiver.recv()=>{let Some((_seq,payload))=event else{return Err(())};
+                if let Ok(OverviewNotice::GrantChanged{grant})=serde_json::from_value(payload.clone()){self.learn_grant(id,grant);continue;}
+                let overview:OverviewEvent=serde_json::from_value(payload).map_err(|_|())?;sessions_merge::accept_overview(self,id,vec![overview]).await;},
             _=closed.changed()=>{return Err(())},
             _=stopping.changed()=>{drop(guard);return Ok(())},
         } }
     }
 }
+
+/// What the computer that minted a code calls the one that redeemed it, until `learn_name` has asked it.
+const UNNAMED_COMPUTER: &str = "Linked computer";
 
 fn run_joiner_grant() -> Grant { let mut grant=Grant::new(Level::SeeSessions);grant.folders=Vec::new();grant }
 
@@ -401,13 +458,12 @@ impl ComputerPeerHost {
         let redeemed={let mut pairing=service.pairing_lock();let Some(pairing)=pairing.as_mut()else{return Err(LinkError::new(ErrorCode::NotLinked,"The linking code is already closed"))};pairing.redeem_proof(&channel,now_ms())};
         let grant=match redeemed{Ok(grant)=>grant,Err(error)=>{service.update_pairing_window();return Err(LinkError::new(ErrorCode::Forbidden,error.to_string()));}};
         drop_grace(service);
-        let record=ComputerRecord{id:fp.clone(),name:"Linked computer".into(),fingerprint:fp.clone(),grant,created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:None};
+        let record=ComputerRecord{id:fp.clone(),name:UNNAMED_COMPUTER.into(),fingerprint:fp.clone(),grant,created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:None,outbound_limit:None};
         service.insert(record.clone()).map_err(|error|LinkError::new(ErrorCode::Conflict,error.message))?;
         service.install(&record);
-        let advertised=local_host::LocalComputerHost::named(service.state.clone(),record.grant.clone(),service.owner_name()).link_info().await?;
         {
             let mut store=service.store.lock().expect("computer store lock poisoned");
-            store.update_from_peer(&fp,advertised.name.clone(),record.grant.clone(),Some(run_joiner_grant())).map_err(store_error).map_err(|error|LinkError::new(ErrorCode::InternalError,error.message))?;
+            store.update_from_peer(&fp,UNNAMED_COMPUTER.into(),record.grant.clone(),Some(run_joiner_grant())).map_err(store_error).map_err(|error|LinkError::new(ErrorCode::InternalError,error.message))?;
         }
         service.record(AuditEvent::new("link.redeem").computer(fp).outcome("allow"));
         Ok(LinkRedeemResponse{name:service.owner_name(),grants_to_you:record.grant.into()})
@@ -461,7 +517,7 @@ impl PeerHost for ComputerPeerHost {
             service.manager.approve_nearby(&pending.rpc)?;
             service.manager.promote_nearby(&pending.rpc)?;
             service.manager.pairing_window().close();service.manager.clear_nearby_permissions();
-            let record=ComputerRecord{id:fp.clone(),name:pending.name.clone(),fingerprint:fp.clone(),grant:run_joiner_grant(),created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:Some(request.grant.into())};
+            let record=ComputerRecord{id:fp.clone(),name:pending.name.clone(),fingerprint:fp.clone(),grant:run_joiner_grant(),created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:Some(request.grant.into()),outbound_limit:None};
             service.insert(record.clone()).map_err(|e|LinkError::new(ErrorCode::Conflict,e.message))?;
             service.install(&record);
             if let Some(pending)=service.nearby.outgoing.lock().expect("nearby outgoing lock poisoned").remove(&peer){service.manager.retire_nearby(&pending.rpc);service.manager.clear_nearby_permissions();}
@@ -551,10 +607,35 @@ impl PeerHost for ComputerPeerHost {
     }
     fn subscribe_overview(&self,peer:[u8;32],rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
         let weak=self.0.clone();Box::pin(async move{
-            let service=ComputerPeerHost(weak).service()?;let grant=Self::grant(&service,peer)?;let host=local_host::LocalComputerHost::named(service.state.clone(),grant,service.owner_name());let attachment=host.subscribe_overview_stream().await?;
+            let service=ComputerPeerHost(weak).service()?;
+            // Watched before the grant is read, so a change in between is not missed.
+            let mut changes=service.grants_changed.subscribe();
+            let mut grant=Self::grant(&service,peer)?;let mut host=local_host::LocalComputerHost::named(service.state.clone(),grant.clone(),service.owner_name());let attachment=host.subscribe_overview_stream().await?;
             let stream=format!("overview:{}:{}",computer_fingerprint(service.manager.as_ref()),Fingerprint(peer).to_hex());let guard=rpc.open_stream(stream.clone()).map_err(|_|LinkError::new(ErrorCode::Busy,"Too many overview streams"))?;
             let mut live=attachment.live;let mut closed=rpc.subscribe_closed();
-            tokio::spawn(async move{let _guard=guard;loop{tokio::select!{event=live.recv()=>match event{Ok(frame)=>{let Some(event)=host.project_overview(frame.event())else{continue};let payload=match serde_json::to_value(event){Ok(payload)=>payload,Err(_)=>break};if rpc.push(stream.clone(),frame.id,payload).await.is_err(){break;}},Err(_)=>break},_=closed.changed()=>break}}});
+            let watcher=Arc::downgrade(&service);
+            let forward=tokio::spawn(async move{let _guard=guard;loop{tokio::select!{
+                // First, so no row goes out under a grant its owner has already taken back.
+                biased;
+                _=closed.changed()=>break,
+                changed=changes.changed()=>{
+                    let Some(service)=watcher.upgrade()else{break};
+                    if changed.is_err(){break;}
+                    // Paused or unlinked: the connection is on its way out too.
+                    let Ok(current)=Self::grant(&service,peer)else{break};
+                    if current==grant {continue;}
+                    grant=current;
+                    host=local_host::LocalComputerHost::named(service.state.clone(),grant.clone(),service.owner_name());
+                    let Ok(notice)=serde_json::to_value(OverviewNotice::GrantChanged{grant:grant.clone().into()})else{break};
+                    if rpc.push(stream.clone(),0,notice).await.is_err(){break;}
+                },
+                event=live.recv()=>match event{Ok(frame)=>{let Some(event)=host.project_overview(frame.event())else{continue};let payload=match serde_json::to_value(event){Ok(payload)=>payload,Err(_)=>break};if rpc.push(stream.clone(),frame.id,payload).await.is_err(){break;}},
+                    // Too many changes at once to send each: the other side lists again, and keeps this stream.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>if rpc.push(stream.clone(),0,json!({"type":"snapshot"})).await.is_err(){break;},
+                    Err(tokio::sync::broadcast::error::RecvError::Closed)=>break},
+            }}});
+            // A computer that subscribes again gets one stream, not each change twice.
+            if let Some(previous)=service.attachments.lock().await.insert((Fingerprint(peer).to_hex(),"overview".into()),forward.abort_handle()){previous.abort();}
             serde_json::to_value(attachment.response).map_err(internal)
         })
     }
@@ -634,7 +715,7 @@ async fn activity(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req
 
 fn internal(error:serde_json::Error)->LinkError{LinkError::new(ErrorCode::InternalError,format!("Could not encode response: {error}"))}
 fn now_ms()->i64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|duration|duration.as_millis() as i64)}
-fn computer_name()->String{let name=std::fs::read_to_string("/etc/hostname").ok().map(|name|name.trim().chars().take(128).filter(|c|!c.is_control()).collect::<String>()).filter(|name|!name.is_empty()).unwrap_or_else(||"This computer".into());let mut chars=name.chars();chars.next().map(|first|first.to_uppercase().collect::<String>()+chars.as_str()).unwrap_or_else(||"This computer".into())}
+fn computer_name() -> String { awui_core::platform::computer_name().unwrap_or_else(|| "This computer".into()) }
 fn computer_fingerprint(manager:&LinkManager)->String{Fingerprint(manager.fingerprint()).to_hex()}
 pub(crate) fn short_id(id:&str)->String{id.chars().take(8).collect()}
 pub(crate) fn public_id(record:&ComputerRecord)->String{short_id(&record.fingerprint)}
@@ -697,8 +778,8 @@ fn updated_grant(mut grant:Grant,patch:GrantPatch,state:&AppState)->Result<Grant
     if let Some(ask)=patch.ask_first { grant.ask_first=ask; }
     Ok(grant)
 }
-fn validate_folders(folders:Vec<String>,state:&AppState)->Result<Vec<PathBuf>,ComputerError>{if folders.len()>MAX_FOLDERS{return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_grant","At most 64 folders may be granted"));}folders.into_iter().map(|folder|{let path=PathBuf::from(folder);let resolved=std::fs::canonicalize(&path).map_err(|_|ComputerError::new(StatusCode::BAD_REQUEST,"invalid_grant","A granted folder does not exist"))?;if !state.config().workspace_roots.iter().filter_map(|root|std::fs::canonicalize(root).ok()).any(|root|resolved.starts_with(root)){return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_grant","Granted folders must be inside this computer's workspace roots"));}Ok(resolved)}).collect()}
-fn make_grant(level:Level,folders:Vec<String>,state:&AppState)->Result<Grant,ComputerError>{let mut grant=Grant::new(level);grant.folders=if folders.is_empty(){state.config().workspace_roots.iter().filter_map(|root|std::fs::canonicalize(root).ok()).collect()}else{validate_folders(folders,state)?};Ok(grant)}
+fn validate_folders(folders:Vec<String>,state:&AppState)->Result<Vec<PathBuf>,ComputerError>{if folders.len()>MAX_FOLDERS{return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_grant","At most 64 folders may be granted"));}folders.into_iter().map(|folder|{let path=PathBuf::from(folder);let resolved=awui_core::platform::real_path(&path).map_err(|_|ComputerError::new(StatusCode::BAD_REQUEST,"invalid_grant","A granted folder does not exist"))?;if !state.config().workspace_roots.iter().filter_map(|root|awui_core::platform::real_path(root).ok()).any(|root|resolved.starts_with(root)){return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_grant","Granted folders must be inside this computer's workspace roots"));}Ok(resolved)}).collect()}
+fn make_grant(level:Level,folders:Vec<String>,state:&AppState)->Result<Grant,ComputerError>{let mut grant=Grant::new(level);grant.folders=if folders.is_empty(){state.config().workspace_roots.iter().filter_map(|root|awui_core::platform::real_path(root).ok()).collect()}else{validate_folders(folders,state)?};Ok(grant)}
 fn validate_name(name:&str)->Result<(),ComputerError>{if name.trim().is_empty()||name.chars().count()>128||name.chars().any(char::is_control){return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_name","A computer name must be 1-128 printable characters"));}Ok(())}
 
 #[derive(Debug,Clone,Serialize,serde::Deserialize)]
@@ -712,9 +793,11 @@ struct PairingView{expires_at:i64}
 struct ComputersResponse{#[serde(rename="self")]this_computer:SelfComputer,computers:Vec<Computer>,pairing:Option<PairingView>,pending:Vec<awui_api::NearbyRequest>,approvals:Vec<awui_api::PendingApproval>}
 #[derive(Debug,Clone,PartialEq,Serialize,serde::Deserialize)]
 #[serde(rename_all="camelCase")]
-pub struct Computer{id:String,name:String,nickname:Option<String>,state:ComputerState,grant:GrantDto,#[serde(default)]outbound_grant:GrantDto,paused:bool,created_at:i64,last_seen:Option<i64>,addresses:Vec<String>,extra:std::collections::BTreeMap<String,Value>}
+pub struct Computer{id:String,name:String,nickname:Option<String>,state:ComputerState,grant:GrantDto,#[serde(default)]outbound_grant:GrantDto,#[serde(default)]outbound_offer:Option<Level>,#[serde(default)]outbound_limit:Option<Level>,paused:bool,created_at:i64,last_seen:Option<i64>,addresses:Vec<String>,extra:std::collections::BTreeMap<String,Value>}
 #[derive(Debug,serde::Deserialize)]#[serde(rename_all="camelCase",deny_unknown_fields)]struct SelfPatch{name:Option<String>,reachable_on:Option<String>}
 #[derive(Debug,serde::Deserialize)]#[serde(rename_all="camelCase",deny_unknown_fields)]struct PairingRequest{level:Level,#[serde(default)]folders:Vec<String>,#[serde(default)]ttl:Option<u64>}
 #[derive(Debug,Serialize)]#[serde(rename_all="camelCase")]struct PairingResponse{code:String,expires_at:i64,#[serde(skip_serializing_if="Option::is_none")]qr_png:Option<String>}
 #[derive(Debug,serde::Deserialize)]#[serde(rename_all="camelCase",deny_unknown_fields)]struct LinkRequest{code:String}
-#[derive(Debug,Default,serde::Deserialize)]#[serde(rename_all="camelCase",default,deny_unknown_fields)]struct ComputerPatch{nickname:Option<String>,name:Option<String>,grant:Option<GrantPatch>,remote_grant:Option<GrantPatch>,paused:Option<bool>}
+#[derive(Debug,Default,serde::Deserialize)]#[serde(rename_all="camelCase",default,deny_unknown_fields)]struct ComputerPatch{nickname:Option<String>,name:Option<String>,grant:Option<GrantPatch>,#[serde(deserialize_with="given")]outbound_limit:Option<Option<Level>>,paused:Option<bool>}
+/// A field that was sent, null included: null lifts a limit, and leaving the field out keeps it.
+fn given<'de,D:serde::Deserializer<'de>,T:serde::Deserialize<'de>>(deserializer:D)->Result<Option<T>,D::Error>{T::deserialize(deserializer).map(Some)}

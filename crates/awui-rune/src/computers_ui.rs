@@ -152,6 +152,10 @@ fn apply(c: &mut Computer, p: &ComputerPatch) {
     if let Some(paused) = p.paused {
         c.paused = paused;
     }
+    if let Some(limit) = p.outbound_limit {
+        c.outbound_limit = limit;
+        c.outbound_grant.level = c.outbound_offer.map_or(ComputerLevel::NotAllowed, |offer| limit.filter(|l| words::level_index(*l) < words::level_index(offer)).unwrap_or(offer));
+    }
     if let Some(g) = &p.grant {
         if let Some(level) = g.level {
             c.grant.level = level;
@@ -335,9 +339,16 @@ fn label(t: &Theme, words: &str) -> El {
     text(words.to_string()).font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.text)
 }
 
-/// The face a row card sits on, made opaque: the status dot's ring is cut from it, so the dot reads apart from the glyph.
-fn card_face(t: &Theme) -> Color {
-    theme::srgb_mix(crate::context_ui::face(t), t.text, 0.06)
+/// Every card in this section insets its content by this much, so the linked computers line up with "This computer" above.
+const CARD_PAD: f32 = 16.0;
+/// The Advanced rows start under their heading's words: its chevron (14) and gap (6).
+const FOLD_INDENT: f32 = 20.0;
+/// How far the actions button reaches past the card's inset.
+const MORE_HANG: f32 = 8.0;
+
+/// The width a card's content has on a narrow sheet.
+fn card_room() -> f32 {
+    crate::settings_ui::narrow_pane_width() - CARD_PAD * 2.0
 }
 
 pub(crate) fn tone_color(t: &Theme, tone: words::DotTone) -> Color {
@@ -369,7 +380,8 @@ pub(crate) fn mark(s: &State, key: &str, tone: Option<words::DotTone>, busy: boo
             .size(DOT, DOT)
             .radius(DOT / 2.0)
             .fill(ink)
-            .outline(2.0, 0.0, card_face(t))
+            // The ring is cut from the card's own face, so the dot reads apart from the glyph.
+            .outline(2.0, 0.0, crate::context_ui::face(t))
             .transition(Transition::opacity())
             .transition_motion(theme::ENTER, theme::ENTER),
     )
@@ -447,7 +459,8 @@ pub(crate) fn accent_pill(t: &Theme, key: &str, words: &str, glyph: Option<crate
 }
 
 /// The level pills with one face that glides to the chosen pill on the spring (the settings rail's face, in a row).
-pub(crate) fn level_pills(t: &Theme, key: &str, levels: &[ComputerLevel], chosen: ComputerLevel, editable: bool, pick: impl Fn(&mut State, ComputerLevel) + Clone + 'static) -> El {
+/// `room` is the width they fill on a narrow sheet, two to a row.
+pub(crate) fn level_pills(t: &Theme, key: &str, levels: &[ComputerLevel], chosen: ComputerLevel, editable: bool, room: f32, pick: impl Fn(&mut State, ComputerLevel) + Clone + 'static) -> El {
     let at = levels.iter().position(|l| *l == chosen);
     let pill_of = |i: usize, level: ComputerLevel, on: bool, width: f32| -> El {
         let name = words::level_pill(level);
@@ -473,7 +486,7 @@ pub(crate) fn level_pills(t: &Theme, key: &str, levels: &[ComputerLevel], chosen
     if crate::ui::narrow() {
         // Two pills per row fit a phone's width; the chosen face lives in its own row.
         let columns = levels.len().min(2).max(1);
-        let slot = ((crate::settings_ui::narrow_control_width() - LEVEL_GAP * (columns as f32 - 1.0)) / columns as f32).floor();
+        let slot = ((room - LEVEL_GAP * (columns as f32 - 1.0)) / columns as f32).floor();
         let mut outer = col().key(key.to_string()).role("radiogroup").gap(LEVEL_GAP).w_full();
         for row_start in (0..levels.len()).step_by(columns) {
             let mut row_el = row().gap(LEVEL_GAP).h(28.0).w_full();
@@ -595,8 +608,8 @@ fn editor(s: &State, c: &Computer) -> El {
     let mut body = col()
         .key(format!("computer-{id}-body"))
         .w_full()
-        .px(12.0)
-        .pb(12.0)
+        .px(CARD_PAD)
+        .pb(CARD_PAD)
         .gap(12.0)
         .transition(Transition::opacity())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
@@ -605,7 +618,7 @@ fn editor(s: &State, c: &Computer) -> El {
                 .w_full()
                 .gap(8.0)
                 .child(label(t, &words::editor_title(&name)))
-                .child(level_pills(t, &format!("computer-{id}-levels"), &words::LEVELS, level, true, move |s, l| choose_level(s, &pick_id, l))),
+                .child(level_pills(t, &format!("computer-{id}-levels"), &words::LEVELS, level, true, card_room(), move |s, l| choose_level(s, &pick_id, l))),
         );
     if words::shows_folders(level) {
         let mut list = col().key(format!("computer-{id}-folders")).role("list").label(format!("Folders {name} reaches")).w_full().radius(10.0).border(1.0, t.hairline());
@@ -733,8 +746,18 @@ fn advanced(s: &State, c: &Computer) -> El {
             row().key(key).w_full().min_h(32.0).gap(12.0).center_y().child(text(name.to_string()).font(theme::small()).color(t.text_2).grow(1.0).min_w(0.0)).child(control)
         }
     };
+    // The facts are short: on a narrow sheet they stay one line each, their values on one edge.
+    let fact = move |key: String, name: &str, value: El| {
+        if narrow {
+            row().key(key).w_full().gap(12.0).center_y().child(text(name.to_string()).font(theme::small()).color(t.text_2).w(64.0)).child(value.grow(1.0).min_w(0.0))
+        } else {
+            line(key, name, value)
+        }
+    };
     let harness_list: Vec<(String, String)> = s.settings.draft.as_ref().map(|d| d.view().harnesses.iter().filter(|h| h.enabled).map(|h| (h.id.clone(), h.name.clone())).collect()).unwrap_or_default();
-    let mut harnesses = row().key(format!("computer-{id}-harnesses")).role("group").label("Harnesses").w_full().gap(6.0).flex_wrap().center_y();
+    let mut harnesses = row().key(format!("computer-{id}-harnesses")).role("group").label("Harnesses").gap(6.0).center_y();
+    // Beside its label the row is as wide as its chips: a full width would squeeze the label under them.
+    if narrow { harnesses = harnesses.w_full().flex_wrap() }
     let all = c.grant.harnesses.is_empty();
     let hid = id.clone();
     harnesses = harnesses.child(chip(t, format!("computer-{id}-harness-all"), "Any", all, move |s: &mut State| grant(s, &hid, GrantPatch { harnesses: Some(Vec::new()), ..GrantPatch::default() })));
@@ -761,6 +784,9 @@ fn advanced(s: &State, c: &Computer) -> El {
         None => 0,
     };
     let mid = id.clone();
+    // A limit set by another client at a level this list leaves out reads as the nearest one: everything.
+    let limit = words::LIMITS.iter().position(|l| *l == c.outbound_limit).unwrap_or(0);
+    let lid = id.clone();
     let fingerprint = c.extra.get("fingerprint").and_then(serde_json::Value::as_str).map(words::grouped_hex).unwrap_or_else(|| c.id.clone());
     let address = c.addresses.first().cloned().unwrap_or_else(|| "none known".into());
     let proto = c.extra.get("protoVersion").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_else(|| "1".into());
@@ -769,15 +795,16 @@ fn advanced(s: &State, c: &Computer) -> El {
         col()
             .key(format!("computer-{id}-advanced-body"))
             .w_full()
-            .pl(20.0)
-            .gap(6.0)
+            .pl(FOLD_INDENT)
+            // Stacked, a label must sit nearer its own control (6 px) than the row above it.
+            .gap(if narrow { 14.0 } else { 6.0 })
             .transition(Transition::opacity())
             .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
             .child(line(format!("computer-{id}-adv-harnesses"), "Harnesses it may start", harnesses))
             .child(line(
                 format!("computer-{id}-adv-ceiling"),
                 "Most its agents may do",
-                crate::settings_ui::segmented_enabled_width(t, &format!("computer-{id}-ceiling"), &["Default", "Read only", "Auto-edit"], ceiling, narrow.then(|| crate::settings_ui::narrow_control_width() - 12.0), true, move |s, i| {
+                crate::settings_ui::segmented_enabled_width(t, &format!("computer-{id}-ceiling"), &["Default", "Read only", "Auto-edit"], ceiling, narrow.then(|| card_room() - FOLD_INDENT), true, move |s, i| {
                     let to = [None, Some(ComputerCeiling::ReadOnly), Some(ComputerCeiling::AutoEdit)][i];
                     // `None` in a patch means "unchanged", so Default is the most this level allows: auto-edit.
                     grant(s, &cid, GrantPatch { ceiling: Some(to.unwrap_or(ComputerCeiling::AutoEdit)), ..GrantPatch::default() });
@@ -786,13 +813,32 @@ fn advanced(s: &State, c: &Computer) -> El {
             .child(line(
                 format!("computer-{id}-adv-max"),
                 "Agents at once",
-                crate::settings_ui::segmented_enabled_width(t, &format!("computer-{id}-max"), &["Any", "1", "2", "4", "8"], max, narrow.then(|| crate::settings_ui::narrow_control_width() - 12.0), true, move |s, i| {
+                crate::settings_ui::segmented_enabled_width(t, &format!("computer-{id}-max"), &["Any", "1", "2", "4", "8"], max, narrow.then(|| card_room() - FOLD_INDENT), true, move |s, i| {
                     grant(s, &mid, GrantPatch { max_tasks: Some([None, Some(1), Some(2), Some(4), Some(8)][i]), ..GrantPatch::default() });
                 }),
             ))
-            .child(line(format!("computer-{id}-adv-key"), "Key", mono(fingerprint)))
-            .child(line(format!("computer-{id}-adv-address"), "Address", mono(address)))
-            .child(line(format!("computer-{id}-adv-proto"), "Protocol", mono(format!("version {proto}")))),
+            .child(
+                col()
+                    .key(format!("computer-{id}-adv-limit"))
+                    .w_full()
+                    .gap(6.0)
+                    .child(line(
+                        format!("computer-{id}-adv-limit-line"),
+                        words::LIMIT_LABEL,
+                        crate::settings_ui::segmented_enabled_width(t, &format!("computer-{id}-limit"), &words::LIMITS.map(words::limit_pill), limit, narrow.then(|| card_room() - FOLD_INDENT), true, move |s, i| {
+                            patch(s, &lid, ComputerPatch { outbound_limit: Some(words::LIMITS[i]), ..ComputerPatch::default() });
+                        }),
+                    ))
+                    .child(hint(t, &words::limit_hint(c))),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .gap(6.0)
+                    .child(fact(format!("computer-{id}-adv-key"), "Key", mono(fingerprint)))
+                    .child(fact(format!("computer-{id}-adv-address"), "Address", mono(address)))
+                    .child(fact(format!("computer-{id}-adv-proto"), "Protocol", mono(format!("version {proto}")))),
+            ),
     );
     fold
 }
@@ -832,67 +878,54 @@ fn computer_card(s: &State, c: &Computer, now: f64) -> El {
     let chevron = icon(format!("computer-{id}-chevron"), if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, 14.0, t.muted).motion(theme::SPRING);
     let mark_el = mark(s, &format!("computer-{id}-mark"), Some(words::dot_tone(c)), busy);
     let narrow = crate::ui::narrow();
-    let state_el = text(words::state_line(c, running(c), now)).font(theme::label()).color(if changed { t.danger } else { t.muted });
+    let state_line = words::state_line(c, running(c), now);
+    // A narrow row has no room for the level's chip: its state line says the level, and the editor (which says it
+    // on its own pills) is where it changes.
+    let state_line = if narrow && !changed && !open { format!("{} · {state_line}", words::level_chip(c.grant.level)) } else { state_line };
+    let state_el = text(state_line).key(format!("computer-{id}-state")).font(theme::label()).color(if changed { t.danger } else { t.muted });
     let state_el = if narrow { state_el.wrap() } else { state_el.truncate() };
-    let name_block = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(text(name.clone()).font(theme::row_title()).color(t.text).truncate())
-        .child(state_el);
-    let mut controls = row().gap(8.0).center_y();
-    if changed {
-        let uid = id.clone();
-        controls = controls.child(danger_pill(t, format!("computer-{id}-unlink"), "Unlink", move |s: &mut State| s.computers.unlink = Some(uid.clone())));
-    } else {
-        let lid = id.clone();
-        controls = controls.child(level_chip(t, format!("computer-{id}-level"), words::level_chip(c.grant.level), menu == Some(Menu::Level), move |s: &mut State| {
-            s.computers.menu = if s.computers.menu == Some((lid.clone(), Menu::Level)) { None } else { Some((lid.clone(), Menu::Level)) };
-        }));
-    }
+    let title = text(name.clone()).font(theme::row_title()).color(t.text).truncate();
+    let uid = id.clone();
+    let unlink = || danger_pill(t, format!("computer-{id}-unlink"), "Unlink", move |s: &mut State| s.computers.unlink = Some(uid.clone()));
     let mid = id.clone();
-    controls = controls.child(
-        icon_button(format!("computer-{id}-more"), icons::MORE, &format!("{name} actions"), t.muted, t)
-            .expanded(menu == Some(Menu::More))
-            .on_press(move |s: &mut State| s.computers.menu = if s.computers.menu == Some((mid.clone(), Menu::More)) { None } else { Some((mid.clone(), Menu::More)) }),
-    );
-    // A phone wraps the level chip and actions under the name, right-aligned (computers.css: "A phone wraps the
-    // controls under the text ... still right-aligned"), so the name and state line keep their room.
-    let header = if narrow {
-        let tid = id.clone();
-        col()
-            .key(format!("computer-{id}-head"))
-            .w_full()
-            .min_h(44.0)
-            .px(12.0)
-            .py(6.0)
-            .gap(6.0)
-            .role("button")
-            .label(format!("{name}, {}", words::level_chip(c.grant.level)))
-            .focusable(true)
-            .expanded(open)
-            .on_press(move |s: &mut State| s.computers.open = if s.computers.open.as_deref() == Some(tid.as_str()) { None } else { Some(tid.clone()) })
-            .child(row().w_full().gap(8.0).center_y().child(chevron).child(mark_el).child(name_block))
-            .child(row().w_full().justify_end().child(controls))
+    let more = icon_button(format!("computer-{id}-more"), icons::MORE, &format!("{name} actions"), t.muted, t)
+        .expanded(menu == Some(Menu::More))
+        .on_press(move |s: &mut State| s.computers.menu = if s.computers.menu == Some((mid.clone(), Menu::More)) { None } else { Some((mid.clone(), Menu::More)) });
+    let tid = id.clone();
+    let head = if narrow { col() } else { row().gap(8.0).center_y() }
+        .key(format!("computer-{id}-head"))
+        .w_full()
+        .min_h(44.0)
+        .pl(CARD_PAD)
+        // The actions glyph sits in the middle of its button: the button hangs into the inset so the glyph ends
+        // where the content below it does.
+        .pr(CARD_PAD - MORE_HANG)
+        .py(if narrow { 12.0 } else { 8.0 })
+        .role("button")
+        .label(format!("{name}, {}", words::level_chip(c.grant.level)))
+        .focusable(true)
+        .expanded(open)
+        .on_press(move |s: &mut State| s.computers.open = if s.computers.open.as_deref() == Some(tid.as_str()) { None } else { Some(tid.clone()) });
+    let header = if narrow && changed {
+        // The warning is a paragraph on a phone: it and its one action go under the name, on the name's own edge.
+        head.gap(4.0)
+            .child(row().w_full().gap(8.0).center_y().child(chevron).child(mark_el).child(title.grow(1.0).min_w(0.0)).child(more))
+            .child(col().w_full().pl(14.0 + 8.0 + MARK + 8.0).pr(MORE_HANG).gap(10.0).child(state_el).child(row().child(unlink())))
     } else {
-        let tid = id.clone();
-        row()
-            .key(format!("computer-{id}-head"))
-            .w_full()
-            .min_h(44.0)
-            .px(12.0)
-            .py(6.0)
-            .gap(8.0)
-            .center_y()
-            .role("button")
-            .label(format!("{name}, {}", words::level_chip(c.grant.level)))
-            .focusable(true)
-            .expanded(open)
-            .on_press(move |s: &mut State| s.computers.open = if s.computers.open.as_deref() == Some(tid.as_str()) { None } else { Some(tid.clone()) })
-            .child(chevron)
-            .child(mark_el)
-            .child(name_block)
-            .child(controls)
+        let name_block = col().grow(1.0).min_w(0.0).gap(2.0).child(title).child(state_el);
+        if narrow {
+            head.child(row().w_full().gap(8.0).center_y().child(chevron).child(mark_el).child(name_block).child(more))
+        } else {
+            let lid = id.clone();
+            let control = if changed {
+                unlink()
+            } else {
+                level_chip(t, format!("computer-{id}-level"), words::level_chip(c.grant.level), menu == Some(Menu::Level), move |s: &mut State| {
+                    s.computers.menu = if s.computers.menu == Some((lid.clone(), Menu::Level)) { None } else { Some((lid.clone(), Menu::Level)) };
+                })
+            };
+            head.child(chevron).child(mark_el).child(name_block).child(control).child(more)
+        }
     };
     let mut card = col()
         .key(format!("computer-{id}"))
@@ -900,7 +933,7 @@ fn computer_card(s: &State, c: &Computer, now: f64) -> El {
         .w_full()
         .radius(12.0)
         .clip_rounded(12.0)
-        .fill(t.hover())
+        .fill(crate::context_ui::face(t))
         .border(1.0, t.hairline())
         .growth(GrowthSpec::default())
         .transition(Transition::opacity())
@@ -1034,6 +1067,10 @@ pub fn menus(s: &State, layer: &mut Vec<El>) {
     let t = &s.theme;
     let Some((id, kind)) = s.computers.menu.clone() else { return };
     let Some(c) = find(s, &id) else { return };
+    // A window narrowed while the level menu was open has no chip left to hang it from.
+    if kind == Menu::Level && crate::ui::narrow() {
+        return;
+    }
     layer.push(el().key("computer-menu-dismiss").absolute(0.0, 0.0).w_full().h_full().on_press(|s: &mut State| s.computers.menu = None));
     match kind {
         Menu::Level => {

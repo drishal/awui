@@ -66,7 +66,7 @@ pub async fn run_gh(program: &Path, cwd: &Path, args: &[String], options: Option
 }
 
 async fn run_command(program: &Path, cwd: &Path, args: &[String], options: Options<'_>) -> Result<Output, Error> {
-    let mut command = Command::new(program);
+    let mut command = Command::from(crate::process::command(&program.to_string_lossy(), &[]));
     command
         .current_dir(cwd)
         .env_remove("GIT_DIR")
@@ -295,15 +295,18 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_timed_out_tool_is_killed_and_unread_input_is_bounded() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("awui-git-kill-{}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
-        let program = dir.join("gh-stuck");
+        // Through sh, not as a program of its own: a file just written cannot be run while another test's
+        // fork still holds it open ("Text file busy"), and the call would then fail before the tool started.
+        let program = std::path::PathBuf::from("/bin/sh");
+        let script = dir.join("gh-stuck");
+        let args = [script.to_string_lossy().into_owned()];
         let pid_file = dir.join("pid");
-        std::fs::write(&program, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n", pid_file.display())).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let result = run_gh(&program, &dir, &[], Options { timeout: Duration::from_millis(300), ..Default::default() }).await;
-        assert!(result.is_err());
+        std::fs::write(&script, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n", pid_file.display())).unwrap();
+        let result = run_gh(&program, &dir, &args, Options { timeout: Duration::from_secs(1), ..Default::default() }).await;
+        let message = result.unwrap_err().message;
+        assert!(message.contains("did not finish"), "{message}");
         let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
         let proc_entry = std::path::PathBuf::from(format!("/proc/{pid}"));
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -311,7 +314,7 @@ mod tests {
         assert!(!proc_entry.exists(), "the timed-out tool {pid} is still running");
         // Input past the pipe's buffer to a tool that never reads it.
         let started = std::time::Instant::now();
-        let result = run_gh(&program, &dir, &[], Options { timeout: Duration::from_millis(300), input: Some(vec![b'x'; 4 << 20]), ..Default::default() }).await;
+        let result = run_gh(&program, &dir, &args, Options { timeout: Duration::from_millis(300), input: Some(vec![b'x'; 4 << 20]), ..Default::default() }).await;
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(3), "unread input held the call past its deadline");
         let _ = std::fs::remove_dir_all(dir);

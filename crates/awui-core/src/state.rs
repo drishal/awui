@@ -1,6 +1,7 @@
 //! Small JSON files in the state folder (endpoint, signed-out list, theme picks):
 //! read leniently, written whole through a temp file and a rename with mode 0600.
 use std::path::Path;
+#[cfg(unix)]
 use std::io::Write;
 
 use serde::Serialize;
@@ -67,10 +68,9 @@ pub async fn remove_stale_temporaries(dir: &Path) {
 
 /// Create or replace a file whose content only this account may read.
 pub async fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-
     #[cfg(unix)]
     {
+        use tokio::io::AsyncWriteExt;
         #[allow(unused_imports)]
         use std::os::unix::fs::OpenOptionsExt;
         let mut options = tokio::fs::OpenOptions::new();

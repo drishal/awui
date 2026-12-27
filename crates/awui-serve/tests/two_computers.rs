@@ -153,10 +153,94 @@ async fn outbound_grant_is_the_targets_level_not_this_sides_inbound_grant() {
     let patched=computers.a_client.async_patch_computer(&id,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::FullControl),..Default::default()}),..Default::default()}).await.unwrap();
     assert_eq!(patched.grant.level,ComputerLevel::FullControl);
     assert_eq!(patched.outbound_grant.level,ComputerLevel::RunAgents,"inbound edit must not rewrite the outbound grant");
-    let narrowed=computers.a_client.async_patch_computer(&id,&ComputerPatch{remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::SeeSessions),..Default::default()}),..Default::default()}).await.unwrap();
+    let narrowed=computers.a_client.async_patch_computer(&id,&limit(Some(ComputerLevel::SeeSessions))).await.unwrap();
     assert_eq!(narrowed.outbound_grant.level,ComputerLevel::SeeSessions);
+    assert_eq!((narrowed.outbound_offer,narrowed.outbound_limit),(Some(ComputerLevel::RunAgents),Some(ComputerLevel::SeeSessions)),"what B allows and what A holds back stay apart");
     assert_eq!(narrowed.grant.level,ComputerLevel::FullControl,"outbound edit must not rewrite the inbound grant");
     assert!(!narrowed.paused);
+    let above=computers.a_client.async_patch_computer(&id,&limit(Some(ComputerLevel::FullControl))).await.unwrap();
+    assert_eq!(above.outbound_grant.level,ComputerLevel::RunAgents,"a limit above what B allows gives nothing more");
+    let lifted=computers.a_client.async_patch_computer(&id,&limit(None)).await.unwrap();
+    assert_eq!((lifted.outbound_grant.level,lifted.outbound_limit),(ComputerLevel::RunAgents,None),"lifting the limit gives back what B allows");
+    assert!(computers.a_client.async_patch_computer(&id,&limit(Some(ComputerLevel::NotAllowed))).await.is_err(),"using nothing of a computer is a pause");
+}
+
+/// The owner of A holds A back on another computer, or lifts that with none.
+fn limit(level:Option<ComputerLevel>)->ComputerPatch{ComputerPatch{outbound_limit:Some(level),..Default::default()}}
+impl TwoComputers {
+    /// B's owner changes what A may do on B, and A is waited for until it knows.
+    async fn b_allows_a(&self,level:ComputerLevel){
+        self.b_sets_a(level).await;self.a_knows(level).await;
+    }
+    async fn b_sets_a(&self,level:ComputerLevel){
+        let a_fp=self.a_client.async_computers().await.unwrap().this_computer.fingerprint;
+        self.b_client.async_patch_computer(&a_fp,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(level),..Default::default()}),..Default::default()}).await.unwrap();
+    }
+    async fn a_knows(&self,level:ComputerLevel){
+        wait_for(||self.a_client.computers().map(|reply|reply.computers.iter().any(|computer|computer.name=="B"&&computer.outbound_grant.level==level)),Duration::from_secs(5)).await;
+    }
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_changed_grant_reaches_the_other_computer_at_once_and_after_a_break() {
+    let computers=Box::new(TwoComputers::start("grant-learned").await);
+    let (id,_)=computers.link_level(ComputerLevel::SeeSessions).await;
+    computers.a_knows(ComputerLevel::SeeSessions).await;
+    // Connected: more, then less, without either side doing anything else.
+    computers.b_allows_a(ComputerLevel::FullControl).await;
+    computers.b_allows_a(ComputerLevel::SeeSessions).await;
+    // Apart: the change is made while A cannot hear it, and is there when it connects again.
+    let paused=|paused|ComputerPatch{paused:Some(paused),..Default::default()};
+    computers.a_client.async_patch_computer(&id,&paused(true)).await.unwrap();
+    wait_for(||computers.b_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state!=awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    computers.b_sets_a(ComputerLevel::RunAgents).await;
+    assert_eq!(computers.a_client.async_computers().await.unwrap().computers[0].outbound_grant.level,ComputerLevel::SeeSessions);
+    computers.a_client.async_patch_computer(&id,&paused(false)).await.unwrap();
+    computers.a_knows(ComputerLevel::RunAgents).await;
+    // The limit is A's own and outlives what B says.
+    computers.a_client.async_patch_computer(&id,&limit(Some(ComputerLevel::SeeSessions))).await.unwrap();
+    computers.b_sets_a(ComputerLevel::FullControl).await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers[0].outbound_offer==Some(ComputerLevel::FullControl)),Duration::from_secs(5)).await;
+    assert_eq!(computers.a_client.async_computers().await.unwrap().computers[0].outbound_grant.level,ComputerLevel::SeeSessions);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn agents_can_use_a_computer_that_allowed_them_after_linking() {
+    let computers=Box::new(TwoComputers::start("grant-delegate").await);
+    let (id,_)=computers.link_level(ComputerLevel::SeeSessions).await;
+    computers.a_knows(ComputerLevel::SeeSessions).await;
+    let parent=computers.parent(&computers.a).await;
+    let task=|key:&str|json!({"computer":"B","brief":"tool","folder":computers.root.join("b/allowed").to_string_lossy(),"clientRequestId":key});
+    assert!(computers.tool_call(&computers.a,parent.clone(),"delegate_task",task("before")).await.is_err(),"see sessions ran an agent");
+    computers.b_allows_a(ComputerLevel::RunAgents).await;
+    computers.tool(&computers.a,parent.clone(),"delegate_task",task("allowed")).await;
+    let roots=||computers.b.app_state().chats().list().into_iter().filter(|chat|chat.lineage().is_some_and(|lineage|lineage["linkOrigin"].is_string())).count();
+    assert_eq!(roots(),1);
+    // Held back here, B is never asked, though it would still allow it.
+    computers.a_client.async_patch_computer(&id,&limit(Some(ComputerLevel::SeeSessions))).await.unwrap();
+    assert!(computers.tool_call(&computers.a,parent,"delegate_task",task("held")).await.is_err(),"a held back computer ran an agent");
+    assert_eq!(roots(),1);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn an_open_linked_chat_follows_what_it_may_do() {
+    let computers=Box::new(TwoComputers::start("grant-chat").await);
+    let (id,_)=computers.link_level(ComputerLevel::SeeSessions).await;
+    computers.a_knows(ComputerLevel::SeeSessions).await;
+    let native=computers.session("b/allowed","hello").await["sessionId"].as_str().unwrap().to_string();
+    let chat=computers.a_client.async_open_remote_session(&id,&native).await.unwrap()["chatId"].as_str().unwrap().to_string();
+    let read_only=|value:bool|{let (client,chat)=(computers.a_client.clone(),chat.clone());move||client.get_chat(&chat).map(|snapshot|serde_json::to_value(snapshot).unwrap()["readOnly"].as_bool().unwrap_or(false)==value)};
+    wait_for(read_only(true),Duration::from_secs(5)).await;
+    computers.b_allows_a(ComputerLevel::RunAgents).await;
+    wait_for(read_only(false),Duration::from_secs(5)).await;
+    computers.a_client.async_patch_computer(&id,&limit(Some(ComputerLevel::SeeSessions))).await.unwrap();
+    wait_for(read_only(true),Duration::from_secs(5)).await;
+    let (status,body)=http(&computers.a,"POST",&format!("/api/chats/{chat}/messages"),Some(json!({"text":"held back"}))).await;
+    assert_eq!((status,body["error"]["code"].as_str().or(body["code"].as_str())),(403,Some("held_back")),"{body}");
+    computers.a_client.async_patch_computer(&id,&limit(None)).await.unwrap();
+    wait_for(read_only(false),Duration::from_secs(5)).await;
+    let (status,body)=http(&computers.a,"POST",&format!("/api/chats/{chat}/messages"),Some(json!({"text":"hello again"}))).await;
+    assert!(status<300,"{status} {body}");
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
@@ -431,7 +515,9 @@ async fn link_origin_hop_guard_local_fanout_decision_and_dedup() {
     computers.a_client.async_patch_computer(&a_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
     let grant=computers.b_client.async_computers().await.unwrap();
     let b_peer=grant.computers.first().expect("B records A").id.clone();
-    computers.b_client.async_patch_computer(&b_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
+    computers.b_client.async_patch_computer(&b_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
+    // A's own change above is what lets B ask it; B hears of it over the link.
+    wait_for(||computers.b_client.computers().map(|reply|reply.computers[0].outbound_grant.level==ComputerLevel::RunAgents),Duration::from_secs(5)).await;
     let bh=computers.b.app_state().orchestration().unwrap();
     let hop=bh.call(root.clone(),"delegate_task".into(),json!({"computer":"A","brief":"second hop","folder":computers.root.join("a/workspace").to_string_lossy()})).await.unwrap_err();
     assert_eq!(hop.code,"no_second_hop");
@@ -481,8 +567,9 @@ async fn a_third_peer_cannot_mutate_a_linked_task_over_tls() {
     computers.b_client.async_close_pairing().await.unwrap();
     let c_fp=c_client.async_computers().await.unwrap().this_computer.fingerprint;
     let c_record=computers.b.app_state().computers().unwrap().records().into_iter().find(|computer|computer.fingerprint==c_fp).expect("B records C");
-    let b_peer=computers.b_client.async_computers().await.unwrap().computers.into_iter().find(|computer|computer.name==c_record.name).expect("B lists C").id;
-    computers.b_client.async_patch_computer(&b_peer,&ComputerPatch{remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
+    let b_on_c=c_client.async_computers().await.unwrap().computers[0].id.clone();
+    c_client.async_patch_computer(&b_on_c,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
+    wait_for(||computers.b_client.computers().map(|reply|reply.computers.iter().any(|computer|c_record.fingerprint.starts_with(&computer.id)&&computer.outbound_grant.level==ComputerLevel::RunAgents)),Duration::from_secs(5)).await;
     let b_fp=c.app_state().computers().unwrap().records().iter().find(|computer|computer.name=="B").expect("C records B").fingerprint.clone();
     let stolen_decision=computers.b.app_state().orchestration().unwrap().task_decision(awui_link::protocol::TaskDecisionRequest{remote_task_id:delegated.data["id"].as_str().unwrap().to_string(),decision:awui_link::protocol::Decision{decision_id:"stolen".into(),question:"C owns this?".into(),message:None,kind:awui_link::protocol::DecisionKind::Confirm,options:Vec::new()}},&c_fp).await.unwrap_err();
     assert_eq!(stolen_decision.code,"unknown_task");
@@ -586,11 +673,13 @@ async fn invalid_codes_grant_patch_and_overview_delta_are_enforced() {
     for code in ["awui-link:1:not-json", "garbage"] { assert!(computers.a_client.async_link_computer(code).await.is_err(),"malformed code accepted"); }
     let narrowed=computers.a_client.async_patch_computer(&id,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::SeeSessions),folders:Some(vec![]),..Default::default()}),..Default::default()}).await.unwrap();
     assert_eq!(narrowed.grant.level,ComputerLevel::SeeSessions);
-    let no_read=computers.a_client.async_patch_computer(&id,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::NotAllowed),folders:Some(vec![]),..Default::default()}),remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::NotAllowed),folders:Some(vec![]),..Default::default()}),..Default::default()}).await.unwrap();
+    let no_read=computers.a_client.async_patch_computer(&id,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::NotAllowed),folders:Some(vec![]),..Default::default()}),..Default::default()}).await.unwrap();
+    computers.b_allows_a(ComputerLevel::NotAllowed).await;
     assert_eq!(no_read.grant.level,ComputerLevel::NotAllowed);
     let listed=computers.a_client.async_sessions_with_computers().await.unwrap();
     assert!(listed.sessions.iter().all(|row|row.computer.is_none()),"Not allowed still listed the remote session");
-    let see_again=computers.a_client.async_patch_computer(&id,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),folders:Some(vec![]),..Default::default()}),remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),folders:Some(vec![]),..Default::default()}),paused:Some(false),..Default::default()}).await.unwrap();
+    let see_again=computers.a_client.async_patch_computer(&id,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),folders:Some(vec![]),..Default::default()}),paused:Some(false),..Default::default()}).await.unwrap();
+    computers.b_allows_a(ComputerLevel::RunAgents).await;
     assert_eq!(see_again.grant.level,ComputerLevel::RunAgents);
     assert!(computers.a_client.async_sessions_with_computers().await.unwrap().sessions.iter().any(|row|row.computer.is_some()));
     let changed=computers.b.app_state().chats().list()[0].clone();changed.send("overview update");
@@ -667,9 +756,10 @@ async fn linked_session_send_and_approvals_share_the_target_writer(){
     assert_proxy_resolution(&agents,"first remote answer");
     guard.shutdown();
     b.send("ask again");until_local(||b.pending_requests().len()==1,"second target approval").await;
+    let (events,mut stop)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy.clone(),None);
+    until_local(||matches!(events.try_recv(),Ok(StreamEvent::Snapshot{..})),"the viewer never got its snapshot").await;
     b.answer("fake-ask-1",json!({"kind":"confirm","confirmed":true}),None).unwrap();
     settled(&b).await;
-    let (events,mut stop)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy.clone(),None);
     assert_proxy_resolution(&events,"target-first answer");
     stop.shutdown();
 }
@@ -753,6 +843,37 @@ async fn unsupported_proxy_gets_refuse_native_features_but_snapshot_stream_and_i
     assert_eq!(awui_core::html_render::read(&computers.a.app_state().config().state_dir,&local_page).unwrap(),"<html><body><h1>Team report</h1></body></html>");
     let local_answer=call(move||ureq::get(format!("http://{}/api/chats/{}/html-render/{local_page}",computers.a.local_addr(),native.chat_id)).call().unwrap()).await;assert_eq!(local_answer.status(),200);
     assert!(local_answer.into_body().read_to_string().unwrap().contains("Team report"),"ordinary chat page was not served");
+}
+
+/// Reading, reopening or reloading a linked chat once gave the transcript as it was when first opened.
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_linked_chat_opened_again_has_what_happened_since(){
+    let computers=Box::new(TwoComputers::start("reopen").await);
+    let (cid,sid,proxy)=remote_proxy(&computers,"The first prompt").await;
+    let b=session_handle(&computers.b,&sid);
+    assert_eq!(http(&computers.a,"POST",&format!("/api/chats/{proxy}/messages"),Some(json!({"text":"The second prompt"}))).await.0,202);
+    until_local(||b.items().iter().any(|item|item["text"].as_str().is_some_and(|text|text.starts_with("Echo: The second prompt"))),"the target never answered").await;
+    settled(&b).await;
+    let whole=|snapshot:&Value|["The second prompt","Echo: The second prompt"].iter().all(|text|snapshot["items"].as_array().is_some_and(|items|items.iter().any(|item|item["text"].as_str().is_some_and(|said|said.starts_with(text)))));
+    until_async(||async{whole(&http(&computers.a,"GET",&format!("/api/chats/{proxy}"),None).await.1)},"the linked chat's snapshot has the second turn").await;
+    let opened=computers.a_client.async_open_remote_session(&cid,&sid).await.unwrap();
+    assert!(whole(&opened["snapshot"]),"{opened}");
+    // A new viewer starts from that snapshot, and is not sent again what it already holds.
+    let (events,mut stop)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy.clone(),None);
+    let (mut first,mut after)=(None,Vec::new());
+    let deadline=Instant::now()+Duration::from_secs(3);
+    while Instant::now()<deadline {
+        match events.recv_timeout(Duration::from_millis(200)) {
+            Ok(StreamEvent::Snapshot{snapshot,..}) if first.is_none()=>first=Some(serde_json::to_value(*snapshot).unwrap()),
+            Ok(StreamEvent::Event{event,..})=>after.push(format!("{event:?}")),
+            Ok(_)=>{},
+            Err(_)=>if first.is_some() { break; },
+        }
+    }
+    stop.shutdown();
+    let first=first.expect("no first snapshot");
+    assert!(whole(&first),"{first}");
+    assert!(after.is_empty(),"events already in the snapshot were sent again: {after:?}");
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
@@ -1008,6 +1129,20 @@ async fn the_sweep_keeps_young_and_dirty_continuation_trees(){
     assert!(!computers.root.join("b/repo/.awui/worktrees/continue-ho_old").exists());
 }
 
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_change_on_a_linked_computer_arrives_while_connected() {
+    let computers=Box::new(TwoComputers::start("overview-live").await);
+    computers.link().await;
+    let service=computers.a.app_state().computers().unwrap();
+    // The first subscription answers with what is there already; only what follows is live.
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers[0].state==awui_client::ComputerState::Online),Duration::from_secs(5)).await;
+    computers.session("b/allowed","before").await;
+    let mut live=service.remotes.subscribe_overview();
+    let native=computers.session("b/allowed","started while linked").await["sessionId"].as_str().unwrap().to_string();
+    let arrived=async{loop{let event=live.recv().await.unwrap();if event["id"].as_str().is_some_and(|id|id.starts_with('@')&&id.ends_with(&native)){break event;}}};
+    let event=tokio::time::timeout(Duration::from_secs(5),arrived).await.expect("the change never reached the other computer");
+    assert_eq!(event["computer"]["name"],"B","{event}");
+}
 async fn overview_stream(server:&Server)->String {
     let origin=server.local_addr();
     tokio::task::spawn_blocking(move|| {
@@ -1115,7 +1250,7 @@ async fn a_see_sessions_outbound_grant_refuses_a_terminal_before_the_target(){
     let workspace=l11_workspace(&computers.a,&computers.root.join("b/allowed")).await;
     let peer=computers.a_client.computers().unwrap().computers.first().unwrap().id.clone();
     let target=awui_client::RemoteTerminalTarget{computer:peer.clone(),cwd:computers.root.join("b/allowed").to_string_lossy().into_owned(),client_request_id:Some("term-outbound-key".into())};
-    computers.a_client.async_patch_computer(&peer,&ComputerPatch{remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::SeeSessions),..Default::default()}),..Default::default()}).await.unwrap();
+    computers.a_client.async_patch_computer(&peer,&limit(Some(ComputerLevel::SeeSessions))).await.unwrap();
     let error=computers.a_client.terminal_create_remote(&workspace,&target,80,24).unwrap_err();
     assert!(error.to_string().contains("grant"),"a see-sessions outbound grant opened a terminal: {error}");
     assert_eq!(l11_spawn_count(&computers),0,"a refused linked terminal started a PTY");
@@ -1139,7 +1274,7 @@ async fn linked_terminal_ask_denial_and_grants_never_spawn(){
     assert!(error.to_string().contains("granted")||error.to_string().contains("forbidden"),"{error}");
     assert_eq!(l11_spawn_count(&computers),0,"outside folder started a PTY");
     let peer=computers.a_client.computers().unwrap().computers.first().unwrap().id.clone();
-    computers.a_client.async_patch_computer(&peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
+    computers.a_client.async_patch_computer(&peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),outbound_limit:Some(Some(ComputerLevel::RunAgents)),..Default::default()}).await.unwrap();
     let b_peer=computers.b_client.computers().unwrap().computers.first().unwrap().id.clone();
     computers.b_client.async_patch_computer(&b_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
     let error=computers.a_client.terminal_create_remote(&workspace,&target,80,24).unwrap_err();

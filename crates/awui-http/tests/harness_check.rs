@@ -95,7 +95,27 @@ async fn check_again_returns_the_adapters_fresh_probe_not_the_cached_row() {
     assert_eq!(checked["displayName"], "Fake Renamed", "the ordered row's display name and accent ride along");
     assert_eq!(checked["accent"], "orange");
     assert_eq!(checked["available"], true);
+    let (_, kept) = call(&app, "GET", "/api/harnesses/fake/status", json!({})).await;
+    assert_eq!(kept["version"], "fake-1", "the fresh answer replaces the kept row: {kept}");
     let (missing, error) = call(&app, "POST", "/api/harnesses/nope/check", json!({})).await;
     assert_eq!(missing, StatusCode::NOT_FOUND, "{error}");
     assert_eq!(error["code"], "unknown_harness");
+}
+
+/// A harness that was down when awui started, and is back: starting a chat asks it again instead of repeating the
+/// startup refusal until awui itself restarts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_came_back_starts_a_chat_without_a_restart() {
+    let temporary = Temporary::new();
+    let (app, state) = fixture(&temporary).await;
+    let mut down = state.harnesses();
+    down[0].available = false;
+    down[0].reason = Some("its gateway was not answering".into());
+    state.set_harnesses(down);
+    let (_, workspace) = call(&app, "POST", "/api/workspaces/open", json!({ "path": temporary.0.join("project") })).await;
+    let (status, made) = call(&app, "POST", "/api/chats", json!({ "harnessId": "fake", "workspaceId": workspace["id"] })).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let (_, kept) = call(&app, "GET", "/api/harnesses/fake/status", json!({})).await;
+    assert_eq!(kept["available"], true, "every later page sees it back: {kept}");
+    assert_eq!(kept["reason"], Value::Null, "{kept}");
 }

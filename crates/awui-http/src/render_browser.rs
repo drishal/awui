@@ -298,7 +298,7 @@ const BROWSER_NAMES: [&str; 20] = [
 fn path_browser() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     BROWSER_NAMES.iter().find_map(|name| {
-        std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
+        std::env::split_paths(&path).map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).find(|candidate| candidate.is_file())
     })
 }
 
@@ -306,7 +306,7 @@ fn known_os_browser() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let candidates = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome","/Applications/Chromium.app/Contents/MacOS/Chromium"];
     #[cfg(windows)]
-    let candidates = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"];
+    let candidates = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"];
     #[cfg(all(unix, not(target_os = "macos")))]
     let candidates = ["/usr/bin/google-chrome","/usr/bin/google-chrome-stable","/usr/bin/chromium","/usr/bin/chromium-browser","/snap/bin/chromium","/opt/google/chrome/chrome"];
     candidates.iter().map(PathBuf::from).find(|candidate| candidate.is_file())

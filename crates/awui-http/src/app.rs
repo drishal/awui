@@ -113,6 +113,8 @@ struct Inner {
     harness_ready: tokio::sync::watch::Sender<bool>,
     /// When a probe last replaced rows that pages had already been given.
     harnesses_replaced: std::sync::RwLock<Option<std::time::Instant>>,
+    /// When each harness was last asked again on its own; held through the asking, so callers share one answer.
+    harness_asked: tokio::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     agent_statuses: crate::agent_status::AgentStatuses,
     review_threads: crate::review_threads::ReviewThreads,
     /// Saved review guides: navigation reads only the current PR head.
@@ -321,7 +323,7 @@ impl AppState {
                 initial_adapters.push(Arc::new(awui_harness::acp::AcpAdapter::from_agent(agent, &options.config.home, &options.config.state_dir)));
             }
         }
-        let canonical_roots: Vec<std::path::PathBuf> = options.config.workspace_roots.iter().filter_map(|root| std::fs::canonicalize(root).ok()).collect();
+        let canonical_roots: Vec<std::path::PathBuf> = options.config.workspace_roots.iter().filter_map(|root| awui_core::platform::real_path(root).ok()).collect();
         // The web tools: one lazy pi-web-access MCP child shared by every chat, config re-read per request.
         let web = std::sync::Arc::new(crate::web_tools::WebTools::new({
             let config_dir = options.config.config_dir.clone();
@@ -360,6 +362,7 @@ impl AppState {
                 harness_rows: std::sync::RwLock::new(harness_rows),
                 harness_ready,
                 harnesses_replaced: Default::default(),
+                harness_asked: Default::default(),
                 normalizer,
             orchestration: crate::orchestration::ChatCredentials::new(orchestration),
                 terminals,
@@ -955,6 +958,37 @@ impl AppState {
         self.inner.harnesses_replaced.read().is_ok_and(|at| at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60)))
     }
 
+    /// A harness's status for work about to start on it. A kept "no" is believed only after asking again: what was
+    /// wrong at startup (a gateway down, a CLI not installed yet) may since be right, and nothing else would notice.
+    pub async fn harness_now(&self, id: &str) -> Option<HarnessStatus> {
+        let row = self.harnesses().into_iter().find(|row| row.id == id)?;
+        if row.available { return Some(row); }
+        self.recheck_harness(id, false).await
+    }
+
+    /// Ask one harness again and keep its answer. Unforced, at most every five seconds, so a broken one is not
+    /// spawned per request.
+    async fn recheck_harness(&self, id: &str, force: bool) -> Option<HarnessStatus> {
+        const RECHECK: std::time::Duration = std::time::Duration::from_secs(5);
+        let mut asked = self.inner.harness_asked.lock().await;
+        let row = self.harnesses().into_iter().find(|row| row.id == id)?;
+        if !force && (row.available || asked.get(id).is_some_and(|at| at.elapsed() < RECHECK)) { return Some(row); }
+        let Some(adapter) = self.adapter_for(id) else { return Some(row) };
+        let Ok(mut fresh) = tokio::task::spawn_blocking(move || adapter.status()).await else { return Some(row) };
+        asked.insert(id.to_string(), std::time::Instant::now());
+        // The kept row carries the name and accent its place in the list gave it.
+        fresh.display_name = row.display_name;
+        fresh.accent = row.accent;
+        let changed = self.inner.harness_rows.write().is_ok_and(|mut rows| rows.iter_mut().find(|held| held.id == id).is_some_and(|held| {
+            let changed = *held != fresh; *held = fresh.clone(); changed
+        }));
+        if changed {
+            if let Ok(mut at) = self.inner.harnesses_replaced.write() { *at = Some(std::time::Instant::now()); }
+            self.chats().announce_harnesses();
+        }
+        Some(fresh)
+    }
+
     /// Mark the initial status probe pending so status-sensitive routes wait for its rows.
     pub fn begin_harness_refresh(&self) { self.inner.harness_ready.send_replace(false); }
 
@@ -993,6 +1027,9 @@ impl AppState {
             .filter(|adapter| !off.iter().any(|id| id == adapter.id()) && !unavailable.iter().any(|id| id == adapter.id()))
             .collect()
     }
+
+    /// The kept model lists, for what a linked computer is told of them.
+    pub(crate) fn model_catalog(&self) -> &crate::model_catalog::ModelCatalog { &self.inner.model_catalog }
 
     /// Bring the kept model lists up to date behind startup (model_catalog.rs).
     pub fn warm_model_catalog(&self) { self.inner.model_catalog.warm_saved(self.catalog_adapters()) }
@@ -2678,7 +2715,7 @@ async fn checkout_of(folder: &std::path::Path) -> Option<Value> {
     let (root, id) = {
         let folder = folder.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            let root = std::fs::canonicalize(folder).ok()?;
+            let root = awui_core::platform::real_path(folder).ok()?;
             Some((root.clone(), awui_core::workspaces::workspace_id(&root)))
         })
         .await
@@ -3134,7 +3171,7 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
     if state.user_config().is_some_and(|config| config.config.harnesses_off.iter().any(|id| id == &harness_id)) {
         return error_response(StatusCode::UNPROCESSABLE_ENTITY, "harness_unavailable", "Turned off in Settings", None);
     }
-    if let Some(status) = state.harnesses().iter().find(|status| status.id == harness_id && !status.available) {
+    if let Some(status) = state.harness_now(&harness_id).await.filter(|status| !status.available) {
         return error_response(StatusCode::UNPROCESSABLE_ENTITY, "harness_unavailable", status.reason.as_deref().unwrap_or("The selected harness is not available"), None);
     }
     let Some(adapter) = state.adapter_for(&harness_id) else {
@@ -4308,6 +4345,14 @@ async fn acp_detect(State(state): State<AppState>, req: Request) -> Response {
 
 /// Whether a command is an executable file this machine can run (a path is checked
 /// as it is; a bare name is looked up on PATH).
+#[cfg(windows)]
+fn command_on_path(command: &str) -> bool {
+    if command.is_empty() || command.len() > 4096 { return false; }
+    let given = awui_core::platform::expand_home(command, &awui_core::platform::home_dir());
+    awui_core::process::program(&given.to_string_lossy(), None).is_file()
+}
+
+#[cfg(not(windows))]
 fn command_on_path(command: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let executable = |path: &std::path::Path| {
@@ -4828,7 +4873,7 @@ enum GitWrite {
 }
 
 fn safe_git_path(raw: &str) -> Option<String> {
-    if raw.is_empty() || raw.chars().count() > 4096 || raw.contains('\0') || raw.starts_with('/') {
+    if raw.is_empty() || raw.chars().count() > 4096 || raw.contains('\0') || awui_core::platform::leaves_project(raw) {
         return None;
     }
     if raw.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
@@ -4838,7 +4883,7 @@ fn safe_git_path(raw: &str) -> Option<String> {
 }
 
 async fn run_git(cwd: &str, args: &[String]) -> Result<(), String> {
-    let mut command = tokio::process::Command::new("git");
+    let mut command = tokio::process::Command::from(awui_core::process::command("git", &[]));
     command.current_dir(cwd);
     // The hardened runner: no GIT_* from the server's environment, no hooks, no fsmonitor.
     for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
@@ -6995,7 +7040,7 @@ async fn pr_repair(State(state): State<AppState>, axum::extract::Path(id): axum:
     let Some(adapter) = state.adapter_for(harness_id) else {
         return error_response(StatusCode::NOT_FOUND, "unknown_harness", "Unknown harness", None);
     };
-    let Some(status) = state.harnesses().into_iter().find(|status| status.id == harness_id) else {
+    let Some(status) = state.harness_now(harness_id).await else {
         return error_response(StatusCode::NOT_FOUND, "unknown_harness", "Unknown harness", None);
     };
     if !status.available {
@@ -7332,7 +7377,7 @@ fn project_shared(ws: &WorkspaceInfo) -> Vec<String> {
 /// The command is trusted before this runs, and runs only in the newly created tree.
 async fn run_worktree_setup(command: &str, path: &str) -> Value {
     let started = std::time::Instant::now();
-    match tokio::process::Command::new("/bin/sh").arg("-c").arg(command).current_dir(path).output().await {
+    match tokio::process::Command::from(awui_core::process::shell_line(command)).current_dir(path).output().await {
         Ok(done) => {
             let mut text = String::from_utf8_lossy(&done.stdout).to_string();
             text.push_str(&String::from_utf8_lossy(&done.stderr));
@@ -7426,7 +7471,7 @@ async fn chat_git_diff(
         Err(response) => return response,
     };
     let file = query_param(&req, "path").unwrap_or_default();
-    if file.is_empty() || file.chars().count() > 4096 || file.starts_with('/') || file.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+    if file.is_empty() || file.chars().count() > 4096 || awui_core::platform::leaves_project(&file) || file.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
         return error_response(StatusCode::BAD_REQUEST, "bad_path", "path: a changed file is required", None);
     }
     let side = query_param(&req, "side").unwrap_or_else(|| "unstaged".to_string());
@@ -8137,7 +8182,7 @@ fn review_create_body(body: &Value) -> Result<(crate::review_threads::ReviewAnch
     if !matches!(side, "add" | "del" | "ctx") {
         return Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "anchor.side: must be add, del or ctx", None));
     }
-    if path.starts_with('/') || path.split('/').any(|part| part == "..") {
+    if awui_core::platform::leaves_project(path) {
         return Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "anchor.path: must be inside the project", None));
     }
     let hash = anchor.get("hash").and_then(|hash| hash.as_str()).unwrap_or("");
@@ -8470,25 +8515,14 @@ async fn harness_check(
 ) -> Response {
     state.harnesses_settled().await;
     // A forced ask spawns the harness's own CLI, so only a settings manager may make it (the reference route takes
-    // settings.manage too). The cached row gives the ordered name and accent; `status()` is the fresh probe.
+    // settings.manage too).
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
         return refusal;
     }
-    let Some(cached) = harness_by_id(&state, &id) else {
-        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None);
-    };
-    let Some(adapter) = state.adapter_for(&id) else {
-        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None);
-    };
-    let probe = adapter.clone();
-    let mut fresh = match tokio::task::spawn_blocking(move || probe.status()).await {
-        Ok(status) => status,
-        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Internal error", None),
-    };
-    fresh.display_name = cached.display_name;
-    fresh.accent = cached.accent;
-
-    Json(fresh).into_response()
+    match state.recheck_harness(&id, true).await {
+        Some(fresh) => Json(fresh).into_response(),
+        None => error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None),
+    }
 }
 
 async fn awui_settings(State(state):State<AppState>, req:Request) -> Response {
@@ -8670,8 +8704,8 @@ async fn run_block(
         _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "shell: must be bash, sh, zsh or fish", None),
     };
     let started = std::time::Instant::now();
-    let mut process = tokio::process::Command::new(shell);
-    process.arg("-c").arg(command).current_dir(&chat.workspace.path).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut process = tokio::process::Command::from(awui_core::process::fence_shell(shell, command));
+    process.current_dir(&chat.workspace.path).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let child = match process.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -9172,7 +9206,7 @@ async fn race_member_diff(State(state): State<AppState>, axum::extract::Path((id
     let Some(path) = query_param(&req, "path") else {
         return error_response(StatusCode::BAD_REQUEST, "bad_path", "Name a file inside the worktree", None);
     };
-    if path.is_empty() || path.chars().count() > 4096 || path.starts_with('/') || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+    if path.is_empty() || path.chars().count() > 4096 || awui_core::platform::leaves_project(&path) || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
         return error_response(StatusCode::BAD_REQUEST, "bad_path", "Paths are relative to the worktree, with no `..`", None);
     }
     let Some(diff) = crate::races::file_diff(&member.path, &member.fork, &path).await else {
@@ -9237,7 +9271,7 @@ async fn compare_agents(State(state): State<AppState>, req: Request) -> Response
             let _ = std::fs::create_dir_all(dir);
         }
         let branch = format!("awui/{tree_id}");
-        let created = tokio::process::Command::new("git")
+        let created = tokio::process::Command::from(awui_core::process::command("git", &[]))
             .args(["worktree", "add", "-b", &branch])
             .arg(&path)
             .arg(&base)
@@ -9256,7 +9290,7 @@ async fn compare_agents(State(state): State<AppState>, req: Request) -> Response
                 continue;
             }
         }
-        let fork = tokio::process::Command::new("git")
+        let fork = tokio::process::Command::from(awui_core::process::command("git", &[]))
             .args(["rev-parse", "--verify", "--end-of-options", &format!("{base}^{{commit}}")])
             .current_dir(&parent.path)
             .output()

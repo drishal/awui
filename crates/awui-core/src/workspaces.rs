@@ -86,7 +86,7 @@ impl Workspaces {
         let mut real_roots = Vec::new();
         let mut warnings = Vec::new();
         for root in roots {
-            match tokio::fs::canonicalize(root).await {
+            match crate::platform::real_path_async(root).await {
                 Ok(real) => match tokio::fs::metadata(&real).await {
                     Ok(meta) if meta.is_dir() => {
                         if !real_roots.contains(&real) {
@@ -133,7 +133,7 @@ impl Workspaces {
         }
         let trimmed = input.trim();
         let absolute = expand_home(trimmed, &self.home);
-        let real = tokio::fs::canonicalize(&absolute).await.map_err(|_| {
+        let real = crate::platform::real_path_async(&absolute).await.map_err(|_| {
             WorkspaceError::new(404, "missing_project", "That folder does not exist")
         })?;
         if !self.allowed(&real) {

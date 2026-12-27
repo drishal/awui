@@ -34,6 +34,22 @@ const LEVELS: ReadonlyArray<{ value: ComputerLevel; pill: string; hint: string }
   { value: "full_control", pill: "Full control", hint: "Also edits files and opens terminals" },
 ];
 
+/** The most this computer may do on a linked one: everything that one allows, or less. Nothing at all is a pause.
+ *  The words are awui-view's (computers.rs, LIMITS), so the native client's control reads the same. */
+const LIMITS: ReadonlyArray<{ value: ComputerLevel | ""; pill: string; hint: string }> = [
+  { value: "", pill: "Everything", hint: "All that computer allows" },
+  { value: "run_agents", pill: "Run agents", hint: "Opens chats and delegated agents" },
+  { value: "see_sessions", pill: "See sessions", hint: "Reads the session list and transcripts" },
+];
+
+/** Under that control: what the other computer allows, and that only it can allow more. */
+const limitHint = (computer: Computer): string => {
+  const name = computer.nickname?.trim() || computer.name;
+  return computer.outboundOffer
+    ? `${name} allows: ${chipLabel(computer.outboundOffer)}. Choose less to hold this computer's chats and agents back; only ${name} can allow more.`
+    : `${name} has not said what it allows yet.`;
+};
+
 const chipLabel = (level: ComputerLevel): string => LEVELS.find((l) => l.value === level)?.pill ?? level;
 function seenAgo(seenS: number, now: number): string {
   const secs = Math.max(0, now / 1000 - seenS);
@@ -212,6 +228,7 @@ export function ComputersPanel({ current }: { current: SectionIdOf }) {
       setFolderText("");
     });
   const removeFolder = (computer: Computer, folder: string) => void run(() => patch(computer.id, { grant: { folders: withoutFolder(computer.grant.folders, folder) } }));
+  const setLimit = (computer: Computer, limit: ComputerLevel | null) => void run(() => patch(computer.id, { outboundLimit: limit }));
   const setAskFirst = (computer: Computer, askFirst: boolean) => void run(() => patch(computer.id, { grant: { askFirst } }));
 
   const saveSelf = () =>
@@ -329,7 +346,7 @@ export function ComputersPanel({ current }: { current: SectionIdOf }) {
                   <button type="button" className="btn btn-small" aria-label={`Pause ${computer.name}`} disabled={!enabled} onClick={() => togglePause(computer)}>
                     {computer.paused ? "Resume" : "Pause"}
                   </button>
-                  <ConfirmButton label={`Unlink ${computer.name}`} confirmLabel="Unlink?" danger disabled={!enabled} onConfirm={() => unlink(computer)}>
+                  <ConfirmButton label={`Unlink ${computer.name}`} confirmLabel="Unlink?" className="btn btn-small" iconOnly danger disabled={!enabled} onConfirm={() => unlink(computer)}>
                     Unlink
                   </ConfirmButton>
                   <button type="button" className="btn btn-small btn-ghost" aria-expanded={advanced.has(computer.id)} aria-controls={`computers-advanced-${computer.id}`} onClick={() => toggleAdvanced(computer.id)}>
@@ -338,7 +355,6 @@ export function ComputersPanel({ current }: { current: SectionIdOf }) {
                   </button>
                   <Collapse open={advanced.has(computer.id)} unfurl>
                     <div className="computers-advanced" id={`computers-advanced-${computer.id}`}>
-                      <p className="form-note">On {computer.name}, this computer has: {chipLabel(computer.outboundGrant.level)}.</p>
                       <p className="form-desc">
                         {computer.grant.level === "not_allowed"
                           ? `${computer.name} stays linked but cannot see or run anything here.`
@@ -360,7 +376,7 @@ export function ComputersPanel({ current }: { current: SectionIdOf }) {
                           ))}
                         </div>
                       ) : (
-                        <p className="form-empty">{computer.grant.level === "not_allowed" ? "Nothing: this level has no folders." : "No folders granted: every workspace root is reachable."}</p>
+                        <p className="form-empty">{computer.grant.level === "not_allowed" ? "Nothing: this level has no folders." : "No folders: add one to let it in."}</p>
                       )}
                       <div className="computers-add">
                         <input className="input" aria-label={`Folder path to grant ${computer.name}`} placeholder="/path/inside/a/workspace/root" value={folderText} onChange={(e) => setFolderText(e.target.value)} />
@@ -379,6 +395,15 @@ export function ComputersPanel({ current }: { current: SectionIdOf }) {
                           </span>
                         </label>
                       ) : null}
+                      <FormRow label="Most this computer may do there" desc={limitHint(computer)}>
+                        <Select
+                          label={`Most this computer may do on ${computer.name}`}
+                          value={computer.outboundLimit ?? ""}
+                          options={LIMITS.map((l) => ({ value: l.value, label: l.pill, hint: l.hint }))}
+                          disabled={!enabled}
+                          onChange={(limit) => void setLimit(computer, (limit || null) as ComputerLevel | null)}
+                        />
+                      </FormRow>
                     </div>
                   </Collapse>
                 </div>

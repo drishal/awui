@@ -2,7 +2,7 @@
 //! Sessions are created on the first prompt, not on opening a chat. All model
 //! catalogs, roles, events and transcripts come from OpenCode itself.
 use std::io::BufRead;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
@@ -367,13 +367,10 @@ impl Server {
             .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))
             .unwrap_or_else(|| cwd.to_path_buf());
         let program = self.program.lock().map(|program|program.clone()).ok()?;
-        let mut command = Command::new(program);
+        let own = crate::launch::child_env(&self.env.lock().ok()?.0);
+        let mut command = awui_core::process::command(&program, &own);
         command.args(["serve","--hostname","127.0.0.1","--port","0"])
-            .current_dir(start).env_clear();
-        {
-            let env = self.env.lock().ok()?;
-            command.envs(crate::launch::child_env(&env.0));
-        }
+            .current_dir(start).env_clear().envs(own);
         command.env("OPENCODE_SERVER_PASSWORD",&password)
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let failed = |why: Option<String>| if let Ok(mut held) = self.failure.lock() { *held = why; };
@@ -510,7 +507,7 @@ impl Adapter for OpenCodeAdapter {
         let Some(connection) = self.connect(cwd) else { return Vec::new() };
         let Some(record) = connection.call("GET",&format!("/api/session/{native_id}"),None).ok().and_then(|response| response.get("data").cloned()) else { return Vec::new() };
         let Some(location) = record.get("location").and_then(|location|location.get("directory")).and_then(Value::as_str) else { return Vec::new() };
-        let matches = std::fs::canonicalize(location).ok().zip(std::fs::canonicalize(cwd).ok()).is_some_and(|(session,project)|session==project);
+        let matches = awui_core::platform::real_path(location).ok().zip(awui_core::platform::real_path(cwd).ok()).is_some_and(|(session,project)|session==project);
         if !matches { return Vec::new(); }
         transcript(&connection,&read_messages(&connection,native_id))
     }
@@ -523,7 +520,7 @@ impl Adapter for OpenCodeAdapter {
         let Some(connection) = self.connect(cwd) else { return Vec::new() };
         let Some(record) = connection.call("GET", &format!("/api/session/{native_id}"), None).ok().and_then(|response| response.get("data").cloned()) else { return Vec::new() };
         let Some(location) = record.get("location").and_then(|location| location.get("directory")).and_then(Value::as_str) else { return Vec::new() };
-        if std::fs::canonicalize(location).ok().zip(std::fs::canonicalize(cwd).ok()).is_none_or(|(session, project)| session != project) { return Vec::new(); }
+        if awui_core::platform::real_path(location).ok().zip(awui_core::platform::real_path(cwd).ok()).is_none_or(|(session, project)| session != project) { return Vec::new(); }
         messages::usage_of(&read_messages(&connection, native_id)).into_iter().map(|entry| crate::types::UsageEntry {
             at: entry.get("at").and_then(Value::as_i64).unwrap_or(0),
             model: entry.get("model").and_then(Value::as_str).map(str::to_string),
@@ -541,7 +538,7 @@ impl Adapter for OpenCodeAdapter {
         let Some(connection) = self.connect(cwd) else { return Err("OpenCode's server is gone".to_string()) };
         let record = connection.call("GET",&format!("/api/session/{native_id}"),None).ok().and_then(|response| response.get("data").cloned()).ok_or_else(||"Session not found in this project's OpenCode sessions".to_string())?;
         let location = record.get("location").and_then(|location|location.get("directory")).and_then(Value::as_str).unwrap_or("");
-        let matches = std::fs::canonicalize(location).ok().zip(std::fs::canonicalize(cwd).ok()).is_some_and(|(session,project)|session==project);
+        let matches = awui_core::platform::real_path(location).ok().zip(awui_core::platform::real_path(cwd).ok()).is_some_and(|(session,project)|session==project);
         if !matches { return Err("Session not found in this project's OpenCode sessions".to_string()) }
         // A failed read is an error, never "no such prompt", which would copy the whole session.
         let before = messages::prompt_ids(&all_messages(&connection,native_id)?).into_iter().nth(through_turns as usize);
@@ -781,9 +778,13 @@ impl LiveChat for OpenCodeChat {
         if active.get("data").and_then(|data| data.get(&id)).is_some() { return false; }
         let Ok(info) = conn.call("GET", &format!("/api/session/{id}"), None) else { return false };
         let directory = info["data"]["location"]["directory"].as_str().unwrap_or("");
-        std::fs::canonicalize(directory).ok().zip(std::fs::canonicalize(cwd).ok()).is_some_and(|(session, project)| session == project)
+        awui_core::platform::real_path(directory).ok().zip(awui_core::platform::real_path(cwd).ok()).is_some_and(|(session, project)| session == project)
     }
     fn native_id(&self) -> String { self.wait_identity() }
+    fn start_session(&self) {
+        let shared = Arc::clone(&self.shared);
+        tokio::spawn(async move { ensure_session(shared).await });
+    }
     fn subagent_transcript(&self, parent: &str, child: &str) -> Option<Vec<Value>> {
         if !child.starts_with("ses_") || !child.chars().skip(4).all(|ch| ch.is_ascii_alphanumeric()) { return None; }
         let conn = self.shared.conn()?;
@@ -1667,7 +1668,7 @@ mod tests {
         let root = crate::testing::Scratch::new("opencode-usage");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let project = std::fs::canonicalize(&root.path).unwrap().display().to_string();
+        let project = awui_core::platform::real_path(&root.path).unwrap().display().to_string();
         let worker = std::thread::spawn(move || {
             for index in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
@@ -2107,6 +2108,15 @@ mod tests {
         resumed.dispose("done");
     }
 
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_linked_chat_gets_its_session_without_a_prompt() {
+        let scene=Scene::new("opencode-linked");
+        let chat=scene.chat(None);
+        assert_eq!(chat.session_id(),None,"OpenCode makes no session for a chat nobody has written in");
+        let session=chat.session_ready(std::time::Duration::from_secs(10)).await.expect("a session was asked for");
+        assert!(session.starts_with("opencode:ses_"),"{session}");
+        assert_eq!(chat.session_ready(std::time::Duration::ZERO).await,Some(session),"asking again makes no second session");
+    }
     #[tokio::test(flavor="multi_thread",worker_threads=4)]
     async fn the_scripted_server_answers_a_turn_through_the_chat() {
         let scene=Scene::new("opencode-turn");

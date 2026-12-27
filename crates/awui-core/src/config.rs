@@ -37,7 +37,7 @@ pub struct Env(BTreeMap<String, String>);
 impl Env {
     pub fn from_process() -> Self {
         let mut map = BTreeMap::new();
-        for (key, value) in std::env::vars() {
+        for (key, value) in crate::platform::environment() {
             map.insert(key, value);
         }
         Self(map)

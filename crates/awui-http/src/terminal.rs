@@ -364,7 +364,7 @@ impl Terminal {
             // kill, and only while the shell is known to still be ours.
             if live {
                 if let Some(pid) = self.pid.filter(|pid| *pid > 1) {
-                    let _ = std::process::Command::new("taskkill.exe")
+                    let _ = awui_core::process::command("taskkill.exe", &[])
                         .args(["/PID", &pid.to_string(), "/T", "/F"])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
@@ -380,6 +380,7 @@ impl Terminal {
     }
 
     /// The shell itself, never pid 0/1 and never the whole user's process set.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     fn kill_child(&self) {
         let Some(pid) = self.pid.filter(|pid| *pid > 1) else {
             return;
@@ -830,6 +831,7 @@ impl Terminals {
         }
         #[cfg(not(unix))]
         let _ = interactive;
+        awui_core::platform::let_children_take_ctrl_c();
         let mut child = pair.slave.spawn_command(command).map_err(|error| TerminalError {
             status: 500,
             code: "terminal_failed",

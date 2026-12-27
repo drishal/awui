@@ -33,7 +33,7 @@ const MODEL_CACHE: Duration = Duration::from_secs(60);
 const MODE: &str = "stdio";
 const NOT_INSTALLED: &str = "The grok CLI is not installed. Install Grok Build, run `grok` once, and log in.";
 
-fn realpath(path: &Path) -> PathBuf { std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()) }
+fn realpath(path: &Path) -> PathBuf { awui_core::platform::real_path(path).unwrap_or_else(|_| path.to_path_buf()) }
 fn now() -> i64 { crate::chats::now_ms() }
 fn one_line(text: &str, max: usize) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect() }
 fn number(value: f64) -> Value {
@@ -308,7 +308,7 @@ impl GrokAdapter {
         crate::tool_launch::generic_acp_servers(tool_env, false)
     }
     fn execute(&self, args: &[String], timeout: Duration) -> Result<(bool, String, String), String> {
-        let mut child = std::process::Command::new(&self.command).args(args).current_dir(&self.home).env_clear().envs(self.child_env().iter().cloned())
+        let mut child = awui_core::process::command(&self.command, &self.child_env()).args(args).current_dir(&self.home).env_clear().envs(self.child_env().iter().cloned())
             .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|error| error.to_string())?;
         fn take(read: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
             std::thread::spawn(move || { let mut bytes = Vec::new(); let _ = read.take(64 * 1024).read_to_end(&mut bytes); bytes })

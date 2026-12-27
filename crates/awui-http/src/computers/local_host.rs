@@ -37,6 +37,10 @@ fn capability_name(capability: Capability) -> &'static str {
 /// Everything the transport needs after an attach but the fixed L0 response has no fields for:
 /// its ordered replay, its live receiver, and whether the caller may send commands.
 /// `snapshot` is empty on a successful cursor resume, because replay carries that state instead.
+/// How long a harness may take to name the session of a chat a linked computer opens: a cold Hermes needs about twenty
+/// seconds on a busy machine. The caller waits longer (`remote_chats::OPEN_TIMEOUT`).
+const SESSION_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+
 #[derive(Debug)]
 pub struct ChatAttachment {
     pub response: SessionAttachResponse,
@@ -152,7 +156,7 @@ impl LocalComputerHost {
     }
 
     fn lookup_roots(&self) -> Vec<PathBuf> {
-        let mut roots = self.grant.folders.iter().filter_map(|folder|std::fs::canonicalize(folder).ok()).filter(|root|self.known_root(root) && {
+        let mut roots = self.grant.folders.iter().filter_map(|folder|awui_core::platform::real_path(folder).ok()).filter(|root|self.known_root(root) && {
             let workspace = self.adapter_workspace(root.clone());
             self.folder_granted(&workspace)
         }).collect::<Vec<_>>();
@@ -185,7 +189,7 @@ impl LocalComputerHost {
         }).await.map_err(|_| internal())?;
         let Some(row) = row else { return Err(refusal(ErrorCode::NotFound, "Session not found")); };
         let Some(folder) = row.cwd else { return Err(refusal(ErrorCode::NotFound, "Session not found")); };
-        let real = tokio::fs::canonicalize(folder).await.map_err(|_| refusal(ErrorCode::NotFound, "Session not found"))?;
+        let real = awui_core::platform::real_path_async(folder).await.map_err(|_| refusal(ErrorCode::NotFound, "Session not found"))?;
         if !self.known_root(&real) { return Err(refusal(ErrorCode::NotFound, "Session not found")); }
         let workspace = self.adapter_workspace(real);
         if !self.folder_granted(&workspace) { return Err(refusal(ErrorCode::NotFound, "Session not found")); }
@@ -377,7 +381,7 @@ impl LocalComputerHost {
     }
 
     fn record_row(&self, row: awui_harness::types::SessionRow, adapter: &dyn Adapter) -> Option<(SessionSummary, WorkspaceInfo)> {
-        let real = std::fs::canonicalize(row.cwd.as_deref()?).ok()?;
+        let real = awui_core::platform::real_path(row.cwd.as_deref()?).ok()?;
         self.known_root(&real).then_some(())?;
         let workspace = self.adapter_workspace(real);
         self.folder_granted(&workspace).then_some(())?;
@@ -556,7 +560,7 @@ impl LocalComputerHost {
         let replayed = projected.into_values().take(OVERVIEW_REPLAY_ROWS).collect();
         // The protocol's subscribe request has no cursor. Its initial metadata is one delta per
         // session; `project_overview` keeps subsequent pushes subject to the same rule.
-        Ok(OverviewAttachment { response: OverviewSubscribeResponse { cursor, reset: true, replayed }, live })
+        Ok(OverviewAttachment { response: OverviewSubscribeResponse { cursor, reset: true, replayed, grant: Some(self.grant.clone().into()) }, live })
     }
 
     fn roles(&self) -> Vec<RoleInfo> {
@@ -572,7 +576,7 @@ impl LocalComputerHost {
 
     fn folders(&self) -> Vec<WorkspaceInfo> {
         let mut folders = Vec::new();
-        for root in self.grant.folders.iter().filter_map(|folder|std::fs::canonicalize(folder).ok()) {
+        for root in self.grant.folders.iter().filter_map(|folder|awui_core::platform::real_path(folder).ok()) {
             if !self.known_root(&root) { continue; }
             let workspace = self.adapter_workspace(root);
             if self.folder_granted(&workspace) && !folders.iter().any(|known: &WorkspaceInfo|known.id==workspace.id) { folders.push(workspace); }
@@ -581,22 +585,22 @@ impl LocalComputerHost {
         folders
     }
 
-    fn harnesses(&self) -> Vec<HarnessInfo> {
-        let folders = self.folders();
-        self.state.adapters().iter().filter(|adapter|self.harness_granted(adapter.as_ref())).map(|adapter| {
+    async fn harnesses(&self) -> Vec<HarnessInfo> {
+        let folders = self.folders().into_iter().map(|workspace|PathBuf::from(workspace.path)).collect::<Vec<_>>();
+        let folders = &folders;
+        let off = self.state.harnesses().into_iter().filter(|status|!status.available).map(|status|status.id).collect::<Vec<_>>();
+        let off = &off;
+        futures::future::join_all(self.state.adapters().into_iter().filter(|adapter|self.harness_granted(adapter.as_ref())).map(|adapter| async move {
             let capabilities = adapter.capabilities();
+            let available = !off.iter().any(|id|id==adapter.id());
             let mut models = BTreeMap::new();
             let mut modes = Vec::new();
             let mut levels = Vec::new();
             // Model names never come from the caller: the target publishes its own catalog. The
             // reference fake adapter is the one adapter whose initial catalog lives in config, not a probe.
-            let mut catalogs = Vec::new();
-            for workspace in &folders {
-                catalogs.push(adapter.project_catalog(Path::new(&workspace.path)));
-                catalogs.push(adapter.default_model(Path::new(&workspace.path)));
-            }
-            if adapter.id() == "fake" || adapter.id().starts_with("fake-") { catalogs.push(Some(serde_json::json!({"models":awui_harness::fake::fake_models(), "thinkingLevels":awui_harness::fake::fake_thinking_levels()}))); }
-            for catalog in catalogs.into_iter().flatten() {
+            let mut catalogs = if available { self.state.model_catalog().across(adapter.clone(),folders,MODELS_WAIT).await } else { Vec::new() };
+            if adapter.id() == "fake" || adapter.id().starts_with("fake-") { catalogs.push(serde_json::json!({"models":awui_harness::fake::fake_models(), "thinkingLevels":awui_harness::fake::fake_thinking_levels()})); }
+            for catalog in catalogs {
                 for model in catalog.get("models").and_then(Value::as_array).into_iter().flatten() {
                     let key = model.get("key").and_then(Value::as_str).or_else(||model.get("id").and_then(Value::as_str)).unwrap_or("");
                     if key.is_empty() || key.chars().count()>MAX_MODEL_KEY_CHARS { continue; }
@@ -612,10 +616,13 @@ impl LocalComputerHost {
                 }
                 for level in string_list(catalog.get("thinkingLevels")) { if !levels.contains(&level) { levels.push(level); } }
             }
-            HarnessInfo { id: adapter.id().into(), display_name: adapter.display_name().into(), available: self.state.harnesses().iter().find(|status|status.id==adapter.id()).is_none_or(|status|status.available), supports_read_only_open: capabilities.supports_read_only_open, permission_modes: modes, models: models.into_values().collect(), thinking_levels: levels }
-        }).collect::<Vec<_>>()
+            HarnessInfo { id: adapter.id().into(), display_name: adapter.display_name().into(), available, supports_read_only_open: capabilities.supports_read_only_open, permission_modes: modes, models: models.into_values().collect(), thinking_levels: levels }
+        })).await
     }
 }
+
+/// How long a linked computer's call waits for a harness whose models were never listed: well under its own twenty seconds.
+pub(crate) const MODELS_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 const OVERVIEW_REPLAY_ROWS: usize = 500;
 
@@ -651,7 +658,8 @@ fn relative_path(raw: &str, workspace: Option<&str>) -> String {
     if let Some(workspace) = workspace
         && let Ok(relative) = path.strip_prefix(workspace)
     {
-        return relative.to_string_lossy().into_owned();
+        let relative = relative.to_string_lossy();
+        return if cfg!(windows) { relative.replace('\\', "/") } else { relative.into_owned() };
     }
     path.file_name().map(|name|name.to_string_lossy().into_owned()).unwrap_or_else(||"external path".into())
 }
@@ -760,11 +768,7 @@ fn orchestration_link(error:awui_orchestrate::lifecycle::OrchestrationError)->Li
     LinkError::new(code,error.message)
 }
 
-fn computer_name() -> String {
-    let name = std::fs::read_to_string("/etc/hostname").ok().map(|name|name.trim().chars().take(128).filter(|c|!c.is_control()).collect::<String>()).filter(|name|!name.is_empty()).unwrap_or_else(||"This computer".into());
-    let mut chars = name.chars();
-    chars.next().map(|first|first.to_uppercase().collect::<String>()+chars.as_str()).unwrap_or_else(||"This computer".into())
-}
+fn computer_name() -> String { awui_core::platform::computer_name().unwrap_or_else(|| "This computer".into()) }
 
 fn string_list(value: Option<&Value>) -> Vec<String> {
     value.and_then(Value::as_array).into_iter().flatten().filter_map(|item|item.as_str().or_else(||item.get("id").and_then(Value::as_str))).filter(|id|!id.is_empty()).map(str::to_string).collect()
@@ -842,7 +846,13 @@ impl LocalHost for LocalComputerHost {
             }
             if let Some((text,images))=record { chat.send_with_images(&text,images); }
             else if let Some(prompt)=request.prompt.as_deref() {chat.send_mode(prompt,"normal").await.map_err(command_error_short)?;}
-            let attached=self.attach_stream(SessionAttachRequest{session_id:chat.session_id().ok_or_else(||refusal(ErrorCode::Conflict,"The harness has not assigned a session yet"))?,after_seq:None,stream:None}).await?;
+            let Some(session)=chat.session_ready(SESSION_WAIT).await else {
+                // Nobody could ever name this chat, so it must not stay open here unseen.
+                chat.dispose("The harness started no session");
+                self.state.chats().remove(&chat.chat_id);
+                return Err(refusal(ErrorCode::InternalError,format!("{} could not start a session on this computer",adapter.display_name())));
+            };
+            let attached=self.attach_stream(SessionAttachRequest{session_id:session,after_seq:None,stream:None}).await?;
             if let (Some(source), Some(continuation), Some((wire, _)))=(self.caller.as_deref(), request.continuation_id.as_deref(), seed.as_ref()) {
                 // The target's new chat reads the source chat's full turns over the link with handoff_read.
                 let prefix=format!("{}:",adapter.id());
@@ -985,7 +995,7 @@ impl LocalHost for LocalComputerHost {
     fn term_list(&self) -> HostFuture<'_,TermListResponse> { Box::pin(async move{self.term_list_call().await}) }
 
     fn catalog_get(&self)->HostFuture<'_,CatalogGetResponse>{
-        Box::pin(async move{self.require(Capability::Discover)?;Ok(CatalogGetResponse{harnesses:self.harnesses(),roles:self.roles(),folders:self.folders().into_iter().map(workspace_link).collect()})})
+        Box::pin(async move{self.require(Capability::Discover)?;Ok(CatalogGetResponse{harnesses:self.harnesses().await,roles:self.roles(),folders:self.folders().into_iter().map(workspace_link).collect()})})
     }
     fn continuation(&self,request:ContinuationRequest)->HostFuture<'_,ContinuationResponse>{
         Box::pin(async move{
@@ -1002,12 +1012,12 @@ impl LocalHost for LocalComputerHost {
             self.require(Capability::TaskRun)?;
             if request.remote_urls.len()>MAX_PROJECT_REMOTE_URLS || request.remote_urls.iter().any(|url|url.len()>2048) || request.basename.is_empty() || request.basename.len()>256 {return Err(refusal(ErrorCode::InvalidParams,"Project remotes and basename exceed their bounds"));}
             let mut paths=Vec::new();
-            for root in self.grant.folders.iter().filter_map(|root|std::fs::canonicalize(root).ok()) {
+            for root in self.grant.folders.iter().filter_map(|root|awui_core::platform::real_path(root).ok()) {
                 paths.push(root.clone());
                 if let Ok(entries)=std::fs::read_dir(&root) {paths.extend(entries.filter_map(|entry|entry.ok()).filter(|entry|entry.file_type().is_ok_and(|kind|kind.is_dir()||kind.is_symlink())).map(|entry|entry.path()));}
             }
             let mut matches=Vec::new();
-            for candidate in paths.into_iter().filter_map(|path|std::fs::canonicalize(path).ok()) {
+            for candidate in paths.into_iter().filter_map(|path|awui_core::platform::real_path(path).ok()) {
                 if matches.contains(&candidate) || !self.known_root(&candidate) || self.grant.resolve_path(&candidate,&self.state.config().workspace_roots).is_err() {continue}
                 let mut remotes=Vec::new();
                 for remote in ["origin","upstream"] {
@@ -1081,7 +1091,7 @@ impl LocalHost for LocalComputerHost {
             }
             let folders = self.folders();
             let folders = folders.into_iter().map(workspace_link).collect();
-            Ok(LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into(),"tasks".into(),SEED_FEATURE.into(),SOURCE_FEATURE.into()], version: self.state.version().to_string(), name: self.name.as_ref().clone(), capabilities: self.grant.capabilities().to_vec(), folders, harnesses: self.harnesses(), roles: self.roles(), running, asking })
+            Ok(LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into(),"tasks".into(),SEED_FEATURE.into(),SOURCE_FEATURE.into()], version: self.state.version().to_string(), name: self.name.as_ref().clone(), capabilities: self.grant.capabilities().to_vec(), folders, harnesses: self.harnesses().await, roles: self.roles(), running, asking })
         })
     }
 

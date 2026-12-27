@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Stdio};
 use awui_core::process::OwnedChild;
 use std::sync::{Arc, Condvar, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,7 +46,7 @@ pub struct PiRpc {
 
 impl PiRpc {
     pub fn spawn(program: &str, args: &[String], cwd: &std::path::Path, env: &[(String, String)]) -> std::io::Result<(Arc<Self>, ChildStdout)> {
-        let mut command = Command::new(program);
+        let mut command = awui_core::process::command(program, env);
         command.args(args).current_dir(cwd).env_clear().envs(env.iter().cloned());
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = Arc::new(OwnedChild::spawn(command)?);
@@ -65,7 +65,7 @@ impl PiRpc {
     /// Put a new child behind the same handle, for a harness that refused its first start: the chat
     /// already holds this handle. A chat closed meanwhile keeps no child.
     pub(crate) fn respawn(&self, program: &str, args: &[String], cwd: &std::path::Path, env: &[(String, String)]) -> Result<ChildStdout, String> {
-        let mut command = Command::new(program);
+        let mut command = awui_core::process::command(program, env);
         command.args(args).current_dir(cwd).env_clear().envs(env.iter().cloned());
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = Arc::new(OwnedChild::spawn(command).map_err(|error| error.to_string())?);

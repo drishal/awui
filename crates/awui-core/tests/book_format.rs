@@ -449,7 +449,7 @@ fn the_log_is_camel_case_and_rooted_so_another_book_hides_old_changes() {
     assert!(entry.get("prevText").is_some(), "{entry}");
     assert!(entry.get("postHash").is_some(), "{entry}");
     assert!(entry.get("prev_text").is_none(), "{entry}");
-    assert_eq!(entry["root"], std::fs::canonicalize(&first.0).unwrap().to_string_lossy().as_ref());
+    assert_eq!(entry["root"], dunce::canonicalize(&first.0).unwrap().to_string_lossy().as_ref());
     let mut b = BookStore::with_today(&second.0, Some(log.clone()), fixed_today);
     assert!(b.list_changes().unwrap().is_empty());
     let error = b.undo(&change.id).unwrap_err();
@@ -485,7 +485,7 @@ fn the_shared_change_log_fixture_is_undone_by_rust() {
     let state = Temp::new("awui-shared-state");
     let log = state.0.join("book-changes.json");
     let fixture_log = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/book-changes/book-changes.json");
-    let root = std::fs::canonicalize(&book).unwrap().to_string_lossy().to_string();
+    let root = dunce::canonicalize(&book).unwrap().to_string_lossy().to_string();
     let raw = std::fs::read_to_string(&fixture_log).unwrap().replace("/awui-book-changes-fixture", &root.replace('\\', "\\\\"));
     std::fs::write(&log, raw).unwrap();
     let mut store = BookStore::with_today(&book, Some(log.clone()), fixed_today);

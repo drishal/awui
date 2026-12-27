@@ -40,7 +40,7 @@ pub async fn repo_of(cwd: &Path) -> Option<PathBuf> {
     let (top, _) = git(&["rev-parse".into(), "--show-toplevel".into()], cwd).await.ok()?;
     let top = top.trim();
     if top.is_empty() { return None; }
-    tokio::fs::canonicalize(top).await.ok()
+    crate::platform::real_path_async(top).await.ok()
 }
 
 /// One shared service: a repository's operations serialize on its shadow index, and its
@@ -280,7 +280,7 @@ mod tests {
         tokio::fs::write(repo.join("a.txt"), "one\n").await.unwrap();
         git_command(repo, &["add", "--all"]).await.expect("add");
         git_command(repo, &["commit", "-qm", "first"]).await.expect("commit");
-        let root = tokio::fs::canonicalize(repo).await.expect("realpath");
+        let root = crate::platform::real_path_async(repo).await.expect("realpath");
         (scratch, root)
     }
 

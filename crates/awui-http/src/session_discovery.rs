@@ -166,7 +166,7 @@ fn same_folder(left: &Path, right: &Path) -> bool {
     if left == right {
         return true;
     }
-    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+    match (awui_core::platform::real_path(left), awui_core::platform::real_path(right)) {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
     }
@@ -178,8 +178,8 @@ fn status_available(state: &AppState, id: &str) -> bool {
 
 /// The adapter a route may use: the harness must exist, and it must be available now. A
 /// harness that is installed but blocked is a 422 carrying the reason, as the reference says.
-fn available_adapter(state: &AppState, id: &str) -> Result<Arc<dyn Adapter>, Response> {
-    let Some(status) = state.harnesses().into_iter().find(|status| status.id == id) else {
+async fn available_adapter(state: &AppState, id: &str) -> Result<Arc<dyn Adapter>, Response> {
+    let Some(status) = state.harness_now(id).await else {
         return Err(error_response(
             StatusCode::NOT_FOUND,
             "unknown_harness",
@@ -833,7 +833,7 @@ pub async fn harness_sessions(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    let adapter = match available_adapter(&state, &id) {
+    let adapter = match available_adapter(&state, &id).await {
         Ok(adapter) => adapter,
         Err(response) => return response,
     };

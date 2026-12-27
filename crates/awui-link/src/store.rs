@@ -8,13 +8,15 @@ use std::{fs, io, path::{Path, PathBuf}};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{grants::Grant, protocol::LinkGrant};
+use crate::{grants::Grant, protocol::{Level, LinkGrant}};
 
 pub const MAX_COMPUTERS: usize = 64;
 const MAX_STORE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 128;
 const MAX_FOLDERS: usize = 64;
 const MAX_HARNESSES: usize = 64;
+/// 64 computers of 64 folders and 64 harnesses this long still fit in `MAX_STORE_BYTES`.
+const MAX_LEARNED_BYTES: usize = 240;
 
 /// The pin is separate from its grant because identity is permanent while owner approval can change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,9 +36,30 @@ pub struct ComputerRecord {
     pub paused: bool,
     #[serde(default)]
     pub addresses: Vec<String>,
-    /// What the other computer lets this server read there; absence preserves older L2 records.
+    /// What the other computer lets this one do there, as it last said; absence preserves older L2 records.
     #[serde(default)]
     pub outbound_grant: Option<Grant>,
+    /// The most this side's owner lets this computer do there, when that is less than the other computer allows.
+    #[serde(default)]
+    pub outbound_limit: Option<Level>,
+}
+
+impl ComputerRecord {
+    /// What this computer may do on the other one: what that one allows, held back to the owner's limit here.
+    /// Only a level is held back. Folders and harnesses are the other computer's to say, and it checks them itself.
+    pub fn outbound(&self) -> Option<Grant> {
+        let grant = self.outbound_grant.clone()?;
+        let Some(limit) = self.outbound_limit.filter(|limit| *limit < grant.level) else { return Some(grant) };
+        let defaults = Grant::new(limit);
+        let agents = limit >= Level::RunAgents;
+        Some(Grant {
+            level: limit,
+            ceiling: if agents { grant.ceiling } else { defaults.ceiling },
+            max_tasks: if agents { grant.max_tasks } else { defaults.max_tasks },
+            ask_first: defaults.ask_first,
+            ..grant
+        })
+    }
 }
 
 /// Values needed to create a pin; mutation methods never manufacture timestamps for their callers.
@@ -145,6 +168,7 @@ impl ComputerStore {
             paused: new.paused,
             addresses: new.addresses,
             outbound_grant: new.outbound_grant,
+            outbound_limit: None,
         };
         validate_record(&record)?;
         self.computers.push(record);
@@ -179,8 +203,20 @@ impl ComputerStore {
         self.change(id, |record| record.paused = paused)
     }
 
-    pub fn update(&mut self, id: &str, name: String, grant: Grant, paused: bool, outbound_grant: Option<Grant>) -> Result<&ComputerRecord, StoreError> {
-        self.change(id, |record| { record.name = name; record.grant = grant; record.paused = paused; record.outbound_grant = outbound_grant; })
+    pub fn update(&mut self, id: &str, name: String, grant: Grant, paused: bool, outbound_limit: Option<Level>) -> Result<&ComputerRecord, StoreError> {
+        self.change(id, |record| { record.name = name; record.grant = grant; record.paused = paused; record.outbound_limit = outbound_limit; })
+    }
+
+    /// Keep what the other computer says this one may do there; true when that is news. It is told on every
+    /// connect, so the file is written only for a change.
+    pub fn learn_outbound(&mut self, id: &str, mut grant: Grant) -> Result<bool, StoreError> {
+        // Another computer's words: bounded like this one's own, so a peer cannot grow the file past what loads.
+        grant.folders.retain(|folder| folder.as_os_str().len() <= MAX_LEARNED_BYTES);
+        grant.folders.truncate(MAX_FOLDERS);
+        grant.harnesses.retain(|harness| harness.len() <= MAX_LEARNED_BYTES);
+        grant.harnesses.truncate(MAX_HARNESSES);
+        if self.get(id).is_some_and(|record| record.outbound_grant.as_ref() == Some(&grant)) { return Ok(false); }
+        self.change(id, |record| record.outbound_grant = Some(grant)).map(|_| true)
     }
 
     /// The target stores what this peer may read here, and the reverse grant advertised by link.info.
@@ -289,9 +325,9 @@ fn create_private_dir(directory: &Path) -> io::Result<()> {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use io::Write;
     #[cfg(unix)]
     {
+        use io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         // Privacy comes from open(2), including with a permissive umask, not a later chmod.
         let mut options = fs::OpenOptions::new();

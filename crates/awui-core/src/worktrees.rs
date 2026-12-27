@@ -309,7 +309,7 @@ async fn save_meta(root: &Path, meta: &[WorktreeInfo]) -> std::io::Result<()> {
     // Project records are confined like state writes; a root symlink itself cannot make
     // this file a target outside the workspace the routes already revalidated.
     let control = root.join(".awui");
-    if let Ok(actual) = tokio::fs::canonicalize(&control).await {
+    if let Ok(actual) = crate::platform::real_path_async(&control).await {
         if !is_within(root, &actual) { return Err(std::io::Error::other("control area left the project")); }
     }
     crate::state::write_json(&meta_file(root), meta).await
@@ -343,13 +343,13 @@ async fn seed_worktree(root: &Path, dest: &Path, shared: &[String]) -> std::io::
     for entry in entries {
         if report.copied.len() + report.linked.len() >= MAX_INCLUDE_ENTRIES { skip(&mut report, entry.path, "too many entries"); continue; }
         if Path::new(&entry.path).is_absolute() || entry.path.split('/').any(|part| part == "..") { skip(&mut report, entry.path, "outside the project"); continue; }
-        let Ok(real) = tokio::fs::canonicalize(root.join(&entry.path)).await else { skip(&mut report, entry.path, "missing"); continue; };
+        let Ok(real) = crate::platform::real_path_async(root.join(&entry.path)).await else { skip(&mut report, entry.path, "missing"); continue; };
         if !is_within(root, &real) { skip(&mut report, entry.path, "outside the project"); continue; }
         let to = dest.join(&entry.path);
         if tokio::fs::symlink_metadata(&to).await.is_ok() { skip(&mut report, entry.path, "already exists"); continue; }
         let Some(parent) = to.parent() else { continue; };
         if ensure_inside_parent(dest, parent).await.is_err() { skip(&mut report, entry.path, "outside the new tree"); continue; }
-        let (Ok(real_dest), Ok(real_parent)) = (tokio::fs::canonicalize(dest).await, tokio::fs::canonicalize(parent).await) else { skip(&mut report, entry.path, "outside the new tree"); continue; };
+        let (Ok(real_dest), Ok(real_parent)) = (crate::platform::real_path_async(dest).await, crate::platform::real_path_async(parent).await) else { skip(&mut report, entry.path, "outside the new tree"); continue; };
         // A checked-out symlink at a parent must never turn seeding into an outside write.
         if !is_within(&real_dest, &real_parent) { skip(&mut report, entry.path, "outside the new tree"); continue; }
         let target = relative_path(dest, &real);
@@ -368,7 +368,7 @@ async fn seed_worktree(root: &Path, dest: &Path, shared: &[String]) -> std::io::
 /// create_dir_all first would follow a checked-out link into the outside folder.
 async fn ensure_inside_parent(root: &Path, parent: &Path) -> std::io::Result<()> {
     let Ok(relative) = parent.strip_prefix(root) else { return Err(std::io::Error::other("outside the new tree")); };
-    let root_real = tokio::fs::canonicalize(root).await?;
+    let root_real = crate::platform::real_path_async(root).await?;
     let mut current = root.to_path_buf();
     let mut missing = Vec::new();
     for part in relative.components() {
@@ -377,7 +377,7 @@ async fn ensure_inside_parent(root: &Path, parent: &Path) -> std::io::Result<()>
         if !missing.is_empty() { missing.push(name.to_os_string()); continue; }
         match tokio::fs::symlink_metadata(&current).await {
             Ok(meta) if meta.is_symlink() => {
-                let real = tokio::fs::canonicalize(&current).await?;
+                let real = crate::platform::real_path_async(&current).await?;
                 if !is_within(&root_real, &real) { return Err(std::io::Error::other("outside the new tree")); }
             }
             Ok(meta) if meta.is_dir() => {}
@@ -407,7 +407,7 @@ fn copy_entry<'a>(root: &'a Path, from: &'a Path, to: &'a Path, rel: &'a str, de
             let mut child = item.path();
             let child_rel = format!("{rel}/{name}");
             if item.file_type().await.is_ok_and(|kind| kind.is_symlink()) {
-                let Ok(real) = tokio::fs::canonicalize(&child).await else { skip(report, child_rel, "missing"); continue; };
+                let Ok(real) = crate::platform::real_path_async(&child).await else { skip(report, child_rel, "missing"); continue; };
                 if !is_within(root, &real) { skip(report, child_rel, "outside the project"); continue; }
                 child = real;
             }

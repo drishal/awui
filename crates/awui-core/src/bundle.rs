@@ -52,7 +52,10 @@ async fn run_at(cwd: &Path, args: &[String], index: Option<&Path>, timeout: Dura
 
 pub async fn repository_root(cwd: &Path) -> Result<PathBuf> {
     let root = run(cwd, &["rev-parse", "--show-toplevel"], Duration::from_secs(30)).await?;
-    (root.is_empty()).then(|| Error::new("this workspace is not a git work tree")).map_or_else(|| Ok(PathBuf::from(root)), Err)
+    if root.is_empty() { return Err(Error::new("this workspace is not a git work tree")); }
+    // git writes `C:/project` on Windows. A folder's id is a hash of its path as text, so it has to be spelled the
+    // way the rest of awui spells it or the other computer looks for a folder nobody has.
+    Ok(crate::platform::real_path_async(root).await?)
 }
 
 /// Record dirty and untracked files, respecting .gitignore, with no change to the user's own staging state.
@@ -65,7 +68,12 @@ pub async fn snapshot(cwd: &Path, scratch_parent: &Path) -> Result<Snapshot> {
     let tree = run_at(cwd, &strings(&["write-tree"]), Some(&index), Duration::from_secs(120)).await?;
     if !valid_hash(&tree, 40) { return Err(Error::new("git write-tree produced no tree")); }
     let id = handoff_id();
-    let commit = run(cwd, &["commit-tree", &tree, "-p", &head, "-m", &format!("awui handoff {id}")], Duration::from_secs(120)).await?;
+    let message = format!("awui handoff {id}");
+    // git refuses to commit where nobody has set a name and email (a fresh Windows install). This commit is awui's
+    // own and never lands on a branch, so there it is signed as awui; a person's own identity is used when set.
+    let named = run(cwd, &["var", "GIT_AUTHOR_IDENT"], Duration::from_secs(30)).await.is_ok() && run(cwd, &["var", "GIT_COMMITTER_IDENT"], Duration::from_secs(30)).await.is_ok();
+    let identity: &[&str] = if named { &[] } else { &["-c", "user.name=awui", "-c", "user.email=awui@localhost"] };
+    let commit = run(cwd, &[identity, &["commit-tree", &tree, "-p", &head, "-m", &message]].concat(), Duration::from_secs(120)).await?;
     if !valid_hash(&commit, 40) { return Err(Error::new("git commit-tree produced no commit")); }
     let reference = format!("refs/awui/handoff/{id}");
     run(cwd, &["update-ref", &reference, &commit], Duration::from_secs(30)).await?;
@@ -337,6 +345,17 @@ mod tests {
         assert_eq!(content(&repo, &["show", &format!("{}:new.txt", snapshot.reference)]).await, "untracked\n");
         assert_eq!(content(&repo, &["show", &format!("{}:base.txt", snapshot.reference)]).await, "edited\n");
         assert!(run(&repo, &["show", &format!("{}:ignored.bin", snapshot.reference)], Duration::from_secs(30)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_needs_no_git_identity_and_keeps_one_that_is_set() {
+        let dir = Temp::new("identity"); let repo = dir.0.join("repo"); make_repo(&repo).await;
+        let own = snapshot(&repo, &dir.0.join("state")).await.unwrap();
+        assert_eq!(git(&repo, &["show", "-s", "--format=%an <%ae>", &own.commit]).await, "awui tests <tests@awui>");
+        // An empty name is refused exactly as a missing one is, whatever the machine's own config says.
+        git(&repo, &["config", "user.name", ""]).await;
+        let nobody = snapshot(&repo, &dir.0.join("state")).await.unwrap();
+        assert_eq!(git(&repo, &["show", "-s", "--format=%an <%ae>", &nobody.commit]).await, "awui <awui@localhost>");
     }
 
     #[tokio::test]

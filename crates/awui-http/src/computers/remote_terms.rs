@@ -112,7 +112,7 @@ pub(crate) async fn create(state: &AppState, body: Value) -> Result<(String, i64
     // a computer whose grant to us does not include terminals.
     let record = service.local_record(&computer).ok_or_else(|| ComputerError::new(axum::http::StatusCode::NOT_FOUND, "computer_not_found", "No such linked computer").into_response())?;
     if record.paused { return Err(ComputerError::new(axum::http::StatusCode::CONFLICT, "computer_paused", "This linked computer is paused").into_response()); }
-    if !record.outbound_grant.as_ref().is_some_and(|grant| grant.allows(Capability::TermOpen)) {
+    if !record.outbound().is_some_and(|grant| grant.allows(Capability::TermOpen)) {
         return Err(ComputerError::new(axum::http::StatusCode::FORBIDDEN, "not_granted", "This linked computer has not granted terminals from here").into_response());
     }
     let opened = service.call::<_, TermOpenResponse>(&computer, LinkMethod::TermOpen, &TermOpenRequest { cwd: request.computer_cwd, cols: request.cols, rows: request.rows, client_request_id: request.client_request_id }).await.map_err(ComputerError::into_response)?;

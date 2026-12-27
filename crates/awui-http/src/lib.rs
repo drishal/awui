@@ -68,7 +68,10 @@ pub mod session_order;
 pub mod sessions_cache;
 pub mod side_chats;
 pub mod static_web;
+// Unix sweeps a shell's session by signals; Windows ends the shell's whole process tree instead.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub mod terminal;
+#[cfg(unix)]
 pub mod terminal_sweep;
 
 mod voice;

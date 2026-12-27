@@ -9,15 +9,92 @@ use std::time::{Duration, Instant};
 /// One pipe can't retain more than this without dropping later bytes.
 pub const MAX_OUTPUT: usize = 256 * 1024;
 
+/// The file a program name starts. A bare name goes to the system's own search everywhere but Windows, where that
+/// search finds only `.exe`: npm installs an agent as `<name>.cmd` beside a POSIX script of the same name, so the
+/// folders of `path` are read here, in order, for a native program and then for a batch file. std quotes a batch
+/// file's arguments itself, and refuses the ones `cmd` could not be given safely.
+pub fn program(name: &str, path: Option<&str>) -> std::path::PathBuf {
+    let given = std::path::PathBuf::from(name);
+    if !cfg!(windows) { return given; }
+    let runnable = |file: &Path| file.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ["exe", "com", "cmd", "bat"].iter().any(|known| ext.eq_ignore_ascii_case(known)));
+    if runnable(&given) && given.components().count() > 1 { return given; }
+    let named = |stem: &Path| {
+        if runnable(stem) && stem.is_file() { return Some(stem.to_path_buf()); }
+        ["exe", "com", "cmd", "bat"].iter().find_map(|ext| {
+            let mut file = stem.as_os_str().to_owned();
+            file.push(".");
+            file.push(ext);
+            Some(std::path::PathBuf::from(file)).filter(|file| file.is_file())
+        })
+    };
+    if given.components().count() > 1 { return named(&given).unwrap_or(given); }
+    let own = if path.is_none() { std::env::var("PATH").ok() } else { None };
+    let Some(path) = path.or(own.as_deref()) else { return given };
+    std::env::split_paths(path).filter(|dir| !dir.as_os_str().is_empty()).find_map(|dir| named(&dir.join(name))).unwrap_or(given)
+}
+
+/// A command for a program by name, found on the `PATH` it will itself be given, with no console window of its own:
+/// a server started without one would otherwise flash a window for every child on Windows.
+pub fn command(name: &str, env: &[(String, String)]) -> Command {
+    let path = env.iter().rev().find(|(key, _)| key.eq_ignore_ascii_case("PATH")).map(|(_, value)| value.as_str());
+    let mut command = Command::new(program(name, path));
+    hide_window(&mut command);
+    command
+}
+
+/// One line of a person's own, run by the host's shell: `/bin/sh`, or `cmd` on Windows.
+pub fn shell_line(line: &str) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut command = command(&std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_string()), &[]);
+        // `/s` strips just the outer quotes, so cmd reads the line exactly as it was written.
+        command.args(["/d", "/s", "/c"]).raw_arg(format!("\"{line}\""));
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg(line);
+        command
+    }
+}
+
+/// A line written for one of the shells an answer's code block names. Windows has none of them: `bash` runs under
+/// PowerShell and the rest under `cmd`, as the reference server does.
+pub fn fence_shell(shell: &str, line: &str) -> Command {
+    if cfg!(windows) {
+        if shell != "bash" { return shell_line(line); }
+        let mut command = command("powershell.exe", &[]);
+        command.args(["-NoProfile", "-Command", line]);
+        return command;
+    }
+    let mut command = Command::new(shell);
+    command.arg("-c").arg(line);
+    command
+}
+
+/// Start a console program without opening a console window for it (Windows only).
+pub fn hide_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 /// A raw child output, with the same 256 KiB cap per stream on success and failure.
 pub fn bounded(program: &Path, args: &[String], timeout: Duration) -> Result<Output, String> {
-    bounded_with_environment(program, args, timeout, std::env::vars())
+    bounded_with_environment(program, args, timeout, crate::platform::environment())
 }
 
 /// The same deadline and stream caps, with the adapter's saved variables applied over its
 /// inherited working environment. No harness account file is read or written by this helper.
 pub fn bounded_with_environment(program: &Path, args: &[String], timeout: Duration, environment: impl IntoIterator<Item = (String, String)>) -> Result<Output, String> {
-    let mut command = Command::new(program);
+    let environment: Vec<(String, String)> = environment.into_iter().collect();
+    let mut command = self::command(&program.to_string_lossy(), &environment);
     command.args(args).env_clear().envs(environment).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)] {
         use std::os::unix::process::CommandExt;
@@ -73,7 +150,7 @@ fn kill_descendants(pid: u32) {
 }
 #[cfg(not(unix))]
 fn kill_descendants(pid: u32) {
-    let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
+    let _ = command("taskkill", &[]).args(["/PID", &pid.to_string(), "/T", "/F"]).status();
 }
 
 /// Ask an interactive recorder to flush its stream; its owner still enforces the stop deadline.
@@ -137,10 +214,81 @@ pub struct OwnedChild {
     group: std::sync::atomic::AtomicI32,
     /// The leader was seen gone and its group was told to follow.
     exited: std::sync::atomic::AtomicBool,
+    /// Windows has no process groups: a job holds the child and everything it starts, and ending it ends them all.
+    #[cfg(windows)]
+    job: Option<job::Job>,
+}
+
+/// Whether `pid` is running, and when it started in hundredths of a second since 1970 (None where Windows will not
+/// say, as for another user's process). None for a pid nothing runs under.
+#[cfg(windows)]
+pub fn running_since(pid: u32) -> Option<Option<f64>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, FILETIME, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: plain calls on a handle this function owns, and out-pointers to its own locals.
+    unsafe {
+        let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if raw.is_null() {
+            return (std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)).then_some(None);
+        }
+        let process = OwnedHandle::from_raw_handle(raw as _);
+        let mut code = 0;
+        // A process that ended stays openable while anyone holds a handle to it.
+        if GetExitCodeProcess(process.as_raw_handle() as _, &mut code) != 0 && code != STILL_ACTIVE as u32 { return None; }
+        let [mut born, mut ended, mut kernel, mut user]: [FILETIME; 4] = std::mem::zeroed();
+        if GetProcessTimes(process.as_raw_handle() as _, &mut born, &mut ended, &mut kernel, &mut user) == 0 { return Some(None); }
+        let ticks = (u64::from(born.dwHighDateTime) << 32) | u64::from(born.dwLowDateTime);
+        // FILETIME counts 100 ns from 1601.
+        Some(Some((ticks.saturating_sub(116_444_736_000_000_000) / 100_000) as f64))
+    }
+}
+
+#[cfg(windows)]
+mod job {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::*;
+
+    #[derive(Debug)]
+    pub struct Job(OwnedHandle);
+
+    impl Job {
+        /// A job with `child` in it that ends with its last handle, so a server that crashes leaves no agent behind.
+        /// None when the system refuses one; the child is then ended through `taskkill`.
+        pub fn holding(child: &std::process::Child) -> Option<Self> {
+            // SAFETY: plain calls on handles this process owns; the limits struct is the one the class names.
+            unsafe {
+                let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if raw.is_null() { return None; }
+                let job = Self(OwnedHandle::from_raw_handle(raw as _));
+                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let size = std::mem::size_of_val(&limits) as u32;
+                if SetInformationJobObject(raw, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size) == 0 { return None; }
+                (AssignProcessToJobObject(raw, child.as_raw_handle() as _) != 0).then_some(job)
+            }
+        }
+
+        pub fn alive(&self) -> bool {
+            // SAFETY: the accounting struct is the one the class names.
+            unsafe {
+                let mut counts: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+                let size = std::mem::size_of_val(&counts) as u32;
+                QueryInformationJobObject(self.0.as_raw_handle() as _, JobObjectBasicAccountingInformation, (&raw mut counts).cast(), size, std::ptr::null_mut()) != 0
+                    && counts.ActiveProcesses > 0
+            }
+        }
+
+        pub fn end(&self) {
+            // SAFETY: ends only the processes in this job.
+            unsafe { TerminateJobObject(self.0.as_raw_handle() as _, 1); }
+        }
+    }
 }
 
 impl OwnedChild {
     /// Spawn `command` in a private process group on Unix, from the permanent spawner thread.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     pub fn spawn(mut command: std::process::Command) -> std::io::Result<Self> {
         #[cfg(unix)]
         {
@@ -152,7 +300,13 @@ impl OwnedChild {
         let group = i32::try_from(child.id()).unwrap_or(0);
         #[cfg(not(unix))]
         let group = 0;
-        Ok(Self { child: std::sync::Mutex::new(Some(child)), group: group.into(), exited: false.into() })
+        #[cfg(windows)]
+        let job = job::Job::holding(&child);
+        Ok(Self {
+            child: std::sync::Mutex::new(Some(child)), group: group.into(), exited: false.into(),
+            #[cfg(windows)]
+            job,
+        })
     }
 
     pub fn id(&self) -> Option<u32> {
@@ -196,6 +350,8 @@ impl OwnedChild {
                 std::thread::sleep(Duration::from_millis(20));
             }
             if self.group_alive() { self.signal_group(libc_kill()); }
+            #[cfg(windows)]
+            if self.job.is_none() && let Some(child) = held.as_ref() { kill_descendants(child.id()); }
             if let Some(mut child) = held.take() {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -212,8 +368,9 @@ impl OwnedChild {
             let group = self.group.load(Ordering::SeqCst);
             if group > 1 && group != current_pgid() { unsafe { libc::kill(-group, signal); } }
         }
-        #[cfg(not(unix))]
-        { let _ = signal; }
+        // Windows has no signal to ask with: closing stdin was the request, and only the kill ends the tree.
+        #[cfg(windows)]
+        if signal == libc_kill() && let Some(job) = &self.job { job.end(); }
     }
 
     fn group_alive(&self) -> bool {
@@ -222,8 +379,8 @@ impl OwnedChild {
             let group = self.group.load(Ordering::SeqCst);
             group > 1 && group != current_pgid() && unsafe { libc::kill(-group, 0) } == 0
         }
-        #[cfg(not(unix))]
-        false
+        #[cfg(windows)]
+        { self.job.as_ref().is_some_and(job::Job::alive) }
     }
 }
 

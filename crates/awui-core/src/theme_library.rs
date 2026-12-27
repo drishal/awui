@@ -2,6 +2,7 @@
 //! Parsing and contrast math stay in `theme`; this module owns file and error semantics.
 use std::path::{Path, PathBuf};
 use std::collections::{BTreeMap, HashSet};
+#[cfg(unix)]
 use std::io::Write;
 
 use serde_json::Value;

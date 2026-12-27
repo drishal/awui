@@ -499,7 +499,7 @@ fn rollout_cache() -> &'static crate::file_cache::VersionedCache<CachedRollout> 
 }
 
 fn cached_rollout(file: &Path, cwd: &Path) -> Option<std::sync::Arc<CachedRollout>> {
-    let tag = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().to_string();
+    let tag = awui_core::platform::real_path(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().to_string();
     crate::file_cache::cached(rollout_cache(), file, &tag, || {
         let (meta, items, _) = read_rollout(file, cwd)?;
         let weight = crate::file_cache::Weight::of_items(&items, 0);
@@ -533,8 +533,8 @@ pub fn read_rollout(file: &Path, cwd: &Path) -> Option<(RolloutMeta, Vec<Value>,
     let lines = parse_rollout(&source);
     let meta = rollout_meta(&lines)?;
     if let Some(owner) = &meta.cwd {
-        let current = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-        let owner = std::fs::canonicalize(owner).unwrap_or_else(|_| owner.clone());
+        let current = awui_core::platform::real_path(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let owner = awui_core::platform::real_path(owner).unwrap_or_else(|_| owner.clone());
         if owner != current { return None; }
     }
     let items = items_to_chat_items(&rollout_items(&lines));

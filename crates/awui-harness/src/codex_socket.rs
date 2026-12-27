@@ -24,7 +24,6 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use tokio::net::UnixStream;
 use tokio::sync::{mpsc, Notify};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -300,7 +299,7 @@ async fn run_actor(
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     let handshake = tokio::time::timeout(CONNECT_TIMEOUT, async {
-        let socket = UnixStream::connect(&path).await.map_err(|error| match error.kind() {
+        let socket = open_socket(&path).await.map_err(|error| match error.kind() {
             std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => NO_LISTENER.to_string(),
             _ => format!("the daemon socket did not connect: {error}"),
         })?;
@@ -411,10 +410,21 @@ async fn run_actor(
     Ok(())
 }
 
+#[cfg(unix)]
+async fn open_socket(path: &Path) -> std::io::Result<tokio::net::UnixStream> { tokio::net::UnixStream::connect(path).await }
+
+/// Codex's daemon listens only on a Unix socket, so elsewhere there is none to reach and every chat speaks stdio.
+#[cfg(not(unix))]
+async fn open_socket(_path: &Path) -> std::io::Result<tokio::io::DuplexStream> { Err(std::io::ErrorKind::Unsupported.into()) }
+
 /// The control socket a Codex home advertises, if it exists and is a socket:
 /// `<home>/app-server-control/app-server-control.sock`. The daemon commonly writes that name
 /// as a symlink into its private temp root, so the metadata is read through the link; a
 /// regular file there (or a dangling link) is not a daemon, and the stdio path stays.
+#[cfg(not(unix))]
+pub(crate) fn control_socket(_home: &Path) -> Option<PathBuf> { None }
+
+#[cfg(unix)]
 pub(crate) fn control_socket(home: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::FileTypeExt;
     let path = home.join("app-server-control").join("app-server-control.sock");
@@ -442,11 +452,11 @@ pub fn attach(home: &Path) -> Result<Option<(Arc<SocketClient>, mpsc::UnboundedR
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
-    use tokio::net::UnixListener;
+    use tokio::net::{UnixListener, UnixStream};
     use tokio_tungstenite::{accept_async, WebSocketStream};
 
     fn bind(scratch: &crate::testing::Scratch, home: bool) -> (PathBuf, UnixListener) {
