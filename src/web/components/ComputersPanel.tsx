@@ -329,7 +329,7 @@ export function ComputersPanel({ current }: { current: SectionIdOf }) {
                   <button type="button" className="btn btn-small" aria-label={`Pause ${computer.name}`} disabled={!enabled} onClick={() => togglePause(computer)}>
                     {computer.paused ? "Resume" : "Pause"}
                   </button>
-                  <ConfirmButton label={`Unlink ${computer.name}`} confirmLabel="Unlink?" danger disabled={!enabled} onConfirm={() => unlink(computer)}>
+                  <ConfirmButton label={`Unlink ${computer.name}`} confirmLabel="Unlink?" className="btn btn-small" iconOnly danger disabled={!enabled} onConfirm={() => unlink(computer)}>
                     Unlink
                   </ConfirmButton>
                   <button type="button" className="btn btn-small btn-ghost" aria-expanded={advanced.has(computer.id)} aria-controls={`computers-advanced-${computer.id}`} onClick={() => toggleAdvanced(computer.id)}>
@@ -360,7 +360,7 @@ export function ComputersPanel({ current }: { current: SectionIdOf }) {
                           ))}
                         </div>
                       ) : (
-                        <p className="form-empty">{computer.grant.level === "not_allowed" ? "Nothing: this level has no folders." : "No folders granted: every workspace root is reachable."}</p>
+                        <p className="form-empty">{computer.grant.level === "not_allowed" ? "Nothing: this level has no folders." : "No folders: add one to let it in."}</p>
                       )}
                       <div className="computers-add">
                         <input className="input" aria-label={`Folder path to grant ${computer.name}`} placeholder="/path/inside/a/workspace/root" value={folderText} onChange={(e) => setFolderText(e.target.value)} />

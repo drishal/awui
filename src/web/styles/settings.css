@@ -1225,6 +1225,11 @@
     padding: 10px 8px 14px;
   }
 
+  /* Alone on the bar (a section with nothing to save) the version needs no extra room, so it keeps the pane's edge. */
+  .settings-bar:not(:has(.btn)) {
+    padding-inline: 18px;
+  }
+
   .settings-bar-row {
     /* Below about 385 px the four no longer fit even tightened; the row then breaks between whole items, and
        everything past the version keeps to the right edge instead of starting a line under the version. */
