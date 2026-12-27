@@ -24,9 +24,9 @@ fn frame(rt: &mut Runtime<State>, count: usize) {
     }
 }
 
-/// The tween runs on wall time; settle it at its target width for a deterministic test (`poll` clears it).
+/// Wait out the sidebar's 180 ms layout animation and its completion commit.
 fn age_sidebar_anim(rt: &mut Runtime<State>) {
-    rt.update(|s, _| s.sidebar_anim = None);
+    for _ in 0..36 { rt.frame(1.0 / 60.0); }
     frame(rt, 2);
 }
 
@@ -111,6 +111,111 @@ fn narrow_reopen_survives_the_auto_range_and_refolds_on_reentry() {
     assert!(has_key(&rt, "header-expand-sidebar"));
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("header-expand-sidebar") && e.focused), "focus returns to the header's expand button");
     assert!(rt.state.prefs.flag("sidebarCollapsed"), "a manual hide is saved");
+}
+
+#[test]
+fn sidebar_toggle_animates_in_layout_and_keeps_the_chat_aligned() {
+    let mut rt = runtime(sidebar_state(prefs::Prefs::memory()), 1280.0, 800.0);
+    frame(&mut rt, 3);
+    assert_eq!(rect(&rt, "sidebar-frame").map(|r| r[2]), Some(292.0));
+    assert_eq!(rect(&rt, "centre").map(|r| r[0]), Some(292.0));
+
+    rt.click_by_role("button", "Collapse sidebar");
+    rt.frame(1.0 / 60.0);
+    let mut widths = vec![rect(&rt, "sidebar-frame").expect("sidebar frame persists")[2]];
+    let mut worst_gap = 0.0f32;
+    for _ in 0..7 {
+        rt.frame(1.0 / 60.0);
+        let frame = rect(&rt, "sidebar-frame").expect("sidebar frame persists");
+        let centre = rect(&rt, "centre").expect("centre persists");
+        widths.push(frame[2]);
+        worst_gap = worst_gap.max((centre[0] - (frame[0] + frame[2])).abs());
+    }
+    assert!(widths.windows(2).any(|w| w[1] < w[0] - 1.0), "the column shrinks across frames: {widths:?}");
+    assert!(widths.iter().all(|w| *w > 44.0 && *w <= 292.0), "mid-flight widths stay in range: {widths:?}");
+    assert!(worst_gap <= 1.0, "the chat stays beside the animating column: worst gap {worst_gap} px");
+    age_sidebar_anim(&mut rt);
+    assert_eq!(rect(&rt, "sidebar-frame").map(|r| r[2]), Some(44.0));
+    assert!(has_key(&rt, "sidebar-rail"), "the rail takes over once the column settles");
+    assert!(!has_key(&rt, "sidebar-resizer"));
+
+    rt.click_by_role("button", "Expand sidebar");
+    rt.frame(1.0 / 60.0);
+    let mut widths = vec![rect(&rt, "sidebar-frame").expect("sidebar frame persists")[2]];
+    let mut worst_gap = 0.0f32;
+    for _ in 0..7 {
+        rt.frame(1.0 / 60.0);
+        let frame = rect(&rt, "sidebar-frame").expect("sidebar frame persists");
+        let centre = rect(&rt, "centre").expect("centre persists");
+        widths.push(frame[2]);
+        worst_gap = worst_gap.max((centre[0] - (frame[0] + frame[2])).abs());
+    }
+    assert!(widths.windows(2).any(|w| w[1] > w[0] + 1.0), "the column grows across frames: {widths:?}");
+    assert!(widths.iter().all(|w| *w >= 44.0 && *w < 292.0), "mid-flight widths stay in range: {widths:?}");
+    assert!(worst_gap <= 1.0, "the chat stays beside the animating column: worst gap {worst_gap} px");
+    age_sidebar_anim(&mut rt);
+    assert_eq!(rect(&rt, "sidebar-frame").map(|r| r[2]), Some(292.0));
+    assert!(has_key(&rt, "sidebar-resizer"));
+    assert!(!has_key(&rt, "sidebar-rail"));
+}
+
+#[test]
+fn ctrl_b_toggles_the_sidebar_and_redraws_through_the_animation() {
+    let mut rt = runtime(sidebar_state(prefs::Prefs::memory()), 1280.0, 800.0);
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::on_key);
+    frame(&mut rt, 3);
+    let ctrl_b = || KeyEvent { key: Key::Command('b'), mods: Mods { ctrl: true, cmd: true, ..Mods::default() } };
+
+    rt.key(ctrl_b());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.sidebar_collapsed, "Ctrl+B collapses");
+    let mut widths = vec![rect(&rt, "sidebar-frame").expect("sidebar frame persists")[2]];
+    for _ in 0..7 {
+        rt.frame(1.0 / 60.0);
+        widths.push(rect(&rt, "sidebar-frame").expect("sidebar frame persists")[2]);
+    }
+    assert!(widths.windows(2).any(|w| w[1] < w[0] - 1.0), "Ctrl+B animates instead of freezing: {widths:?}");
+    assert!(widths.last().is_some_and(|w| *w > 44.0 && *w < 292.0), "mid-flight after 8 frames: {widths:?}");
+    age_sidebar_anim(&mut rt);
+    assert_eq!(rect(&rt, "sidebar-frame").map(|r| r[2]), Some(44.0));
+    assert!(has_key(&rt, "sidebar-rail"));
+
+    rt.key(ctrl_b());
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.sidebar_collapsed, "Ctrl+B expands");
+    let mut widths = vec![rect(&rt, "sidebar-frame").expect("sidebar frame persists")[2]];
+    for _ in 0..7 {
+        rt.frame(1.0 / 60.0);
+        widths.push(rect(&rt, "sidebar-frame").expect("sidebar frame persists")[2]);
+    }
+    assert!(widths.windows(2).any(|w| w[1] > w[0] + 1.0), "Ctrl+B expands across frames: {widths:?}");
+    age_sidebar_anim(&mut rt);
+    assert_eq!(rect(&rt, "sidebar-frame").map(|r| r[2]), Some(292.0));
+    assert!(has_key(&rt, "sidebar-resizer"));
+}
+
+#[test]
+fn reduced_motion_lands_the_sidebar_toggle_at_once() {
+    for (label, app_reduced, system_reduced) in [("app", true, false), ("system", false, true)] {
+        let mut s = sidebar_state(prefs::Prefs::memory());
+        s.reduced = app_reduced;
+        let mut rt = runtime(s, 1280.0, 800.0);
+        if system_reduced { rt.set_system_reduced_motion(true); }
+        frame(&mut rt, 3);
+
+        rt.click_by_role("button", "Collapse sidebar");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rect(&rt, "sidebar-frame").map(|r| r[2]), Some(44.0), "{label}: collapse lands at once");
+        assert!(has_key(&rt, "sidebar-rail"), "{label}: the rail shows at once");
+        assert!(!has_key(&rt, "sidebar-resizer"), "{label}: no drag handle at rail width");
+
+        rt.click_by_role("button", "Expand sidebar");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rect(&rt, "sidebar-frame").map(|r| r[2]), Some(292.0), "{label}: expand lands at once");
+        assert!(has_key(&rt, "sidebar-resizer"), "{label}: the full sidebar shows at once");
+        assert!(!has_key(&rt, "sidebar-rail"), "{label}: the rail is gone");
+    }
 }
 
 #[test]

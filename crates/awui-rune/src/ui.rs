@@ -89,13 +89,13 @@ pub(crate) fn sidebar_shown(s: &State) -> bool {
 /// Apply web `collapseSidebar` semantics and animate only that transition. Code-driven scene seeds use `sidebar_pref`.
 pub(crate) fn choose_sidebar(s: &mut State, collapsed: bool, narrow_reopen: bool, tx: &mut rune::Tx) {
     let window_w = window_width();
-    let from = sidebar_width_now(s, window_w);
+    let before = sidebar_target(s, sidebar_shown_at(s, window_w), window_w);
     s.sidebar_pref = None;
     s.sidebar_collapsed = collapsed;
     s.opened_while_narrow = narrow_reopen;
     if collapsed { s.prefs.set_flag("sidebarCollapsed", true); } else { s.prefs.remove("sidebarCollapsed"); }
-    let to = sidebar_target(s, sidebar_shown_at(s, window_w), window_w);
-    s.sidebar_anim = if (from - to).abs() > 0.5 { Some((from, to, millis_now())) } else { None };
+    let after = sidebar_target(s, sidebar_shown_at(s, window_w), window_w);
+    s.sidebar_animating = window_w >= NARROW_W && !s.reduced_motion() && (before - after).abs() > 0.5;
     let (_, rail) = awui_view::sidebar_layout::responsive_sidebar_widths(window_w as f64);
     let focus = if collapsed {
         if rail { Some("rail-expand") } else if window_w >= NARROW_W { Some("header-expand-sidebar") } else { None }
@@ -112,7 +112,7 @@ pub(crate) fn sync_sidebar_window(s: &mut State, window_w: f32) {
     s.sidebar_auto_range = Some(narrow);
     s.opened_while_narrow = false;
     // An automatic media change never rewrites the deliberate saved hide preference.
-    s.sidebar_anim = None;
+    s.sidebar_animating = false;
 }
 
 /// The header keeps one expand button when the folded sidebar has no rail.
@@ -148,21 +148,17 @@ pub(crate) fn sidebar_target(s: &State, shown: bool, window_w: f32) -> f32 {
     if shown { crate::sidebar_ui::sidebar_width(s, window_w) } else if window_w >= RAIL_MIN_W { RAIL_W } else { 0.0 }
 }
 
-/// The sidebar column's presented width: the tween's eased value while one runs (the web's
-/// `.app.is-toggling`: `grid-template-columns 0.18s ease`, CSS's own `ease` and not `--ease-out`), else its rest
-/// width. Pure over the stored tween, so the view stays a function of state and the clock.
-pub(crate) fn sidebar_width_now(s: &State, window_w: f32) -> f32 {
-    sidebar_width_at(s, window_w, millis_now())
-}
+/// The one completion token on the sidebar's layout width animation.
+pub(crate) const SIDEBAR_ANIM_TOKEN: u64 = 1;
 
-/// Sample the millisecond tween at one requested time, including before the process's clock epoch.
-pub(crate) fn sidebar_width_at(s: &State, window_w: f32, now: u64) -> f32 {
-    if let Some((from, to, at)) = s.sidebar_anim {
-        let elapsed = if now >= at.saturating_add(180) { 180.0 } else { now.saturating_sub(at) as f32 };
-        let p = (elapsed / 180.0).clamp(0.0, 1.0);
-        return from + (to - from) * rune::Easing::EASE.eval(p);
+/// The sidebar toggle's layout animation: the web's 180 ms grid transition on CSS's own `ease`,
+/// or an instant landing for a drag, resize, breakpoint crossing, or reduced motion.
+pub(crate) fn sidebar_motion(animate: bool) -> rune::Anim {
+    if animate {
+        rune::AnimExt::completion(rune::Curve::tween(0.18, rune::Easing::EASE), SIDEBAR_ANIM_TOKEN)
+    } else {
+        rune::Anim::INSTANT
     }
-    sidebar_target(s, sidebar_shown_at(s, window_w), window_w)
 }
 
 /// The window when no server could be reached and the demo was not asked for: the reason and
@@ -248,17 +244,34 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let shown = sidebar_shown_at(s, window_w);
     let mut body = row().key("body").w_full().h_full().fill(t.bg);
     if !narrow {
-        // The column's width tweens on toggle (the web's grid transition): the sidebar stays
-        // mounted at the presented width, so its text renders every frame instead of the whole
-        // column popping in after a remeasure. The rail takes the column once the tween settles
-        // at 44 px. (No wrapper around it: a clipped layer here somehow paced rows in the
-        // transcript — the sidebar sizes itself to the slot width, so nothing overflows.)
-        let w = sidebar_width_now(s, window_w);
-        if w > RAIL_W {
-            body = body.child(crate::sidebar_ui::sidebar_with_resizer(s, w));
-            body = body.child(crate::sidebar_ui::sidebar_resizer_at(s, w));
+        // The column's width animates in layout on toggle (the web's 180 ms grid transition): the
+        // persistent frame stays mounted so the full sidebar renders through the tween while the
+        // chat reflows beside it, and the rail takes over once the animation settles at 44 px.
+        let target = sidebar_target(s, shown, window_w);
+        let animating = s.sidebar_animating;
+        let full = crate::sidebar_ui::sidebar_width(s, window_w);
+        let content = if shown || animating {
+            crate::sidebar_ui::sidebar_at(s, full)
         } else if window_w >= RAIL_MIN_W {
-            body = body.child(rail(s, &mut layer));
+            rail(s, &mut layer)
+        } else {
+            el()
+        };
+        body = body.child(
+            row()
+                .key("sidebar-frame")
+                .frame_motion(rune::Anim::INSTANT)
+                .h_full()
+                .fill(t.surface)
+                .clip_x()
+                .animated_width(target, sidebar_motion(animating))
+                .on_anim_complete(|s: &mut State, _token, finished, _tx: &mut rune::Tx| {
+                    if finished { s.sidebar_animating = false; }
+                })
+                .child(content),
+        );
+        if shown && !animating {
+            body = body.child(crate::sidebar_ui::sidebar_resizer_at(s, full));
         }
     }
     let chat = centre(s, &mut layer);
@@ -826,8 +839,12 @@ pub(crate) fn pill(key: impl rune::IntoMemoKey, label: &str, value: &str, chevro
 fn centre(s: &State, layer: &mut Vec<El>) -> El {
     // A room view is never the start screen, even with no chat session open.
     let starting = s.session.is_none() && s.opening.is_none() && s.messages.is_empty() && s.turns.is_empty() && !s.room_ui.view;
-    let mut column = col().key("centre").grow(1.0).h_full().min_w(0.0).items_center()
-        .on_layout_tx(|s: &mut State, [_, _, width, _], _tx| crate::code_ui::record_main_width(s, width));
+    let mut column = col().key("centre").grow(1.0).h_full().min_w(0.0).items_center();
+    // A sidebar toggle moves the chat on layout animation frames; an instant frame keeps the chat
+    // beside the column instead of a second Rune spring trailing it by up to a column's width.
+    if s.sidebar_animating { column = column.frame_motion(rune::Anim::INSTANT); }
+    let mut column = column
+        .on_layout_tx(|s: &mut State, [_, _, width, _], tx| { tx.live_only(); crate::code_ui::record_main_width(s, width); });
     // The web always shows one first tab on desktop. There is no blank toolbar above a start,
     // even before the first draft or live chat opens.
     let tabbed = !starting || !s.tabs.is_empty();

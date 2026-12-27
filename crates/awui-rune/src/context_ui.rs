@@ -414,7 +414,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .child(col().key("context-pad").w_full().padding(12.0).child(cards)
             // CSS has each bordered group inside its 1px rim; Rune reports its rim plus that same intrinsic group.
             // Eight net pixels compensates the panel/body model, not the visible cards or typography.
-            .on_layout_tx(|s: &mut State, [_, _, _, height], _tx| { s.ctx_content_h = height; }));
+            .on_layout_tx(|s: &mut State, [_, _, _, height], tx| { s.ctx_content_h = height; if s.sidebar_animating { tx.live_only(); } }));
     // Measure the stack intrinsically, then cap only its scroll body. The outer face follows the clamped result.
     let chrome = HEAD_H + jump_row_height(s, &chapters) + if sheet { 12.0 } else { 0.0 } + 2.0;
     let available = rune::memo::layout_with("context-dock-slot", |r| r[3]).unwrap_or_else(|| rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0));
