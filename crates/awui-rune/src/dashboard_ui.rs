@@ -739,7 +739,7 @@ pub fn sample(s: &mut State) {
         workspace_id: workspace.into(),
         ..Default::default()
     };
-    s.sessions = SessionsOverview {
+    *s.sessions = SessionsOverview {
         workspaces: vec![ws("ws1", "awui"), ws("ws2", "dotfiles")],
         sessions: vec![
             ProjectSession {

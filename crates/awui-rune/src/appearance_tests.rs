@@ -214,7 +214,7 @@ fn sidecompact_and_tool_style_change_actual_geometry_and_transcript_structure() 
     let mut s = State::new();
     s.appearance = appearance_state::Appearance { theme: Some(awui_client::ThemeChoice::Light), text_scale: 0.92, sidebar_style: Some(awui_client::SidebarStyle::Compact), tool_style: Some(awui_client::ToolStyle::Zen), density: Some(awui_client::Density::Compact), show_status_bar: true, ..Default::default() };
     s.sidebar_pref = Some(true);
-    s.sessions = crate::inbox::demo_overview(&crate::feed::inbox(12), crate::wall_ms());
+    *s.sessions = crate::inbox::demo_overview(&crate::feed::inbox(12), crate::wall_ms());
     s.inbox = crate::inbox::inbox(&s.sessions, crate::wall_ms());
     s.rows = s.inbox.rows.clone();
     s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));

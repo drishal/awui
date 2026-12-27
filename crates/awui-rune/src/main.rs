@@ -22,6 +22,7 @@ mod composer_send;
 mod voice_capture;
 mod voice_playback;
 mod voice_ui;
+mod watched;
 mod running_send_menu;
 mod composer_pulse;
 mod sliding_indicator;
@@ -759,7 +760,8 @@ struct State {
     compare: compare_ui::CompareState,
     compare_rx: Option<std::sync::mpsc::Receiver<compare_ui::Reply>>,
     side: side_ui::SideState,
-    sessions: awui_view::session_groups::SessionsOverview,
+    /// Watched: the unified sidebar places its rows again only when the listing changed (`sidebar_unified::signatures`).
+    sessions: watched::Watched<awui_view::session_groups::SessionsOverview>,
     side_question: side_ui::Question,
     /// Retry/edit/copy state for the transcript's own prompt and answer actions.
     transcript: prompt_actions::TranscriptActions,
@@ -3169,7 +3171,7 @@ impl State {
     /// Take a fresh listing: rows and groups are redrawn, and the open chat, the tabs and the highlighted row are found
     /// again by id, so a list that reorders under the pointer never moves what is open.
     fn apply_listing(&mut self, overview: &awui_view::session_groups::SessionsOverview) {
-        self.sessions = overview.clone();
+        *self.sessions = overview.clone();
         let shown = if unified_sidebar::enabled(self) { overview.clone() } else { session_nav::filtered(self) };
         let listed = inbox::inbox(&shown, wall_ms());
         let mut rows = listed.rows.clone();
@@ -5199,7 +5201,7 @@ fn scene_base16_theme(s: &mut State) {
 /// the link the banner reads.
 fn scene_remote(s: &mut State, online: bool, reconnecting: bool, read_only: bool) {
     s.load_fixture("showcase");
-    s.sessions = inbox::demo_overview(&crate::feed::inbox(30), wall_ms());
+    *s.sessions = inbox::demo_overview(&crate::feed::inbox(30), wall_ms());
     s.inbox = inbox::inbox(&s.sessions, wall_ms());
     s.rows = s.inbox.rows.clone();
     s.sidebar_pref = Some(true);
@@ -6111,7 +6113,7 @@ fn scene_classic_harness(s: &mut State) {
     s.start.harnesses = s.harnesses.clone();
     s.nav.quick = Some(awui_view::sidebar_filter::QuickFilter::Needs);
     s.nav.harness_menu = true;
-    s.sessions = inbox::demo_overview(&crate::feed::inbox(8), wall_ms());
+    *s.sessions = inbox::demo_overview(&crate::feed::inbox(8), wall_ms());
     for session in &mut s.sessions.sessions { session.harness_id = "fake-b".into(); session.inbox = Some(true); }
     s.apply_listing(&s.sessions.clone());
 }
@@ -6230,7 +6232,7 @@ fn first_drawn_row(s: &State) -> usize {
 
 fn scene_session_nav(s: &mut State, scene: &str) {
     s.load_fixture("showcase");
-    s.sessions = inbox::demo_overview(&crate::feed::inbox(300), wall_ms());
+    *s.sessions = inbox::demo_overview(&crate::feed::inbox(300), wall_ms());
     s.apply_listing(&s.sessions.clone());
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
@@ -7888,7 +7890,7 @@ fn main() {
             ("layout-rail", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 s.prefs = prefs::Prefs::memory();
-                s.sessions = inbox::demo_overview(&crate::feed::inbox(12), wall_ms());
+                *s.sessions = inbox::demo_overview(&crate::feed::inbox(12), wall_ms());
                 s.inbox = inbox::inbox(&s.sessions, wall_ms());
                 s.rows = s.inbox.rows.clone();
                 s.sidebar_pref = None;
@@ -7901,7 +7903,7 @@ fn main() {
             ("layout-work", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 s.prefs = prefs::Prefs::memory();
-                s.sessions = inbox::demo_overview(&crate::feed::inbox(12), wall_ms());
+                *s.sessions = inbox::demo_overview(&crate::feed::inbox(12), wall_ms());
                 s.inbox = inbox::inbox(&s.sessions, wall_ms());
                 s.rows = s.inbox.rows.clone();
                 s.sidebar_pref = Some(true);
@@ -7911,7 +7913,7 @@ fn main() {
             ("layout-terminal", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 s.prefs = prefs::Prefs::memory();
-                s.sessions = inbox::demo_overview(&crate::feed::inbox(12), wall_ms());
+                *s.sessions = inbox::demo_overview(&crate::feed::inbox(12), wall_ms());
                 s.inbox = inbox::inbox(&s.sessions, wall_ms());
                 s.rows = s.inbox.rows.clone();
                 s.sidebar_pref = Some(true);
