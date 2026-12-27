@@ -31,7 +31,7 @@ mod tool;
 
 use answer::{answer, edit_summary, plan_card};
 use process::{process_card, run_rows};
-pub(crate) use process::{Stretch, stretches, way_to};
+pub(crate) use process::{Stretch, is_preamble, stretches, way_to};
 use prompt::prompt;
 
 #[allow(unused_imports)] // kept at its old `crate::chat_ui::*` path for callers
