@@ -403,7 +403,8 @@ impl OrchestrationService {
         let content = serde_json::to_vec(&document).map_err(|error| error.to_string())?;
         let directory = self.inner.catalogue.parent().ok_or_else(|| "catalogue has no folder".to_string())?;
         std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-        let tmp = self.inner.catalogue.with_extension(format!("json.{}.tmp", std::process::id()));
+        // Its own name per write: two chats opening at once would otherwise share one file, and the first rename takes it from the second.
+        let tmp = self.inner.catalogue.with_extension(format!("json.{}.{:x}.tmp", std::process::id(), rand::random::<u64>()));
         std::fs::write(&tmp, content).map_err(|error| error.to_string())?;
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())?; }
         std::fs::rename(tmp, &self.inner.catalogue).map_err(|error| error.to_string())
