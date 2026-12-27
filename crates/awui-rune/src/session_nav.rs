@@ -96,6 +96,8 @@ pub struct SessionNav {
     /// The place-input signature and hold state last folded into `unified_places`.
     pub unified_sig: Option<u64>,
     pub unified_hold: bool,
+    /// The signatures above as last read, and what they stay true for (`sidebar_unified::signatures`).
+    pub unified_read: Option<crate::unified_sidebar::Read>,
     pub recent_page: usize,
     pub row_menu: Option<usize>,
     pub selection: HashSet<String>,
@@ -124,7 +126,7 @@ pub struct SessionNav {
 
 impl Default for SessionNav {
     fn default() -> Self {
-        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, filters: awui_view::unified_navigation::empty_browser_filters(), browse_filter: None, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, grouped_changed_at: None, header_hover: false, options_focus: false, unified_hover_row: None, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: None, unified_sig: None, unified_hold: false, recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, more_focus: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
+        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, filters: awui_view::unified_navigation::empty_browser_filters(), browse_filter: None, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, grouped_changed_at: None, header_hover: false, options_focus: false, unified_hover_row: None, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: None, unified_sig: None, unified_hold: false, unified_read: None, recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, more_focus: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
     }
 }
 
@@ -1004,10 +1006,11 @@ mod tests {
         s.prefs = crate::prefs::Prefs::memory();
         s.sessions.workspaces = vec![awui_client::Workspace { id: "ws".into(), path: "/ws".into(), name: "Workspace".into(), direnv: None }];
         s.sessions.sessions = (0..20).map(|index| ProjectSession { id: format!("plain-{index}"), title: format!("Plain {index}"), harness_id: "pi".into(), workspace_id: "ws".into(), updated_at: Some("2026-12-09T10:00:00Z".into()), ..Default::default() }).collect();
+        let plain = s.sessions.sessions.clone();
         s.sessions.sessions.extend([
-            ProjectSession { id: "needs".into(), title: "Fix an empty state".into(), asking: Some(true), live_chat_id: Some("needs-live".into()), ..s.sessions.sessions[0].clone() },
-            ProjectSession { id: "working".into(), title: "Add the approval card".into(), status: Some(awui_client::ChatStatus::Running), ..s.sessions.sessions[1].clone() },
-            ProjectSession { id: "pinned".into(), title: "Keep this chat".into(), pinned: Some(true), ..s.sessions.sessions[2].clone() },
+            ProjectSession { id: "needs".into(), title: "Fix an empty state".into(), asking: Some(true), live_chat_id: Some("needs-live".into()), ..plain[0].clone() },
+            ProjectSession { id: "working".into(), title: "Add the approval card".into(), status: Some(awui_client::ChatStatus::Running), ..plain[1].clone() },
+            ProjectSession { id: "pinned".into(), title: "Keep this chat".into(), pinned: Some(true), ..plain[2].clone() },
         ]);
         s.apply_listing(&s.sessions.clone());
         s
@@ -1148,7 +1151,8 @@ mod tests {
     fn classic_recent_respects_harness_and_hide_choices() {
         let mut s = classic_state();
         s.prefs.set_flag("unifiedSessions", false);
-        s.sessions.sessions.push(ProjectSession { id: "omp-needs".into(), harness_id: "omp".into(), title: "Elsewhere".into(), asking: Some(true), ..s.sessions.sessions[0].clone() });
+        let plain = s.sessions.sessions[0].clone();
+        s.sessions.sessions.push(ProjectSession { id: "omp-needs".into(), harness_id: "omp".into(), title: "Elsewhere".into(), asking: Some(true), ..plain });
         s.apply_listing(&s.sessions.clone());
         assert!(!item_names(&s).iter().any(|name| name == "omp-needs"));
         choose_harness(&mut s, "omp");

@@ -53,9 +53,8 @@ fn fallbacks(s: &State) -> Vec<(String, String)> {
 
 /// Everything `sections` reads to place a row, the wall clock's answer about a snooze included (`refresh_places` is
 /// handed the frame clock, in seconds, which says nothing about when a snooze ends).
-fn place_signature(s: &State, active_id: Option<&str>, active_working: bool) -> u64 {
+fn place_signature(s: &State, active_id: Option<&str>, active_working: bool, now: f64) -> u64 {
     use std::hash::{Hash, Hasher};
-    let now = crate::wall_ms();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     active_id.hash(&mut h);
     active_working.hash(&mut h);
@@ -75,13 +74,51 @@ fn place_signature(s: &State, active_id: Option<&str>, active_working: bool) -> 
     h.finish()
 }
 
+/// `place_signature` and `mark_signature` as last worked out, with everything that could change them.
+pub(crate) struct Read {
+    revision: u64,
+    active: Option<String>,
+    working: bool,
+    /// The wall clock they were read at, and the first snooze to end after it.
+    at: f64,
+    until: f64,
+    marks: u64,
+    places: u64,
+}
+
+/// Both signatures, `(marks, places)`. They walk every listed chat and this runs on every poll, a key press and each
+/// frame of a run's spinner among them, so the walk happens only when one of its inputs moved: with 900 chats it was
+/// a quarter of the UI thread's time.
+fn signatures(s: &mut State) -> (u64, u64) {
+    let now = crate::wall_ms();
+    let revision = s.sessions.revision();
+    let (active, working) = active_inputs(s);
+    if let Some(read) = &s.nav.unified_read {
+        if read.revision == revision && read.working == working && read.active.as_deref() == active && read.at <= now && now < read.until {
+            return (read.marks, read.places);
+        }
+    }
+    #[cfg(test)]
+    SIGNATURE_WALKS.with(|walks| walks.set(walks.get() + 1));
+    let marks = mark_signature(&s.sessions.sessions);
+    let places = place_signature(s, active, working, now);
+    let until = s.sessions.sessions.iter().filter_map(|session| session.snoozed_until).map(|at| at as f64).filter(|at| *at > now).fold(f64::INFINITY, f64::min);
+    let active = active.map(str::to_owned);
+    s.nav.unified_read = Some(Read { revision, active, working, at: now, until, marks, places });
+    (marks, places)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times `signatures` walked the whole listing.
+    pub(crate) static SIGNATURE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Update remembered identities and places, never the underlying server rows.
 /// Hover focus and explicit marks share the web's holding and immediate-move rules.
 pub(crate) fn refresh_places(s: &mut State, now: f64) {
-    let marks = mark_signature(&s.sessions.sessions);
+    let (marks, sig) = signatures(s);
     let holding = Some(marks) == s.nav.unified_marks && (s.nav.unified_focus || s.nav.unified_hover_since.is_some_and(|since| now - since < POINTER_HOLD_SECONDS));
-    let (active_id, active_working) = active_inputs(s);
-    let sig = place_signature(s, active_id, active_working);
     if Some(sig) == s.nav.unified_sig && holding == s.nav.unified_hold {
         return;
     }

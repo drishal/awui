@@ -44,7 +44,7 @@ fn heavy_state(unified: bool) -> State {
     s.player.no_stream = true;
     s.theme = theme::Theme::dark();
     s.kit = kit_for(&s.theme);
-    s.sessions = inbox::demo_overview(&feed::inbox(SESSIONS), wall_ms());
+    *s.sessions = inbox::demo_overview(&feed::inbox(SESSIONS), wall_ms());
     let record = bench_record();
     s.load_record(&record);
     s.session = Some(session::Session::recorded("http://127.0.0.1:9", "bench-chat", serde_json::from_str(&record).unwrap()));
@@ -299,5 +299,52 @@ fn perf_long_session() {
             assert!(s.session.as_mut().unwrap().apply_event(&serde_json::json!({"type": "delta", "itemId": "now", "field": "thinking", "append": format!(" word{i}")})));
             s.apply_stream(tx);
         }) });
+    }
+}
+
+/// Typing beside a run that is still going, in a large window with hundreds of chats listed: what a key costs over the
+/// frames the run's own spinner draws anyway. `AWUI_BENCH_ONLY` picks one case by its name.
+#[test]
+#[ignore]
+fn perf_typing() {
+    let dt = 1.0 / 160.0;
+    let only = std::env::var("AWUI_BENCH_ONLY").ok();
+    for (label, running, panel, draft) in [("idle", false, false, 40), ("idle+panel", false, true, 40), ("run", true, false, 40), ("run+panel", true, true, 40), ("run+panel, 4 KB draft", true, true, 4096)] {
+        if only.as_ref().is_some_and(|only| only != label) { continue; }
+        let mut s = heavy_state(true);
+        s.sidebar_pref = Some(false);
+        s.ctx_open = panel;
+        let mut record = agent_record(4);
+        if running {
+            record["status"] = "running".into();
+            let items = record["items"].as_array_mut().unwrap();
+            items.pop();
+            let call = items.last_mut().unwrap();
+            call["status"] = "running".into();
+            call.as_object_mut().unwrap().remove("endedAt");
+        }
+        s.load_record(&record.to_string());
+        s.session = Some(session::Session::recorded("http://127.0.0.1:9", "bench-chat", record));
+        s.draft = TextEdit::new(&"some words here ".repeat(draft / 16));
+        let mut rt = rune::Runtime::new(s, crate::view, (2516.0, 1360.0), rune::Env::new(true, 1.5));
+        rt.poll = Some(poll);
+        for _ in 0..300 { rt.frame(dt); }
+        rt.update(|_, tx| tx.focus("composer-input", false));
+        for _ in 0..200 { rt.frame(dt); }
+        let ms = |at: std::time::Instant| at.elapsed().as_secs_f64() * 1000.0;
+        let (mut still, mut key, mut first, mut after) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..frames() { let at = std::time::Instant::now(); rt.frame(dt); still.push(ms(at)); }
+        for _ in 0..frames() {
+            let at = std::time::Instant::now();
+            rt.key(rune::KeyEvent { key: rune::Key::Text("a".into()), mods: Default::default() });
+            key.push(ms(at));
+            let at = std::time::Instant::now();
+            rt.frame(dt);
+            first.push(ms(at));
+            for _ in 0..7 { let at = std::time::Instant::now(); rt.frame(dt); after.push(ms(at)); }
+        }
+        let mut polled = Vec::new();
+        for _ in 0..frames() { rt.update(|s, tx| { let at = std::time::Instant::now(); poll(s, s.now + dt, tx); polled.push(ms(at)); }); }
+        for (what, times) in [("no key", still), ("key", key), ("key's frame", first), ("frames after", after), ("poll alone", polled)] { report(&format!("{label}: {what}"), times); }
     }
 }

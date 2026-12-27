@@ -208,6 +208,21 @@ fn a_snooze_that_ends_places_its_row_without_a_new_listing() {
 }
 
 #[test]
+fn an_unchanged_listing_is_read_once_however_often_it_is_polled() {
+    let walks = || crate::unified_sidebar::SIGNATURE_WALKS.with(|walks| walks.get());
+    let mut s = state();
+    unified_sidebar::refresh_places(&mut s, 1.0);
+    let before = walks();
+    for i in 0..200 { unified_sidebar::refresh_places(&mut s, 1.0 + f64::from(i) / 160.0); }
+    assert_eq!(walks(), before, "typing and a running spinner poll without reading every chat again");
+    let id = s.sessions.sessions[4].id.clone();
+    s.sessions.sessions[4].status = Some(awui_client::ChatStatus::Running);
+    unified_sidebar::refresh_places(&mut s, 3.0);
+    assert_eq!(walks(), before + 1, "a change to one chat is read");
+    assert!(s.nav.unified_places.iter().any(|(row, place)| *row == id && place == "working"), "and its row moves: {:?}", s.nav.unified_places);
+}
+
+#[test]
 fn unified_listing_rebuild_keeps_done_rows_outside_the_classic_quick_filter() {
     let mut s = state();
     s.prefs.set_flag("inboxGrouped", false);

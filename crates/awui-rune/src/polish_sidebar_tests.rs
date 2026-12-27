@@ -25,7 +25,7 @@ fn classic_state() -> State {
     s.prefs = crate::prefs::Prefs::memory();
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
-    s.sessions = crate::inbox::demo_overview(&crate::feed::inbox(12), crate::wall_ms());
+    *s.sessions = crate::inbox::demo_overview(&crate::feed::inbox(12), crate::wall_ms());
     s.apply_listing(&s.sessions.clone());
     s
 }
