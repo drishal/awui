@@ -341,6 +341,7 @@ impl Computers {
             loop {
                 if this.local_record(&id).is_none(){break;}
                 let rpc=match this.connection(&id) {Ok(rpc)=>rpc,Err(_)=>{tokio::select!{_=tokio::time::sleep(Duration::from_millis(250))=>{},_=stopping.changed()=>{if *stopping.borrow(){break;}}}continue;}};
+                this.learn_name(&id,&rpc).await;
                 let stream=format!("overview:{}:{}",computer_fingerprint(this.manager.as_ref()),id);
                 let receiver=rpc.subscribe(&stream);
                 let guard=match rpc.open_stream(stream) {Ok(guard)=>guard,Err(_)=>{tokio::time::sleep(Duration::from_millis(250)).await;continue;}};
@@ -352,6 +353,19 @@ impl Computers {
             }
         })
     }
+    /// A redeemed code says which key joined, not what that computer is called, so its name is asked for over the
+    /// link it then opens. Links made before this carry this computer's own name instead: those are asked too.
+    /// Any other name is the owner's own choice, or was in the code, and stays.
+    async fn learn_name(&self,id:&str,rpc:&Arc<RpcConnection>) {
+        let own=self.owner_name();
+        let unnamed=|name:&str|name==UNNAMED_COMPUTER||name==own;
+        if !self.local_record(id).is_some_and(|record|unnamed(&record.name)) {return;}
+        let Ok(info)=timeout_call(rpc.request_typed::<_,awui_link::protocol::LinkInfo>(LinkMethod::LinkInfo,&EmptyRequest{})).await else{return};
+        if info.name==own||validate_name(&info.name).is_err() {return;}
+        let mut store=self.store.lock().expect("computer store lock poisoned");
+        // Read again under the lock: the owner may have named it while the other computer answered.
+        if store.get(id).is_some_and(|record|unnamed(&record.name)) {let _=store.rename(id,info.name);}
+    }
     async fn forward_overview(&self,id:&str,rpc:&Arc<RpcConnection>,mut receiver:tokio::sync::mpsc::Receiver<(u64,Value)>,guard:awui_link::rpc::PushStream)->Result<(),()> {
         let mut stopping=self.stopping.subscribe(); let mut closed=rpc.subscribe_closed();
         loop { tokio::select! {
@@ -361,6 +375,9 @@ impl Computers {
         } }
     }
 }
+
+/// What the computer that minted a code calls the one that redeemed it, until `learn_name` has asked it.
+const UNNAMED_COMPUTER: &str = "Linked computer";
 
 fn run_joiner_grant() -> Grant { let mut grant=Grant::new(Level::SeeSessions);grant.folders=Vec::new();grant }
 
@@ -401,13 +418,12 @@ impl ComputerPeerHost {
         let redeemed={let mut pairing=service.pairing_lock();let Some(pairing)=pairing.as_mut()else{return Err(LinkError::new(ErrorCode::NotLinked,"The linking code is already closed"))};pairing.redeem_proof(&channel,now_ms())};
         let grant=match redeemed{Ok(grant)=>grant,Err(error)=>{service.update_pairing_window();return Err(LinkError::new(ErrorCode::Forbidden,error.to_string()));}};
         drop_grace(service);
-        let record=ComputerRecord{id:fp.clone(),name:"Linked computer".into(),fingerprint:fp.clone(),grant,created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:None};
+        let record=ComputerRecord{id:fp.clone(),name:UNNAMED_COMPUTER.into(),fingerprint:fp.clone(),grant,created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:None};
         service.insert(record.clone()).map_err(|error|LinkError::new(ErrorCode::Conflict,error.message))?;
         service.install(&record);
-        let advertised=local_host::LocalComputerHost::named(service.state.clone(),record.grant.clone(),service.owner_name()).link_info().await?;
         {
             let mut store=service.store.lock().expect("computer store lock poisoned");
-            store.update_from_peer(&fp,advertised.name.clone(),record.grant.clone(),Some(run_joiner_grant())).map_err(store_error).map_err(|error|LinkError::new(ErrorCode::InternalError,error.message))?;
+            store.update_from_peer(&fp,UNNAMED_COMPUTER.into(),record.grant.clone(),Some(run_joiner_grant())).map_err(store_error).map_err(|error|LinkError::new(ErrorCode::InternalError,error.message))?;
         }
         service.record(AuditEvent::new("link.redeem").computer(fp).outcome("allow"));
         Ok(LinkRedeemResponse{name:service.owner_name(),grants_to_you:record.grant.into()})
