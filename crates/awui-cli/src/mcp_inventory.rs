@@ -428,7 +428,7 @@ pub fn read_config_file(abs: &Path, root: &Path) -> ConfigFileRead {
         Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return ConfigFileRead { text: None, problem: None },
         Err(_) => return ConfigFileRead { text: None, problem: Some("It could not be read.".into()) },
     }
-    let (Ok(real), Ok(root)) = (std::fs::canonicalize(abs), std::fs::canonicalize(root)) else {
+    let (Ok(real), Ok(root)) = (awui_core::platform::real_path(abs), awui_core::platform::real_path(root)) else {
         return ConfigFileRead { text: None, problem: Some("It could not be read.".into()) };
     };
     if !inside(&real, &root) {
@@ -468,6 +468,8 @@ fn harness_file(id: &str) -> Option<HarnessFile> {
         "claude" => HarnessFile { file: ".claude.json", shape: McpConfigShape::Claude, label: "~/.claude.json" },
         "codex" => HarnessFile { file: ".codex/config.toml", shape: McpConfigShape::Codex, label: "~/.codex/config.toml" },
         "opencode" => HarnessFile { file: ".config/opencode/opencode.json", shape: McpConfigShape::OpenCode, label: "~/.config/opencode/opencode.json" },
+        // Hermes keeps its profile under the account's local application data on Windows (platform::hermes_home).
+        "hermes" if cfg!(windows) => HarnessFile { file: "AppData/Local/hermes/config.yaml", shape: McpConfigShape::Hermes, label: "%LOCALAPPDATA%\\hermes\\config.yaml" },
         "hermes" => HarnessFile { file: ".hermes/config.yaml", shape: McpConfigShape::Hermes, label: "~/.hermes/config.yaml" },
         _ => return None,
     })

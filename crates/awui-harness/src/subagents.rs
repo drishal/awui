@@ -674,7 +674,7 @@ fn notify_reports(content: &str) -> Vec<Value> {
     const FACTS: [&str; 6] = ["Retention-managed async directory:", "Workflow run:", "Child runs:", "Reconciled detached child:", "Session:", "Parallel handoff:"];
     blocks.iter().filter_map(|block| {
         let directory = block.split_once("async directory: ")?.1.split_whitespace().next()?;
-        let id = directory.trim_end_matches('/').rsplit('/').next().filter(|id| !id.is_empty())?;
+        let id = directory.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|id| !id.is_empty())?;
         let agent = block.split("**").nth(1).or_else(|| block.split_once(". ").and_then(|(_, rest)| rest.split_whitespace().next())).unwrap_or("");
         let said = block.lines().skip(1).filter(|line| !FACTS.iter().any(|fact| line.starts_with(fact))).collect::<Vec<_>>().join("\n");
         // The preview opens with the agent's name ("scout:"), which the row already shows.

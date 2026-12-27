@@ -40,9 +40,12 @@ pub const TICKET_PREFIX: &str = "hermes-gateway-ticket.";
 /// The owner's own readiness budget (`tui_gateway`'s clients use 30 s).
 pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
 /// A control answer is one line of JSON; anything longer is not one.
+#[cfg(unix)]
 const MAX_CONTROL_BYTES: usize = 1_000_000;
 /// Where a gateway under a private temp root points at the socket it actually serves.
+#[cfg(unix)]
 const SOCKET_POINTER: &str = "gateway.sock.path";
+#[cfg(unix)]
 const MAX_POINTER_BYTES: u64 = 4_096;
 /// One upgrade's header block: the contract's is a few hundred bytes.
 const MAX_HEADERS: usize = 16_384;
@@ -198,12 +201,14 @@ fn same_home(left: &str, right: &str) -> bool {
 }
 
 /// This user's uid, or `None` where there is none to compare (the tests run on Unix).
+#[cfg(unix)]
 fn uid() -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     let info = std::fs::metadata(".").ok()?;
     Some(info.uid())
 }
 
+#[cfg(unix)]
 fn owned(info: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     match uid() {
@@ -213,6 +218,7 @@ fn owned(info: &std::fs::Metadata) -> bool {
 }
 
 /// True for a path that is a socket this user owns, with no group or other access.
+#[cfg(unix)]
 fn private_socket(file: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
     use std::os::unix::fs::PermissionsExt;
@@ -220,7 +226,12 @@ fn private_socket(file: &Path) -> bool {
     info.file_type().is_socket() && owned(&info) && info.permissions().mode() & 0o077 == 0
 }
 
+/// Hermes's control socket is a Unix socket: without them no gateway can be attached, and awui starts its own.
+#[cfg(not(unix))]
+fn private_socket(_file: &Path) -> bool { false }
+
 /// `<temp>/hermes-gw-<16 hex>/control.sock`: the pointer's shape, from the contract.
+#[cfg(unix)]
 fn pointer_shape(target: &str) -> bool {
     let Some(rest) = target.rsplit_once('/') else { return false };
     let (directory, file) = rest;
@@ -232,6 +243,10 @@ fn pointer_shape(target: &str) -> bool {
 }
 
 /// The socket `gateway.sock.path` points at, when the pointer itself is the one the contract describes.
+#[cfg(not(unix))]
+fn pointer_target(_home: &Path) -> Option<PathBuf> { None }
+
+#[cfg(unix)]
 fn pointer_target(home: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let pointer = home.join(SOCKET_POINTER);
@@ -270,6 +285,12 @@ fn rendezvous_homes(home: &Path) -> Vec<PathBuf> {
 // ---- control socket ----------------------------------------------------------------------------
 
 /// One line of JSON to the home's control socket, and its one-line answer.
+#[cfg(not(unix))]
+fn control_request(_socket_path: &Path, _payload: &Value, _timeout: Duration) -> Result<Value, String> {
+    Err("no Hermes gateway control socket".to_string())
+}
+
+#[cfg(unix)]
 fn control_request(socket_path: &Path, payload: &Value, timeout: Duration) -> Result<Value, String> {
     use std::os::unix::net::UnixStream;
     let mut socket = UnixStream::connect(socket_path).map_err(|error| error.to_string())?;
@@ -329,7 +350,7 @@ where
 
 fn serve_home(home: &Path) -> String {
     // `~`, a symlink, and a trailing slash are all the same home to the owner; resolve it first.
-    std::fs::canonicalize(home).map(|path| path.to_string_lossy().to_string()).unwrap_or_else(|_| home.to_string_lossy().to_string())
+    awui_core::platform::real_path(home).map(|path| path.to_string_lossy().to_string()).unwrap_or_else(|_| home.to_string_lossy().to_string())
 }
 
 /// The endpoint an `identify` answer names for `home`, or `None` when this home is not served. The

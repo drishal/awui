@@ -321,7 +321,7 @@ impl AppState {
                 initial_adapters.push(Arc::new(awui_harness::acp::AcpAdapter::from_agent(agent, &options.config.home, &options.config.state_dir)));
             }
         }
-        let canonical_roots: Vec<std::path::PathBuf> = options.config.workspace_roots.iter().filter_map(|root| std::fs::canonicalize(root).ok()).collect();
+        let canonical_roots: Vec<std::path::PathBuf> = options.config.workspace_roots.iter().filter_map(|root| awui_core::platform::real_path(root).ok()).collect();
         // The web tools: one lazy pi-web-access MCP child shared by every chat, config re-read per request.
         let web = std::sync::Arc::new(crate::web_tools::WebTools::new({
             let config_dir = options.config.config_dir.clone();
@@ -2678,7 +2678,7 @@ async fn checkout_of(folder: &std::path::Path) -> Option<Value> {
     let (root, id) = {
         let folder = folder.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            let root = std::fs::canonicalize(folder).ok()?;
+            let root = awui_core::platform::real_path(folder).ok()?;
             Some((root.clone(), awui_core::workspaces::workspace_id(&root)))
         })
         .await
@@ -4308,6 +4308,14 @@ async fn acp_detect(State(state): State<AppState>, req: Request) -> Response {
 
 /// Whether a command is an executable file this machine can run (a path is checked
 /// as it is; a bare name is looked up on PATH).
+#[cfg(windows)]
+fn command_on_path(command: &str) -> bool {
+    if command.is_empty() || command.len() > 4096 { return false; }
+    let given = awui_core::platform::expand_home(command, &awui_core::platform::home_dir());
+    awui_core::process::program(&given.to_string_lossy(), None).is_file()
+}
+
+#[cfg(not(windows))]
 fn command_on_path(command: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let executable = |path: &std::path::Path| {
@@ -4828,7 +4836,7 @@ enum GitWrite {
 }
 
 fn safe_git_path(raw: &str) -> Option<String> {
-    if raw.is_empty() || raw.chars().count() > 4096 || raw.contains('\0') || raw.starts_with('/') {
+    if raw.is_empty() || raw.chars().count() > 4096 || raw.contains('\0') || awui_core::platform::leaves_project(raw) {
         return None;
     }
     if raw.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
@@ -4838,7 +4846,7 @@ fn safe_git_path(raw: &str) -> Option<String> {
 }
 
 async fn run_git(cwd: &str, args: &[String]) -> Result<(), String> {
-    let mut command = tokio::process::Command::new("git");
+    let mut command = tokio::process::Command::from(awui_core::process::command("git", &[]));
     command.current_dir(cwd);
     // The hardened runner: no GIT_* from the server's environment, no hooks, no fsmonitor.
     for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
@@ -7332,7 +7340,7 @@ fn project_shared(ws: &WorkspaceInfo) -> Vec<String> {
 /// The command is trusted before this runs, and runs only in the newly created tree.
 async fn run_worktree_setup(command: &str, path: &str) -> Value {
     let started = std::time::Instant::now();
-    match tokio::process::Command::new("/bin/sh").arg("-c").arg(command).current_dir(path).output().await {
+    match tokio::process::Command::from(awui_core::process::shell_line(command)).current_dir(path).output().await {
         Ok(done) => {
             let mut text = String::from_utf8_lossy(&done.stdout).to_string();
             text.push_str(&String::from_utf8_lossy(&done.stderr));
@@ -7426,7 +7434,7 @@ async fn chat_git_diff(
         Err(response) => return response,
     };
     let file = query_param(&req, "path").unwrap_or_default();
-    if file.is_empty() || file.chars().count() > 4096 || file.starts_with('/') || file.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+    if file.is_empty() || file.chars().count() > 4096 || awui_core::platform::leaves_project(&file) || file.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
         return error_response(StatusCode::BAD_REQUEST, "bad_path", "path: a changed file is required", None);
     }
     let side = query_param(&req, "side").unwrap_or_else(|| "unstaged".to_string());
@@ -8137,7 +8145,7 @@ fn review_create_body(body: &Value) -> Result<(crate::review_threads::ReviewAnch
     if !matches!(side, "add" | "del" | "ctx") {
         return Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "anchor.side: must be add, del or ctx", None));
     }
-    if path.starts_with('/') || path.split('/').any(|part| part == "..") {
+    if awui_core::platform::leaves_project(path) {
         return Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "anchor.path: must be inside the project", None));
     }
     let hash = anchor.get("hash").and_then(|hash| hash.as_str()).unwrap_or("");
@@ -8670,8 +8678,8 @@ async fn run_block(
         _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "shell: must be bash, sh, zsh or fish", None),
     };
     let started = std::time::Instant::now();
-    let mut process = tokio::process::Command::new(shell);
-    process.arg("-c").arg(command).current_dir(&chat.workspace.path).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut process = tokio::process::Command::from(awui_core::process::fence_shell(shell, command));
+    process.current_dir(&chat.workspace.path).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let child = match process.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -9172,7 +9180,7 @@ async fn race_member_diff(State(state): State<AppState>, axum::extract::Path((id
     let Some(path) = query_param(&req, "path") else {
         return error_response(StatusCode::BAD_REQUEST, "bad_path", "Name a file inside the worktree", None);
     };
-    if path.is_empty() || path.chars().count() > 4096 || path.starts_with('/') || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+    if path.is_empty() || path.chars().count() > 4096 || awui_core::platform::leaves_project(&path) || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
         return error_response(StatusCode::BAD_REQUEST, "bad_path", "Paths are relative to the worktree, with no `..`", None);
     }
     let Some(diff) = crate::races::file_diff(&member.path, &member.fork, &path).await else {
@@ -9237,7 +9245,7 @@ async fn compare_agents(State(state): State<AppState>, req: Request) -> Response
             let _ = std::fs::create_dir_all(dir);
         }
         let branch = format!("awui/{tree_id}");
-        let created = tokio::process::Command::new("git")
+        let created = tokio::process::Command::from(awui_core::process::command("git", &[]))
             .args(["worktree", "add", "-b", &branch])
             .arg(&path)
             .arg(&base)
@@ -9256,7 +9264,7 @@ async fn compare_agents(State(state): State<AppState>, req: Request) -> Response
                 continue;
             }
         }
-        let fork = tokio::process::Command::new("git")
+        let fork = tokio::process::Command::from(awui_core::process::command("git", &[]))
             .args(["rev-parse", "--verify", "--end-of-options", &format!("{base}^{{commit}}")])
             .current_dir(&parent.path)
             .output()

@@ -66,7 +66,7 @@ pub async fn run_gh(program: &Path, cwd: &Path, args: &[String], options: Option
 }
 
 async fn run_command(program: &Path, cwd: &Path, args: &[String], options: Options<'_>) -> Result<Output, Error> {
-    let mut command = Command::new(program);
+    let mut command = Command::from(crate::process::command(&program.to_string_lossy(), &[]));
     command
         .current_dir(cwd)
         .env_remove("GIT_DIR")

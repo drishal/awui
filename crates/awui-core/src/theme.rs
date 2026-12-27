@@ -658,7 +658,7 @@ impl ThemeStore {
             return Self::log_none(log, None);
         };
         let read = std::fs::symlink_metadata(file).and_then(|_| {
-            let real = std::fs::canonicalize(file)?;
+            let real = dunce::canonicalize(file)?;
             let meta = std::fs::metadata(&real)?;
             Ok((real, meta))
         });
@@ -698,7 +698,7 @@ impl ThemeStore {
             .iter()
             .map(|ext| dir.join(format!("{id}.{ext}")))
             .find(|path| path.is_file())?;
-        let real = std::fs::canonicalize(&file).ok()?;
+        let real = dunce::canonicalize(&file).ok()?;
         let meta = std::fs::metadata(&real).ok()?;
         if !meta.is_file() {
             return None;

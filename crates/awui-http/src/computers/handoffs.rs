@@ -67,7 +67,7 @@ impl LocalComputerHost {
         if !tokio::fs::metadata(&path).await.is_ok_and(|metadata| metadata.is_dir()) { return Err(refusal(ErrorCode::Forbidden, "the requested repository is not an existing directory")); }
         let root = git::repository_root(&path).await.map_err(|_| refusal(ErrorCode::Forbidden, "the requested repository is not a git work tree"))?;
         let top = super::asks::require_path(&self.state, &self.grant, self.caller.as_deref(), capability, method, &root).await?;
-        if tokio::fs::canonicalize(&root).await.ok() != tokio::fs::canonicalize(&top).await.ok() { return Err(refusal(ErrorCode::Forbidden, "the requested repository's toplevel changed")); }
+        if awui_core::platform::real_path_async(&root).await.ok() != awui_core::platform::real_path_async(&top).await.ok() { return Err(refusal(ErrorCode::Forbidden, "the requested repository's toplevel changed")); }
         Ok(root)
     }
     pub(crate) async fn handoff_begin_call(&self, request: HandoffBeginRequest) -> Result<HandoffBeginResponse, LinkError> {

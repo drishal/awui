@@ -101,7 +101,7 @@ fn linked_native_program() -> Option<PathBuf> {
     let first = std::env::args_os().next()?;
     let original = PathBuf::from(first);
     if original.file_stem().and_then(|stem| stem.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("atui")) {
-        if original.parent().and_then(|dir| std::fs::canonicalize(dir).ok()) == std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+        if original.parent().and_then(|dir| awui_core::platform::real_path(dir).ok()) == std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
             let bundle = if cfg!(windows) { "awui-tui.exe" } else { "awui-tui" };
             return original.parent().map(|dir| dir.join(bundle)).filter(|program| program.is_file());
         }

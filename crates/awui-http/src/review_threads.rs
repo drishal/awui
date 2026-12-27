@@ -72,7 +72,7 @@ impl ReviewAnchor {
             return None;
         }
         // A pin names a file inside the project: never absolute, never climbing out.
-        if path.starts_with('/') || path.split('/').any(|part| part == "..") {
+        if awui_core::platform::leaves_project(&path) {
             return None;
         }
         let side = raw.get("side")?.as_str()?.to_string();

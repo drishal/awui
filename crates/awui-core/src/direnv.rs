@@ -99,8 +99,8 @@ fn cache() -> &'static Mutex<HashMap<String, Cached>> {
 
 /// The output of one bounded child: its exit success and stdout.
 fn run(program: &str, args: &[&str], dir: &Path, timeout_ms: u64) -> Option<(bool, String)> {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(program)
+    use std::process::Stdio;
+    let mut child = crate::process::command(program, &[])
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())

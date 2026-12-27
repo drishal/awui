@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -71,7 +71,7 @@ fn one_line(text: &str) -> String {
 /// A bounded child run for the CLI's own verbs (`--version`, `gateway attach`): stdout and stderr
 /// kept, killed on its timeout, never on the server's PATH assumptions.
 fn run_command(program: &str, args: &[&str], timeout: Duration) -> Result<(String, String), String> {
-    let mut child = Command::new(program)
+    let mut child = awui_core::process::command(program, &[])
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -192,7 +192,7 @@ fn process_alive(pid: u32) -> bool {
 #[cfg(windows)]
 fn process_alive(pid: u32) -> bool {
     // Windows has no kill(2): tasklist's CSV rows, rather than its success status, identify the process.
-    let output = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output();
+    let output = awui_core::process::command("tasklist", &[]).args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output();
     let Ok(output) = output else { return false };
     let text = String::from_utf8_lossy(&output.stdout);
     text.lines().any(|line| line.split(',').next().is_some_and(|field| field.trim_matches('"') != "INFO"))
@@ -1674,7 +1674,7 @@ enum PendingAnswer { Pending, Answer(Result<Value, RpcError>), Gone(RpcError) }
 
 impl StdioLink {
     fn spawn(program: &str, args: &[String], cwd: &Path, env: &[(String, String)], chat: Arc<HermesChat>) -> Result<Arc<StdioLink>, String> {
-        let mut command = Command::new(program);
+        let mut command = awui_core::process::command(program, env);
         command.args(args).current_dir(cwd).envs(env.iter().cloned()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = std::sync::Arc::new(awui_core::process::OwnedChild::spawn(command).map_err(|error| format!("could not start hermes ({error})"))?);
         let stdout = child.take_stdout().ok_or_else(|| "hermes child has no stdout".to_string())?;
@@ -1854,7 +1854,7 @@ pub struct HermesAdapter {
 impl HermesAdapter {
     /// The launcher `hermes`, with the stdio child `python -m tui_gateway.entry`.
     pub fn new() -> HermesAdapter {
-        let program = std::env::var("HERMES_PYTHON").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "python3".to_string());
+        let program = std::env::var("HERMES_PYTHON").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.to_string());
         let home = std::env::var("HOME").ok().filter(|dir| !dir.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
         let hermes_home = std::env::var("HERMES_HOME").ok().filter(|dir| !dir.trim().is_empty()).map(|dir| awui_core::platform::expand_home(&dir, &home));
         HermesAdapter {
@@ -1921,7 +1921,7 @@ impl HermesAdapter {
 
     fn home(&self) -> PathBuf {
         if let Some(home) = &self.home_override { return home.clone(); }
-        self.hermes_home.clone().unwrap_or_else(|| self.home.join(".hermes"))
+        self.hermes_home.clone().unwrap_or_else(|| awui_core::platform::hermes_home(&self.home))
     }
 
     fn verdict(&self, home: &Path, fresh: bool) -> GatewayVerdict {
@@ -2591,6 +2591,7 @@ fn sqlite_json(file: &Path, query: &str) -> Option<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::{Child, Command};
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures").join(name)
@@ -3086,7 +3087,7 @@ mod tests {
     fn a_registry_home_and_environment_name_the_profile_not_the_process() {
         let server_home = Path::new("/tmp/awui-server-home");
         let plain = HermesAdapter::with_launch_in(None, server_home, None);
-        assert_eq!(plain.home(), server_home.join(".hermes"));
+        assert_eq!(plain.home(), awui_core::platform::hermes_home(server_home));
         assert_eq!(plain.status().overrides.get("HERMES_HOME").and_then(Value::as_str), Some("unset"));
         let named = HermesAdapter::with_launch_in(None, server_home, Some("~/hermes-profile"));
         assert_eq!(named.home(), server_home.join("hermes-profile"));
@@ -3213,6 +3214,7 @@ mod tests {
 #[cfg(test)]
 mod attach_tests {
     use super::*;
+    use std::process::{Child, Command};
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures").join(name)

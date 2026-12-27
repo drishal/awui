@@ -29,8 +29,8 @@ impl Computers {
             if !outbound.allows(capability) { return Err(refused(StatusCode::FORBIDDEN, "not_granted", "Continue on requires full control with agent access on the linked computer")); }
         }
         let repo = requested_repo(&body).unwrap_or_else(|| PathBuf::from(&source.workspace.path));
-        let canonical_repo=std::fs::canonicalize(&repo).map_err(|_|refused(StatusCode::BAD_REQUEST,"repo_missing","The source repository does not exist"))?;
-        let canonical_workspace=std::fs::canonicalize(&source.workspace.path).map_err(|_|refused(StatusCode::NOT_FOUND,"workspace_missing","The chat's workspace no longer exists"))?;
+        let canonical_repo=awui_core::platform::real_path(&repo).map_err(|_|refused(StatusCode::BAD_REQUEST,"repo_missing","The source repository does not exist"))?;
+        let canonical_workspace=awui_core::platform::real_path(&source.workspace.path).map_err(|_|refused(StatusCode::NOT_FOUND,"workspace_missing","The chat's workspace no longer exists"))?;
         if !canonical_workspace.starts_with(&canonical_repo) {
             return Err(refused(StatusCode::FORBIDDEN, "folder_refused", "The source repository must contain this chat's workspace"));
         }
@@ -167,19 +167,19 @@ impl Computers {
     /// Resolve the destination from the recorded source chat before any remote export. A path in a
     /// different repository cannot read its bundle or write a return ref, even inside a granted root.
     async fn return_repo(&self, source: &awui_harness::chats::Chat, body: &Value) -> Result<PathBuf, ComputerError> {
-        let workspace = std::fs::canonicalize(&source.workspace.path).map_err(|_| refused(StatusCode::NOT_FOUND, "workspace_missing", "The source chat's workspace no longer exists"))?;
+        let workspace = awui_core::platform::real_path(&source.workspace.path).map_err(|_| refused(StatusCode::NOT_FOUND, "workspace_missing", "The source chat's workspace no longer exists"))?;
         if !self.state.workspaces().root_list().iter().any(|root| workspace.starts_with(root)) {
             return Err(refused(StatusCode::FORBIDDEN, "folder_refused", "The returned ref must stay in the source chat's configured workspace roots"));
         }
         let source_repo = git::repository_root(&workspace).await.map_err(|error| refused(StatusCode::UNPROCESSABLE_ENTITY, "workspace_unsupported", error.to_string()))?;
-        let source_repo = std::fs::canonicalize(&source_repo).map_err(|_| refused(StatusCode::NOT_FOUND, "repo_missing", "The source repository no longer exists"))?;
+        let source_repo = awui_core::platform::real_path(&source_repo).map_err(|_| refused(StatusCode::NOT_FOUND, "repo_missing", "The source repository no longer exists"))?;
         if !self.state.workspaces().root_list().iter().any(|root| source_repo.starts_with(root)) {
             return Err(refused(StatusCode::FORBIDDEN, "folder_refused", "The returned ref must stay in the source repository's configured workspace roots"));
         }
         let requested = body.get("repo").or_else(|| body.get("targetRepo")).and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(|| workspace.clone());
-        let requested = std::fs::canonicalize(&requested).map_err(|_| refused(StatusCode::BAD_REQUEST, "repo_missing", "The local repository does not exist"))?;
+        let requested = awui_core::platform::real_path(&requested).map_err(|_| refused(StatusCode::BAD_REQUEST, "repo_missing", "The local repository does not exist"))?;
         let requested_repo = git::repository_root(&requested).await.map_err(|error| refused(StatusCode::UNPROCESSABLE_ENTITY, "workspace_unsupported", error.to_string()))?;
-        let requested_repo = std::fs::canonicalize(&requested_repo).map_err(|_| refused(StatusCode::NOT_FOUND, "repo_missing", "The local repository no longer exists"))?;
+        let requested_repo = awui_core::platform::real_path(&requested_repo).map_err(|_| refused(StatusCode::NOT_FOUND, "repo_missing", "The local repository no longer exists"))?;
         if requested_repo != source_repo || !requested.starts_with(&source_repo) {
             return Err(refused(StatusCode::FORBIDDEN, "folder_refused", "The returned ref must stay in the source chat's repository"));
         }

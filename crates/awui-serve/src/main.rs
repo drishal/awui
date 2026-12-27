@@ -29,6 +29,7 @@ Flags:
 ";
 
 fn main() -> std::process::ExitCode {
+    awui_core::platform::adopt_home();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.contains(&"--tern".to_string()) {
         let forwarded = std::iter::once("tern".to_string()).chain(args.iter().filter(|arg| *arg != "--tern").cloned()).collect::<Vec<_>>();

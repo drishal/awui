@@ -158,7 +158,7 @@ pub fn link_new_session(target:&Path,body:&str)->std::io::Result<()>{
     std::fs::create_dir_all(dir)?;
     let tmp=target.with_extension(format!("jsonl.{}.tmp",std::process::id()));
     {
-        #[allow(unused_imports)]
+        #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt;
         let mut options=std::fs::OpenOptions::new();options.write(true).create_new(true);
         #[cfg(unix)]options.mode(0o600);
@@ -179,7 +179,7 @@ pub fn write_new_session(dir: &Path, prefix: &str, id: &str, body: &str) -> std:
     let target = dir.join(format!("{prefix}_{id}.jsonl"));
     let tmp = dir.join(format!(".{prefix}_{id}.{}.tmp", std::process::id()));
     {
-        #[allow(unused_imports)]
+        #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt;
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);

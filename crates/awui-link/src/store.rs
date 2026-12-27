@@ -289,9 +289,9 @@ fn create_private_dir(directory: &Path) -> io::Result<()> {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use io::Write;
     #[cfg(unix)]
     {
+        use io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         // Privacy comes from open(2), including with a permissive umask, not a later chmod.
         let mut options = fs::OpenOptions::new();

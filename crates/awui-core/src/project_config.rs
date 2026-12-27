@@ -34,7 +34,7 @@ fn short_hash(bytes: &[u8]) -> String {
 
 /// A path a repository may name: project-relative, never absolute and never through `..`.
 fn contained(entry: &str) -> bool {
-    !entry.starts_with('/') && !entry.split(['/', '\\']).any(|part| part == "..")
+    !crate::platform::leaves_project(entry) && !entry.split('\\').any(|part| part == "..")
 }
 
 fn bounded_string(value: Option<&Value>, cap: usize) -> Option<String> {

@@ -2,8 +2,6 @@
 //! characters agents commonly confuse, while exact and 3+-character prefix lookup
 //! never guesses between tasks. Unknown summaries belong to the calling context.
 
-use std::{fs::File, io::Read};
-
 use serde::{Deserialize, Serialize};
 
 use crate::types::{TaskId, TaskState};
@@ -66,10 +64,7 @@ pub fn generate_with(random: &mut impl FnMut() -> Result<u8, IdError>) -> Result
     TaskId::parse(id).map_err(|error| IdError::Source { reason: error.to_string() })
 }
 fn random_byte() -> Result<u8, IdError> {
-    let mut source = File::open("/dev/urandom").map_err(|error| IdError::Source { reason: error.to_string() })?;
-    let mut byte = [0_u8; 1];
-    source.read_exact(&mut byte).map_err(|error| IdError::Source { reason: error.to_string() })?;
-    Ok(byte[0])
+    Ok(rand::random())
 }
 
 /// Mint an unused id while retrying the extremely rare random collision.

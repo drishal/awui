@@ -180,10 +180,10 @@ pub fn raster_type(head: &[u8]) -> Option<&'static str> {
 /// The project's logo, when one of the candidates is a small raster file that really lives
 /// inside the project.
 pub fn find_logo(root: &str) -> Option<LogoFile> {
-    let root_path = std::fs::canonicalize(root).ok()?;
+    let root_path = awui_core::platform::real_path(root).ok()?;
     for rel in LOGO_CANDIDATES {
         let file = root_path.join(rel);
-        let Ok(real) = std::fs::canonicalize(&file) else { continue };
+        let Ok(real) = awui_core::platform::real_path(&file) else { continue };
         // A symlink out of the project is not the project's logo.
         if !real.starts_with(&root_path) {
             continue;

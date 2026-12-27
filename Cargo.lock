@@ -200,6 +200,7 @@ dependencies = [
  "awui-api",
  "awui-orchestrate",
  "base64 0.22.1",
+ "dunce",
  "libc",
  "rand 0.9.5",
  "regex",
@@ -209,6 +210,7 @@ dependencies = [
  "sha2",
  "tokio",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -266,6 +268,7 @@ dependencies = [
  "futures",
  "hmac",
  "http-body-util",
+ "if-addrs",
  "libc",
  "p256",
  "portable-pty",
@@ -288,6 +291,7 @@ name = "awui-link"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "dunce",
  "hmac",
  "mdns-sd",
  "pem",
@@ -308,6 +312,8 @@ dependencies = [
 name = "awui-orchestrate"
 version = "0.1.0"
 dependencies = [
+ "dunce",
+ "rand 0.9.5",
  "regex",
  "serde",
  "serde_json",

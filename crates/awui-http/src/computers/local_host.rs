@@ -152,7 +152,7 @@ impl LocalComputerHost {
     }
 
     fn lookup_roots(&self) -> Vec<PathBuf> {
-        let mut roots = self.grant.folders.iter().filter_map(|folder|std::fs::canonicalize(folder).ok()).filter(|root|self.known_root(root) && {
+        let mut roots = self.grant.folders.iter().filter_map(|folder|awui_core::platform::real_path(folder).ok()).filter(|root|self.known_root(root) && {
             let workspace = self.adapter_workspace(root.clone());
             self.folder_granted(&workspace)
         }).collect::<Vec<_>>();
@@ -185,7 +185,7 @@ impl LocalComputerHost {
         }).await.map_err(|_| internal())?;
         let Some(row) = row else { return Err(refusal(ErrorCode::NotFound, "Session not found")); };
         let Some(folder) = row.cwd else { return Err(refusal(ErrorCode::NotFound, "Session not found")); };
-        let real = tokio::fs::canonicalize(folder).await.map_err(|_| refusal(ErrorCode::NotFound, "Session not found"))?;
+        let real = awui_core::platform::real_path_async(folder).await.map_err(|_| refusal(ErrorCode::NotFound, "Session not found"))?;
         if !self.known_root(&real) { return Err(refusal(ErrorCode::NotFound, "Session not found")); }
         let workspace = self.adapter_workspace(real);
         if !self.folder_granted(&workspace) { return Err(refusal(ErrorCode::NotFound, "Session not found")); }
@@ -377,7 +377,7 @@ impl LocalComputerHost {
     }
 
     fn record_row(&self, row: awui_harness::types::SessionRow, adapter: &dyn Adapter) -> Option<(SessionSummary, WorkspaceInfo)> {
-        let real = std::fs::canonicalize(row.cwd.as_deref()?).ok()?;
+        let real = awui_core::platform::real_path(row.cwd.as_deref()?).ok()?;
         self.known_root(&real).then_some(())?;
         let workspace = self.adapter_workspace(real);
         self.folder_granted(&workspace).then_some(())?;
@@ -572,7 +572,7 @@ impl LocalComputerHost {
 
     fn folders(&self) -> Vec<WorkspaceInfo> {
         let mut folders = Vec::new();
-        for root in self.grant.folders.iter().filter_map(|folder|std::fs::canonicalize(folder).ok()) {
+        for root in self.grant.folders.iter().filter_map(|folder|awui_core::platform::real_path(folder).ok()) {
             if !self.known_root(&root) { continue; }
             let workspace = self.adapter_workspace(root);
             if self.folder_granted(&workspace) && !folders.iter().any(|known: &WorkspaceInfo|known.id==workspace.id) { folders.push(workspace); }
@@ -651,7 +651,8 @@ fn relative_path(raw: &str, workspace: Option<&str>) -> String {
     if let Some(workspace) = workspace
         && let Ok(relative) = path.strip_prefix(workspace)
     {
-        return relative.to_string_lossy().into_owned();
+        let relative = relative.to_string_lossy();
+        return if cfg!(windows) { relative.replace('\\', "/") } else { relative.into_owned() };
     }
     path.file_name().map(|name|name.to_string_lossy().into_owned()).unwrap_or_else(||"external path".into())
 }
@@ -760,11 +761,7 @@ fn orchestration_link(error:awui_orchestrate::lifecycle::OrchestrationError)->Li
     LinkError::new(code,error.message)
 }
 
-fn computer_name() -> String {
-    let name = std::fs::read_to_string("/etc/hostname").ok().map(|name|name.trim().chars().take(128).filter(|c|!c.is_control()).collect::<String>()).filter(|name|!name.is_empty()).unwrap_or_else(||"This computer".into());
-    let mut chars = name.chars();
-    chars.next().map(|first|first.to_uppercase().collect::<String>()+chars.as_str()).unwrap_or_else(||"This computer".into())
-}
+fn computer_name() -> String { awui_core::platform::computer_name().unwrap_or_else(|| "This computer".into()) }
 
 fn string_list(value: Option<&Value>) -> Vec<String> {
     value.and_then(Value::as_array).into_iter().flatten().filter_map(|item|item.as_str().or_else(||item.get("id").and_then(Value::as_str))).filter(|id|!id.is_empty()).map(str::to_string).collect()
@@ -1002,12 +999,12 @@ impl LocalHost for LocalComputerHost {
             self.require(Capability::TaskRun)?;
             if request.remote_urls.len()>MAX_PROJECT_REMOTE_URLS || request.remote_urls.iter().any(|url|url.len()>2048) || request.basename.is_empty() || request.basename.len()>256 {return Err(refusal(ErrorCode::InvalidParams,"Project remotes and basename exceed their bounds"));}
             let mut paths=Vec::new();
-            for root in self.grant.folders.iter().filter_map(|root|std::fs::canonicalize(root).ok()) {
+            for root in self.grant.folders.iter().filter_map(|root|awui_core::platform::real_path(root).ok()) {
                 paths.push(root.clone());
                 if let Ok(entries)=std::fs::read_dir(&root) {paths.extend(entries.filter_map(|entry|entry.ok()).filter(|entry|entry.file_type().is_ok_and(|kind|kind.is_dir()||kind.is_symlink())).map(|entry|entry.path()));}
             }
             let mut matches=Vec::new();
-            for candidate in paths.into_iter().filter_map(|path|std::fs::canonicalize(path).ok()) {
+            for candidate in paths.into_iter().filter_map(|path|awui_core::platform::real_path(path).ok()) {
                 if matches.contains(&candidate) || !self.known_root(&candidate) || self.grant.resolve_path(&candidate,&self.state.config().workspace_roots).is_err() {continue}
                 let mut remotes=Vec::new();
                 for remote in ["origin","upstream"] {

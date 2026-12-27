@@ -634,7 +634,7 @@ async fn activity(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req
 
 fn internal(error:serde_json::Error)->LinkError{LinkError::new(ErrorCode::InternalError,format!("Could not encode response: {error}"))}
 fn now_ms()->i64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|duration|duration.as_millis() as i64)}
-fn computer_name()->String{let name=std::fs::read_to_string("/etc/hostname").ok().map(|name|name.trim().chars().take(128).filter(|c|!c.is_control()).collect::<String>()).filter(|name|!name.is_empty()).unwrap_or_else(||"This computer".into());let mut chars=name.chars();chars.next().map(|first|first.to_uppercase().collect::<String>()+chars.as_str()).unwrap_or_else(||"This computer".into())}
+fn computer_name() -> String { awui_core::platform::computer_name().unwrap_or_else(|| "This computer".into()) }
 fn computer_fingerprint(manager:&LinkManager)->String{Fingerprint(manager.fingerprint()).to_hex()}
 pub(crate) fn short_id(id:&str)->String{id.chars().take(8).collect()}
 pub(crate) fn public_id(record:&ComputerRecord)->String{short_id(&record.fingerprint)}
@@ -697,8 +697,8 @@ fn updated_grant(mut grant:Grant,patch:GrantPatch,state:&AppState)->Result<Grant
     if let Some(ask)=patch.ask_first { grant.ask_first=ask; }
     Ok(grant)
 }
-fn validate_folders(folders:Vec<String>,state:&AppState)->Result<Vec<PathBuf>,ComputerError>{if folders.len()>MAX_FOLDERS{return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_grant","At most 64 folders may be granted"));}folders.into_iter().map(|folder|{let path=PathBuf::from(folder);let resolved=std::fs::canonicalize(&path).map_err(|_|ComputerError::new(StatusCode::BAD_REQUEST,"invalid_grant","A granted folder does not exist"))?;if !state.config().workspace_roots.iter().filter_map(|root|std::fs::canonicalize(root).ok()).any(|root|resolved.starts_with(root)){return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_grant","Granted folders must be inside this computer's workspace roots"));}Ok(resolved)}).collect()}
-fn make_grant(level:Level,folders:Vec<String>,state:&AppState)->Result<Grant,ComputerError>{let mut grant=Grant::new(level);grant.folders=if folders.is_empty(){state.config().workspace_roots.iter().filter_map(|root|std::fs::canonicalize(root).ok()).collect()}else{validate_folders(folders,state)?};Ok(grant)}
+fn validate_folders(folders:Vec<String>,state:&AppState)->Result<Vec<PathBuf>,ComputerError>{if folders.len()>MAX_FOLDERS{return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_grant","At most 64 folders may be granted"));}folders.into_iter().map(|folder|{let path=PathBuf::from(folder);let resolved=awui_core::platform::real_path(&path).map_err(|_|ComputerError::new(StatusCode::BAD_REQUEST,"invalid_grant","A granted folder does not exist"))?;if !state.config().workspace_roots.iter().filter_map(|root|awui_core::platform::real_path(root).ok()).any(|root|resolved.starts_with(root)){return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_grant","Granted folders must be inside this computer's workspace roots"));}Ok(resolved)}).collect()}
+fn make_grant(level:Level,folders:Vec<String>,state:&AppState)->Result<Grant,ComputerError>{let mut grant=Grant::new(level);grant.folders=if folders.is_empty(){state.config().workspace_roots.iter().filter_map(|root|awui_core::platform::real_path(root).ok()).collect()}else{validate_folders(folders,state)?};Ok(grant)}
 fn validate_name(name:&str)->Result<(),ComputerError>{if name.trim().is_empty()||name.chars().count()>128||name.chars().any(char::is_control){return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_name","A computer name must be 1-128 printable characters"));}Ok(())}
 
 #[derive(Debug,Clone,Serialize,serde::Deserialize)]

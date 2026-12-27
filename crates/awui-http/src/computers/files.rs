@@ -123,6 +123,9 @@ impl LocalComputerHost {
         let before_parent = tokio::fs::metadata(parent).await.map_err(|_| refusal(ErrorCode::NotFound, "the destination directory does not exist"))?;
         if !before_parent.is_dir() { return Err(refusal(ErrorCode::NotFound, "the destination parent is not a directory")); }
         let current = tokio::fs::symlink_metadata(&path).await.ok();
+        // Taken before anything is written, to tell a destination folder swapped for another.
+        let identity = awui_core::platform::FileIdentity::of_path(parent).ok();
+        #[cfg(unix)]
         let mut mode = 0o644;
         match (&current, request.mode) {
             (None, FsWriteMode::Create) if request.expect_mtime_ms.is_some() => return Err(refusal(ErrorCode::Conflict, "changed since read")),
@@ -152,8 +155,7 @@ impl LocalComputerHost {
             #[cfg(unix)]
             file.set_permissions(std::fs::Permissions::from_mode(mode)).await.map_err(|error| fs_error(error, ErrorCode::InternalError, "the temporary mode could not be set"))?;
             let after = tokio::fs::metadata(parent).await.map_err(|_| refusal(ErrorCode::Forbidden, "the destination directory changed"))?;
-            #[cfg(unix)]
-            if std::os::unix::fs::MetadataExt::dev(&before_parent) != std::os::unix::fs::MetadataExt::dev(&after) || std::os::unix::fs::MetadataExt::ino(&before_parent) != std::os::unix::fs::MetadataExt::ino(&after) {
+            if !after.is_dir() || identity.is_none() || awui_core::platform::FileIdentity::of_path(parent).ok() != identity {
                 return Err(refusal(ErrorCode::Conflict, "the destination directory changed while writing"));
             }
             // Stand-in final entry changes need checking again, not overwriting by mistake after an await.

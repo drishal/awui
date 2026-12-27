@@ -211,7 +211,7 @@ impl App {
 
     pub fn connect_project(current: std::path::PathBuf, base: &str) -> Result<App, String> {
         let client = Client::new(base).map_err(|error| error.to_string())?;
-        let current = current.canonicalize().map_err(|error| error.to_string())?;
+        let current = awui_core::platform::real_path(&current).map_err(|error| error.to_string())?;
         let opened = client.open_workspace(&current.to_string_lossy()).map_err(|error| error.to_string())?;
         let mut overview = client.sessions().map_err(|error| error.to_string())?;
         if !overview.workspaces.iter().any(|workspace| workspace.id == opened.id) { overview.workspaces.push(opened); }

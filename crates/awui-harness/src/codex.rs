@@ -1197,7 +1197,7 @@ impl Adapter for CodexAdapter {
         let home_is_set = child.iter().any(|(name, value)| name == "CODEX_HOME" && !value.is_empty());
         status.overrides.insert("CODEX_HOME".to_string(), json!(if home_is_set { "set" } else { "unset" }));
         let probe = (|| -> std::io::Result<(bool, String)> {
-            let mut child = std::process::Command::new(&self.program).arg("--version").current_dir(&self.home)
+            let mut child = awui_core::process::command(&self.program, &child).arg("--version").current_dir(&self.home)
                 .envs(child).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn()?;
             let start = std::time::Instant::now();
             loop {

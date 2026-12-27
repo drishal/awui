@@ -1,6 +1,6 @@
 //! The closed capability table and per-request path confinement.
 //! Capabilities never arrive as caller-controlled strings: an owner chooses a [`Level`], and its fixed capabilities are the only ones a caller gets.
-use std::{fs, path::{Component, Path, PathBuf}};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -145,7 +145,7 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 fn existing_canonical(path: &Path) -> Result<PathBuf, Denial> {
-    fs::canonicalize(path).map_err(|_| Denial::InvalidPath(format!("cannot resolve {}", path.display())))
+    dunce::canonicalize(path).map_err(|_| Denial::InvalidPath(format!("cannot resolve {}", path.display())))
 }
 
 /// Resolve every existing prefix. This catches an intermediate symlink even when the final file does not exist.
@@ -153,7 +153,7 @@ fn canonical_with_suffix(path: &Path) -> Result<PathBuf, Denial> {
     let mut missing = Vec::new();
     let mut ancestor = path;
     loop {
-        match fs::canonicalize(ancestor) {
+        match dunce::canonicalize(ancestor) {
             Ok(mut real) => {
                 for component in missing.iter().rev() {
                     real.push(component);

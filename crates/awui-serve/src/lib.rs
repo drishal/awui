@@ -395,9 +395,7 @@ async fn take_owner_lock(state_dir: &Path) -> Result<std::fs::File, String> {
     let file = state_dir.join("owner.lock");
     let open = || std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&file);
     let handle = open().map_err(|error| format!("cannot open {}: {error}", file.display()))?;
-    // SAFETY: flock on an open descriptor, with no memory touched.
-    let locked = unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&handle), libc::LOCK_EX | libc::LOCK_NB) };
-    if locked != 0 {
+    if handle.try_lock().is_err() {
         return Err("an awui server already owns this state folder (another process holds its lock). Stop it, or use another --state-dir or AWUI_STATE_DIR".to_string());
     }
     Ok(handle)
