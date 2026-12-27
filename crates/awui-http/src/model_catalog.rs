@@ -125,12 +125,43 @@ impl ModelCatalog {
         self.ask_behind(wanted);
     }
 
+    /// The answers kept for `adapter` in any of `folders`, for a linked computer: its call ends after twenty
+    /// seconds, and asking ten harnesses in turn takes longer. With none kept the first folder is asked and
+    /// waited for no longer than `wait`; it lands behind for the next call, and so do the other folders'.
+    pub async fn across(&self, adapter: Arc<dyn Adapter>, folders: &[PathBuf], wait: Duration) -> Vec<Value> {
+        let mut answers = Vec::new();
+        let mut behind = Vec::new();
+        for cwd in folders {
+            let key = key_of(adapter.id(), cwd);
+            let kept = self.held().entries.get(&key).map(|entry| entry.answer.clone());
+            answers.extend(kept);
+            if self.due(&key) { behind.push((Arc::clone(&adapter), cwd.clone())); }
+        }
+        if answers.is_empty() && !behind.is_empty() {
+            let (adapter, cwd) = behind.remove(0);
+            let catalog = self.clone();
+            // Its own task, so an answer that comes after `wait` is still kept.
+            let asked = tokio::spawn(async move { catalog.ask(adapter, &cwd, false).await });
+            answers.extend(tokio::time::timeout(wait, asked).await.ok().and_then(Result::ok).flatten());
+        }
+        self.ask_behind(behind);
+        answers
+    }
+
+    /// Whether the harness is worth asking: nothing kept or it is old, and it did not just fail to answer.
+    fn due(&self, key: &str) -> bool {
+        !self.missed(key) && self.held().entries.get(key).is_none_or(|entry| now_ms() - entry.at >= FRESH.as_millis() as i64)
+    }
+
     fn ask_behind(&self, wanted: Vec<(Arc<dyn Adapter>, PathBuf)>) {
         if wanted.is_empty() || tokio::runtime::Handle::try_current().is_err() { return }
         let catalog = self.clone();
         tokio::spawn(async move {
             let _one_at_a_time = catalog.0.warming.lock().await;
-            for (adapter, cwd) in wanted { catalog.ask(adapter, &cwd, false).await; }
+            for (adapter, cwd) in wanted {
+                // Two looks in a row queue the same asks: the first one's answers serve the second.
+                if catalog.due(&key_of(adapter.id(), &cwd)) { catalog.ask(adapter, &cwd, false).await; }
+            }
         });
     }
 
@@ -212,9 +243,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// The fake harness with a catalog of its own, counting how often it is asked.
-    struct Asked { inner: FakeAdapter, asks: AtomicUsize, empty: std::sync::atomic::AtomicBool }
+    struct Asked { inner: FakeAdapter, asks: AtomicUsize, empty: std::sync::atomic::AtomicBool, delay_ms: std::sync::atomic::AtomicU64 }
     impl Asked {
-        fn new() -> Arc<Asked> { Arc::new(Asked { inner: FakeAdapter::default(), asks: AtomicUsize::new(0), empty: Default::default() }) }
+        fn new() -> Arc<Asked> { Arc::new(Asked { inner: FakeAdapter::default(), asks: AtomicUsize::new(0), empty: Default::default(), delay_ms: Default::default() }) }
         fn asks(&self) -> usize { self.asks.load(Ordering::SeqCst) }
     }
     impl Adapter for Asked {
@@ -225,6 +256,7 @@ mod tests {
         fn open(&self, resume: Option<&str>, cwd: &Path, options: awui_harness::types::OpenChat) -> (Box<dyn awui_harness::types::LiveChat>, tokio::sync::mpsc::UnboundedReceiver<awui_harness::types::HarnessEvent>) { Adapter::open(&self.inner, resume, cwd, options) }
         fn project_catalog(&self, _cwd: &Path) -> Option<Value> {
             let ask = self.asks.fetch_add(1, Ordering::SeqCst) + 1;
+            std::thread::sleep(Duration::from_millis(self.delay_ms.load(Ordering::SeqCst)));
             if self.empty.load(Ordering::SeqCst) { return Some(json!({ "models": [] })) }
             Some(json!({ "models": [{ "key": format!("m/{ask}") }], "defaultModel": null }))
         }
@@ -267,6 +299,27 @@ mod tests {
         assert_eq!(first(&again.get(asked.clone(), Path::new("/project"), false).await), "m/1");
         assert_eq!(asked.asks(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_linked_computer_gets_what_is_kept_and_never_waits_for_a_slow_harness() {
+        let (catalog, asked) = (ModelCatalog::open(None), Asked::new());
+        let folders = ["/one", "/two"].map(PathBuf::from);
+        let long = Duration::from_secs(5);
+        assert_eq!(catalog.across(asked.clone(), &folders, long).await.len(), 1);
+        // The other folder's answer lands behind, and then both are served without another ask.
+        for _ in 0..200 { if catalog.held().entries.len() == 2 { break } tokio::time::sleep(Duration::from_millis(5)).await; }
+        assert_eq!(catalog.across(asked.clone(), &folders, long).await.len(), 2);
+        assert_eq!(asked.asks(), 2);
+
+        let slow = Asked::new();
+        slow.delay_ms.store(300, Ordering::SeqCst);
+        let at = std::time::Instant::now();
+        assert!(catalog.across(slow.clone(), &[PathBuf::from("/slow")], Duration::from_millis(20)).await.is_empty());
+        assert!(at.elapsed() < Duration::from_millis(250), "the call waited for the harness");
+        for _ in 0..200 { if catalog.held().entries.len() == 3 { break } tokio::time::sleep(Duration::from_millis(10)).await; }
+        assert_eq!(catalog.across(slow.clone(), &[PathBuf::from("/slow")], Duration::from_millis(20)).await.len(), 1, "the late answer was not kept");
+        assert_eq!(slow.asks(), 1);
     }
 
     #[tokio::test]

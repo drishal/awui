@@ -516,7 +516,7 @@ impl OrchestrationService {
         let harness=HarnessId::parse(&launch.harness_id).map_err(|error|OrchestrationError::new("unknown_harness",error.to_string()))?;
         if !self.local_adapters().iter().any(|adapter|adapter.id()==harness.as_str()) {return Err(OrchestrationError::new("unknown_harness",format!("Harness {harness} is unavailable. Available: {}",self.local_adapters().iter().map(|row|row.id()).collect::<Vec<_>>().join(", "))))}
         let workspace=launch.workspace_path.clone();
-        let models=self.target_models(Path::new(&workspace));
+        let models=self.target_models(Path::new(&workspace)).await;
         let (limits,roles)=self.settings();
         let role=launch.role.as_deref().map(|id|awui_orchestrate::RoleId::parse(id)).transpose().map_err(|error|OrchestrationError::new("invalid_request",error.to_string()))?;
         let selected=awui_orchestrate::roles::RoleRegistry::new(&roles,&limits).map_err(|error|OrchestrationError::new("invalid_role",error.to_string()))?.resolve(awui_orchestrate::roles::LaunchRequest{role,brief:request.brief.clone().unwrap(),harness:Some(harness),model:launch.model,thinking_level:launch.thinking_level,access:Some(if launch.read_only{awui_orchestrate::Access::ReadOnly}else{awui_orchestrate::Access::Write}),isolation:Some(match launch.isolation{awui_link::protocol::TaskIsolation::None=>awui_orchestrate::Isolation::None,awui_link::protocol::TaskIsolation::Worktree=>awui_orchestrate::Isolation::Worktree}),primary_harness_available:true,fallback_harness_available:true},&models,&awui_orchestrate::roles::LaunchSpec{role:awui_orchestrate::RoleId::parse("general").unwrap(),brief:String::new(),harness:HarnessId::parse(&launch.harness_id).unwrap(),model:None,thinking_level:None,access:awui_orchestrate::Access::Write,isolation:awui_orchestrate::Isolation::None,fallback_harness:None},|id|self.inner.host.supports_read_only_open(id)).map_err(|error|OrchestrationError::new("launch_refused",error.to_string()))?;
@@ -555,10 +555,17 @@ impl OrchestrationService {
         let mut engine=self.inner.engine.lock().await;
         engine.spawn_linked(parent,&request,child,origin).await
     }
-    fn target_models(&self,folder:&Path)->Vec<awui_orchestrate::roles::ModelEntry>{
+    async fn target_models(&self,folder:&Path)->Vec<awui_orchestrate::roles::ModelEntry>{
         let mut models=Vec::new();
-        for adapter in self.local_adapters(){
-            for value in [adapter.project_catalog(folder),adapter.default_model(folder)].into_iter().flatten(){
+        // The kept lists: the linked computer waiting for this would give up before ten harnesses were asked in turn.
+        let Some(computers)=self.inner.computers.get()else{return models};
+        let folders=[folder.to_path_buf()];
+        let listed=futures::future::join_all(self.local_adapters().into_iter().map(|adapter|{let folders=&folders;async move{
+            let values=computers.state.model_catalog().across(adapter.clone(),folders,crate::computers::local_host::MODELS_WAIT).await;
+            (adapter,values)
+        }})).await;
+        for (adapter,values) in listed{
+            for value in values{
                 for model in value.get("models").and_then(Value::as_array).into_iter().flatten(){
                     if let (Ok(harness),Some(key))=(HarnessId::parse(adapter.id()),model.get("key").or_else(||model.get("id")).and_then(Value::as_str)){models.push(awui_orchestrate::roles::ModelEntry{harness: harness.clone(),id:key.into()});}
                 }

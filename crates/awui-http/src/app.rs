@@ -1028,6 +1028,9 @@ impl AppState {
             .collect()
     }
 
+    /// The kept model lists, for what a linked computer is told of them.
+    pub(crate) fn model_catalog(&self) -> &crate::model_catalog::ModelCatalog { &self.inner.model_catalog }
+
     /// Bring the kept model lists up to date behind startup (model_catalog.rs).
     pub fn warm_model_catalog(&self) { self.inner.model_catalog.warm_saved(self.catalog_adapters()) }
 
