@@ -53,7 +53,7 @@ impl State {
     pub(crate) fn park_page(&mut self) {
         let page = ChatPage {
             chat_id: self.page_chat.take().unwrap_or_default(),
-            kept: fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut self.source), items: std::mem::take(&mut self.chat_items) },
+            kept: fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut *self.source), items: std::mem::take(&mut self.chat_items) },
             ledger: std::mem::take(&mut self.ledger),
             drawn: std::mem::take(&mut self.turns_drawn),
         };
@@ -67,7 +67,7 @@ impl State {
         if let Some(at) = self.pages.iter().position(|page| page.chat_id == chat_id) {
             let page = self.pages.remove(at);
             self.turns = page.kept.turns;
-            self.source = page.kept.source;
+            *self.source = page.kept.source;
             self.chat_items = page.kept.items;
             self.ledger = page.ledger;
             self.turns_drawn = page.drawn;

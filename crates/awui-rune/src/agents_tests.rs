@@ -91,7 +91,7 @@ fn running_run_shows_its_activity_line_and_doing_now() {
         let mut s = State::new();
         s.prefs = crate::prefs::Prefs::memory();
         s.load_record(RECORD);
-        for turn in &mut s.source {
+        for turn in s.source.iter_mut() {
             for item in turn.process.iter_mut().chain(turn.work_after.iter_mut()) {
                 if let awui_view::turns::ChatItem::Tool(tool) = item {
                     if let Some(runs) = tool.extra.get_mut("subagents").and_then(|info| info.get_mut("runs")).and_then(|runs| runs.as_array_mut()) {

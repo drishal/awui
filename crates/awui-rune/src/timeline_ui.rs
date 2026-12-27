@@ -59,7 +59,7 @@ impl Timeline {
 
 pub fn timing_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let at = s.timeline.turn?;
-    let turn = if s.timeline.side { &s.side.source } else { &s.source }.get(at)?;
+    let turn = if s.timeline.side { &s.side.source } else { &*s.source }.get(at)?;
     let width = dialog::width(860.0, window);
     Some(dialog::web_shell(s, "timing", "Timing", width, window, close_timeline, timing_view(s, turn, width - 36.0, "timing", false)))
 }

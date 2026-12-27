@@ -15,7 +15,7 @@ fn runtime_with_snapshot(snapshot: Value) -> Runtime<State> {
     s.ledger.merge(&mut s.turns_drawn, &folded.turns);
     s.compacting = folded.compacting;
     s.working = folded.working;
-    s.source = folded.source.clone();
+    *s.source = folded.source.clone();
     s.turns = folded.turns;
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "chat-process", json!({
         "sessionId": "fake:chat-process", "chatId": "chat-process", "harnessId": "fake", "status": "running",

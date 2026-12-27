@@ -129,7 +129,7 @@ fn runtime_with_snapshot_size(capabilities: serde_json::Value, size: (f32, f32))
     s.player.no_stream = true;
     s.ledger.merge(&mut s.turns_drawn, &folded.turns);
     s.turns = folded.turns;
-    s.source = folded.source;
+    *s.source = folded.source;
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "chat-actions", snapshot));
     crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(0.0));
     crate::FROM_END.with(|end| end.set(0.0));

@@ -155,7 +155,7 @@ fn web_url_is_a_link_and_the_command_body_shows_its_chip() {
 fn read_json_stays_plain_while_a_generic_calls_json_is_a_tree() {
     let mut rt = record_runtime(&["show-5", "show-8"]);
     // The read's file happens to be JSON today; the web still draws it as text.
-    for web in &mut rt.state.source {
+    for web in rt.state.source.iter_mut() {
         for item in web.process.iter_mut().chain(web.work_after.iter_mut()) {
             if let awui_view::turns::ChatItem::Tool(tool) = item {
                 if tool.id == "show-5" {

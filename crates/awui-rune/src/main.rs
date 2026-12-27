@@ -535,6 +535,15 @@ struct CodeRun {
     rx: Option<std::sync::mpsc::Receiver<(String, Result<serde_json::Value, String>)>>,
 }
 
+/// The newest turn's work recap as last made, and what it was made from (`State::recap`).
+#[derive(Default)]
+struct RecapRead {
+    revision: Option<u64>,
+    workspace: String,
+    memory: awui_view::work_recap::FactsMemory,
+    recap: Option<std::rc::Rc<awui_view::work_recap::ComposeRecap>>,
+}
+
 struct State {
     theme: Theme,
     kit: Kit,
@@ -562,8 +571,10 @@ struct State {
     /// The answer row the pointer holds, for its quiet turn-time label.
     answer_hover: Option<String>,
     /// The same record grouped by the web's turn rules (`fold::Folded::source`), for the ported readers: find in chat and
-    /// the chapters. Empty for a demo scene, whose drawn turns have no record behind them.
-    source: Vec<awui_view::turns::Turn>,
+    /// the chapters. Empty for a demo scene, whose drawn turns have no record behind them. Watched: the work recap is
+    /// read again only when the turns changed.
+    source: watched::Watched<Vec<awui_view::turns::Turn>>,
+    recap_read: std::cell::RefCell<RecapRead>,
     /// Delegated runs the chat drives right now (`job-progress.ts`), for the status stack's job row.
     jobs: Option<awui_view::job_progress::JobProgress>,
     /// Background task rows come from the record directly, before presentation drops plans.
@@ -1089,7 +1100,8 @@ impl State {
             open_from: None,
             ledger: scroll_memory::TurnLedger::default(),
             answer_hover: None,
-            source: Vec::new(),
+            source: Default::default(),
+            recap_read: Default::default(),
             jobs: None,
             background_jobs: Vec::new(),
             chat_items: Vec::new(),
@@ -2166,10 +2178,19 @@ impl State {
     /// The newest turn's evidence (`work-recap.ts`'s `buildComposerRecap` over the web's turns): its changed files, its
     /// checks, its issues and what waits on the person. A demo scene has no record, so its drawn turn's files and test calls
     /// stand in.
-    fn recap(&self) -> Option<awui_view::work_recap::ComposeRecap> {
+    ///
+    /// Several parts of one view ask for it, and a key typed draws a whole view, so it is made once per change of the turns.
+    fn recap(&self) -> Option<std::rc::Rc<awui_view::work_recap::ComposeRecap>> {
         use awui_view::work_recap::{ComposeRecap, EvidenceKind, WorkEvidence, WorkRecap};
         if !self.source.is_empty() {
-            return awui_view::work_recap::build_composer_recap(&self.source, &self.workspace_path);
+            let mut read = self.recap_read.borrow_mut();
+            if read.revision != Some(self.source.revision()) || read.workspace != self.workspace_path {
+                let recap = awui_view::work_recap::build_composer_recap(&self.source, &self.workspace_path, &mut read.memory);
+                read.recap = recap.map(std::rc::Rc::new);
+                read.revision = Some(self.source.revision());
+                read.workspace = self.workspace_path.clone();
+            }
+            return read.recap.clone();
         }
         let turn = self.turns.last()?;
         let evidence = |id: String, kind: EvidenceKind, label: String| WorkEvidence { id, kind, label, item_id: None, path: None, added: None, removed: None, failed: None };
@@ -2180,7 +2201,7 @@ impl State {
         let tests: Vec<WorkEvidence> = turn.process.iter().flat_map(|p| p.tools()).filter(|c| c.kind == model::Kind::Test).map(|c| {
             WorkEvidence { item_id: Some(c.id.clone()), failed: Some(c.status == model::Status::Failed), ..evidence(format!("facts:{}", c.id), EvidenceKind::Test, if c.fact.is_empty() { c.target.clone() } else { c.fact.clone() }) }
         }).collect();
-        (!files.is_empty() || !tests.is_empty()).then(|| ComposeRecap { turn_id: turn.id.clone(), recap: WorkRecap { files, tests, issues: Vec::new(), pending: Vec::new() } })
+        (!files.is_empty() || !tests.is_empty()).then(|| ComposeRecap { turn_id: turn.id.clone(), recap: WorkRecap { files, tests, issues: Vec::new(), pending: Vec::new() } }.into())
     }
 
     /// The server owns the queue. A refusal preserves both the old rows and the edit's draft for a retry.
@@ -3042,7 +3063,7 @@ impl State {
         self.turn_page(&chat_id);
         let from = self.session.as_mut().map_or(0, session::Session::take_changed);
         let Some(session) = &self.session else { return };
-        let kept = fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut self.source), items: std::mem::take(&mut self.chat_items) };
+        let kept = fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut *self.source), items: std::mem::take(&mut self.chat_items) };
         let folded = performance::fold(self.overlay, || fold::refold(kept, &session.value, from));
         let queued = queue_ui::rows(&folded.queue);
         self.queue_arrivals = if same_chat {
@@ -3057,7 +3078,7 @@ impl State {
         let turns_drawn = &mut self.turns_drawn;
         ledger.merge_from(turns_drawn, &folded.turns, folded.fresh_from);
         self.turns = folded.turns;
-        self.source = folded.source;
+        *self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
         self.background_jobs = folded.jobs.clone();
         self.cold = Some(cold_input(&session.value, &folded.items));
@@ -3462,7 +3483,7 @@ impl State {
         self.ledger.merge(&mut self.turns_drawn, &folded.turns);
         self.turns = folded.turns;
         self.clear_turn_retry_if_settled();
-        self.source = folded.source;
+        *self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
         self.background_jobs = folded.jobs.clone();
         self.chat_items = folded.items;

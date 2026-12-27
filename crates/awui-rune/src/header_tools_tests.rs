@@ -377,6 +377,28 @@ fn badge_caps_at_nine_plus_and_disappears_when_the_stack_is_visible() {
 }
 
 #[test]
+fn typing_does_not_make_the_work_recap_again_and_a_changed_turn_does() {
+    let call = serde_json::json!({ "kind": "tool", "id": "t1", "name": "bash", "category": "command", "status": "done", "args": "{\"command\":\"npm test\"}", "summary": "npm test", "paths": [], "truncated": false, "output": "Tests  25 passed (25)" });
+    let record = serde_json::json!({
+        "chatId": "header", "harnessId": "fake", "status": "idle", "title": "Recap", "pending": [], "capabilities": {},
+        "items": [{ "kind": "user", "id": "u1", "text": "Run the tests" }, call, { "kind": "assistant", "id": "a1", "text": "They pass.", "thinking": "", "streaming": false }]
+    });
+    let mut s = chat_state(prefs::Prefs::memory(), true);
+    s.load_record(&record.to_string());
+    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "header", record));
+    let mut rt = runtime(s, 1280.0, 900.0);
+    rt.update(|_, tx| tx.focus("composer-input", false));
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let made = rt.state.recap().expect("the recorded chat has a Work recap");
+    rt.key(rune::KeyEvent { key: rune::Key::Text("a".into()), mods: Default::default() });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.draft.text.contains('a'), "the key reached the composer");
+    assert!(std::rc::Rc::ptr_eq(&made, &rt.state.recap().unwrap()), "the same recap, not one made again");
+    rt.state.source.last_mut().unwrap().id = "another".into();
+    assert_eq!(rt.state.recap().unwrap().turn_id, "another", "a changed turn is read again");
+}
+
+#[test]
 fn badge_disappears_when_the_stack_is_visible_and_excludes_the_recap() {
     let mut s = chat_state(prefs::Prefs::memory(), true);
     s.status_place = awui_api::StatusPlace::Panel;

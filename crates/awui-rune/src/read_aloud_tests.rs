@@ -117,7 +117,7 @@ fn state_with(base: &str, speak: bool, streaming: bool) -> State {
     s.player.no_stream = true;
     s.ledger.merge(&mut s.turns_drawn, &folded.turns);
     s.turns = folded.turns;
-    s.source = folded.source;
+    *s.source = folded.source;
     s.working = folded.working;
     // The fake player runs on the WAV's own duration; no output device is opened.
     s.voice.fake = true;

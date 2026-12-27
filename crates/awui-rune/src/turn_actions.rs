@@ -12,7 +12,7 @@ pub fn menu(s: &State, window: (f32, f32)) -> Option<El> {
     // the phone sheet, the one whole-reply quote a touch reader can make.
     let quoting = id.clone();
     body = body.child(action(t, "quote", icons::EDIT, "Quote in message", move |s: &mut State| {
-        let source = if side { &s.side.source } else { &s.source };
+        let source = if side { &s.side.source } else { &*s.source };
         let text = source.iter().find(|turn| turn.id == quoting).and_then(|turn| turn.answer.as_ref()).map(|answer| answer.text.clone()).unwrap_or_default();
         if !text.trim().is_empty() {
             crate::prompt_ui::put_in_draft(s, &awui_view::prompt_parts::as_quote(&text));
@@ -20,7 +20,7 @@ pub fn menu(s: &State, window: (f32, f32)) -> Option<El> {
         s.turn_menu = None;
     }));
     let through = {
-        let source = if side { &s.side.source } else { &s.source };
+        let source = if side { &s.side.source } else { &*s.source };
         source.iter().find(|turn| turn.id == id).map_or(0, |turn| turn.through as u64)
     };
     let timing_id = id.clone();
@@ -61,7 +61,7 @@ pub fn menu(s: &State, window: (f32, f32)) -> Option<El> {
 }
 
 fn turn_index(s: &State, side: bool, id: &str) -> usize {
-    let source = if side { &s.side.source } else { &s.source };
+    let source = if side { &s.side.source } else { &*s.source };
     source.iter().position(|turn| turn.id == id).unwrap_or_default()
 }
 fn action(t: &Theme, key: &str, glyph: crate::icons::Glyph, label: &str, on_press: impl Fn(&mut State) + Clone + 'static) -> El {
