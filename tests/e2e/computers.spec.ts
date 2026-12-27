@@ -75,6 +75,53 @@ test.describe("Settings → Computers without /api/computers (shared Node server
   });
 });
 
+test.describe("Settings → Computers with a linked computer (mocked route)", () => {
+  // A linked row needs a second machine; crates/awui-serve/tests/two_computers.rs drives two real servers through the
+  // same PATCH. Here only the row's own controls are checked, against an answer shaped like the Rust server's.
+  test("what this computer may do there is chosen under Advanced, and lifted again", async ({ page }) => {
+    const desk = {
+      id: "desk1234", name: "Desk", nickname: null, state: "online", paused: false, createdAt: 0, lastSeen: Date.now(),
+      grant: { level: "run_agents", folders: [], harnesses: [], ceiling: "auto-edit", maxTasks: null, askFirst: true },
+      outboundGrant: { level: "full_control", folders: [], harnesses: [], ceiling: "auto-edit", maxTasks: null, askFirst: true },
+      outboundOffer: "full_control", outboundLimit: null as string | null,
+    };
+    const sent: unknown[] = [];
+    await page.route("**/api/computers", (route) =>
+      route.fulfill({ json: { self: { name: "here", enabled: true, reachableOn: null, port: 1, fingerprint: "fp", address: null }, computers: [desk], pairing: null, pending: [], approvals: [] } }),
+    );
+    await page.route("**/api/computers/desk1234", (route) => {
+      const body = route.request().postDataJSON() as { outboundLimit: string | null };
+      sent.push(body);
+      desk.outboundLimit = body.outboundLimit;
+      return route.fulfill({ json: desk });
+    });
+    const panel = await openComputers(page, `http://127.0.0.1:${Number(process.env.AWUI_E2E_PORT ?? 4791)}`);
+    await panel.getByRole("button", { name: "Advanced" }).click();
+    await expect(panel.getByText("Desk allows: Full control.")).toBeVisible();
+    // No folder shares nothing: the server refuses every path outside a granted one.
+    await expect(panel.getByText("No folders: add one to let it in.")).toBeVisible();
+    // The row reads as words on a phone too: the state on one line, one Unlink.
+    await expect(panel.getByRole("button", { name: "Unlink Desk" })).toHaveText("Unlink");
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect((await panel.getByText("Online", { exact: true }).boundingBox())?.height).toBeLessThan(24);
+    // The level is said once there, by its menu, and the footer's version starts where the section does.
+    await expect(panel.getByText("Run agents", { exact: true }).filter({ visible: true })).toHaveCount(1);
+    const left = async (part: ReturnType<typeof page.locator>) => (await part.boundingBox())?.x ?? -1;
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    expect(Math.abs((await left(settings.locator(".settings-version"))) - (await left(settings.getByRole("heading", { name: "Settings", exact: true }))))).toBeLessThan(1.5);
+    await page.setViewportSize({ width: 1360, height: 860 });
+    const limit = panel.getByRole("button", { name: "Most this computer may do on Desk" });
+    await expect(limit).toContainText("Everything");
+    await limit.click();
+    await page.getByRole("option", { name: /^See sessions/ }).click();
+    await expect(limit).toContainText("See sessions");
+    await limit.click();
+    await page.getByRole("option", { name: /^Everything/ }).click();
+    await expect(limit).toContainText("Everything");
+    expect(sent).toEqual([{ outboundLimit: "see_sessions" }, { outboundLimit: null }]);
+  });
+});
+
 test.describe("Settings → Computers with the link on (Rust server)", () => {
   let ctx: { server: ChildProcess; base: string; dir: string } | null = null;
 
