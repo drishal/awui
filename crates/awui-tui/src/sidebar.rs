@@ -81,17 +81,22 @@ const FOOTER: u16 = 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line { Blank, Row(usize), /** Sessions of this project the list leaves to the history. */ More(usize) }
 
-/// The list exactly as drawn: a blank before each open group, and what a capped group leaves out.
-pub fn lines(app: &App) -> Vec<Line> {
+/// Builds the list exactly as drawn: a blank before each open group, and what a capped group leaves out.
+pub fn line_model(rows: &[SidebarRow]) -> Vec<Line> {
+    let mut children = vec![0usize; rows.len()];
+    let mut run = 0;
+    for index in (0..rows.len()).rev() {
+        if rows[index].session().is_some() { run += 1; } else { children[index] = run; run = 0; }
+    }
     let mut lines = Vec::new();
     let mut hidden = 0;
-    for (index, row) in app.rows.iter().enumerate() {
+    for (index, row) in rows.iter().enumerate() {
         if row.session().is_none() {
-            let children = app.rows.iter().skip(index + 1).take_while(|row| row.session().is_some()).count();
+            let children = children[index];
             let left = |count: usize| if children == 0 { 0 } else { count.saturating_sub(children) };
             if hidden > 0 { lines.push(Line::More(hidden)); }
             // Folded projects sit together; anything open around them gets air.
-            let folded = children == 0 && index > 0 && app.rows[index - 1].session().is_none();
+            let folded = children == 0 && index > 0 && rows[index - 1].session().is_none();
             if index > 0 && !folded { lines.push(Line::Blank); }
             hidden = match row { SidebarRow::Section { count, .. } | SidebarRow::Project { count, .. } => left(*count), _ => 0 };
         }
@@ -99,6 +104,17 @@ pub fn lines(app: &App) -> Vec<Line> {
     }
     if hidden > 0 { lines.push(Line::More(hidden)); }
     lines
+}
+
+/// The cached line model built with the app's rows; draw and scroll reuse it instead of rescanning.
+pub fn lines(app: &App) -> &[Line] { app.sidebar_lines() }
+
+/// Parsed `updatedAt` for each row that has one, kept beside the row model so draws need no ISO parse.
+pub(crate) fn parsed_times(rows: &[SidebarRow]) -> Vec<Option<i64>> {
+    rows.iter().map(|row| match row {
+        SidebarRow::Session { s, .. } => s.updated_at.as_deref().map(crate::sidebar_nav::parse_iso),
+        _ => None,
+    }).collect()
 }
 
 /// The first list line to show so `selected` stays visible in a sidebar `height` rows tall.
@@ -155,7 +171,7 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
                         let (mark, role) = status(s, is_open(app, s), now, still);
                         let title = if *child == Some(true) { format!("+ {}", s.title) } else { s.title.clone() };
                         let ink = if is_open(app, s) { bold(&title, Role::Text) } else { span(&title, Role::Text) };
-                        let age = if s.updated_at.is_some() { crate::sidebar_nav::age(s.updated_at.as_deref(), now) } else { String::new() };
+                        let age = if s.updated_at.is_some() { app.sidebar_time(index).map_or_else(|| crate::sidebar_nav::age(s.updated_at.as_deref(), now), |at| crate::sidebar_nav::age_at(at, now)) } else { String::new() };
                         put(frame, y, &split(vec![span(&format!("{mark} "), role), ink], &age, Role::Muted, total));
                         Rect::new(inner.x + 3, y, (width(&title) as u16).min(total.saturating_sub(6) as u16), 1)
                     }
@@ -232,7 +248,8 @@ mod tests {
         app.set_session_in_tab(crate::app::fixture_session(), false);
         app.session.as_mut().expect("session").value["sessionId"] = serde_json::json!("open");
         app.reduced_motion = true;
-        app.rows = rows(&app);
+        let rows = rows(&app);
+        app.set_rows(rows);
         let mut terminal = Terminal::new(TestBackend::new(32, 30)).expect("terminal");
         terminal.draw(|frame| draw(frame, &app, frame.area(), 1_784_918_400_000)).expect("sidebar");
         let screen = text(&terminal);
@@ -254,5 +271,32 @@ mod tests {
         let scroll = scroll_for(&app, last, 0, 10);
         assert!(lines(&app).iter().skip(scroll as usize).take(5).any(|line| *line == Line::Row(last)));
         assert_eq!(scroll_for(&app, 0, scroll, 10), 0);
+    }
+
+    #[test]
+    fn cached_line_model_tracks_rows_folds_and_selection() {
+        let overview = serde_json::from_value(serde_json::json!({
+            "workspaces":[{"id":"p","path":"/p","name":"Project"},{"id":"q","path":"/q","name":"Other"}],
+            "sessions": (0..7).map(|i| serde_json::json!({"id":format!("s{i}"),"harnessId":"fake","title":format!("S{i}"),"workspaceId":"p"}))
+                .chain([serde_json::json!({"id":"q0","harnessId":"fake","title":"Q0","workspaceId":"q"})]).collect::<Vec<_>>()
+        })).unwrap();
+        let mut app = App::new("http://127.0.0.1:9".into(), awui_client::Client::new("http://127.0.0.1:9").unwrap(), overview, crate::shot::theme(false), String::new());
+        app.focus = crate::input::Focus::Sessions;
+        app.viewport = (60, 20, 12);
+        assert_eq!(lines(&app), line_model(&app.rows).as_slice());
+        assert!(lines(&app).iter().any(|line| matches!(line, Line::More(2))), "{:?}", lines(&app));
+        let before = lines(&app).len();
+        while !matches!(app.rows.get(app.selected), Some(SidebarRow::Project { current: true, .. })) {
+            app.action(Action::Next(0), 20);
+        }
+        app.action(Action::Space, 20);
+        assert!(lines(&app).len() < before);
+        assert_eq!(lines(&app), line_model(&app.rows).as_slice());
+        app.action(Action::Bottom, 20);
+        assert_eq!(app.selected, app.rows.len() - 1);
+        let scroll = scroll_for(&app, app.selected, 0, 8);
+        assert!(lines(&app).iter().skip(scroll as usize).take(5).any(|line| *line == Line::Row(app.selected)));
+        app.action(Action::Home, 20);
+        assert_eq!(scroll_for(&app, 0, scroll, 8), 0);
     }
 }

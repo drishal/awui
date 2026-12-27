@@ -230,7 +230,8 @@ pub fn open_found(app: &mut App, chat: &FoundChat) -> Result<(), String> {
 pub fn refresh(app: &mut App) -> Result<String, String> {
     let overview = app.client.sessions().map_err(|error| format!("Could not read the session list: {error}"))?;
     app.overview = overview;
-    app.rows = crate::sidebar::rows(app);
+    let rows = crate::sidebar::rows(app);
+    app.set_rows(rows);
     app.selected = awui_view::sidebar_nav::sidebar_selected_index(&app.rows, app.selected_session.as_deref());
     if let Some(session) = &mut app.session {
         let snapshot = session.chat_client().get_chat(&session.chat_id).map_err(|error| format!("Could not re-read the chat: {error}"))?;
