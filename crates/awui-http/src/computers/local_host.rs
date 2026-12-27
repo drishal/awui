@@ -585,22 +585,22 @@ impl LocalComputerHost {
         folders
     }
 
-    fn harnesses(&self) -> Vec<HarnessInfo> {
-        let folders = self.folders();
-        self.state.adapters().iter().filter(|adapter|self.harness_granted(adapter.as_ref())).map(|adapter| {
+    async fn harnesses(&self) -> Vec<HarnessInfo> {
+        let folders = self.folders().into_iter().map(|workspace|PathBuf::from(workspace.path)).collect::<Vec<_>>();
+        let folders = &folders;
+        let off = self.state.harnesses().into_iter().filter(|status|!status.available).map(|status|status.id).collect::<Vec<_>>();
+        let off = &off;
+        futures::future::join_all(self.state.adapters().into_iter().filter(|adapter|self.harness_granted(adapter.as_ref())).map(|adapter| async move {
             let capabilities = adapter.capabilities();
+            let available = !off.iter().any(|id|id==adapter.id());
             let mut models = BTreeMap::new();
             let mut modes = Vec::new();
             let mut levels = Vec::new();
             // Model names never come from the caller: the target publishes its own catalog. The
             // reference fake adapter is the one adapter whose initial catalog lives in config, not a probe.
-            let mut catalogs = Vec::new();
-            for workspace in &folders {
-                catalogs.push(adapter.project_catalog(Path::new(&workspace.path)));
-                catalogs.push(adapter.default_model(Path::new(&workspace.path)));
-            }
-            if adapter.id() == "fake" || adapter.id().starts_with("fake-") { catalogs.push(Some(serde_json::json!({"models":awui_harness::fake::fake_models(), "thinkingLevels":awui_harness::fake::fake_thinking_levels()}))); }
-            for catalog in catalogs.into_iter().flatten() {
+            let mut catalogs = if available { self.state.model_catalog().across(adapter.clone(),folders,MODELS_WAIT).await } else { Vec::new() };
+            if adapter.id() == "fake" || adapter.id().starts_with("fake-") { catalogs.push(serde_json::json!({"models":awui_harness::fake::fake_models(), "thinkingLevels":awui_harness::fake::fake_thinking_levels()})); }
+            for catalog in catalogs {
                 for model in catalog.get("models").and_then(Value::as_array).into_iter().flatten() {
                     let key = model.get("key").and_then(Value::as_str).or_else(||model.get("id").and_then(Value::as_str)).unwrap_or("");
                     if key.is_empty() || key.chars().count()>MAX_MODEL_KEY_CHARS { continue; }
@@ -616,10 +616,13 @@ impl LocalComputerHost {
                 }
                 for level in string_list(catalog.get("thinkingLevels")) { if !levels.contains(&level) { levels.push(level); } }
             }
-            HarnessInfo { id: adapter.id().into(), display_name: adapter.display_name().into(), available: self.state.harnesses().iter().find(|status|status.id==adapter.id()).is_none_or(|status|status.available), supports_read_only_open: capabilities.supports_read_only_open, permission_modes: modes, models: models.into_values().collect(), thinking_levels: levels }
-        }).collect::<Vec<_>>()
+            HarnessInfo { id: adapter.id().into(), display_name: adapter.display_name().into(), available, supports_read_only_open: capabilities.supports_read_only_open, permission_modes: modes, models: models.into_values().collect(), thinking_levels: levels }
+        })).await
     }
 }
+
+/// How long a linked computer's call waits for a harness whose models were never listed: well under its own twenty seconds.
+pub(crate) const MODELS_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 const OVERVIEW_REPLAY_ROWS: usize = 500;
 
@@ -992,7 +995,7 @@ impl LocalHost for LocalComputerHost {
     fn term_list(&self) -> HostFuture<'_,TermListResponse> { Box::pin(async move{self.term_list_call().await}) }
 
     fn catalog_get(&self)->HostFuture<'_,CatalogGetResponse>{
-        Box::pin(async move{self.require(Capability::Discover)?;Ok(CatalogGetResponse{harnesses:self.harnesses(),roles:self.roles(),folders:self.folders().into_iter().map(workspace_link).collect()})})
+        Box::pin(async move{self.require(Capability::Discover)?;Ok(CatalogGetResponse{harnesses:self.harnesses().await,roles:self.roles(),folders:self.folders().into_iter().map(workspace_link).collect()})})
     }
     fn continuation(&self,request:ContinuationRequest)->HostFuture<'_,ContinuationResponse>{
         Box::pin(async move{
@@ -1088,7 +1091,7 @@ impl LocalHost for LocalComputerHost {
             }
             let folders = self.folders();
             let folders = folders.into_iter().map(workspace_link).collect();
-            Ok(LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into(),"tasks".into(),SEED_FEATURE.into(),SOURCE_FEATURE.into()], version: self.state.version().to_string(), name: self.name.as_ref().clone(), capabilities: self.grant.capabilities().to_vec(), folders, harnesses: self.harnesses(), roles: self.roles(), running, asking })
+            Ok(LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into(),"tasks".into(),SEED_FEATURE.into(),SOURCE_FEATURE.into()], version: self.state.version().to_string(), name: self.name.as_ref().clone(), capabilities: self.grant.capabilities().to_vec(), folders, harnesses: self.harnesses().await, roles: self.roles(), running, asking })
         })
     }
 
