@@ -992,7 +992,7 @@ pub fn panel(s: &State, width: f32) -> El {
         .child(body);
     // The measured rect refits the grid (poll applies the same fit from the pane-width model and
     // sends the debounced PTY resize): opening or dragging the pane is right even before poll runs.
-    let mut pane = col().key("terminal-pane").w(width).h_full().min_w(0.0).on_layout_tx(|s: &mut State, [_, _, w, h], _tx| {
+    let mut pane = col().key("terminal-pane").w(width).h_full().min_w(0.0).on_layout_tx(|s: &mut State, [_, _, w, h], tx| {
         // The strip sits over the screen's height, so the grid leaves it room (the poll fit reads chrome_h).
         let extra = s.term.strip_h();
         s.term.chrome_h = extra;
@@ -1000,6 +1000,7 @@ pub fn panel(s: &State, width: f32) -> El {
         s.term.wanted_pitch = Pitch::at(s.scale_hint);
         let (cols, rows) = cells_for_rect(w, h - extra, s.scale_hint);
         s.term.fit(cols, rows);
+        if s.sidebar_animating { tx.live_only(); }
     }).child(head);
     if tm.tabs.len() > 1 {
         pane = pane.child(tab_strip(s));
