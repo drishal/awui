@@ -25,6 +25,7 @@ pub(crate) struct SideState {
     pub turns: Vec<awui_view::model::Turn>,
     pub source: Vec<awui_view::turns::Turn>,
     items: Vec<awui_view::turns::ChatItem>,
+    cache: awui_view::fold::FoldCache,
     pub requests: Vec<Request>,
     pub working: bool,
     /// Disclosure keys owned by this pane, never `State.open`.
@@ -45,21 +46,23 @@ impl SideState {
         self.source = folded.source;
         self.requests = folded.requests;
         self.working = folded.working;
+        self.cache = folded.cache;
     }
     /// Show a chat a worker opened and folded.
     pub fn adopt(&mut self, (session, page): crate::chat_page::Opened) {
         self.session = Some(session);
         let kept = page.into_kept();
-        (self.turns, self.source, self.items) = (kept.turns, kept.source, kept.items);
+        (self.turns, self.source, self.items, self.cache) = (kept.turns, kept.source, kept.items, kept.cache);
         self.fold();
     }
     /// Read what changed since the last fold, as the main chat does.
     pub fn fold(&mut self) {
         let Some(session) = self.session.as_mut() else { return };
         let from = session.take_changed();
-        let kept = awui_view::fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut self.source), items: std::mem::take(&mut self.items) };
+        let kept = awui_view::fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut self.source), items: std::mem::take(&mut self.items), cache: std::mem::take(&mut self.cache) };
         let folded = awui_view::fold::refold(kept, &session.value, from);
         self.items = folded.items;
+        self.cache = folded.cache;
         self.recording_title.clear();
         self.turns = folded.turns;
         self.source = folded.source;

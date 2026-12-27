@@ -569,6 +569,8 @@ struct State {
     background_jobs: Vec<awui_view::model::BackgroundJob>,
     /// The record's items as the typed protocol reads them (`fold::Folded::items`), for the ported selectors.
     chat_items: Vec<awui_view::turns::ChatItem>,
+    /// What the last fold kept for a streamed tail item (`fold::FoldCache`).
+    fold_cache: fold::FoldCache,
     /// The open chat's project folder, so recap paths read relative to it as the web's do.
     workspace_path: String,
     /// What the cold-resume hint reads from the open chat (`cold-resume.ts`); the clock is applied when it is drawn.
@@ -1091,6 +1093,7 @@ impl State {
             jobs: None,
             background_jobs: Vec::new(),
             chat_items: Vec::new(),
+            fold_cache: Default::default(),
             workspace_path: String::new(),
             cold: None,
             continue_at: None,
@@ -3040,7 +3043,7 @@ impl State {
         self.turn_page(&chat_id);
         let from = self.session.as_mut().map_or(0, session::Session::take_changed);
         let Some(session) = &self.session else { return };
-        let kept = fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut self.source), items: std::mem::take(&mut self.chat_items) };
+        let kept = fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut self.source), items: std::mem::take(&mut self.chat_items), cache: std::mem::take(&mut self.fold_cache) };
         let folded = performance::fold(self.overlay, || fold::refold(kept, &session.value, from));
         let queued = queue_ui::rows(&folded.queue);
         self.queue_arrivals = if same_chat {
@@ -3061,6 +3064,7 @@ impl State {
         self.cold = Some(cold_input(&session.value, &folded.items));
         self.continue_at = session.value.get("continueAt").and_then(serde_json::Value::as_f64);
         self.chat_items = folded.items;
+        self.fold_cache = folded.cache;
         self.workspace_path = session.value.get("workspace").and_then(|w| w.get("path")).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
         self.requests = folded.requests;
         self.todos = folded.todos;
@@ -3464,6 +3468,7 @@ impl State {
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
         self.background_jobs = folded.jobs.clone();
         self.chat_items = folded.items;
+        self.fold_cache = folded.cache;
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
