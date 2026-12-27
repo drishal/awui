@@ -8,6 +8,7 @@ use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icons};
 use crate::State;
 
+
 use super::agents::agents_block;
 use super::notice::{compaction_chip, notice_row};
 use super::request::{settled_row, waiting_row};
@@ -15,7 +16,7 @@ use super::thought::thought_row;
 use super::tool::tool_row;
 
 /// What stands before any prompt without a call of its own (`turns.ts` `isPreamble`).
-fn is_preamble(t: &Turn) -> bool {
+pub(crate) fn is_preamble(t: &Turn) -> bool {
     t.prompt.is_empty() && !t.process.iter().chain(&t.work_after).any(|work| work.steps.iter().any(|step| matches!(step, Step::Tool(_) | Step::Agents { .. })))
 }
 
@@ -59,7 +60,7 @@ pub(crate) struct Stretch {
     /// The key its element draws under, which is also its row's.
     pub(crate) key: String,
     /// Which stretch of the run it belongs to.
-    n: usize,
+    pub(crate) n: usize,
     /// The steps it draws.
     pub(crate) steps: std::ops::Range<usize>,
     shape: Shape,
@@ -77,6 +78,9 @@ enum Shape {
 impl Stretch {
     /// The fold a step of this row stands in, if it stands in one.
     pub(crate) fn fold(&self) -> Option<&str> { matches!(self.shape, Shape::Card { .. }).then_some(self.key.as_str()) }
+
+    /// Whether this row is the live stretch the run is working in.
+    pub(crate) fn live(&self) -> bool { matches!(self.shape, Shape::Card { live: true }) }
 
     /// A height to stand in for a row that has not been laid out yet.
     fn estimate(&self, steps: &[Step]) -> f32 {
@@ -140,12 +144,15 @@ pub(crate) fn run_rows(s: &State, turn: usize, t: &Turn, after: bool) -> El {
     let Some(p) = (if after { &t.work_after } else { &t.process }) else { return el() };
     let rows: std::rc::Rc<[Stretch]> = if is_preamble(t) { Vec::new() } else { stretches(p) }.into();
     if rows.is_empty() { return crate::find_ui::mark(s, process_card(s, t, p), &format!("proc-{}", p.id)); }
-    let (count, version) = (rows.len(), s.ledger.revisions.get(turn).copied().unwrap_or(0));
+    let count = rows.len();
+    // Rune calls for a rekey only when the keys change, never for new words inside a row.
+    let version = stretch_keys_version(&rows);
     let (keys, sizes) = (rows.clone(), rows.clone());
     stretch_column(s, p)
         .virtual_rows(count, 60.0,
             move |_: &State, i| keys.get(i).map_or("", |row| row.key.as_str()).to_string().into(),
             move |s: &State, i| {
+
                 let source = s.transcript_rows();
                 let (Some(row), Some(t)) = (rows.get(i), source.index.turns.get(turn)) else { return el() };
                 let Some(p) = (if after { &t.work_after } else { &t.process }) else { return el() };
@@ -160,6 +167,16 @@ pub(crate) fn run_rows(s: &State, turn: usize, t: &Turn, after: bool) -> El {
         })
         .virtual_row_estimates_version(version)
         .virtual_overscan(0.5, 0.25)
+}
+
+/// The row keys of a run's stretches, hashed in order: the one structural word `El::virtual_rows_version`
+/// (and its estimates version) may read, so a streamed word never rekeys the run's rows.
+fn stretch_keys_version(rows: &[Stretch]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    rows.len().hash(&mut hasher);
+    for row in rows { row.key.hash(&mut hasher); }
+    hasher.finish()
 }
 
 fn stretch_row(s: &State, t: &Turn, p: &Process, stretch: &Stretch) -> El {
