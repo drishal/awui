@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use awui_tui::app::App;
 use awui_tui::view;
-use awui_view::fold::fold;
+use awui_view::fold::{fold, refold};
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::{Value, json};
 
@@ -48,10 +48,12 @@ fn measure_fold_frame_and_delta() {
     let ms_frame = per(30, || { terminal.draw(|frame| view::draw(frame, &mut app)).unwrap(); });
 
     let mut value = value;
+    let delta_from = value["items"].as_array().and_then(|items| items.iter().position(|item| item["id"] == "a199")).unwrap_or(0);
     let ms_delta = per(20, || {
         let event: awui_client::ChatEvent = serde_json::from_value(json!({"type":"delta","itemId":"a199","field":"text","append":"x"})).unwrap();
         awui_view::session::apply(&mut value, &event);
-        app.folded = Some(fold(&value));
+        let kept = app.folded.take().map(Into::into).unwrap_or_default();
+        app.folded = Some(refold(kept, &value, delta_from));
         terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
     });
     eprintln!("PERF fold={ms_fold:.3}ms frame={ms_frame:.3}ms delta={ms_delta:.3}ms");

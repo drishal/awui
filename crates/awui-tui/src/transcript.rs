@@ -45,10 +45,15 @@ pub fn rows(turns: &[Turn], source: &[awui_view::turns::Turn], look: &Look) -> V
     let mut out: Vec<Visible> = Vec::new();
     for (index, item) in turns.iter().enumerate() {
         if index > 0 { out.push(Visible::default()); }
-        let actions = look.picked.as_ref().filter(|(at, _)| *at == index).map(|(_, actions)| actions.as_slice());
-        out.extend(turn(item, source.get(index), look, actions).into_iter().map(|row| Visible { turn_index: Some(index), ..row }));
+        out.extend(turn_rows(index, item, source.get(index), look).into_iter().map(|row| Visible { turn_index: Some(index), ..row }));
     }
     out
+}
+
+/// One turn's rows before `rows` adds the separator and the turn index.
+pub(crate) fn turn_rows(index: usize, item: &Turn, raw: Option<&awui_view::turns::Turn>, look: &Look) -> Vec<Visible> {
+    let actions = look.picked.as_ref().filter(|(at, _)| *at == index).map(|(_, actions)| actions.as_slice());
+    turn(item, raw, look, actions)
 }
 
 /// A turn made only of a prompt, tools and an answer has no explicit endedAt in
