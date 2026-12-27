@@ -761,3 +761,46 @@ async fn usage_counts_every_listed_sessions_calls_and_no_hidden_one() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn search_browse_and_usage_reuse_listings_but_keep_marks_and_hidden_rules_fresh() {
+    let app = fixture_with(true).await;
+    let walks = || app.probe.walks.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(walks(), 0);
+    assert_eq!(search(&app, "native").await.0, StatusCode::OK);
+    assert_eq!(walks(), 1, "the first search walks each harness listing once");
+    assert_eq!(search(&app, "other").await.0, StatusCode::OK);
+    assert_eq!(walks(), 1, "a second search reuses the short-lived listing");
+    let (_, first_browse) = browse(&app, "").await;
+    assert_eq!(walks(), 1, "browse shares the search listing");
+    assert!(first_browse["results"].as_array().unwrap().iter().any(|result| result["session"]["id"] == "probe:probe-s2"));
+
+    // Hidden ownership changes with no sidebar hook take effect on the very next request.
+    let routine_file = app.state.config().state_dir.join("routine-runs.json");
+    std::fs::write(&routine_file, json!({ "hidden": ["probe:probe-s2"] }).to_string()).unwrap();
+    let (_, hidden) = browse(&app, "").await;
+    assert!(hidden["results"].as_array().unwrap().iter().all(|result| result["session"]["id"] != "probe:probe-s2"), "{hidden}");
+    std::fs::remove_file(&routine_file).unwrap();
+    let (_, shown) = browse(&app, "").await;
+    assert!(shown["results"].as_array().unwrap().iter().any(|result| result["session"]["id"] == "probe:probe-s2"), "{shown}");
+
+    // A mark write is visible on the very next request; its hook clears cached listings.
+    app.state.session_marks().set(
+        "probe:probe-s2",
+        &awui_http::session_marks::MarkChange { archived: Some(true), ..Default::default() },
+    );
+    let (_, archived) = browse(&app, "?status=archived").await;
+    let archived_ids: Vec<&str> = archived["results"].as_array().unwrap().iter().filter_map(|result| result["session"]["id"].as_str()).collect();
+    assert_eq!(archived_ids, vec!["probe:probe-s2"], "{archived}");
+
+    // Usage lists up to 1000 sessions per harness, so its keys are separate and also reused.
+    let (status, _) = body(app.router.clone().oneshot(request("/api/usage?days=7&tz=0")).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(walks(), 3, "usage walks its larger listing once");
+    let (status, _) = body(app.router.clone().oneshot(request("/api/usage?days=7&tz=0")).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(walks(), 3, "a second usage reuses its listing");
+    app.state.invalidate_sessions();
+    assert_eq!(search(&app, "native").await.0, StatusCode::OK);
+    assert_eq!(walks(), 4, "an explicit invalidation forces a fresh listing");
+}

@@ -470,6 +470,13 @@ pub trait Adapter: Send + Sync {
     fn search_shared(&self, cwd: &std::path::Path, native_id: &str) -> Option<std::sync::Arc<Vec<serde_json::Value>>> {
         self.transcript_shared(cwd, native_id)
     }
+    /// A cheap token that changes when a session's saved transcript changes, so a cached
+    /// search text misses an edited file even while a short listing cache holds the row.
+    fn search_stamp(&self, _cwd: &std::path::Path, _native_id: &str) -> Option<String> { None }
+
+    /// The current saved row for a session whose source changed under a cached listing, when a
+    /// cheap single-file read can supply it. None keeps the listing's row.
+    fn session_row(&self, _cwd: &std::path::Path, _native_id: &str) -> Option<SessionRow> { None }
     /// One session's transcript, as items, read from this harness's own store. Empty when the
     /// store holds no such session, which a resume route turns into a 404 rather than an empty chat.
     fn history(&self, _cwd: &std::path::Path, _native_id: &str) -> Vec<serde_json::Value> {

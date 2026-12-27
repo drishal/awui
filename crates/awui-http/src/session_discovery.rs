@@ -44,6 +44,8 @@ const USAGE_SESSIONS_PER_HARNESS: usize = 1000;
 /// The report's reads: this many at once, and none begun after this long.
 const USAGE_READERS: usize = 6;
 const USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
+/// Transcript reads one search keeps in flight at once, matching the reference's pool.
+const SEARCH_READERS: usize = 6;
 /// Hits a search shows per session; the rest are counted in `more`.
 const HITS_SHOWN: usize = 3;
 /// A search's wall clock, matching `ChatSearcher`'s budget.
@@ -275,24 +277,46 @@ async fn roster(state: &AppState, for_usage: bool) -> (Vec<WorkspaceInfo>, Vec<S
         .collect();
     // A cold listing parses independent large stores. Keep blocking IO and parsing off async
     // workers, and do not make one harness's history wait for another's.
+    // A cold listing parses independent large stores. Keep blocking IO and parsing off async
+    // workers, and do not make one harness's history wait for another's. The raw listing is
+    // shared for two seconds; hidden rules, live chats, marks and workspaces are applied fresh
+    // below on every request.
+    let limit = if for_usage { USAGE_SESSIONS_PER_HARNESS } else { RECENT_SESSIONS_PER_HARNESS };
+    let cache = state.sessions_cache().clone();
     let mut listings = tokio::task::JoinSet::new();
     for adapter in adapters {
         let roots = roots.clone();
-        listings.spawn_blocking(move || {
-            let rows = adapter.recent_sessions(&roots, if for_usage { USAGE_SESSIONS_PER_HARNESS } else { RECENT_SESSIONS_PER_HARNESS });
-            (adapter, rows)
+        let cache = cache.clone();
+        let identity = Arc::as_ptr(&adapter) as *const () as usize;
+        let key = format!("{}:{limit}:{identity}:{:?}", adapter.id(), roots);
+        listings.spawn(async move {
+            let adapter_for_build = adapter.clone();
+            let roots_for_build = roots.clone();
+            let listed = cache
+                .listing_or_build(&key, move || {
+                    let adapter = adapter_for_build;
+                    let roots = roots_for_build;
+                    async move {
+                        tokio::task::spawn_blocking(move || adapter.recent_sessions(&roots, limit))
+                            .await
+                            .unwrap_or_default()
+                    }
+                })
+                .await;
+            (adapter, listed)
         });
     }
     while let Some(result) = listings.join_next().await {
         let Ok((adapter, listed)) = result else { continue };
         let harness_id = adapter.id().to_string();
         let display_name = adapter.display_name().to_string();
-        for session in listed {
-            let id = format!("{harness_id}:{}", session.native_id);
+        for session in listed.iter() {
+            let native_id = session.native_id.clone();
+            let id = format!("{harness_id}:{native_id}");
             if seen.contains(&id) {
                 continue;
             }
-            match hidden.kind(state, adapter.as_ref(), &harness_id, &session.native_id) {
+            match hidden.kind(state, adapter.as_ref(), &harness_id, &native_id) {
                 Some(HiddenKind::Routine) if for_usage => {}
                 Some(_) => continue,
                 None => {}
@@ -304,7 +328,7 @@ async fn roster(state: &AppState, for_usage: bool) -> (Vec<WorkspaceInfo>, Vec<S
             }
             let live = state
                 .chats()
-                .live_for(&harness_id, &session.native_id);
+                .live_for(&harness_id, &native_id);
             let mut value = json!({
                 "id": id,
                 "harnessId": harness_id,
@@ -327,7 +351,7 @@ async fn roster(state: &AppState, for_usage: bool) -> (Vec<WorkspaceInfo>, Vec<S
                 live,
                 adapter: Some(adapter.clone()),
                 cwd: workspace.path.clone(),
-                native_id: session.native_id,
+                native_id,
                 unreadable: adapter.is_acp(),
             });
         }
@@ -450,18 +474,21 @@ fn apply_live_summary(value: &mut Value, chat: &Arc<Chat>) {
     }
 }
 
-/// A saved session's searchable text, kept under the version (`updatedAt`) it was read at, as the
-/// reference's searcher does: the text is what a search needs, a small part of a parsed transcript.
-#[derive(Default)]
-pub struct SearchTexts(std::sync::Mutex<HeldTexts>);
+/// A saved session's searchable text, kept under the version (`updatedAt` plus the
+/// harness's source stamp when it has one) it was read at, as the reference's searcher does:
+/// the text is what a search needs, a small part of a parsed transcript.
+#[derive(Default, Clone)]
+pub struct SearchTexts(std::sync::Arc<std::sync::Mutex<HeldTexts>>);
 
-/// The kept texts, with their total size and the next insert's number beside them: a cold search stores thousands,
-/// and counting the whole map for each one adds up.
+/// The kept texts, their total size, the next insert's number and the insertion order. The
+/// order queue holds `(id, stored)` pairs so stale entries left by a replacement are skipped
+/// without scanning the whole map; the oldest live `stored` is always the queue's front.
 #[derive(Default)]
 struct HeldTexts {
     texts: HashMap<String, SearchText>,
     bytes: usize,
     next: u64,
+    order: std::collections::VecDeque<(String, u64)>,
 }
 
 /// Every listed session's model calls for the usage report, read from the harnesses' own files. A
@@ -531,62 +558,150 @@ impl SearchTexts {
     fn get(&self, id: &str, version: &str) -> Option<SearchText> {
         self.0.lock().ok()?.texts.get(id).filter(|text| text.version == version).cloned()
     }
+    fn has(&self, id: &str) -> bool {
+        self.0.lock().is_ok_and(|held| held.texts.contains_key(id))
+    }
 
     fn put(&self, id: &str, version: String, entries: Arc<Vec<SearchEntry>>, model: Option<String>) {
         let Ok(mut held) = self.0.lock() else { return };
+        held.put(id, version, entries, model, SEARCH_TEXT_SESSIONS, SEARCH_TEXT_BYTES);
+    }
+}
+
+impl HeldTexts {
+    fn put(&mut self, id: &str, version: String, entries: Arc<Vec<SearchEntry>>, model: Option<String>, max_sessions: usize, max_bytes: usize) {
         let size = entries.iter().map(|entry| entry.text.len()).sum();
-        let stored = held.next;
-        held.next += 1;
-        held.bytes += size;
-        if let Some(old) = held.texts.insert(id.to_string(), SearchText { version, entries, model, size, stored }) { held.bytes -= old.size; }
-        while held.texts.len() > 1 && (held.texts.len() > SEARCH_TEXT_SESSIONS || held.bytes > SEARCH_TEXT_BYTES) {
-            let Some(oldest) = held.texts.iter().min_by_key(|(_, text)| text.stored).map(|(id, _)| id.clone()) else { break };
-            if let Some(gone) = held.texts.remove(&oldest) { held.bytes -= gone.size; }
+        let stored = self.next;
+        self.next += 1;
+        self.bytes += size;
+        if let Some(old) = self.texts.insert(id.to_string(), SearchText { version, entries, model, size, stored }) {
+            self.bytes -= old.size;
         }
+        self.order.push_back((id.to_string(), stored));
+        while self.texts.len() > 1 && (self.texts.len() > max_sessions || self.bytes > max_bytes) {
+            let Some((oldest, stored)) = self.order.pop_front() else { break };
+            if self.texts.get(&oldest).is_some_and(|text| text.stored == stored)
+                && let Some(gone) = self.texts.remove(&oldest)
+            {
+                self.bytes -= gone.size;
+            }
+        }
+        // A repeated replacement leaves stale queue entries behind. Compact after at most one
+        // extra copy of the live map, so memory stays O(live entries) with amortized O(1) work.
+        let limit = self.texts.len().saturating_mul(2).max(64);
+        if self.order.len() > limit {
+            let texts = &self.texts;
+            self.order.retain(|(id, stored)| texts.get(id).is_some_and(|text| text.stored == *stored));
+        }
+    }
+}
+
+/// The parts of one row a transcript read needs, owned so a prefetched read can run on its own task.
+#[derive(Clone)]
+struct ReadTarget {
+    id: String,
+    updated_at: Option<String>,
+    live: Option<Arc<Chat>>,
+    adapter: Option<Arc<dyn Adapter>>,
+    cwd: String,
+    native_id: String,
+    unreadable: bool,
+}
+
+impl ReadTarget {
+    fn of(row: &SessionRowView) -> Self {
+        Self {
+            id: row.id.clone(),
+            updated_at: row.value["updatedAt"].as_str().map(str::to_string),
+            live: row.live.clone(),
+            adapter: row.adapter.clone(),
+            cwd: row.cwd.clone(),
+            native_id: row.native_id.clone(),
+            unreadable: row.unreadable,
+        }
+    }
+}
+
+type ReadOutcome = (Option<Arc<Vec<SearchEntry>>>, Option<String>, bool, Option<awui_harness::types::SessionRow>);
+type PendingRead = (usize, tokio::task::JoinHandle<ReadOutcome>);
+
+/// A cached text version: the row's date plus the harness's cheap source stamp when it has one,
+/// so an edited file misses even while the short listing cache still holds the old row date.
+fn text_version(updated_at: &str, stamp: Option<&str>) -> String {
+    match stamp {
+        Some(stamp) => format!("{updated_at}\0{stamp}"),
+        None => updated_at.to_string(),
     }
 }
 
 /// Read one target's searchable entries and the model its transcript names. A live chat is
 /// read from memory; a saved one from the adapter's own store on a blocking worker. `None`
 /// entries mean there was no reader (or it failed); the title is still searchable.
-async fn entries_of(texts: &SearchTexts, row: &SessionRowView) -> (Option<Arc<Vec<SearchEntry>>>, Option<String>, bool) {
-    if let Some(chat) = &row.live {
+async fn entries_of(texts: &SearchTexts, target: ReadTarget) -> ReadOutcome {
+    if let Some(chat) = &target.live {
         let mut model = None;
         let entries = chat.with_items(|items| {
             model = assistant_model(items);
             search_entries(items)
         });
-        return (Some(Arc::new(entries)), model, false);
+        return (Some(Arc::new(entries)), model, false, None);
     }
-    let Some(adapter) = row.adapter.clone().filter(|_| !row.unreadable) else {
-        return (None, None, false);
+    let Some(adapter) = target.adapter.filter(|_| !target.unreadable) else {
+        return (None, None, false, None);
     };
-    let cwd = PathBuf::from(&row.cwd);
-    let native_id = row.native_id.clone();
-    // A session with no known time has no version to keep its text under.
-    let version = row.value["updatedAt"].as_str().map(str::to_string);
-    if let Some(text) = version.as_deref().and_then(|version| texts.get(&row.id, version)) {
-        return (Some(text.entries), text.model, false);
+    let updated = target.updated_at;
+    // A harness without a source stamp keeps its text under the row date alone; an unchanged
+    // warm row hits here without touching a blocking worker.
+    if let Some(at) = updated.as_deref()
+        && let Some(text) = texts.get(&target.id, at)
+    {
+        return (Some(text.entries), text.model, false, None);
     }
-    // The cached transcript is shared; the search only borrows it and never deep-clones.
-    match tokio::task::spawn_blocking(move || adapter.search_shared(&cwd, &native_id)).await {
-        Ok(Some(items)) => {
-            let items = awui_core::envelope::visible_shared(items);
-            let model = assistant_model(&items);
-            let entries = Arc::new(search_entries(&items));
-            // A read that failed looks like an empty session, so nothing is kept for one.
-            if let Some(version) = version.filter(|_| !items.is_empty()) {
-                texts.put(&row.id, version, entries.clone(), model.clone());
-            }
-            (Some(entries), model, false)
+    let texts = texts.clone();
+    let id = target.id;
+    let cwd = target.cwd;
+    let native_id = target.native_id;
+    let read = tokio::task::spawn_blocking(move || {
+        let cwd = Path::new(&cwd);
+        let stamp = adapter.search_stamp(cwd, &native_id);
+        let version = updated.as_deref().map(|at| text_version(at, stamp.as_deref()));
+        if let Some(version) = version.as_deref()
+            && let Some(text) = texts.get(&id, version)
+        {
+            return (Some(text.entries), text.model, false, None);
         }
-        Ok(None) => (Some(Arc::default()), None, false),
-        Err(_) => (None, None, true),
+        // An already cached session whose source stamp changed was edited on disk while the
+        // short listing cache still carried its old title and date. Refresh its row too and
+        // let the caller clear the listing caches after this search.
+        let refreshed = if texts.has(&id) { adapter.session_row(cwd, &native_id) } else { None };
+        let Some(items) = adapter.search_shared(cwd, &native_id) else {
+            return (Some(Arc::default()), None, false, refreshed);
+        };
+        let items = awui_core::envelope::visible_shared(items);
+        let model = assistant_model(&items);
+        let entries = Arc::new(search_entries(&items));
+        // A read that failed looks like an empty session, so nothing is kept for one.
+        if let Some(version) = version.filter(|_| !items.is_empty()) {
+            texts.put(&id, version, entries.clone(), model.clone());
+        }
+        (Some(entries), model, false, refreshed)
+    });
+    match read.await {
+        Ok(outcome) => outcome,
+        Err(_) => (None, None, true, None),
     }
 }
 
 /// The reference's `ChatSearcher::search`: every request reads what `texts` does not hold and keeps the same bounds, ordering, counts and honest content claims.
-async fn search_rows(texts: &SearchTexts, rows: &[SessionRowView], workspaces: &[WorkspaceInfo], query: &str) -> Value {
+/// Transcript reads run ahead on a bounded pool; the decision loop still walks rows in order,
+/// so results, counts and the wall-clock cutoff keep the sequential contract.
+async fn search_rows(
+    texts: &SearchTexts,
+    rows: &[SessionRowView],
+    workspaces: &[WorkspaceInfo],
+    query: &str,
+    cache: Option<&crate::sessions_cache::SessionsCache>,
+) -> Value {
     let metadata = query.starts_with(METADATA_QUERY);
     let words_query = if metadata { &query[METADATA_QUERY.len()..] } else { query };
     let words = query_words(words_query);
@@ -597,7 +712,28 @@ async fn search_rows(texts: &SearchTexts, rows: &[SessionRowView], workspaces: &
     let mut failed = 0usize;
     let mut out_of_time = false;
     let titular_only = rows.iter().filter(|row| row.unreadable).count();
-    for row in rows {
+    // Prefetch up to SEARCH_READERS saved-session reads ahead of the ordered decision loop.
+    // The queue holds at most one entry per in-flight row; dropped handles on an early stop
+    // detach and finish the reads they already began, never more than the pool size.
+    let mut pending: std::collections::VecDeque<PendingRead> = std::collections::VecDeque::new();
+    let mut next_read = 0usize;
+    let prefetch = |pending: &mut std::collections::VecDeque<PendingRead>, next: &mut usize| {
+        if metadata {
+            return;
+        }
+        while pending.len() < SEARCH_READERS && *next < rows.len() {
+            let index = *next;
+            *next += 1;
+            if rows[index].unreadable {
+                continue;
+            }
+            let target = ReadTarget::of(&rows[index]);
+            let texts = texts.clone();
+            pending.push_back((index, tokio::spawn(async move { entries_of(&texts, target).await })));
+        }
+    };
+    let mut refreshed_listing = false;
+    for (index, row) in rows.iter().enumerate() {
         if started.elapsed().as_millis() > SEARCH_BUDGET_MS {
             out_of_time = true;
             break;
@@ -605,17 +741,41 @@ async fn search_rows(texts: &SearchTexts, rows: &[SessionRowView], workspaces: &
         if count >= MAX_RESULTS {
             break;
         }
+        prefetch(&mut pending, &mut next_read);
         scanned += 1;
         let hit_without_content = metadata || row.unreadable;
-        let (entries, model, read_failed) = if hit_without_content {
-            (None, None, false)
+        let (entries, model, read_failed, refreshed) = if hit_without_content {
+            (None, None, false, None)
         } else {
-            entries_of(texts, row).await
+            let front_is_row = pending.front().is_some_and(|(pending_index, _)| *pending_index == index);
+            if front_is_row {
+                let (_, handle) = pending.pop_front().expect("the prefetched row is at the front");
+                match handle.await {
+                    Ok(outcome) => outcome,
+                    Err(_) => (None, None, true, None),
+                }
+            } else {
+                // Defensive fallback: never reorder results because of a missing prefetch.
+                entries_of(texts, ReadTarget::of(row)).await
+            }
         };
         if read_failed {
             failed += 1;
         }
-        let summary = row.summarize();
+        let mut summary = row.summarize();
+        let mut refreshed_session: Option<Value> = None;
+        if let Some(fresh) = refreshed {
+            let title = awui_core::envelope::title_without_memory(&fresh.title);
+            let model = row.value.get("model").and_then(Value::as_str).unwrap_or("");
+            summary = format!("{title} {} {} {model}", row.workspace_name, row.display_name);
+            let mut session = row.value.clone();
+            session["title"] = json!(title);
+            if let Some(at) = fresh.updated_at {
+                session["updatedAt"] = latest_iso(Some(at), row.live.as_ref().and_then(|chat| chat.talked_at()));
+            }
+            refreshed_session = Some(session);
+            refreshed_listing = true;
+        }
         let hits = if metadata && words_query.trim().is_empty() {
             vec![json!({ "kind": "title", "turn": null, "snippet": summary, "ranges": [] })]
         } else {
@@ -626,7 +786,7 @@ async fn search_rows(texts: &SearchTexts, rows: &[SessionRowView], workspaces: &
         }
         // The model is evidence only when this query read a real transcript; Browse never
         // guesses one from a harness's default.
-        let mut session = row.value.clone();
+        let mut session = refreshed_session.unwrap_or_else(|| row.value.clone());
         if let Some(model) = model.filter(|model| !model.is_empty()) {
             session["model"] = json!(model);
         }
@@ -637,6 +797,9 @@ async fn search_rows(texts: &SearchTexts, rows: &[SessionRowView], workspaces: &
             "contentAvailable": !row.unreadable,
         }));
         count += 1;
+    }
+    if refreshed_listing && let Some(cache) = cache {
+        cache.invalidate();
     }
     let used: HashSet<&str> = results
         .iter()
@@ -779,7 +942,7 @@ pub async fn sessions_search(State(state): State<AppState>, req: Request) -> Res
         .into_iter()
         .filter(|row| harness.as_deref().is_none_or(|harness| row.harness_id == harness))
         .collect();
-    Json(search_rows(state.search_texts(), &targets, &projects, &q).await).into_response()
+    Json(search_rows(state.search_texts(), &targets, &projects, &q, Some(state.sessions_cache())).await).into_response()
 }
 
 /// `GET /api/sessions/browse?q=&harnessId=&workspaceId=&status=&age=`: native rows and their
@@ -831,7 +994,7 @@ pub async fn sessions_browse(State(state): State<AppState>, req: Request) -> Res
         .filter(|row| status.as_deref().is_none_or(|status| keep_status(&row.value, status, now)))
         .filter(|row| age.as_deref().is_none_or(|age| keep_age(&row.value, age, now, today)))
         .collect();
-    Json(search_rows(state.search_texts(), &targets, &projects, &format!("{METADATA_QUERY}{q}")).await).into_response()
+    Json(search_rows(state.search_texts(), &targets, &projects, &format!("{METADATA_QUERY}{q}"), Some(state.sessions_cache())).await).into_response()
 }
 
 fn keep_status(session: &Value, status: &str, now: i64) -> bool {
@@ -1028,4 +1191,171 @@ fn session_preview(items: &[Value], cwd: &str) -> Value {
         "model": model.and_then(|item| item.get("model")).cloned().unwrap_or(Value::Null),
         "files": files.iter().rev().take(8).rev().collect::<Vec<_>>(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use awui_core::chat_search::SearchEntry;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    fn small(text: &str) -> Arc<Vec<SearchEntry>> {
+        Arc::new(vec![SearchEntry { kind: "prompt", turn: 1, text: text.to_string() }])
+    }
+
+    #[test]
+    fn session_cap_evicts_oldest_and_a_reinserted_entry_becomes_newest() {
+        let texts = SearchTexts::default();
+        for index in 0..SEARCH_TEXT_SESSIONS {
+            texts.put(&format!("s{index}"), "v1".into(), small("x"), None);
+        }
+        assert_eq!(texts.0.lock().unwrap().texts.len(), SEARCH_TEXT_SESSIONS);
+        assert_eq!(texts.0.lock().unwrap().bytes, SEARCH_TEXT_SESSIONS);
+        texts.put("s0", "v2".into(), small("x"), None);
+        texts.put("s5000", "v1".into(), small("x"), None);
+        let held = texts.0.lock().unwrap();
+        assert_eq!(held.texts.len(), SEARCH_TEXT_SESSIONS);
+        assert_eq!(held.bytes, SEARCH_TEXT_SESSIONS);
+        assert!(held.texts.contains_key("s0") && held.texts["s0"].version == "v2", "a replacement is newest");
+        assert!(!held.texts.contains_key("s1"), "the oldest live entry is evicted, not the replaced one");
+        assert!(held.texts.contains_key("s5000"));
+        drop(held);
+        assert!(texts.get("s0", "v1").is_none());
+        assert!(texts.get("s0", "v2").is_some());
+    }
+
+    #[test]
+    fn byte_cap_evicts_oldest_and_keeps_a_single_oversized_entry() {
+        let mut held = HeldTexts::default();
+        held.put("a", "v1".into(), small("1234"), None, 10, 10);
+        held.put("b", "v1".into(), small("5678"), None, 10, 10);
+        assert_eq!(held.bytes, 8, "an entry at or below the byte cap is kept");
+        held.put("c", "v1".into(), small("abcd"), None, 10, 10);
+        assert!(!held.texts.contains_key("a"), "oldest is evicted past the byte cap");
+        assert!(held.texts.contains_key("b") && held.texts.contains_key("c"));
+        assert_eq!(held.bytes, 8);
+        held.put("b", "v2".into(), small("wxyz"), None, 10, 10);
+        held.put("d", "v1".into(), small("1234"), None, 10, 10);
+        assert!(!held.texts.contains_key("c"), "replacement made b newest, so c is oldest");
+        assert!(held.texts.contains_key("b") && held.texts.contains_key("d"));
+        assert_eq!(held.bytes, 8);
+        let mut one = HeldTexts::default();
+        one.put("huge", "v1".into(), small("0123456789ab"), None, 10, 10);
+        assert_eq!(one.bytes, 12);
+        assert!(one.texts.contains_key("huge"), "the last entry is never evicted");
+    }
+
+    #[test]
+    fn queue_eviction_matches_a_full_oldest_scan_under_mixed_caps() {
+        let mut held = HeldTexts::default();
+        let mut reference: HashMap<String, (usize, u64)> = HashMap::new();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = 0u64;
+        for step in 0..500 {
+            let mut rand = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed
+            };
+            let id = format!("s{}", rand() % 9);
+            let text = "x".repeat((rand() % 7) as usize);
+            held.put(&id, format!("v{step}"), small(&text), None, 4, 12);
+            reference.insert(id, (text.len(), next));
+            next += 1;
+            let mut bytes: usize = reference.values().map(|(size, _)| *size).sum();
+            while reference.len() > 1 && (reference.len() > 4 || bytes > 12) {
+                let oldest = reference
+                    .iter()
+                    .min_by_key(|(_, (_, stored))| *stored)
+                    .map(|(id, _)| id.clone())
+                    .expect("min over a nonempty map");
+                let (gone, _) = reference.remove(&oldest).expect("the selected oldest exists");
+                bytes -= gone;
+            }
+            assert_eq!(held.bytes, bytes, "byte total at step {step}");
+            assert_eq!(held.texts.len(), reference.len(), "entry count at step {step}");
+            for (id, (size, stored)) in &reference {
+                let kept = held.texts.get(id).unwrap_or_else(|| panic!("{id} missing at step {step}"));
+                assert_eq!(kept.size, *size, "size of {id} at step {step}");
+                assert_eq!(kept.stored, *stored, "order of {id} at step {step}");
+            }
+            assert!(held.order.len() <= held.texts.len().saturating_mul(2).max(64), "order queue stays bounded");
+        }
+    }
+
+    #[test]
+    fn repeated_replacements_keep_the_order_queue_bounded() {
+        let texts = SearchTexts::default();
+        let entry = small("x");
+        for index in 0..1000 {
+            texts.put("same", format!("v{index}"), entry.clone(), None);
+        }
+        let held = texts.0.lock().unwrap();
+        assert_eq!(held.texts.len(), 1);
+        assert_eq!(held.bytes, 1);
+        assert!(held.order.len() <= 64, "order queue compacted to {} entries", held.order.len());
+    }
+
+    struct SlowReadAdapter {
+        active: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+    }
+
+    struct NoChat;
+    impl awui_harness::types::LiveChat for NoChat {
+        fn native_id(&self) -> String { String::new() }
+        fn prompt(&self, _text: String, _source: Option<&'static str>) {}
+        fn stop(&self) {}
+    }
+
+    impl Adapter for SlowReadAdapter {
+        fn id(&self) -> &str { "slow-read" }
+        fn display_name(&self) -> &str { "Slow read" }
+        fn capabilities(&self) -> awui_harness::types::Capabilities { Default::default() }
+        fn history(&self, _cwd: &Path, native_id: &str) -> Vec<Value> {
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(active, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(25));
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            vec![json!({"kind":"user","id":"u","text":format!("needle for {native_id}")})]
+        }
+        fn open(&self, _resume: Option<&str>, _cwd: &Path, _options: awui_harness::types::OpenChat) -> (Box<dyn awui_harness::types::LiveChat>, tokio::sync::mpsc::UnboundedReceiver<awui_harness::types::HarnessEvent>) {
+            let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            (Box::new(NoChat), rx)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn search_reads_transcripts_in_parallel_and_keeps_row_order() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let adapter: Arc<dyn Adapter> = Arc::new(SlowReadAdapter { active: active.clone(), peak: peak.clone() });
+        let rows: Vec<SessionRowView> = (0..10)
+            .map(|index| {
+                let id = format!("slow-read:row-{index}");
+                SessionRowView {
+                    value: json!({"id": id, "harnessId": "slow-read", "title": format!("Row {index}"), "updatedAt": "2026-01-01T00:00:00.000Z", "workspaceId": "w1"}),
+                    id,
+                    harness_id: "slow-read".into(),
+                    workspace_id: "w1".into(),
+                    workspace_name: "Project".into(),
+                    display_name: "Slow read".into(),
+                    live: None,
+                    adapter: Some(adapter.clone()),
+                    cwd: "/w".into(),
+                    native_id: format!("row-{index}"),
+                    unreadable: false,
+                }
+            })
+            .collect();
+        let texts = SearchTexts::default();
+        let found = search_rows(&texts, &rows, &[], "needle", None).await;
+        let ids: Vec<&str> = found["results"].as_array().unwrap().iter().filter_map(|result| result["session"]["id"].as_str()).collect();
+        let expected: Vec<String> = (0..10).map(|index| format!("slow-read:row-{index}")).collect();
+        assert_eq!(ids, expected.iter().map(String::as_str).collect::<Vec<_>>(), "results stay in row order");
+        assert!(peak.load(Ordering::SeqCst) >= 2, "more than one transcript read ran at once");
+        assert!(peak.load(Ordering::SeqCst) <= SEARCH_READERS, "the reader pool stayed bounded");
+    }
 }

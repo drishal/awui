@@ -742,6 +742,22 @@ impl Adapter for PiAdapter {
         if let Some(stamp) = stamp { crate::transcript_cache::put(&file, stamp, items.clone(), None); }
         Some(items)
     }
+    fn search_stamp(&self, cwd: &Path, native_id: &str) -> Option<String> {
+        let file = self.file_for(cwd, native_id)?;
+        crate::transcript_cache::stamp(&file).map(|(size, mtime)| format!("{size}:{mtime}"))
+    }
+    fn session_row(&self, cwd: &Path, native_id: &str) -> Option<crate::types::SessionRow> {
+        let file = self.file_for(cwd, native_id)?;
+        let mut fold = crate::pi_sessions::PiMetaFold::default();
+        crate::jsonl::stream_lines(&file, |line| crate::pi_sessions::fold_meta_line(&mut fold, line)).ok()?;
+        let session = crate::pi_sessions::finish_meta(fold, native_id)?;
+        let title = if self.is_omp() {
+            crate::pi_sessions::head_title(&file).unwrap_or(session.title)
+        } else {
+            session.title
+        };
+        Some(crate::types::SessionRow { native_id: session.id, title, cwd: session.cwd, updated_at: session.updated_at })
+    }
     fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> {
         let file = self.file_for(cwd,native_id)?;
         if self.is_omp() { crate::pi_sessions::head_title(&file) } else { crate::pi_sessions::given_name(&file) }
