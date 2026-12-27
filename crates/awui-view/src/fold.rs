@@ -89,6 +89,13 @@ impl From<Folded> for Kept {
     fn from(folded: Folded) -> Self { Kept { turns: folded.turns, source: folded.source, items: folded.items, cache: folded.cache } }
 }
 
+/// A fold's own identity. Both the whole fold and the tail patch take it here: two counters would hand one number to
+/// two different folds, and a cache keyed on it would keep drawing the older words.
+fn next_revision() -> u64 {
+    static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Fold one chat record, whole: its newest turns are at the end of a list no server cuts short.
 /// Text is cut on UTF-8 character boundaries rather than bytes.
 pub fn fold(snapshot: &Value) -> Folded { refold(Kept::default(), snapshot, 0) }
@@ -369,8 +376,7 @@ fn refold_tail(mut kept: Kept, snapshot: &Value, from: usize) -> Result<Folded, 
     let requests = snapshot.get("pending").and_then(Value::as_array).unwrap_or(&empty).iter().take(64).map(pending_request).collect();
     let title = snapshot.get("title").and_then(Value::as_str).map(|title| cut(title, MAX_TITLE)).unwrap_or_default();
     let source_status = serde_json::from_value::<ChatStatus>(Value::String(status.to_string())).unwrap_or(ChatStatus::Idle);
-    static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let revision = next_revision();
 
     kept.cache.status = status.to_string();
     kept.cache.working = working;
@@ -453,8 +459,7 @@ fn refold_slow(mut kept: Kept, snapshot: &Value, from: usize) -> Folded {
         .map(pending_request)
         .collect();
     let title = snapshot.get("title").and_then(Value::as_str).map(|title| cut(title, MAX_TITLE)).unwrap_or_default();
-    static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let revision = next_revision();
     Folded { turns, requests, todos, jobs, working, title, source, queue, items: typed, compacting: status == "compacting", source_status, revision, fresh_from, cache: FoldCache::default() }
 }
 
@@ -2454,6 +2459,26 @@ mod long_chat_tests {
             }
             times.sort_by(f64::total_cmp);
             println!("{calls:>4} calls: p50={:.3}ms p95={:.3}ms max={:.3}ms", times[times.len() / 2], times[(times.len() - 1) * 95 / 100], times[times.len() - 1]);
+        }
+    }
+
+    #[test]
+    fn a_patched_tail_never_repeats_another_folds_revision() {
+        let record = |text: &str| serde_json::json!({"status": "running", "items": [
+            {"kind": "user", "id": "u", "text": "hi", "at": 1},
+            {"kind": "assistant", "id": "a", "text": text, "thinking": "", "streaming": true, "at": 2},
+        ]});
+        // Whole folds and tail patches in turn: no two may share a number, whichever path made them.
+        let mut seen = std::collections::HashSet::new();
+        let mut words = "hello".to_string();
+        let mut folded = fold(&record(&words));
+        assert!(seen.insert(folded.revision));
+        for _ in 0..8 {
+            words.push_str(" more");
+            folded = refold(folded.into(), &record(&words), 1);
+            assert!(folded.cache.patched, "the streamed word takes the fast path");
+            assert!(seen.insert(folded.revision), "a tail patch reused a revision");
+            assert!(seen.insert(fold(&record(&words)).revision), "a whole fold reused a revision");
         }
     }
 }
