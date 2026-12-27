@@ -151,7 +151,7 @@ impl RemoteChats {
             return Err(error);
         }
         if let Ok(mut index)=self.index.write() { index.insert(id); }
-        let snapshot=chat.snapshot.lock().await.clone().ok_or_else(||ComputerError::new(StatusCode::BAD_GATEWAY,"empty_proxy","The linked computer returned no chat snapshot"))?;
+        let snapshot=self.current(service,&chat).await.ok_or_else(||ComputerError::new(StatusCode::BAD_GATEWAY,"empty_proxy","The linked computer returned no chat snapshot"))?;
         Ok((chat,snapshot))
     }
 
@@ -194,7 +194,8 @@ impl RemoteChats {
         })
     }
 
-    async fn reset(&self,service:&Computers,chat:&Arc<Proxy>,snapshot:ChatSnapshot,seq:u64) {
+    /// The source's snapshot as this computer's clients read it: the proxy's id, and what the link allows.
+    async fn present(service:&Computers,chat:&Proxy,snapshot:ChatSnapshot,seq:u64)->Value {
         let mut value=serde_json::to_value(snapshot).unwrap_or_else(|_|json!({}));
         value["chatId"]=json!(chat.id);
         value["sessionId"]=json!(format!("@{}/{}",super::short_id(&chat.computer),chat.session));
@@ -204,6 +205,28 @@ impl RemoteChats {
         if !service.manager.is_online(&chat.computer){value["readOnly"]=json!(true);}
         value["link"]=json!({"online":service.manager.is_online(&chat.computer),"lastUpdateAt":chat.last_update.lock().await.parse::<u64>().unwrap_or(0),"reconnecting":!service.manager.is_online(&chat.computer)});
         value["lastEventId"]=json!(seq);
+        value
+    }
+
+    /// The snapshot to hand someone who opens the chat now. Events are kept as frames and never folded into the
+    /// stored snapshot, so once some have arrived the stored one is the chat as it was when first opened: the
+    /// source is asked again. Offline, or when it does not answer, the stored one and the kept frames must do.
+    async fn current(&self,service:&Computers,chat:&Proxy)->Option<Value> {
+        let stored=chat.snapshot.lock().await.clone();
+        if stored.as_ref().is_some_and(|stored|cursor_of(stored)>=chat.seq.load(Ordering::Acquire))||!service.manager.is_online(&chat.computer) { return stored; }
+        let generation=chat.generation.load(Ordering::Acquire);
+        let request=SessionHistoryRequest{session_id:chat.session.clone(),tail:false,head_chars:None,tail_chars:None};
+        let Ok(history)=service.call::<_,SessionHistoryResponse>(&chat.computer,LinkMethod::SessionHistory,&request).await else { return stored; };
+        let value=rewrite_remote_images(Self::present(service,chat,history.snapshot,history.history.seq).await,&chat.id);
+        let mut held=chat.snapshot.lock().await;
+        // A reconnect or a slower answer may have come between: never put an older transcript back.
+        if chat.generation.load(Ordering::Acquire)!=generation||held.as_ref().is_some_and(|held|cursor_of(held)>cursor_of(&value)) { return held.clone(); }
+        *held=Some(value.clone());
+        Some(value)
+    }
+
+    async fn reset(&self,service:&Computers,chat:&Arc<Proxy>,snapshot:ChatSnapshot,seq:u64) {
+        let value=Self::present(service,chat,snapshot,seq).await;
         let prior=chat.snapshot.lock().await.clone();
         if prior.as_ref().is_some_and(|prior|prior==&value) { return; }
         let value=rewrite_remote_images(value,&chat.id);
@@ -264,6 +287,9 @@ impl RemoteChats {
         *bytes+=size;
     }
 }
+
+/// The last event a snapshot holds.
+fn cursor_of(snapshot:&Value)->u64 { snapshot["lastEventId"].as_u64().unwrap_or(0) }
 
 async fn timeout_attach<F:Future<Output=Result<R,awui_link::rpc::RpcError>>,R>(call:F)->Result<R,ComputerError> {
     match tokio::time::timeout(Duration::from_secs(20),call).await {
@@ -331,28 +357,45 @@ pub async fn events(State(state):State<AppState>,Path(id):Path<String>,req:Reque
     let Some(service)=state.computers().cloned() else { return error_response(StatusCode::NOT_FOUND,"chat_not_found","No such chat",None); };
     let Some(chat)=service.remotes.proxy(&id).await else { return error_response(StatusCode::NOT_FOUND,"chat_not_found","No such chat",None); };
     let last=req.headers().get("last-event-id").and_then(|value|value.to_str().ok()).and_then(|value|value.parse::<u64>().ok()).or_else(||crate::app::query_param(&req,"lastEventId").and_then(|value|value.parse().ok()));
+    // Listening starts before the kept frames are read, so nothing falls between the two; `through` drops what both hold.
+    let mut live=chat.tx.subscribe();
     let (replay,oldest)={
         let frames=chat.frames.lock().await;
         (frames.iter().filter(|(seq,_)|last.is_none_or(|last|*seq>last)).cloned().collect::<Vec<_>>(),frames.front().map(|(seq,_)|*seq))
     };
     let can_replay=last.is_some_and(|last|oldest.is_none_or(|first|last.saturating_add(1)>=first&&last<=chat.seq.load(Ordering::Acquire)));
-    let snapshot=chat.snapshot.lock().await.clone();
-    let mut live=chat.tx.subscribe();
+    let snapshot=if can_replay { None } else { service.remotes.current(&service,&chat).await };
     let mut stopping=service.remotes.stopping.subscribe();
     let (tx,rx)=tokio::sync::mpsc::channel::<Result<bytes::Bytes,std::io::Error>>(64);
     tokio::spawn(async move {
         if tx.send(Ok(bytes::Bytes::from_static(b"retry: 2000\n\n"))).await.is_err() { return; }
-        if !can_replay
-            && let Some(snapshot)=snapshot
-            && !send(&tx,snapshot["lastEventId"].as_u64().unwrap_or(0),json!({"type":"snapshot","snapshot":snapshot})).await
-        { return; }
-        for (seq,event) in replay { if !send(&tx,seq,event).await { return; } }
+        // What the client already has: a snapshot holds every event up to its own cursor, so none of them is sent again.
+        let mut through=0;
+        if let Some(snapshot)=snapshot {
+            through=cursor_of(&snapshot);
+            if !send(&tx,through,json!({"type":"snapshot","snapshot":snapshot})).await { return; }
+        }
+        for (seq,event) in replay {
+            if seq<=through { continue; }
+            through=seq;
+            if !send(&tx,seq,event).await { return; }
+        }
         let mut heartbeat=tokio::time::interval(Duration::from_secs(20));
         loop {
             tokio::select! {
                 event=live.recv()=>match event {
-                    Ok((seq,event))=>{if !send(&tx,seq,event).await{return;}},
-                    Err(broadcast::error::RecvError::Lagged(_))=>{if let Some(snapshot)=chat.snapshot.lock().await.clone(){let _=send(&tx,snapshot["lastEventId"].as_u64().unwrap_or(0),json!({"type":"snapshot","snapshot":snapshot})).await;}},
+                    Ok((seq,event))=>{
+                        // A snapshot starts the client over (its count too, when the source restarted) and an outage
+                        // notice has no number of its own; both always pass.
+                        match event["type"].as_str() {
+                            Some("snapshot")=>through=seq,
+                            Some("computer_status")=>{},
+                            _ if seq<=through=>continue,
+                            _=>through=seq,
+                        }
+                        if !send(&tx,seq,event).await{return;}
+                    },
+                    Err(broadcast::error::RecvError::Lagged(_))=>{if let Some(snapshot)=service.remotes.current(&service,&chat).await{through=cursor_of(&snapshot);let _=send(&tx,through,json!({"type":"snapshot","snapshot":snapshot})).await;}},
                     Err(broadcast::error::RecvError::Closed)=>break,
                 },
                 _=stopping.changed()=>{if *stopping.borrow(){break;}},
@@ -405,12 +448,13 @@ pub async fn get(State(state):State<AppState>,Path(id):Path<String>,req:Request)
     let Some(service)=state.computers().cloned()else{return error_response(StatusCode::NOT_FOUND,"chat_not_found","No such chat",None)};
     let Some(chat)=service.remotes.proxy(&id).await else{return error_response(StatusCode::NOT_FOUND,"chat_not_found","No such chat",None)};
     let online=service.manager.is_online(&chat.computer);
-    let Some(mut snapshot)=chat.snapshot.lock().await.clone()else{return error_response(StatusCode::NOT_FOUND,"chat_not_found","No such chat",None)};
+    let Some(mut snapshot)=service.remotes.current(&service,&chat).await else{return error_response(StatusCode::NOT_FOUND,"chat_not_found","No such chat",None)};
     if !online {
         snapshot["readOnly"]=json!(true);snapshot["capabilities"]["readOnly"]=json!(true);
         // The same snapshot clients receive on their first history/event read must show the outage.
         *chat.snapshot.lock().await=Some(snapshot.clone());
-        let _=chat.tx.send((chat.seq.load(Ordering::Acquire),json!({"type":"snapshot","snapshot":snapshot.clone()})));
+        // Someone already watching may have seen more than the stored snapshot holds; do not take that away from them.
+        if cursor_of(&snapshot)>=chat.seq.load(Ordering::Acquire) { let _=chat.tx.send((chat.seq.load(Ordering::Acquire),json!({"type":"snapshot","snapshot":snapshot.clone()}))); }
     }
     snapshot["computer"]=computer_info(&service,&chat.computer);
     snapshot["link"]=json!({"online":online,"lastUpdateAt":chat.last_update.lock().await.parse::<u64>().unwrap_or(0),"reconnecting":!online});

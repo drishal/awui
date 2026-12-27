@@ -667,9 +667,10 @@ async fn linked_session_send_and_approvals_share_the_target_writer(){
     assert_proxy_resolution(&agents,"first remote answer");
     guard.shutdown();
     b.send("ask again");until_local(||b.pending_requests().len()==1,"second target approval").await;
+    let (events,mut stop)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy.clone(),None);
+    until_local(||matches!(events.try_recv(),Ok(StreamEvent::Snapshot{..})),"the viewer never got its snapshot").await;
     b.answer("fake-ask-1",json!({"kind":"confirm","confirmed":true}),None).unwrap();
     settled(&b).await;
-    let (events,mut stop)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy.clone(),None);
     assert_proxy_resolution(&events,"target-first answer");
     stop.shutdown();
 }
@@ -753,6 +754,37 @@ async fn unsupported_proxy_gets_refuse_native_features_but_snapshot_stream_and_i
     assert_eq!(awui_core::html_render::read(&computers.a.app_state().config().state_dir,&local_page).unwrap(),"<html><body><h1>Team report</h1></body></html>");
     let local_answer=call(move||ureq::get(format!("http://{}/api/chats/{}/html-render/{local_page}",computers.a.local_addr(),native.chat_id)).call().unwrap()).await;assert_eq!(local_answer.status(),200);
     assert!(local_answer.into_body().read_to_string().unwrap().contains("Team report"),"ordinary chat page was not served");
+}
+
+/// Reading, reopening or reloading a linked chat once gave the transcript as it was when first opened.
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_linked_chat_opened_again_has_what_happened_since(){
+    let computers=Box::new(TwoComputers::start("reopen").await);
+    let (cid,sid,proxy)=remote_proxy(&computers,"The first prompt").await;
+    let b=session_handle(&computers.b,&sid);
+    assert_eq!(http(&computers.a,"POST",&format!("/api/chats/{proxy}/messages"),Some(json!({"text":"The second prompt"}))).await.0,202);
+    until_local(||b.items().iter().any(|item|item["text"].as_str().is_some_and(|text|text.starts_with("Echo: The second prompt"))),"the target never answered").await;
+    settled(&b).await;
+    let whole=|snapshot:&Value|["The second prompt","Echo: The second prompt"].iter().all(|text|snapshot["items"].as_array().is_some_and(|items|items.iter().any(|item|item["text"].as_str().is_some_and(|said|said.starts_with(text)))));
+    until_async(||async{whole(&http(&computers.a,"GET",&format!("/api/chats/{proxy}"),None).await.1)},"the linked chat's snapshot has the second turn").await;
+    let opened=computers.a_client.async_open_remote_session(&cid,&sid).await.unwrap();
+    assert!(whole(&opened["snapshot"]),"{opened}");
+    // A new viewer starts from that snapshot, and is not sent again what it already holds.
+    let (events,mut stop)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy.clone(),None);
+    let (mut first,mut after)=(None,Vec::new());
+    let deadline=Instant::now()+Duration::from_secs(3);
+    while Instant::now()<deadline {
+        match events.recv_timeout(Duration::from_millis(200)) {
+            Ok(StreamEvent::Snapshot{snapshot,..}) if first.is_none()=>first=Some(serde_json::to_value(*snapshot).unwrap()),
+            Ok(StreamEvent::Event{event,..})=>after.push(format!("{event:?}")),
+            Ok(_)=>{},
+            Err(_)=>if first.is_some() { break; },
+        }
+    }
+    stop.shutdown();
+    let first=first.expect("no first snapshot");
+    assert!(whole(&first),"{first}");
+    assert!(after.is_empty(),"events already in the snapshot were sent again: {after:?}");
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
