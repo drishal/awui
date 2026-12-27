@@ -595,14 +595,26 @@ fn notify_status(on: bool) -> &'static str {
 /// a wider sheet keeps the 240 px rail, and the dialog's 64 px of page, the pane's 40 px (18 on a phone)
 /// and the row's own 18 px (14 on a phone) all come off the room, as the web's grid computes it.
 pub(crate) fn narrow_control_width() -> f32 {
-    let window_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(390.0);
-    let room = (window_w - 64.0).min(1240.0);
-    let phone = window_w <= 640.0;
+    let row_pad = if phone_width() { 14.0 } else { 18.0 };
+    (narrow_pane_width() - row_pad * 2.0).max(120.0)
+}
+
+fn phone_width() -> bool {
+    window_width() <= 640.0
+}
+
+fn window_width() -> f32 {
+    rune::memo::layout_with("root", |r| r[2]).unwrap_or(390.0)
+}
+
+/// The width of a section's cards on a narrow sheet: the pane inside its own padding.
+pub(crate) fn narrow_pane_width() -> f32 {
+    let room = (window_width() - 64.0).min(1240.0);
+    let phone = phone_width();
     // On a phone the open section is the whole pane (list/detail), so no rail comes off the width.
     let rail = if phone { 0.0 } else { RAIL_W + 18.0 };
     let pane_pad = if phone { 18.0 } else { 40.0 };
-    let row_pad = if phone { 14.0 } else { 18.0 };
-    (room - rail - pane_pad * 2.0 - row_pad * 2.0).max(120.0)
+    (room - rail - pane_pad * 2.0).max(148.0)
 }
 
 /// A choice as joined pills: the chosen one on the raised face. One pill persists under the labels and its offset springs
@@ -1366,7 +1378,8 @@ fn save_bar(s: &State, compact: bool) -> El {
             .key("settings-save")
             .w_full()
             .h(SAVE_H)
-            .px(if compact { 8.0 } else { 18.0 })
+            // Alone on the bar the version keeps the pane's own edge; only a bar with buttons needs the phone's 8 px.
+            .px(18.0)
             .py(10.0)
             .center_y()
             .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline_strong())

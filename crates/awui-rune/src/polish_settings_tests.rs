@@ -188,6 +188,44 @@ fn default_order_pill_is_fully_reachable_when_scrolled() {
     }
 }
 
+/// A linked computer's card keeps one left and one right edge from its head to its last row, the same as the card
+/// above it; on a narrow sheet the head is one row, and the level is said once.
+#[test]
+fn a_linked_computers_card_keeps_one_inset_and_one_head_row() {
+    for width in [1280.0, 480.0, 390.0] {
+        let mut s = section_state("computers");
+        s.computers.data.as_mut().unwrap().computers[0].grant.level = awui_client::ComputerLevel::FullControl;
+        let mut rt = runtime(s, width, 844.0);
+        let id = rt.state.computers.data.as_ref().unwrap().computers[0].id.clone();
+        let words = |rt: &Runtime<State>, words: &str| rt.elements().into_iter().find(|e| e.role == "text" && e.text.as_deref() == Some(words)).unwrap_or_else(|| panic!("{words} at {width}")).rect;
+        let right = |r: [f32; 4]| r[0] + r[2];
+        let middle = |r: [f32; 4]| r[1] + r[3] / 2.0;
+        let near = |a: f32, b: f32, what: &str| assert!((a - b).abs() <= 1.0, "at {width}: {what}: {a} and {b}");
+
+        let edge = words(&rt, "Linking")[0];
+        near(rect_of(&rt, &format!("computer-{id}-chevron"))[0], edge, "the chevron starts where the card above starts");
+        near(words(&rt, "What Laptop can do on this computer")[0], edge, "the editor starts there too");
+        near(rect_of(&rt, &format!("computer-{id}-advanced"))[0], edge, "and Advanced");
+        let end = right(rect_of(&rt, "switch-linking"));
+        near(right(rect_of(&rt, &format!("computer-{id}-ask-switch"))), end, "the switches end together");
+
+        let (mark, more, head) = (rect_of(&rt, &format!("computer-{id}-mark")), rect_of(&rt, &format!("computer-{id}-more")), rect_of(&rt, &format!("computer-{id}-head")));
+        near(middle(mark), middle(more), "the actions are on the name's row");
+        near(middle(mark), middle(head), "the row sits in the middle of the head");
+        let chip = rt.elements().into_iter().any(|e| e.key.as_deref() == Some(&format!("computer-{id}-level")));
+        assert_eq!(chip, width > 820.0, "at {width}: the chip is for a row with room");
+        if width < 820.0 {
+            near(right(rect_of(&rt, &format!("computer-{id}-levels-1"))), end, "the level pills fill the card");
+            near(right(rect_of(&rt, &format!("computer-{id}-levels-3"))), end, "both rows of them");
+            near(rect_of(&rt, "settings-version")[0], words(&rt, "Computers")[0], "the version starts where the section does");
+            rt.click(&format!("computer-{id}-head"));
+            rt.frame(1.0 / 60.0);
+            let state = rt.elements().into_iter().filter_map(|e| e.text).find(|t| t.contains("Online")).expect("the state line");
+            assert!(state.starts_with("Full control · Online"), "folded, the state line says the level: {state}");
+        }
+    }
+}
+
 /// The narrow-layout flag belongs to the thread building the view, not the process: a parallel test with a
 /// 1280 pt window must not flip a 390 pt test's layout rows back to their desktop form.
 #[test]

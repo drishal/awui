@@ -262,7 +262,7 @@ fn show_tab(s: &State) -> El {
         .key("pairing-show")
         .w_full()
         .gap(14.0)
-        .child(col().w_full().gap(8.0).child(label(t, "What can the other computer do here?")).child(level_pills(t, "pairing-levels", &JOIN_LEVELS, p.level(), true, set_level)));
+        .child(col().w_full().gap(8.0).child(label(t, "What can the other computer do here?")).child(level_pills(t, "pairing-levels", &JOIN_LEVELS, p.level(), true, crate::settings_ui::narrow_control_width(), set_level)));
     if let Some(error) = &p.code_error {
         return body.child(text(error.clone()).font(theme::small()).color(t.danger).wrap());
     }
@@ -430,7 +430,7 @@ fn success(s: &State, c: &Computer) -> El {
         .transition(Transition::opacity())
         .transition_motion(theme::ENTER, theme::LEAVE)
         .child(row().gap(10.0).center_y().child(icon("ok", icons::CHECK, 20.0, t.ok)).child(text(format!("Linked with {name}")).font(theme::request_title()).color(t.text)))
-        .child(col().w_full().gap(8.0).child(label(t, &format!("What can {name} do here?"))).child(level_pills(t, "linked-levels", &JOIN_LEVELS, c.grant.level, true, set_linked_level)))
+        .child(col().w_full().gap(8.0).child(label(t, &format!("What can {name} do here?"))).child(level_pills(t, "linked-levels", &JOIN_LEVELS, c.grant.level, true, crate::settings_ui::narrow_control_width(), set_linked_level)))
         .child(row().w_full().child(el().grow(1.0)).child(Button::new("Done").variant(ButtonVariant::Contrast).on_press(done).build(&s.kit).key("pairing-done")))
 }
 
