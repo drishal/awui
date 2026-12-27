@@ -188,6 +188,32 @@ fn default_order_pill_is_fully_reachable_when_scrolled() {
     }
 }
 
+/// The Advanced fold of a linked computer: no label lies under its own control, and holding this computer back
+/// there lands on the row (on the sample, as the server would) and lifts again.
+#[test]
+fn a_linked_computers_advanced_rows_read_apart_and_its_limit_is_set_and_lifted() {
+    use awui_client::ComputerLevel;
+    for width in [1280.0, 390.0] {
+        let mut rt = runtime(section_state("computers"), width, 844.0);
+        let id = rt.state.computers.data.as_ref().unwrap().computers[0].id.clone();
+        let chips = rect_of(&rt, &format!("computer-{id}-harnesses"));
+        let name = rt.elements().into_iter().find(|e| e.role == "text" && e.text.as_deref() == Some("Harnesses it may start")).expect("the harnesses label").rect;
+        assert!(name[0] + name[2] <= chips[0] + 0.6 || name[1] + name[3] <= chips[1] + 0.6, "at {width}: the label {name:?} is clear of its chips {chips:?}");
+        for (slot, limit, level) in [(2, Some(ComputerLevel::SeeSessions), ComputerLevel::SeeSessions), (0, None, ComputerLevel::RunAgents)] {
+            let key = format!("computer-{id}-limit-{slot}");
+            let to = key.clone();
+            rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", to));
+            for _ in 0..12 {
+                rt.frame(1.0 / 60.0);
+            }
+            rt.click(&key);
+            rt.frame(1.0 / 60.0);
+            let c = &rt.state.computers.data.as_ref().unwrap().computers[0];
+            assert_eq!((c.outbound_limit, c.outbound_grant.level), (limit, level), "at {width}: choice {slot}");
+        }
+    }
+}
+
 /// A linked computer's card keeps one left and one right edge from its head to its last row, the same as the card
 /// above it; on a narrow sheet the head is one row, and the level is said once.
 #[test]

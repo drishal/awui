@@ -152,6 +152,10 @@ fn apply(c: &mut Computer, p: &ComputerPatch) {
     if let Some(paused) = p.paused {
         c.paused = paused;
     }
+    if let Some(limit) = p.outbound_limit {
+        c.outbound_limit = limit;
+        c.outbound_grant.level = c.outbound_offer.map_or(ComputerLevel::NotAllowed, |offer| limit.filter(|l| words::level_index(*l) < words::level_index(offer)).unwrap_or(offer));
+    }
     if let Some(g) = &p.grant {
         if let Some(level) = g.level {
             c.grant.level = level;
@@ -780,6 +784,9 @@ fn advanced(s: &State, c: &Computer) -> El {
         None => 0,
     };
     let mid = id.clone();
+    // A limit set by another client at a level this list leaves out reads as the nearest one: everything.
+    let limit = words::LIMITS.iter().position(|l| *l == c.outbound_limit).unwrap_or(0);
+    let lid = id.clone();
     let fingerprint = c.extra.get("fingerprint").and_then(serde_json::Value::as_str).map(words::grouped_hex).unwrap_or_else(|| c.id.clone());
     let address = c.addresses.first().cloned().unwrap_or_else(|| "none known".into());
     let proto = c.extra.get("protoVersion").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_else(|| "1".into());
@@ -810,6 +817,20 @@ fn advanced(s: &State, c: &Computer) -> El {
                     grant(s, &mid, GrantPatch { max_tasks: Some([None, Some(1), Some(2), Some(4), Some(8)][i]), ..GrantPatch::default() });
                 }),
             ))
+            .child(
+                col()
+                    .key(format!("computer-{id}-adv-limit"))
+                    .w_full()
+                    .gap(6.0)
+                    .child(line(
+                        format!("computer-{id}-adv-limit-line"),
+                        words::LIMIT_LABEL,
+                        crate::settings_ui::segmented_enabled_width(t, &format!("computer-{id}-limit"), &words::LIMITS.map(words::limit_pill), limit, narrow.then(|| card_room() - FOLD_INDENT), true, move |s, i| {
+                            patch(s, &lid, ComputerPatch { outbound_limit: Some(words::LIMITS[i]), ..ComputerPatch::default() });
+                        }),
+                    ))
+                    .child(hint(t, &words::limit_hint(c))),
+            )
             .child(
                 col()
                     .w_full()
