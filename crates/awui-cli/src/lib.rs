@@ -62,6 +62,11 @@ fn with_streams(exit: impl FnOnce(&mut dyn Write, &mut dyn Write) -> u8) -> u8 {
     code
 }
 
+/// Whether this process was asked for a client, by a word, by `--tern`, or by the name it was started under.
+pub fn names_client(args: &[String]) -> bool {
+    clients::client_command(args, std::env::args().next().as_deref().unwrap_or("awui")).is_some()
+}
+
 /// Only the dispatcher calls this: its argument is already known to be a CLI command.
 pub fn run_from_process(args: &[String], options: &CliOptions) -> u8 {
     let env = Env::from_process();

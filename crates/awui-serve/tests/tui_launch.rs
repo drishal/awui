@@ -200,3 +200,21 @@ fn an_explicit_awui_tui_bin_reaches_the_real_binary() {
     assert_eq!(code, Some(1));
     assert!(err.contains("awui tern: "), "{err}");
 }
+
+/// `awui install` links `atui` to `awui`: under that name every argument, `--help` too, is the client's.
+#[test]
+fn the_installed_atui_link_starts_the_terminal_client() {
+    let temporary = Temporary::new();
+    let bin = temporary.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_awui-serve"), bin.join("awui")).unwrap();
+    std::os::unix::fs::symlink("awui", bin.join("atui")).unwrap();
+    let program = mock_tui(&bin);
+    for args in [&["--url", "http://127.0.0.1:1"][..], &["--help"], &[]] {
+        let (code, out, err) = run_tui(&bin.join("atui"), &temporary, &[("AWUI_TUI_BIN", &program)], args);
+        assert_eq!((code, out.as_str()), (Some(0), ""), "{args:?}: {err}");
+    }
+    let calls = std::fs::read_to_string(bin.join("calls.log")).unwrap();
+    let passed = calls.lines().map(|line| line.split_once('|').unwrap().1).collect::<Vec<_>>();
+    assert_eq!(passed, ["--url http://127.0.0.1:1", "--help", ""]);
+}

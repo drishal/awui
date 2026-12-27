@@ -30,11 +30,8 @@ Flags:
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.contains(&"--tern".to_string()) {
-        let forwarded = std::iter::once("tern".to_string()).chain(args.iter().filter(|arg| *arg != "--tern").cloned()).collect::<Vec<_>>();
-        return std::process::ExitCode::from(awui_cli::run_from_process(&forwarded, &awui_cli::CliOptions::from_process()));
-    }
-    if args.first().is_some_and(|arg| awui_cli::is_subcommand(arg)) {
+    // Started as `atui`, whatever follows is the terminal client's: the link `awui install` makes has no subcommand to find.
+    if awui_cli::names_client(&args) || args.first().is_some_and(|arg| awui_cli::is_subcommand(arg)) {
         return std::process::ExitCode::from(awui_cli::run_from_process(&args, &awui_cli::CliOptions::from_process()));
     }
     keep_memory_small();
