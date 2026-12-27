@@ -153,6 +153,7 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
                 return;
             }
             s.dock_rows_seen = rows;
+            if s.sidebar_animating { tx.live_only(); }
         })
 }
 

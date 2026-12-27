@@ -320,6 +320,7 @@ pub(crate) fn measured(contents: El, key: &str) -> El {
             s.gives.heights.clear();
         }
         s.gives.heights.insert(key.clone(), h);
+        if s.sidebar_animating { tx.live_only(); }
     })
 }
 
