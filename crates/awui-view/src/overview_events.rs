@@ -41,11 +41,11 @@ pub struct SessionOverviewMerge {
 }
 
 /// Merge a lightweight overview event (`mergeSessionOverview`). A snapshot or unknown session
-/// requests a full refresh; room and machine-pressure events leave the session list untouched.
+/// requests a full refresh; room, machine-pressure and harness-status events leave the session list untouched.
 pub fn merge_session_overview(overview: &SessionsOverview, event: &Value) -> SessionOverviewMerge {
     match event.get("type").and_then(Value::as_str) {
         Some("snapshot") => return SessionOverviewMerge { overview: overview.clone(), refresh: true },
-        Some("room" | "pressure") | None => return SessionOverviewMerge { overview: overview.clone(), refresh: false },
+        Some("room" | "pressure" | "harnesses") | None => return SessionOverviewMerge { overview: overview.clone(), refresh: false },
         Some("agent-status") => {
             let Some(at) = overview.sessions.iter().position(|session| Some(session.id.as_str()) == event.get("sessionId").and_then(Value::as_str)) else {
                 return SessionOverviewMerge { overview: overview.clone(), refresh: false };
@@ -184,6 +184,7 @@ mod tests {
         assert!(merge_session_overview(&overview(), &json!({"type":"snapshot"})).refresh);
         assert!(!merge_session_overview(&overview(), &json!({"type":"room", "room":{}})).refresh);
         assert!(!merge_session_overview(&overview(), &json!({"type":"pressure", "state":"warn"})).refresh);
+        assert!(!merge_session_overview(&overview(), &json!({"type":"harnesses"})).refresh);
         assert!(merge_session_overview(&overview(), &json!({"type":"session", "nativeId":"new", "harnessId":"fake"})).refresh);
     }
 

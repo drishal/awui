@@ -446,6 +446,8 @@ export type OverviewEvent =
   | { type: "room"; room: RoomSummary }
   /** The server's own machine: one event when it crosses into sustained pressure, one when it eases. */
   | { type: "pressure"; state: "warn" | "ok" }
+  /** The harness rows were replaced after pages had been given the last run's: `/api/bootstrap` has the new ones. */
+  | { type: "harnesses" }
   | { type: "snapshot" };
 
 export interface SessionsOverview {

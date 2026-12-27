@@ -803,6 +803,11 @@ export function App() {
   // The server's own machine (pressure.ts): one quiet toast when it runs hot for a while,
   // one when it eases. A single event each, so nothing chatters.
   useOverviewStream((event) => {
+    // A server that just restarted answers with the last run's harness rows and says when its own check replaced them.
+    if (event.type === "harnesses") {
+      void api<Bootstrap>("/api/bootstrap").then((fresh) => setBoot((prev) => (prev ? mergeHarnesses(prev, fresh.harnesses) : prev)), () => undefined);
+      return;
+    }
     if (event.type !== "pressure") return;
     toasts.push({ key: `pressure:${event.state}`, text: event.state === "warn" ? "The server is under resource pressure — answers may be slow" : "Resource pressure eased", ms: 9000 });
   });
