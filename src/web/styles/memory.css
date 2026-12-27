@@ -101,12 +101,10 @@
   color: var(--text);
 }
 
-[aria-expanded="true"] > .fold-chevron {
+/* These two heads draw a right chevron, which turns down as they open. Named, because every other open head on the
+   page would match too, and a down chevron turned the same way points left. */
+:is(.memory-group-head, .memory-changes-head)[aria-expanded="true"] > .fold-chevron {
   transform: rotate(90deg);
-}
-
-.memory-section-head > .fold-chevron {
-  transform: none;
 }
 
 .memory-section-head[aria-expanded="false"] > .fold-chevron {
