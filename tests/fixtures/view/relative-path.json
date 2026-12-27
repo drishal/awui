@@ -4,5 +4,10 @@
 {"fn":"relativePath","args":["/home/me/repo2/a.ts","/home/me/repo"],"out":"/home/me/repo2/a.ts"},
 {"fn":"relativePath","args":["/home/me/repo","/home/me/repo"],"out":"/home/me/repo"},
 {"fn":"relativePath","args":["src/a.ts","/home/me/repo"],"out":"src/a.ts"},
-{"fn":"relativePath","args":["/home/me/repo/","/home/me/repo"],"out":""}
+{"fn":"relativePath","args":["/home/me/repo/","/home/me/repo"],"out":""},
+{"fn":"relativePath","args":["C:\\Users\\me\\repo\\src\\a.ts","C:\\Users\\me\\repo"],"out":"src/a.ts"},
+{"fn":"relativePath","args":["c:/users/me/repo/src/a.ts","C:\\Users\\me\\repo\\"],"out":"src/a.ts"},
+{"fn":"relativePath","args":["C:\\Users\\me\\repo2\\a.ts","C:\\Users\\me\\repo"],"out":"C:\\Users\\me\\repo2\\a.ts"},
+{"fn":"relativePath","args":["C:\\é","C:\\repo"],"out":"C:\\é"},
+{"fn":"relativePath","args":["src\\a.ts","C:\\Users\\me\\repo"],"out":"src\\a.ts"}
 ]}

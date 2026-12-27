@@ -959,7 +959,7 @@ export function App() {
     title: tab.title || "Chat",
     harnessId: tab.harnessId,
     harnessName: boot?.harnesses.find((h) => h.id === tab.harnessId)?.displayName ?? tab.harnessId,
-    project: projectScoped(boot?.harnesses ?? [], tab.harnessId) ? (tab.workspacePath.split("/").filter(Boolean).pop() ?? null) : null,
+    project: projectScoped(boot?.harnesses ?? [], tab.harnessId) ? (tab.workspacePath.split(/[\\/]/).filter(Boolean).pop() ?? null) : null,
   });
   /** Start an open: later ones win. With a target, its loading screen shows until showChat. */
   const beginOpen = (target: SplashTarget | null): number => {
