@@ -150,6 +150,17 @@ impl Adapter for Instance {
         status.reason = self.refusal.clone().or(status.reason);
         status
     }
+    fn provisional_status(&self) -> crate::types::HarnessStatus {
+        // Availability still comes from the base adapter once its probe settles; the
+        // folder refusal is already known locally and must not wait for that probe.
+        let mut status = self.adapter.provisional_status();
+        status.id = self.id.clone();
+        status.display_name = self.name.clone();
+        status.base_id = awui_core::user_config::instance_base_of(&self.id).map(str::to_string);
+        status.available = status.available && self.refusal.is_none();
+        status.reason = self.refusal.clone().or(status.reason);
+        status
+    }
     fn bind_state_dir(&self, dir: &std::path::Path) { self.adapter.bind_state_dir(dir); }
     fn awui_agent_dir(&self) -> Option<PathBuf> { self.adapter.awui_agent_dir() }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<crate::types::SessionRow> {

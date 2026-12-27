@@ -107,6 +107,10 @@ struct Inner {
     search_texts: crate::session_discovery::SearchTexts,
     /// The adapters Settings may replace while idle; live chats hold their own Arc.
     adapters: std::sync::RwLock<Vec<std::sync::Arc<dyn awui_harness::types::Adapter>>>,
+    /// The latest harness status rows: provisional at startup, then the background probe's.
+    harness_rows: std::sync::RwLock<Vec<HarnessStatus>>,
+    /// True once the initial harness probe settled (or when no probe is pending).
+    harness_ready: tokio::sync::watch::Sender<bool>,
     agent_statuses: crate::agent_status::AgentStatuses,
     review_threads: crate::review_threads::ReviewThreads,
     /// Saved review guides: navigation reads only the current PR head.
@@ -346,9 +350,13 @@ impl AppState {
             retry_delay_ms: std::env::var("AWUI_CAPTURE_RETRY_MS").ok().and_then(|value| value.parse().ok()),
             log: Some(options.log.clone()),
         });
+        let harness_rows = options.harnesses.clone();
+        let (harness_ready, _) = tokio::sync::watch::channel(true);
         let state = Self {
             inner: Arc::new(Inner {                options,
                 adapters: std::sync::RwLock::new(initial_adapters),
+                harness_rows: std::sync::RwLock::new(harness_rows),
+                harness_ready,
                 normalizer,
             orchestration: crate::orchestration::ChatCredentials::new(orchestration),
                 terminals,
@@ -909,7 +917,26 @@ impl AppState {
 
     pub fn harnesses(&self) -> Vec<HarnessStatus> {
         let adapters = self.adapters();
-        adapters.iter().map(|adapter| self.inner.options.harnesses.iter().find(|row| row.id == adapter.id()).cloned().unwrap_or_else(|| adapter.status())).collect()
+        let rows = self.inner.harness_rows.read().map(|rows| rows.clone()).unwrap_or_default();
+        adapters.iter().map(|adapter| rows.iter().find(|row| row.id == adapter.id()).cloned().unwrap_or_else(|| adapter.provisional_status())).collect()
+    }
+
+    /// Replace the cached status rows after a background probe settles.
+    pub fn set_harnesses(&self, rows: Vec<HarnessStatus>) {
+        if let Ok(mut held) = self.inner.harness_rows.write() { *held = rows; }
+        self.inner.harness_ready.send_replace(true);
+    }
+
+    /// Mark the initial status probe pending so status-sensitive routes wait for its rows.
+    pub fn begin_harness_refresh(&self) { self.inner.harness_ready.send_replace(false); }
+
+    /// The harness rows, awaiting the initial probe when it has not settled yet.
+    pub async fn harnesses_settled(&self) -> Vec<HarnessStatus> {
+        let mut ready = self.inner.harness_ready.subscribe();
+        while !*ready.borrow() {
+            if ready.changed().await.is_err() { break; }
+        }
+        self.harnesses()
     }
 
     /// The harness a route names, when this server runs one by that id.
@@ -1859,6 +1886,7 @@ pub(crate) fn trusted_of(req: &Request) -> Option<Trusted> {
 
 /// `GET /api/bootstrap`: everything a page needs before its first paint.
 async fn bootstrap(State(state): State<AppState>, req: Request) -> Response {
+    state.harnesses_settled().await;
     let Some(trusted) = trusted_of(&req) else {
         return error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2390,6 +2418,7 @@ fn harness_views(state: &AppState) -> Vec<Value> {
 
 /// `GET /api/harnesses`: every harness's row, in the person's order.
 async fn list_harnesses(State(state): State<AppState>, req: Request) -> Response {
+    state.harnesses_settled().await;
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
@@ -3042,6 +3071,7 @@ fn percent_decode_text(value: &str) -> String {
 
 /// `POST /api/chats { harnessId, workspaceId }`: a new chat, or a refusal in words.
 async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
+    state.harnesses_settled().await;
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;
     }
@@ -3147,6 +3177,7 @@ fn resume_after_explicit_open(state: &AppState, chat: &Arc<Chat>) {
 }
 
 async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
+    state.harnesses_settled().await;
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;
     }
@@ -8322,6 +8353,7 @@ async fn harness_status(
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
 ) -> Response {
+    state.harnesses_settled().await;
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
@@ -8404,6 +8436,7 @@ async fn harness_check(
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
 ) -> Response {
+    state.harnesses_settled().await;
     // A forced ask spawns the harness's own CLI, so only a settings manager may make it (the reference route takes
     // settings.manage too). The cached row gives the ordered name and accent; `status()` is the fresh probe.
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {

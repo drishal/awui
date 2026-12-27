@@ -22,6 +22,7 @@ use awui_http::boards::Board;
 use awui_http::invites::{InviteStore, invites_file_of};
 use awui_http::terminal::Terminals;
 use awui_proto::desktop::{parse_endpoint, parse_health};
+use serde::{Deserialize, Serialize};
 mod registry;
 #[doc(hidden)]
 pub use registry::adapters as registry_adapters_for_test;
@@ -159,7 +160,10 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     let (adapters, harness_ids) = registry::adapters(&config, &startup_env);
     materialize_extensions(&config.state_dir);
     for adapter in &adapters { adapter.bind_state_dir(&config.state_dir); }
-    let harnesses = harness_rows(&harness_ids, &adapters);
+    let saved_harnesses = load_harness_status_cache(&config.state_dir, &harness_ids).await;
+    let has_saved_harnesses = saved_harnesses.is_some();
+    let harnesses = saved_harnesses.unwrap_or_else(|| provisional_harness_rows(&harness_ids, &adapters));
+    let fallback_harnesses = harnesses.clone();
     let mut chats = Chats::new();
     chats.checkpoint_service = Some(Arc::new(awui_harness::checkpoints::CheckpointRoot::new(config.state_dir.join("checkpoints"))));
     let chats = Arc::new(chats);
@@ -201,6 +205,9 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     };
     options.orchestration = Some(awui_http::orchestration::OrchestrationService::open(options.chats.clone(), options.adapters.clone(), &config.state_dir, address.port(), std::sync::Arc::new(service_settings), options.log.clone()).await.map_err(|error|ServeError::new(format!("awui: orchestration could not start: {error}")))?);
     let (router, app_state) = build_app(options, invites, boards, prompts);
+    // Routes that decide availability wait for the probe's accurate rows unless a saved
+    // status row already answers them; the listener never waits for the probe.
+    if !has_saved_harnesses { app_state.begin_harness_refresh(); }
     // Warm the saved-session listing off the startup path: the first sidebar request then
     // meets warm folds instead of paying the cold parse of every harness store.
     awui_http::app::warm_session_listings(&app_state);
@@ -239,6 +246,26 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         None => println!("  (no built UI on disk; serving the copy this binary carries)"),
         _ => {}
     }
+
+    // Probe each harness's own CLI behind the listener, never before it. Routes that
+    // decide availability wait for the probe's accurate rows unless a saved status
+    // answered them; the listener is already up.
+    let probe_state = app_state.clone();
+    let probe_ids = harness_ids.clone();
+    let probe_adapters = adapters.clone();
+    let status_cache_dir = config.state_dir.clone();
+    let spawned = std::thread::Builder::new().name("awui-harness-probe".to_string()).spawn(move || {
+        let rows = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness_rows(&probe_ids, &probe_adapters))) {
+            Ok(rows) => {
+                save_harness_status_cache(&status_cache_dir, &rows);
+                rows
+            }
+            // Keep the rows already shown (saved or provisional) and leave the saved file untouched.
+            Err(_) => fallback_harnesses,
+        };
+        probe_state.set_harnesses(rows);
+    });
+    if spawned.is_err() { app_state.set_harnesses(app_state.harnesses()); }
 
     let scheduled_state = app_state.clone();
     let scheduled = tokio::spawn(async move {
@@ -405,12 +432,49 @@ fn display_name_of(id: &str) -> &'static str {
     }
 }
 
-/// The harness rows in the person's configured order.
+/// The reference's accent palette, one per harness in order.
+const HARNESS_ACCENTS: [&str; 7] = ["link", "thinking", "orange", "info", "rare", "brown", "ok"];
+
+fn styled_harness_row(mut status: HarnessStatus, adapter: &Arc<dyn Adapter>, index: usize) -> HarnessStatus {
+    status.display_name = match adapter.id() {
+        "fake" => "Fake".to_string(),
+        "fake-b" => "Fake B".to_string(),
+        _ => adapter.display_name().to_string(),
+    };
+    status.accent = HARNESS_ACCENTS[index % HARNESS_ACCENTS.len()].to_string();
+    status
+}
+
+fn unported_harness_row(id: &str, index: usize) -> HarnessStatus {
+    HarnessStatus {
+        id: id.to_string(),
+        display_name: display_name_of(id).to_string(),
+        base_id: awui_core::user_config::instance_base_of(id).map(str::to_string),
+        available: false,
+        version: None,
+        version_detail: None,
+        reason: Some("This harness is not ported to the Rust server yet".to_string()),
+        warnings: Vec::new(),
+        capabilities: Capabilities::default(),
+        overrides: serde_json::Map::new(),
+        accent: HARNESS_ACCENTS[index % HARNESS_ACCENTS.len()].to_string(),
+    }
+}
+
+/// Cheap rows for startup before any harness CLI has been probed.
+fn provisional_harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessStatus> {
+    ids.iter().enumerate().map(|(index, id)| {
+        match adapters.iter().find(|adapter| adapter.id() == id.as_str()) {
+            Some(adapter) => styled_harness_row(adapter.provisional_status(), adapter, index),
+            None => unported_harness_row(id, index),
+        }
+    }).collect()
+}
+
+/// The harness rows in the person's configured order. Probes each harness's CLI, one
+/// thread per adapter so a slow CLI does not stall the others; the caller runs this
+/// behind the listener and replaces the provisional rows when it returns.
 fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessStatus> {
-    // The reference's accent palette, one per harness in order.
-    const ACCENTS: [&str; 7] = ["link", "thinking", "orange", "info", "rare", "brown", "ok"];
-    let mut rows = Vec::new();
-    // Startup probes each harness's CLI; one thread per adapter keeps a slow CLI from stalling the others.
     let probes: Vec<Option<&Arc<dyn Adapter>>> = ids.iter().map(|id| adapters.iter().find(|adapter| adapter.id() == id.as_str())).collect();
     let mut statuses: Vec<Option<HarnessStatus>> = std::thread::scope(|scope| {
         let handles: Vec<_> = probes.iter().map(|probe| {
@@ -422,33 +486,58 @@ fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessSta
             None => probe.map(|adapter| adapter.status()),
         }).collect()
     });
+    let mut rows = Vec::new();
     for (index, id) in ids.iter().enumerate() {
-        if let Some(mut status) = statuses[index].take() {
+        if let Some(status) = statuses[index].take() {
             let adapter = probes[index].expect("a status belongs to a probed adapter");
-            status.display_name = match adapter.id() {
-                "fake" => "Fake".to_string(),
-                "fake-b" => "Fake B".to_string(),
-                _ => adapter.display_name().to_string(),
-            };
-            status.accent = ACCENTS[index % ACCENTS.len()].to_string();
-            rows.push(status);
+            rows.push(styled_harness_row(status, adapter, index));
             continue;
         }
-        rows.push(HarnessStatus {
-            id: id.clone(),
-            display_name: display_name_of(id).to_string(),
-            base_id: awui_core::user_config::instance_base_of(id).map(str::to_string),
-            available: false,
-            version: None,
-            version_detail: None,
-            reason: Some("This harness is not ported to the Rust server yet".to_string()),
-            warnings: Vec::new(),
-            capabilities: Capabilities::default(),
-            overrides: serde_json::Map::new(),
-            accent: ACCENTS[index % ACCENTS.len()].to_string(),
-        });
+        rows.push(unported_harness_row(id, index));
     }
     rows
+}
+
+
+/// The persisted status rows give a restart its existing harness list at once while
+/// the CLI probes refresh them behind the first page. Versioned and bounded so a
+/// malformed, stale-shaped or oversized file falls back to waiting for the probe.
+const HARNESS_STATUS_CACHE_FILE: &str = "harness-status.json";
+const HARNESS_STATUS_CACHE_VERSION: u32 = 1;
+const HARNESS_STATUS_CACHE_MAX_BYTES: u64 = 256 * 1024;
+const HARNESS_STATUS_CACHE_MAX_ROWS: usize = 64;
+
+#[derive(Serialize, Deserialize)]
+struct HarnessStatusCache { version: u32, rows: Vec<HarnessStatus> }
+
+async fn load_harness_status_cache(state_dir: &Path, ids: &[String]) -> Option<Vec<HarnessStatus>> {
+    use tokio::io::AsyncReadExt as _;
+    let path = state_dir.join(HARNESS_STATUS_CACHE_FILE);
+    let metadata = tokio::fs::metadata(&path).await.ok()?;
+    if !metadata.is_file() || metadata.len() > HARNESS_STATUS_CACHE_MAX_BYTES { return None; }
+    let file = tokio::fs::File::open(&path).await.ok()?;
+    let mut bytes = Vec::new();
+    file.take(HARNESS_STATUS_CACHE_MAX_BYTES + 1).read_to_end(&mut bytes).await.ok()?;
+    if bytes.len() as u64 > HARNESS_STATUS_CACHE_MAX_BYTES { return None; }
+    let text = String::from_utf8(bytes).ok()?;
+    let cache: HarnessStatusCache = serde_json::from_str(&text).ok()?;
+    if cache.version != HARNESS_STATUS_CACHE_VERSION || cache.rows.len() != ids.len() || cache.rows.len() > HARNESS_STATUS_CACHE_MAX_ROWS { return None; }
+    if !cache.rows.iter().zip(ids).all(|(row, id)| row.id.as_str() == id.as_str()) { return None; }
+    Some(cache.rows)
+}
+
+fn save_harness_status_cache(state_dir: &Path, rows: &[HarnessStatus]) {
+    if rows.len() > HARNESS_STATUS_CACHE_MAX_ROWS { return; }
+    let cache = HarnessStatusCache { version: HARNESS_STATUS_CACHE_VERSION, rows: rows.to_vec() };
+    let Ok(bytes) = serde_json::to_vec(&cache) else { return; };
+    if bytes.len() as u64 > HARNESS_STATUS_CACHE_MAX_BYTES {
+        eprintln!("awui: harness status cache is too large; keeping the previous file");
+        return;
+    }
+    let file = state_dir.join(HARNESS_STATUS_CACHE_FILE);
+    if let Err(error) = awui_core::state::write_json_sync(&file, &cache) {
+        eprintln!("awui: could not save harness status: {error}");
+    }
 }
 
 /// Write this binary's extension sources into the state folder, where Pi and omp load them from. A copy that differs
