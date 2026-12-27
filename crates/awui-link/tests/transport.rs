@@ -377,6 +377,21 @@ async fn one_byte_over_the_frame_cap_closes_the_connection() {
     assert!(matches!(rpc.close_reason(), Some(awui_link::rpc::CloseReason::Io(_))));
 }
 
+/// The link can die before anyone asks about it: the reason has to be there for whoever subscribes later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_that_closed_before_anyone_subscribed_still_says_so() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socket = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let output = listener.accept().await.unwrap().0;
+    let rpc = RpcConnection::start(output, Arc::new(support::TestHost { name: "raw", hanging: false, invocations: Arc::new(Mutex::new(vec![])) }), RpcConfig::default());
+    drop(socket);
+    // Reading the reason does not subscribe, so nothing here saves the value by listening for it.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !rpc.is_closed() && tokio::time::Instant::now() < deadline { tokio::time::sleep(Duration::from_millis(10)).await; }
+    assert!(rpc.is_closed(), "a dead link reads as open");
+    tokio::time::timeout(Duration::from_secs(10), rpc.closed()).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_link_is_dead_after_the_injected_keepalive_timeout() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
