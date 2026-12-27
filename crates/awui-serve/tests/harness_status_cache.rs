@@ -77,13 +77,13 @@ async fn a_saved_status_answers_bootstrap_before_a_slow_probe_and_is_then_replac
     assert_eq!(first.version.as_deref(), Some("0.50.0"));
     let cache_file = temporary.cache_file();
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cache_file).expect("the probe saved its rows")).unwrap();
-    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["version"], 2);
     stop(server).await;
 
     let started = temporary.0.join("slow-started");
     let release = temporary.0.join("slow-release");
-    let slow = gated_codex(&temporary, &started, &release, "0.60.0");
-    temporary.config(&slow);
+    // The CLI was upgraded in place: the same launch, so the saved rows still describe it until the probe answers.
+    std::fs::rename(gated_codex(&temporary, &started, &release, "0.60.0"), &fast).unwrap();
     let server = start(&temporary).await;
     let base = format!("http://{}", server.local_addr());
     let _release_guard = ReleaseGuard(release.clone());
@@ -97,7 +97,17 @@ async fn a_saved_status_answers_bootstrap_before_a_slow_probe_and_is_then_replac
     })).await.expect("bootstrap waited for the slow probe").unwrap().unwrap();
     let saved_row = bootstrap.harnesses.into_iter().find(|row| row.id == "codex").unwrap();
     assert_eq!(saved_row.version.as_deref(), Some("0.50.0"), "the saved row answers before the probe: {saved_row:?}");
+    let (tx, events) = std::sync::mpsc::channel();
+    let stream = format!("http://{}/api/overview/events", server.local_addr());
+    std::thread::spawn(move || {
+        use std::io::BufRead as _;
+        let body = ureq::get(&stream).call().unwrap().into_body().into_reader();
+        for line in std::io::BufReader::new(body).lines().map_while(Result::ok) { if tx.send(line).is_err() { break; } }
+    });
+    assert!(events.recv_timeout(Duration::from_secs(5)).is_ok(), "the overview stream is open before the probe ends");
     _release_guard.create();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !events.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("an open page is told the rows were replaced").contains(r#""type":"harnesses""#) {}
 
     let client = awui_client::Client::new(format!("http://{}", server.local_addr())).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -114,7 +124,7 @@ async fn a_saved_status_answers_bootstrap_before_a_slow_probe_and_is_then_replac
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_missing_or_invalid_cache_still_waits_for_the_probe() {
-    for scenario in ["missing", "malformed", "wrong-version", "wrong-ids", "oversized"] {
+    for scenario in ["missing", "malformed", "wrong-version", "wrong-ids", "oversized", "other-launch"] {
         let temporary = Temporary::new();
         let started = temporary.0.join("slow-started");
         let release = temporary.0.join("slow-release");
@@ -122,7 +132,8 @@ async fn a_missing_or_invalid_cache_still_waits_for_the_probe() {
         temporary.config(&slow);
         let cache_file = temporary.cache_file();
         match scenario {
-            "missing" => {}
+            // "other-launch" saves its own file below, by running a server on another command.
+            "missing" | "other-launch" => {}
             "malformed" => std::fs::write(&cache_file, "{not json").unwrap(),
             "wrong-version" => std::fs::write(&cache_file, r#"{"version":999,"rows":[]}"#).unwrap(),
             "wrong-ids" => {
@@ -131,10 +142,20 @@ async fn a_missing_or_invalid_cache_still_waits_for_the_probe() {
                     version: None, version_detail: None, reason: None, warnings: Vec::new(),
                     capabilities: awui_harness::types::Capabilities::default(), overrides: Default::default(), accent: "link".into(),
                 };
-                std::fs::write(&cache_file, serde_json::json!({"version": 1, "rows": [row]}).to_string()).unwrap();
+                std::fs::write(&cache_file, serde_json::json!({"version": 2, "identity": "", "rows": [row]}).to_string()).unwrap();
             }
             "oversized" => std::fs::write(&cache_file, vec![b' '; 300 * 1024]).unwrap(),
             _ => unreachable!(),
+        }
+        if scenario == "other-launch" {
+            // Rows saved for one command say nothing about the one config.yml names now.
+            temporary.config(&fast_codex(&temporary, "0.50.0"));
+            let server = start(&temporary).await;
+            let base = format!("http://{}", server.local_addr());
+            tokio::task::spawn_blocking(move || awui_client::Client::new(base).unwrap().bootstrap()).await.unwrap().unwrap();
+            stop(server).await;
+            assert!(cache_file.is_file());
+            temporary.config(&slow);
         }
         let _release_guard = ReleaseGuard(release.clone());
         let server = start(&temporary).await;

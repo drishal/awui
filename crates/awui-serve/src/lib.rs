@@ -160,7 +160,8 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     let (adapters, harness_ids) = registry::adapters(&config, &startup_env);
     materialize_extensions(&config.state_dir);
     for adapter in &adapters { adapter.bind_state_dir(&config.state_dir); }
-    let saved_harnesses = load_harness_status_cache(&config.state_dir, &harness_ids).await;
+    let status_identity = harness_status_identity(&config, &harness_ids, &startup_env);
+    let saved_harnesses = load_harness_status_cache(&config.state_dir, &harness_ids, &status_identity).await;
     let has_saved_harnesses = saved_harnesses.is_some();
     let harnesses = saved_harnesses.unwrap_or_else(|| provisional_harness_rows(&harness_ids, &adapters));
     let fallback_harnesses = harnesses.clone();
@@ -257,7 +258,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     let spawned = std::thread::Builder::new().name("awui-harness-probe".to_string()).spawn(move || {
         let rows = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness_rows(&probe_ids, &probe_adapters))) {
             Ok(rows) => {
-                save_harness_status_cache(&status_cache_dir, &rows);
+                save_harness_status_cache(&status_cache_dir, &rows, &status_identity);
                 rows
             }
             // Keep the rows already shown (saved or provisional) and leave the saved file untouched.
@@ -500,17 +501,36 @@ fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessSta
 
 
 /// The persisted status rows give a restart its existing harness list at once while
-/// the CLI probes refresh them behind the first page. Versioned and bounded so a
-/// malformed, stale-shaped or oversized file falls back to waiting for the probe.
+/// the CLI probes refresh them behind the first page. Versioned, bounded and named after
+/// the launches it describes, so a malformed, stale-shaped or oversized file, or one from
+/// before config.yml named another command or account, falls back to waiting for the probe.
 const HARNESS_STATUS_CACHE_FILE: &str = "harness-status.json";
-const HARNESS_STATUS_CACHE_VERSION: u32 = 1;
+const HARNESS_STATUS_CACHE_VERSION: u32 = 2;
 const HARNESS_STATUS_CACHE_MAX_BYTES: u64 = 256 * 1024;
 const HARNESS_STATUS_CACHE_MAX_ROWS: usize = 64;
 
 #[derive(Serialize, Deserialize)]
-struct HarnessStatusCache { version: u32, rows: Vec<HarnessStatus> }
+struct HarnessStatusCache { version: u32, identity: String, rows: Vec<HarnessStatus> }
 
-async fn load_harness_status_cache(state_dir: &Path, ids: &[String]) -> Option<Vec<HarnessStatus>> {
+/// What the saved rows were probed from: this awui, and each harness's name and launch (`user_config::launch_identity`,
+/// so no credential). A command replaced at the same path is the one change it cannot see; the probe corrects that.
+fn harness_status_identity(config: &ServerConfig, ids: &[String], env: &Env) -> String {
+    let launches: Vec<_> = ids.iter().map(|id| {
+        let instance = config.instances.iter().find(|instance| &instance.id == id);
+        let base = instance.map_or(id.as_str(), |instance| instance.of.as_str());
+        let launch = config.launch.iter().find(|(name, _)| name == id).map(|(_, launch)| launch);
+        let agent = config.acp_agents.iter().find(|agent| &agent.id == id);
+        // Where neither names a command, the harness's own variable (CLAUDE_BIN) picks its binary.
+        let command = launch.and_then(|launch| launch.command.clone()).or_else(|| agent.map(|agent| agent.command.clone()))
+            .or_else(|| env.get(&format!("{}_BIN", base.to_uppercase())).map(str::to_string)).unwrap_or_default();
+        let (args, vars) = launch.map(|launch| (launch.args.clone(), launch.env.0.clone())).or_else(|| agent.map(|agent| (agent.args.clone(), agent.env.clone()))).unwrap_or_default();
+        let named = instance.map(|instance| instance.name.clone()).or_else(|| agent.and_then(|agent| agent.name.clone()));
+        serde_json::json!([id, base, named, awui_core::user_config::launch_identity(&command, &args, &vars, |name| env.get(name).map(str::to_string))])
+    }).collect();
+    awui_core::user_config::launch_identity(VERSION, &[serde_json::json!(launches).to_string()], &[], |_| None)
+}
+
+async fn load_harness_status_cache(state_dir: &Path, ids: &[String], identity: &str) -> Option<Vec<HarnessStatus>> {
     use tokio::io::AsyncReadExt as _;
     let path = state_dir.join(HARNESS_STATUS_CACHE_FILE);
     let metadata = tokio::fs::metadata(&path).await.ok()?;
@@ -521,14 +541,14 @@ async fn load_harness_status_cache(state_dir: &Path, ids: &[String]) -> Option<V
     if bytes.len() as u64 > HARNESS_STATUS_CACHE_MAX_BYTES { return None; }
     let text = String::from_utf8(bytes).ok()?;
     let cache: HarnessStatusCache = serde_json::from_str(&text).ok()?;
-    if cache.version != HARNESS_STATUS_CACHE_VERSION || cache.rows.len() != ids.len() || cache.rows.len() > HARNESS_STATUS_CACHE_MAX_ROWS { return None; }
+    if cache.version != HARNESS_STATUS_CACHE_VERSION || cache.identity != identity || cache.rows.len() != ids.len() || cache.rows.len() > HARNESS_STATUS_CACHE_MAX_ROWS { return None; }
     if !cache.rows.iter().zip(ids).all(|(row, id)| row.id.as_str() == id.as_str()) { return None; }
     Some(cache.rows)
 }
 
-fn save_harness_status_cache(state_dir: &Path, rows: &[HarnessStatus]) {
+fn save_harness_status_cache(state_dir: &Path, rows: &[HarnessStatus], identity: &str) {
     if rows.len() > HARNESS_STATUS_CACHE_MAX_ROWS { return; }
-    let cache = HarnessStatusCache { version: HARNESS_STATUS_CACHE_VERSION, rows: rows.to_vec() };
+    let cache = HarnessStatusCache { version: HARNESS_STATUS_CACHE_VERSION, identity: identity.to_string(), rows: rows.to_vec() };
     let Ok(bytes) = serde_json::to_vec(&cache) else { return; };
     if bytes.len() as u64 > HARNESS_STATUS_CACHE_MAX_BYTES {
         eprintln!("awui: harness status cache is too large; keeping the previous file");

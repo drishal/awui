@@ -30,6 +30,12 @@ describe("lightweight overview reconciliation", () => {
     expect(idle.overview.sessions[0]?.inbox).toBe(true);
   });
 
+  it("leaves the session list alone when only the harness rows were replaced", () => {
+    const next = mergeSessionOverview(base, { type: "harnesses" });
+    expect(next.refresh).toBe(false);
+    expect(next.overview).toBe(base);
+  });
+
   it("keeps a session's date when its chat was only opened", () => {
     const opened = mergeSessionOverview(base, { type: "session", nativeId: "abc", harnessId: "fake", workspaceId: "w1", title: "Old", updatedAt: null, liveChatId: "c1", status: "idle" });
     expect(opened.overview.sessions[0]?.updatedAt).toBe(session.updatedAt);

@@ -4506,6 +4506,11 @@ impl Chats {
         self.overview.publish(json!({ "type": "snapshot" }));
     }
 
+    /// Tell every page the harness rows it was given have been replaced (`/api/bootstrap` has the new ones).
+    pub fn announce_harnesses(&self) {
+        self.overview.publish(json!({ "type": "harnesses" }));
+    }
+
     pub fn get(&self, chat_id: &str) -> Option<Arc<Chat>> {
         self.by_id
             .lock()

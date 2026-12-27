@@ -111,6 +111,8 @@ struct Inner {
     harness_rows: std::sync::RwLock<Vec<HarnessStatus>>,
     /// True once the initial harness probe settled (or when no probe is pending).
     harness_ready: tokio::sync::watch::Sender<bool>,
+    /// When a probe last replaced rows that pages had already been given.
+    harnesses_replaced: std::sync::RwLock<Option<std::time::Instant>>,
     agent_statuses: crate::agent_status::AgentStatuses,
     review_threads: crate::review_threads::ReviewThreads,
     /// Saved review guides: navigation reads only the current PR head.
@@ -357,6 +359,7 @@ impl AppState {
                 adapters: std::sync::RwLock::new(initial_adapters),
                 harness_rows: std::sync::RwLock::new(harness_rows),
                 harness_ready,
+                harnesses_replaced: Default::default(),
                 normalizer,
             orchestration: crate::orchestration::ChatCredentials::new(orchestration),
                 terminals,
@@ -934,10 +937,22 @@ impl AppState {
         adapters.iter().map(|adapter| rows.iter().find(|row| row.id == adapter.id()).cloned().unwrap_or_else(|| adapter.provisional_status())).collect()
     }
 
-    /// Replace the cached status rows after a background probe settles.
+    /// Replace the cached status rows after a background probe settles. A page that was already answered from the
+    /// saved rows reads them once, so a harness that has since gone, or come back, is announced to it.
     pub fn set_harnesses(&self, rows: Vec<HarnessStatus>) {
-        if let Ok(mut held) = self.inner.harness_rows.write() { *held = rows; }
+        let served = *self.inner.harness_ready.borrow();
+        let changed = self.inner.harness_rows.write().is_ok_and(|mut held| { let changed = *held != rows; *held = rows; changed });
         self.inner.harness_ready.send_replace(true);
+        if served && changed {
+            if let Ok(mut at) = self.inner.harnesses_replaced.write() { *at = Some(std::time::Instant::now()); }
+            self.chats().announce_harnesses();
+        }
+    }
+
+    /// Whether the rows were replaced so recently that a page may have read the old ones just before its overview
+    /// stream opened, and so missed the event.
+    fn harnesses_just_replaced(&self) -> bool {
+        self.inner.harnesses_replaced.read().is_ok_and(|at| at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60)))
     }
 
     /// Mark the initial status probe pending so status-sensitive routes wait for its rows.
@@ -6335,6 +6350,10 @@ async fn overview_events(State(state): State<AppState>, req: Request) -> Respons
             );
             if tx.send(Ok(bytes::Bytes::from(first))).await.is_err() {
                 return;
+            }
+            if state.harnesses_just_replaced() {
+                let rows = format!("id: {marker}\nevent: chat\ndata: {}\n\n", json!({ "type": "harnesses" }));
+                if tx.send(Ok(bytes::Bytes::from(rows))).await.is_err() { return; }
             }
         }
         for frame in replay {
