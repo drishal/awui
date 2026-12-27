@@ -444,6 +444,24 @@ pub trait Adapter: Send + Sync {
             accent: "link".to_string(),
         }
     }
+    /// The cheap row routes may draw before the adapter's own discovery probe has
+    /// run. It must not start a child process; the background probe replaces it with
+    /// `status()` once it answers. Adapters that already know a refusal state it here.
+    fn provisional_status(&self) -> HarnessStatus {
+        HarnessStatus {
+            id: self.id().to_string(),
+            display_name: self.display_name().to_string(),
+            base_id: awui_core::user_config::instance_base_of(self.id()).map(str::to_string),
+            available: true,
+            version: None,
+            version_detail: None,
+            reason: None,
+            warnings: Vec::new(),
+            capabilities: self.capabilities(),
+            overrides: serde_json::Map::new(),
+            accent: "link".to_string(),
+        }
+    }
     /// The sessions this harness already has on disk, for projects inside `roots`, newest
     /// first and capped. Empty by default: a harness that keeps no store of its own lists none.
     /// Bind any per-file listing progress to this server's state folder. No harness session is written.
