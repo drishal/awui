@@ -113,6 +113,8 @@ struct Inner {
     harness_ready: tokio::sync::watch::Sender<bool>,
     /// When a probe last replaced rows that pages had already been given.
     harnesses_replaced: std::sync::RwLock<Option<std::time::Instant>>,
+    /// When each harness was last asked again on its own; held through the asking, so callers share one answer.
+    harness_asked: tokio::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     agent_statuses: crate::agent_status::AgentStatuses,
     review_threads: crate::review_threads::ReviewThreads,
     /// Saved review guides: navigation reads only the current PR head.
@@ -360,6 +362,7 @@ impl AppState {
                 harness_rows: std::sync::RwLock::new(harness_rows),
                 harness_ready,
                 harnesses_replaced: Default::default(),
+                harness_asked: Default::default(),
                 normalizer,
             orchestration: crate::orchestration::ChatCredentials::new(orchestration),
                 terminals,
@@ -953,6 +956,37 @@ impl AppState {
     /// stream opened, and so missed the event.
     fn harnesses_just_replaced(&self) -> bool {
         self.inner.harnesses_replaced.read().is_ok_and(|at| at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60)))
+    }
+
+    /// A harness's status for work about to start on it. A kept "no" is believed only after asking again: what was
+    /// wrong at startup (a gateway down, a CLI not installed yet) may since be right, and nothing else would notice.
+    pub async fn harness_now(&self, id: &str) -> Option<HarnessStatus> {
+        let row = self.harnesses().into_iter().find(|row| row.id == id)?;
+        if row.available { return Some(row); }
+        self.recheck_harness(id, false).await
+    }
+
+    /// Ask one harness again and keep its answer. Unforced, at most every five seconds, so a broken one is not
+    /// spawned per request.
+    async fn recheck_harness(&self, id: &str, force: bool) -> Option<HarnessStatus> {
+        const RECHECK: std::time::Duration = std::time::Duration::from_secs(5);
+        let mut asked = self.inner.harness_asked.lock().await;
+        let row = self.harnesses().into_iter().find(|row| row.id == id)?;
+        if !force && (row.available || asked.get(id).is_some_and(|at| at.elapsed() < RECHECK)) { return Some(row); }
+        let Some(adapter) = self.adapter_for(id) else { return Some(row) };
+        let Ok(mut fresh) = tokio::task::spawn_blocking(move || adapter.status()).await else { return Some(row) };
+        asked.insert(id.to_string(), std::time::Instant::now());
+        // The kept row carries the name and accent its place in the list gave it.
+        fresh.display_name = row.display_name;
+        fresh.accent = row.accent;
+        let changed = self.inner.harness_rows.write().is_ok_and(|mut rows| rows.iter_mut().find(|held| held.id == id).is_some_and(|held| {
+            let changed = *held != fresh; *held = fresh.clone(); changed
+        }));
+        if changed {
+            if let Ok(mut at) = self.inner.harnesses_replaced.write() { *at = Some(std::time::Instant::now()); }
+            self.chats().announce_harnesses();
+        }
+        Some(fresh)
     }
 
     /// Mark the initial status probe pending so status-sensitive routes wait for its rows.
@@ -3134,7 +3168,7 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
     if state.user_config().is_some_and(|config| config.config.harnesses_off.iter().any(|id| id == &harness_id)) {
         return error_response(StatusCode::UNPROCESSABLE_ENTITY, "harness_unavailable", "Turned off in Settings", None);
     }
-    if let Some(status) = state.harnesses().iter().find(|status| status.id == harness_id && !status.available) {
+    if let Some(status) = state.harness_now(&harness_id).await.filter(|status| !status.available) {
         return error_response(StatusCode::UNPROCESSABLE_ENTITY, "harness_unavailable", status.reason.as_deref().unwrap_or("The selected harness is not available"), None);
     }
     let Some(adapter) = state.adapter_for(&harness_id) else {
@@ -7003,7 +7037,7 @@ async fn pr_repair(State(state): State<AppState>, axum::extract::Path(id): axum:
     let Some(adapter) = state.adapter_for(harness_id) else {
         return error_response(StatusCode::NOT_FOUND, "unknown_harness", "Unknown harness", None);
     };
-    let Some(status) = state.harnesses().into_iter().find(|status| status.id == harness_id) else {
+    let Some(status) = state.harness_now(harness_id).await else {
         return error_response(StatusCode::NOT_FOUND, "unknown_harness", "Unknown harness", None);
     };
     if !status.available {
@@ -8478,25 +8512,14 @@ async fn harness_check(
 ) -> Response {
     state.harnesses_settled().await;
     // A forced ask spawns the harness's own CLI, so only a settings manager may make it (the reference route takes
-    // settings.manage too). The cached row gives the ordered name and accent; `status()` is the fresh probe.
+    // settings.manage too).
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
         return refusal;
     }
-    let Some(cached) = harness_by_id(&state, &id) else {
-        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None);
-    };
-    let Some(adapter) = state.adapter_for(&id) else {
-        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None);
-    };
-    let probe = adapter.clone();
-    let mut fresh = match tokio::task::spawn_blocking(move || probe.status()).await {
-        Ok(status) => status,
-        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Internal error", None),
-    };
-    fresh.display_name = cached.display_name;
-    fresh.accent = cached.accent;
-
-    Json(fresh).into_response()
+    match state.recheck_harness(&id, true).await {
+        Some(fresh) => Json(fresh).into_response(),
+        None => error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None),
+    }
 }
 
 async fn awui_settings(State(state):State<AppState>, req:Request) -> Response {

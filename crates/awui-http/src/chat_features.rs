@@ -66,7 +66,7 @@ pub(crate) async fn create_opinion(State(state): State<AppState>, Path(id): Path
     let Some(target) = state.adapter_for(&harness) else {
         return error_response(StatusCode::NOT_FOUND, "unknown_harness", "Unknown harness", None);
     };
-    if let Some(row) = state.harnesses().iter().find(|row| row.id == target.id())
+    if let Some(row) = state.harness_now(target.id()).await
         && !row.available {
         let message = format!("{} is unavailable{}", target.display_name(), row.reason.as_ref().map(|reason| format!(": {reason}")).unwrap_or_default());
         return error_response(StatusCode::UNPROCESSABLE_ENTITY, "harness_unavailable", &message, None);
