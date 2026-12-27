@@ -326,7 +326,7 @@ fn ask(s: &mut State, key: &str) {
 pub fn sync(s: &mut State) {
     if s.session.is_none() { return; }
     let mut keys: Vec<String> = Vec::new();
-    for turn in &s.source {
+    for turn in s.source.iter() {
         if let Some(prompt) = turn.prompt.as_ref() {
             for image in prompt.images.iter().flatten() {
                 keys.push(key(&image.id));

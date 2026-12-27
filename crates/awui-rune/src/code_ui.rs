@@ -92,7 +92,7 @@ pub(crate) struct AddedMarks {
 pub(crate) fn added_marks(s: &State, want: &str) -> Option<AddedMarks> {
     if !s.source.is_empty() {
         let mut marks: Option<AddedMarks> = None;
-        for turn in &s.source {
+        for turn in s.source.iter() {
             for item in turn.process.iter().chain(turn.work_after.iter()) {
                 let awui_view::turns::ChatItem::Tool(tool) = item else { continue };
                 if !matches!(tool.category.as_str(), "edit" | "write") || tool.status != "done" {

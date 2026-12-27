@@ -641,8 +641,43 @@ fn exit_code(item: &ToolItem) -> Option<f64> {
     item.extra.get("exitCode").and_then(Value::as_f64).or_else(|| item.extra.get("facts").and_then(|facts| facts.get("exitCode")).and_then(Value::as_f64))
 }
 
+/// What the newest turn's settled calls were read as. Reading an output is a dozen parsers over up to 16 KB, a run makes
+/// hundreds of calls, and only the latest of them is new when the recap is wanted again. A call is known again by
+/// everything its reading depends on, compared whole: that is far cheaper than parsing, and a changed output is never
+/// answered with the old facts. It holds one turn's calls and forgets the rest on the next reading.
+#[derive(Debug, Default)]
+pub struct FactsMemory { calls: HashMap<String, ReadCall>, #[cfg(test)] parsed: usize }
+
+#[derive(Debug)]
+struct ReadCall { status: String, category: String, truncated: bool, args: String, output: String, facts: ToolFacts }
+
+impl ReadCall {
+    fn is(&self, item: &ToolItem) -> bool {
+        self.truncated == item.truncated && self.status == item.status && self.category == item.category && self.args == item.args && self.output == item.output
+    }
+}
+
+impl FactsMemory {
+    /// Each call's facts, in order. A call that is running or said nothing costs nothing to read, so it is not kept.
+    fn read(&mut self, items: &[&ToolItem]) -> Vec<ToolFacts> {
+        let mut earlier = std::mem::take(&mut self.calls);
+        items.iter().map(|item| {
+            if item.status == "running" || item.output.is_empty() { return none(); }
+            let call = earlier.remove(&item.id).filter(|call| call.is(item)).unwrap_or_else(|| {
+                #[cfg(test)] { self.parsed += 1; }
+                // The recap words a call's kind, facts and failure; the values proposed beside them are not its to keep.
+                let facts = ToolFacts { rows: None, candidates: None, ..tool_facts(item) };
+                ReadCall { status: item.status.clone(), category: item.category.clone(), truncated: item.truncated, args: item.args.clone(), output: item.output.clone(), facts }
+            });
+            let facts = call.facts.clone();
+            self.calls.insert(item.id.clone(), call);
+            facts
+        }).collect()
+    }
+}
+
 /// The evidence one turn carries, or null below its quiet-file threshold (`recapOf`).
-pub fn recap_of(turn: &Turn, workspace: &str) -> Option<WorkRecap> {
+pub fn recap_of(turn: &Turn, workspace: &str, memory: &mut FactsMemory) -> Option<WorkRecap> {
     let items: Vec<&ToolItem> = turn.process.iter().chain(turn.work_after.iter()).filter_map(|item| match item { ChatItem::Tool(item) => Some(item), _ => None }).collect();
     let mut owner = HashMap::new();
     for item in &items { for path in &item.paths { owner.insert(relative_path(path, workspace).into_owned(), item.id.clone()); } }
@@ -653,8 +688,7 @@ pub fn recap_of(turn: &Turn, workspace: &str) -> Option<WorkRecap> {
         file_rows.push(WorkEvidence { id: format!("file:{rel}"), kind: EvidenceKind::Edit, label: rel.clone(), item_id: owner.get(&rel).or_else(|| owner.get(path)).cloned(), path: Some(rel), added: lines.map(|lines| lines.added), removed: lines.map(|lines| lines.removed), failed: None });
     }
     let mut tests = Vec::new();
-    for item in items {
-        let measured = tool_facts(item);
+    for (item, measured) in items.iter().zip(memory.read(&items)) {
         let Some(kind) = measured.kind.as_deref().filter(|kind| matches!(*kind, "test" | "build" | "typecheck")) else { continue };
         let totals = if !measured.facts.is_empty() { measured.facts.join(" · ") } else { format!("{kind}{}{}", if item.truncated { " · output truncated" } else { "" }, exit_code(item).map_or_else(String::new, |code| format!(" · exit {}", crate::words::js_number_to_string(code)))) };
         let label = if measured.failed == Some(true) && measured.error.is_some() { format!("{totals} · {}", first_line(&measured.error.unwrap())) } else { totals };
@@ -682,9 +716,9 @@ pub fn recap_of(turn: &Turn, workspace: &str) -> Option<WorkRecap> {
 }
 
 /// The composer only has room for the newest turn's evidence (`buildComposerRecap`).
-pub fn build_composer_recap(turns: &[Turn], workspace: &str) -> Option<ComposeRecap> {
+pub fn build_composer_recap(turns: &[Turn], workspace: &str, memory: &mut FactsMemory) -> Option<ComposeRecap> {
     let turn = turns.last()?;
-    recap_of(turn, workspace).map(|recap| ComposeRecap { turn_id: turn.id.clone(), recap })
+    recap_of(turn, workspace, memory).map(|recap| ComposeRecap { turn_id: turn.id.clone(), recap })
 }
 
 /// The recap pill's short counts in display order (`recapCounts`).
@@ -710,7 +744,27 @@ mod tests {
     }
     fn object(value: Value) -> ToolItem { match tool("t", value) { ChatItem::Tool(tool) => tool, _ => unreachable!() } }
     fn turn_of(items: Vec<ChatItem>) -> Turn { build_turns(vec![serde_json::from_value(json!({"kind":"user","id":"u1","text":"go"})).unwrap()].into_iter().chain(items).collect(), ChatStatus::Idle, None).remove(0) }
-    fn recap_of_items(workspace: &str, items: Vec<ChatItem>) -> Option<WorkRecap> { recap_of(&turn_of(items), workspace) }
+    fn recap_of_items(workspace: &str, items: Vec<ChatItem>) -> Option<WorkRecap> { recap_of(&turn_of(items), workspace, &mut FactsMemory::default()) }
+
+    #[test]
+    fn a_settled_call_is_parsed_once_until_something_it_says_changes() {
+        let mut memory = FactsMemory::default();
+        let labels = |memory: &mut FactsMemory, items: Vec<ChatItem>| recap_of(&turn_of(items), "", memory).map(|recap| recap.tests.into_iter().map(|test| test.label).collect::<Vec<_>>()).unwrap_or_default();
+        let passed = |id: &str, n: usize| tool(id, json!({ "output": format!("Tests  {n} passed ({n})") }));
+        let first = labels(&mut memory, vec![passed("t1", 25), passed("t2", 3)]);
+        assert_eq!((first.len(), memory.parsed), (2, 2));
+        assert_eq!(labels(&mut memory, vec![passed("t1", 25), passed("t2", 3)]), first);
+        assert_eq!(memory.parsed, 2, "nothing new, nothing parsed");
+        assert_eq!(labels(&mut memory, vec![passed("t1", 25), passed("t2", 3), passed("t3", 7)]).len(), 3);
+        assert_eq!(memory.parsed, 3, "only the call that arrived");
+        // The same id and the same length, saying something else.
+        let changed = labels(&mut memory, vec![passed("t1", 26), passed("t2", 3), passed("t3", 7)]);
+        assert_eq!(changed, labels(&mut FactsMemory::default(), vec![passed("t1", 26), passed("t2", 3), passed("t3", 7)]));
+        assert_ne!(changed[0], first[0]);
+        assert_eq!(memory.parsed, 4);
+        labels(&mut memory, vec![passed("t9", 1)]);
+        assert_eq!(memory.calls.len(), 1, "a turn that is no longer the newest is forgotten");
+    }
 
     #[test]
     fn collects_real_changed_file_counts_in_workspace_relative_form() {
@@ -824,7 +878,7 @@ mod tests {
             serde_json::from_value(json!({"kind":"assistant","id":"a5","text":"","thinking":"","streaming":false,"error":"Provider refused"})).unwrap(),
         ]).unwrap();
         assert_eq!(recap_counts(&recap),"3 files · 1 check · 1 issue");
-        assert_eq!(build_composer_recap(&[turn_of(vec![tool("t1",json!({"output":"Tests  25 passed (25)\n"}))])],"").unwrap().turn_id,"u1");
+        assert_eq!(build_composer_recap(&[turn_of(vec![tool("t1",json!({"output":"Tests  25 passed (25)\n"}))])],"",&mut FactsMemory::default()).unwrap().turn_id,"u1");
     }
 
     #[test]

@@ -25,9 +25,9 @@ fn work_recap_answers_as_the_web_does() {
         Some(match fun {
             "recapOf" => {
                 let turns = folded();
-                json!(turns.first().and_then(|turn| work_recap::recap_of(turn, str(args, 1))))
+                json!(turns.first().and_then(|turn| work_recap::recap_of(turn, str(args, 1), &mut Default::default())))
             }
-            "buildComposerRecap" => json!(work_recap::build_composer_recap(&folded(), str(args, 1))),
+            "buildComposerRecap" => json!(work_recap::build_composer_recap(&folded(), str(args, 1), &mut Default::default())),
             "recapCounts" => json!(work_recap::recap_counts(&arg(args, 0))),
             "toolFacts" => json!(work_recap::tool_facts(&tool(&args[0]))),
             _ => return None,

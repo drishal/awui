@@ -237,7 +237,7 @@ fn waiting_and_failed_endings_keep_their_marks() {
     ];
     let mut s = State::new();
     s.player.no_stream = true;
-    s.source = build_turns(items, ChatStatus::Idle, None);
+    *s.source = build_turns(items, ChatStatus::Idle, None);
     s.ctx_open = true;
     let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     settle(&mut rt, 20);
