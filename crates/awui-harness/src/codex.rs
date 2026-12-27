@@ -776,6 +776,146 @@ fn bump_usage(state: &mut State, key: &str) {
 /// refresh: the home's managed daemon WebSocket when it has one, else a stdio child this
 /// process owns. The guarded adapter lock is released before every blocking RPC.
 struct Probe { client: Arc<Transport>, used: i64 }
+/// The probe/listing pieces of one Codex adapter, cloneable so a background listing can ask
+/// thread/list without owning the adapter (whose drop kills its probe child).
+#[derive(Clone)]
+struct ProbeContext {
+    program: String,
+    args: Vec<String>,
+    env: awui_core::user_config::EnvMap,
+    home: PathBuf,
+    probe: Arc<Mutex<Option<Probe>>>,
+    probe_idle: Duration,
+    probe_error: Arc<Mutex<Option<String>>>,
+}
+impl ProbeContext {
+    fn own(&self, key: &str) -> Option<String> { self.env.0.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone()).filter(|value| !value.is_empty()) }
+    fn agent_home(&self) -> PathBuf { self.own("CODEX_HOME").or_else(|| std::env::var("CODEX_HOME").ok()).map(PathBuf::from).unwrap_or_else(|| self.home.join(".codex")) }
+    fn probe_connection(&self) -> Arc<Transport> {
+        // Never drop the adapter's cached process while its guard is held.
+        let cached = self.probe.lock().ok().and_then(|probe| probe.as_ref().map(|probe| Arc::clone(&probe.client)));
+        if let Some(client) = cached {
+            // A managed daemon's socket can close under it (the daemon restarts); a cached
+            // closed connection must not answer a later call with an instant error, so the
+            // cache drops it and the next probe reconnects. The stdio child has no such edge.
+            if let Transport::Managed(socket) = client.as_ref() {
+                if !socket.closed() {
+                    return client;
+                }
+                if let Ok(mut probe) = self.probe.lock() { *probe = None; }
+            } else {
+                return client;
+            }
+        }
+        // The home's managed daemon is the first choice: one client of the daemon's own writer
+        // locks, no second app-server process for a home that already has one. A failed
+        // handshake is reported, never a fallback child racing the daemon's metadata store.
+        let transport = if let Some(managed) = self.managed_probe() {
+            managed
+        } else {
+            let Ok((client, incoming)) = RpcClient::spawn_with_env(&self.program, &self.args, &self.home, &crate::launch::child_env(&self.env.0)) else {
+                return Transport::stdio_detached();
+            };
+            let transport = Arc::new(Transport::Stdio(client));
+            spawn_probe_responder(Arc::clone(&transport), incoming);
+            initialize_transport(&transport);
+            if let Ok(mut held) = self.probe_error.lock() { *held = None; }
+            transport
+        };
+        let mut holder = self.probe.lock().map_err(|_| "the probe state is poisoned");
+        if let Ok(ref mut holder) = holder && holder.is_none() {
+            **holder = Some(Probe { client: Arc::clone(&transport), used: now_ms() });
+            let shared = Arc::clone(&self.probe);
+            let watched = Arc::clone(&transport);
+            let idle = self.probe_idle;
+            tokio::spawn(async move {
+                tokio::time::sleep(idle).await;
+                let expired = shared.lock().ok().and_then(|mut probe| {
+                    if probe.as_ref().is_some_and(|probe| now_ms() - probe.used >= idle.as_millis() as i64) { probe.take() } else { None }
+                });
+                if expired.is_some() { watched.kill(); }
+            });
+        }
+        drop(holder);
+        transport
+    }
+    /// The home's managed daemon connection. None when the home has no control socket; a
+    /// failed handshake is returned as a detached transport, so no second writer child is
+    /// started and the status can say what did not answer.
+    fn managed_probe(&self) -> Option<Arc<Transport>> {
+        match crate::codex_socket::attach(&self.agent_home()) {
+            Ok(Some((client, incoming))) => {
+                let transport = Arc::new(Transport::Managed(client));
+                spawn_probe_responder(Arc::clone(&transport), incoming);
+                initialize_transport(&transport);
+                if let Ok(mut held) = self.probe_error.lock() { *held = None; }
+                Some(transport)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                if let Ok(mut held) = self.probe_error.lock() { *held = Some(error); }
+                Some(Arc::new(Transport::Stdio(RpcClient::detached())))
+            }
+        }
+    }
+    fn probe_call(&self, method: &str, params: Value) -> Result<Value, String> {
+        let client = self.probe_connection();
+        // Synchronous listings and chat opens also come in on ordinary Tokio workers. The scoped
+        // wait keeps that worker available to the child reader and holds no adapter lock during I/O.
+        let result = crate::jsonrpc::block_on(client.call_with_timeout(method, params, Duration::from_secs(20)))
+            .map_err(|error| error.to_string());
+        if let Ok(mut probe) = self.probe.lock() { if let Some(probe) = probe.as_mut() { probe.used = now_ms(); } }
+        result
+    }
+}
+
+/// The persisted-listing half of the adapter plus the probe context a background refresh needs.
+#[derive(Clone)]
+struct CodexLister {
+    probe: ProbeContext,
+    listing: Arc<Mutex<Option<(std::time::Instant, Vec<SessionRow>)>>>,
+    state_dir: Arc<Mutex<Option<PathBuf>>>,
+}
+impl CodexLister {
+    fn listing_file(&self) -> Option<PathBuf> { crate::listing_cache::listing_file(&self.state_dir, "codex") }
+    async fn persist_listing(&self, rows: &[SessionRow]) {
+        let file = self.listing_file();
+        crate::listing_cache::persist_listing(file.as_deref(), rows).await;
+    }
+    /// Every row Codex lists, unfiltered by workspace so one refresh serves any root.
+    fn fetch_rows(&self) -> Option<Vec<SessionRow>> {
+        let listed = self.probe.probe_call("thread/list", json!({ "limit": crate::listing_cache::LISTING_ROWS, "sortKey": "updated_at" })).ok()?;
+        Some(listed.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|thread| {
+            let native_id = string_field(thread.get("id")); if native_id.is_empty() { return None; }
+            let cwd = thread.get("cwd").and_then(Value::as_str).map(str::to_string).or_else(|| thread.get("environments").and_then(Value::as_array).into_iter().flatten().find_map(|environment| environment.get("cwd").and_then(Value::as_str).map(str::to_string)))?;
+            let title = one_line(thread.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).or_else(|| thread.get("preview").and_then(Value::as_str)).unwrap_or("Untitled"));
+            Some(SessionRow { native_id, title, cwd: Some(cwd), updated_at: thread_date(thread) })
+        }).collect())
+    }
+    async fn relist(&self) -> Vec<SessionRow> {
+        let at = std::time::Instant::now();
+        let lister = self.clone();
+        let fetched = tokio::task::spawn_blocking(move || lister.fetch_rows()).await.ok().flatten();
+        match fetched {
+            Some(rows) => {
+                if let Ok(mut cached) = self.listing.lock() { *cached = Some((at, rows.clone())); }
+                self.persist_listing(&rows).await;
+                rows
+            }
+            None => {
+                // A failed ask keeps the rows a person can still open, and the fresh stamp backs the next ask off.
+                let mut kept = Vec::new();
+                if let Ok(mut cached) = self.listing.lock() {
+                    match cached.as_mut() {
+                        Some((stamp, rows)) => { *stamp = at; kept = rows.clone(); }
+                        None => { *cached = Some((at, Vec::new())); }
+                    }
+                }
+                kept
+            }
+        }
+    }
+}
 fn codex_window_label(minutes: i64) -> String {
     if minutes <= 0 { return "limit".to_string() }
     if minutes < 60 { return format!("{minutes} minutes") }
@@ -823,14 +963,18 @@ pub struct CodexAdapter {
     /// When the last catalog probe failed, so a failed listing is remembered without repeating it.
     catalog_miss: Mutex<Option<i64>>,
     /// Why the managed daemon's last handshake failed, so a status says what did not answer.
-    probe_error: Mutex<Option<String>>,
+    probe_error: Arc<Mutex<Option<String>>>,
+    listing: Arc<Mutex<Option<(std::time::Instant, Vec<SessionRow>)>>>,
+    relisting: Arc<std::sync::atomic::AtomicBool>,
+    restored: Arc<std::sync::atomic::AtomicBool>,
+    state_dir: Arc<Mutex<Option<PathBuf>>>,
 }
 impl Default for CodexAdapter { fn default() -> Self { Self::new() } }
 impl CodexAdapter {
     pub fn new() -> Self {
         let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
         let program = std::env::var("CODEX_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "codex".to_string());
-        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program, args: vec!["app-server".to_string()], env: Default::default(), home, probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default(), catalog_miss: Default::default(), probe_error: Default::default() }
+        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program, args: vec!["app-server".to_string()], env: Default::default(), home, probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default(), catalog_miss: Default::default(), probe_error: Default::default(), listing: Default::default(), relisting: Default::default(), restored: Default::default(), state_dir: Default::default() }
     }
     pub fn with_launch(launch: Option<&awui_core::user_config::LaunchSetting>) -> Self {
         let mut adapter = Self::new();
@@ -842,82 +986,24 @@ impl CodexAdapter {
     }
     fn own(&self, key: &str) -> Option<String> { self.env.0.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone()).filter(|value| !value.is_empty()) }
     fn agent_home(&self) -> PathBuf { self.own("CODEX_HOME").or_else(|| std::env::var("CODEX_HOME").ok()).map(PathBuf::from).unwrap_or_else(|| self.home.join(".codex")) }
-    fn probe_connection(&self) -> Arc<Transport> {
-        // Never drop the adapter's cached process while its guard is held.
-        let cached = self.probe.lock().ok().and_then(|probe| probe.as_ref().map(|probe| Arc::clone(&probe.client)));
-        if let Some(client) = cached {
-            // A managed daemon's socket can close under it (the daemon restarts); a cached
-            // closed connection must not answer a later call with an instant error, so the
-            // cache drops it and the next probe reconnects. The stdio child has no such edge.
-            if let Transport::Managed(socket) = client.as_ref() {
-                if !socket.closed() {
-                    return client;
-                }
-                if let Ok(mut probe) = self.probe.lock() { *probe = None; }
-            } else {
-                return client;
-            }
-        }
-        // The home's managed daemon is the first choice: one client of the daemon's own writer
-        // locks, no second `codex app-server` process for a home that already has one. A failed
-        // handshake is reported, never a fallback child racing the daemon's metadata store.
-        let transport = if let Some(managed) = self.managed_probe() {
-            managed
-        } else {
-            let Ok((client, incoming)) = RpcClient::spawn_with_env(&self.program, &self.args, &self.home, &crate::launch::child_env(&self.env.0)) else {
-                return Transport::stdio_detached();
-            };
-            let transport = Arc::new(Transport::Stdio(client));
-            spawn_probe_responder(Arc::clone(&transport), incoming);
-            initialize_transport(&transport);
-            if let Ok(mut held) = self.probe_error.lock() { *held = None; }
-            transport
-        };
-        let mut holder = self.probe.lock().map_err(|_| "the probe state is poisoned");
-        if let Ok(ref mut holder) = holder && holder.is_none() {
-            **holder = Some(Probe { client: Arc::clone(&transport), used: now_ms() });
-            let shared = Arc::clone(&self.probe);
-            let watched = Arc::clone(&transport);
-            let idle = self.probe_idle;
-            tokio::spawn(async move {
-                tokio::time::sleep(idle).await;
-                let expired = shared.lock().ok().and_then(|mut probe| {
-                    if probe.as_ref().is_some_and(|probe| now_ms() - probe.used >= idle.as_millis() as i64) { probe.take() } else { None }
-                });
-                if expired.is_some() { watched.kill(); }
-            });
-        }
-        drop(holder);
-        transport
+    fn probe_context(&self) -> ProbeContext {
+        ProbeContext { program: self.program.clone(), args: self.args.clone(), env: self.env.clone(), home: self.home.clone(), probe: Arc::clone(&self.probe), probe_idle: self.probe_idle, probe_error: Arc::clone(&self.probe_error) }
     }
-    /// The home's managed daemon connection. `None` when the home has no control socket; a
-    /// failed handshake is returned as a detached transport, so no second writer child is
-    /// started and the status can say what did not answer.
-    fn managed_probe(&self) -> Option<Arc<Transport>> {
-        match crate::codex_socket::attach(&self.agent_home()) {
-            Ok(Some((client, incoming))) => {
-                let transport = Arc::new(Transport::Managed(client));
-                spawn_probe_responder(Arc::clone(&transport), incoming);
-                initialize_transport(&transport);
-                if let Ok(mut held) = self.probe_error.lock() { *held = None; }
-                Some(transport)
-            }
-            Ok(None) => None,
-            Err(error) => {
-                if let Ok(mut held) = self.probe_error.lock() { *held = Some(error); }
-                Some(Arc::new(Transport::Stdio(RpcClient::detached())))
-            }
-        }
+    fn probe_call(&self, method: &str, params: Value) -> Result<Value, String> { self.probe_context().probe_call(method, params) }
+    fn lister(&self) -> CodexLister {
+        CodexLister { probe: self.probe_context(), listing: Arc::clone(&self.listing), state_dir: Arc::clone(&self.state_dir) }
     }
-    fn probe_call(&self, method: &str, params: Value) -> Result<Value, String> {
-        let client = self.probe_connection();
-        // Synchronous listings and chat opens also come in on ordinary Tokio workers. The scoped
-        // wait keeps that worker available to the child reader and holds no adapter lock during I/O.
-        let result = crate::jsonrpc::block_on(client.call_with_timeout(method, params, Duration::from_secs(20)))
-            .map_err(|error| error.to_string());
-        if let Ok(mut probe) = self.probe.lock() { if let Some(probe) = probe.as_mut() { probe.used = now_ms(); } }
-
-        result
+    fn listing_file(&self) -> Option<PathBuf> { crate::listing_cache::listing_file(&self.state_dir, "codex") }
+    fn start_refresh(&self, handle: &tokio::runtime::Handle) {
+        let Some(guard) = crate::listing_cache::RefreshGuard::acquire(&self.relisting) else { return };
+        let lister = self.lister();
+        handle.spawn(async move {
+            let _guard = guard;
+            lister.relist().await;
+        });
+    }
+    fn recent_rows(rows: Vec<SessionRow>, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
+        rows.into_iter().filter(|row| roots.is_empty() || row.cwd.as_deref().is_some_and(|cwd| roots.iter().any(|root| Path::new(cwd).starts_with(root)))).take(limit).collect()
     }
     fn catalog(&self) -> Option<Catalog> {
         if let Some(catalog) = self.catalog.lock().ok()?.clone().filter(|catalog| now_ms() - catalog.at < MODEL_CACHE.as_millis() as i64) { return Some(catalog); }
@@ -1146,6 +1232,10 @@ impl Drop for CodexAdapter { fn drop(&mut self) { if let Ok(probe) = self.probe.
 
 impl Adapter for CodexAdapter {
     fn supports_idle_resume(&self) -> bool { true }
+    fn bind_state_dir(&self, dir: &Path) {
+        if let Ok(mut slot) = self.state_dir.lock() { *slot = Some(dir.to_path_buf()); }
+        self.restored.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
     fn id(&self) -> &str { &self.id }
     fn display_name(&self) -> &str { &self.display_name }
     fn status(&self) -> crate::types::HarnessStatus {
@@ -1219,14 +1309,42 @@ impl Adapter for CodexAdapter {
         Capabilities { supports_steer: true, supports_follow_up: true, supports_thinking_level: true, supports_compact: true, supports_extensions: false, supports_interactive_requests: true, supports_rename: true, supports_model_selection: true, supports_fork: true, supports_branches: false, supports_read_only_open: true, read_only_harness: false, supports_account_selection: false, supports_handoff: false, supports_rewind: false, supports_html_render, supports_queue_edit: true, read_only_steering: true, supports_permission_mode: true, supports_thinking_default: false, supports_agent_selection: false, supports_resume_command: true, supports_project_folders: true, web_only: false, jobs_survive_restart: false }
     }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
-        let Ok(listed) = self.probe_call("thread/list", json!({ "limit": limit, "sortKey": "updated_at" })) else { return Vec::new(); };
-        listed.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|thread| {
-            let native_id = string_field(thread.get("id")); if native_id.is_empty() { return None; }
-            let cwd = thread.get("cwd").and_then(Value::as_str).map(str::to_string).or_else(|| thread.get("environments").and_then(Value::as_array).into_iter().flatten().find_map(|environment| environment.get("cwd").and_then(Value::as_str).map(str::to_string)))?;
-            if !roots.is_empty() && !roots.iter().any(|root| Path::new(&cwd).starts_with(root)) { return None; }
-            let title = one_line(thread.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).or_else(|| thread.get("preview").and_then(Value::as_str)).unwrap_or("Untitled"));
-            Some(SessionRow { native_id, title, cwd: Some(cwd), updated_at: thread_date(thread) })
-        }).collect()
+        let mut restored = false;
+        let kept = {
+            let mut cached = match self.listing.lock() { Ok(cached) => cached, Err(_) => return Vec::new() };
+            if cached.is_none() && !self.restored.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                if let Some(rows) = crate::listing_cache::restore_listing(self.listing_file().as_deref()) {
+                    *cached = Some((std::time::Instant::now(), rows));
+                    restored = true;
+                }
+            }
+            cached.clone()
+        };
+        match kept {
+            Some((at, rows)) => {
+                let age = if rows.is_empty() { crate::listing_cache::EMPTY_TTL } else { crate::listing_cache::NON_EMPTY_TTL };
+                // A missing or empty cache is not paid for on the request path; kept rows go out now and one ask lands behind them.
+                if (restored || at.elapsed() >= age) && let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    self.start_refresh(&handle);
+                }
+                Self::recent_rows(rows, roots, limit)
+            }
+            None => match tokio::runtime::Handle::try_current() {
+                Ok(handle) => {
+                    self.start_refresh(&handle);
+                    Vec::new()
+                }
+                // No runtime to schedule a background ask: keep the old synchronous call.
+                Err(_) => {
+                    let lister = self.lister();
+                    let rows = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                        Ok(runtime) => runtime.block_on(lister.relist()),
+                        Err(_) => Vec::new(),
+                    };
+                    Self::recent_rows(rows, roots, limit)
+                }
+            },
+        }
     }
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
         self.transcript_shared(cwd, native_id).map(|items| (*items).clone()).unwrap_or_default()
@@ -1320,7 +1438,7 @@ impl CodexAdapter {
     pub(crate) fn fixture(home: &Path, state: &Path) -> Self {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-codex.mjs");
         let codex_home = home.join(".codex");
-        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program: "node".to_string(), args: vec![fixture.to_string_lossy().to_string(), "app-server".to_string()], env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_STATE".to_string(), state.to_string_lossy().to_string())]), home: home.to_path_buf(), probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default(), catalog_miss: Default::default(), probe_error: Default::default() }
+        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program: "node".to_string(), args: vec![fixture.to_string_lossy().to_string(), "app-server".to_string()], env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_STATE".to_string(), state.to_string_lossy().to_string())]), home: home.to_path_buf(), probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default(), catalog_miss: Default::default(), probe_error: Default::default(), listing: Default::default(), relisting: Default::default(), restored: Default::default(), state_dir: Default::default() }
     }
 }
 
@@ -1533,7 +1651,11 @@ mod tests {
         let fork = adapter.fork_session(&fixture.project(), &native, 2).expect("native RPC fork, never a file copy");
         assert_ne!(fork, native);
         assert!(fixture.record("calls").into_iter().any(|call| call["method"] == "thread/fork" && call["params"]["lastTurnId"].is_string()));
-        assert_eq!(adapter.recent_sessions(&[fixture.project()], 10).len(), 2);
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while adapter.recent_sessions(&[fixture.project()], 10).len() != 2 {
+            assert!(std::time::Instant::now() < end, "the session listing never landed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert_eq!(adapter.resume_command(&fixture.project(), &native), Some(vec!["codex".to_string(), "resume".to_string(), native.clone()]));
         assert_eq!(adapter.resume_command(&fixture.project(), "../../etc/passwd"), None);
         chat.dispose();
@@ -2036,5 +2158,138 @@ setTimeout(() => process.exit(0), 30000);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         daemon.kill().unwrap();
+    }
+    fn seed_thread(home: &Path, project: &Path, id: &str, title: &str) {
+        let threads = home.join(".codex").join("threads");
+        std::fs::create_dir_all(&threads).unwrap();
+        let thread = json!({
+            "id": id, "sessionId": id, "name": title, "preview": title, "cwd": project,
+            "model": "fake-1", "reasoningEffort": "medium", "approvalPolicy": "on-request",
+            "sandbox": { "type": "workspaceWrite" }, "createdAt": 1000, "updatedAt": 2000,
+            "recencyAt": 1000, "turns": [], "path": null,
+        });
+        std::fs::write(threads.join(format!("{id}.json")), thread.to_string()).unwrap();
+    }
+
+    fn slow_codex(scratch: &Path) -> PathBuf {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-codex.mjs");
+        let wrapper = scratch.join("slow-codex");
+        std::fs::write(&wrapper, format!("#!/bin/sh\nsleep 1\nexec node '{}' \"$@\"\n", fixture.display())).unwrap();
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        wrapper
+    }
+
+    /// The cold listing answers without waiting for the app-server; the rows land behind it.
+    #[tokio::test]
+    async fn a_cold_listing_answers_at_once_and_lands_behind() {
+        let scratch = crate::testing::Scratch::new("codex-cold-list");
+        let project = scratch.path.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let state = scratch.path.join("state.json");
+        seed_thread(&scratch.path, &project, "thread-saved", "Saved");
+        let mut adapter = CodexAdapter::fixture(&scratch.path, &state);
+        adapter.program = slow_codex(&scratch.path).to_string_lossy().into_owned();
+        adapter.args = vec!["app-server".to_string()];
+        let began = std::time::Instant::now();
+        let rows = adapter.recent_sessions(std::slice::from_ref(&project), 10);
+        assert!(rows.is_empty(), "a cold listing must not wait for the app-server: {rows:?}");
+        assert!(began.elapsed() < Duration::from_millis(500), "cold listing took {:?}", began.elapsed());
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let rows = adapter.recent_sessions(std::slice::from_ref(&project), 10);
+            if rows.iter().any(|row| row.native_id == "thread-saved") { break; }
+            assert!(std::time::Instant::now() < end, "the background listing never landed");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.relisting.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < end, "the background listing never finished");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A cold listing without a Tokio runtime keeps the old synchronous answer instead of panicking.
+    #[test]
+    fn a_cold_listing_without_a_runtime_answers_synchronously() {
+        let scratch = crate::testing::Scratch::new("codex-no-runtime");
+        let project = scratch.path.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let state = scratch.path.join("state.json");
+        seed_thread(&scratch.path, &project, "thread-saved", "Saved");
+        let adapter = CodexAdapter::fixture(&scratch.path, &state);
+        let rows = adapter.recent_sessions(std::slice::from_ref(&project), 10);
+        assert!(rows.iter().any(|row| row.native_id == "thread-saved"), "rows were {rows:?}");
+    }
+
+    /// A restart serves the last listing at once and asks the app-server again behind it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_saved_listing_is_served_at_once_on_the_next_start() {
+        let scratch = crate::testing::Scratch::new("codex-saved-list");
+        let project = scratch.path.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let state = scratch.path.join("state.json");
+        let state_dir = scratch.path.join("state-dir");
+        seed_thread(&scratch.path, &project, "thread-saved", "Saved");
+        let first = CodexAdapter::fixture(&scratch.path, &state);
+        first.bind_state_dir(&state_dir);
+        let listed = first.lister().relist().await;
+        assert!(listed.iter().any(|row| row.native_id == "thread-saved"), "listed {listed:?}");
+        assert!(state_dir.join("codex").join("sessions.json").is_file(), "the listing was not saved");
+        drop(first);
+        let mut restarted = CodexAdapter::fixture(&scratch.path, &state);
+        restarted.program = scratch.path.join("no-such-codex").to_string_lossy().into_owned();
+        restarted.args.clear();
+        restarted.bind_state_dir(&state_dir);
+        let served = restarted.recent_sessions(std::slice::from_ref(&project), 10);
+        let ids: Vec<&str> = served.iter().map(|row| row.native_id.as_str()).collect();
+        assert_eq!(ids, ["thread-saved"], "a restart serves the saved rows: {served:?}");
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while restarted.relisting.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < end, "the failed refresh never finished");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(restarted.recent_sessions(std::slice::from_ref(&project), 10), served);
+    }
+
+    /// A failed refresh keeps the rows a person can still open instead of wiping them.
+    #[tokio::test]
+    async fn a_failed_refresh_keeps_the_kept_rows() {
+        let scratch = crate::testing::Scratch::new("codex-failed-relist");
+        let mut adapter = CodexAdapter::fixture(&scratch.path, &scratch.path.join("state.json"));
+        adapter.program = scratch.path.join("awui-no-such-codex").to_string_lossy().into_owned();
+        adapter.args.clear();
+        let old = SessionRow { native_id: "old".into(), title: "Old".into(), cwd: None, updated_at: None };
+        let long_ago = std::time::Instant::now().checked_sub(Duration::from_secs(300)).unwrap();
+        *adapter.listing.lock().unwrap() = Some((long_ago, vec![old.clone()]));
+        let rows = adapter.lister().relist().await;
+        assert_eq!(rows, vec![old.clone()]);
+        let cached = adapter.listing.lock().unwrap().clone().unwrap();
+        assert_eq!(cached.1, vec![old]);
+        assert!(cached.0.elapsed() < Duration::from_secs(1), "a failed ask must back the next one off");
+    }
+
+    /// A saved listing past the byte bound is ignored whole, never read into memory.
+    #[tokio::test]
+    async fn an_oversized_saved_listing_is_ignored_whole() {
+        let scratch = crate::testing::Scratch::new("codex-big-cache");
+        let state_dir = scratch.path.join("state-dir");
+        let file = state_dir.join("codex").join("sessions.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::File::create(&file).unwrap().set_len(crate::listing_cache::LISTING_BYTES + 1).unwrap();
+        assert!(crate::listing_cache::restore_listing(Some(&file)).is_none());
+        let mut adapter = CodexAdapter::fixture(&scratch.path, &scratch.path.join("state.json"));
+        adapter.program = scratch.path.join("awui-no-such-codex").to_string_lossy().into_owned();
+        adapter.args.clear();
+        adapter.bind_state_dir(&state_dir);
+        assert!(adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10).is_empty());
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while adapter.relisting.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < end, "the failed refresh never finished");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10).is_empty());
     }
 }
