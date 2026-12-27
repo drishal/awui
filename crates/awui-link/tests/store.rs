@@ -108,6 +108,39 @@ fn a_failed_write_does_not_report_a_mutation_as_successful() {
 }
 
 #[test]
+fn a_learned_grant_is_kept_once_bounded_and_held_back_to_the_owners_limit() {
+    let fixture = Fixture::new("learned");
+    let file = fixture.path().join("computers.json");
+    let mut store = ComputerStore::load(&file).unwrap();
+    store.insert(computer(0)).unwrap();
+    let mut allowed = Grant::new(Level::FullControl);
+    // A Windows peer names its folders its own way: this computer only keeps them.
+    allowed.folders = vec![r"C:\work".into()];
+    assert!(store.learn_outbound("computer-0", allowed.clone()).unwrap());
+    let written = std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert!(!store.learn_outbound("computer-0", allowed.clone()).unwrap(), "the same words are no news");
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), written, "and write nothing");
+    assert_eq!(store.get("computer-0").unwrap().outbound(), Some(allowed.clone()));
+
+    let own = store.get("computer-0").unwrap().clone();
+    let limited = |store: &mut ComputerStore, limit| store.update("computer-0", own.name.clone(), own.grant.clone(), false, limit).unwrap().outbound().unwrap();
+    let agents = limited(&mut store, Some(Level::RunAgents));
+    assert_eq!((agents.level, agents.max_tasks, agents.ask_first), (Level::RunAgents, allowed.max_tasks, false));
+    assert_eq!(limited(&mut store, Some(Level::SeeSessions)).level, Level::SeeSessions);
+    let read = ComputerStore::load(&file).unwrap();
+    assert_eq!(read.get("computer-0").unwrap().outbound().unwrap().level, Level::SeeSessions, "the limit survives a restart");
+    assert_eq!(read.get("computer-0").unwrap().outbound_grant, Some(allowed.clone()), "beside what the other computer allows");
+    assert_eq!(limited(&mut store, None), allowed);
+
+    let mut endless = Grant::new(Level::SeeSessions);
+    endless.folders = (0..1_000).map(|n| format!("/f{n}").into()).chain([format!("/{}", "x".repeat(5_000)).into()]).collect();
+    endless.harnesses = vec!["y".repeat(5_000); 1_000];
+    assert!(store.learn_outbound("computer-0", endless).unwrap());
+    let kept = store.get("computer-0").unwrap().outbound().unwrap();
+    assert_eq!((kept.folders.len(), kept.harnesses.len()), (64, 0));
+}
+
+#[test]
 fn malformed_store_is_a_hard_error_not_a_silent_empty_store() {
     let fixture = Fixture::new("bad-json");
     let file = fixture.path().join("computers.json");
@@ -115,7 +148,7 @@ fn malformed_store_is_a_hard_error_not_a_silent_empty_store() {
     assert!(matches!(ComputerStore::load(&file), Err(StoreError::Parse { .. })));
     let record = ComputerRecord {
         id: "desk".into(), name: "Desk".into(), fingerprint: "ab".repeat(32), grant: Grant::default(),
-        created_at: 10, last_seen: Some(9), revoked: false, paused: false, addresses: Vec::new(), outbound_grant: None,
+        created_at: 10, last_seen: Some(9), revoked: false, paused: false, addresses: Vec::new(), outbound_grant: None, outbound_limit: None,
     };
     std::fs::write(&file, serde_json::to_vec(&vec![record]).unwrap()).unwrap();
     assert!(matches!(ComputerStore::load(&file), Err(StoreError::InvalidRecord(_))));

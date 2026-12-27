@@ -560,7 +560,7 @@ impl LocalComputerHost {
         let replayed = projected.into_values().take(OVERVIEW_REPLAY_ROWS).collect();
         // The protocol's subscribe request has no cursor. Its initial metadata is one delta per
         // session; `project_overview` keeps subsequent pushes subject to the same rule.
-        Ok(OverviewAttachment { response: OverviewSubscribeResponse { cursor, reset: true, replayed }, live })
+        Ok(OverviewAttachment { response: OverviewSubscribeResponse { cursor, reset: true, replayed, grant: Some(self.grant.clone().into()) }, live })
     }
 
     fn roles(&self) -> Vec<RoleInfo> {

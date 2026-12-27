@@ -24,7 +24,7 @@ impl Computers {
         if source.session_id().is_none() { return Err(refused(StatusCode::CONFLICT, "not_started", "Start this chat before continuing it on another computer")); }
         if source.side_id().is_some() { return Err(refused(StatusCode::CONFLICT, "side_chat_action", "Continue the parent chat instead")); }
         let record = self.record_remote(computer_id)?;
-        let outbound = record.outbound_grant.clone().ok_or_else(|| refused(StatusCode::FORBIDDEN, "not_granted", "The linked computer has not granted this action"))?;
+        let outbound = record.outbound().ok_or_else(|| refused(StatusCode::FORBIDDEN, "not_granted", "The linked computer has not granted this action"))?;
         for capability in [Capability::FsWrite, Capability::SessionsWrite, Capability::TaskRun] {
             if !outbound.allows(capability) { return Err(refused(StatusCode::FORBIDDEN, "not_granted", "Continue on requires full control with agent access on the linked computer")); }
         }
@@ -129,7 +129,7 @@ impl Computers {
         let (computer,session)=self.remotes.remote_session(chat_id).await.ok_or_else(|| refused(StatusCode::NOT_FOUND, "not_continued", "Open a continued remote chat before bringing its work back"))?;
         let record=self.record_remote(&computer)?;
         let native_session=session.clone();
-        if !record.outbound_grant.as_ref().is_some_and(|grant| grant.allows(Capability::FsRead)) { return Err(refused(StatusCode::FORBIDDEN, "not_granted", "The linked computer does not allow file reads")); }
+        if !record.outbound().is_some_and(|grant| grant.allows(Capability::FsRead)) { return Err(refused(StatusCode::FORBIDDEN, "not_granted", "The linked computer does not allow file reads")); }
         let source_chat=self.state.chats().list().into_iter().find(|chat|chat.lineage().is_some_and(|lineage|lineage["continuedSessionId"]==json!(session))).ok_or_else(||refused(StatusCode::NOT_FOUND,"not_continued","The continued session no longer belongs to a local source chat"))?;
         let local_repo=self.return_repo(&source_chat,&body).await?;
         let worktree=self.call_long::<_,ContinuationResponse>(&record.fingerprint,LinkMethod::HandoffContinued,&ContinuationRequest{session_id:native_session},BUNDLE_TIMEOUT).await?.worktree;
@@ -200,6 +200,7 @@ impl Drop for FileCleanup { fn drop(&mut self) { let _ = std::fs::remove_file(&s
 
 impl Computers {
     pub(super) async fn call_long<P: serde::Serialize, R: serde::de::DeserializeOwned>(&self, id: &str, method: LinkMethod, params: &P, timeout: Duration) -> Result<R, ComputerError> {
+        self.held_back(id, method)?;
         let rpc = self.connection(id)?;
         let request = rpc.request_typed(method, params);
         match tokio::time::timeout(timeout, request).await {

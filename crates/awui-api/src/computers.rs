@@ -57,6 +57,12 @@ pub struct Computer {
     /// answer that omits it means the not-allowed default, so absence never enables a start.
     #[serde(default)]
     pub outbound_grant: ComputerGrant,
+    /// The level that computer allows this one, before the limit below; none while it has not said.
+    #[serde(default)]
+    pub outbound_offer: Option<ComputerLevel>,
+    /// The most the owner here lets this computer do there; none uses everything it allows.
+    #[serde(default)]
+    pub outbound_limit: Option<ComputerLevel>,
     pub paused: bool,
     pub created_at: i64,
     pub last_seen: Option<i64>,
@@ -209,8 +215,9 @@ pub struct ComputerPatch {
     pub nickname: Option<String>,
     pub name: Option<String>,
     pub grant: Option<GrantPatch>,
-    /// Filter sessions read from the remote computer; this is not a grant to that computer.
+    /// The most this computer may do on the linked one: `Some(None)` lifts the limit, none leaves it as it is.
+    /// It only holds this side back; what the linked computer allows is changed there.
     #[serde(skip_serializing_if="Option::is_none")]
-    pub remote_grant: Option<GrantPatch>,
+    pub outbound_limit: Option<Option<ComputerLevel>>,
     pub paused: Option<bool>,
 }

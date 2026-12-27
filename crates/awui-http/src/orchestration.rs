@@ -489,7 +489,7 @@ impl OrchestrationService {
     async fn computer_profiles(&self)->Vec<awui_orchestrate::tools::ComputerProfile>{
         let Some(service)=self.inner.computers.get() else{return Vec::new()};
         let mut profiles=Vec::new();
-        for record in service.records().into_iter().filter(|record|!record.revoked&&!record.paused&&record.outbound_grant.as_ref().is_some_and(|grant|grant.allows(awui_link::protocol::Capability::TaskRun))).take(32) {
+        for record in service.records().into_iter().filter(|record|!record.revoked&&!record.paused&&record.outbound().is_some_and(|grant|grant.allows(awui_link::protocol::Capability::TaskRun))).take(32) {
             let online=service.manager.is_online(&record.fingerprint);
             let info=match self.call_remote::<_,awui_link::protocol::LinkInfo>(&record.fingerprint,awui_link::protocol::LinkMethod::LinkInfo,&awui_link::protocol::EmptyRequest{}).await {
                 Ok(info)=>info,
@@ -502,7 +502,7 @@ impl OrchestrationService {
     async fn call_remote<P:serde::Serialize,R:serde::de::DeserializeOwned>(&self,id:&str,method:awui_link::protocol::LinkMethod,params:&P)->Result<R,OrchestrationError>{
         let Some(computers)=self.inner.computers.get() else{return Err(OrchestrationError::new("unknown_computer","Linked computers are not enabled"))};
         if !computers.manager.is_online(id){return Err(OrchestrationError::new("computer_offline","Linked computer is offline"))};
-        let has_grant=computers.records().into_iter().any(|record|record.fingerprint==id&&!record.revoked&&!record.paused&&record.outbound_grant.as_ref().is_some_and(|grant|grant.allows(awui_link::protocol::Capability::TaskRun)));
+        let has_grant=computers.records().into_iter().any(|record|record.fingerprint==id&&!record.revoked&&!record.paused&&record.outbound().is_some_and(|grant|grant.allows(awui_link::protocol::Capability::TaskRun)));
         if !has_grant{return Err(OrchestrationError::new("forbidden","This computer cannot run delegated tasks on the linked leader"))};
         computers.call(id,method,params).await.map_err(|error|OrchestrationError::new("link_call_failed",error.message()))
     }
@@ -810,7 +810,9 @@ impl OrchestrationService {
     pub fn attach_computers(&self,computers:&std::sync::Arc<crate::computers::Computers>) {
         let _=self.inner.computers.set(computers.clone());
         for record in computers.records() {
-            if record.paused||record.revoked||!record.outbound_grant.as_ref().is_some_and(|grant|grant.allows(awui_link::protocol::Capability::TaskRun)){continue}
+            // Asked again when a grant changes. A host already here keeps the tasks it is running.
+            if self.inner.router.select_computer_public(&record.id).is_ok(){continue}
+            if record.paused||record.revoked||!record.outbound().is_some_and(|grant|grant.allows(awui_link::protocol::Capability::TaskRun)){continue}
             let host=crate::computers::remote_host::RemoteChatHost::with_settlement(computers.clone(),record.fingerprint.clone(),std::sync::Arc::new({
                 let service=self.clone();
                 move|child,outcome|{let service=service.clone();tokio::task::spawn(async move{service.notify_remote_settled(child,outcome).await;});}

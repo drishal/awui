@@ -6,7 +6,7 @@ use super::Computers;
 pub async fn sessions(service:&Computers)->(Vec<Value>,Vec<Value>,Vec<String>){
     let mut sessions=Vec::new();let mut workspaces=Vec::new();let mut errors=Vec::new();
     for record in service.records(){
-        if record.paused || record.outbound_grant.as_ref().is_some_and(|grant|!grant.allows(awui_link::protocol::Capability::SessionsRead)){continue;}
+        if record.paused || record.outbound().is_some_and(|grant|!grant.allows(awui_link::protocol::Capability::SessionsRead)){continue;}
         let response=service.call(&record.fingerprint,awui_link::protocol::LinkMethod::SessionList,&awui_link::protocol::SessionListRequest{limit:None}).await;
         match response {Ok(response)=>{let (mut rows,mut folders)=tag(service,&record.fingerprint,response);sessions.append(&mut rows);workspaces.append(&mut folders);},Err(error)=>errors.push(error.message)}
     }
@@ -33,6 +33,10 @@ fn tag(service:&Computers,id:&str,response:SessionListResponse)->(Vec<Value>,Vec
     (sessions,workspaces)
 }
 fn short(service:&Computers,id:&str)->String{service.local_record(id).map(|record|super::public_id(&record)).unwrap_or_else(||id.chars().take(8).collect())}
+
+/// Every client lists its sessions again, as after a gap in the stream: a grant changed, so rows of that computer
+/// may have come or gone without an event of their own.
+pub async fn list_again(service:&Computers){service.remotes.publish_overview(json!({"type":"snapshot"})).await;}
 
 pub async fn accept_overview(service:&Computers,id:&str,events:Vec<OverviewEvent>){
     let Some(computer)=service.computer_info(id)else{return};
