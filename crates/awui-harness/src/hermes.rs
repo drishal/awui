@@ -2224,8 +2224,14 @@ impl Adapter for HermesAdapter {
         if !verdict.attachable
             && let Some(grant) = self.attach_grant(false)
         {
-            let sha = grant.endpoint.code_sha.clone().unwrap_or_else(|| "unknown".to_string());
-            status.version_detail = Some(format!("gateway {}", sha.chars().take(8).collect::<String>()));
+            // A grant names a commit and no version. While the gateway runs the installed code, the CLI's own line says it
+            // (on Windows this is the usual way in: the control socket is a named pipe there).
+            let sha: String = grant.endpoint.code_sha.as_deref().unwrap_or("unknown").chars().take(8).collect();
+            let same_code = grant.client_code_sha.is_some() && grant.client_code_sha == grant.endpoint.code_sha;
+            let line = if same_code { run_command(&self.launcher, &["--version"], Duration::from_secs(15)).ok() } else { None };
+            let line = line.map(|(stdout, _)| stdout.trim().split('\n').next().unwrap_or_default().trim().trim_start_matches("Hermes Agent ").to_string()).filter(|line| !line.is_empty());
+            status.version = Some(version_label(line.as_deref().unwrap_or(&sha)).0);
+            status.version_detail = Some(match line { Some(line) => format!("{line} · gateway {sha}"), None => format!("gateway {sha}") });
             if grant.client_code_sha.as_deref().zip(grant.endpoint.code_sha.as_deref()).is_some_and(|(client, running)| client != running) {
                 status.warnings.push("the Hermes gateway is running older code than the install on disk: restart it (`hermes gateway restart`)".to_string());
             }
@@ -2249,6 +2255,9 @@ impl Adapter for HermesAdapter {
                 status.version_detail = detail;
                 let runtime = self.spawn_spec();
                 let imports = match &runtime {
+                    // A launcher that printed its own launch command has already resolved the import path: its
+                    // interpreter alone, without that command's bootstrap, need not know the module.
+                    Ok((_, args)) if args.first().is_some_and(|first| first != "-m") => true,
                     Ok((program, _)) => run_command(program, &["-c", "import tui_gateway.entry"], Duration::from_secs(15)).is_ok(),
                     Err(_) => false,
                 };
@@ -3194,6 +3203,44 @@ mod tests {
         assert!(args.is_empty(), "a saved launcher never gets Python's or config's arguments: {args:?}");
         chat.dispose("test");
         let _ = adapter;
+    }
+
+    /// A stand-in `hermes` whose CLI answers what a status check asks: its version, how to run its gateway module, and an attach.
+    #[cfg(unix)]
+    fn launcher(scratch: &crate::testing::Scratch, runtime: &str, attach: &str) -> HermesAdapter {
+        use std::os::unix::fs::PermissionsExt;
+        let script = scratch.path.join("hermes");
+        std::fs::write(&script, format!("#!/bin/sh\ncase \"$1\" in\n--version) echo 'Hermes Agent v1.1.1 (2026.12.1)';;\n--print-runtime-command) echo '{runtime}';;\ngateway) {attach};;\nesac\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let launch = awui_core::user_config::LaunchSetting { command: Some(script.to_string_lossy().to_string()), args: Vec::new(), env: awui_core::user_config::EnvMap(Vec::new()) };
+        let mut adapter = HermesAdapter::with_launch(Some(&launch));
+        adapter.direct = false;
+        adapter.home_override = Some(scratch.path.join("nobody-home"));
+        adapter
+    }
+
+    /// Hermes's Windows launcher prints a bootstrap command: its bare interpreter cannot import the module, and need not.
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_command_hermes_printed_itself_is_trusted() {
+        let scratch = crate::testing::Scratch::new("hermes-printed-runtime");
+        let bootstrap = launcher(&scratch, r#"["/bin/false","-P","-c","boot"]"#, "exit 2").status();
+        assert!(bootstrap.available && bootstrap.warnings.is_empty(), "{:?}", bootstrap.warnings);
+        let module = launcher(&scratch, r#"["/bin/false","-m","tui_gateway.entry"]"#, "exit 2").status();
+        assert!(module.warnings.iter().any(|warning| warning.contains("cannot import")), "{:?}", module.warnings);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gateway_reached_through_the_cli_still_says_its_version() {
+        let scratch = crate::testing::Scratch::new("hermes-grant-version");
+        let grant = |client: &str| format!(r#"echo '{{"state":"ready","url":"ws://127.0.0.1:9/api/ws","protocols":["hermes-gateway-v1","hermes-gateway-ticket.t"],"ticket":"t","client_code_sha":"{client}","endpoint":{{"api_origin":"http://127.0.0.1:9","profile_id":"p","instance_id":"i","code_sha":"aaaaaaaabbbb"}}}}'"#);
+        let same = launcher(&scratch, "[]", &grant("aaaaaaaabbbb")).status();
+        assert!(same.available && same.version.as_deref().is_some_and(|version| version.contains("1.1.1")), "{:?}", same.version);
+        assert!(same.version_detail.as_deref().is_some_and(|detail| detail.ends_with("gateway aaaaaaaa")), "{:?}", same.version_detail);
+        let older = launcher(&scratch, "[]", &grant("ccccccccdddd")).status();
+        assert_eq!(older.version.as_deref(), Some("aaaaaaaa"), "an updated install does not speak for the gateway still running");
+        assert_eq!(older.warnings.len(), 1);
     }
 
     /// A child that closes stdout before printing its refusal on stderr must still name that
