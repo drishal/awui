@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Map, Value};
 
-use crate::turns::{self, ChatItem, ChatStatus};
+use crate::turns::{self, AssistantItem, ChatItem, ChatStatus, ToolItem};
 use crate::model::{AgentRun, BackgroundJob, DiffKind, DiffRow, FileChange, JobKind, JobStatus, Kind, Notice, Plan, Process, Request, RequestKind, Status, Step, Todo, ToolCall, Turn};
 use awui_client::QueueState;
 
@@ -50,6 +50,9 @@ pub struct Folded {
     pub revision: u64,
     /// The turns before this one were kept from the last fold as they were (`refold`); 0 when every turn is new.
     pub fresh_from: usize,
+    /// What the next `refold` of this same record can keep without reading it again.
+    #[doc(hidden)]
+    pub cache: FoldCache,
 }
 
 /// What a fold leaves for the next one of the same chat (`refold`).
@@ -58,10 +61,32 @@ pub struct Kept {
     pub turns: Vec<Turn>,
     pub source: Vec<turns::Turn>,
     pub items: Vec<ChatItem>,
+    #[doc(hidden)]
+    pub cache: FoldCache,
+}
+
+/// What the previous fold found in the last group: enough to patch a streamed tail item without reading the run again.
+#[derive(Clone, Debug, Default)]
+pub struct FoldCache {
+    valid: bool,
+    items_len: usize,
+    group_start: usize,
+    group_index: usize,
+    fresh_from: usize,
+    status: String,
+    working: bool,
+    workspace: String,
+    run_started_at: Option<f64>,
+    jobs: Vec<BackgroundJob>,
+    todos_index: Option<usize>,
+    todos_from_tool: Vec<Todo>,
+    live_label: Option<String>,
+    /// Set when this fold patched only the tail instead of folding the group again (tests read it).
+    patched: bool,
 }
 
 impl From<Folded> for Kept {
-    fn from(folded: Folded) -> Self { Kept { turns: folded.turns, source: folded.source, items: folded.items } }
+    fn from(folded: Folded) -> Self { Kept { turns: folded.turns, source: folded.source, items: folded.items, cache: folded.cache } }
 }
 
 /// Fold one chat record, whole: its newest turns are at the end of a list no server cuts short.
@@ -70,9 +95,292 @@ pub fn fold(snapshot: &Value) -> Folded { refold(Kept::default(), snapshot, 0) }
 
 /// Fold the record again after a change that left every item before `from` as it was. Only the turn holding that
 /// item, the last turn before (it may have just ended) and what follows are read; the rest is taken from `kept`,
-/// so a streamed word costs its own turn and not the whole chat. The answer is the one `fold` gives.
+/// so a streamed word patches only its tail item and costs its own turn, not the whole chat. The answer is the one `fold` gives.
 /// shortcut: an item the typed protocol first refused and then reads is seen only from its own turn on; no server sends one.
-pub fn refold(mut kept: Kept, snapshot: &Value, from: usize) -> Folded {
+pub fn refold(kept: Kept, snapshot: &Value, from: usize) -> Folded {
+    match refold_tail(kept, snapshot, from) {
+        Ok(folded) => folded,
+        Err(mut kept) => {
+            let workspace = snapshot.get("workspace").and_then(|w| w.get("path")).and_then(Value::as_str).unwrap_or("");
+            let from = if kept.cache.valid && kept.cache.workspace != workspace {
+                kept = Kept::default();
+                0
+            } else {
+                from
+            };
+            let mut folded = refold_slow(kept, snapshot, from);
+            folded.cache = cache_after(&folded, snapshot);
+            folded
+        }
+    }
+}
+
+/// Group starts in the item list, including the divider a leading compaction split adds.
+fn group_starts(items: &[Value]) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut start = 0;
+    for (at, item) in items.iter().enumerate() {
+        if kind_of(item) == "user" && at > start {
+            starts.push(start);
+            start = at;
+        }
+    }
+    if start < items.len() { starts.push(start); }
+    if let Some(&first_start) = starts.first() {
+        let first_len = starts.get(1).copied().unwrap_or(items.len()) - first_start;
+        let first = &items[first_start..first_start + first_len];
+        if let Some(kept) = first.iter().position(|item| kind_of(item) != "notice")
+            && kind_of(&first[kept]) != "user"
+            && first[..kept].iter().any(|item| is_compaction_notice(&notice_of(item)))
+        {
+            starts.splice(..1, [first_start, first_start + kept]);
+        }
+    }
+    starts
+}
+
+/// The previous fold's metadata for the last group, or an invalid cache when the record is too irregular to keep one.
+fn cache_after(folded: &Folded, snapshot: &Value) -> FoldCache {
+    let empty = Vec::new();
+    let items = snapshot.get("items").and_then(Value::as_array).unwrap_or(&empty);
+    let starts = group_starts(items);
+    let whole = folded.items.len() == items.len();
+    let aligned = whole && folded.source.len() == starts.len() && folded.turns.len() == starts.len();
+    if !aligned || starts.is_empty() {
+        return FoldCache::default();
+    }
+    let last = starts.len() - 1;
+    let group_start = starts[last];
+    let prompt = matches!(folded.items.get(group_start), Some(ChatItem::User(user)) if user.id == text_at(&items[group_start], "id"));
+    let fresh_from = if last >= 2 && prompt && folded.source[last].id == text_at(&items[group_start], "id") && folded.turns[last].id == folded.source[last].id { last } else { 0 };
+    let todos_index = items.iter().enumerate().rev().find(|(_, item)| kind_of(item) == "tool" && (item.get("todos").is_some() || item.get("facts").is_some_and(|facts| facts.get("todos").is_some()))).map(|(at, _)| at);
+    let todos_from_tool = todos_index.map(|at| read_todos_from_tool(&items[at])).unwrap_or_default();
+    let live_label = folded.turns.last().filter(|turn| turn.running).and_then(|turn| turn.process.as_ref().map(|process| process.label.clone()).or_else(|| turn.work_after.as_ref().map(|process| process.label.clone())));
+    FoldCache {
+        valid: true,
+        items_len: items.len(),
+        group_start,
+        group_index: last,
+        fresh_from,
+        status: string_at(snapshot, "status").to_string(),
+        working: matches!(string_at(snapshot, "status"), "starting" | "running" | "stopping" | "compacting"),
+        workspace: snapshot.get("workspace").and_then(|w| w.get("path")).and_then(Value::as_str).unwrap_or("").to_string(),
+        run_started_at: snapshot.get("runStartedAt").and_then(Value::as_f64),
+        jobs: folded.jobs.clone(),
+        todos_index,
+        todos_from_tool,
+        live_label,
+        patched: false,
+    }
+}
+
+fn answer_text(text: &str) -> String {
+    if text.ends_with('\n') { bounded(text, MAX_THOUGHT) } else { format!("{}\n", bounded(text, MAX_THOUGHT)) }
+}
+
+fn same_assistant_except_text(a: &AssistantItem, b: &AssistantItem) -> bool {
+    a.id == b.id && a.streaming == b.streaming && a.error == b.error && a.model == b.model && a.at == b.at && a.ended_at == b.ended_at && a.extra == b.extra
+}
+
+fn same_tool_except_output(a: &ToolItem, b: &ToolItem) -> bool {
+    a.id == b.id && a.name == b.name && a.args == b.args && a.status == b.status && a.truncated == b.truncated
+        && a.category == b.category && a.summary == b.summary && a.paths == b.paths && a.diff_stat == b.diff_stat
+        && a.diff == b.diff && a.html_render == b.html_render && a.plan == b.plan && a.at == b.at
+        && a.ended_at == b.ended_at && a.extra == b.extra
+}
+
+#[derive(Clone, Copy)]
+enum TailPlace { Answer, WorkAfter, Process }
+
+fn assistant_tail_place(kept: &Kept, from: usize, old: &AssistantItem, new: &AssistantItem) -> Option<(TailPlace, bool)> {
+    if from >= kept.items.len() || !same_assistant_except_text(old, new) { return None; }
+    if turns::says_something(&old.text) != turns::says_something(&new.text) { return None; }
+    if visible(&old.text) != visible(&new.text) || visible(&old.thinking) != visible(&new.thinking) { return None; }
+    let web = kept.source.last()?;
+    let drawn = kept.turns.last()?;
+    let place = if web.answer.as_ref() == Some(old) {
+        TailPlace::Answer
+    } else if matches!(web.work_after.last(), Some(ChatItem::Assistant(item)) if item == old) {
+        TailPlace::WorkAfter
+    } else if matches!(web.process.last(), Some(ChatItem::Assistant(item)) if item == old) {
+        TailPlace::Process
+    } else {
+        return None;
+    };
+    let has_thought = visible(&old.thinking);
+    let thought_ok = |step: &Step| match step {
+        Step::Thought { text, streaming, .. } => *text == bounded(&old.thinking, MAX_THOUGHT) && *streaming == (old.streaming && !visible(&old.text)),
+        _ => false,
+    };
+    match place {
+        TailPlace::Answer => {
+            if drawn.answer != answer_text(&old.text) { return None; }
+            if has_thought && !drawn.process.as_ref().and_then(|process| process.steps.last()).is_some_and(thought_ok) { return None; }
+        }
+        TailPlace::WorkAfter | TailPlace::Process => {
+            // A visible last assistant is always the live answer; this tail only holds a thought-only or quiet block.
+            if turns::says_something(&old.text) || turns::says_something(&new.text) || visible(&old.text) || visible(&new.text) { return None; }
+            if has_thought {
+                let process = match place { TailPlace::WorkAfter => drawn.work_after.as_ref(), _ => drawn.process.as_ref() }?;
+                if !process.steps.last().is_some_and(thought_ok) { return None; }
+            }
+        }
+    }
+    Some((place, has_thought))
+}
+
+fn tool_tail_place(kept: &Kept, from: usize, old: &ToolItem, new: &ToolItem, value: &Value) -> Option<(TailPlace, bool)> {
+    if from >= kept.items.len() || !same_tool_except_output(old, new) { return None; }
+    let web = kept.source.last()?;
+    let drawn = kept.turns.last()?;
+    let place = if matches!(web.work_after.last(), Some(ChatItem::Tool(item)) if item == old) {
+        TailPlace::WorkAfter
+    } else if matches!(web.process.last(), Some(ChatItem::Tool(item)) if item == old) {
+        TailPlace::Process
+    } else {
+        return None;
+    };
+    let process = match place { TailPlace::WorkAfter => drawn.work_after.as_ref(), _ => drawn.process.as_ref() };
+    if tool_kind(value).0.eq_ignore_ascii_case("plan") { return None; }
+    let replace = match process.and_then(|process| process.steps.last()) {
+        Some(Step::Tool(call)) if call.id == old.id && call.output == bounded(&old.output, MAX_OUTPUT) && call.status == status_of(value) => true,
+        Some(Step::Agents { id, .. }) if *id == old.id => false,
+        _ => return None,
+    };
+    Some((place, replace))
+}
+
+fn set_live_label(kept: &mut Kept, label: Option<&str>) {
+    let Some(label) = label else { return };
+    let Some(turn) = kept.turns.last_mut() else { return };
+    if !turn.running { return; }
+    if let Some(process) = turn.process.as_mut() { process.label = label.to_string(); }
+    if let Some(after) = turn.work_after.as_mut() { after.label = label.to_string(); }
+}
+
+/// Patch only a streamed tail item of the last group; anything else falls back to the group fold.
+fn refold_tail(mut kept: Kept, snapshot: &Value, from: usize) -> Result<Folded, Kept> {
+    let valid = kept.cache.valid;
+    let items_len = kept.cache.items_len;
+    let group_start = kept.cache.group_start;
+    let group_index = kept.cache.group_index;
+    let fresh_from = kept.cache.fresh_from;
+    let old_status = kept.cache.status.clone();
+    let old_working = kept.cache.working;
+    let old_workspace = kept.cache.workspace.clone();
+    let old_run_started_at = kept.cache.run_started_at;
+    let old_label = kept.cache.live_label.clone();
+    let empty = Vec::new();
+    let items = snapshot.get("items").and_then(Value::as_array).unwrap_or(&empty);
+    let status = string_at(snapshot, "status");
+    let working = matches!(status, "starting" | "running" | "stopping" | "compacting");
+    let workspace = snapshot.get("workspace").and_then(|w| w.get("path")).and_then(Value::as_str).unwrap_or("");
+    let run_started_at = snapshot.get("runStartedAt").and_then(Value::as_f64);
+    let len = items.len();
+    if !valid || len != items_len || kept.items.len() != len || kept.source.len() != group_index + 1 || kept.turns.len() != group_index + 1 || kept.source.len() != kept.turns.len() {
+        return Err(kept);
+    }
+    if workspace != old_workspace.as_str() || run_started_at != old_run_started_at || working != old_working {
+        return Err(kept);
+    }
+    // Running, stopping and compacting are all the same busy fold; an idle-to-error change can alter an ending.
+    if !working && status != old_status.as_str() { return Err(kept); }
+    let metadata_only = from >= len;
+    if !metadata_only && !kept.turns.last().is_some_and(|turn| turn.running) { return Err(kept); }
+    let mut next_label = old_label.clone();
+    if !metadata_only && (from != len - 1 || from <= group_start) { return Err(kept); }
+    if !metadata_only {
+        let new_typed = match ChatItem::from_ref(&items[from]) {
+            Ok(item) => item,
+            Err(_) => return Err(kept),
+        };
+        match new_typed {
+            ChatItem::Assistant(new_assistant) => {
+                let check = {
+                    let old = match &kept.items[from] { ChatItem::Assistant(old) => old, _ => return Err(kept) };
+                    assistant_tail_place(&kept, from, old, &new_assistant)
+                };
+                let Some((place, has_thought)) = check else { return Err(kept) };
+                next_label = if new_assistant.streaming {
+                    match old_label.as_deref() {
+                        Some("Working" | "Thinking" | "Writing") => {
+                            if turns::says_something(&new_assistant.text) { Some("Writing".to_string()) }
+                            else if !new_assistant.thinking.trim().is_empty() { Some("Thinking".to_string()) }
+                            else { old_label.clone() }
+                        }
+                        other => other.map(str::to_string),
+                    }
+                } else {
+                    old_label.clone()
+                };
+                match place {
+                    TailPlace::Answer => {
+                        kept.source.last_mut().unwrap().answer = Some(new_assistant.clone());
+                        let drawn = kept.turns.last_mut().unwrap();
+                        drawn.answer = answer_text(&new_assistant.text);
+                        drawn.answer_streaming = new_assistant.streaming;
+                        if has_thought {
+                            if let Some(Step::Thought { text, .. }) = drawn.process.as_mut().and_then(|process| process.steps.last_mut()) {
+                                *text = bounded(&new_assistant.thinking, MAX_THOUGHT);
+                            }
+                        }
+                    }
+                    TailPlace::WorkAfter | TailPlace::Process => {
+                        let web = kept.source.last_mut().unwrap();
+                        let list = if matches!(place, TailPlace::WorkAfter) { &mut web.work_after } else { &mut web.process };
+                        if let Some(ChatItem::Assistant(item)) = list.last_mut() { *item = new_assistant.clone(); } else { unreachable!() }
+                        if has_thought {
+                            let drawn = kept.turns.last_mut().unwrap();
+                            let process = if matches!(place, TailPlace::WorkAfter) { drawn.work_after.as_mut() } else { drawn.process.as_mut() };
+                            if let Some(Step::Thought { text, .. }) = process.and_then(|process| process.steps.last_mut()) {
+                                *text = bounded(&new_assistant.thinking, MAX_THOUGHT);
+                            }
+                        }
+                    }
+                }
+                kept.items[from] = ChatItem::Assistant(new_assistant);
+            }
+            ChatItem::Tool(new_tool) => {
+                let check = {
+                    let old = match &kept.items[from] { ChatItem::Tool(old) => old, _ => return Err(kept) };
+                    tool_tail_place(&kept, from, old, &new_tool, &items[from])
+                };
+                let Some((place, replace)) = check else { return Err(kept) };
+                let new_call = replace.then(|| read_tool_call(&items[from], workspace));
+                {
+                    let web = kept.source.last_mut().unwrap();
+                    let list = if matches!(place, TailPlace::WorkAfter) { &mut web.work_after } else { &mut web.process };
+                    if let Some(ChatItem::Tool(item)) = list.last_mut() { *item = new_tool.clone(); } else { unreachable!() }
+                }
+                if let Some(call) = new_call {
+                    let drawn = kept.turns.last_mut().unwrap();
+                    let process = if matches!(place, TailPlace::WorkAfter) { drawn.work_after.as_mut() } else { drawn.process.as_mut() };
+                    if let Some(Step::Tool(old)) = process.and_then(|process| process.steps.last_mut()) { *old = call; } else { unreachable!() }
+                }
+                kept.items[from] = ChatItem::Tool(new_tool);
+            }
+            _ => return Err(kept),
+        }
+    }
+    set_live_label(&mut kept, next_label.as_deref());
+    let queue = if working { snapshot.get("queue").cloned().and_then(|queue| serde_json::from_value(queue).ok()).unwrap_or_default() } else { QueueState::default() };
+    let jobs = kept.cache.jobs.clone();
+    let todos = if kept.cache.todos_index.is_some() { kept.cache.todos_from_tool.clone() } else { todos_at(snapshot, "todos") };
+    let requests = snapshot.get("pending").and_then(Value::as_array).unwrap_or(&empty).iter().take(64).map(pending_request).collect();
+    let title = snapshot.get("title").and_then(Value::as_str).map(|title| cut(title, MAX_TITLE)).unwrap_or_default();
+    let source_status = serde_json::from_value::<ChatStatus>(Value::String(status.to_string())).unwrap_or(ChatStatus::Idle);
+    static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+    kept.cache.status = status.to_string();
+    kept.cache.working = working;
+    kept.cache.live_label = next_label;
+    kept.cache.patched = true;
+    let Kept { turns, source, items: typed, cache } = kept;
+    Ok(Folded { turns, requests, todos, jobs, working, title, source, queue, items: typed, compacting: status == "compacting", source_status, revision, fresh_from, cache })
+}
+
+fn refold_slow(mut kept: Kept, snapshot: &Value, from: usize) -> Folded {
     let status = string_at(snapshot, "status");
     let working = matches!(status, "starting" | "running" | "stopping" | "compacting");
     // Nothing waits after a busy state settles; the web hides the queue even if its last server record was stopped.
@@ -116,7 +424,7 @@ pub fn refold(mut kept: Kept, snapshot: &Value, from: usize) -> Folded {
     // refuses would leave the two out of step (a missing answer, a shifted group), so then every group keeps its own rules.
     let aligned = whole && kept.source.len() == groups.len();
     if fresh_from > 0 && !aligned { return fold(snapshot); }
-    let Kept { mut turns, source, items: typed } = kept;
+    let Kept { mut turns, source, items: typed, cache: _ } = kept;
     let workspace = snapshot.get("workspace").and_then(|w| w.get("path")).and_then(Value::as_str).unwrap_or("");
     let switches: HashMap<String, String> = turns::model_switches(&source).0.into_iter().collect();
     for (at, group) in groups.iter().enumerate().skip(fresh_from) {
@@ -147,7 +455,7 @@ pub fn refold(mut kept: Kept, snapshot: &Value, from: usize) -> Folded {
     let title = snapshot.get("title").and_then(Value::as_str).map(|title| cut(title, MAX_TITLE)).unwrap_or_default();
     static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let revision = NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Folded { turns, requests, todos, jobs, working, title, source, queue, items: typed, compacting: status == "compacting", source_status, revision, fresh_from }
+    Folded { turns, requests, todos, jobs, working, title, source, queue, items: typed, compacting: status == "compacting", source_status, revision, fresh_from, cache: FoldCache::default() }
 }
 
 /// Add these items and the turns the web groups them into to what is kept. Items are read one by one, so one the typed
@@ -1849,5 +2157,303 @@ mod long_chat_tests {
         fold(&chat("other", "done", "x", SPARE_ROWS + 1_000));
         fold(&done);
         assert!(rows().len() < SPARE_ROWS, "another chat's rows do not pile up");
+    }
+    fn long_record(calls: usize) -> Value {
+        let at = 1_700_000_000_000u64;
+        let mut items = vec![json!({"kind":"user","id":"u0","text":"Fix it everywhere","at":at})];
+        for i in 0..calls {
+            let at = at + 1000 * (i as u64 + 1);
+            items.push(json!({"kind":"assistant","id":format!("a{i}"),"text":if i % 2 == 0 { format!("Step {i} is done. The cache keeps **one** entry per `key{i}`, so the next reader waits for it.\n\n- first point\n- second point, with `code`") } else { String::new() },"thinking":format!("Checking step {i} before the next call."),"streaming":false,"at":at,"endedAt":at + 200}));
+            let output = (0..60).map(|line| format!("src/part_{i}.rs:{line}: let found = cache.get(key);")).collect::<Vec<_>>().join("\n");
+            items.push(json!({"kind":"tool","id":format!("t{i}"),"name":"Bash","category":"command","status":"done","args":json!({"command":format!("rg -n cache src/part_{i}.rs && cargo test part_{i}")}).to_string(),"summary":format!("rg -n cache src/part_{i}.rs"),"paths":[],"truncated":false,"output":output,"at":at + 300,"endedAt":at + 900}));
+        }
+        items.push(json!({"kind":"assistant","id":"now","text":"","thinking":"Reading on","streaming":true,"at":at + 9_000_000}));
+        json!({"chatId":"bench","status":"running","title":"Fix it everywhere","workspace":{"path":"/p"},"items":items,"pending":[]})
+    }
+
+    fn visible_folded(folded: &Folded) -> String {
+        format!("{:#?}", (&folded.turns, &folded.source, &folded.items, &folded.todos, &folded.jobs, &folded.requests, folded.working, &folded.title, &folded.queue, folded.compacting, folded.source_status))
+    }
+
+    /// Compare an incremental fold with a whole one over every visible field, then keep the incremental one.
+    fn check(snapshot: &Value, kept: Kept, from: usize) -> Kept {
+        let incremental = refold(kept, snapshot, from);
+        assert_eq!(visible_folded(&incremental), visible_folded(&fold(snapshot)), "from item {from}");
+        incremental.into()
+    }
+
+    #[test]
+    fn streamed_assistant_and_answer_words_in_a_long_run_match_a_whole_fold() {
+        let mut snapshot = long_record(32);
+        let last = snapshot["items"].as_array().unwrap().len() - 1;
+        let mut kept = check(&snapshot, Kept::default(), 0);
+        for i in 0..16 {
+            let item = &mut snapshot["items"][last];
+            let thinking = item["thinking"].as_str().unwrap();
+            item["thinking"] = format!("{thinking} thought{i} ").into();
+            kept = check(&snapshot, kept, last);
+        }
+        // First visible word changes the answer selection; the words after it are the answer stream.
+        for i in 0..12 {
+            let item = &mut snapshot["items"][last];
+            let text = item["text"].as_str().unwrap().to_string();
+            item["text"] = if i == 0 { "Now I will check it.".to_string() } else { format!("{text} word{i}.") }.into();
+            kept = check(&snapshot, kept, last);
+        }
+        for i in 0..4 {
+            let item = &mut snapshot["items"][last];
+            let thinking = item["thinking"].as_str().unwrap();
+            item["thinking"] = format!("{thinking} more{i}").into();
+            kept = check(&snapshot, kept, last);
+        }
+    }
+
+    #[test]
+    fn streaming_tool_output_and_status_changes_match_a_whole_fold() {
+        let at = 1_700_000_000_000u64;
+        let mut snapshot = json!({"chatId":"c","status":"running","title":"tools","workspace":{"path":"/p"},"items":[
+            {"kind":"user","id":"u0","text":"Work","at":at},
+            {"kind":"assistant","id":"a0","text":"Working on it.","thinking":"","streaming":false,"at":at + 100,"endedAt":at + 200},
+            {"kind":"tool","id":"0","name":"Bash","category":"command","status":"running","args":"{\"command\":\"cargo test\"}","summary":"cargo test","paths":[],"truncated":false,"output":"","at":at + 300}
+        ],"pending":[]});
+        let mut last = snapshot["items"].as_array().unwrap().len() - 1;
+        let mut kept = check(&snapshot, Kept::default(), 0);
+        for i in 0..12 {
+            let item = &mut snapshot["items"][last];
+            let output = item["output"].as_str().unwrap();
+            item["output"] = format!("{output}line {i}\n").into();
+            kept = check(&snapshot, kept, last);
+        }
+        {
+            let item = &mut snapshot["items"][last];
+            item["status"] = "done".into();
+            item["endedAt"] = json!(at + 900);
+            item["output"] = json!("line 0\nline 1\ntest result: ok. 3 passed; 0 failed; 0 ignored;");
+        }
+        kept = check(&snapshot, kept, last);
+        snapshot["items"][last]["facts"] = json!({"todos":[{"text":"Check it","status":"completed"}]});
+        snapshot["items"][last]["jobs"] = json!([{"id":"bg1","kind":"shell","status":"done","label":"cargo check"}]);
+        kept = check(&snapshot, kept, last);
+        // A new call appended to the active turn, then its streamed output.
+        snapshot["items"].as_array_mut().unwrap().push(json!({"kind":"tool","id":"1","name":"Bash","category":"command","status":"running","args":"{\"command\":\"cargo check\"}","summary":"cargo check","paths":[],"truncated":false,"output":"","at":at + 1000}));
+        last += 1;
+        kept = check(&snapshot, kept, last);
+        for i in 0..5 {
+            let item = &mut snapshot["items"][last];
+            let output = item["output"].as_str().unwrap();
+            item["output"] = format!("{output}check {i}\n").into();
+            kept = check(&snapshot, kept, last);
+        }
+        // A streaming assistant appended after the calls, and its thought then its answer.
+        snapshot["items"].as_array_mut().unwrap().push(json!({"kind":"assistant","id":"tail","text":"","thinking":"Reading the output","streaming":true,"at":at + 2000}));
+        last += 1;
+        kept = check(&snapshot, kept, last);
+        for i in 0..5 {
+            let item = &mut snapshot["items"][last];
+            let thinking = item["thinking"].as_str().unwrap();
+            item["thinking"] = format!("{thinking} part{i}").into();
+            kept = check(&snapshot, kept, last);
+        }
+        for i in 0..5 {
+            let item = &mut snapshot["items"][last];
+            let text = item["text"].as_str().unwrap().to_string();
+            item["text"] = if i == 0 { "The check passed.".to_string() } else { format!("{text} Step {i}.") }.into();
+            kept = check(&snapshot, kept, last);
+        }
+    }
+
+    #[test]
+    fn settling_metadata_changes_and_a_new_turn_match_a_whole_fold() {
+        let mut snapshot = long_record(12);
+        let last = snapshot["items"].as_array().unwrap().len() - 1;
+        let mut kept = check(&snapshot, Kept::default(), 0);
+        for i in 0..3 {
+            let item = &mut snapshot["items"][last];
+            let thinking = item["thinking"].as_str().unwrap();
+            item["thinking"] = format!("{thinking} w{i}").into();
+            kept = check(&snapshot, kept, last);
+        }
+        snapshot["status"] = "idle".into();
+        kept = check(&snapshot, kept, usize::MAX);
+        snapshot["title"] = "Renamed".into();
+        snapshot["todos"] = json!([{"text":"Run the tests","status":"completed"}]);
+        snapshot["pending"] = json!([{"id":"r1","kind":"confirm","title":"Allow the command","message":"The agent wants to run cargo test."}]);
+        snapshot["queue"] = json!({"steering":["fix it"],"followUp":[]});
+        kept = check(&snapshot, kept, usize::MAX);
+        // A new user prompt starts the next turn while the run goes again.
+        snapshot["status"] = "running".into();
+        snapshot["runStartedAt"] = json!(1_700_000_500_000u64);
+        snapshot["items"].as_array_mut().unwrap().push(json!({"kind":"user","id":"u1","text":"Next one","at":1_700_000_500_000u64}));
+        let mut last = snapshot["items"].as_array().unwrap().len() - 1;
+        kept = check(&snapshot, kept, last);
+        snapshot["items"].as_array_mut().unwrap().push(json!({"kind":"assistant","id":"a1","text":"","thinking":"Starting","streaming":true,"at":1_700_000_500_100u64}));
+        last += 1;
+        kept = check(&snapshot, kept, last);
+        for i in 0..6 {
+            let item = &mut snapshot["items"][last];
+            let text = item["text"].as_str().unwrap().to_string();
+            item["text"] = if i == 0 { "Doing the next".to_string() } else { format!("{text} thing{i}") }.into();
+            kept = check(&snapshot, kept, last);
+        }
+        snapshot["items"].as_array_mut().unwrap().push(json!({"kind":"tool","id":"n1","name":"Bash","category":"command","status":"running","args":"{\"command\":\"cargo check\"}","summary":"cargo check","paths":[],"truncated":false,"output":"","at":1_700_000_500_200u64}));
+        last += 1;
+        kept = check(&snapshot, kept, last);
+        snapshot["items"][last]["output"] = "checking\n".into();
+        kept = check(&snapshot, kept, last);
+        snapshot["status"] = "idle".into();
+        check(&snapshot, kept, usize::MAX);
+    }
+
+    #[test]
+    fn several_turns_and_a_compaction_divider_match_a_whole_fold() {
+        let at = 1_700_000_000_000u64;
+        let mut snapshot = json!({"chatId":"c","status":"running","title":"turns","workspace":{"path":"/p"},"items":[
+            {"kind":"user","id":"u0","text":"One","at":at},
+            {"kind":"assistant","id":"a0","text":"First done.","thinking":"","streaming":false,"at":at + 100,"endedAt":at + 200},
+            {"kind":"user","id":"u1","text":"Two","at":at + 300},
+            {"kind":"assistant","id":"a1","text":"Second done.","thinking":"","streaming":false,"at":at + 400,"endedAt":at + 500},
+            {"kind":"user","id":"u2","text":"Three","at":at + 600},
+            {"kind":"assistant","id":"tail","text":"","thinking":"Working on three","streaming":true,"at":at + 700}
+        ],"pending":[]});
+        let last = snapshot["items"].as_array().unwrap().len() - 1;
+        let mut kept = check(&snapshot, Kept::default(), 0);
+        for i in 0..8 {
+            let item = &mut snapshot["items"][last];
+            let thinking = item["thinking"].as_str().unwrap();
+            item["thinking"] = format!("{thinking} {i}").into();
+            kept = check(&snapshot, kept, last);
+        }
+        // A leading compaction divider splits its own turn above the calls it kept, then more prompts follow.
+        let compacted = json!({"chatId":"c","status":"running","title":"compact","workspace":{"path":"/p"},"items":[
+            {"kind":"notice","id":"n0","level":"info","text":"Earlier conversation was compacted","at":1},
+            {"kind":"tool","id":"ct","name":"read","category":"read","status":"done","args":"{}","paths":["a.rs"],"output":"x","truncated":false,"summary":"a.rs","at":2},
+            {"kind":"assistant","id":"ca","text":"Carried on.","thinking":"","streaming":false,"at":3},
+            {"kind":"user","id":"pu","text":"Again","at":10},
+            {"kind":"assistant","id":"pa","text":"Looking.","thinking":"","streaming":false,"at":11},
+            {"kind":"user","id":"pu2","text":"Last","at":20},
+            {"kind":"assistant","id":"pnow","text":"","thinking":"Reading","streaming":true,"at":21}
+        ],"pending":[]});
+        let mut compacted = compacted;
+        let mut clast = compacted["items"].as_array().unwrap().len() - 1;
+        let mut ckept = check(&compacted, Kept::default(), 0);
+        for i in 0..6 {
+            let item = &mut compacted["items"][clast];
+            let thinking = item["thinking"].as_str().unwrap();
+            item["thinking"] = format!("{thinking} c{i}").into();
+            ckept = check(&compacted, ckept, clast);
+        }
+        compacted["status"] = "compacting".into();
+        ckept = check(&compacted, ckept, usize::MAX);
+        compacted["status"] = "running".into();
+        ckept = check(&compacted, ckept, usize::MAX);
+        compacted["items"].as_array_mut().unwrap().push(json!({"kind":"notice","id":"n1","level":"info","text":"Compacted conversation automatically","at":30}));
+        clast += 1;
+        ckept = check(&compacted, ckept, clast);
+        compacted["items"].as_array_mut().unwrap().push(json!({"kind":"assistant","id":"after","text":"","thinking":"Carrying on","streaming":true,"at":31}));
+        clast += 1;
+        ckept = check(&compacted, ckept, clast);
+        for i in 0..4 {
+            let item = &mut compacted["items"][clast];
+            let thinking = item["thinking"].as_str().unwrap();
+            item["thinking"] = format!("{thinking} {i}").into();
+            ckept = check(&compacted, ckept, clast);
+        }
+    }
+
+    #[test]
+    fn interim_replies_and_answer_selection_match_a_whole_fold() {
+        let at = 1_700_000_000_000u64;
+        let mut snapshot = json!({"chatId":"c","status":"running","title":"replies","workspace":{"path":"/p"},"items":[
+            {"kind":"user","id":"u0","text":"Check it","at":at},
+            {"kind":"assistant","id":"a0","text":"I will look at the cache.","thinking":"","streaming":false,"at":at + 100,"endedAt":at + 200},
+            {"kind":"tool","id":"t0","name":"read","category":"read","status":"done","args":"{\"path\":\"a.rs\"}","paths":["a.rs"],"summary":"a.rs","output":"let x = 1;","truncated":false,"at":at + 300,"endedAt":at + 400},
+            {"kind":"assistant","id":"tail","text":"","thinking":"Reading the cache","streaming":true,"at":at + 500}
+        ],"pending":[]});
+        let mut last = snapshot["items"].as_array().unwrap().len() - 1;
+        let mut kept = check(&snapshot, Kept::default(), 0);
+        for i in 0..5 {
+            let item = &mut snapshot["items"][last];
+            let text = item["text"].as_str().unwrap().to_string();
+            let next = if i == 0 { "The cache reads once.".to_string() } else { format!("{text} Sentence {i}.") };
+            item["text"] = next.into();
+            kept = check(&snapshot, kept, last);
+        }
+        // Further work after the answer keeps its own rows below it.
+        snapshot["items"].as_array_mut().unwrap().push(json!({"kind":"tool","id":"t1","name":"Bash","category":"command","status":"running","args":"{\"command\":\"cargo test\"}","summary":"cargo test","paths":[],"truncated":false,"output":"","at":at + 600}));
+        last += 1;
+        kept = check(&snapshot, kept, last);
+        for i in 0..4 {
+            let item = &mut snapshot["items"][last];
+            let output = item["output"].as_str().unwrap();
+            item["output"] = format!("{output}out {i}\n").into();
+            kept = check(&snapshot, kept, last);
+        }
+        snapshot["items"].as_array_mut().unwrap().push(json!({"kind":"assistant","id":"tail2","text":"","thinking":"A new answer","streaming":true,"at":at + 700}));
+        last += 1;
+        kept = check(&snapshot, kept, last);
+        for i in 0..4 {
+            let item = &mut snapshot["items"][last];
+            let text = item["text"].as_str().unwrap().to_string();
+            item["text"] = if i == 0 { "All done.".to_string() } else { format!("{text} Done {i}.") }.into();
+            kept = check(&snapshot, kept, last);
+        }
+    }
+
+    #[test]
+    fn a_streamed_tail_item_uses_the_cached_patch() {
+        let mut snapshot = long_record(8);
+        let last = snapshot["items"].as_array().unwrap().len() - 1;
+        let kept = check(&snapshot, Kept::default(), 0);
+        {
+            let item = &mut snapshot["items"][last];
+            let thinking = item["thinking"].as_str().unwrap();
+            item["thinking"] = format!("{thinking} more").into();
+        }
+        let patched = refold(kept, &snapshot, last);
+        assert!(patched.cache.patched, "an assistant thinking delta patches the tail");
+        assert_eq!(visible_folded(&patched), visible_folded(&fold(&snapshot)));
+
+        let at = 1_700_000_000_000u64;
+        let mut tools = json!({"chatId":"c","status":"running","title":"tools","workspace":{"path":"/p"},"items":[
+            {"kind":"user","id":"u0","text":"Work","at":at},
+            {"kind":"assistant","id":"a0","text":"Working.","thinking":"","streaming":false,"at":at + 100},
+            {"kind":"tool","id":"t","name":"Bash","category":"command","status":"running","args":"{\"command\":\"cargo test\"}","summary":"cargo test","paths":[],"truncated":false,"output":"first\n","at":at + 200}
+        ],"pending":[]});
+        let tool_last = tools["items"].as_array().unwrap().len() - 1;
+        let kept_tools = check(&tools, Kept::default(), 0);
+        tools["items"][tool_last]["output"] = "first\nsecond\n".into();
+        let patched_tool = refold(kept_tools, &tools, tool_last);
+        assert!(patched_tool.cache.patched, "a tool output delta patches the tail");
+        assert_eq!(visible_folded(&patched_tool), visible_folded(&fold(&tools)));
+        let kept_tools: Kept = patched_tool.into();
+
+        tools["items"].as_array_mut().unwrap().push(json!({"kind":"assistant","id":"tail","text":"","thinking":"","streaming":true,"at":at + 300}));
+        let append_at = tools["items"].as_array().unwrap().len() - 1;
+        let appended = refold(kept_tools, &tools, append_at);
+        assert!(!appended.cache.patched, "an appended item folds its group");
+        assert_eq!(visible_folded(&appended), visible_folded(&fold(&tools)));
+    }
+
+    /// One long prompt answered with calls and streaming work: update cost for a streamed word at each size.
+    #[test]
+    #[ignore]
+    fn perf_streamed_word_in_a_long_run() {
+        for calls in [40, 160, 640, 1600] {
+            let mut snapshot = long_record(calls);
+            let last = snapshot["items"].as_array().unwrap().len() - 1;
+            let mut kept: Kept = fold(&snapshot).into();
+            let mut times = Vec::new();
+            for i in 0..120 {
+                let item = &mut snapshot["items"][last];
+                let thinking = item["thinking"].as_str().unwrap();
+                item["thinking"] = format!("{thinking} word{i}").into();
+                let at = std::time::Instant::now();
+                let folded = refold(kept, &snapshot, last);
+                times.push(at.elapsed().as_secs_f64() * 1000.0);
+                kept = folded.into();
+            }
+            times.sort_by(f64::total_cmp);
+            println!("{calls:>4} calls: p50={:.3}ms p95={:.3}ms max={:.3}ms", times[times.len() / 2], times[(times.len() - 1) * 95 / 100], times[times.len() - 1]);
+        }
     }
 }
