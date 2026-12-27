@@ -160,7 +160,7 @@ describe("agent event normalization", () => {
   it("categorizes tools for per-turn counts", () => {
     const cases: Record<string, string> = {
       read: "read", view: "read", edit: "edit", ast_edit: "edit", apply_patch: "edit", write: "write",
-      bash: "command", eval: "command", grep: "search", glob: "search", find: "search", ast_grep: "search",
+      bash: "command", pwsh: "command", eval: "command", grep: "search", glob: "search", find: "search", ast_grep: "search",
       ls: "search", web_search: "web", web_fetch: "web", ask: "other", todo: "other",
     };
     for (const [name, category] of Object.entries(cases)) expect(toolCategory(name), name).toBe(category);

@@ -196,6 +196,7 @@ pub fn tool_category(name: &str) -> ToolCategory {
         || n.contains("run")
         || n.contains("eval")
         || n.contains("terminal")
+        || n.contains("pwsh")
         || n.contains("command")
         || n.contains("python")
         || n.contains("ssh")
@@ -385,6 +386,8 @@ mod tests {
     fn a_category_comes_from_the_name_in_the_references_order() {
         // The two rules that must answer before "write" and "command".
         assert_eq!(tool_category("todo_write"), ToolCategory::Other);
+        // PowerShell 7 names itself without the word "shell" (DeepSeek Harness on Windows calls its tool this).
+        assert_eq!(tool_category("pwsh"), ToolCategory::Command);
         assert_eq!(tool_category("write_stdin"), ToolCategory::Command);
         assert_eq!(tool_category("Task"), ToolCategory::Agent);
         assert_eq!(tool_category("webfetch"), ToolCategory::Web);
