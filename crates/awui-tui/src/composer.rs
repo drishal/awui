@@ -358,7 +358,7 @@ fn completion(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect
     };
     let most = if frame.area().height <= 24 { 4 } else { 6 };
     let face = crate::frame::face(area);
-    crate::sheet::draw(frame, app, &Sheet { title: title.into(), right: "Tab insert   Esc dismiss".into(), rows, selected: Some(selected), ..Default::default() }, Place::Above(ratatui::layout::Rect { x: face.x - 1, width: face.width + 1, ..face }, most));
+    crate::sheet::draw(frame, app, &Sheet { title: title.into(), right: "Tab insert   Esc dismiss".into(), rows, selected: Some(selected), ..Default::default() }, Place::Above(face, most));
 }
 
 #[cfg(test)]

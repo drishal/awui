@@ -44,7 +44,7 @@ The web is the reference. Rune and the terminal client draw the same design with
 | Dialog, prompt bubble | `--r-xl` 14 | 14 | a flat face, centred, over a dimmed page; a prompt is a quieter face than the input's, with the same stroke, a row of air above and half a row below |
 | Approval card, panel | `--r-panel` 16 | 16 | a flat face with a warn stroke, in the input's place |
 | Action chip inside a rounded bar (bulk bar, toolbar) | fully round (`--pill-h` / 2) | `.radius(h / 2)` | words with their keys |
-| Composer | `--r-panel` + 4: the page's softest object | 24 (`composer_ui.rs` header): its capsules are the web's (`CAPSULE_R`) | a flat face with a thin stroke (`┃`), accent while focused; the footer keeps its two edges |
+| Composer | `--r-panel` + 4: the page's softest object | 24 (`composer_ui.rs` header): its capsules are the web's (`CAPSULE_R`) | a flat face with a thin stroke (`┃`), accent while focused; a menu over it keeps its stroke, text column and right edge; the footer keeps its two edges |
 | Control height | `--pill-h` 32 (the composer's pills); a list row's head is at least 38 | `pill()` is 32 (`ui.rs`); compact controls 28 to 30 | 1 row |
 | Hairline | `--hairline`, `--hairline-strong` | `theme.hairline()`, `hairline_strong()` | `Role::SurfaceBorder` |
 | Colours | CSS custom properties, derived with `color-mix` from the base16 seeds | `theme.rs` methods (`card()`, `raised()`, `dock()` …) from the same server theme | `Role` enum, true colour with a 256 and 16 colour fallback |

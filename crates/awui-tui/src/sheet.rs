@@ -1,6 +1,7 @@
 //! The one list every menu, picker and dialog draws: a flat raised face, a title row, an optional
-//! filter, rows, and a row of keys. Column 1 is the focus stroke, column 2 the value in force, labels
-//! start at 4 and facts end at the right edge, so one dialog reads like the next.
+//! filter, rows, and a row of keys. A focused row runs the face's whole width with its stroke at the
+//! edge; labels share one column and facts end two short of the other edge, so one dialog reads like
+//! the next. A menu on the input continues the input: its stroke, its text column, its right edge.
 use crate::app::App;
 use crate::input::Action;
 use crate::text::{Cell, bold, clip, span, style, width, wrap};
@@ -62,7 +63,7 @@ pub fn draw(frame: &mut Frame, app: &App, sheet: &Sheet, place: Place) {
     let screen = frame.area();
     let outer_width = match place { Place::Above(area, _) => area.width, _ => (INNER + 4).min(screen.width.saturating_sub(4)) };
     if outer_width < 12 || screen.height < 5 { return; }
-    let text = outer_width.saturating_sub(7) as usize;
+    let text = outer_width.saturating_sub(if matches!(place, Place::Above(..)) { 3 } else { 7 }) as usize;
     let notes = sheet.notes.iter().flat_map(|(note, role)| wrap(&[span(note, *role)], text)).collect::<Vec<_>>();
     let inline = matches!(place, Place::Above(..));
     let chrome = 1 + u16::from(sheet.filter.is_some()) + u16::from(!sheet.keys.is_empty() || !sheet.keys_right.is_empty()) + if inline { 0 } else { 2 };
@@ -82,11 +83,13 @@ pub fn draw(frame: &mut Frame, app: &App, sheet: &Sheet, place: Place) {
     }
     crate::frame::overlay(frame, area, app.theme.raised);
     app.hits.borrow_mut().push((area, Action::None));
-    let left = area.x + if inline { 0 } else { 2 };
-    let inner = area.width.saturating_sub(if inline { 1 } else { 4 });
-    let row_at = |y: u16| Rect::new(left, y, inner, 1);
-    let text_at = |y: u16| Rect::new(left + 3, y, inner.saturating_sub(3), 1);
-    let total = inner.saturating_sub(3) as usize;
+    if inline {
+        crate::frame::fill(frame, Rect { width: 1, ..area }, app.theme.background);
+        for y in area.y..area.bottom() { frame.render_widget(Paragraph::new("┃").style(style(&app.theme, Role::SurfaceBorder, false)), Rect::new(area.x, y, 1, 1)); }
+    }
+    let left = area.x + if inline { 2 } else { 5 };
+    let total = text;
+    let text_at = |y: u16| Rect::new(left, y, total as u16, 1);
     let mut y = area.y + u16::from(!inline);
     let bottom = area.bottom().saturating_sub(u16::from(!inline));
     let put = |frame: &mut Frame, y: u16, cells: Vec<Cell>| if y < bottom { frame.render_widget(Paragraph::new(plain(app, &cells)), text_at(y)); };
@@ -95,7 +98,7 @@ pub fn draw(frame: &mut Frame, app: &App, sheet: &Sheet, place: Place) {
     if let Some((mark, query)) = &sheet.filter {
         let shown = if width(query) + 3 > total { format!("…{}", query.chars().rev().take(total.saturating_sub(4)).collect::<Vec<_>>().into_iter().rev().collect::<String>()) } else { query.clone() };
         put(frame, y, if *mark == "/" && query.is_empty() { vec![span("/ Filter", Role::Muted)] } else { vec![span(&format!("{mark} "), Role::Accent), span(&shown, Role::Text)] });
-        if y < bottom && !(*mark == "/" && query.is_empty()) { frame.set_cursor_position((left + 5 + width(&shown) as u16, y)); }
+        if y < bottom && !(*mark == "/" && query.is_empty()) { frame.set_cursor_position((left + 2 + width(&shown) as u16, y)); }
         y += 1;
     }
     y += u16::from(air > 0);
@@ -114,8 +117,13 @@ pub fn draw(frame: &mut Frame, app: &App, sheet: &Sheet, place: Place) {
                 let focused = sheet.selected == Some(item.index);
                 let role = if item.off { Role::Muted } else { Role::Text };
                 put(frame, y, split(vec![if focused { bold(&item.label, role) } else { span(&item.label, role) }], &item.right, Role::Muted, total));
-                if item.applied { frame.render_widget(Paragraph::new("●").style(style(&app.theme, Role::Accent, false)), Rect::new(left + 1, y, 1, 1)); }
-                if focused { crate::frame::focus(frame, &app.theme, row_at(y), Rect::new(left + 3, y, (width(&item.label) as u16).min(inner.saturating_sub(3)), 1)); }
+                if item.applied { frame.render_widget(Paragraph::new("●").style(style(&app.theme, Role::Accent, false)), Rect::new(left - 2, y, 1, 1)); }
+                if focused {
+                    let label = Rect::new(left, y, (width(&item.label) as u16).min(total as u16), 1);
+                    let edge = Rect { width: 1, ..Rect::new(area.x, y, area.width, 1) };
+                    crate::frame::focus(frame, &app.theme, Rect::new(area.x, y, area.width, 1), label);
+                    if inline { crate::frame::fill(frame, edge, app.theme.background); frame.render_widget(Paragraph::new("┃").style(style(&app.theme, Role::Accent, false)), edge); }
+                }
                 app.hits.borrow_mut().push((Rect::new(area.x, y, area.width, 1), Action::PickRow(item.index)));
             }
         }

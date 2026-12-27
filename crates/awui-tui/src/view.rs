@@ -484,6 +484,33 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_continues_the_input_and_a_focused_row_keeps_its_fact_off_the_edge() {
+        let mut app = crate::shot::app(crate::shot::Scene::Plain, false).expect("fixture");
+        crate::shot::prepare(&mut app, 147, 37).expect("prepare fixture");
+        let find = |buffer: &ratatui::buffer::Buffer, words: &str| {
+            let (y, row) = (0..37u16).map(|y| (y, (33..147u16).map(|x| buffer.cell((x, y)).expect("cell").symbol()).collect::<String>())).find(|(_, row)| row.contains(words)).unwrap_or_else(|| panic!("{words}"));
+            (33 + row.chars().count() as u16 - row[row.find(words).expect("words")..].chars().count() as u16, y)
+        };
+        app.composer.paste("/");
+        let terminal = crate::shot::draw(&mut app, 147, 37).expect("draw");
+        let buffer = terminal.backend().buffer();
+        let ((title, top), (first, y), (settings, foot)) = (find(buffer, "Commands"), find(buffer, "/new "), find(buffer, "fake · Echo"));
+        assert_eq!((title, first), (settings, settings), "the menu's words share the input's text column");
+        assert!((top..=foot).all(|y| buffer.cell((settings - 2, y)).unwrap().symbol() == "┃"), "one stroke from the menu to the input");
+        let faced = |y: u16| (33..147u16).filter(|x| ![None, app.theme.background].contains(&buffer.cell((*x, y)).unwrap().style().bg)).collect::<Vec<_>>();
+        assert_eq!(faced(y), faced(foot), "the focused row is as wide as the input");
+        app.composer.clear();
+        crate::palette::open(&mut app);
+        let terminal = crate::shot::draw(&mut app, 147, 37).expect("draw");
+        let buffer = terminal.backend().buffer();
+        let (x, y) = find(buffer, "C-x n");
+        let end = (x..147).take_while(|x| buffer.cell((*x, y)).unwrap().style().bg == app.theme.focused).last().expect("focused row");
+        assert_eq!(end - (x + 4), 2, "the key stands two cells off the row's end");
+        let (label, heading) = (find(buffer, "New chat").0, find(buffer, "Chats").0);
+        assert_eq!(label, heading);
+    }
+
+    #[test]
     fn recorded_chat_is_visible_text_not_an_implementation_assertion() {
         let value = serde_json::from_str(include_str!("../../../tests/fixtures/chats/showcase.json")).expect("showcase JSON");
         let mut app = App::recorded_snapshot(value);
