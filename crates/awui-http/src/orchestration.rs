@@ -134,6 +134,12 @@ impl ChatHost for ServerChatHost {
                     return Err(OrchestrationError::new("config_rejected", format!("The child harness refused the {key}: {code}")));
                 }
             }
+            // A linked caller names its task by the child's session, which most harnesses only say once they are up.
+            if launch.link_origin.is_some() && child.session_ready(std::time::Duration::from_secs(15)).await.is_none() {
+                child.dispose("The harness started no session");
+                self.chats.remove(&child.chat_id);
+                return Err(OrchestrationError::new("task_open_failed", format!("{} could not start a session on this computer", adapter.display_name())));
+            }
             let session_id = child.session_id().map(SessionId::parse).transpose().map_err(|error| OrchestrationError::new("invalid_session", error.to_string()))?;
             let chat_id = ChatId::parse(&child.chat_id).map_err(|error| OrchestrationError::new("invalid_chat", error.to_string()))?;
             // The watcher drives the child until the task settles: the idle cleanup must not close it meanwhile.

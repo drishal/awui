@@ -291,6 +291,9 @@ impl RemoteChats {
 /// The last event a snapshot holds.
 fn cursor_of(snapshot:&Value)->u64 { snapshot["lastEventId"].as_u64().unwrap_or(0) }
 
+/// Longer than the target's own `SESSION_WAIT`, so its answer arrives rather than this side giving up on it.
+const OPEN_TIMEOUT:Duration=Duration::from_secs(60);
+
 async fn timeout_attach<F:Future<Output=Result<R,awui_link::rpc::RpcError>>,R>(call:F)->Result<R,ComputerError> {
     match tokio::time::timeout(Duration::from_secs(20),call).await {
         Ok(Ok(result))=>Ok(result),
@@ -322,7 +325,7 @@ pub async fn start(State(state):State<AppState>,Path((cid,_workspace)):Path<(Str
     if !record.outbound_grant.as_ref().is_some_and(|grant|grant.allows(Capability::SessionsWrite)) {
         return error_response(StatusCode::FORBIDDEN,"sessions_not_granted","This linked computer does not allow starting chats from here",None);
     }
-    match service.call::<_,SessionOpenResponse>(&record.fingerprint,LinkMethod::SessionOpen,&request).await {
+    match service.call_long::<_,SessionOpenResponse>(&record.fingerprint,LinkMethod::SessionOpen,&request,OPEN_TIMEOUT).await {
         Ok(response)=>{
             let Some(session)=response.session_id.clone()else{return error_response(StatusCode::BAD_GATEWAY,"no_session","The target could not identify its session",None)};
             match service.remotes.open(&service,&public_id_of(&record),&session).await {

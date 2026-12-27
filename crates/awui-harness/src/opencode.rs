@@ -781,6 +781,10 @@ impl LiveChat for OpenCodeChat {
         awui_core::platform::real_path(directory).ok().zip(awui_core::platform::real_path(cwd).ok()).is_some_and(|(session, project)| session == project)
     }
     fn native_id(&self) -> String { self.wait_identity() }
+    fn start_session(&self) {
+        let shared = Arc::clone(&self.shared);
+        tokio::spawn(async move { ensure_session(shared).await });
+    }
     fn subagent_transcript(&self, parent: &str, child: &str) -> Option<Vec<Value>> {
         if !child.starts_with("ses_") || !child.chars().skip(4).all(|ch| ch.is_ascii_alphanumeric()) { return None; }
         let conn = self.shared.conn()?;
@@ -2104,6 +2108,15 @@ mod tests {
         resumed.dispose("done");
     }
 
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_linked_chat_gets_its_session_without_a_prompt() {
+        let scene=Scene::new("opencode-linked");
+        let chat=scene.chat(None);
+        assert_eq!(chat.session_id(),None,"OpenCode makes no session for a chat nobody has written in");
+        let session=chat.session_ready(std::time::Duration::from_secs(10)).await.expect("a session was asked for");
+        assert!(session.starts_with("opencode:ses_"),"{session}");
+        assert_eq!(chat.session_ready(std::time::Duration::ZERO).await,Some(session),"asking again makes no second session");
+    }
     #[tokio::test(flavor="multi_thread",worker_threads=4)]
     async fn the_scripted_server_answers_a_turn_through_the_chat() {
         let scene=Scene::new("opencode-turn");
