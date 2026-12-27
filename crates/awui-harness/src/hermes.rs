@@ -169,6 +169,7 @@ fn gateway_record(text: &str) -> Option<(u32, Option<f64>)> {
 /// A process's start-time fingerprint (field 22 of `/proc/<pid>/stat`, in clock ticks since boot),
 /// or null where there is no `/proc`. Hermes records the same number in `gateway.pid`, so the pair
 /// survives pid reuse.
+#[cfg(not(windows))]
 fn process_start_time(pid: u32) -> Option<f64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The comm field is parenthesized and may hold spaces, so field 22 is counted from its last ')'.
@@ -190,12 +191,16 @@ fn process_alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn process_alive(pid: u32) -> bool {
-    // Windows has no kill(2): tasklist's CSV rows, rather than its success status, identify the process.
-    let output = awui_core::process::command("tasklist", &[]).args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output();
-    let Ok(output) = output else { return false };
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.lines().any(|line| line.split(',').next().is_some_and(|field| field.trim_matches('"') != "INFO"))
+fn process_alive(pid: u32) -> bool { awui_core::process::running_since(pid).is_some() }
+
+/// Windows has no `/proc`: Hermes records the creation time there, in hundredths of a second.
+#[cfg(windows)]
+fn process_start_time(pid: u32) -> Option<f64> { awui_core::process::running_since(pid).flatten() }
+
+/// Whether two fingerprints are one process. `/proc`'s is exact; Windows's is a wall-clock time that a clock
+/// correction can move, so Hermes itself allows two seconds.
+fn same_start(recorded: f64, running: f64) -> bool {
+    if cfg!(windows) { (recorded - running).abs() <= 200.0 } else { recorded == running }
 }
 
 // ---- text the gateway sends -------------------------------------------------------------------
@@ -2125,7 +2130,7 @@ fn gateway_owner(home: &Path) -> Option<u32> {
     if !process_alive(pid) { return None }
     let started = process_start_time(pid);
     // A recycled pid is not the gateway: the recorded start time must still match where both are known.
-    if recorded.is_some() && started.is_some() && recorded != started { return None }
+    if recorded.zip(started).is_some_and(|(recorded, started)| !same_start(recorded, started)) { return None }
     Some(pid)
 }
 
@@ -2633,6 +2638,18 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     struct OwnedProcess(Child);
+
+    #[test]
+    fn a_gateway_that_died_without_cleaning_up_owns_nothing() {
+        let scratch = crate::testing::Scratch::new("hermes-dead-owner");
+        let mut child = if cfg!(windows) { Command::new("cmd").args(["/C", "exit"]).spawn() } else { Command::new("true").spawn() }.unwrap();
+        child.wait().unwrap();
+        // This process stands in for one that was given the dead gateway's pid.
+        for (pid, start) in [(child.id(), json!(179_838_795_804u64)), (child.id(), Value::Null), (std::process::id(), json!(1))] {
+            std::fs::write(scratch.path.join("gateway.pid"), json!({ "pid": pid, "kind": "hermes-gateway", "start_time": start }).to_string()).unwrap();
+            if cfg!(any(target_os = "linux", windows)) || pid == child.id() { assert_eq!(gateway_owner(&scratch.path), None, "{pid} {start}"); }
+        }
+    }
 
     #[cfg(target_os = "linux")]
     impl Drop for OwnedProcess {
