@@ -593,7 +593,7 @@ function FolderChip({ workspace, recent, onPick, onOpen }: { workspace: { name: 
   useEffect(() => {
     if (open) menu.current?.querySelector("button")?.focus();
   }, [open]);
-  const folderName = (path: string) => path.split("/").filter(Boolean).pop() ?? path;
+  const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
   return (
     <div className="folder-chip-wrap" ref={wrap}>
       <button

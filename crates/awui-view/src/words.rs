@@ -125,8 +125,20 @@ fn iso_day(ms: f64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// A path workspace-relative when the file is inside the project, as given when it is not (`relativePath`).
+/// A path workspace-relative when the file is inside the project, as given when it is not (`relativePath`). A Windows
+/// folder is told by its drive: its paths come with either slash and any case, on whichever computer they are shown.
 pub fn relative_path<'a>(path: &'a str, workspace: &str) -> std::borrow::Cow<'a, str> {
+    if let [drive, b':', b'/' | b'\\', ..] = workspace.as_bytes() && drive.is_ascii_alphabetic() {
+        let base = format!("{}/", workspace.replace('\\', "/").trim_end_matches('/')).to_lowercase();
+        let forward = path.replace('\\', "/");
+        // Lowercasing can change a letter's length, so the cut is found by walking the path itself.
+        let mut matched = base.as_str();
+        for (at, letter) in forward.char_indices() {
+            if matched.is_empty() { return std::borrow::Cow::Owned(forward[at..].to_string()); }
+            match matched.strip_prefix(letter.to_lowercase().collect::<String>().as_str()) { Some(rest) => matched = rest, None => break }
+        }
+        return if matched.is_empty() { std::borrow::Cow::Owned(String::new()) } else { std::borrow::Cow::Borrowed(path) };
+    }
     let base = if workspace.ends_with('/') { workspace.to_string() } else { format!("{workspace}/") };
     match path.strip_prefix(base.as_str()) {
         Some(rest) => std::borrow::Cow::Owned(rest.to_string()),
