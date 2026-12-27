@@ -1046,7 +1046,7 @@ pub(crate) fn frame_kind(t: &Theme, kind: &'static str, body: El) -> El {
                 .fill(t.surface)
                 .child(body),
         )
-        .on_layout_tx(move |s: &mut State, [_, _, width, _], _tx| record_drawn(s, kind, width))
+        .on_layout_tx(move |s: &mut State, [_, _, width, _], tx| { tx.live_only(); record_drawn(s, kind, width); })
         // The web's pane beside the chat (`usePane`/`pane-in`): it lands from its edge,
         // 16 px out on the open spring, and leaves the same way quick and never sprung.
         // The exiting slot leaves layout at once, so the chat reflows once.

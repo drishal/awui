@@ -634,23 +634,19 @@ fn first_send_matches_the_start_card_into_the_dock_then_lets_the_prompt_land() {
 fn sidebar_width_tweens_on_the_web_clock() {
     let mut s = State::new();
     s.sidebar_pref = Some(true);
-    assert_eq!(ui::sidebar_width_now(&s, 1280.0), 292.0);
-    let at = 10_000;
-    s.sidebar_anim = Some((292.0, 44.0, at));
-    assert_eq!(ui::sidebar_width_at(&s, 1280.0, at), 292.0);
-    // Every millisecond of the toggle against CSS's `ease` over 180 ms (`.app.is-toggling`).
-    let mut worst = 0.0f32;
-    for ms in 0..=180u64 {
-        s.sidebar_anim = Some((292.0, 44.0, at - ms));
-        let web = 292.0 - 248.0 * rune::Easing::cubic(0.25, 0.1, 0.25, 1.0).eval(ms as f32 / 180.0);
-        worst = worst.max((ui::sidebar_width_at(&s, 1280.0, at) - web).abs());
-    }
-    assert!(worst < 0.01, "the column is {worst} px off the web's ease");
-    s.sidebar_anim = Some((292.0, 44.0, at - 90));
-    let mid = ui::sidebar_width_at(&s, 1280.0, at);
-    assert!((mid - 93.0).abs() < 0.2, "tween mid {mid}");
-    s.sidebar_anim = Some((292.0, 44.0, 0));
-    assert_eq!(ui::sidebar_width_at(&s, 1280.0, at), 44.0);
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    for _ in 0..3 { rt.frame(0.0); }
+    let width = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.key.as_deref() == Some("sidebar-frame")).map_or(0.0, |e| e.rect[2]);
+    assert_eq!(width(&rt), 292.0);
+    rt.update(|s, tx| { tx.animated(); s.toggle_sidebar(tx); });
+    rt.frame(0.09);
+    let mid = width(&rt);
+    // CSS's `ease` at half of the web's 180 ms grid transition (the app's own `.app.is-toggling`).
+    let web = 292.0 - 248.0 * rune::Easing::cubic(0.25, 0.1, 0.25, 1.0).eval(0.5);
+    assert!((mid - web).abs() < 0.5, "tween mid {mid}, web {web}");
+    rt.frame(0.2);
+    rt.frame(0.0);
+    assert_eq!(width(&rt), 44.0);
 }
 
 #[test]

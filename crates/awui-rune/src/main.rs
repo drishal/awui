@@ -743,10 +743,9 @@ struct State {
     autocollapse: bool,
     /// The boot settings read has been kicked off (it lands through the same reply as the dialog's).
     settings_kicked: bool,
-    /// A sidebar width tween in flight (from, to, started ms): the web animates its grid column
-    /// over 0.18 s with the content mounted throughout, so text renders every frame instead of
-    /// the column popping in after a remeasure.
-    sidebar_anim: Option<(f32, f32, u64)>,
+    /// A sidebar open/close tween in flight: the view keeps the full sidebar mounted inside
+    /// Rune's layout-animated frame until the frame reports that animation settled.
+    sidebar_animating: bool,
     find: find_ui::FindState,
     /// The query's exact tool hit, separate from the turn list the count shows.
     find_hit: Option<find_exact::Target>,
@@ -1170,7 +1169,7 @@ impl State {
             sidebar_auto_range: None,
             sidebar_width: None,
             done_limit: unified_sidebar::DONE_PAGE,
-            sidebar_anim: None,
+            sidebar_animating: false,
             startup_error: None,
             font_system: false,
             chat_width_px: ui::CHAT_COL,
@@ -3561,13 +3560,12 @@ impl State {
         ui::choose_sidebar(self, shown, !shown && narrow, tx);
     }
 
-    /// Set the sidebar's shown width, tweening on the web's 180 ms clock when the presented width
-    /// actually changes. A deliberate width change persists when a drag or keyboard action settles;
-    /// the default 292 px is stored as unset, as the web's `commitSidebarWidth` does.
+    /// Set the sidebar's shown width. A deliberate width change persists when a drag or keyboard action
+    /// settles; the default 292 px is stored as unset, as the web's `commitSidebarWidth` does.
     fn set_sidebar_width(&mut self, width: Option<f32>, settle: bool) {
         let stored = width.and_then(|width| awui_view::sidebar_layout::stored_sidebar_width(width as f64)).map(|width| width as f32);
         self.sidebar_width = if settle { stored } else { width };
-        self.sidebar_anim = None;
+        self.sidebar_animating = false;
         if settle { self.prefs.set_number("sidebarWidth", stored.map(f64::from)); }
     }
 
@@ -3783,9 +3781,6 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.scroll_into_view_in(container, key);
     }
     rotation_ui::poll(s, tx);
-    if let Some((_, _, at)) = s.sidebar_anim {
-        if millis_now().saturating_sub(at) >= 180 { s.sidebar_anim = None; } else { tx.wake_after(std::time::Duration::from_millis(16)); }
-    }
     // The server's look settings apply to this window from its draft, loaded once at boot (the
     // dialog's own read reuses the same reply): the font families switch on the text system, the
     // chat column takes its width, and narrow windows fold the sidebar away per the setting.
@@ -7895,7 +7890,7 @@ fn main() {
                 s.sidebar_collapsed = false;
                 s.sidebar_width = None;
                 s.opened_while_narrow = false;
-                s.sidebar_anim = None;
+                s.sidebar_animating = false;
                 s.autocollapse = true;
             }),
             ("layout-work", |s| {
