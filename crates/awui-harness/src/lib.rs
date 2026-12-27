@@ -41,6 +41,7 @@ pub mod render_transport;
 pub mod session_branches;
 pub mod session_files;
 mod stderr_tail;
+mod listing_cache;
 pub mod jsonl;
 pub mod jsonrpc;
 pub mod todos;
