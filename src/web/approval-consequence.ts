@@ -25,7 +25,7 @@ function head(action: string): string {
 const KINDS: ReadonlyArray<readonly [readonly string[], string]> = [
   [["read", "view", "list", "ls", "glob", "grep", "search", "find", "cat", "open", "inspect"], "Reads files in this project"],
   [["write", "edit", "patch", "apply", "create", "mkdir", "insert", "replace", "save", "notebook"], "Changes files in this project"],
-  [["bash", "shell", "run", "exec", "execute", "terminal", "command", "process", "test"], "Runs a command in this project"],
+  [["bash", "shell", "pwsh", "run", "exec", "execute", "terminal", "command", "process", "test"], "Runs a command in this project"],
   [["web", "fetch", "http", "browse", "curl", "download", "url", "request"], "Reaches the network from this machine"],
   [["task", "agent", "delegate", "subagent", "spawn"], "Starts another agent to do work"],
   [["delete", "remove", "rm", "unlink", "trash"], "Deletes files in this project"],

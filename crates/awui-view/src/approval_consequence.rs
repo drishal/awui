@@ -38,7 +38,7 @@ pub fn approval_consequence(title: &str) -> Option<&'static str> {
     const KINDS: &[(&[&str], &str)] = &[
         (&["read", "view", "list", "ls", "glob", "grep", "search", "find", "cat", "open", "inspect"], "Reads files in this project"),
         (&["write", "edit", "patch", "apply", "create", "mkdir", "insert", "replace", "save", "notebook"], "Changes files in this project"),
-        (&["bash", "shell", "run", "exec", "execute", "terminal", "command", "process", "test"], "Runs a command in this project"),
+        (&["bash", "shell", "pwsh", "run", "exec", "execute", "terminal", "command", "process", "test"], "Runs a command in this project"),
         (&["web", "fetch", "http", "browse", "curl", "download", "url", "request"], "Reaches the network from this machine"),
         (&["task", "agent", "delegate", "subagent", "spawn"], "Starts another agent to do work"),
         (&["delete", "remove", "rm", "unlink", "trash"], "Deletes files in this project"),
@@ -58,6 +58,7 @@ mod tests {
             ("Allow tool: read", "Reads files in this project"),
             ("Allow tool: bash", "Runs a command in this project"),
             ("Allow Bash?", "Runs a command in this project"),
+            ("Allow pwsh?", "Runs a command in this project"),
             ("Allow Edit?", "Changes files in this project"),
             ("Allow WebFetch?", "Reaches the network from this machine"),
             ("Allow Open?", "Reads files in this project"),

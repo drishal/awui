@@ -177,7 +177,7 @@ pub fn tool_category(name: &str) -> ToolCategory {
     if has_delimited(&n, &["write", "create", "new_file", "save"]) { return ToolCategory::Write; }
     if ["grep", "glob", "find", "search", "list", "lsp"].iter().any(|word| n.contains(word)) || has_delimited(&n, &["ls"]) { return ToolCategory::Search; }
     if has_delimited(&n, &["read", "view", "cat", "open"]) { return ToolCategory::Read; }
-    if ["bash", "shell", "exec", "run", "eval", "terminal", "command", "python", "ssh"].iter().any(|word| n.contains(word)) { return ToolCategory::Command; }
+    if ["bash", "shell", "exec", "run", "eval", "terminal", "command", "pwsh", "python", "ssh"].iter().any(|word| n.contains(word)) { return ToolCategory::Command; }
     ToolCategory::Other
 }
 fn is_agent_tool(name: &str) -> bool { matches!(name, "Agent" | "Task" | "task" | "delegate" | "delegate_task" | "spawn_agent" | "subagent") }
@@ -383,6 +383,15 @@ mod tests {
     fn request(message: &str) -> InteractionRequest { InteractionRequest { kind: InteractionKind::Confirm, title: "Allow tool: write".into(), message: Some(message.into()), options: Vec::new() } }
     fn refusal(result: Result<(), ScopeViolationData>) -> ScopeViolationData { result.expect_err("write should be refused") }
     fn repo_move(command: &str) -> bool { judge_settled("bash", &serde_json::json!({"command": command}).to_string(), &guard(&[])).is_err() }
+
+    /// The shell a harness offers on Windows moves the repository just as well as bash does.
+    #[test]
+    fn a_repo_move_through_powershell_is_refused_too() {
+        for tool in ["bash", "pwsh", "powershell"] {
+            assert!(judge_settled(tool, r#"{"command":"git push origin main"}"#, &guard(&[])).is_err(), "{tool}");
+            assert!(judge_settled(tool, r#"{"command":"git status"}"#, &guard(&[])).is_ok(), "{tool}");
+        }
+    }
 
     #[test]
     fn normalizes_scope_and_reserves_each_task_its_own_scratch_dir() {
