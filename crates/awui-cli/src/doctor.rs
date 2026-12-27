@@ -145,6 +145,16 @@ pub struct DoctorInput {
     pub windows: bool,
 }
 
+/// Whether a failed connect means nobody listens there. Windows retries a refused connect for about two
+/// seconds, so a free port times out before it refuses; being able to take the port says the same.
+fn nobody_listens(address: SocketAddr, error: &std::io::Error) -> bool {
+    match error.kind() {
+        std::io::ErrorKind::ConnectionRefused => true,
+        std::io::ErrorKind::TimedOut if cfg!(windows) => std::net::TcpListener::bind(address).is_ok(),
+        _ => false,
+    }
+}
+
 /// A bounded direct probe: a refused loopback connect is a free port; an HTTP answer is classified
 /// by its JSON. Reading the health body here (not through `awui_client::Health`) keeps its pressure view.
 fn probe_port(config: &ServerConfig) -> PortProbe {
@@ -153,12 +163,12 @@ fn probe_port(config: &ServerConfig) -> PortProbe {
         BindHost::Loopback => config.host.as_str(),
     };
     let address = format!("{host}:{}", config.port);
-    let reachable = match address.parse::<std::net::SocketAddr>() {
-        Ok(address) => std::net::TcpStream::connect_timeout(&address, Duration::from_millis(1500)),
+    let socket = match address.parse::<SocketAddr>() {
+        Ok(socket) => socket,
         Err(error) => return PortProbe::Other(error.to_string()),
     };
-    match reachable {
-        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => PortProbe::Free,
+    match std::net::TcpStream::connect_timeout(&socket, Duration::from_millis(1500)) {
+        Err(error) if nobody_listens(socket, &error) => PortProbe::Free,
         Err(error) => PortProbe::Other(error.to_string()),
         Ok(_) => {
             let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -248,7 +258,7 @@ fn top_level_value(file: &Path, key: &str) -> Option<String> {
 fn probe_link_listener(address: SocketAddr) -> Result<Option<SocketAddr>, String> {
     match std::net::TcpStream::connect_timeout(&address, Duration::from_millis(1500)) {
         Ok(_) => Ok(Some(address)),
-        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => Ok(None),
+        Err(error) if nobody_listens(address, &error) => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -568,6 +578,19 @@ mod tests {
             orchestration: Default::default(), roles: Vec::new(), fallbacks: Default::default(),
             hibernate_after_minutes: 10, hibernate_after_minutes_explicit: false, max_live_chats: 4,
         }
+    }
+
+    /// Windows says "timed out" for a port nobody has, where every other system refuses it at once.
+    #[test]
+    fn a_free_port_is_told_from_a_busy_one_however_the_connect_failed() {
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = held.local_addr().unwrap();
+        let timed_out = std::io::Error::from(std::io::ErrorKind::TimedOut);
+        assert!(!nobody_listens(address, &timed_out), "someone holds the port and is slow to answer");
+        drop(held);
+        assert!(nobody_listens(address, &std::io::Error::from(std::io::ErrorKind::ConnectionRefused)));
+        assert_eq!(nobody_listens(address, &timed_out), cfg!(windows));
+        assert_eq!(probe_link_listener(address), Ok(None), "the real connect to a free port, on this system");
     }
 
     fn mcp_entry(kind: McpKind, verdict: Option<McpVerdict>) -> McpEntry {
