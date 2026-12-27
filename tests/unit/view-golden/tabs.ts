@@ -1,32 +1,37 @@
 import type { ChatSnapshot } from "../../../src/shared/protocol.js";
-import * as tabs from "../../../src/web/tabs.js";
+import { vi } from "vitest";
+import type * as Tabs from "../../../src/web/tabs.js";
 import { setPinned } from "../../../src/web/tab-order.js";
 import type { Fn, GoldenModule } from "./types.js";
 // Allocation is a supplied input on native surfaces; use one clock for this differential module.
 Date.now = () => 0;
+// Test files share a worker's modules (vitest.config.ts), and tabs.ts counts the keys it hands out: after tabs.test.ts
+// has run in the same worker the first key here would not be "t00". A copy of its own starts the count again.
+vi.resetModules();
+const tabs = await import("../../../src/web/tabs.js");
 
 const snap = (chatId: string, sessionId: string | null = `fake:${chatId}`, title = chatId) => ({ chatId, sessionId, harnessId: "fake", workspace: { id: "w", path: "/p", name: "p" }, title }) as unknown as ChatSnapshot;
-const draft = (key: string, pinned = false): tabs.Tab => ({ key, chatId: null, sessionId: null, harnessId: "fake", workspacePath: "/p", title: key, ...(pinned ? { pinned } : {}) });
-const chat = (key: string, pinned = false): tabs.Tab => ({ key, chatId: key, sessionId: `fake:${key}`, harnessId: "fake", workspacePath: "/p", title: key, ...(pinned ? { pinned } : {}) });
-const state = (keys: string, active = 0): tabs.TabState => ({ tabs: keys.split(" ").map((key) => chat(key.replace("*", ""), key.endsWith("*"))), active });
-const as = (s: tabs.TabState | null) => { if (!s) throw new Error("missing state"); return s; };
+const draft = (key: string, pinned = false): Tabs.Tab => ({ key, chatId: null, sessionId: null, harnessId: "fake", workspacePath: "/p", title: key, ...(pinned ? { pinned } : {}) });
+const chat = (key: string, pinned = false): Tabs.Tab => ({ key, chatId: key, sessionId: `fake:${key}`, harnessId: "fake", workspacePath: "/p", title: key, ...(pinned ? { pinned } : {}) });
+const state = (keys: string, active = 0): Tabs.TabState => ({ tabs: keys.split(" ").map((key) => chat(key.replace("*", ""), key.endsWith("*"))), active });
+const as = (s: Tabs.TabState | null) => { if (!s) throw new Error("missing state"); return s; };
 const first = tabs.placeChat(tabs.NO_TABS, snap("a"));
 const second = tabs.placeChat(first, snap("b"), { newTab: true });
 const third = tabs.placeChat(second, snap("c"), { newTab: true });
 const rooms = tabs.placeRoomTab(second, { roomId: "r1", title: "One" });
 const pinned = setPinned(state("a b c d", 3), 2, true);
 const unread = tabs.markUnread(second, new Set(["a", "b"]));
-const draftState: tabs.TabState = { tabs: [chat("a"), chat("b"), draft("draft")], active: 1 };
+const draftState: Tabs.TabState = { tabs: [chat("a"), chat("b"), draft("draft")], active: 1 };
 const sessions = [{ liveChatId: "a", status: "running" as const }, { liveChatId: "b", status: "starting" as const }, { liveChatId: "c", status: "compacting" as const }, { liveChatId: "d", status: "stopping" as const }, { status: "running" as const }, { liveChatId: "e", status: "idle" as const }, { liveChatId: "a", status: "running" as const }];
 const stored = { tabs: [chat("a"), { ...chat("b"), pinned: true }, { ...chat("bad"), title: null, unread: true }, null, { harnessId: "fake" }], active: 2 };
 // Browser-only key allocation and storage are normalized at this differential boundary. Native callers inject the clock and counter.
-function stableKeys(state: tabs.TabState): tabs.TabState { return { ...state, tabs: state.tabs.map((tab) => ({ ...tab, key: tab.key === "t00" ? "allocated" : tab.key })) }; }
-const storedTabs = (state: tabs.TabState) => withStorage(() => { const values = new Map<string, string>(); Object.assign(globalThis, { window: { localStorage: { setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) } } }); tabs.saveTabs(state); return JSON.parse(values.get("awui.tabs.v1") ?? "null"); });
+function stableKeys(state: Tabs.TabState): Tabs.TabState { return { ...state, tabs: state.tabs.map((tab) => ({ ...tab, key: tab.key === "t00" ? "allocated" : tab.key })) }; }
+const storedTabs = (state: Tabs.TabState) => withStorage(() => { const values = new Map<string, string>(); Object.assign(globalThis, { window: { localStorage: { setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) } } }); tabs.saveTabs(state); return JSON.parse(values.get("awui.tabs.v1") ?? "null"); });
 const withStorage = (fn: () => unknown) => { const values = new Map<string, string>(); const previous = globalThis.window; Object.assign(globalThis, { window: { localStorage: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) } } }); try { return fn(); } finally { if (previous === undefined) delete (globalThis as { window?: unknown }).window; else globalThis.window = previous; } };
 
 export const golden: GoldenModule = {
   name: "tabs",
-  fns: { noTabs: () => tabs.NO_TABS, draftTab: (...args: Parameters<typeof tabs.draftTab>) => ({ ...tabs.draftTab(...args), key: undefined }), findTab: tabs.findTab, findRoomTab: tabs.findRoomTab, placeTab: (...args: Parameters<typeof tabs.placeTab>) => tabs.placeTab(...args), placeChat: (...args: Parameters<typeof tabs.placeChat>) => tabs.placeChat(...args), syncRoomTitles: tabs.syncRoomTitles, closeTab: tabs.closeTab, syncTab: tabs.syncTab, syncActive: tabs.syncActive, markUnread: (state: tabs.TabState, finished: string[]) => tabs.markUnread(state, new Set(finished)), runningChats: (...args: Parameters<typeof tabs.runningChats>) => [...tabs.runningChats(...args)], placeRoomTab: (state: tabs.TabState, roomId: string, title: string) => tabs.placeRoomTab(state, { roomId, title }), loadTabs: (raw: unknown) => withStorage(() => { const values = new Map([["awui.tabs.v1", JSON.stringify(raw)]]); Object.assign(globalThis, { window: { localStorage: { getItem: (key: string) => values.get(key) ?? null } } }); return tabs.loadTabs(); }), saveTabs: storedTabs } as unknown as Record<string, Fn>,
+  fns: { noTabs: () => tabs.NO_TABS, draftTab: (...args: Parameters<typeof tabs.draftTab>) => ({ ...tabs.draftTab(...args), key: undefined }), findTab: tabs.findTab, findRoomTab: tabs.findRoomTab, placeTab: (...args: Parameters<typeof tabs.placeTab>) => tabs.placeTab(...args), placeChat: (...args: Parameters<typeof tabs.placeChat>) => tabs.placeChat(...args), syncRoomTitles: tabs.syncRoomTitles, closeTab: tabs.closeTab, syncTab: tabs.syncTab, syncActive: tabs.syncActive, markUnread: (state: Tabs.TabState, finished: string[]) => tabs.markUnread(state, new Set(finished)), runningChats: (...args: Parameters<typeof tabs.runningChats>) => [...tabs.runningChats(...args)], placeRoomTab: (state: Tabs.TabState, roomId: string, title: string) => tabs.placeRoomTab(state, { roomId, title }), loadTabs: (raw: unknown) => withStorage(() => { const values = new Map([["awui.tabs.v1", JSON.stringify(raw)]]); Object.assign(globalThis, { window: { localStorage: { getItem: (key: string) => values.get(key) ?? null } } }); return tabs.loadTabs(); }), saveTabs: storedTabs } as unknown as Record<string, Fn>,
   cases: [
     ["noTabs", []],
     ["draftTab", ["pi", "/tmp/project 🐟"]],
