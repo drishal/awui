@@ -1040,6 +1040,20 @@ async fn the_sweep_keeps_young_and_dirty_continuation_trees(){
     assert!(!computers.root.join("b/repo/.awui/worktrees/continue-ho_old").exists());
 }
 
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_change_on_a_linked_computer_arrives_while_connected() {
+    let computers=Box::new(TwoComputers::start("overview-live").await);
+    computers.link().await;
+    let service=computers.a.app_state().computers().unwrap();
+    // The first subscription answers with what is there already; only what follows is live.
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers[0].state==awui_client::ComputerState::Online),Duration::from_secs(5)).await;
+    computers.session("b/allowed","before").await;
+    let mut live=service.remotes.subscribe_overview();
+    let native=computers.session("b/allowed","started while linked").await["sessionId"].as_str().unwrap().to_string();
+    let arrived=async{loop{let event=live.recv().await.unwrap();if event["id"].as_str().is_some_and(|id|id.starts_with('@')&&id.ends_with(&native)){break event;}}};
+    let event=tokio::time::timeout(Duration::from_secs(5),arrived).await.expect("the change never reached the other computer");
+    assert_eq!(event["computer"]["name"],"B","{event}");
+}
 async fn overview_stream(server:&Server)->String {
     let origin=server.local_addr();
     tokio::task::spawn_blocking(move|| {
