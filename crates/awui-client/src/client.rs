@@ -1432,7 +1432,7 @@ fn read_bounded_response(mut response: ureq::http::Response<ureq::Body>, limit: 
     Ok((status, bytes))
 }
 
-/// Both current servers expect http; custom deployments can use https only when ureq carries TLS.
+/// Both current servers speak http; https is for one behind a proxy such as Tailscale's.
 /// Non-local IP literals are not silently altered. This build defaults to loopback/Tailscale http.
 fn valid_base(base: &str) -> Result<String, ClientError> {
     let url = ureq::http::Uri::try_from(base).map_err(|error| ClientError::Transport(format!("invalid server URL: {error}")))?;
@@ -1488,6 +1488,31 @@ mod tests {
         assert!(!format!("{:?}", builder.clone().build()).contains("secret-value"));
         let error = builder.with_header("Cookie", "bad\nsecret-value").build().unwrap_err();
         assert!(!error.to_string().contains("secret-value"));
+    }
+    /// Built alone, this crate must carry TLS itself: a program that takes it from a sibling's features loses it with the sibling.
+    #[test]
+    fn an_https_server_is_greeted_with_tls() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(5)),
+                    Err(error) => panic!("no connection: {error}"),
+                }
+            };
+            socket.set_nonblocking(false).expect("blocking");
+            socket.set_read_timeout(Some(std::time::Duration::from_secs(10))).expect("timeout");
+            let mut first = [0; 1];
+            socket.read_exact(&mut first).expect("a first byte");
+            first[0]
+        });
+        assert!(Client::new(format!("https://{address}")).expect("client").health().is_err(), "nothing real answers");
+        assert_eq!(server.join().expect("server"), 0x16, "a TLS handshake record");
     }
     #[test]
     fn image_reads_server_bytes_and_rejects_non_opaque_ids() {
