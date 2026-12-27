@@ -581,6 +581,8 @@ struct State {
     background_jobs: Vec<awui_view::model::BackgroundJob>,
     /// The record's items as the typed protocol reads them (`fold::Folded::items`), for the ported selectors.
     chat_items: Vec<awui_view::turns::ChatItem>,
+    /// What the last fold kept for a streamed tail item (`fold::FoldCache`).
+    fold_cache: fold::FoldCache,
     /// The open chat's project folder, so recap paths read relative to it as the web's do.
     workspace_path: String,
     /// What the cold-resume hint reads from the open chat (`cold-resume.ts`); the clock is applied when it is drawn.
@@ -755,10 +757,9 @@ struct State {
     autocollapse: bool,
     /// The boot settings read has been kicked off (it lands through the same reply as the dialog's).
     settings_kicked: bool,
-    /// A sidebar width tween in flight (from, to, started ms): the web animates its grid column
-    /// over 0.18 s with the content mounted throughout, so text renders every frame instead of
-    /// the column popping in after a remeasure.
-    sidebar_anim: Option<(f32, f32, u64)>,
+    /// A sidebar open/close tween in flight: the view keeps the full sidebar mounted inside
+    /// Rune's layout-animated frame until the frame reports that animation settled.
+    sidebar_animating: bool,
     find: find_ui::FindState,
     /// The query's exact tool hit, separate from the turn list the count shows.
     find_hit: Option<find_exact::Target>,
@@ -1105,6 +1106,7 @@ impl State {
             jobs: None,
             background_jobs: Vec::new(),
             chat_items: Vec::new(),
+            fold_cache: Default::default(),
             workspace_path: String::new(),
             cold: None,
             continue_at: None,
@@ -1184,7 +1186,7 @@ impl State {
             sidebar_auto_range: None,
             sidebar_width: None,
             done_limit: unified_sidebar::DONE_PAGE,
-            sidebar_anim: None,
+            sidebar_animating: false,
             startup_error: None,
             font_system: false,
             chat_width_px: ui::CHAT_COL,
@@ -3063,7 +3065,7 @@ impl State {
         self.turn_page(&chat_id);
         let from = self.session.as_mut().map_or(0, session::Session::take_changed);
         let Some(session) = &self.session else { return };
-        let kept = fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut *self.source), items: std::mem::take(&mut self.chat_items) };
+        let kept = fold::Kept { turns: std::mem::take(&mut self.turns), source: std::mem::take(&mut *self.source), items: std::mem::take(&mut self.chat_items), cache: std::mem::take(&mut self.fold_cache) };
         let folded = performance::fold(self.overlay, || fold::refold(kept, &session.value, from));
         let queued = queue_ui::rows(&folded.queue);
         self.queue_arrivals = if same_chat {
@@ -3084,6 +3086,7 @@ impl State {
         self.cold = Some(cold_input(&session.value, &folded.items));
         self.continue_at = session.value.get("continueAt").and_then(serde_json::Value::as_f64);
         self.chat_items = folded.items;
+        self.fold_cache = folded.cache;
         self.workspace_path = session.value.get("workspace").and_then(|w| w.get("path")).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
         self.requests = folded.requests;
         self.todos = folded.todos;
@@ -3487,6 +3490,7 @@ impl State {
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
         self.background_jobs = folded.jobs.clone();
         self.chat_items = folded.items;
+        self.fold_cache = folded.cache;
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
@@ -3584,13 +3588,12 @@ impl State {
         ui::choose_sidebar(self, shown, !shown && narrow, tx);
     }
 
-    /// Set the sidebar's shown width, tweening on the web's 180 ms clock when the presented width
-    /// actually changes. A deliberate width change persists when a drag or keyboard action settles;
-    /// the default 292 px is stored as unset, as the web's `commitSidebarWidth` does.
+    /// Set the sidebar's shown width. A deliberate width change persists when a drag or keyboard action
+    /// settles; the default 292 px is stored as unset, as the web's `commitSidebarWidth` does.
     fn set_sidebar_width(&mut self, width: Option<f32>, settle: bool) {
         let stored = width.and_then(|width| awui_view::sidebar_layout::stored_sidebar_width(width as f64)).map(|width| width as f32);
         self.sidebar_width = if settle { stored } else { width };
-        self.sidebar_anim = None;
+        self.sidebar_animating = false;
         if settle { self.prefs.set_number("sidebarWidth", stored.map(f64::from)); }
     }
 
@@ -3806,9 +3809,6 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.scroll_into_view_in(container, key);
     }
     rotation_ui::poll(s, tx);
-    if let Some((_, _, at)) = s.sidebar_anim {
-        if millis_now().saturating_sub(at) >= 180 { s.sidebar_anim = None; } else { tx.wake_after(std::time::Duration::from_millis(16)); }
-    }
     // The server's look settings apply to this window from its draft, loaded once at boot (the
     // dialog's own read reuses the same reply): the font families switch on the text system, the
     // chat column takes its width, and narrow windows fold the sidebar away per the setting.
@@ -7918,7 +7918,7 @@ fn main() {
                 s.sidebar_collapsed = false;
                 s.sidebar_width = None;
                 s.opened_while_narrow = false;
-                s.sidebar_anim = None;
+                s.sidebar_animating = false;
                 s.autocollapse = true;
             }),
             ("layout-work", |s| {
