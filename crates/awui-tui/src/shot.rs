@@ -78,7 +78,8 @@ pub fn app(scene: Scene, light: bool) -> Result<App, String> {
     }
     // Fixture commands cannot contact a server; suppress their offline notice.
     app.notice.clear();
-    app.rows = crate::sidebar::rows(&app);
+    let rows = crate::sidebar::rows(&app);
+    app.set_rows(rows);
     app.selected = crate::sidebar_nav::selected(&app.rows, Some("fake:recorded"));
     app.remember_selection();
     Ok(app)

@@ -66,6 +66,13 @@ pub struct TranscriptCache {
     lines: Rc<Vec<Visible>>,
 }
 
+/// The sidebar's earliest next age-label boundary, so each frame between boundaries needs no scan.
+#[derive(Default)]
+struct SidebarAgeDeadline {
+    computed_at_ms: Option<i64>,
+    deadline_ms: Option<i64>,
+}
+
 pub struct App {
     pub tabs: awui_view::tabs::TabState,
     pub live: std::collections::HashMap<String, TabLive>,
@@ -92,6 +99,10 @@ pub struct App {
     pub workspace_id: Option<String>,
     pub overview: SessionsOverview,
     pub rows: Vec<SidebarRow>,
+    /// The cached sidebar line model and parsed age timestamps, rebuilt with `rows`.
+    sidebar_lines: Vec<crate::sidebar::Line>,
+    sidebar_times: Vec<Option<i64>>,
+    sidebar_age_refresh: RefCell<SidebarAgeDeadline>,
     pub selected: usize,
     pub selected_session: Option<String>,
     pub sidebar_scroll: u16,
@@ -200,9 +211,56 @@ impl App {
 
     pub fn new(base: String, client: Client, overview: SessionsOverview, theme: Theme, notice: String) -> App {
         let rows = crate::sidebar_nav::rows(&overview, &awui_view::session_groups::GroupOptions { current_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), harness_id: overview.sessions.first().map(|session| session.harness_id.clone()), ..Default::default() }, &HashSet::new());
+        let sidebar_lines = crate::sidebar::line_model(&rows);
+        let sidebar_times = crate::sidebar::parsed_times(&rows);
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
         let chat_width = None;
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: false, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), git_rx: None, rows_rx: None, declined: Default::default() }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, sidebar_lines, sidebar_times, sidebar_age_refresh: RefCell::new(SidebarAgeDeadline::default()), selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: false, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), git_rx: None, rows_rx: None, declined: Default::default() }
+    }
+
+    /// Replace the sidebar rows and keep the line model, parsed age times and deadline in step.
+    pub fn set_rows(&mut self, rows: Vec<SidebarRow>) {
+        self.sidebar_lines = crate::sidebar::line_model(&rows);
+        self.sidebar_times = crate::sidebar::parsed_times(&rows);
+        self.sidebar_age_refresh = RefCell::new(SidebarAgeDeadline::default());
+        self.rows = rows;
+    }
+
+    pub(crate) fn sidebar_lines(&self) -> &[crate::sidebar::Line] { &self.sidebar_lines }
+
+    pub(crate) fn sidebar_time(&self, row: usize) -> Option<i64> { self.sidebar_times.get(row).copied().flatten() }
+
+    /// The wait until a sidebar age label next changes, cached until the clock reaches that boundary.
+    fn sidebar_age_wait(&self, wall_ms: i64) -> Option<Duration> {
+        let mut cache = self.sidebar_age_refresh.borrow_mut();
+        if let Some(computed_at) = cache.computed_at_ms {
+            if let Some(deadline) = cache.deadline_ms {
+                if wall_ms >= computed_at && wall_ms < deadline {
+                    return Some(Duration::from_millis((deadline - wall_ms) as u64));
+                }
+            } else {
+                return None;
+            }
+        }
+        let mut wait: Option<i64> = None;
+        for at in self.sidebar_times.iter().filter_map(|at| *at).filter(|at| *at > 0) {
+            let delta = wall_ms.saturating_sub(at);
+            let rem = if delta < 60_000 { 60_000 - delta } else if delta < 3_600_000 { 60_000 - delta % 60_000 } else if delta < 86_400_000 { 3_600_000 - delta % 3_600_000 } else { 86_400_000 - delta % 86_400_000 };
+            let rem = rem.max(1);
+            wait = Some(wait.map_or(rem, |cur| cur.min(rem)));
+        }
+        match wait {
+            Some(rem) => {
+                cache.computed_at_ms = Some(wall_ms);
+                cache.deadline_ms = Some(wall_ms.saturating_add(rem));
+                Some(Duration::from_millis(rem as u64))
+            }
+            None => {
+                cache.computed_at_ms = Some(wall_ms);
+                cache.deadline_ms = None;
+                None
+            }
+        }
     }
 
     pub fn open_work_pane(&mut self, kind: WorkPaneKind) {
@@ -295,7 +353,8 @@ impl App {
                 Ok(Ok(overview)) => {
                     self.rows_rx = None;
                     self.overview = overview;
-                    self.rows = crate::sidebar::rows(self);
+                    let rows = crate::sidebar::rows(self);
+                    self.set_rows(rows);
                     self.selected = crate::sidebar_nav::selected(&self.rows, self.selected_session.as_deref());
                     self.remember_selection();
                     self.dirty = true;
@@ -429,13 +488,7 @@ impl App {
         }
         // The sidebar's age words change at the next minute, hour or day boundary.
         if self.sidebar_visible {
-            for row in &self.rows {
-                let SidebarRow::Session { s, .. } = row else { continue };
-                let Some(at) = s.updated_at.as_deref().map(crate::sidebar_nav::parse_iso).filter(|at| *at > 0) else { continue };
-                let delta = wall_ms.saturating_sub(at);
-                let rem = if delta < 60_000 { 60_000 - delta } else if delta < 3_600_000 { 60_000 - delta % 60_000 } else if delta < 86_400_000 { 3_600_000 - delta % 3_600_000 } else { 86_400_000 - delta % 86_400_000 };
-                consider(Duration::from_millis(rem.max(1) as u64));
-            }
+            if let Some(wait) = self.sidebar_age_wait(wall_ms) { consider(wait); }
         }
         next
     }
@@ -683,7 +736,7 @@ impl App {
             Action::Character(character) => self.composer.insert(character),
             Action::Backspace => self.composer.backspace(),
             Action::Delete => self.composer.delete(),
-            Action::Left => { if self.focus == Focus::Processes { self.action(Action::FocusTurns, 0); } else if self.focus == Focus::Sessions { self.sidebar_parent(); self.sidebar_folds = crate::sidebar_nav::fold(&self.rows, self.selected, &self.sidebar_folds, self.workspace_id.as_deref()); self.rows = crate::sidebar::rows(self); self.remember_selection(); } else { self.composer.left(); } },
+            Action::Left => { if self.focus == Focus::Processes { self.action(Action::FocusTurns, 0); } else if self.focus == Focus::Sessions { self.sidebar_parent(); self.sidebar_folds = crate::sidebar_nav::fold(&self.rows, self.selected, &self.sidebar_folds, self.workspace_id.as_deref()); let rows = crate::sidebar::rows(self); self.set_rows(rows); self.remember_selection(); } else { self.composer.left(); } },
             Action::Right => { if self.focus == Focus::Sessions { self.sidebar_parent(); } else { self.composer.right(); } },
             Action::Home => { if self.focus == Focus::Sessions { self.selected = 0; self.remember_selection(); self.process_scroll(); } else { self.follow = false; self.scroll = 0; } },
             Action::Paste(text) => self.composer.paste(&text),
@@ -877,7 +930,8 @@ impl App {
         let Some(row) = self.rows.get(self.selected).cloned() else { return };
         let selected_key = awui_view::sidebar_nav::sidebar_key(Some(&row), self.selected, &self.rows);
         self.sidebar_folds = awui_view::sidebar_nav::sidebar_folded(&self.sidebar_folds, &row, self.workspace_id.as_deref());
-        self.rows = crate::sidebar::rows(self);
+        let rows = crate::sidebar::rows(self);
+        self.set_rows(rows);
         self.selected_session = selected_key;
         self.selected = crate::sidebar_nav::selected(&self.rows, self.selected_session.as_deref());
         self.remember_selection();
@@ -1324,11 +1378,12 @@ mod tests {
 
         // Another session at work is a still mark in the sidebar.
         app.overview = serde_json::from_value(serde_json::json!({"workspaces":[{"id":"p","path":"/p","name":"P"}],"sessions":[{"id":"s","harnessId":"fake","title":"Busy","workspaceId":"p","status":"running"}]})).unwrap();
-        app.rows = crate::sidebar::rows(&app);
+        let rows = crate::sidebar::rows(&app);
+        app.set_rows(rows);
         assert_eq!(app.needs_frame_at(now, wall + 50), None, "the sidebar never animates");
 
         // The dictation clock ticks once a second while recording.
-        app.rows.clear();
+        app.set_rows(Vec::new());
         app.voice.active = Some(crate::voice::Active { phase: awui_view::voice::DictationPhase::Recording, started_at: Instant::now() - Duration::from_millis(250), recorder: None, receiver: None, chat_id: "recorded".into() });
         let wait = app.needs_frame_at(now, wall).expect("dictation clock");
         assert!(wait <= Duration::from_millis(1000) && wait > Duration::from_millis(700), "the next whole second: {wait:?}");
@@ -1354,7 +1409,8 @@ mod tests {
         let mut aged = idle_app();
         aged.workspace_id = Some("p".into());
         aged.overview = serde_json::from_value(serde_json::json!({"workspaces":[{"id":"p","path":"/p","name":"P"}],"sessions":[{"id":"s","harnessId":"fake","title":"Old","workspaceId":"p","status":"idle","updatedAt":"2026-12-05T00:00:00Z"}]})).unwrap();
-        aged.rows = crate::sidebar::rows(&aged);
+        let rows = crate::sidebar::rows(&aged);
+        aged.set_rows(rows);
         assert!(aged.rows.iter().any(|row| matches!(row, SidebarRow::Session { .. })), "the aged row is listed: {:?}", aged.rows);
         let at = crate::sidebar_nav::parse_iso("2026-12-05T00:00:00Z");
         assert_eq!(aged.needs_frame_at(now, at + 30_000), Some(Duration::from_millis(30_000)), "the age label reaches 1m");
@@ -1362,6 +1418,51 @@ mod tests {
         // A background job still running keeps its elapsed row moving.
         let job = App::recorded_snapshot(serde_json::json!({"status":"idle","items":[{"kind":"user","id":"u","text":"go","at":1},{"kind":"tool","id":"t","name":"bash","category":"command","status":"done","args":"{}","jobs":[{"id":"j","kind":"shell","status":"running","label":"cargo test","startedAt":1}]}]}));
         assert!(job.needs_frame_at(now, wall).is_some(), "a running background job row moves");
+    }
+
+    #[test]
+    fn sidebar_age_deadline_is_cached_and_rolls_over_at_each_boundary() {
+        let mut app = idle_app();
+        app.workspace_id = Some("p".into());
+        app.overview = serde_json::from_value(serde_json::json!({
+            "workspaces":[{"id":"p","path":"/p","name":"P"}],
+            "sessions":[
+                {"id":"a","harnessId":"fake","title":"A","workspaceId":"p","updatedAt":"2026-12-05T00:00:00Z"},
+                {"id":"b","harnessId":"fake","title":"B","workspaceId":"p","updatedAt":"2026-12-05T00:00:30Z"}
+            ]
+        })).unwrap();
+        let rows = crate::sidebar::rows(&app);
+        app.set_rows(rows);
+        let now = Instant::now();
+        let at = crate::sidebar_nav::parse_iso("2026-12-05T00:00:00Z");
+        // Both rows: a crosses at +60s and b at +90s, so the earliest boundary is 50s away.
+        assert_eq!(app.needs_frame_at(now, at + 10_000), Some(Duration::from_millis(50_000)));
+        assert_eq!(app.needs_frame_at(now, at + 59_999), Some(Duration::from_millis(1)));
+        // At the boundary the deadline rolls to the next row's minute, not the one reached.
+        assert_eq!(app.needs_frame_at(now, at + 60_000), Some(Duration::from_millis(30_000)));
+        assert_eq!(app.needs_frame_at(now, at + 89_999), Some(Duration::from_millis(1)));
+        assert_eq!(app.needs_frame_at(now, at + 90_000), Some(Duration::from_millis(30_000)));
+        assert_eq!(app.needs_frame_at(now, at + 120_000), Some(Duration::from_millis(30_000)));
+        // Hiding the sidebar removes its wake, and a rows change drops the cached parsed times.
+        app.sidebar_visible = false;
+        assert_eq!(app.needs_frame_at(now, at + 60_000), None);
+        app.sidebar_visible = true;
+        app.set_rows(Vec::new());
+        assert_eq!(app.needs_frame_at(now, at + 60_000), None);
+
+        // Hour and day boundaries recompute the same way.
+        let mut hour = idle_app();
+        hour.workspace_id = Some("p".into());
+        hour.overview = serde_json::from_value(serde_json::json!({
+            "workspaces":[{"id":"p","path":"/p","name":"P"}],
+            "sessions":[{"id":"h","harnessId":"fake","title":"H","workspaceId":"p","updatedAt":"2026-12-05T00:00:00Z"}]
+        })).unwrap();
+        let rows = crate::sidebar::rows(&hour);
+        hour.set_rows(rows);
+        assert_eq!(hour.needs_frame_at(now, at + 3_599_000), Some(Duration::from_millis(1_000)));
+        assert_eq!(hour.needs_frame_at(now, at + 3_600_000), Some(Duration::from_millis(3_600_000)));
+        assert_eq!(hour.needs_frame_at(now, at + 86_399_000), Some(Duration::from_millis(1_000)));
+        assert_eq!(hour.needs_frame_at(now, at + 86_400_000), Some(Duration::from_millis(86_400_000)));
     }
 
     #[test]
