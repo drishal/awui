@@ -154,6 +154,22 @@ pub struct LaunchSetting {
 }
 
 
+/// Names where a launch points, so an answer saved for one is never served for another: its command, its arguments,
+/// the names of its variables, and the folders its account and sessions live in. A variable that is no folder may hold
+/// a credential, so its value takes no part. `inherited` reads what the child gets when the launch sets nothing.
+pub fn launch_identity(command: &str, args: &[String], env: &[(String, String)], inherited: impl Fn(&str) -> Option<String>) -> String {
+    use sha2::{Digest as _, Sha256};
+    const FOLDERS: [&str; 10] = ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR", "OMP_AGENT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "DSH_HOME"];
+    let mut folders: Vec<(String, String)> = FOLDERS.iter().filter(|name| !env.iter().any(|(own, value)| own == *name && !value.is_empty()))
+        .filter_map(|name| Some((name.to_string(), inherited(name).filter(|value| !value.is_empty())?))).collect();
+    folders.extend(env.iter().filter(|(name, value)| !value.is_empty() && (name == "HOME" || name.ends_with("_HOME") || name.ends_with("_DIR"))).cloned());
+    folders.sort();
+    let mut names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
+    names.sort_unstable();
+    let said = serde_json::json!([command, args, names, folders]).to_string();
+    Sha256::digest(said.as_bytes()).iter().take(8).map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// A valid environment name, and not one of the per-chat tool credentials awui owns.
 pub fn valid_harness_env_name(name: &str) -> Result<(), &'static str> {
     let mut bytes = name.bytes();
@@ -1999,5 +2015,16 @@ mod tests {
             check_user_config(&doc, &file()).unwrap_err().0,
             "/tmp/config.yml: allowed_hosts: Expected array"
         );
+    }
+
+    #[test]
+    fn a_launch_is_named_by_its_folders_and_never_by_a_secret() {
+        let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect::<Vec<_>>();
+        let of = |pairs: &[(&str, &str)]| launch_identity("codex", &[], &env(pairs), |name| (name == "HOME").then(|| "/home/me".to_string()));
+        assert_ne!(of(&[]), of(&[("CODEX_HOME", "/work")]), "another account's folder is another store");
+        assert_ne!(of(&[("CODEX_HOME", "/home")]), of(&[("CODEX_HOME", "/work")]));
+        assert_eq!(of(&[("OPENAI_API_KEY", "one")]), of(&[("OPENAI_API_KEY", "two")]), "a credential's value takes no part");
+        assert_ne!(of(&[]), launch_identity("codex", &["-c".into()], &[], |name| (name == "HOME").then(|| "/home/me".to_string())));
+        assert_ne!(of(&[]), launch_identity("codex", &[], &[], |_| None), "the inherited home counts");
     }
 }

@@ -4498,7 +4498,12 @@ impl Chats {
     /// Announce a room on the overview stream. A sidebar learns about a new room from this
     /// row, not from a refetch: without it the room exists and never appears.
     pub fn announce_room(&self, room: serde_json::Value) {
-        self.overview.emit_room(room);
+        self.overview.publish(json!({ "type": "room", "room": room }));
+    }
+
+    /// Ask every sidebar to read the session list again: a harness's own list changed behind the rows it was given.
+    pub fn announce_listing(&self) {
+        self.overview.publish(json!({ "type": "snapshot" }));
     }
 
     pub fn get(&self, chat_id: &str) -> Option<Arc<Chat>> {
@@ -4599,14 +4604,14 @@ impl OverviewSink {
         self.changed();
     }
 
-    /// One room row on the overview stream: metadata a sidebar lists.
-    fn emit_room(&self, room: Value) {
+    /// One event on the overview stream that names no chat (a room's row, a list to read again).
+    fn publish(&self, event: Value) {
         let frame = {
             let Ok(mut next) = self.next.lock() else {
                 return;
             };
             *next += 1;
-            let frame = Frame::new(*next, json!({ "type": "room", "room": room }));
+            let frame = Frame::new(*next, event);
             if let Ok(mut log) = self.log.lock() {
                 log.push(frame.clone());
                 while log.len() > OVERVIEW_LOG {

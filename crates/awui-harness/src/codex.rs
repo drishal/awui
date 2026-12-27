@@ -869,52 +869,15 @@ impl ProbeContext {
     }
 }
 
-/// The persisted-listing half of the adapter plus the probe context a background refresh needs.
-#[derive(Clone)]
-struct CodexLister {
-    probe: ProbeContext,
-    listing: Arc<Mutex<Option<(std::time::Instant, Vec<SessionRow>)>>>,
-    state_dir: Arc<Mutex<Option<PathBuf>>>,
-}
-impl CodexLister {
-    fn listing_file(&self) -> Option<PathBuf> { crate::listing_cache::listing_file(&self.state_dir, "codex") }
-    async fn persist_listing(&self, rows: &[SessionRow]) {
-        let file = self.listing_file();
-        crate::listing_cache::persist_listing(file.as_deref(), rows).await;
-    }
-    /// Every row Codex lists, unfiltered by workspace so one refresh serves any root.
-    fn fetch_rows(&self) -> Option<Vec<SessionRow>> {
-        let listed = self.probe.probe_call("thread/list", json!({ "limit": crate::listing_cache::LISTING_ROWS, "sortKey": "updated_at" })).ok()?;
-        Some(listed.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|thread| {
-            let native_id = string_field(thread.get("id")); if native_id.is_empty() { return None; }
-            let cwd = thread.get("cwd").and_then(Value::as_str).map(str::to_string).or_else(|| thread.get("environments").and_then(Value::as_array).into_iter().flatten().find_map(|environment| environment.get("cwd").and_then(Value::as_str).map(str::to_string)))?;
-            let title = one_line(thread.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).or_else(|| thread.get("preview").and_then(Value::as_str)).unwrap_or("Untitled"));
-            Some(SessionRow { native_id, title, cwd: Some(cwd), updated_at: thread_date(thread) })
-        }).collect())
-    }
-    async fn relist(&self) -> Vec<SessionRow> {
-        let at = std::time::Instant::now();
-        let lister = self.clone();
-        let fetched = tokio::task::spawn_blocking(move || lister.fetch_rows()).await.ok().flatten();
-        match fetched {
-            Some(rows) => {
-                if let Ok(mut cached) = self.listing.lock() { *cached = Some((at, rows.clone())); }
-                self.persist_listing(&rows).await;
-                rows
-            }
-            None => {
-                // A failed ask keeps the rows a person can still open, and the fresh stamp backs the next ask off.
-                let mut kept = Vec::new();
-                if let Ok(mut cached) = self.listing.lock() {
-                    match cached.as_mut() {
-                        Some((stamp, rows)) => { *stamp = at; kept = rows.clone(); }
-                        None => { *cached = Some((at, Vec::new())); }
-                    }
-                }
-                kept
-            }
-        }
-    }
+/// Every row Codex lists, unfiltered by workspace so one ask serves any root.
+fn fetch_rows(probe: &ProbeContext) -> Option<crate::listing_cache::Listed> {
+    let listed = probe.probe_call("thread/list", json!({ "limit": crate::listing_cache::LISTING_ROWS, "sortKey": "updated_at" })).ok()?;
+    Some(crate::listing_cache::Listed::whole(listed.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|thread| {
+        let native_id = string_field(thread.get("id")); if native_id.is_empty() { return None; }
+        let cwd = thread.get("cwd").and_then(Value::as_str).map(str::to_string).or_else(|| thread.get("environments").and_then(Value::as_array).into_iter().flatten().find_map(|environment| environment.get("cwd").and_then(Value::as_str).map(str::to_string)))?;
+        let title = one_line(thread.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).or_else(|| thread.get("preview").and_then(Value::as_str)).unwrap_or("Untitled"));
+        Some(SessionRow { native_id, title, cwd: Some(cwd), updated_at: thread_date(thread) })
+    }).collect()))
 }
 fn codex_window_label(minutes: i64) -> String {
     if minutes <= 0 { return "limit".to_string() }
@@ -964,17 +927,14 @@ pub struct CodexAdapter {
     catalog_miss: Mutex<Option<i64>>,
     /// Why the managed daemon's last handshake failed, so a status says what did not answer.
     probe_error: Arc<Mutex<Option<String>>>,
-    listing: Arc<Mutex<Option<(std::time::Instant, Vec<SessionRow>)>>>,
-    relisting: Arc<std::sync::atomic::AtomicBool>,
-    restored: Arc<std::sync::atomic::AtomicBool>,
-    state_dir: Arc<Mutex<Option<PathBuf>>>,
+    listing: crate::listing_cache::Listing,
 }
 impl Default for CodexAdapter { fn default() -> Self { Self::new() } }
 impl CodexAdapter {
     pub fn new() -> Self {
         let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
         let program = std::env::var("CODEX_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "codex".to_string());
-        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program, args: vec!["app-server".to_string()], env: Default::default(), home, probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default(), catalog_miss: Default::default(), probe_error: Default::default(), listing: Default::default(), relisting: Default::default(), restored: Default::default(), state_dir: Default::default() }
+        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program, args: vec!["app-server".to_string()], env: Default::default(), home, probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default(), catalog_miss: Default::default(), probe_error: Default::default(), listing: Default::default() }
     }
     pub fn with_launch(launch: Option<&awui_core::user_config::LaunchSetting>) -> Self {
         let mut adapter = Self::new();
@@ -990,18 +950,6 @@ impl CodexAdapter {
         ProbeContext { program: self.program.clone(), args: self.args.clone(), env: self.env.clone(), home: self.home.clone(), probe: Arc::clone(&self.probe), probe_idle: self.probe_idle, probe_error: Arc::clone(&self.probe_error) }
     }
     fn probe_call(&self, method: &str, params: Value) -> Result<Value, String> { self.probe_context().probe_call(method, params) }
-    fn lister(&self) -> CodexLister {
-        CodexLister { probe: self.probe_context(), listing: Arc::clone(&self.listing), state_dir: Arc::clone(&self.state_dir) }
-    }
-    fn listing_file(&self) -> Option<PathBuf> { crate::listing_cache::listing_file(&self.state_dir, "codex") }
-    fn start_refresh(&self, handle: &tokio::runtime::Handle) {
-        let Some(guard) = crate::listing_cache::RefreshGuard::acquire(&self.relisting) else { return };
-        let lister = self.lister();
-        handle.spawn(async move {
-            let _guard = guard;
-            lister.relist().await;
-        });
-    }
     fn recent_rows(rows: Vec<SessionRow>, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
         rows.into_iter().filter(|row| roots.is_empty() || row.cwd.as_deref().is_some_and(|cwd| roots.iter().any(|root| Path::new(cwd).starts_with(root)))).take(limit).collect()
     }
@@ -1233,9 +1181,9 @@ impl Drop for CodexAdapter { fn drop(&mut self) { if let Ok(probe) = self.probe.
 impl Adapter for CodexAdapter {
     fn supports_idle_resume(&self) -> bool { true }
     fn bind_state_dir(&self, dir: &Path) {
-        if let Ok(mut slot) = self.state_dir.lock() { *slot = Some(dir.to_path_buf()); }
-        self.restored.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.listing.bind_file(dir.join("codex").join(crate::listing_cache::listing_name(&self.program, &self.args, &self.env)));
     }
+    fn bind_listing_changed(&self, hook: crate::listing_cache::ListingChanged) { self.listing.bind_changed(hook); }
     fn id(&self) -> &str { &self.id }
     fn display_name(&self) -> &str { &self.display_name }
     fn status(&self) -> crate::types::HarnessStatus {
@@ -1309,42 +1257,25 @@ impl Adapter for CodexAdapter {
         Capabilities { supports_steer: true, supports_follow_up: true, supports_thinking_level: true, supports_compact: true, supports_extensions: false, supports_interactive_requests: true, supports_rename: true, supports_model_selection: true, supports_fork: true, supports_branches: false, supports_read_only_open: true, read_only_harness: false, supports_account_selection: false, supports_handoff: false, supports_rewind: false, supports_html_render, supports_queue_edit: true, read_only_steering: true, supports_permission_mode: true, supports_thinking_default: false, supports_agent_selection: false, supports_resume_command: true, supports_project_folders: true, web_only: false, jobs_survive_restart: false }
     }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
-        let mut restored = false;
-        let kept = {
-            let mut cached = match self.listing.lock() { Ok(cached) => cached, Err(_) => return Vec::new() };
-            if cached.is_none() && !self.restored.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                if let Some(rows) = crate::listing_cache::restore_listing(self.listing_file().as_deref()) {
-                    *cached = Some((std::time::Instant::now(), rows));
-                    restored = true;
-                }
-            }
-            cached.clone()
+        let at = std::time::Instant::now();
+        let probe = self.probe_context();
+        let listed = match tokio::runtime::Handle::try_current() {
+            Ok(_) => fetch_rows(&probe),
+            // The app-server's connection needs a runtime even for a caller that has none.
+            Err(_) => tokio::runtime::Builder::new_current_thread().enable_all().build().ok()
+                .and_then(|runtime| runtime.block_on(async { tokio::task::spawn_blocking(move || fetch_rows(&probe)).await.ok().flatten() })),
         };
-        match kept {
-            Some((at, rows)) => {
-                let age = if rows.is_empty() { crate::listing_cache::EMPTY_TTL } else { crate::listing_cache::NON_EMPTY_TTL };
-                // A missing or empty cache is not paid for on the request path; kept rows go out now and one ask lands behind them.
-                if (restored || at.elapsed() >= age) && let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    self.start_refresh(&handle);
-                }
-                Self::recent_rows(rows, roots, limit)
-            }
-            None => match tokio::runtime::Handle::try_current() {
-                Ok(handle) => {
-                    self.start_refresh(&handle);
-                    Vec::new()
-                }
-                // No runtime to schedule a background ask: keep the old synchronous call.
-                Err(_) => {
-                    let lister = self.lister();
-                    let rows = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                        Ok(runtime) => runtime.block_on(lister.relist()),
-                        Err(_) => Vec::new(),
-                    };
-                    Self::recent_rows(rows, roots, limit)
-                }
-            },
+        Self::recent_rows(self.listing.settle(at, listed), roots, limit)
+    }
+    fn sidebar_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
+        // No runtime to put an ask behind the answer: the plain one.
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return self.recent_sessions(roots, limit) };
+        let (rows, due) = self.listing.provisional();
+        if due {
+            let probe = self.probe_context();
+            self.listing.refresh_behind(&handle, async move { tokio::task::spawn_blocking(move || fetch_rows(&probe)).await.ok().flatten() });
         }
+        Self::recent_rows(rows, roots, limit)
     }
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
         self.transcript_shared(cwd, native_id).map(|items| (*items).clone()).unwrap_or_default()
@@ -1438,7 +1369,7 @@ impl CodexAdapter {
     pub(crate) fn fixture(home: &Path, state: &Path) -> Self {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-codex.mjs");
         let codex_home = home.join(".codex");
-        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program: "node".to_string(), args: vec![fixture.to_string_lossy().to_string(), "app-server".to_string()], env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_STATE".to_string(), state.to_string_lossy().to_string())]), home: home.to_path_buf(), probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default(), catalog_miss: Default::default(), probe_error: Default::default(), listing: Default::default(), relisting: Default::default(), restored: Default::default(), state_dir: Default::default() }
+        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program: "node".to_string(), args: vec![fixture.to_string_lossy().to_string(), "app-server".to_string()], env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_STATE".to_string(), state.to_string_lossy().to_string())]), home: home.to_path_buf(), probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default(), catalog_miss: Default::default(), probe_error: Default::default(), listing: Default::default() }
     }
 }
 
@@ -1651,11 +1582,7 @@ mod tests {
         let fork = adapter.fork_session(&fixture.project(), &native, 2).expect("native RPC fork, never a file copy");
         assert_ne!(fork, native);
         assert!(fixture.record("calls").into_iter().any(|call| call["method"] == "thread/fork" && call["params"]["lastTurnId"].is_string()));
-        let end = std::time::Instant::now() + Duration::from_secs(10);
-        while adapter.recent_sessions(&[fixture.project()], 10).len() != 2 {
-            assert!(std::time::Instant::now() < end, "the session listing never landed");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert_eq!(adapter.recent_sessions(&[fixture.project()], 10).len(), 2, "a reader that decides by the list gets Codex's own");
         assert_eq!(adapter.resume_command(&fixture.project(), &native), Some(vec!["codex".to_string(), "resume".to_string(), native.clone()]));
         assert_eq!(adapter.resume_command(&fixture.project(), "../../etc/passwd"), None);
         chat.dispose();
@@ -2194,21 +2121,17 @@ setTimeout(() => process.exit(0), 30000);
         adapter.program = slow_codex(&scratch.path).to_string_lossy().into_owned();
         adapter.args = vec!["app-server".to_string()];
         let began = std::time::Instant::now();
-        let rows = adapter.recent_sessions(std::slice::from_ref(&project), 10);
+        let rows = adapter.sidebar_sessions(std::slice::from_ref(&project), 10);
         assert!(rows.is_empty(), "a cold listing must not wait for the app-server: {rows:?}");
         assert!(began.elapsed() < Duration::from_millis(500), "cold listing took {:?}", began.elapsed());
         let end = std::time::Instant::now() + Duration::from_secs(20);
         loop {
-            let rows = adapter.recent_sessions(std::slice::from_ref(&project), 10);
+            let rows = adapter.sidebar_sessions(std::slice::from_ref(&project), 10);
             if rows.iter().any(|row| row.native_id == "thread-saved") { break; }
             assert!(std::time::Instant::now() < end, "the background listing never landed");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        let end = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.relisting.load(std::sync::atomic::Ordering::SeqCst) {
-            assert!(std::time::Instant::now() < end, "the background listing never finished");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        adapter.listing.refreshed().await;
     }
 
     /// A cold listing without a Tokio runtime keeps the old synchronous answer instead of panicking.
@@ -2220,7 +2143,7 @@ setTimeout(() => process.exit(0), 30000);
         let state = scratch.path.join("state.json");
         seed_thread(&scratch.path, &project, "thread-saved", "Saved");
         let adapter = CodexAdapter::fixture(&scratch.path, &state);
-        let rows = adapter.recent_sessions(std::slice::from_ref(&project), 10);
+        let rows = adapter.sidebar_sessions(std::slice::from_ref(&project), 10);
         assert!(rows.iter().any(|row| row.native_id == "thread-saved"), "rows were {rows:?}");
     }
 
@@ -2233,25 +2156,21 @@ setTimeout(() => process.exit(0), 30000);
         let state = scratch.path.join("state.json");
         let state_dir = scratch.path.join("state-dir");
         seed_thread(&scratch.path, &project, "thread-saved", "Saved");
-        let first = CodexAdapter::fixture(&scratch.path, &state);
-        first.bind_state_dir(&state_dir);
-        let listed = first.lister().relist().await;
+        let program = slow_codex(&scratch.path);
+        let launched = || { let mut adapter = CodexAdapter::fixture(&scratch.path, &state); adapter.program = program.to_string_lossy().into_owned(); adapter.args = vec!["app-server".to_string()]; adapter.bind_state_dir(&state_dir); adapter };
+        let first = launched();
+        let listed = first.recent_sessions(std::slice::from_ref(&project), 10);
         assert!(listed.iter().any(|row| row.native_id == "thread-saved"), "listed {listed:?}");
-        assert!(state_dir.join("codex").join("sessions.json").is_file(), "the listing was not saved");
+        assert!(first.listing.saved_file().is_file(), "the listing was not saved");
         drop(first);
-        let mut restarted = CodexAdapter::fixture(&scratch.path, &state);
-        restarted.program = scratch.path.join("no-such-codex").to_string_lossy().into_owned();
-        restarted.args.clear();
-        restarted.bind_state_dir(&state_dir);
-        let served = restarted.recent_sessions(std::slice::from_ref(&project), 10);
+        // The same launch, now failing: only the saved rows can answer.
+        std::fs::write(&program, "#!/bin/sh\nexit 1\n").unwrap();
+        let restarted = launched();
+        let served = restarted.sidebar_sessions(std::slice::from_ref(&project), 10);
         let ids: Vec<&str> = served.iter().map(|row| row.native_id.as_str()).collect();
         assert_eq!(ids, ["thread-saved"], "a restart serves the saved rows: {served:?}");
-        let end = std::time::Instant::now() + Duration::from_secs(10);
-        while restarted.relisting.load(std::sync::atomic::Ordering::SeqCst) {
-            assert!(std::time::Instant::now() < end, "the failed refresh never finished");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(restarted.recent_sessions(std::slice::from_ref(&project), 10), served);
+        restarted.listing.refreshed().await;
+        assert_eq!(restarted.sidebar_sessions(std::slice::from_ref(&project), 10), served);
     }
 
     /// A failed refresh keeps the rows a person can still open instead of wiping them.
@@ -2263,12 +2182,9 @@ setTimeout(() => process.exit(0), 30000);
         adapter.args.clear();
         let old = SessionRow { native_id: "old".into(), title: "Old".into(), cwd: None, updated_at: None };
         let long_ago = std::time::Instant::now().checked_sub(Duration::from_secs(300)).unwrap();
-        *adapter.listing.lock().unwrap() = Some((long_ago, vec![old.clone()]));
-        let rows = adapter.lister().relist().await;
-        assert_eq!(rows, vec![old.clone()]);
-        let cached = adapter.listing.lock().unwrap().clone().unwrap();
-        assert_eq!(cached.1, vec![old]);
-        assert!(cached.0.elapsed() < Duration::from_secs(1), "a failed ask must back the next one off");
+        adapter.listing.keep(vec![old.clone()], Some(long_ago));
+        assert_eq!(adapter.recent_sessions(&[], 10), vec![old]);
+        assert!(adapter.listing.asked().unwrap().elapsed() < Duration::from_secs(1), "a failed ask must back the next one off");
     }
 
     /// A saved listing past the byte bound is ignored whole, never read into memory.
@@ -2276,20 +2192,58 @@ setTimeout(() => process.exit(0), 30000);
     async fn an_oversized_saved_listing_is_ignored_whole() {
         let scratch = crate::testing::Scratch::new("codex-big-cache");
         let state_dir = scratch.path.join("state-dir");
-        let file = state_dir.join("codex").join("sessions.json");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::File::create(&file).unwrap().set_len(crate::listing_cache::LISTING_BYTES + 1).unwrap();
-        assert!(crate::listing_cache::restore_listing(Some(&file)).is_none());
         let mut adapter = CodexAdapter::fixture(&scratch.path, &scratch.path.join("state.json"));
         adapter.program = scratch.path.join("awui-no-such-codex").to_string_lossy().into_owned();
         adapter.args.clear();
         adapter.bind_state_dir(&state_dir);
-        assert!(adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10).is_empty());
-        let end = std::time::Instant::now() + Duration::from_secs(10);
-        while adapter.relisting.load(std::sync::atomic::Ordering::SeqCst) {
-            assert!(std::time::Instant::now() < end, "the failed refresh never finished");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10).is_empty());
+        let file = adapter.listing.saved_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::File::create(&file).unwrap().set_len(crate::listing_cache::LISTING_BYTES + 1).unwrap();
+        assert!(crate::listing_cache::restore_listing(Some(&file)).is_none());
+        assert!(adapter.sidebar_sessions(std::slice::from_ref(&scratch.path), 10).is_empty());
+        adapter.listing.refreshed().await;
+        assert!(adapter.sidebar_sessions(std::slice::from_ref(&scratch.path), 10).is_empty());
+    }
+
+    /// Two accounts are two stores: one's saved rows are never drawn for the other, whichever saved last.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_codex_homes_never_share_a_saved_listing() {
+        let scratch = crate::testing::Scratch::new("codex-two-homes");
+        let project = scratch.path.join("proj");
+        let state_dir = scratch.path.join("state-dir");
+        std::fs::create_dir_all(&project).unwrap();
+        let account = |name: &str| {
+            let home = scratch.path.join(name);
+            std::fs::create_dir_all(&home).unwrap();
+            let adapter = CodexAdapter::fixture(&home, &home.join("state.json"));
+            adapter.bind_state_dir(&state_dir);
+            (home, adapter)
+        };
+        let (home, mine) = account("mine");
+        seed_thread(&home, &project, "thread-mine", "Mine");
+        assert_eq!(mine.recent_sessions(std::slice::from_ref(&project), 10).len(), 1);
+        let (_, work) = account("work");
+        assert_ne!(mine.listing.saved_file(), work.listing.saved_file());
+        assert!(work.sidebar_sessions(std::slice::from_ref(&project), 10).is_empty(), "the other account's rows were served");
+        work.listing.refreshed().await;
+    }
+
+    /// Saved rows draw the sidebar; whoever decides by the list is answered by Codex itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saved_rows_never_answer_a_reader_that_decides_by_them() {
+        let scratch = crate::testing::Scratch::new("codex-decides");
+        let project = scratch.path.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        seed_thread(&scratch.path, &project, "thread-now", "Now");
+        let adapter = CodexAdapter::fixture(&scratch.path, &scratch.path.join("state.json"));
+        adapter.listing.keep(vec![SessionRow { native_id: "gone".into(), title: "Gone".into(), cwd: Some(project.to_string_lossy().into()), updated_at: None }], None);
+        let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = heard.clone();
+        adapter.bind_listing_changed(Arc::new(move || { count.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }));
+        let ids = |rows: Vec<SessionRow>| rows.into_iter().map(|row| row.native_id).collect::<Vec<_>>();
+        assert_eq!(ids(adapter.sidebar_sessions(std::slice::from_ref(&project), 10)), ["gone"]);
+        assert_eq!(ids(adapter.recent_sessions(std::slice::from_ref(&project), 10)), ["thread-now"]);
+        adapter.listing.refreshed().await;
+        assert_eq!(heard.load(std::sync::atomic::Ordering::SeqCst), 1, "the sidebar is told once that its rows changed");
     }
 }
