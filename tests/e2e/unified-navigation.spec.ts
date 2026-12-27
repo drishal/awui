@@ -85,6 +85,14 @@ async function quiet(page: Page): Promise<void> {
     .toBe(true);
 }
 
+/** Which way a head's down chevron is turned, in degrees: 0 points down, -90 right, 90 left. */
+const chevronTurn = (head: Locator) =>
+  head.locator(".fold-chevron").evaluate((chevron) => {
+    const t = getComputedStyle(chevron).transform;
+    const m = new DOMMatrixReadOnly(t === "none" ? undefined : t);
+    return Math.round((Math.atan2(m.b, m.a) * 180) / Math.PI);
+  });
+
 /**
  * Press without a pointer so the test can sample the fold before waiting for an actionable box.
  */
@@ -210,8 +218,11 @@ test("an inbox row sits under what it needs, and goes back to the rest when that
   await needsHead.click();
   await expect(needsHead).toHaveAttribute("aria-expanded", "false");
   await expect(needs.locator(".session-title", { hasText: "ask about the sections" })).toBeHidden();
+  // The chevron says which it is: right at the name's end while shut, down at the rows while open.
+  await expect.poll(() => chevronTurn(needsHead)).toBe(-90);
   await needsHead.click();
   await expect(needsHead).toHaveAttribute("aria-expanded", "true");
+  await expect.poll(() => chevronTurn(needsHead)).toBe(0);
   await expect(needs.locator(".session-title", { hasText: "ask about the sections" })).toBeVisible();
 
   // With a head above it, the rest is told apart by name: the stopped row sits under Idle rather than looking

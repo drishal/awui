@@ -647,6 +647,11 @@
   contain: inline-size;
 }
 
+/* A card's "Advanced" button (an ACP agent's, a linked computer's): its chevron tips up while the fields are open. */
+.btn[aria-expanded="true"] > .fold-chevron {
+  transform: rotate(180deg);
+}
+
 .acp-record > .form-desc,
 .acp-record > .notice {
   margin: 0 0 6px;
