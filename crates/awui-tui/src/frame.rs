@@ -29,6 +29,14 @@ pub fn text(band: Rect) -> Rect { Rect::new(band.x + 3.min(band.width), band.y, 
 /// The band's filled columns: mark through air, never the stroke or the map.
 pub fn face(band: Rect) -> Rect { Rect::new(band.x + 1.min(band.width), band.y, band.width.saturating_sub(2), band.height) }
 
+/// The face beside a card's stroke, which stands on the page.
+pub fn paper(band: Rect) -> Rect { let face = face(band); Rect { x: face.x + 1.min(face.width), width: face.width.saturating_sub(1), ..face } }
+
+/// The half row a card ends on: air under its last words without a whole row of it.
+pub fn foot(frame: &mut Frame, area: Rect, color: Option<Color>) {
+    if let Some(color) = color { frame.render_widget(Paragraph::new("▀".repeat(area.width as usize)).style(Style::default().fg(color)), area.intersection(frame.area())); }
+}
+
 /// Borderless text still needs a real page background instead of Reset.
 pub fn fill(frame: &mut Frame, area: Rect, color: Option<Color>) {
     if let Some(color) = color { frame.render_widget(Block::default().style(Style::default().bg(color)), area.intersection(frame.area())); }
@@ -45,10 +53,10 @@ pub fn overlay(frame: &mut Frame, area: Rect, color: Option<Color>) {
 pub fn card(frame: &mut Frame, theme: &Theme, area: Rect, foot: u16, stroke: [&str; 2], role: crate::theme::Role) {
     let area = area.intersection(frame.area());
     let (face, inner) = (face(area), area.bottom() - foot.min(area.height));
-    let paper = Rect { x: face.x + 1.min(face.width), width: face.width.saturating_sub(1), ..face };
+    let paper = self::paper(area);
     fill(frame, Rect { height: inner - area.y, ..paper }, theme.raised);
     for y in area.y..area.bottom() {
-        if let (true, Some(raised)) = (y >= inner, theme.raised) { frame.render_widget(Paragraph::new("▀".repeat(paper.width as usize)).style(Style::default().fg(raised)), Rect { y, height: 1, ..paper }); }
+        if y >= inner { self::foot(frame, Rect { y, height: 1, ..paper }, theme.raised); }
         frame.render_widget(Paragraph::new(stroke[usize::from(y >= inner)]).style(crate::text::style(theme, role, false)), Rect::new(face.x, y, 1.min(face.width), 1));
     }
 }

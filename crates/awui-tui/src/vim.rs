@@ -196,7 +196,7 @@ pub fn normal_key(app: &mut App, key: &VimKey, viewport: usize) -> bool {
         VimAction::View { .. } => {
             let lines = app.transcript(app.viewport.0);
             let top = app.visible_scroll(app.viewport.1 as usize, app.viewport.0) as usize;
-            let at = lines.iter().take(top + 1).rposition(|line| line.cells.iter().any(|cell| cell.text.starts_with('❯'))).unwrap_or(top);
+            let at = crate::transcript::prompt_above(&lines, top).unwrap_or(top);
             app.follow = false;
             app.scroll = at.saturating_sub(app.viewport.1 as usize / 2) as u16;
         }

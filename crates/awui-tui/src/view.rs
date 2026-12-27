@@ -125,6 +125,7 @@ fn transcript(frame: &mut Frame, app: &mut App, area: Rect) {
     let scroll = app.visible_scroll(area.height as usize, width);
     let minimap = crate::minimap::draw(app, &lines, area, scroll);
     let face = crate::frame::face(area);
+    let paper = crate::frame::paper(area);
     let focused = match app.focus {
         Focus::Processes => app.selected_process_id(),
         _ => None,
@@ -133,11 +134,13 @@ fn transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         let y = area.y + at as u16;
         let row = Rect::new(area.x, y, area.width.saturating_sub(1), 1);
         match visible.face {
-            Some(crate::transcript::Face::Prompt) => crate::frame::fill(frame, Rect { y, height: 1, ..face }, app.theme.prompt),
+            Some(crate::transcript::Face::Prompt) => crate::frame::fill(frame, Rect { y, height: 1, ..paper }, app.theme.prompt),
             Some(crate::transcript::Face::Code(from)) => crate::frame::fill(frame, Rect::new(area.x + from, y, face.right().saturating_sub(area.x + from), 1), app.theme.code_bg),
-            None => {}
+            _ => {}
         }
         frame.render_widget(Paragraph::new(line(&app.theme, &visible.cells)), row);
+        // Over the row's own text, whose gap after the stroke would leave a notch in the half row.
+        if visible.face == Some(crate::transcript::Face::PromptFoot) { crate::frame::foot(frame, Rect { y, height: 1, ..paper }, app.theme.prompt); }
         let mut x = area.x;
         for cell in &visible.cells {
             let width = text_width(&cell.text) as u16;
@@ -470,11 +473,14 @@ mod tests {
         let row = |words: &str| (0..45u16).find(|&y| (0..160u16).map(|x| buffer.cell((x, y)).expect("cell").symbol()).collect::<String>().contains(words)).unwrap_or_else(|| panic!("{words}"));
         let left = |words: &str| { let y = row(words); (34..160u16).find(|&x| buffer.cell((x, y)).expect("cell").symbol() != " ").expect("ink") };
         // The band is 104 wide from column 44: marks at 45, text at 47, and the last text cell at 145.
-        assert_eq!((left("❯ showcase"), left("├ Edit"), left("● Echo: showcase"), left("8 calls"), left("fake · Echo")), (45, 45, 45, 47, 45));
+        assert_eq!((left("┃ showcase"), left("├ Edit"), left("● Echo: showcase"), left("8 calls"), left("fake · Echo")), (45, 45, 45, 47, 45));
         let y = row("├ Edit");
         assert_eq!((buffer.cell((145, y)).unwrap().symbol(), buffer.cell((146, y)).unwrap().symbol()), ("2", " "), "the fact is flush with the text's right edge");
         assert_eq!(buffer.cell((145, y)).unwrap().style().fg, app.theme.danger);
-        assert_eq!(buffer.cell((60, row("❯ showcase"))).unwrap().style().bg, app.theme.prompt, "the prompt's strip runs past its words");
+        // A sent prompt is a card like the input: air above the words, half a row under them, and no notch beside the stroke.
+        let y = row("┃ showcase");
+        for y in [y - 1, y] { assert!((46..147).all(|x| buffer.cell((x, y)).unwrap().style().bg == app.theme.prompt) && buffer.cell((45, y)).unwrap().symbol() == "┃", "the face runs from the stroke to the edge"); }
+        assert!((46..147).all(|x| buffer.cell((x, y + 1)).unwrap().symbol() == "▀" && buffer.cell((x, y + 1)).unwrap().style().fg == app.theme.prompt));
     }
 
     #[test]

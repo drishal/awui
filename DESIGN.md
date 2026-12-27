@@ -41,7 +41,7 @@ The web is the reference. Rune and the terminal client draw the same design with
 | Small control radius (buttons, chips, fields, pickers) | `--r-control` 8 | `.radius(8.0)` | none: a control is a word, its key beside it |
 | In-page tile / compact row | `--r-sm` 8 or `--r-md` 10 | 8 or 10 | none: rows, never tiles |
 | Menu, status-dock card | `--r-lg` 12 | 12 | a flat face (`sheet.rs`); the dock is plain rows |
-| Dialog, prompt bubble | `--r-xl` 14 | 14 | a flat face, centred, over a dimmed page; a prompt is one filled row |
+| Dialog, prompt bubble | `--r-xl` 14 | 14 | a flat face, centred, over a dimmed page; a prompt is a quieter face than the input's, with the same stroke, a row of air above and half a row below |
 | Approval card, panel | `--r-panel` 16 | 16 | a flat face with a warn stroke, in the input's place |
 | Action chip inside a rounded bar (bulk bar, toolbar) | fully round (`--pill-h` / 2) | `.radius(h / 2)` | words with their keys |
 | Composer | `--r-panel` + 4: the page's softest object | 24 (`composer_ui.rs` header): its capsules are the web's (`CAPSULE_R`) | a flat face with a thin stroke (`┃`), accent while focused; the footer keeps its two edges |

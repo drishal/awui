@@ -8,7 +8,7 @@ use crate::turn_cards::{heading, process, prose, records};
 
 /// The face a whole row is painted with, apart from its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Face { Prompt, /** From this column of the band. */ Code(u16) }
+pub enum Face { Prompt, /** The half row a prompt ends on. */ PromptFoot, /** From this column of the band. */ Code(u16) }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Visible {
@@ -24,6 +24,14 @@ pub struct Visible {
     pub live: Option<i64>,
     /// The selected turn's keys, each with the columns a click covers.
     pub actions: Vec<(u16, u16, char)>,
+}
+
+/// A sent prompt's left edge, the input's own.
+const STROKE: &str = "┃";
+
+/// The first row of the prompt at or above `at`.
+pub fn prompt_above(lines: &[Visible], at: usize) -> Option<usize> {
+    (0..lines.len().min(at + 1)).rev().find(|&row| lines[row].face == Some(Face::Prompt) && (row == 0 || lines[row - 1].face != Some(Face::Prompt)))
 }
 
 /// What a frame knows beyond the turns themselves.
@@ -78,16 +86,15 @@ fn turn(source: &Turn, raw: Option<&awui_view::turns::Turn>, look: &Look, action
     // One blank between the prompt, the work, the answer and the summary; none inside them.
     let gap = |rows: &mut Vec<Visible>| if rows.last().is_some_and(|row| *row != Visible::default()) { rows.push(Visible::default()); };
     if !source.prompt.is_empty() {
-        for (at, line) in crate::markdown::rows(&source.prompt, width, Role::Text).into_iter().enumerate() {
-            let mut row = prose(line, if at == 0 { "❯" } else { " " }, Role::Accent);
-            row.cells.is_empty().then(|| row.cells.push(span(" ", Role::Muted)));
-            rows.push(Visible { face: Some(Face::Prompt), ..row });
-        }
+        // The input's own card: a stroke, a row of air over the words and half a row under them.
+        rows.push(Visible { face: Some(Face::Prompt), ..prose(Vec::new(), STROKE, Role::Accent) });
+        for line in crate::markdown::rows(&source.prompt, width, Role::Text) { rows.push(Visible { face: Some(Face::Prompt), ..prose(line, STROKE, Role::Accent) }); }
         let id = raw.and_then(|turn| turn.prompt.as_ref()).map(|prompt| prompt.id.as_str()).unwrap_or_default();
         for (index, image) in raw.and_then(|turn| turn.prompt.as_ref()).and_then(|prompt| prompt.images.as_deref()).unwrap_or_default().iter().enumerate() {
             let reference = crate::images::Reference { id: image.id.clone(), mime_type: image.mime_type.clone() };
             picture(&mut rows, &look.images.item(reference, format!("prompt:{id}:{index}:{}", image.id), 0, width as u16, crate::images::MAX_COLS), look.images, Some(Face::Prompt));
         }
+        rows.push(Visible { face: Some(Face::PromptFoot), ..prose(Vec::new(), "╹", Role::Accent) });
     }
     let items = raw.map(|turn| records(turn.process.iter().chain(&turn.work_after))).unwrap_or_default();
     let work = |rows: &mut Vec<Visible>, run: &awui_view::model::Process| {
@@ -172,8 +179,9 @@ fn action_row(actions: &[(char, &'static str)]) -> Visible {
 
 /// A picture keeps its cells; where the terminal cannot draw one, its size and kind say what is there.
 fn picture(rows: &mut Vec<Visible>, item: &crate::images::Item, store: &crate::images::Store, face: Option<Face>) {
-    for at in 0..item.height { rows.push(Visible { cells: vec![span(" ", Role::Muted)], image: (at == 0).then(|| item.clone()), face, ..Default::default() }); }
-    rows.push(Visible { face, ..prose([vec![span(&" ".repeat(item.x as usize), Role::Muted)], store.placeholder(item)].concat(), " ", Role::Muted) });
+    let mark = if face == Some(Face::Prompt) { STROKE } else { " " };
+    for at in 0..item.height { rows.push(Visible { cells: vec![span(" ", Role::Muted), span(mark, Role::Accent)], image: (at == 0).then(|| item.clone()), face, ..Default::default() }); }
+    rows.push(Visible { face, ..prose([vec![span(&" ".repeat(item.x as usize), Role::Muted)], store.placeholder(item)].concat(), mark, Role::Accent) });
 }
 
 fn references(tool: &awui_view::turns::ToolItem) -> Vec<crate::images::Reference> {
@@ -201,9 +209,8 @@ mod tests {
         let value: Value = serde_json::from_str(include_str!("../../../tests/fixtures/chats/showcase.json")).unwrap();
         let rows = drawn(&value, &HashSet::new(), 99, None);
         let lines = text(&rows);
-        assert!(lines[0].starts_with(" ❯ showcase"), "{lines:#?}");
-        assert_eq!(rows[0].face, Some(Face::Prompt));
-        assert_eq!(lines[1], "");
+        assert_eq!(lines[..4], [" ┃", " ┃ showcase", " ╹", ""], "{lines:#?}");
+        assert_eq!(rows[..3].iter().map(|row| row.face).collect::<Vec<_>>(), [Some(Face::Prompt), Some(Face::Prompt), Some(Face::PromptFoot)]);
         assert!(lines.iter().any(|line| line.contains("├ Edit    src/server.ts")), "{lines:#?}");
         assert!(lines.iter().any(|line| line.starts_with(" ● Echo: showcase")), "{lines:#?}");
         assert!(lines.last().is_some_and(|line| line.contains("8 calls · ") && line.contains("2 files +")), "{lines:#?}");
@@ -222,8 +229,8 @@ mod tests {
         ]});
         let rows = drawn(&value, &HashSet::new(), 32, None);
         let lines = text(&rows);
-        assert_eq!((lines[0].as_str(), lines[1].as_str()), (" ❯ explain", "   in two lines"));
-        assert!(rows[..2].iter().all(|row| row.face == Some(Face::Prompt)), "the prompt's strip covers every line");
+        assert_eq!(lines[..4], [" ┃", " ┃ explain", " ┃ in two lines", " ╹"]);
+        assert!(rows[..3].iter().all(|row| row.face == Some(Face::Prompt)), "the prompt's face covers every line");
         assert!(lines.contains(&" ● Heading".into()), "{lines:#?}");
         let code = rows.iter().map(|row| row.face == Some(Face::Code(3))).collect::<Vec<_>>();
         assert_eq!(code.iter().filter(|face| **face).count(), 4, "label, two lines and the blank between them: {lines:#?}");

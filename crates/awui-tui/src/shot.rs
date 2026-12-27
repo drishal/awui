@@ -259,7 +259,10 @@ mod tests {
         let terminal = draw(&mut app, 160, 48).expect("draw imagecall");
         // The rows over the input, whose own foot is half a row too.
         let cells = &terminal.backend().buffer().content()[..160 * 40];
-        assert!(cells.iter().any(|cell| matches!(cell.symbol(), "▀" | "▄" | "█")), "halfblocks show an actual decoded image");
+        // A prompt's face ends in half a row of its own colour, which is no picture.
+        let foot = app.theme.prompt;
+        let pixel = |cell: &ratatui::buffer::Cell| matches!(cell.symbol(), "▀" | "▄" | "█") && Some(cell.fg) != foot;
+        assert!(cells.iter().any(pixel), "halfblocks show an actual decoded image");
         let document = frame(&terminal);
         assert!(text(&document).contains("[image 16x8 png]"), "{}", text(&document));
         assert!(!text(&document).contains('╭'), "no boxes");
@@ -271,7 +274,7 @@ mod tests {
         let terminal = draw(&mut fallback, 160, 48).expect("draw fallback");
         let document = frame(&terminal);
         assert!(text(&document).contains("[image 16x8 png]"), "{}", text(&document));
-        assert!(!terminal.backend().buffer().content()[..160 * 40].iter().any(|cell| matches!(cell.symbol(), "▀" | "▄" | "█")), "unsupported images draw no graphics");
+        assert!(!terminal.backend().buffer().content()[..160 * 40].iter().any(pixel), "unsupported images draw no graphics");
         assert!(text(&document).contains("Echo: imagecall"));
         let document = text(&frame(&terminal));
         let rows = fallback.transcript(100);
