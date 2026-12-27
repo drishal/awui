@@ -90,7 +90,10 @@ impl Limits {
             drop(guard);
             return self.view();
         }
-        if stale && !refresh { return self.view(); }
+        // Another reader (the startup warm or a forced refresh) owns the poll. A
+        // stale ordinary read answers now; a first read or explicit refresh waits
+        // for that same poll instead of starting a second one.
+        if stale && at.is_some() && !refresh { return self.view(); }
         let _guard = self.poll.clone().lock_owned().await;
         self.view()
     }
@@ -99,14 +102,16 @@ impl Limits {
         if let Ok(mut held) = self.current.lock() { *held = Current { at: Some((self.clock)()), accounts: polled.accounts, errors: polled.errors }; }
         self.view()
     }
-    /// Native startup warming is never required outside a live Tokio runtime.
-    /// The initial shared read finishes before the app can answer a request. A
-    /// stale later ordinary read goes to the same background poll instead of blocking;
-    /// this call is one bounded synchronous adapter boundary, not an unjoined future.
+    /// Start the first poll off the startup path, as the reference's fire-and-forget
+    /// warm does. A first ordinary read shares this poll; nothing waits on startup.
     pub fn warm(self: &Arc<Self>, adapters: Arc<[Arc<dyn awui_harness::types::Adapter>]>) {
-        if tokio::runtime::Handle::try_current().is_err() { return; }
-        let service = self.clone();
-        awui_harness::jsonrpc::block_on(async move { let _ = service.get_refresh(adapters, false).await; });
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let service = Arc::downgrade(self);
+        handle.spawn(async move {
+            let Some(service) = service.upgrade() else { return };
+            let Ok(_guard) = service.poll.clone().try_lock_owned() else { return };
+            service.poll_native(&adapters).await;
+        });
     }
     pub fn view(&self) -> LimitsView {
         let held = self.current.lock().ok();
@@ -307,5 +312,51 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(view.accounts.is_empty());
         assert!(view.errors.is_empty());
+    }
+    #[derive(Clone)]
+    struct FirstProbe {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+    impl awui_harness::types::Adapter for FirstProbe {
+        fn id(&self) -> &str { "first" }
+        fn display_name(&self) -> &str { "First" }
+        fn capabilities(&self) -> awui_harness::types::Capabilities { Default::default() }
+        fn usage_limits(&self) -> Option<Value> {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if call == 1 {
+                let (lock, wake) = &*self.release;
+                let mut released = lock.lock().unwrap();
+                while !*released { released = wake.wait(released).unwrap(); }
+            }
+            Some(serde_json::json!({"id":"first", "source":"First", "at":call, "windows":[]}))
+        }
+        fn open(&self, _: Option<&str>, _: &std::path::Path, _: awui_harness::types::OpenChat) -> (Box<dyn awui_harness::types::LiveChat>, tokio::sync::mpsc::UnboundedReceiver<awui_harness::types::HarnessEvent>) { unreachable!() }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn warm_polls_in_background_and_the_first_read_shares_its_poll() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let adapter = Arc::new(FirstProbe { calls: calls.clone(), release: release.clone() }) as Arc<dyn awui_harness::types::Adapter>;
+        let adapters: Arc<[Arc<dyn awui_harness::types::Adapter>]> = vec![adapter].into();
+        let store = Arc::new(Limits::with_clock(None, Arc::new(|| 100)));
+        let started = std::time::Instant::now();
+        store.warm(adapters.clone());
+        assert!(started.elapsed() < std::time::Duration::from_millis(250), "warm blocked its caller");
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while calls.load(std::sync::atomic::Ordering::SeqCst) == 0 { tokio::time::sleep(std::time::Duration::from_millis(5)).await; }
+        }).await.expect("the background probe did not start");
+        let reader = { let store = store.clone(); let adapters = adapters.clone(); tokio::spawn(async move { store.get_rest(adapters).await }) };
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert!(!reader.is_finished(), "the first read answered before the shared poll settled");
+        {
+            let (lock, wake) = &*release;
+            *lock.lock().unwrap() = true;
+            wake.notify_all();
+        }
+        let view = tokio::time::timeout(std::time::Duration::from_secs(2), reader).await.expect("the first read did not finish").unwrap();
+        assert_eq!(view.accounts[0]["at"], 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "a second poll raced the startup warm");
     }
 }
