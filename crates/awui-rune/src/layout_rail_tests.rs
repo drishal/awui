@@ -160,6 +160,20 @@ fn sidebar_toggle_animates_in_layout_and_keeps_the_chat_aligned() {
 }
 
 #[test]
+fn a_collapse_cut_short_by_a_phone_width_still_ends_on_the_rail() {
+    let mut rt = runtime(sidebar_state(prefs::Prefs::memory()), 1280.0, 800.0);
+    frame(&mut rt, 3);
+    rt.click_by_role("button", "Collapse sidebar");
+    rt.frame(1.0 / 60.0);
+    rt.set_viewport((700.0, 800.0), 1.0);
+    age_sidebar_anim(&mut rt);
+    rt.set_viewport((1280.0, 800.0), 1.0);
+    age_sidebar_anim(&mut rt);
+    assert_eq!(rect(&rt, "sidebar-frame").map(|r| r[2]), Some(44.0));
+    assert!(has_key(&rt, "sidebar-rail"), "the rail, with its expand button, is back");
+}
+
+#[test]
 fn ctrl_b_toggles_the_sidebar_and_redraws_through_the_animation() {
     let mut rt = runtime(sidebar_state(prefs::Prefs::memory()), 1280.0, 800.0);
     rt.poll = Some(crate::poll);

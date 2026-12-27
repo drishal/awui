@@ -108,6 +108,9 @@ pub(crate) fn choose_sidebar(s: &mut State, collapsed: bool, narrow_reopen: bool
 /// Follow window media transitions; a narrow reopen lasts only until that transition, as web effects do.
 pub(crate) fn sync_sidebar_window(s: &mut State, window_w: f32) {
     let (narrow, _) = awui_view::sidebar_layout::responsive_sidebar_widths(window_w as f64);
+    // A phone's width takes the animated column away, so its completion never comes: end the animation here, or the
+    // folded column would come back with the full sidebar cut to 44 px and no rail.
+    if window_w < NARROW_W { s.sidebar_animating = false; }
     if s.sidebar_auto_range == Some(narrow) { return; }
     s.sidebar_auto_range = Some(narrow);
     s.opened_while_narrow = false;
