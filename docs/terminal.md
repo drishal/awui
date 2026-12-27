@@ -34,7 +34,7 @@ A page is a picture of the page, taken by the server's browser in this client's 
 
 ### Keys
 
-**C-k** (or **C-p**) lists every command. **C-x** shows the commands that have a letter and waits for one. **?** in an empty input, or in any list, lists every key. The whole client works without a mouse, and every row can be clicked too.
+**C-k** (or **C-p**) opens the commands: the few most often wanted, your last chats, and **All commands…** for the whole list. Typing searches every command, model, and session, best match first. **C-x** shows the commands that have a letter and waits for one. **?** in an empty input, or in any list, lists every key. The whole client works without a mouse, and every row can be clicked too.
 
 | Keys | What they do |
 |---|---|

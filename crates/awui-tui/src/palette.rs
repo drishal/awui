@@ -17,6 +17,8 @@ pub enum PaletteAction {
     New, NewTab, SwitchTab(usize), StepTab(i32), CloseTab, MoveTab(i32),
     Stop, Compact, Picker(PickerKind), PickModel(String), PickThinking(String), PickHarness(String),
     Find, ClearFind, BrowseSessions, ToggleSidebar, ToggleWork, ToggleStyle, ToggleThoughts, ToggleIcons, Quit,
+    /// The palette again, with every command listed by section.
+    AllCommands,
     History, ShowFailedCall, RenameDraft, CycleWidth, SetWidth(awui_view::chat_width::ChatWidth),
     OpenSession(String), Dictate, ReadAloud, Delegated, Board, Team, Undo, PutBack, Handoff,
     WorkPane(crate::app::WorkPaneKind),
@@ -52,6 +54,8 @@ pub struct Palette {
     /// The history's reach; every other list has one scope.
     pub scope: Option<Scope>,
     entries: Vec<Entry>,
+    /// What an empty query lists instead of every entry: typing still searches them all.
+    brief: Vec<Entry>,
     matches: Vec<Entry>,
     retain: bool,
     limit: usize,
@@ -63,26 +67,30 @@ pub struct Scope { pub all: bool }
 impl Palette {
     pub fn new(title: &str, entries: Vec<Entry>) -> Self {
         let matches = rank(&entries, "", 60);
-        Self { title: title.into(), query: String::new(), selected: 0, content: false, scope: None, entries, matches, retain: false, limit: 60 }
+        Self { title: title.into(), query: String::new(), selected: 0, content: false, scope: None, entries, brief: Vec::new(), matches, retain: false, limit: 60 }
     }
     /// A sheet whose rows do not filter: the query is the text being typed (a search, or the prompt
     /// an edit replaces), so the one row under it must stay reachable through every keystroke.
     pub fn querying(title: &str, query: &str, entries: Vec<Entry>) -> Self {
-        Self { title: title.into(), query: query.into(), selected: 0, content: false, scope: None, matches: entries.clone(), entries, retain: true, limit: 400 }
+        Self { title: title.into(), query: query.into(), selected: 0, content: false, scope: None, matches: entries.clone(), entries, brief: Vec::new(), retain: true, limit: 400 }
     }
     /// Read-only server content: searchable, one row per line, Enter closes.
     pub fn content(title: &str, entries: Vec<Entry>) -> Self {
-        Self { title: title.into(), query: String::new(), selected: 0, content: true, scope: None, matches: rank(&entries, "", 400), entries, retain: false, limit: 400 }
+        Self { title: title.into(), query: String::new(), selected: 0, content: true, scope: None, matches: rank(&entries, "", 400), entries, brief: Vec::new(), retain: false, limit: 400 }
     }
+    /// A short first page over the whole list.
+    fn led_by(mut self, brief: Vec<Entry>) -> Self { self.brief = brief; self.refine(); self }
     pub fn selected(&self) -> Option<&Entry> { self.matches.get(self.selected) }
     pub fn matches(&self) -> &[Entry] { &self.matches }
     pub fn total(&self) -> usize { self.entries.len() }
+    /// Typed words put the best match first, wherever it is filed, so the rows no longer stand in their groups.
+    pub fn ranked(&self) -> bool { !self.retain && !self.query.is_empty() }
     pub fn insert(&mut self, character: char) { self.query.push(character); self.refine(); }
     pub fn backspace(&mut self) { self.query.pop(); self.refine(); }
     pub fn paste(&mut self, text: &str) { self.query.push_str(text); self.refine(); }
     fn refine(&mut self) {
         let kept = self.selected().map(|entry| entry.item.id.clone()).filter(|_| !self.query.is_empty());
-        self.matches = if self.retain { self.entries.clone() } else { rank(&self.entries, &self.query, self.limit) };
+        self.matches = if self.retain { self.entries.clone() } else if self.query.is_empty() && !self.brief.is_empty() { self.brief.clone() } else { rank(&self.entries, &self.query, self.limit) };
         // The best match leads, but a row the arrows already chose stays chosen while it still matches.
         self.selected = kept.filter(|_| self.selected > 0).and_then(|id| self.matches.iter().position(|entry| entry.item.id == id)).unwrap_or(0);
     }
@@ -321,7 +329,29 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     entries.into_iter().map(|(_, entry)| entry).collect()
 }
 
-pub fn open(app: &mut App) { app.palette = Some(Palette::new("Commands", catalogue(app))); app.picker = None; app.show_help = false; app.leader = false; }
+/// The commands most often wanted, best first. One that does not apply now gives its place to the next.
+const SUGGESTED: &[&str] = &["requests", "stop", "new", "model", "review", "find", "copy-answer", "history", "search-chats", "sessions", "github", "help"];
+
+/// The palette before a word is typed: what fits this moment, the last few other chats, and the way to every command.
+fn brief(app: &App, entries: &[Entry]) -> Vec<Entry> {
+    let waiting = app.folded.as_ref().is_some_and(|folded| !folded.requests.is_empty());
+    let mut rows = SUGGESTED.iter().filter(|id| waiting || **id != "requests").filter_map(|id| entries.iter().find(|entry| entry.item.id == *id && entry.disabled.is_none())).take(7).cloned().collect::<Vec<_>>();
+    for entry in &mut rows { entry.item.section = "Suggested".into(); }
+    let here = |entry: &Entry| match &entry.action {
+        PaletteAction::SwitchTab(tab) => *tab as i64 == app.tabs.active,
+        PaletteAction::OpenSession(id) => app.session.as_ref().and_then(|session| session.value.get("sessionId")).and_then(serde_json::Value::as_str) == Some(id),
+        _ => false,
+    };
+    rows.extend(entries.iter().filter(|entry| entry.item.section == "Sessions" && !here(entry)).take(4).cloned());
+    let count = entries.iter().filter(|entry| entry.item.search_only != Some(true) && entry.item.section != "Sessions").count();
+    rows.push(Entry { item: PaletteItem { id: "all-commands".into(), label: "All commands…".into(), hint: Some(count.to_string()), ..Default::default() }, action: PaletteAction::AllCommands, disabled: None });
+    rows
+}
+
+pub fn open(app: &mut App) {
+    let entries = catalogue(app);
+    let brief = brief(app, &entries);
+    app.palette = Some(Palette::new("Commands", entries).led_by(brief)); app.picker = None; app.show_help = false; app.leader = false; }
 
 /// Every listed session, newest first, with its project, harness and age as the row's right-hand fact.
 fn sessions(app: &App) -> Vec<Entry> {
@@ -596,6 +626,7 @@ fn run(app: &mut App, command: Command) {
 
 pub fn execute(app: &mut App, action: PaletteAction) {
     match action {
+        PaletteAction::AllCommands => app.palette = Some(Palette::new("All commands", catalogue(app))),
         PaletteAction::Delegated => crate::delegated::open(app),
         PaletteAction::Board => crate::board::open(app, true),
         PaletteAction::Team => crate::team::refresh(app, true),
@@ -667,6 +698,24 @@ mod tests {
     assert_eq!(leader_action('q'), PaletteAction::Quit);
     }
 
+
+    #[test]
+    fn the_palette_opens_short_and_typing_or_the_last_row_reaches_every_command() {
+        let mut app = crate::shot::app(crate::shot::Scene::Showcase, false).expect("fixture");
+        let ids = |app: &App| app.palette.as_ref().expect("palette").matches().iter().map(|entry| entry.item.id.clone()).collect::<Vec<_>>();
+        open(&mut app);
+        let short = ids(&app);
+        assert_eq!((short[0].as_str(), short.last().map(String::as_str)), ("new", Some("all-commands")));
+        assert!(short.len() <= 12 && !short.iter().any(|id| id == "requests" || id == "stop" || id.starts_with("session:")), "nothing waits, nothing runs, and the only session is on screen: {short:?}");
+        let palette = app.palette.as_mut().expect("palette");
+        palette.paste("side panel");
+        assert_eq!(palette.selected().expect("a match").item.id, "sidebar", "a command the short page leaves out is still found");
+        while !palette.query.is_empty() { palette.backspace(); }
+        assert_eq!(ids(&app), short, "clearing the words brings the short page back");
+        for _ in 0..short.len() { app.palette.as_mut().expect("palette").next(); }
+        accept(&mut app);
+        assert!(ids(&app).len() > 30 && ids(&app).contains(&"sidebar".to_owned()), "the last row lists them all");
+    }
 
     #[test]
     fn review_opens_through_the_palette_and_its_leader_key() {

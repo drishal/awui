@@ -317,7 +317,7 @@ fn palette_sheet(frame: &mut Frame, app: &App) {
     let mut rows = Vec::new();
     let mut section = "";
     for (index, entry) in palette.matches().iter().enumerate() {
-        if palette.scope.is_none() && !palette.content && entry.item.section != section {
+        if palette.scope.is_none() && !palette.content && !palette.ranked() && entry.item.section != section {
             if !rows.is_empty() { rows.push(Row::Blank); }
             section = &entry.item.section;
             if !section.is_empty() { rows.push(Row::Head(section.into())); }
@@ -327,7 +327,10 @@ fn palette_sheet(frame: &mut Frame, app: &App) {
             crate::palette::PaletteAction::PickModel(model) => Some(model.as_str()) == current,
             _ => false,
         };
-        rows.push(Row::Item(Item { index, label: entry.item.label.clone(), right: entry.item.hint.clone().unwrap_or_default(), applied, off: entry.disabled.is_some() }));
+        // Without its heading a bare model or level name would not say what it is.
+        let filed = palette.ranked() && matches!(entry.item.section.as_str(), "Model" | "Effort" | "Sessions" | "New chat with");
+        let right = entry.item.hint.clone().or_else(|| filed.then(|| entry.item.section.clone())).unwrap_or_default();
+        rows.push(Row::Item(Item { index, label: entry.item.label.clone(), right, applied, off: entry.disabled.is_some() }));
     }
     let mut notes = Vec::new();
     if let Some(reason) = palette.selected().and_then(|entry| entry.disabled.clone()) { notes.push((reason, Role::Warn)); }
@@ -506,8 +509,17 @@ mod tests {
         let (x, y) = find(buffer, "C-x n");
         let end = (x..147).take_while(|x| buffer.cell((*x, y)).unwrap().style().bg == app.theme.focused).last().expect("focused row");
         assert_eq!(end - (x + 4), 2, "the key stands two cells off the row's end");
-        let (label, heading) = (find(buffer, "New chat").0, find(buffer, "Chats").0);
+        let (label, heading) = (find(buffer, "New chat").0, find(buffer, "Suggested").0);
         assert_eq!(label, heading);
+        app.palette.as_mut().expect("palette").paste("mo");
+        let terminal = crate::shot::draw(&mut app, 147, 37).expect("draw");
+        let buffer = terminal.backend().buffer();
+        let (_, field) = find(buffer, "> mo");
+        let inside = |y: u16| (label..label + 61).map(|x| buffer.cell((x, y)).unwrap().symbol()).collect::<String>().trim().to_owned();
+        assert_eq!(inside(field + 1), "", "the field keeps a row of air however much is found");
+        let found = (field + 2..).map(inside).take_while(|row| !row.is_empty()).collect::<Vec<_>>();
+        assert!(found.len() >= 10 && !found.iter().any(|row| matches!(row.as_str(), "View" | "More" | "Agent" | "Project")), "one list, best match first: {found:?}");
+        assert!(found.iter().any(|row| row.starts_with("Echo") && row.ends_with("Model")), "a bare model name says what it is: {found:?}");
     }
 
     #[test]

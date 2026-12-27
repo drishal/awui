@@ -69,8 +69,11 @@ pub fn draw(frame: &mut Frame, app: &App, sheet: &Sheet, place: Place) {
     let chrome = 1 + u16::from(sheet.filter.is_some()) + u16::from(!sheet.keys.is_empty() || !sheet.keys_right.is_empty()) + if inline { 0 } else { 2 };
     let limit = match place { Place::Above(area, most) => (area.y.saturating_sub(screen.y)).min(most + chrome), _ => screen.height.saturating_sub(4).max(5) };
     let body = sheet.rows.len() as u16 + notes.len() as u16;
-    // Air around the rows is the first thing a short screen gives up.
-    let air = if inline || body + chrome + 2 > limit { 0 } else { 2 };
+    // Air around the rows is the first thing a short screen gives up. A list that filters is meant to be typed into,
+    // so it scrolls sooner than it crowds its field.
+    let least = if sheet.filter.is_some() { body.min(10 + notes.len() as u16) } else { body };
+    let lead = u16::from(sheet.filter.is_some());
+    let air = [2 + lead, 2].into_iter().find(|air| !inline && least + chrome + air <= limit).unwrap_or(0);
     let height = (body + chrome + air).min(limit);
     let area = match place {
         Place::Centre => { let tallest = limit.min(28).max(height); Rect::new(screen.x + (screen.width - outer_width) / 2, screen.y + (screen.height.saturating_sub(tallest)) / 2, outer_width, height) }
@@ -94,7 +97,7 @@ pub fn draw(frame: &mut Frame, app: &App, sheet: &Sheet, place: Place) {
     let bottom = area.bottom().saturating_sub(u16::from(!inline));
     let put = |frame: &mut Frame, y: u16, cells: Vec<Cell>| if y < bottom { frame.render_widget(Paragraph::new(plain(app, &cells)), text_at(y)); };
     put(frame, y, split(vec![bold(&sheet.title, Role::Text)], &sheet.right, Role::Muted, total));
-    y += 1;
+    y += 1 + u16::from(air > 2);
     if let Some((mark, query)) = &sheet.filter {
         let shown = if width(query) + 3 > total { format!("…{}", query.chars().rev().take(total.saturating_sub(4)).collect::<Vec<_>>().into_iter().rev().collect::<String>()) } else { query.clone() };
         put(frame, y, if *mark == "/" && query.is_empty() { vec![span("/ Filter", Role::Muted)] } else { vec![span(&format!("{mark} "), Role::Accent), span(&shown, Role::Text)] });
