@@ -41,7 +41,7 @@ pub struct PiMetaFold {
     last: Option<i64>,
 }
 
-pub const META_FOLD_SHAPE: &str = "id,cwd,name,first_user,messages,last_message";
+pub const META_FOLD_SHAPE: &str = "id,cwd,name,first_user,messages,last_message,escaped";
 
 #[derive(serde::Deserialize)]
 struct RawMessage<'a> {
@@ -62,8 +62,10 @@ struct RawPiEntry<'a> {
     #[serde(rename = "type")]
     kind: Option<&'a str>,
     id: Option<&'a str>,
-    cwd: Option<&'a str>,
-    name: Option<&'a str>,
+    // Text JSON may write with escapes cannot be borrowed as it stands, and one such field fails the whole line: a
+    // Windows folder (`C:\\src`) dropped every session there, and a quote in a chat's name dropped the name.
+    cwd: Option<std::borrow::Cow<'a, str>>,
+    name: Option<std::borrow::Cow<'a, str>>,
     timestamp: Option<serde_json::Value>,
     message: Option<Box<serde_json::value::RawValue>>,
 }
@@ -75,10 +77,10 @@ pub fn fold_meta_line(fold: &mut PiMetaFold, text: &str) {
     match entry.kind.unwrap_or("") {
         "session" => {
             fold.id = entry.id.map(str::to_string);
-            fold.cwd = entry.cwd.map(str::to_string);
+            fold.cwd = entry.cwd.map(std::borrow::Cow::into_owned);
         }
         "session_info" => {
-            if let Some(shown) = entry.name.map(str::trim)
+            if let Some(shown) = entry.name.as_deref().map(str::trim)
                 && !shown.is_empty()
             { fold.name = Some(shown.to_string()); }
         }
@@ -223,7 +225,7 @@ impl UsageFold {
         if self.first {
             self.first = false;
             if let Ok(entry) = serde_json::from_str::<RawUsageEntry>(text) {
-                self.cwd = entry.cwd.map(str::to_string);
+                self.cwd = entry.cwd.map(std::borrow::Cow::into_owned);
             }
         }
         if !text.contains("\"usage\"") { return }
@@ -241,7 +243,7 @@ impl UsageFold {
             .filter(|n| n.is_finite() && *n != 0.0);
         self.entries.push(crate::types::UsageEntry {
             at: message.timestamp.and_then(|at| at.as_i64()).or_else(|| entry.timestamp.as_ref().and_then(timestamp)).unwrap_or(0),
-            model: message.model.filter(|model| !model.is_empty()).map(str::to_string),
+            model: message.model.filter(|model| !model.is_empty()).map(std::borrow::Cow::into_owned),
             input,cached_input,cache_write,output,cost,
         });
     }
@@ -251,8 +253,7 @@ impl UsageFold {
 struct RawUsageEntry<'a> {
     #[serde(rename = "type")]
     kind: Option<&'a str>,
-    #[serde(borrow)]
-    cwd: Option<&'a str>,
+    cwd: Option<std::borrow::Cow<'a, str>>,
     timestamp: Option<Value>,
     #[serde(borrow)]
     message: Option<&'a serde_json::value::RawValue>,
@@ -263,7 +264,7 @@ struct RawUsageMessage<'a> {
     #[serde(borrow)]
     role: Option<&'a str>,
     timestamp: Option<Value>,
-    model: Option<&'a str>,
+    model: Option<std::borrow::Cow<'a, str>>,
     usage: Option<Value>,
 }
 
@@ -377,6 +378,20 @@ mod tests {
         assert_eq!(session.cwd.as_deref(), Some("/w/alpha"));
         assert_eq!(session.title, "My own name", "the session's own name wins");
         assert_eq!(session.updated_at, Some(1_796_551_209_000));
+    }
+
+    #[test]
+    fn a_windows_folder_and_a_quoted_name_are_read() {
+        let text = concat!(
+            r#"{"type":"session","id":"w","cwd":"C:\\src\\my project"}"#, "\n",
+            r#"{"type":"session_info","name":"Fix the \"big\" one"}"#, "\n",
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"hi"}}"#, "\n",
+        );
+        let session = session_meta(text, "").unwrap();
+        assert_eq!((session.cwd.as_deref(), session.title.as_str()), (Some(r"C:\src\my project"), "Fix the \"big\" one"));
+        let mut usage = UsageFold { first: true, ..Default::default() };
+        for line in text.lines() { usage.line(line); }
+        assert_eq!(usage.cwd.as_deref(), Some(r"C:\src\my project"));
     }
 
     #[test]
