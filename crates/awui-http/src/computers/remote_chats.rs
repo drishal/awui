@@ -117,6 +117,17 @@ impl RemoteChats {
         drop(map);
         if let Ok(mut index)=self.index.write() { for id in removed { index.remove(&id); } }
     }
+    /// What this computer may do on another changed: the chats open from there are read again, so whether they can
+    /// be written to is right without closing them.
+    pub(crate) async fn refresh_computer(&self,service:&Computers,id:&str) {
+        let chats=self.inner.lock().await.values().filter(|chat|chat.computer==id).cloned().collect::<Vec<_>>();
+        for chat in chats {
+            let request=SessionHistoryRequest{session_id:chat.session.clone(),tail:false,head_chars:None,tail_chars:None};
+            let Ok(history)=service.call::<_,SessionHistoryResponse>(&chat.computer,LinkMethod::SessionHistory,&request).await else{continue};
+            let seq=chat.seq.load(Ordering::Acquire).max(history.history.seq);
+            self.reset(service,&chat,history.snapshot,seq).await;
+        }
+    }
     async fn proxy(&self,id:&str)->Option<Arc<Proxy>> { self.inner.lock().await.get(id).cloned() }
     #[doc(hidden)]
     pub async fn proxy_bounds(&self,id:&str)->Option<(usize,usize,usize)> { let proxy=self.proxy(id).await?; let frames=proxy.frames.lock().await; Some((frames.len(),*proxy.bytes.lock().await,proxy.seq.load(Ordering::Acquire) as usize)) }
@@ -200,6 +211,8 @@ impl RemoteChats {
         value["chatId"]=json!(chat.id);
         value["sessionId"]=json!(format!("@{}/{}",super::short_id(&chat.computer),chat.session));
         value["computer"]=computer_info(service,&chat.computer);
+        // The source says what it allows; the owner here may have held this computer back to less.
+        if service.held_back(&chat.computer,LinkMethod::SessionCommand).is_err(){value["readOnly"]=json!(true);}
         let read_only=value["readOnly"].as_bool().unwrap_or(false);
         value["capabilities"]["readOnly"]=json!(read_only||!service.manager.is_online(&chat.computer));
         if !service.manager.is_online(&chat.computer){value["readOnly"]=json!(true);}
@@ -322,7 +335,7 @@ pub async fn start(State(state):State<AppState>,Path((cid,_workspace)):Path<(Str
     let record=match service.record_remote(&cid){Ok(record)=>record,Err(error)=>return error.into_response()};
     // Starting a chat runs there: the target's grant to us (outbound) is the level that
     // decides, never the grant this computer gave it here. The target enforces it again.
-    if !record.outbound_grant.as_ref().is_some_and(|grant|grant.allows(Capability::SessionsWrite)) {
+    if !record.outbound().is_some_and(|grant|grant.allows(Capability::SessionsWrite)) {
         return error_response(StatusCode::FORBIDDEN,"sessions_not_granted","This linked computer does not allow starting chats from here",None);
     }
     match service.call_long::<_,SessionOpenResponse>(&record.fingerprint,LinkMethod::SessionOpen,&request,OPEN_TIMEOUT).await {

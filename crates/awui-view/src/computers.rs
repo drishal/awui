@@ -43,6 +43,27 @@ pub fn level_hint(level: ComputerLevel) -> &'static str {
     }
 }
 
+/// The most this computer may do on a linked one, as the control lists it: everything that one allows, or less.
+/// Doing nothing there is what a pause is for.
+pub const LIMITS: [Option<ComputerLevel>; 3] = [None, Some(ComputerLevel::RunAgents), Some(ComputerLevel::SeeSessions)];
+
+/// What that control is called, on the web and here.
+pub const LIMIT_LABEL: &str = "Most this computer may do there";
+
+/// A limit as its pill says it.
+pub fn limit_pill(limit: Option<ComputerLevel>) -> &'static str {
+    limit.map_or("Everything", level_pill)
+}
+
+/// Under the control: what the other computer allows, and that only it can allow more.
+pub fn limit_hint(computer: &Computer) -> String {
+    let name = shown_name(computer);
+    match computer.outbound_offer {
+        Some(offer) => format!("{name} allows: {}. Choose less to hold this computer's chats and agents back; only {name} can allow more.", level_pill(offer)),
+        None => format!("{name} has not said what it allows yet."),
+    }
+}
+
 /// The index of a level in [`LEVELS`], for the gliding face over the pills.
 pub fn level_index(level: ComputerLevel) -> usize {
     LEVELS.iter().position(|l| *l == level).unwrap_or(0)
@@ -629,6 +650,8 @@ mod tests {
             state,
             grant: ComputerGrant { level: ComputerLevel::RunAgents, folders: vec!["~/code".into()], ..ComputerGrant::default() },
             outbound_grant: ComputerGrant { level: ComputerLevel::RunAgents, folders: vec!["~/code".into()], ..ComputerGrant::default() },
+            outbound_offer: Some(ComputerLevel::RunAgents),
+            outbound_limit: None,
             paused,
             created_at: 1_700_000_000,
             last_seen,
@@ -638,6 +661,15 @@ mod tests {
     }
 
     const NOW: f64 = 1_700_010_800_000.0; // three hours after created_at, in ms.
+
+    #[test]
+    fn a_limit_says_what_the_other_computer_allows() {
+        assert_eq!(LIMITS.map(limit_pill), ["Everything", "Run agents", "See sessions"]);
+        let mut desk = computer(ComputerState::Online, false, None, &[]);
+        assert_eq!(limit_hint(&desk), "Laptop allows: Run agents. Choose less to hold this computer's chats and agents back; only Laptop can allow more.");
+        desk.outbound_offer = None;
+        assert_eq!(limit_hint(&desk), "Laptop has not said what it allows yet.");
+    }
 
     #[test]
     fn the_state_line_reads_as_the_plan_draws_it() {

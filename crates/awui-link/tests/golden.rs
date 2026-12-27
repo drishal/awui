@@ -88,6 +88,18 @@ where
     assert_eq!(serde_json::to_value(&decoded).expect("serialize the decoded example"), serde_json::to_value(value).expect("serialize the reference"));
 }
 
+/// The one push that belongs to no method's request or response.
+#[test]
+fn a_changed_grant_is_pushed_in_a_stable_shape_that_older_subscribers_read_as_an_event() {
+    let notice = OverviewNotice::GrantChanged { grant: grant() };
+    let wire = json!({"type":"grant_changed","grant":{"level":"run_agents","folders":["/work"],"harnesses":["fake"],"ceiling":"auto-edit","maxTasks":4,"askFirst":false}});
+    assert_eq!(serde_json::to_value(&notice).unwrap(), wire);
+    assert_eq!(serde_json::from_value::<OverviewNotice>(wire.clone()).unwrap(), notice);
+    let event = serde_json::from_value::<OverviewEvent>(wire).expect("a subscriber from before the notice keeps its stream");
+    assert_eq!((event.kind.as_str(), event.id), ("grant_changed", None));
+    assert!(serde_json::from_value::<OverviewNotice>(json!({"type":"session","id":"fake:one"})).is_err(), "a session's event is not a notice");
+}
+
 #[test]
 fn every_v1_method_has_a_request_and_response_golden() {
     cases!(link_hello, LinkHelloResponse { name: "Desk".into(), fp: "cd".repeat(32) });
@@ -98,7 +110,7 @@ fn every_v1_method_has_a_request_and_response_golden() {
     cases!(link_info, LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into(), "tasks".into()], version: "0.1.0".into(), name: "Desk".into(), capabilities: vec![Capability::Discover, Capability::SessionsRead], folders: vec![workspace()], harnesses: catalog().harnesses, roles: catalog().roles, running: 2, asking: 1 });
     cases!(link_revoke, LinkRevoke {}, EmptyResponse {});
     cases!(ping, PingResponse {});
-    cases!(overview_subscribe, EmptyRequest {}, OverviewSubscribeResponse { cursor: 43, reset: false, replayed: vec![OverviewEvent { kind: "session".into(), id: Some("fake:one".into()), summary: SessionSummaryDelta { native_id: Some("native-1".into()), harness_id: Some("fake".into()), workspace_id: Some("awui".into()), title: Some("Fix the parser".into()), updated_at: Some("2026-12-10T12:00:00Z".into()), message_count: Some(1), live_chat_id: Some("chat-1".into()), status: Some("running".into()), asking: Some(false), inbox: Some(false), disposed: None, agent_status: None, extra: BTreeMap::new() } }] });
+    cases!(overview_subscribe, EmptyRequest {}, OverviewSubscribeResponse { cursor: 43, reset: false, replayed: vec![OverviewEvent { kind: "session".into(), id: Some("fake:one".into()), summary: SessionSummaryDelta { native_id: Some("native-1".into()), harness_id: Some("fake".into()), workspace_id: Some("awui".into()), title: Some("Fix the parser".into()), updated_at: Some("2026-12-10T12:00:00Z".into()), message_count: Some(1), live_chat_id: Some("chat-1".into()), status: Some("running".into()), asking: Some(false), inbox: Some(false), disposed: None, agent_status: None, extra: BTreeMap::new() } }], grant: Some(grant()) });
     cases!(session_list, SessionListRequest { limit: Some(MAX_SESSION_ROWS) }, SessionListResponse { sessions: vec![session()], workspaces: vec![workspace()], errors: vec![] });
     cases!(session_history, SessionHistoryRequest { session_id: "fake:one".into(), tail: true, head_chars: Some(200), tail_chars: Some(20_000) }, SessionHistoryResponse { session_id: "fake:one".into(), snapshot: snapshot(), history: ChatHistory { items: vec![json!({"type":"assistant","text":"done"})], truncated: false, reset: false, seq: 981, extra: BTreeMap::new() } });
     cases!(session_attach, SessionAttachRequest { session_id: "fake:one".into(), after_seq: Some(980), stream:None }, attach());

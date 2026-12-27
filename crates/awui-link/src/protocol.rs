@@ -285,7 +285,8 @@ pub type LinkApprovalsDecision = EmptyResponse;
 pub type LinkRevoke = EmptyRequest;
 
 /// A grant is a level, never an open-ended capability bitmask sent by a caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// The order is the order of access: each level includes the ones before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     #[default]
@@ -367,6 +368,19 @@ pub struct OverviewSubscribeResponse {
     pub cursor: u64,
     pub reset: bool,
     pub replayed: Vec<OverviewEvent>,
+    /// What the target allows the subscriber now. The code that linked them said it once, and the owner may have
+    /// changed it since, also while the two were apart. A target from before this field leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<LinkGrant>,
+}
+
+/// The one push of an overview stream that is not about a session: the target's owner changed what the subscriber
+/// may do there, and the rows after it follow the new grant. A subscriber from before it reads an event about no
+/// session it knows, which only makes it list the sessions again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OverviewNotice {
+    GrantChanged { grant: LinkGrant },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
