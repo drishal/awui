@@ -22,11 +22,12 @@
 //! A turn's parts are read from the real turns (a binary search over per-turn start indices,
 //! no vector), and the index→turn mapping is checked in tests to stay unique and total.
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashSet, hash_map::DefaultHasher};
+use std::hash::{Hash, Hasher};
 
 use rune::{GrowthSpec, col, el};
 
-use crate::model::{Process, Step, Turn};
+use crate::model::{AgentRun, BackgroundJob, DiffKind, JobKind, JobStatus, Notice, Process, Status, Step, ToolCall, Turn};
 use crate::State;
 
 /// The complete parts a turn may own. `Tail` is scroll clearance, not transcript content.
@@ -141,13 +142,19 @@ impl<'a> RowIndex<'a> {
 
 impl TranscriptRows<'_> {
     /// A mounted row's memo version: this turn's content revision over the chat's key epoch, plus the disclosure state of
-    /// exactly the folds the row draws ([`Folds`]). A fold moving in the turn's run is nothing to its answer or its prompt.
+    /// A mounted row's memo version: this turn's content revision over the chat's key epoch, plus the disclosure state of
+    /// exactly the folds the row draws ([Folds]). A fold moving in the turn's run is nothing to its answer or its prompt.
+    /// A run drawn in stretches is a virtual list of its own: its outer row versions only its structure, while each
+    /// stretch row versions its own content (stretch_version).
     pub(crate) fn row_version(&self, turn_index: usize, part: Part) -> u64 {
         let turn = &self.index.turns[turn_index];
         let process = match part { Part::Process => turn.process.as_ref(), Part::WorkAfter => turn.work_after.as_ref(), _ => None };
+        if let (Some(process), Part::Process | Part::WorkAfter) = (process, part) {
+            if drawn_in_stretches(turn, process) {
+                return self.process_structure_version(turn, process) ^ self.keys_version.rotate_left(42) ^ u64::from(self.gives.landing());
+            }
+        }
         let folds = match (process, part) {
-            // A run in stretches is a column of rows with versions of their own; only how the column glides is its own.
-            (Some(process), _) if process.steps.iter().any(|step| matches!(step, Step::Reply { .. })) => u64::from(self.gives.landing()),
             (Some(process), _) => {
                 let mut folds = Folds::new(self);
                 folds.fold(&["proc-", &process.id]);
@@ -172,21 +179,67 @@ impl TranscriptRows<'_> {
         pages_bits.rotate_left(17) ^ clock_bits.rotate_left(27) ^ self.shared_version(turn_index) ^ folds.rotate_left(21) ^ retry_bits.rotate_left(59)
     }
 
-    /// The memo version of one stretch of a run (`chat_ui::run_rows`): the turn's content, the folds of its own steps, and how
-    /// its card's growth glides while a fold is driven or a row arrives (`fold_give::growth`).
+    /// The structural word of a run drawn in stretches: which step kinds and reply ids shape its rows, and whether it is
+    /// live. A word or a tool's output does not move it; a new step, a reply or settling does.
+    fn process_structure_version(&self, turn: &Turn, process: &Process) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        crate::chat_ui::is_preamble(turn).hash(&mut hasher);
+        process.id.hash(&mut hasher);
+        process.live.hash(&mut hasher);
+        process.steps.len().hash(&mut hasher);
+        for step in &process.steps {
+            step_tag(step).hash(&mut hasher);
+            if let Step::Reply { id, .. } = step { id.hash(&mut hasher); }
+        }
+        hasher.finish()
+    }
+
+    /// The memo version of one stretch of a run (chat_ui::run_rows): its own steps' content, the folds of its own
+    /// steps, its clock, how its card's growth glides while a fold is driven or a row arrives (fold_give::growth),
+    /// and the epochs outside the turn that its rows paint. Another stretch's words or a reply's text never version it.
     pub(crate) fn stretch_version(&self, turn_index: usize, process: &Process, stretch: &crate::chat_ui::Stretch) -> u64 {
         let steps = process.steps.get(stretch.steps.clone()).unwrap_or(&[]);
+        let turn = self.index.turns.get(turn_index);
+        let mut content = DefaultHasher::new();
+        stretch.key.hash(&mut content);
+        stretch.n.hash(&mut content);
+        stretch.live().hash(&mut content);
+        stretch.steps.start.hash(&mut content);
+        stretch.steps.end.hash(&mut content);
+        process.id.hash(&mut content);
+        process.live.hash(&mut content);
+        let card = stretch.fold().is_some();
+        if card && (stretch.n == 0 || stretch.live()) { process.label.hash(&mut content); }
+        if card && stretch.n == 0 {
+            let (mut added, mut removed) = (0u32, 0u32);
+            if let Some(turn) = turn {
+                for file in &turn.files {
+                    added = added.saturating_add(file.added);
+                    removed = removed.saturating_add(file.removed);
+                }
+            }
+            added.hash(&mut content);
+            removed.hash(&mut content);
+        }
+        steps.len().hash(&mut content);
+        for step in steps { hash_step(&mut content, step); }
+        let content = content.finish();
         let mut folds = Folds::new(self);
         folds.fold(&[&stretch.key]);
         folds.steps(steps);
-        self.clock(steps).rotate_left(27) ^ self.shared_version(turn_index) ^ folds.finish().rotate_left(21) ^ u64::from(self.gives.landing())
+        self.clock(steps).rotate_left(27) ^ content ^ self.external_version() ^ folds.finish().rotate_left(21) ^ u64::from(self.gives.landing())
     }
 
-    /// What every row of a turn reads: its content's revision and the epochs of what rows draw from outside their turn.
-    /// One hasher's worth of independent words; rotating keeps it cheap and total.
+    /// The epochs outside a turn that any mounted row may paint: the chat's re-key, find's marks, pictures, code
+    /// actions, opinions and read-aloud state. Rotating keeps them independent words.
+    fn external_version(&self) -> u64 {
+        self.keys_version.rotate_left(42) ^ self.fallback_version.rotate_left(47) ^ self.find.rotate_left(11) ^ self.images_version.rotate_left(31) ^ self.code_actions.rotate_left(53) ^ self.opinions_version.rotate_left(7) ^ self.read_aloud_version.rotate_left(61)
+    }
+
+    /// What every ordinary row of a turn reads: its content's revision and the epochs of what rows draw from outside their turn.
     fn shared_version(&self, turn_index: usize) -> u64 {
         let base = self.revisions.get(turn_index).copied().unwrap_or(0);
-        base ^ self.keys_version.rotate_left(42) ^ self.fallback_version.rotate_left(47) ^ self.find.rotate_left(11) ^ self.images_version.rotate_left(31) ^ self.code_actions.rotate_left(53) ^ self.opinions_version.rotate_left(7) ^ self.read_aloud_version.rotate_left(61)
+        base ^ self.external_version()
     }
 
     /// The second it is, for a row whose steps hold an opened running call: its stopwatch is drawn there. Any other row
@@ -194,6 +247,147 @@ impl TranscriptRows<'_> {
     fn clock(&self, steps: &[Step]) -> u64 {
         if ticking(self.folds, steps) { (crate::wall_ms() / 1000.0) as u64 } else { 0 }
     }
+}
+
+/// Whether a run is drawn as the lazy list of its stretches (chat_ui::run_rows), not as one card.
+fn drawn_in_stretches(turn: &Turn, process: &Process) -> bool {
+    !crate::chat_ui::is_preamble(turn) && process.steps.iter().any(|step| matches!(step, Step::Reply { .. }))
+}
+
+/// The variant tag of a step, so the run's structure version sees a new step or changed shape
+/// without hashing its words.
+fn step_tag(step: &Step) -> u8 {
+    match step {
+        Step::Agents { .. } => 0,
+        Step::Tool(_) => 1,
+        Step::Thought { .. } => 2,
+        Step::Reply { .. } => 3,
+        Step::Text { .. } => 4,
+        Step::Waiting { .. } => 5,
+        Step::Settled { .. } => 6,
+        Step::Notice(_) => 7,
+    }
+}
+
+/// Everything one step draws: what a stretch's memo version hashes, so only a stretch whose own
+/// step content changed rebuilds.
+fn hash_step(hasher: &mut impl Hasher, step: &Step) {
+    step_tag(step).hash(hasher);
+    match step {
+        Step::Agents { id, title, runs, jobs } => {
+            id.hash(hasher);
+            title.hash(hasher);
+            runs.len().hash(hasher);
+            for run in runs { hash_agent_run(hasher, run); }
+            jobs.len().hash(hasher);
+            for job in jobs { hash_job(hasher, job); }
+        }
+        Step::Tool(call) => hash_tool_call(hasher, call),
+        Step::Thought { id, text, took, streaming } => {
+            id.hash(hasher);
+            text.hash(hasher);
+            took.hash(hasher);
+            streaming.hash(hasher);
+        }
+        Step::Reply { id, text, streaming } => {
+            id.hash(hasher);
+            text.hash(hasher);
+            streaming.hash(hasher);
+        }
+        Step::Text { id, text } => {
+            id.hash(hasher);
+            text.hash(hasher);
+        }
+        Step::Waiting { id, text, kind_word, subject, detail } => {
+            id.hash(hasher);
+            text.hash(hasher);
+            kind_word.hash(hasher);
+            subject.hash(hasher);
+            detail.hash(hasher);
+        }
+        Step::Settled { id, text, kind_word, title, outcome, detail, approved } => {
+            id.hash(hasher);
+            text.hash(hasher);
+            kind_word.hash(hasher);
+            title.hash(hasher);
+            outcome.hash(hasher);
+            detail.hash(hasher);
+            approved.hash(hasher);
+        }
+        Step::Notice(notice) => hash_notice(hasher, notice),
+    }
+}
+
+fn hash_tool_call(hasher: &mut impl Hasher, call: &ToolCall) {
+    call.id.hash(hasher);
+    call.kind.hash(hasher);
+    call.monogram.hash(hasher);
+    call.verb.hash(hasher);
+    call.target.hash(hasher);
+    call.tail.hash(hasher);
+    call.fact.hash(hasher);
+    (match call.status { Status::Running => 0u8, Status::Done => 1, Status::Failed => 2 }).hash(hasher);
+    call.diff.len().hash(hasher);
+    for row in &call.diff {
+        (match row.kind { DiffKind::Add => 0u8, DiffKind::Remove => 1, DiffKind::Context => 2, DiffKind::Hunk => 3 }).hash(hasher);
+        row.old.hash(hasher);
+        row.new.hash(hasher);
+        row.text.hash(hasher);
+    }
+    call.jobs.len().hash(hasher);
+    for job in &call.jobs { hash_job(hasher, job); }
+    call.output.hash(hasher);
+    call.error.hash(hasher);
+}
+
+fn hash_job(hasher: &mut impl Hasher, job: &BackgroundJob) {
+    job.id.hash(hasher);
+    (match job.kind { JobKind::Shell => 0u8, JobKind::Task => 1 }).hash(hasher);
+    (match job.status { JobStatus::Running => 0u8, JobStatus::Done => 1, JobStatus::Failed => 2, JobStatus::Stopped => 3 }).hash(hasher);
+    job.label.hash(hasher);
+    job.title.hash(hasher);
+    job.started_at.hash(hasher);
+    job.ended_at.hash(hasher);
+    job.duration_ms.hash(hasher);
+    job.exit_code.hash(hasher);
+    job.output.hash(hasher);
+}
+
+fn hash_agent_run(hasher: &mut impl Hasher, run: &AgentRun) {
+    run.name.hash(hasher);
+    run.task.hash(hasher);
+    run.meta.hash(hasher);
+    run.done.hash(hasher);
+    match &run.computer {
+        Some((name, link)) => {
+            true.hash(hasher);
+            name.hash(hasher);
+            (match link { awui_view::computers::RunLink::Live => 0u8, awui_view::computers::RunLink::Waiting => 1, awui_view::computers::RunLink::Lost => 2 }).hash(hasher);
+        }
+        None => false.hash(hasher),
+    }
+}
+
+fn hash_notice(hasher: &mut impl Hasher, notice: &Notice) {
+    notice.id.hash(hasher);
+    match &notice.fallback {
+        Some(offer) => {
+            true.hash(hasher);
+            offer.target.hash(hasher);
+            offer.resets_at.hash(hasher);
+        }
+        None => false.hash(hasher),
+    }
+    notice.level.hash(hasher);
+    notice.text.hash(hasher);
+    notice.title.hash(hasher);
+    notice.detail.hash(hasher);
+    notice.detail_markdown.hash(hasher);
+    notice.chat_id.hash(hasher);
+    notice.budget_bot.hash(hasher);
+    notice.budget_room.hash(hasher);
+    notice.bring_back.hash(hasher);
+    notice.earlier.hash(hasher);
 }
 
 /// Which part follows the prompt: run, pages, plan, answer, edit summary, in row order. The prompt
