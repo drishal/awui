@@ -342,7 +342,8 @@ impl Computers {
                 if this.local_record(&id).is_none(){break;}
                 let rpc=match this.connection(&id) {Ok(rpc)=>rpc,Err(_)=>{tokio::select!{_=tokio::time::sleep(Duration::from_millis(250))=>{},_=stopping.changed()=>{if *stopping.borrow(){break;}}}continue;}};
                 this.learn_name(&id,&rpc).await;
-                let stream=format!("overview:{}:{}",computer_fingerprint(this.manager.as_ref()),id);
+                // Named by the computer that sends it, then the one it is for, as `subscribe_overview` names it there.
+                let stream=format!("overview:{}:{}",id,computer_fingerprint(this.manager.as_ref()));
                 let receiver=rpc.subscribe(&stream);
                 let guard=match rpc.open_stream(stream) {Ok(guard)=>guard,Err(_)=>{tokio::time::sleep(Duration::from_millis(250)).await;continue;}};
                 let request=rpc.request_typed::<_,OverviewSubscribeResponse>(LinkMethod::OverviewSubscribe,&EmptyRequest{});
@@ -570,7 +571,15 @@ impl PeerHost for ComputerPeerHost {
             let service=ComputerPeerHost(weak).service()?;let grant=Self::grant(&service,peer)?;let host=local_host::LocalComputerHost::named(service.state.clone(),grant,service.owner_name());let attachment=host.subscribe_overview_stream().await?;
             let stream=format!("overview:{}:{}",computer_fingerprint(service.manager.as_ref()),Fingerprint(peer).to_hex());let guard=rpc.open_stream(stream.clone()).map_err(|_|LinkError::new(ErrorCode::Busy,"Too many overview streams"))?;
             let mut live=attachment.live;let mut closed=rpc.subscribe_closed();
-            tokio::spawn(async move{let _guard=guard;loop{tokio::select!{event=live.recv()=>match event{Ok(frame)=>{let Some(event)=host.project_overview(frame.event())else{continue};let payload=match serde_json::to_value(event){Ok(payload)=>payload,Err(_)=>break};if rpc.push(stream.clone(),frame.id,payload).await.is_err(){break;}},Err(_)=>break},_=closed.changed()=>break}}});
+            let forward=tokio::spawn(async move{let _guard=guard;loop{tokio::select!{
+                event=live.recv()=>match event{Ok(frame)=>{let Some(event)=host.project_overview(frame.event())else{continue};let payload=match serde_json::to_value(event){Ok(payload)=>payload,Err(_)=>break};if rpc.push(stream.clone(),frame.id,payload).await.is_err(){break;}},
+                    // Too many changes at once to send each: the other side lists again, and keeps this stream.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>if rpc.push(stream.clone(),0,json!({"type":"snapshot"})).await.is_err(){break;},
+                    Err(tokio::sync::broadcast::error::RecvError::Closed)=>break},
+                _=closed.changed()=>break,
+            }}});
+            // A computer that subscribes again gets one stream, not each change twice.
+            if let Some(previous)=service.attachments.lock().await.insert((Fingerprint(peer).to_hex(),"overview".into()),forward.abort_handle()){previous.abort();}
             serde_json::to_value(attachment.response).map_err(internal)
         })
     }
