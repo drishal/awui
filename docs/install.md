@@ -28,21 +28,33 @@ Requirements: Node ≥ 22.19 (24 LTS recommended), npm, a Rust toolchain (inside
 
 ### Windows
 
-awui also runs natively on Windows (x64). The harnesses it drives — pi, omp's native `omp.exe`, Claude Code — run there too, and awui spawns them through the win32-aware launcher: npm-installed CLIs ship a `<name>.cmd` batch shim that Node cannot exec directly, so those are run through `cmd`, while a native `.exe` (omp) is spawned as-is. Differences from a POSIX host:
+awui runs natively on Windows (x64): the server, the web UI, the terminal client (`awui-tui`), and every harness it drives (Pi, omp, Hermes, Claude Code, Codex, OpenCode, Grok Build, DeepSeek Harness, the Awui chat harness, and ACP agents). A Windows computer can also be [linked](computers.md) with a Linux one, in either direction.
 
-- Settings default to `%APPDATA%\awui` and state to `%LOCALAPPDATA%\awui` (an explicit `XDG_CONFIG_HOME`/`XDG_STATE_HOME` still wins).
-- A stopping harness is killed with `taskkill /PID <pid> /T /F`, since Windows has no SIGTERM/SIGKILL, so a CLI shim's real `node.exe` tree dies too.
-- `awui-serve install service` installs the native server and starts it with your session: on Linux it copies the binary to `~/.local/bin` and writes a systemd user unit; on Windows native service installation is not available yet, so start `awui-serve` from a shell or a Scheduled Task. Re-run it after an update to refresh. `awui-serve install tui` is Linux-only; on Windows run the terminal client as `awui-serve tui`.
-- herdr and the web "Run" code-block shells are POSIX; on win32 the Run block's `sh`/`bash` fence maps to cmd/PowerShell.
+**Building it** needs only the standard Windows tools, not Nix or devenv: [Git](https://git-scm.com/download/win), [Node](https://nodejs.org) 24 LTS, [Rust](https://rustup.rs) (the MSVC toolchain), the Visual Studio Build Tools with the "Desktop development with C++" workload, and [Zig](https://ziglang.org/download/) 0.17.1 on `PATH` (it builds the terminal client's terminal engine). Then, in a new shell:
 
-The releases page has a Windows package. Build it on Windows (the packaging step builds the host target), inside `devenv shell` where one exists:
-
-```bash
-npm ci
-npm run build:binary         # native package under dist/packages
+```powershell
+npm.cmd ci
+npm.cmd run build:binary     # native package under dist\packages
 ```
 
-Unpack the Windows tarball and run `awui-serve.exe` — the web UI and API come up on `http://127.0.0.1:4783`. The harnesses (`pi`, `omp`, `claude`) must be installed and signed in there first.
+Unpack the `.zip` it writes there and run `awui-serve.exe`; the web UI and API come up on `http://127.0.0.1:4783`. Two things to know while building:
+
+- PowerShell's default execution policy refuses npm's `.ps1` shims, so call `npm.cmd` (and `pi.cmd`, `codex.cmd`, …) or allow local scripts with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. awui itself starts the `.cmd` shims and is not affected.
+- If Zig's build runner crashes on the terminal engine, run the build again: the crash is Zig's own and does not repeat every time.
+
+**The harnesses** install with their own Windows installers and must be signed in there, as anywhere else. awui finds them on the `PATH` it was started with, so start it from a shell opened after installing them.
+
+- npm 11 and later hold back packages' install scripts. OpenCode and DeepSeek Harness need theirs: `npm.cmd install -g --allow-scripts=@opencode/cli,@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs @opencode/cli @deepseek-ai/dsh`.
+- Claude Code's installer puts `claude.exe` in `%USERPROFILE%\.local\bin` and does not add that folder to `PATH`: add it yourself.
+- `awui-serve doctor` says which harnesses awui can see.
+
+Differences from a POSIX host:
+
+- Settings default to `%APPDATA%\awui` and state to `%LOCALAPPDATA%\awui` (an explicit `XDG_CONFIG_HOME`/`XDG_STATE_HOME` still wins).
+- Windows has no SIGTERM, so a stopping harness is ended with its whole process tree at once.
+- The terminal opens the shell `%ComSpec%` names, which is `cmd.exe` unless you change it.
+- `awui-serve install service` and `install tui` are not available yet. Start `awui-serve` from a shell or a Scheduled Task, and run the terminal client as `awui-serve tui`.
+- herdr and Codex's shared socket are POSIX only, and the desktop client (`awui-rune`) has not been built on Windows yet.
 
 Open http://127.0.0.1:4783/ on this machine. No token and no sign-in: local use is open.
 
