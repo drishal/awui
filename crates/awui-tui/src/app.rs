@@ -52,18 +52,43 @@ pub struct TabLive {
     pub find: Option<crate::find::Find>,
 }
 
+/// One turn's rendered rows and the look inputs they were built from.
+struct CachedTurn {
+    rows: Vec<Visible>,
+    width: usize,
+    links: bool,
+    actions: Option<Vec<(char, &'static str)>>,
+    open: Vec<(String, bool)>,
+    icons: Option<crate::icons::Set>,
+    base: Option<String>,
+    chat: Option<String>,
+    images: Option<(u64, bool)>,
+    file_links: bool,
+}
+
+/// Cached image references for the open chat, refreshed only for the item suffix that changed.
+struct ImageRefsCache {
+    chat: String,
+    items_len: usize,
+    refs: Vec<crate::images::Reference>,
+}
+
 /// The drawn transcript rows and what they were built from. The same chat drawn at the same width
 /// and folds reuses them instead of rebuilding every turn's wrapped Markdown several times a frame.
 pub struct TranscriptCache {
     revision: u64,
     width: usize,
     open: HashSet<String>,
-    selected: Option<String>,
+    picked: Option<(usize, Vec<(char, &'static str)>)>,
     icons: crate::icons::Set,
     links: bool,
     images: u64,
     workspace: String,
+    base: String,
+    chat: String,
     lines: Rc<Vec<Visible>>,
+    turn_revision: u64,
+    turns: Vec<CachedTurn>,
 }
 
 /// The sidebar's earliest next age-label boundary, so each frame between boundaries needs no scan.
@@ -160,6 +185,7 @@ pub struct App {
     /// When the drawn frame goes stale by itself (a spinner's next phase, a clock's next second), fixed as it is drawn.
     pub next_frame: Option<Instant>,
     pub transcript_cache: RefCell<Option<TranscriptCache>>,
+    image_refs: RefCell<Option<ImageRefsCache>>,
     pub git_rx: Option<std::sync::mpsc::Receiver<(String, Option<awui_view::git_words::GitStatus>)>>,
     pub rows_rx: Option<std::sync::mpsc::Receiver<Result<SessionsOverview, String>>>,
 }
@@ -215,7 +241,7 @@ impl App {
         let sidebar_times = crate::sidebar::parsed_times(&rows);
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
         let chat_width = None;
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, sidebar_lines, sidebar_times, sidebar_age_refresh: RefCell::new(SidebarAgeDeadline::default()), selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: false, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), git_rx: None, rows_rx: None, declined: Default::default() }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, page: Default::default(), sidebar_visible: true, wide: None, sidebar_kept: true, work_expanded: true, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, sidebar_lines, sidebar_times, sidebar_age_refresh: RefCell::new(SidebarAgeDeadline::default()), selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: false, chat_width, folded: None, open: HashSet::new(), picker: None, handoff: None, voice: crate::voice::State::default(), show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, selected_turn: 0, armed: None, hits: RefCell::new(Vec::new()), reduced_motion: std::env::var_os("NO_MOTION").is_some(), request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new(), dirty: false, last_draw: Instant::now(), next_frame: None, transcript_cache: RefCell::new(None), image_refs: RefCell::new(None), git_rx: None, rows_rx: None, declined: Default::default() }
     }
 
     /// Replace the sidebar rows and keep the line model, parsed age times and deadline in step.
@@ -601,10 +627,23 @@ impl App {
             if !session.note.is_empty() { note = Some(session.note.clone()); }
         }
         if changed {
+            let old_revision = self.folded.as_ref().map(|folded| folded.revision);
+            let mut from = 0usize;
             let kept = self.folded.take().map(Into::into).unwrap_or_default();
-            self.folded = self.session.as_mut().map(|session| { let from = session.take_changed(); awui_view::fold::refold(kept, &session.value, from) });
+            self.folded = self.session.as_mut().map(|session| { from = session.take_changed(); awui_view::fold::refold(kept, &session.value, from) });
+            if let Some(cache) = self.transcript_cache.borrow_mut().as_mut() {
+                let next_revision = self.folded.as_ref().map_or(0, |folded| folded.revision);
+                if old_revision.is_some() && cache.turn_revision == old_revision.unwrap_or(0) {
+                    cache.turn_revision = next_revision;
+                    let keep = self.folded.as_ref().map_or(0, |folded| folded.fresh_from.min(folded.turns.len()));
+                    cache.turns.truncate(keep);
+                } else {
+                    cache.turns.clear();
+                    cache.turn_revision = next_revision;
+                }
+            }
             self.dirty = true;
-            self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)), &self.theme);
+            self.refresh_images(from);
         }
         // Another tab's chat streaming changes the tab row, never this chat's fold.
         if changed || background { crate::delegated::refresh(self); self.dirty = true; }
@@ -833,39 +872,130 @@ impl App {
 
     /// Drop cached transcript rows after a direct edit to `folded` outside a fold.
     pub fn invalidate_transcript(&mut self) { *self.transcript_cache.borrow_mut() = None; }
+
+    fn refresh_images(&mut self, from: usize) {
+        let Some(session) = &self.session else {
+            *self.image_refs.borrow_mut() = None;
+            self.images.request(&self.client, &[], &self.theme);
+            return;
+        };
+        let chat = session.value.get("chatId").and_then(Value::as_str).unwrap_or("").to_string();
+        let items = session.value.get("items").and_then(Value::as_array);
+        let items_len = items.map_or(0, Vec::len);
+        let needs = {
+            let cache = self.image_refs.borrow();
+            match cache.as_ref() {
+                Some(cache) if cache.chat == chat && cache.items_len <= items_len && from != 0 => {
+                    if from == usize::MAX {
+                        false
+                    } else {
+                        let start = from.min(items_len);
+                        let changed = start < items_len || cache.items_len != items_len;
+                        changed && items.and_then(|items| items.get(start..)).is_none_or(|suffix| suffix.iter().any(item_may_hold_images))
+                    }
+                }
+                _ => true,
+            }
+        };
+        if needs {
+            let refs = crate::images::references(&session.value);
+            *self.image_refs.borrow_mut() = Some(ImageRefsCache { chat, items_len, refs });
+        } else if let Some(cache) = self.image_refs.borrow_mut().as_mut() {
+            cache.items_len = items_len;
+        }
+        let refs = self.image_refs.borrow().as_ref().map_or_else(Vec::new, |cache| cache.refs.clone());
+        self.images.request(&self.client, &refs, &self.theme);
+    }
+
     pub fn transcript(&self, width: usize) -> Rc<Vec<Visible>> {
-        let selected = match self.focus { Focus::Turns => Some(format!("turn:{}", self.selected_turn)), _ => None };
+        let picked = (self.focus == Focus::Turns).then(|| (self.selected_turn, crate::palette::turn_keys(self)));
         let links = self.links.enabled();
         let workspace = if links { self.session.as_ref().and_then(|session| session.value.pointer("/workspace/path")).and_then(serde_json::Value::as_str).unwrap_or("").to_string() } else { String::new() };
         let revision = self.folded.as_ref().map_or(0, |folded| folded.revision);
         let images = self.images.revision();
+        let chat = self.session.as_ref().map_or("", |session| session.chat_id.as_str());
         if let Some(cached) = self.transcript_cache.borrow().as_ref()
-            && cached.revision == revision && cached.width == width && cached.selected == selected && cached.icons == self.icons
+            && cached.revision == revision && cached.width == width && cached.picked == picked && cached.icons == self.icons
             && cached.links == links && cached.images == images && cached.workspace == workspace && cached.open == self.open
+            && cached.base == self.base && cached.chat == chat
         {
             return cached.lines.clone();
         }
-        let rows = self.build_transcript(width, links, &workspace);
+        let previous = self.transcript_cache.borrow_mut().take();
+        let (rows, turns) = self.build_transcript(previous, width, links, &workspace, picked.as_ref(), revision);
         let lines = Rc::new(rows);
-        *self.transcript_cache.borrow_mut() = Some(TranscriptCache { revision, width, open: self.open.clone(), selected, icons: self.icons, links, images, workspace, lines: lines.clone() });
+        *self.transcript_cache.borrow_mut() = Some(TranscriptCache { revision, width, open: self.open.clone(), picked, icons: self.icons, links, images, workspace, base: self.base.clone(), chat: chat.to_string(), lines: lines.clone(), turn_revision: revision, turns });
         lines
     }
-    fn build_transcript(&self, width: usize, links: bool, workspace: &str) -> Vec<Visible> {
-        let Some(folded) = &self.folded else { return Vec::new() };
-        let picked = (self.focus == Focus::Turns).then(|| (self.selected_turn, crate::palette::turn_keys(self)));
-        let mut rows = crate::transcript::rows(&folded.turns, &folded.source, &crate::transcript::Look { open: &self.open, width, picked, images: &self.images, links, icons: self.icons, base: &self.base, chat: self.session.as_ref().map_or("", |session| session.chat_id.as_str()) });
-        if links && !workspace.is_empty() {
-            for row in &mut rows {
-                for cell in &mut row.cells {
-                    let Some(target) = cell.link.as_deref().and_then(|target| target.strip_prefix("file://")) else { continue };
-                    if !target.starts_with('/') && !target.starts_with("../") && target != ".." && !target.starts_with("~/") {
-                        cell.link = crate::links::file_target(&format!("{}/{target}", workspace.trim_end_matches('/')));
+
+    fn build_transcript(&self, previous: Option<TranscriptCache>, width: usize, links: bool, workspace: &str, picked: Option<&(usize, Vec<(char, &'static str)>)>, revision: u64) -> (Vec<Visible>, Vec<CachedTurn>) {
+        let Some(folded) = &self.folded else { return (Vec::new(), Vec::new()); };
+        let chat = self.session.as_ref().map_or("", |session| session.chat_id.as_str());
+        let mut trusted = 0usize;
+        let mut old = match previous {
+            Some(mut cache) => {
+                if cache.turn_revision == revision {
+                    trusted = cache.turns.len();
+                } else {
+                    cache.turns.clear();
+                }
+                cache.turns
+            }
+            None => Vec::new(),
+        }
+        .into_iter();
+        let mut turns = Vec::with_capacity(folded.turns.len());
+        let mut rows: Vec<Visible> = Vec::new();
+        let project = links && !workspace.is_empty();
+        let images = self.images.revision();
+        let image_enabled = self.images.enabled();
+        for (index, item) in folded.turns.iter().enumerate() {
+            if index > 0 { rows.push(Visible::default()); }
+            let source = folded.source.get(index);
+            let actions = picked.filter(|(at, _)| *at == index).map(|(_, actions)| actions.clone());
+            let candidate = old.next();
+            let entry = match candidate {
+                Some(entry) if entry.width == width && entry.links == links && entry.actions == actions
+                    && index < trusted
+                    && entry.open.iter().all(|(key, was)| self.open.contains(key) == *was)
+                    && entry.icons.is_none_or(|icons| icons == self.icons)
+                    && entry.base.as_deref().is_none_or(|base| base == self.base)
+                    && entry.chat.as_deref().is_none_or(|chat| chat == self.current_chat())
+                    && entry.images.is_none_or(|(rev, enabled)| rev == images && enabled == image_enabled) => entry,
+                _ => {
+                    let look = crate::transcript::Look { open: &self.open, width, picked: picked.cloned(), images: &self.images, links, icons: self.icons, base: &self.base, chat };
+                    let rendered = crate::transcript::turn_rows(index, item, source, &look);
+                    let (keys, uses_icons, uses_images, uses_pages) = turn_dependencies(item, source);
+                    let open = keys.into_iter().map(|key| { let on = self.open.contains(&key); (key, on) }).collect();
+                    let file_links = rendered.iter().any(|row| row.cells.iter().any(|cell| cell.link.as_deref().is_some_and(|link| link.starts_with("file://"))));
+                    CachedTurn { rows: rendered, width, links, actions, open, icons: uses_icons.then_some(self.icons), base: uses_pages.then(|| self.base.clone()), chat: uses_pages.then(|| chat.to_string()), images: uses_images.then_some((images, image_enabled)), file_links }
+                }
+            };
+            if project && entry.file_links {
+                for row in &entry.rows {
+                    let mut row = row.clone();
+                    for cell in &mut row.cells {
+                        let Some(target) = cell.link.as_deref().and_then(|target| target.strip_prefix("file://")) else { continue };
+                        if !target.starts_with('/') && !target.starts_with("../") && target != ".." && !target.starts_with("~/") {
+                            cell.link = crate::links::file_target(&format!("{}/{target}", workspace.trim_end_matches('/')));
+                        }
                     }
+                    row.turn_index = Some(index);
+                    rows.push(row);
+                }
+            } else {
+                for row in &entry.rows {
+                    let mut row = row.clone();
+                    row.turn_index = Some(index);
+                    rows.push(row);
                 }
             }
+            turns.push(entry);
         }
-        rows
+        (rows, turns)
     }
+
+    fn current_chat(&self) -> &str { self.session.as_ref().map_or("", |session| session.chat_id.as_str()) }
     pub fn visible_scroll(&self, height: usize, width: usize) -> u16 {
         let total = self.transcript(width).len();
         let bottom = total.saturating_sub(height) as u16;
@@ -982,6 +1112,7 @@ impl App {
     pub fn set_session_in_tab(&mut self, session: Session, new_tab: bool) {
         if new_tab { self.stash_tab(); }
         self.images.request(&self.client, &crate::images::references(&session.value), &self.theme);
+        *self.image_refs.borrow_mut() = None;
         let snapshot = crate::tabs::snapshot(&session);
         let tab = awui_view::tabs::Tab { key: String::new(), chat_id: snapshot.chat_id.clone(), session_id: snapshot.session_id.clone(), harness_id: snapshot.harness_id, workspace_path: snapshot.workspace.path, title: snapshot.title, ..Default::default() };
         self.tabs = awui_view::tabs::place_tab(&self.tabs, &tab, new_tab, now_ms().max(0) as u64, &mut self.tab_counter);
@@ -1001,6 +1132,7 @@ impl App {
         self.session = Some(live.session);
         crate::voice::stop_reading_for_chat(self);
         self.images.request(&self.client, &self.session.as_ref().map_or_else(Vec::new, |session| crate::images::references(&session.value)), &self.theme);
+        *self.image_refs.borrow_mut() = None;
         self.git = None;
         self.last_list = Instant::now().checked_sub(Duration::from_secs(4)).unwrap_or_else(Instant::now);
         self.open = std::mem::take(&mut live.open);
@@ -1278,6 +1410,42 @@ impl App {
 
 }
 
+
+fn item_may_hold_images(item: &Value) -> bool {
+    matches!(item.get("kind").and_then(Value::as_str), Some("user" | "tool"))
+}
+
+/// The per-turn look inputs beyond width and links: open folds it reads, whether it draws icons or
+/// pictures, and whether it draws pages (which depend on base and chat).
+fn turn_dependencies(turn: &awui_view::model::Turn, raw: Option<&awui_view::turns::Turn>) -> (Vec<String>, bool, bool, bool) {
+    let mut keys = vec![format!("files:{}", turn.id)];
+    let mut icons = false;
+    for process in turn.process.iter().chain(&turn.work_after) {
+        keys.push(format!("{SHUT}{}", process.id));
+        keys.push(process.id.clone());
+        for step in &process.steps {
+            match step {
+                Step::Tool(call) => { keys.push(call.id.clone()); icons = true; }
+                Step::Agents { id, .. } => { keys.push(id.clone()); icons = true; }
+                Step::Thought { id, .. } => keys.push(id.clone()),
+                Step::Notice(notice) => keys.push(notice.id.clone()),
+                _ => {}
+            }
+        }
+    }
+    keys.sort();
+    keys.dedup();
+    let pages = !turn.pages.is_empty();
+    let mut images = pages;
+    if let Some(raw) = raw {
+        if raw.prompt.as_ref().and_then(|prompt| prompt.images.as_deref()).is_some_and(|images| !images.is_empty()) { images = true; }
+        for item in raw.process.iter().chain(&raw.work_after) {
+            if let awui_view::turns::ChatItem::Tool(tool) = item && tool.extra.get("images").and_then(Value::as_array).is_some_and(|images| !images.is_empty()) { images = true; }
+        }
+    }
+    (keys, icons, images, pages)
+}
+
 /// A run is drawn open unless it was folded by hand, so the folded ones are what `open` remembers.
 const SHUT: &str = "shut:";
 pub fn shut(id: &str) -> String { format!("{SHUT}{id}") }
@@ -1509,6 +1677,85 @@ mod tests {
         assert!(folded.iter().any(|row| row.cells.iter().any(|cell| cell.text.contains("changed"))));
     }
 
+    fn full_rows(app: &App, width: usize) -> Vec<Visible> {
+        let folded = app.folded.as_ref().expect("folded");
+        let picked = (app.focus == Focus::Turns).then(|| (app.selected_turn, crate::palette::turn_keys(app)));
+        let look = crate::transcript::Look { open: &app.open, width, picked, images: &app.images, links: false, icons: app.icons, base: &app.base, chat: app.session.as_ref().map_or("", |session| session.chat_id.as_str()) };
+        crate::transcript::rows(&folded.turns, &folded.source, &look)
+    }
+
+    #[test]
+    fn cached_transcript_matches_a_full_build_across_streaming_and_look_changes() {
+        let mut app = App::recorded_snapshot(serde_json::json!({"status":"running","items":[
+            {"kind":"user","id":"u0","text":"first prompt","at":1},
+            {"kind":"assistant","id":"a0","text":"first answer","thinking":"thought","streaming":false,"at":2,"endedAt":3},
+            {"kind":"user","id":"u1","text":"second prompt","at":4},
+            {"kind":"tool","id":"t1","name":"bash","category":"command","status":"running","args":"{}","at":5}
+        ]}));
+        app.links = crate::links::LinkSetting::Off;
+        app.folded = Some(fold(&app.session.as_ref().map_or(serde_json::Value::Null, |session| session.value.clone())));
+        let check = |app: &App, width: usize, label: &str| {
+            let cached = app.transcript(width);
+            assert_eq!(*cached, full_rows(app, width), "{label}");
+        };
+        check(&app, 60, "initial");
+        let mut value = app.session.as_ref().unwrap().value.clone();
+        value["items"][1]["text"] = serde_json::json!("first answer streamed more words");
+        app.session.as_mut().unwrap().value = value.clone();
+        app.folded = Some(fold(&value));
+        check(&app, 60, "streamed answer");
+        value["items"][1]["thinking"] = serde_json::json!("a longer streamed thought");
+        value["items"][3]["output"] = serde_json::json!("tool output line");
+        app.session.as_mut().unwrap().value = value.clone();
+        app.folded = Some(fold(&value));
+        check(&app, 60, "streamed thought and tool");
+        value["items"].as_array_mut().unwrap().push(serde_json::json!({"kind":"user","id":"u2","text":"third prompt","at":9}));
+        value["items"].as_array_mut().unwrap().push(serde_json::json!({"kind":"assistant","id":"a2","text":"third answer","streaming":false,"at":10,"endedAt":11}));
+        app.session.as_mut().unwrap().value = value.clone();
+        app.folded = Some(fold(&value));
+        check(&app, 60, "appended turn");
+        value["status"] = serde_json::json!("idle");
+        value["items"][3]["status"] = serde_json::json!("done");
+        app.session.as_mut().unwrap().value = value.clone();
+        app.folded = Some(fold(&value));
+        check(&app, 60, "settled");
+        check(&app, 32, "width change");
+        app.open.insert("t1".into());
+        check(&app, 32, "opened call");
+        app.open.insert(shut("process-u1-1"));
+        check(&app, 32, "folded run");
+        app.focus = Focus::Turns;
+        app.selected_turn = 1;
+        check(&app, 32, "selected turn");
+        app.selected_turn = 0;
+        check(&app, 32, "selected another turn");
+        app.focus = Focus::Composer;
+
+        let mut with_image = App::recorded_snapshot(serde_json::json!({"status":"idle","items":[
+            {"kind":"user","id":"u","text":"look","at":1,"images":[{"id":"pic","mimeType":"image/png"}]}
+        ]}));
+        with_image.links = crate::links::LinkSetting::Off;
+        with_image.folded = Some(fold(&with_image.session.as_ref().map_or(serde_json::Value::Null, |session| session.value.clone())));
+        check(&with_image, 60, "before image load");
+        let reference = crate::images::Reference { id: "pic".into(), mime_type: "image/png".into() };
+        with_image.images.request(&with_image.client, &[reference], &with_image.theme);
+        check(&with_image, 60, "after image load");
+    }
+
+
+    #[test]
+    fn image_references_added_to_a_streamed_item_are_requested() {
+        let mut app = App::recorded_snapshot(serde_json::json!({"status":"running","items":[
+            {"kind":"user","id":"u","text":"look","at":1},
+            {"kind":"tool","id":"t","name":"read","category":"read","status":"running","args":"{}","at":2}
+        ]}));
+        app.recompute(true);
+        let mut item = app.session.as_ref().unwrap().value["items"][1].clone();
+        item["images"] = serde_json::json!([{"id":"pic","mimeType":"image/png"}]);
+        assert!(app.session.as_mut().unwrap().apply_event(&serde_json::json!({"type":"item","item":item})));
+        app.recompute(true);
+        assert_eq!(app.images.len(), 1, "the updated streamed item requested its new picture");
+    }
     #[test]
     fn find_refresh_returns_at_once_without_an_open_find_or_a_query() {
         let mut app = idle_app();
