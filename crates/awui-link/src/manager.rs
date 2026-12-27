@@ -340,11 +340,14 @@ impl LinkManager {
     fn schedule(self: &Arc<Self>, computer: Computer) {
         if self.is_online(&computer.id) || self.reconnect_tasks.lock().expect("link reconnect lock poisoned").contains_key(&computer.id) { return; }
         let Some(remote) = computer.pin() else { return; };
-        if keep_direction(self.fingerprint, remote) != Direction::Dial
-            && !self.explicit_dials.lock().expect("link explicit dials lock poisoned").contains(&computer.id) { return; }
+        // The peer whose dial would be kept goes first. This side still dials after it: only the computer that
+        // redeemed a code knows an address, and when that is this one, waiting for the other is waiting for good.
+        let first = keep_direction(self.fingerprint, remote) == Direction::Dial
+            || self.explicit_dials.lock().expect("link explicit dials lock poisoned").contains(&computer.id);
+        let head_start = if first { Duration::ZERO } else { self.config.reconnect.maximum };
         let this = self.clone();
         let id = computer.id.clone();
-        let task = tokio::spawn(async move { this.reconnect_loop(computer).await; });
+        let task = tokio::spawn(async move { tokio::time::sleep(head_start).await; this.reconnect_loop(computer).await; });
         self.reconnect_tasks.lock().expect("link reconnect lock poisoned").insert(id, task);
     }
 
