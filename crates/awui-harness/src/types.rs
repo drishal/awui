@@ -1,7 +1,7 @@
 //! The normalized events and status every adapter states (`harness/types.ts`), and the two
 //! traits that keep the chat registry from being typed against one adapter: a chat talks to a
 //! `LiveChat`, and the registry opens one through an `Adapter`.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 
 /// Serde's `skip_serializing_if` takes a predicate. The reference's optional capability booleans are
@@ -18,7 +18,7 @@ pub struct ImageRef {
 }
 
 /// What a harness offers, declared honestly so clients hide what is absent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
     #[serde(rename = "supportsSteer")]
     pub supports_steer: bool,
@@ -64,10 +64,10 @@ pub struct Capabilities {
     #[serde(rename = "supportsPermissionMode")]
     pub supports_permission_mode: bool,
     /// Empty thinkingLevel clears an override. Absent means unsupported, as the reference's fake.
-    #[serde(rename = "supportsThinkingDefault", skip_serializing_if = "is_false")]
+    #[serde(rename = "supportsThinkingDefault", default, skip_serializing_if = "is_false")]
     pub supports_thinking_default: bool,
     /// Visible primary roles may be picked when a chat starts.
-    #[serde(rename = "supportsAgentSelection", skip_serializing_if = "is_false")]
+    #[serde(rename = "supportsAgentSelection", default, skip_serializing_if = "is_false")]
     pub supports_agent_selection: bool,
     #[serde(rename = "supportsResumeCommand")]
     pub supports_resume_command: bool,
@@ -117,7 +117,7 @@ impl Default for Capabilities {
 }
 
 /// One harness's row in the sidebar and the Settings dialog.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessStatus {
     pub id: String,
     #[serde(rename = "displayName")]
