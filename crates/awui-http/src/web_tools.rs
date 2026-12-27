@@ -392,7 +392,7 @@ impl WebTools {
     fn start_child(&self, script: &Path) -> Result<Arc<Mutex<ChildState>>, WebError> {
         // Node runs the package's script; the child's own env may carry no PATH, so resolve it here.
         let node = std::env::var_os("NODE").map(PathBuf::from).or_else(|| find_node()).unwrap_or_else(|| PathBuf::from("node"));
-        let mut command = Command::new(node);
+        let mut command = Command::from(awui_core::process::command(&node.to_string_lossy(), &[]));
         command.arg(script).env_clear().envs(self.child_env()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = awui_core::process::spawn_kept(command).map_err(|_| WebError::new(502, "web_failed", "Web tools stopped unexpectedly; the next call starts them again."))?;
         let stdin = child.stdin.take().ok_or_else(|| WebError::new(502, "web_failed", "Web tools stopped unexpectedly; the next call starts them again."))?;

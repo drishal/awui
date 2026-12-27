@@ -8,7 +8,7 @@ pub fn child_env(own: &[(String, String)]) -> Vec<(String, String)> {
     // inherited Pi variables belong to the user's own account, not an isolated omp/Awui child;
     // those adapters explicitly map only the variables they permit. Keychain-related variables are
     // deliberately left alone, as the harness's own login model remains its source of truth.
-    let mut env: Vec<(String, String)> = std::env::vars().filter(|(name, _)| !name.starts_with("AWUI_") && !name.starts_with("PI_CODING_AGENT_")).collect();
+    let mut env: Vec<(String, String)> = awui_core::platform::environment().filter(|(name, _)| !name.starts_with("AWUI_") && !name.starts_with("PI_CODING_AGENT_")).collect();
     // A saved AWUI_* token is never a real per-chat token.
     for (name, value) in own {
         if matches!(name.as_str(), "AWUI_RENDER_TOKEN" | "AWUI_RENDER_URL" | "AWUI_RENDER_TOOLS_FILE" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_URL" | "AWUI_ORCH_TOOLS_FILE") { continue; }

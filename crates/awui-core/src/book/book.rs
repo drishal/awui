@@ -914,7 +914,7 @@ pub fn counts(book: &Book) -> BookCounts {
 
 
 fn git_sync(args: &[&str], cwd: &Path) -> Option<String> {
-    let mut command = std::process::Command::new("git");
+    let mut command = crate::process::command("git", &[]);
     // GIT_DIR and its kin would answer for another repository (git.rs drops them too).
     for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_")) { command.env_remove(name); }
     let output = command
@@ -935,6 +935,7 @@ fn git_sync(args: &[&str], cwd: &Path) -> Option<String> {
 fn is_scratch(cwd: &str) -> bool {
     let resolved = std::path::absolute(cwd).unwrap_or_else(|_| PathBuf::from(cwd));
     let dir = resolved.to_string_lossy().to_string();
+    if cfg!(windows) { return resolved.starts_with(std::env::temp_dir()); }
     let mut scratch = vec!["/tmp".to_string(), "/var/tmp".to_string()];
     if let Ok(tmp) = std::env::var("TMPDIR") {
         let trimmed = tmp.trim_end_matches('/').to_string();

@@ -155,7 +155,7 @@ pub async fn numstat(tree: &str, fork: &str) -> (i64, i64, Vec<Value>) {
     if fork.is_empty() {
         return (0, 0, Vec::new());
     }
-    let output = tokio::process::Command::new("git")
+    let output = tokio::process::Command::from(awui_core::process::command("git", &[]))
         .args(["diff", "--numstat", "--no-color", "--no-ext-diff", "--no-textconv", fork])
         .current_dir(tree)
         .output()
@@ -201,7 +201,7 @@ pub async fn unmerged(tools: &awui_core::github::Runner, root: &str, branch: &st
 }
 /// One file's patch against the fork point, as the tool diff the panel draws.
 pub async fn file_diff(tree: &str, fork: &str, file: &str) -> Option<Value> {
-    let output = tokio::process::Command::new("git")
+    let output = tokio::process::Command::from(awui_core::process::command("git", &[]))
         .args([
             "--literal-pathspecs",
             "diff",

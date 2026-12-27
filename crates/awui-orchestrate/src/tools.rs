@@ -592,10 +592,7 @@ fn display_list(values:&[String],empty:&str)->String {if values.is_empty(){empty
 
 fn decision_id(store: &DecisionStore) -> String {
     for _ in 0..128 {
-        let mut bytes = [0_u8; 8];
-        let mut source = std::fs::File::open("/dev/urandom").expect("operating-system random bytes");
-        use std::io::Read;
-        source.read_exact(&mut bytes).expect("operating-system random bytes");
+        let bytes: [u8; 8] = rand::random();
         let id = bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         if !store.decisions().iter().any(|row| row.id == id) { return id; }
     }

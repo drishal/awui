@@ -23,16 +23,15 @@ pub fn sample_lan_hosts() -> (Vec<String>, Vec<String>) {
     let mut hosts = Vec::new();
     let mut ipv4 = Vec::new();
     #[cfg(unix)]
-    {
-        if let Some(list) = unix::interface_addresses() {
-            for (ip, is_v4) in list {
-                if is_v4 {
-                    hosts.push(ip.clone());
-                    ipv4.push(ip);
-                } else {
-                    hosts.push(format!("[{}]", ip.to_ascii_lowercase()));
-                }
-            }
+    let list = unix::interface_addresses().unwrap_or_default();
+    #[cfg(windows)]
+    let list: Vec<(String, bool)> = if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter(|face| !face.is_loopback()).map(|face| (face.ip().to_string(), face.ip().is_ipv4())).collect();
+    for (ip, is_v4) in list {
+        if is_v4 {
+            hosts.push(ip.clone());
+            ipv4.push(ip);
+        } else {
+            hosts.push(format!("[{}]", ip.to_ascii_lowercase()));
         }
     }
     if let Some(name) = hostname() {

@@ -3,7 +3,7 @@
 //! settled calls use the same functions so its wording and counts cannot disagree. Filesystem
 //! reads only resolve symlinks; this module never writes or executes anything.
 
-use std::{collections::BTreeSet, env, fs, path::{Component, Path, PathBuf}};
+use std::{collections::BTreeSet, env, path::{Component, Path, PathBuf}};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -79,7 +79,7 @@ fn real_path(path: &str, workspace: &Path) -> PathBuf {
     let mut at = abs.clone();
     let mut rest = Vec::new();
     loop {
-        match fs::canonicalize(&at) {
+        match dunce::canonicalize(&at) {
             Ok(real) => {
                 let mut out = real;
                 for component in rest.iter().rev() { out.push(component); }
@@ -376,7 +376,7 @@ pub fn scope_note(scope: Option<&TaskScope>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::fs::symlink, path::{Path, PathBuf}};
+    use std::{fs, os::unix::fs::symlink, path::{Path, PathBuf}};
     const WORKSPACE: &str = "/tmp/awui-scope-test/proj";
     fn scope(globs: &[&str]) -> TaskScope { TaskScope { globs: globs.iter().map(|glob| (*glob).into()).collect(), scratch_dir: Some(scratch_dir_for(WORKSPACE, "beef").to_string_lossy().into()), ..Default::default() } }
     fn guard(globs: &[&str]) -> ScopeGuard { make_guard(Some(scope(globs)), WORKSPACE, true, true).unwrap() }

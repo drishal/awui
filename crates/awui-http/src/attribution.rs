@@ -33,6 +33,8 @@ pub fn hash_line(text: &str) -> String {
 /// project-relative. A call with no diff changed no file this server can point at, and a
 /// path outside the project is kept as it was written.
 pub fn edited_paths(items: &[Value], workspace: &str) -> Vec<String> {
+    // Windows spells both with backslashes; the project's own list has forward ones.
+    let workspace = if cfg!(windows) { workspace.replace('\\', "/") } else { workspace.to_string() };
     let base = if workspace.ends_with('/') {
         workspace.to_string()
     } else {
@@ -57,8 +59,9 @@ pub fn edited_paths(items: &[Value], workspace: &str) -> Vec<String> {
         else {
             continue;
         };
-        let relative = path.strip_prefix(&base).unwrap_or(path).to_string();
-        if !relative.starts_with('/') && !paths.contains(&relative) {
+        let path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() };
+        let relative = path.strip_prefix(&base).unwrap_or(&path).to_string();
+        if !std::path::Path::new(&relative).is_absolute() && !relative.starts_with('/') && !paths.contains(&relative) {
             paths.push(relative);
         }
     }

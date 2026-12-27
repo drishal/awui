@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -94,7 +94,7 @@ impl Client {
         env: &[(String, String)],
         on_stderr: impl FnMut(&str) + Send + 'static,
     ) -> std::io::Result<(Arc<Client>, tokio::sync::mpsc::UnboundedReceiver<In>)> {
-        let mut command = Command::new(program);
+        let mut command = awui_core::process::command(program, env);
         for (key, value) in env {
             command.env(key, value);
         }

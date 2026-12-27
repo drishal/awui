@@ -43,6 +43,9 @@ mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 scrypt = "0.11"
 serde_norway = "0.9"
 libc = "0.2"
+# A real path without Windows' `\\?\` prefix, which agents, git and people cannot use; std's own call elsewhere.
+dunce = "1"
+windows-sys = "0.61"
 
 [profile.dev]
 debug = "line-tables-only"

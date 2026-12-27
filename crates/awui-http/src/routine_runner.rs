@@ -20,8 +20,8 @@ pub fn late_words(ms:i64)->String{
 
 /// Fail this slot rather than opening an agent when the guard has no work.
 pub async fn precheck(command:&str,cwd:&str,timeout_ms:u64)->Result<(),String>{
-    let mut process=tokio::process::Command::new("/bin/sh");
-    process.arg("-c").arg(command).current_dir(cwd).kill_on_drop(true)
+    let mut process=tokio::process::Command::from(awui_core::process::shell_line(command));
+    process.current_dir(cwd).kill_on_drop(true)
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let child=match process.spawn() {
         Ok(child)=>child,

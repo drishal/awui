@@ -162,7 +162,7 @@ pub fn parse_registry(text: &str) -> Vec<Value> {
 
 /// A bounded curl: 8 s and 1 MiB for the registry, 8 s and 64 KiB for an icon. No shell.
 async fn curl(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let output = tokio::process::Command::new("curl")
+    let output = tokio::process::Command::from(awui_core::process::command("curl", &[]))
         .args(["-sS", "--max-time", "8", "--max-filesize", &max_bytes.to_string(), "--", url])
         .kill_on_drop(true)
         .output()

@@ -3,7 +3,7 @@
 //! means reopening that native session, never copying its messages here or starting two writers.
 //! Files are written whole through a private temp-and-rename; a failed save rolls back memory.
 
-use std::{collections::BTreeMap, fs, io::Write, path::{Path, PathBuf}};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}};
 use regex::Regex;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -234,7 +234,7 @@ fn write_json_checked<T: Serialize>(file: Option<&Path>, value: &T) -> Result<()
     let parent = file.parent().ok_or_else(|| ResidentError::Store("the residents file has no parent directory".into()))?;
     fs::create_dir_all(parent).map_err(|error| ResidentError::Store(error.to_string()))?;
     #[cfg(unix)] {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        use std::{io::Write, os::unix::fs::{OpenOptionsExt, PermissionsExt}};
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(|error| ResidentError::Store(error.to_string()))?;
         let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
         let text = serde_json::to_vec(value).map_err(|error| ResidentError::Store(error.to_string()))?;

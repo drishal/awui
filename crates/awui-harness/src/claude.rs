@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -1354,7 +1354,7 @@ fn write_session(target: &Path, body: &str) -> Result<(), String> {
 type Spawned = (std::sync::Arc<awui_core::process::OwnedChild>, ChildStdin, std::process::ChildStdout);
 
 fn spawn_child(program: &str, args: &[String], cwd: &Path, env: &[(String, String)]) -> std::io::Result<Spawned> {
-    let mut command = Command::new(program);
+    let mut command = awui_core::process::command(program, env);
     command
         .args(args)
         .current_dir(cwd)
@@ -1676,7 +1676,7 @@ impl ClaudeAdapter {
         let mut args = STREAM_ARGS.map(str::to_string).to_vec();
         args.push("--no-session-persistence".to_string());
         let env = self.child_env(None);
-        let (mut child, mut stdin, stdout) = spawn_child(&self.program, &args, cwd, &env).ok()?;
+        let (child, mut stdin, stdout) = spawn_child(&self.program, &args, cwd, &env).ok()?;
         let probe = self.probe_read(&mut stdin, stdout);
         child.terminate();
         let probe = probe?;

@@ -65,11 +65,7 @@ const MAX_MISSES_PER_ROOT: usize = 256;
 
 /// A cached listing carries its identity. A replaced directory at the same path
 /// cannot share entries with the older project, even when its path is the same.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct RootIdentity {
-    device: u64,
-    inode: u64,
-}
+type RootIdentity = crate::platform::FileIdentity;
 
 type ControlStamp = ((bool, u64, u128), (bool, u64, u128));
 
@@ -96,15 +92,16 @@ fn fresh_index(root: PathBuf) -> ProjectIndex {
 async fn real_workspace(root: &Path) -> Result<(PathBuf, RootIdentity), ProjectError> {
     let root = root.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let real = std::fs::canonicalize(&root)
+        let real = dunce::canonicalize(&root)
             .map_err(|_| ProjectError::new(404, "missing_project", "That project folder is gone"))?;
         let meta = std::fs::metadata(&real)
             .map_err(|_| ProjectError::new(404, "missing_project", "That project folder is gone"))?;
         if !meta.is_dir() {
             return Err(ProjectError::new(400, "not_directory", "That path is not a folder"));
         }
-        use std::os::unix::fs::MetadataExt;
-        Ok((real, RootIdentity { device: meta.dev(), inode: meta.ino() }))
+        let identity = RootIdentity::of_path(&real)
+            .map_err(|_| ProjectError::new(404, "missing_project", "That project folder is gone"))?;
+        Ok((real, identity))
     })
     .await
     .unwrap_or_else(|_| Err(ProjectError::new(422, "read_failed", "That project folder could not be read")))
@@ -174,7 +171,9 @@ async fn scan(root: &Path) -> Result<Vec<String>, ProjectError> {
                 } else if kind.is_file()
                     && let Ok(relative) = path.strip_prefix(&root)
                 {
-                    out.push(relative.to_string_lossy().to_string());
+                    let relative = relative.to_string_lossy();
+                    // One spelling everywhere: git lists with forward slashes on Windows too.
+                    out.push(if cfg!(windows) { relative.replace('\\', "/") } else { relative.into_owned() });
                 }
             }
         }
@@ -306,12 +305,14 @@ pub async fn known_file(root: &Path, rel: &str) -> bool {
 
 /// Run git in a project with the server's hardened arguments.
 fn git_blocking(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let mut command = std::process::Command::new("git");
+    let mut command = crate::process::command("git", &[]);
     command
         .current_dir(root)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", std::env::var("HOME").unwrap_or_default())
+        // Windows programs do not start without the folder their system libraries are in.
+        .envs(std::env::vars_os().filter(|(name, _)| cfg!(windows) && name.eq_ignore_ascii_case("SystemRoot")))
         .arg("--no-pager")
         .args([
             "-c",
@@ -372,7 +373,7 @@ fn relative_path(input: &str) -> Result<String, ProjectError> {
 async fn listed(
     root: &Path,
     input: &str,
-) -> Result<(PathBuf, std::fs::Metadata, String), ProjectError> {
+) -> Result<(PathBuf, std::fs::Metadata, crate::platform::FileIdentity, String), ProjectError> {
     let shown = relative_path(input)?;
     let absolute = root.join(&shown);
     let (real_root, _) = real_workspace(root).await?;
@@ -384,7 +385,7 @@ async fn listed(
         ));
     }
     tokio::task::spawn_blocking(move || {
-        let real = std::fs::canonicalize(&absolute)
+        let real = dunce::canonicalize(&absolute)
             .map_err(|_| ProjectError::new(404, "missing_file", "That file no longer exists"))?;
         if !crate::workspaces::is_within(&real_root, &real) {
             return Err(ProjectError::new(
@@ -398,7 +399,9 @@ async fn listed(
         if !meta.is_file() {
             return Err(ProjectError::new(400, "not_file", "That is not a file"));
         }
-        Ok((real, meta, shown))
+        let identity = crate::platform::FileIdentity::of_path(&real)
+            .map_err(|_| ProjectError::new(404, "missing_file", "That file no longer exists"))?;
+        Ok((real, meta, identity, shown))
     })
     .await
     .unwrap_or_else(|_| Err(ProjectError::new(422, "read_failed", "That file could not be checked")))
@@ -408,34 +411,19 @@ async fn listed(
 /// refused by its device and inode.
 fn open_checked(
     real: &Path,
-    meta: &std::fs::Metadata,
+    checked: crate::platform::FileIdentity,
 ) -> Result<std::fs::File, ProjectError> {
-    use std::os::unix::fs::MetadataExt;
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(real)
-        .map_err(|_| {
-            ProjectError::new(
-                409,
-                "file_changed",
-                "That file changed while it was opened; try again",
-            )
-        })?;
-    let now = file.metadata().map_err(|_| {
+    let changed = || {
         ProjectError::new(
             409,
             "file_changed",
             "That file changed while it was opened; try again",
         )
-    })?;
-    if now.dev() != meta.dev() || now.ino() != meta.ino() {
-        return Err(ProjectError::new(
-            409,
-            "file_changed",
-            "That file changed while it was opened; try again",
-        ));
+    };
+    let file = crate::platform::open_no_follow(real).map_err(|_| changed())?;
+    let now = crate::platform::FileIdentity::of_file(&file).map_err(|_| changed())?;
+    if now != checked {
+        return Err(changed());
     }
     Ok(file)
 }
@@ -443,10 +431,10 @@ fn open_checked(
 /// One project file as the viewer draws it: its text (null for a binary file),
 /// the first 512 KB, cut at a line, and its size on disk.
 pub async fn view_file(root: &Path, input: &str) -> Result<serde_json::Value, ProjectError> {
-    let (real, meta, shown) = listed(root, input).await?;
+    let (real, meta, identity, shown) = listed(root, input).await?;
     tokio::task::spawn_blocking(move || -> Result<serde_json::Value, ProjectError> {
         use std::io::Read;
-        let mut file = open_checked(&real, &meta)?;
+        let mut file = open_checked(&real, identity)?;
         let mut bytes = vec![0u8; (meta.len() as usize).min(VIEW_BYTES)];
         let read = file
             .read(&mut bytes)
@@ -533,13 +521,13 @@ pub const MEDIA_BYTES: u64 = 20 * 1024 * 1024;
 /// An image's bytes from a listed project file, typed by its magic bytes rather than its name, so
 /// a `.png` that is really a page or a script is refused (the reference's `readMedia`).
 pub async fn read_media(root: &Path, input: &str) -> Result<(Vec<u8>, &'static str), ProjectError> {
-    let (real, meta, _shown) = listed(root, input).await?;
+    let (real, meta, identity, _shown) = listed(root, input).await?;
     if meta.len() > MEDIA_BYTES {
         return Err(ProjectError::new(413, "too_large", "That image is larger than 20 MB"));
     }
     tokio::task::spawn_blocking(move || {
         use std::io::Read;
-        let mut file = open_checked(&real, &meta)?;
+        let mut file = open_checked(&real, identity)?;
         let mut bytes = vec![0u8; meta.len().min(MEDIA_BYTES) as usize];
         let read = file
             .read(&mut bytes)
@@ -659,7 +647,7 @@ pub async fn upload(
             "Name the file with a plain file name",
         ));
     }
-    let real = tokio::fs::canonicalize(root)
+    let real = crate::platform::real_path_async(root)
         .await
         .map_err(|_| ProjectError::new(404, "missing_project", "That project folder is gone"))?;
     let dest = real.join(&base);

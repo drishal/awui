@@ -11,6 +11,7 @@ mdns = ["dep:mdns-sd"]
 
 [dependencies]
 base64.workspace = true
+dunce.workspace = true
 hmac.workspace = true
 rand.workspace = true
 serde.workspace = true

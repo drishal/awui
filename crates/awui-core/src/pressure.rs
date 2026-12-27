@@ -44,7 +44,19 @@ fn load_average() -> f64 {
     0.0
 }
 
+/// The memory share in use, as Windows itself counts it.
+#[cfg(windows)]
+fn mem_share() -> f64 {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: the struct is plain numbers, and the call needs only its length filled in.
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 || status.ullTotalPhys == 0 { return 0.0; }
+    1.0 - status.ullAvailPhys as f64 / status.ullTotalPhys as f64
+}
+
 /// The memory share in use, from `/proc/meminfo`'s MemFree (what Node's os.freemem reports).
+#[cfg(not(windows))]
 fn mem_share() -> f64 {
     let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
         return 0.0;

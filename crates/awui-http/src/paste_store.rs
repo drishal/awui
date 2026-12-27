@@ -227,8 +227,8 @@ fn confined(chat_id: &str, id: &str) -> Result<PathBuf, PasteProblem> {
     let file = dir.join(format!("{id}.txt"));
     // The resolved path must still sit inside the chat's own folder: a link placed there
     // may not point anywhere else.
-    let real = std::fs::canonicalize(&file).map_err(|_| problem(404, "paste_gone", "That attachment is no longer on disk"))?;
-    let Ok(real_dir) = std::fs::canonicalize(&dir) else {
+    let real = awui_core::platform::real_path(&file).map_err(|_| problem(404, "paste_gone", "That attachment is no longer on disk"))?;
+    let Ok(real_dir) = awui_core::platform::real_path(&dir) else {
         return Err(problem(404, "paste_gone", "That attachment is no longer on disk"));
     };
     if !real.starts_with(&real_dir) {
