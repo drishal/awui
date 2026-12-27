@@ -58,7 +58,7 @@ pub struct Theme {
     pub rare: Option<Color>,
     /// The one raised face: input, menus, requests. `None` below true colour, where shapes carry the layout.
     pub raised: Option<Color>,
-    /// The focused row's face, and the prompt strip's.
+    /// The focused row's face, and a sent prompt's: a smaller step than the input's.
     pub focused: Option<Color>,
     pub prompt: Option<Color>,
     /// Text behind an open dialog.
@@ -94,7 +94,8 @@ impl Theme {
         let surface_2 = colour("--surface-2").or_else(|| mix(surface, text, 8)).or(background);
         let hairline = colour("--hairline").or_else(|| mix(background, text, 13));
         let accent_wash = mix(surface_2, accent, 12).or(surface_2).or(surface);
-        let raised = surface.or_else(|| mix(background, text, 6));
+        // A theme's surface can be a hair off its page, or darker than it: the faces are measured, not trusted.
+        let (raised, prompt) = faces(background, text, surface, surface_2);
         // A reduced palette cannot hold these close greys, so it paints no face at all.
         let paint = |color: Option<Color>| color.filter(|_| depth == Depth::Truecolor);
         let ink = |color: Option<Color>| color.filter(|_| depth == Depth::Truecolor);
@@ -102,7 +103,7 @@ impl Theme {
             background: paint(background),
             surface: paint(surface),
             surface_2: paint(surface_2),
-            code_bg: paint(colour("--code-bg").or(raised)),
+            code_bg: paint(colour("--code-bg").or(prompt)),
             hairline: hairline.filter(|_| depth != Depth::Ansi16).map(|color| reduce(color, depth)),
             accent_wash: paint(accent_wash),
             text: ink(text),
@@ -116,8 +117,8 @@ impl Theme {
             orange: colour("--orange").map(|color| reduce(color, depth)),
             rare: colour("--rare").or(accent).map(|color| reduce(color, depth)),
             raised: paint(raised),
-            focused: paint(mix(raised, accent, 12).or(raised)),
-            prompt: paint(mix_fraction(raised, background, 0.55).or(raised)),
+            focused: paint(mix(raised, accent, 16).or(raised)),
+            prompt: paint(prompt),
             behind: ink(mix(background, text, 50)),
             built_in: false,
         }
@@ -173,6 +174,34 @@ impl Theme {
     }
 
     pub fn hairline(&self) -> Option<Color> { self.hairline.or_else(|| mix_fraction(self.text, self.background, 0.13)) }
+}
+
+/// The input's face, which menus and dialogs share, and the smaller step a sent prompt and a block of code take.
+/// On a dark page both are lighter than it. On a light one the input may be white paper, and a prompt is always the darker step.
+fn faces(page: Option<Color>, ink: Option<Color>, surface: Option<Color>, surface_2: Option<Color>) -> (Option<Color>, Option<Color>) {
+    let light = page.and_then(luminance) > ink.and_then(luminance);
+    let (far, near) = if light { (1.1, 1.06) } else { (1.24, 1.12) };
+    let inkward = |face: &Option<Color>| (face.and_then(luminance) > page.and_then(luminance)) != light;
+    let off = |face: &Option<Color>, ratio: f64| contrast(*face, page).is_some_and(|contrast| contrast >= ratio);
+    let step = |toward: Option<Color>, ratio: f64| (1..=100).map(|share| mix(page, toward, share)).find(|face| off(face, ratio)).flatten();
+    // The theme's own card colour when it is far enough off the page, else only as much of its stronger one as that takes.
+    let raised = Some(surface).filter(|face| off(face, far) && (light || inkward(face))).flatten()
+        .or_else(|| step(surface_2.filter(|_| inkward(&surface_2)), far)).or_else(|| step(ink, far)).or(surface);
+    let tint = [raised, surface_2].into_iter().find(|face| inkward(face)).flatten();
+    (raised, step(tint, near).or_else(|| step(ink, near)).or(raised))
+}
+
+/// The WCAG contrast of two colours.
+fn contrast(one: Option<Color>, other: Option<Color>) -> Option<f64> {
+    let (one, other) = (luminance(one?)?, luminance(other?)?);
+    Some((one.max(other) + 0.05) / (one.min(other) + 0.05))
+}
+
+/// WCAG relative luminance, for colours the terminal is told exactly.
+fn luminance(colour: Color) -> Option<f64> {
+    let Color::Rgb(r, g, b) = colour else { return None };
+    let part = |value: u8| { let value = f64::from(value) / 255.0; if value <= 0.03928 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) } };
+    Some(0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b))
 }
 
 /// Mix one supplied theme token into another, as the web's colour-mix rules do.
@@ -288,6 +317,24 @@ mod tests {
         assert_eq!(terminal_depth(|name| (name == "TERM").then(|| "xterm-256color".into())), Depth::Ansi256);
         assert_eq!(terminal_depth(|_| None), Depth::Ansi16);
         assert_eq!(Theme::from_server_at(None, Depth::Ansi256).background, None);
+    }
+
+    #[test]
+    fn the_input_and_a_prompt_stand_off_the_page_in_every_theme() {
+        let named = |vars: &[(&str, &str)]| ServerTheme { vars: vars.iter().map(|(key, value)| ((*key).into(), (*value).into())).collect(), ..Default::default() };
+        // Catppuccin Mocha's surface is darker than its page, and Latte's is a hair off it.
+        let mocha = named(&[("--bg", "#1e1e2e"), ("--surface", "#181825"), ("--surface-2", "#313244"), ("--text", "#cdd6f4"), ("--muted-text", "#9c9ea8"), ("--accent", "#89b4fa")]);
+        let latte = named(&[("--bg", "#eff1f5"), ("--surface", "#e6e9ef"), ("--surface-2", "#ccd0da"), ("--text", "#4c4f69"), ("--muted-text", "#5c5f77"), ("--accent", "#1e66f5")]);
+        let flat = named(&[("--bg", "#101010"), ("--surface", "#101010"), ("--text", "#eeeeee"), ("--muted-text", "#aaaaaa"), ("--accent", "#7aaaff")]);
+        for (name, server, light) in [("built-in dark", built_in(false), false), ("built-in light", built_in(true), true), ("mocha", mocha, false), ("latte", latte, true), ("flat", flat, false)] {
+            let theme = Theme::from_server_at(Some(&server), Depth::Truecolor);
+            let off = |face| contrast(face, theme.background).expect("true colours");
+            let (far, near) = if light { (1.1, 1.06) } else { (1.24, 1.12) };
+            assert!(off(theme.raised) >= far && off(theme.prompt) >= near, "{name}: {} {}", off(theme.raised), off(theme.prompt));
+            assert!(off(theme.prompt) < off(theme.raised), "{name}: a prompt is quieter than the input");
+            for (face, words) in [(theme.raised, "input"), (theme.prompt, "prompt")] { assert!(contrast(face, theme.muted).expect("ink") >= 4.5, "{name}: muted words on the {words}"); }
+            assert_ne!(theme.focused, theme.raised, "{name}");
+        }
     }
 
     #[test]
