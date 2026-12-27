@@ -1235,6 +1235,10 @@ impl Adapter for CodexAdapter {
         let file = self.session_file(native_id)?;
         crate::codex_transcript::cached_rollout_items(&file, cwd)
     }
+    fn search_stamp(&self, _cwd: &Path, native_id: &str) -> Option<String> {
+        let file = self.session_file(native_id)?;
+        crate::transcript_cache::stamp(&file).map(|(size, mtime)| format!("{size}:{mtime}"))
+    }
     fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
         self.session_file(native_id).and_then(|file| crate::codex_transcript::cached_rollout_usage(&file, cwd)).map(|usage| (*usage).clone()).unwrap_or_default()
     }

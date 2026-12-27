@@ -174,6 +174,12 @@ impl Adapter for Instance {
     fn search_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<serde_json::Value>>> {
         if self.refusal.is_some() { None } else { self.adapter.search_shared(cwd, native_id) }
     }
+    fn search_stamp(&self, cwd: &Path, native_id: &str) -> Option<String> {
+        if self.refusal.is_some() { None } else { self.adapter.search_stamp(cwd, native_id) }
+    }
+    fn session_row(&self, cwd: &Path, native_id: &str) -> Option<crate::types::SessionRow> {
+        if self.refusal.is_some() { None } else { self.adapter.session_row(cwd, native_id) }
+    }
     fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<serde_json::Value>>> {
         if self.refusal.is_some() { None } else { self.adapter.transcript_shared(cwd, native_id) }
     }
