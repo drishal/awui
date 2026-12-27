@@ -3,7 +3,8 @@
 // an icon; the control file with a systemd user unit. Plan v2 §10.8 asks for
 // all three; the tarball is the one any Linux runs, the AppImage and deb are
 // built by this script when their tools are present (this box needs
-// `nix shell nixpkgs#appimagetool nixpkgs#dpkg -c` around it).
+// `nix shell nixpkgs#appimagetool nixpkgs#dpkg -c` around it). On Windows the
+// package is a .zip with the two .exe files, made with the tar Windows ships.
 //
 // The binary already carries the web bundle (crates/awui-serve/build.rs bakes
 // dist/web in at build time), so a packaged binary serves the UI with no folder
@@ -21,7 +22,8 @@
 // awui-serve with AWUI_TUI_BINARY pointed at the same staged awui-tui bakes the
 // bytes in (crates/awui-serve/build.rs), so a bare binary run materializes its
 // own client into the state folder on first `awui tui`.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -34,7 +36,11 @@ const flag = (name, fallback) => {
   return at >= 0 && args[at + 1] ? args[at + 1] : fallback;
 };
 const has = (name) => args.includes(name);
-const binary = flag("--binary", process.env.AWUI_SERVE_BIN ?? path.join(root, "target/release/awui-serve"));
+const windows = process.platform === "win32";
+const exe = windows ? ".exe" : "";
+const serverName = `awui-serve${exe}`;
+const targetDir = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target");
+const binary = flag("--binary", process.env.AWUI_SERVE_BIN ?? path.join(targetDir, "release", serverName));
 const outDir = path.resolve(flag("--out", path.join(root, "dist", "packages")));
 const wantAppImage = has("--appimage");
 const wantDeb = has("--deb");
@@ -44,7 +50,7 @@ const extractAndRun = has("--appimage-extract-and-run");
 // same cargo target (never a second CARGO_TARGET_DIR — one target, one pair of
 // binaries, so the staged client is the one compiled from this tree's sources).
 const explicitTui = flag("--tui-bin", process.env.AWUI_TUI_BIN ?? null);
-const tuiName = `awui-tui${process.platform === "win32" ? ".exe" : ""}`;
+const tuiName = `awui-tui${exe}`;
 const tuiDefault = path.join(path.dirname(binary), tuiName);
 const tuiBinary = explicitTui ?? (existsSync(tuiDefault) ? tuiDefault : null);
 
@@ -138,7 +144,7 @@ function buildPair() {
   // On a cold target the two binaries compile in parallel and the sidecar may not
   // exist yet when awui-cli's build.rs runs: the embed then comes out empty and the
   // package still works off the staged sidecar (rerun packaging to bake it).
-  const profile = binary.includes("/debug/") || process.env.AWUI_SERVE_BIN?.includes("/debug/") ? "debug" : "release";
+  const profile = path.basename(path.dirname(binary)) === "debug" ? "debug" : "release";
   const env = { ...process.env, AWUI_TUI_EMBED: tuiDefault, AWUI_TUI_BINARY: tuiDefault };
   console.log(`  cargo build -p awui-serve -p awui-tui --${profile} (one invocation, same target)`);
   try {
@@ -160,16 +166,19 @@ const tuiSource = packagedTui;
 const staging = path.join(tmpdir(), `awui-serve-package-${process.pid}`);
 rmSync(staging, { recursive: true, force: true });
 mkdirSync(path.join(staging, "awui-serve"), { recursive: true });
-const staged = path.join(staging, "awui-serve", "awui-serve");
+const staged = path.join(staging, "awui-serve", serverName);
 copyFileSync(stagedBinary, staged);
 const stagedTui = tuiSource ? path.join(staging, "awui-serve", tuiName) : null;
 if (stagedTui) copyFileSync(tuiSource, stagedTui);
 
-// Strip before measuring: the size gate is about what a person downloads.
-try {
-  execFileSync("strip", [staged]);
-} catch {
-  console.warn("strip is not available; the package carries debug symbols");
+// Strip before measuring: the size gate is about what a person downloads. MSVC keeps a
+// binary's symbols in a .pdb beside it, so there is nothing to strip on Windows.
+if (!windows) {
+  try {
+    execFileSync("strip", [staged]);
+  } catch {
+    console.warn("strip is not available; the package carries debug symbols");
+  }
 }
 
 const bytes = readFileSync(staged).length;
@@ -178,21 +187,22 @@ if (stagedTui) {
   console.log(`  sidecar  ${tuiName} staged (${(readFileSync(stagedTui).length / (1024 * 1024)).toFixed(2)} MiB${embedTui ? ", embedded" : ""})`);
 }
 
+const run = windows ? ".\\awui-serve.exe" : "./awui-serve";
 writeFileSync(
   path.join(staging, "awui-serve", "README.md"),
   `# awui-serve ${version}
 
 One binary, one port: the awui server and the web UI it serves.
 
-    ./awui-serve --port 4783
-    ./awui-serve tui            # the native terminal client
-    ./awui-serve tern           # awui in a Tern pane (needs Bun, or Node 22.19 or later)
+    ${run} --port 4783
+    ${run} tui            # the native terminal client
+    ${run} tern           # awui in a Tern pane (needs Bun, or Node 22.19 or later)
 
 The web bundle is inside the binary; there is no folder to keep beside it. State lives in
 \`\$XDG_STATE_HOME/awui\`, settings in \`~/.config/awui/config.yml\`. Run \`awui doctor\` to
 check this machine, or open the URL it prints — the first run serves loopback without a
 sign-in and refuses remote peers until a password is set.
-${stagedTui ? `\nThe terminal client \`${tuiName}\` sits beside this binary (and is also inside it); \`./awui-serve tui\` or \`./awui-serve install tui\` puts \`atui\` on your PATH.\n` : ""}
+${stagedTui ? `\nThe terminal client \`${tuiName}\` sits beside this binary (and is also inside it); \`${run} tui\` or \`${run} install tui\` puts \`atui\` on your PATH.\n` : ""}
 Built for ${triple}; stripped size ${mebibytes} MiB.
 `,
 );
@@ -297,6 +307,41 @@ echo "$root $asset $asset_status"
   return { asset, pageBytes: page.length };
 }
 
+/**
+ * The same check on Windows, which has no sh: started and killed from here. The packaging run ends
+ * with process.exit, so the child cannot keep it alive.
+ */
+async function verifyOnWindows(program, folder) {
+  const port = await freePort();
+  if (!port) throw new Error("no free port for a verify run");
+  const child = spawn(program, [], {
+    cwd: folder,
+    windowsHide: true,
+    stdio: "ignore",
+    env: { ...process.env, PORT: String(port), AWUI_CONFIG_DIR: "", WORKSPACE_ROOTS: path.join(folder, "ws"), XDG_STATE_HOME: path.join(folder, "state"), XDG_CONFIG_HOME: path.join(folder, "config"), AWUI_HERDR: "0" },
+  });
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    let healthy = false;
+    for (let attempt = 0; attempt < 100 && !healthy; attempt++) {
+      healthy = await fetch(`${base}/api/health`).then((answer) => answer.ok, () => false);
+      if (!healthy) await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    if (!healthy) throw new Error("no health answer");
+    const page = await (await fetch(`${base}/`)).text();
+    const asset = page.match(/\/assets\/[A-Za-z0-9._-]*\.js/)?.[0];
+    if (!asset || !(await fetch(base + asset)).ok) throw new Error(`the packaged binary did not serve its UI (${asset ?? "no asset in the page"})`);
+    return { asset, pageBytes: page.length };
+  } finally {
+    // Its files stay locked until it is gone, and the staging folder is removed next.
+    child.kill();
+    await exited;
+  }
+}
+
+const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+
 const appImageTool = (() => {
   for (const name of ["appimagetool", "appimagetool-x86_64.AppImage"]) {
     try {
@@ -328,10 +373,13 @@ if (!debTool && wantDeb) {
 }
 
 const name = `awui-serve-${version}-${triple}`;
-const archive = path.join(outDir, `${name}.tar.gz`);
+const archive = path.join(outDir, `${name}${windows ? ".zip" : ".tar.gz"}`);
 mkdirSync(outDir, { recursive: true });
 rmSync(archive, { force: true });
-execFileSync("tar", ["-czf", archive, "-C", path.join(staging, "awui-serve"), "."]);
+// Windows's own tar by its full path: it writes a .zip, and Git's GNU tar, which may come first on
+// PATH, reads `C:` as the name of another computer.
+if (windows) execFileSync(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"), ["-a", "-cf", archive, "-C", path.join(staging, "awui-serve"), "."]);
+else execFileSync("tar", ["-czf", archive, "-C", path.join(staging, "awui-serve"), "."]);
 console.log(`  wrote ${archive} (${(readFileSync(archive).length / (1024 * 1024)).toFixed(2)} MiB)`);
 
 /** The one .desktop file, shared by the AppImage and the deb. */
@@ -454,8 +502,9 @@ try {
     // 1. The tarball's plain binary, the way a person unpacks and runs it.
     const sandbox = path.join(staging, "run");
     for (const dir of ["state/awui", "config/awui", "ws"]) mkdirSync(path.join(sandbox, dir), { recursive: true });
-    copyFileSync(staged, path.join(sandbox, "awui-serve"));
-    runs.push(["tarball binary", "./awui-serve", sandbox, await verifyBinary("tarball binary", "./awui-serve", sandbox)]);
+    copyFileSync(staged, path.join(sandbox, serverName));
+    if (windows) runs.push(["packaged binary", serverName, sandbox, await verifyOnWindows(path.join(sandbox, serverName), sandbox)]);
+    else runs.push(["tarball binary", "./awui-serve", sandbox, await verifyBinary("tarball binary", "./awui-serve", sandbox)]);
 
     // 2. The AppImage, from an empty folder, with the flag a FUSE-less box needs.
     if (appImagePath) {
@@ -476,7 +525,7 @@ try {
       runs.push(["deb binary", "./usr/bin/awui-serve", debExtract, await verifyBinary("deb binary", "./usr/bin/awui-serve", debExtract)]);
     }
 
-    const digest = execFileSync("sha256sum", [archive], { encoding: "utf8" }).split(" ")[0];
+    const digest = sha256(archive);
     console.log(`packaged ${archive}`);
     console.log(`  binary   ${mebibytes} MiB stripped (plan v2 §10.9 target: ≤ 25 MiB)`);
     if (stagedTui) console.log(`  sidecar  ${tuiName} (${embedTui ? "embedded and " : ""}staged beside awui-serve)`);
@@ -484,7 +533,7 @@ try {
     writeFileSync(`${archive}.sha256`, `${digest}  ${path.basename(archive)}\n`);
     for (const artifact of [appImagePath, debPath]) {
       if (artifact) {
-        const artifactDigest = execFileSync("sha256sum", [artifact], { encoding: "utf8" }).split(" ")[0];
+        const artifactDigest = sha256(artifact);
         writeFileSync(`${artifact}.sha256`, `${artifactDigest}  ${path.basename(artifact)}\n`);
         console.log(`  sha256   ${artifactDigest}  ${path.basename(artifact)}`);
       }
@@ -494,7 +543,8 @@ try {
     }
   }
 } finally {
-  rmSync(staging, { recursive: true, force: true });
+  // Windows keeps a folder locked for a moment after the processes that ran in it are gone.
+  rmSync(staging, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 });
 }
 // Everything this script started is done; leaving is the point of a build step.
 process.exit(0);
