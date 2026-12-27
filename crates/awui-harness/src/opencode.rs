@@ -120,15 +120,12 @@ pub struct OpenCodeAdapter {
     pub program: String,
     server: Arc<Server>,
     env: awui_core::user_config::EnvMap,
-    listing: Arc<Mutex<Option<(std::time::Instant, Vec<SessionRow>)>>>,
-    relisting: Arc<std::sync::atomic::AtomicBool>,
-    restored: Arc<std::sync::atomic::AtomicBool>,
-    state_dir: Arc<Mutex<Option<std::path::PathBuf>>>,
+    listing: crate::listing_cache::Listing,
 }
 impl OpenCodeAdapter {
     pub fn new() -> Self {
         let program = std::env::var("OPENCODE_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "opencode".to_string());
-        let adapter = Self { id:"opencode".to_string(), display_name:"OpenCode".to_string(), program, server: Arc::new(Server::default()), env: Default::default(), listing: Default::default(), relisting: Default::default(), restored: Default::default(), state_dir: Default::default() };
+        let adapter = Self { id:"opencode".to_string(), display_name:"OpenCode".to_string(), program, server: Arc::new(Server::default()), env: Default::default(), listing: Default::default() };
         adapter.server.set_program(adapter.program.clone());
         adapter
     }
@@ -159,55 +156,17 @@ impl OpenCodeAdapter {
         let _lease = self.server.acquire();
         self.server.current(cwd)
     }
-    fn listing_file(&self) -> Option<std::path::PathBuf> { crate::listing_cache::listing_file(&self.state_dir, "opencode") }
-    async fn persist_listing(&self, rows: &[SessionRow]) {
-        let file = self.listing_file();
-        crate::listing_cache::persist_listing(file.as_deref(), rows).await;
-    }
     /// Every row the shared server lists, unfiltered by workspace so one refresh serves any root.
-    fn fetch_rows(&self, cwd: &std::path::Path) -> Option<Vec<SessionRow>> {
+    fn fetch_rows(&self, cwd: &std::path::Path) -> Option<crate::listing_cache::Listed> {
         let connection = self.connect(cwd)?;
         let response = connection.call("GET", "/api/session?parentID=null&limit=200", None).ok()?;
         let records = response.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
-        Some(records.into_iter().map(|session| SessionRow {
+        Some(crate::listing_cache::Listed::whole(records.into_iter().map(|session| SessionRow {
             native_id: session.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
             title: session.get("title").and_then(Value::as_str).unwrap_or("Untitled").to_string(),
             cwd: session.get("location").and_then(|location| location.get("directory")).and_then(Value::as_str).map(str::to_string),
             updated_at: session_date(&session, || last_message_at(&connection, session.get("id").and_then(Value::as_str).unwrap_or(""))),
-        }).collect())
-    }
-    async fn relist(&self, cwd: &std::path::Path) -> Vec<SessionRow> {
-        let at = std::time::Instant::now();
-        let lister = self.clone();
-        let cwd = cwd.to_path_buf();
-        let fetched = tokio::task::spawn_blocking(move || lister.fetch_rows(&cwd)).await.ok().flatten();
-        match fetched {
-            Some(rows) => {
-                if let Ok(mut cached) = self.listing.lock() { *cached = Some((at, rows.clone())); }
-                self.persist_listing(&rows).await;
-                rows
-            }
-            None => {
-                // A failed ask keeps the rows a person can still open, and the fresh stamp backs the next ask off.
-                let mut kept = Vec::new();
-                if let Ok(mut cached) = self.listing.lock() {
-                    match cached.as_mut() {
-                        Some((stamp, rows)) => { *stamp = at; kept = rows.clone(); }
-                        None => { *cached = Some((at, Vec::new())); }
-                    }
-                }
-                kept
-            }
-        }
-    }
-    fn start_refresh(&self, handle: &tokio::runtime::Handle, cwd: &std::path::Path) {
-        let Some(guard) = crate::listing_cache::RefreshGuard::acquire(&self.relisting) else { return };
-        let lister = self.clone();
-        let cwd = cwd.to_path_buf();
-        handle.spawn(async move {
-            let _guard = guard;
-            lister.relist(&cwd).await;
-        });
+        }).collect()))
     }
     fn recent_rows(rows: Vec<SessionRow>, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> {
         rows.into_iter().filter(|row| row.cwd.as_deref().is_some_and(|cwd| roots.iter().any(|root| cwd.starts_with(root.to_string_lossy().as_ref())))).take(limit).collect()
@@ -483,9 +442,9 @@ impl Adapter for OpenCodeAdapter {
     fn supports_idle_resume(&self) -> bool { true }
     fn shutdown_shared(&self) { self.server.shutdown(); }
     fn bind_state_dir(&self, dir: &std::path::Path) {
-        if let Ok(mut slot) = self.state_dir.lock() { *slot = Some(dir.to_path_buf()); }
-        self.restored.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.listing.bind_file(dir.join("opencode").join(crate::listing_cache::listing_name(&self.program, &[], &self.env)));
     }
+    fn bind_listing_changed(&self, hook: crate::listing_cache::ListingChanged) { self.listing.bind_changed(hook); }
     fn id(&self) -> &str { &self.id }
     fn display_name(&self) -> &str { &self.display_name }
     fn capabilities(&self) -> Capabilities {
@@ -532,43 +491,20 @@ impl Adapter for OpenCodeAdapter {
     }
     fn recent_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> {
         let Some(cwd) = roots.first() else { return Vec::new() };
-        let mut restored = false;
-        let kept = {
-            let mut cached = match self.listing.lock() { Ok(cached) => cached, Err(_) => return Vec::new() };
-            if cached.is_none() && !self.restored.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                if let Some(rows) = crate::listing_cache::restore_listing(self.listing_file().as_deref()) {
-                    *cached = Some((std::time::Instant::now(), rows));
-                    restored = true;
-                }
-            }
-            cached.clone()
-        };
-        match kept {
-            Some((at, rows)) => {
-                let age = if rows.is_empty() { crate::listing_cache::EMPTY_TTL } else { crate::listing_cache::NON_EMPTY_TTL };
-                // A missing or empty cache is not paid for on the request path; kept rows go out now and one ask lands behind them.
-                if (restored || at.elapsed() >= age) && let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    self.start_refresh(&handle, cwd);
-                }
-                Self::recent_rows(rows, roots, limit)
-            }
-            None => match tokio::runtime::Handle::try_current() {
-                Ok(handle) => {
-                    self.start_refresh(&handle, cwd);
-                    Vec::new()
-                }
-                // No runtime to schedule a background ask: keep the old synchronous call.
-                Err(_) => {
-                    let lister = self.clone();
-                    let cwd = cwd.clone();
-                    let rows = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                        Ok(runtime) => runtime.block_on(lister.relist(&cwd)),
-                        Err(_) => Vec::new(),
-                    };
-                    Self::recent_rows(rows, roots, limit)
-                }
-            },
+        let at = std::time::Instant::now();
+        let listed = self.fetch_rows(cwd);
+        Self::recent_rows(self.listing.settle(at, listed), roots, limit)
+    }
+    fn sidebar_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> {
+        let Some(cwd) = roots.first().cloned() else { return Vec::new() };
+        // No runtime to put an ask behind the answer: the plain one.
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return self.recent_sessions(roots, limit) };
+        let (rows, due) = self.listing.provisional();
+        if due {
+            let asker = self.clone();
+            self.listing.refresh_behind(&handle, async move { tokio::task::spawn_blocking(move || asker.fetch_rows(&cwd)).await.ok().flatten() });
         }
+        Self::recent_rows(rows, roots, limit)
     }
     fn history(&self, cwd: &std::path::Path, native_id: &str) -> Vec<Value> {
         let Some(connection) = self.connect(cwd) else { return Vec::new() };
@@ -2329,21 +2265,17 @@ mod tests {
         })).with_launch_dir(&scratch.path);
         adapter.bind_state_dir(&scratch.path.join("state-dir"));
         let began = std::time::Instant::now();
-        let rows = adapter.recent_sessions(std::slice::from_ref(&project), 10);
+        let rows = adapter.sidebar_sessions(std::slice::from_ref(&project), 10);
         assert!(rows.is_empty(), "a cold listing must not wait for the server: {rows:?}");
         assert!(began.elapsed() < std::time::Duration::from_millis(500), "cold listing took {:?}", began.elapsed());
         let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
-            let rows = adapter.recent_sessions(std::slice::from_ref(&project), 10);
+            let rows = adapter.sidebar_sessions(std::slice::from_ref(&project), 10);
             if rows.iter().any(|row| row.native_id == "ses_saved") { break; }
             assert!(std::time::Instant::now() < end, "the background listing never landed");
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while adapter.relisting.load(std::sync::atomic::Ordering::SeqCst) {
-            assert!(std::time::Instant::now() < end, "the background listing never finished");
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        adapter.listing.refreshed().await;
         adapter.shutdown_shared();
     }
 
@@ -2359,7 +2291,7 @@ mod tests {
         let adapter = OpenCodeAdapter::with_launch(Some(&awui_core::user_config::LaunchSetting {
             command: Some(fixture().to_string_lossy().into_owned()), args: Vec::new(), env,
         })).with_launch_dir(&scratch.path);
-        let rows = adapter.recent_sessions(std::slice::from_ref(&project), 10);
+        let rows = adapter.sidebar_sessions(std::slice::from_ref(&project), 10);
         assert!(rows.iter().any(|row| row.native_id == "ses_saved"), "rows were {rows:?}");
         adapter.shutdown_shared();
     }
@@ -2374,28 +2306,28 @@ mod tests {
         let state_dir = scratch.path.join("state-dir");
         seed_session(&state, &project, "ses_saved", "Saved");
         let env: awui_core::user_config::EnvMap = [("FAKE_OPENCODE_STATE".to_string(), state.to_string_lossy().into_owned())].into_iter().collect();
-        let first = OpenCodeAdapter::with_launch(Some(&awui_core::user_config::LaunchSetting {
-            command: Some(fixture().to_string_lossy().into_owned()), args: Vec::new(), env: env.clone(),
-        })).with_launch_dir(&scratch.path);
-        first.bind_state_dir(&state_dir);
-        let listed = first.relist(&project).await;
+        let program = slow_opencode(&scratch.path);
+        let launched = || {
+            let adapter = OpenCodeAdapter::with_launch(Some(&awui_core::user_config::LaunchSetting {
+                command: Some(program.to_string_lossy().into_owned()), args: Vec::new(), env: env.clone(),
+            })).with_launch_dir(&scratch.path);
+            adapter.bind_state_dir(&state_dir);
+            adapter
+        };
+        let first = launched();
+        let listed = first.recent_sessions(std::slice::from_ref(&project), 10);
         assert!(listed.iter().any(|row| row.native_id == "ses_saved"), "listed {listed:?}");
-        assert!(state_dir.join("opencode").join("sessions.json").is_file(), "the listing was not saved");
+        assert!(first.listing.saved_file().is_file(), "the listing was not saved");
         first.shutdown_shared();
         drop(first);
-        let restarted = OpenCodeAdapter::with_launch(Some(&awui_core::user_config::LaunchSetting {
-            command: Some(scratch.path.join("no-such-opencode").to_string_lossy().into_owned()), args: Vec::new(), env,
-        })).with_launch_dir(&scratch.path);
-        restarted.bind_state_dir(&state_dir);
-        let served = restarted.recent_sessions(std::slice::from_ref(&project), 10);
+        // The same launch, now failing: only the saved rows can answer.
+        std::fs::write(&program, "#!/bin/sh\nexit 1\n").unwrap();
+        let restarted = launched();
+        let served = restarted.sidebar_sessions(std::slice::from_ref(&project), 10);
         let ids: Vec<&str> = served.iter().map(|row| row.native_id.as_str()).collect();
         assert_eq!(ids, ["ses_saved"], "a restart serves the saved rows: {served:?}");
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while restarted.relisting.load(std::sync::atomic::Ordering::SeqCst) {
-            assert!(std::time::Instant::now() < end, "the failed refresh never finished");
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert_eq!(restarted.recent_sessions(std::slice::from_ref(&project), 10), served);
+        restarted.listing.refreshed().await;
+        assert_eq!(restarted.sidebar_sessions(std::slice::from_ref(&project), 10), served);
     }
 
     /// A failed refresh keeps the rows a person can still open instead of wiping them.
@@ -2406,14 +2338,11 @@ mod tests {
             command: Some(scratch.path.join("awui-no-such-opencode").to_string_lossy().into_owned()),
             args: Vec::new(), env: Default::default(),
         })).with_launch_dir(&scratch.path);
-        let old = SessionRow { native_id: "old".into(), title: "Old".into(), cwd: None, updated_at: None };
+        let old = SessionRow { native_id: "old".into(), title: "Old".into(), cwd: Some(scratch.path.to_string_lossy().into()), updated_at: None };
         let long_ago = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(300)).unwrap();
-        *adapter.listing.lock().unwrap() = Some((long_ago, vec![old.clone()]));
-        let rows = adapter.relist(&scratch.path).await;
-        assert_eq!(rows, vec![old.clone()]);
-        let cached = adapter.listing.lock().unwrap().clone().unwrap();
-        assert_eq!(cached.1, vec![old]);
-        assert!(cached.0.elapsed() < std::time::Duration::from_secs(1), "a failed ask must back the next one off");
+        adapter.listing.keep(vec![old.clone()], Some(long_ago));
+        assert_eq!(adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10), vec![old]);
+        assert!(adapter.listing.asked().unwrap().elapsed() < std::time::Duration::from_secs(1), "a failed ask must back the next one off");
     }
 
     /// A saved listing past the byte bound is ignored whole, never read into memory.
@@ -2421,21 +2350,17 @@ mod tests {
     async fn an_oversized_saved_listing_is_ignored_whole() {
         let scratch = crate::testing::Scratch::new("opencode-big-cache");
         let state_dir = scratch.path.join("state-dir");
-        let file = state_dir.join("opencode").join("sessions.json");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::File::create(&file).unwrap().set_len(crate::listing_cache::LISTING_BYTES + 1).unwrap();
-        assert!(crate::listing_cache::restore_listing(Some(&file)).is_none());
         let adapter = OpenCodeAdapter::with_launch(Some(&awui_core::user_config::LaunchSetting {
             command: Some(scratch.path.join("awui-no-such-opencode").to_string_lossy().into_owned()),
             args: Vec::new(), env: Default::default(),
         })).with_launch_dir(&scratch.path);
         adapter.bind_state_dir(&state_dir);
-        assert!(adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10).is_empty());
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while adapter.relisting.load(std::sync::atomic::Ordering::SeqCst) {
-            assert!(std::time::Instant::now() < end, "the failed refresh never finished");
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert!(adapter.recent_sessions(std::slice::from_ref(&scratch.path), 10).is_empty());
+        let file = adapter.listing.saved_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::File::create(&file).unwrap().set_len(crate::listing_cache::LISTING_BYTES + 1).unwrap();
+        assert!(crate::listing_cache::restore_listing(Some(&file)).is_none());
+        assert!(adapter.sidebar_sessions(std::slice::from_ref(&scratch.path), 10).is_empty());
+        adapter.listing.refreshed().await;
+        assert!(adapter.sidebar_sessions(std::slice::from_ref(&scratch.path), 10).is_empty());
     }
 }

@@ -430,6 +430,19 @@ impl AppState {
     }
 
 
+    /// A list read behind the sidebar's rows (`Adapter::sidebar_sessions`) that came back different makes every open
+    /// sidebar read it again: without this the rows would land for the next request, which may never come.
+    fn bind_listing(&self, adapter: &Arc<dyn awui_harness::types::Adapter>) {
+        let inner = Arc::downgrade(&self.inner);
+        adapter.bind_listing_changed(Arc::new(move || {
+            let Some(inner) = inner.upgrade() else { return };
+            let state = AppState { inner };
+            // The cached answer goes first, so the read this event starts never meets it.
+            state.invalidate_sessions();
+            state.chats().announce_listing();
+        }));
+    }
+
     fn install_chat_hooks(&self) {
         let credentials = self.inner.orchestration.clone();
         // Every sidebar-visible write clears the listing cache: a chat's status, title,
@@ -443,7 +456,7 @@ impl AppState {
         self.agent_statuses().set_on_change(invalidate.clone());
         self.inner.session_orders.set_on_change(invalidate.clone());
         if let Some(service) = self.orchestration() { service.set_status_hook(invalidate); }
-        for adapter in self.adapters() { self.chats().install_adapter(adapter); }
+        for adapter in self.adapters() { self.bind_listing(&adapter); self.chats().install_adapter(adapter); }
         let opposite = self.inner.clone();
         // Server-owned work the idle cleanup must not take away: a handed-off session lock, a
         // fallback offer or summary writer in flight, and orchestration records still expecting this chat.
@@ -973,7 +986,7 @@ impl AppState {
     pub fn sync_acp_agents(&self, saved: &[awui_core::user_config::AcpAgentDef]) -> Vec<String> {
         let mut adapters = self.adapters();
         let pending = crate::settings_runtime::sync_acp_agents(self.config(), &mut adapters, saved);
-        for adapter in &adapters { adapter.bind_state_dir(&self.config().state_dir); }
+        for adapter in &adapters { adapter.bind_state_dir(&self.config().state_dir); self.bind_listing(adapter); }
         if let Ok(mut current) = self.inner.adapters.write() { *current = adapters; }
         pending
     }
@@ -2874,7 +2887,7 @@ async fn build_list_sessions(state: &AppState, path: Option<&str>) -> Value {
         let mut opened = std::collections::HashMap::new();
         for adapter in state.adapters().iter().cloned() {
             let roots = roots.clone();
-            listings.spawn_blocking(move || { let history = adapter.recent_sessions(&roots, 200); (adapter, history) });
+            listings.spawn_blocking(move || { let history = adapter.sidebar_sessions(&roots, 200); (adapter, history) });
         }
         while let Some(result) = listings.join_next().await {
             let Ok((adapter, history)) = result else { continue };

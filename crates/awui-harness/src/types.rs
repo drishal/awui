@@ -469,6 +469,12 @@ pub trait Adapter: Send + Sync {
     fn recent_sessions(&self, _roots: &[std::path::PathBuf], _limit: usize) -> Vec<SessionRow> {
         Vec::new()
     }
+    /// The rows a sidebar draws now: an adapter whose list costs a child process may answer from the last one and ask
+    /// again behind it (`bind_listing_changed` tells when that changed something). Only for drawing. Whoever decides by
+    /// the list (a resume, a search, usage, another computer) reads `recent_sessions`, which asks the harness.
+    fn sidebar_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> { self.recent_sessions(roots, limit) }
+    /// Called when an ask behind `sidebar_sessions` brought back other rows than it had answered with.
+    fn bind_listing_changed(&self, _hook: crate::listing_cache::ListingChanged) {}
     /// The server's own hidden writer sessions stay out of the browser's list. The
     /// underlying harness transcript is not deleted or rewritten.
     fn hidden_session_ids(&self) -> std::collections::BTreeSet<String> { std::collections::BTreeSet::new() }

@@ -23,6 +23,7 @@
 // authentication-required JSON-RPC error instead of starting a session.
 // and cancel is recorded in $FAKE_ACP_STATE so a test can see what went out.
 // $FAKE_ACP_NO_LIST drops sessionCapabilities.list (an agent with no session history surface);
+// $FAKE_ACP_LIST_FAILS_AT makes session/list fail from that offset on (a later page that never comes);
 // session/list answers from the "sessions" array in $FAKE_ACP_SESSIONS when it is set.
 // $FAKE_ACP_RESUME_ONLY advertises sessionCapabilities.resume without loadSession: a resume
 // then replays nothing, so a resumed chat shows its one-line seed instead of a transcript.
@@ -430,6 +431,7 @@ async function handle(frame) {
     const list = process.env.FAKE_ACP_SESSIONS ? JSON.parse(process.env.FAKE_ACP_SESSIONS).sessions : SESSIONS;
     const cwd = typeof frame.params?.cwd === "string" ? frame.params.cwd : null;
     const offset = typeof frame.params?.cursor === "string" ? Number(frame.params.cursor) || 0 : 0;
+    if (process.env.FAKE_ACP_LIST_FAILS_AT && offset >= Number(process.env.FAKE_ACP_LIST_FAILS_AT)) return fail(frame.id, -32603, "the session store went away");
     const matching = list.filter((s) => !cwd || s.cwd === cwd);
     // One per page, so a test exercises the cursor without a taller list.
     const page = matching.slice(offset, offset + 1);

@@ -166,6 +166,10 @@ impl Adapter for Instance {
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<crate::types::SessionRow> {
         if self.refusal.is_some() { Vec::new() } else { self.adapter.recent_sessions(roots, limit) }
     }
+    fn sidebar_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<crate::types::SessionRow> {
+        if self.refusal.is_some() { Vec::new() } else { self.adapter.sidebar_sessions(roots, limit) }
+    }
+    fn bind_listing_changed(&self, hook: crate::listing_cache::ListingChanged) { self.adapter.bind_listing_changed(hook); }
     fn hidden_session_ids(&self) -> std::collections::BTreeSet<String> { self.adapter.hidden_session_ids() }
     fn hide_session(&self, id: &str) { self.adapter.hide_session(id); }
     fn replays_on_open(&self) -> bool { self.adapter.replays_on_open() }

@@ -114,4 +114,16 @@ async fn closed_native_codex_sessions_feed_usage_without_being_rewritten() {
     assert_eq!(account["windows"][0]["used"], 0.12);
     assert!(account["windows"][0]["resetsAt"].as_i64().unwrap() > awui_http::security::now_millis());
     assert_eq!(std::fs::read_to_string(&rollout).unwrap(), before, "a limits read leaves a native session byte-identical");
+
+    // A list that comes back different behind the sidebar's rows is announced, so an open sidebar reads it again.
+    let (_, mut overview, _) = state.chats().subscribe_overview(None);
+    let added = "0b5b8c4e-5b1d-4c59-9d5a-6f4f5b0f7c11";
+    std::fs::write(thread_dir.join(format!("{added}.json")), serde_json::json!({
+        "id": added, "name": "Made in the CLI", "cwd": project, "createdAt": 1_800_000_000, "updatedAt": 1_800_000_000, "turns": [],
+    }).to_string()).unwrap();
+    let codex = state.adapter_for("codex").unwrap();
+    let rows = tokio::task::spawn_blocking(move || codex.recent_sessions(&[project], 10)).await.unwrap();
+    assert!(rows.iter().any(|row| row.native_id == added), "rows={rows:?}");
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(5), overview.recv()).await.expect("the change was announced").unwrap();
+    assert_eq!(frame.kind(), "snapshot");
 }
