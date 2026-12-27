@@ -37,6 +37,10 @@ fn capability_name(capability: Capability) -> &'static str {
 /// Everything the transport needs after an attach but the fixed L0 response has no fields for:
 /// its ordered replay, its live receiver, and whether the caller may send commands.
 /// `snapshot` is empty on a successful cursor resume, because replay carries that state instead.
+/// How long a harness may take to name the session of a chat a linked computer opens: a cold Hermes needs about twenty
+/// seconds on a busy machine. The caller waits longer (`remote_chats::OPEN_TIMEOUT`).
+const SESSION_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+
 #[derive(Debug)]
 pub struct ChatAttachment {
     pub response: SessionAttachResponse,
@@ -839,7 +843,13 @@ impl LocalHost for LocalComputerHost {
             }
             if let Some((text,images))=record { chat.send_with_images(&text,images); }
             else if let Some(prompt)=request.prompt.as_deref() {chat.send_mode(prompt,"normal").await.map_err(command_error_short)?;}
-            let attached=self.attach_stream(SessionAttachRequest{session_id:chat.session_id().ok_or_else(||refusal(ErrorCode::Conflict,"The harness has not assigned a session yet"))?,after_seq:None,stream:None}).await?;
+            let Some(session)=chat.session_ready(SESSION_WAIT).await else {
+                // Nobody could ever name this chat, so it must not stay open here unseen.
+                chat.dispose("The harness started no session");
+                self.state.chats().remove(&chat.chat_id);
+                return Err(refusal(ErrorCode::InternalError,format!("{} could not start a session on this computer",adapter.display_name())));
+            };
+            let attached=self.attach_stream(SessionAttachRequest{session_id:session,after_seq:None,stream:None}).await?;
             if let (Some(source), Some(continuation), Some((wire, _)))=(self.caller.as_deref(), request.continuation_id.as_deref(), seed.as_ref()) {
                 // The target's new chat reads the source chat's full turns over the link with handoff_read.
                 let prefix=format!("{}:",adapter.id());

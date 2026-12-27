@@ -36,6 +36,7 @@ pub(crate) fn mark_ready(ready: &Ready) {
 
 impl LiveChat for DeferredChat {
     fn native_id(&self) -> String { self.chat.native_id() }
+    fn start_session(&self) { self.chat.start_session(); }
     fn prompt_images(&self, _images: &[crate::types::InlineImage]) -> Result<(), String> { Ok(()) }
     fn prompt(&self, text: String, source: Option<&'static str>) {
         self.prompt_with_images(text, source, Vec::new());

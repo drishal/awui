@@ -199,7 +199,7 @@ struct FileCleanup(PathBuf);
 impl Drop for FileCleanup { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
 
 impl Computers {
-    async fn call_long<P: serde::Serialize, R: serde::de::DeserializeOwned>(&self, id: &str, method: LinkMethod, params: &P, timeout: Duration) -> Result<R, ComputerError> {
+    pub(super) async fn call_long<P: serde::Serialize, R: serde::de::DeserializeOwned>(&self, id: &str, method: LinkMethod, params: &P, timeout: Duration) -> Result<R, ComputerError> {
         let rpc = self.connection(id)?;
         let request = rpc.request_typed(method, params);
         match tokio::time::timeout(timeout, request).await {

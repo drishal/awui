@@ -668,6 +668,21 @@ impl Chat {
             .unwrap_or(Status::Idle)
     }
 
+    /// The session id, waiting for a harness that is still starting to say it (Codex, Hermes, DSH) or that makes one
+    /// only when asked (OpenCode). `None` when the harness failed first or `limit` ran out.
+    pub async fn session_ready(&self, limit: std::time::Duration) -> Option<String> {
+        let deadline = tokio::time::Instant::now() + limit;
+        let mut asked = false;
+        loop {
+            if let Some(id) = self.session_id() { return Some(id); }
+            let status = self.status();
+            if matches!(status, Status::Error | Status::Disposed) || tokio::time::Instant::now() >= deadline { return None; }
+            // Asked once it is up: before that a harness has nowhere to make a session.
+            if !asked && status != Status::Starting && let Some(live) = self.live() { live.start_session(); asked = true; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
     pub fn session_id(&self) -> Option<String> {
         self.state
             .lock()

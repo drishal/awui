@@ -612,6 +612,9 @@ impl LiveChat for DeadChat {
 pub trait LiveChat: Send + Sync {
     /// The harness's own id for this session, once it has one.
     fn native_id(&self) -> String;
+    /// Get a session id without a prompt, for a caller that can only name this chat by one. A harness that has its
+    /// session once it is up needs nothing here; one that waits for the first prompt (OpenCode) makes it now.
+    fn start_session(&self) {}
     /// Send a prompt. Returns once the harness accepted it; the events follow.
     fn prompt(&self, text: String, source: Option<&'static str>);
     /// A prompt with already-stored image references, as the reference passes attachments.
