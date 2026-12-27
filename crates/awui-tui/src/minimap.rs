@@ -48,7 +48,16 @@ pub fn row_to_scroll(row: usize, rows: usize, content_height: usize, view_height
 
 /// Every visible row knows its turn, including a turn with no process or answer.
 fn starts(lines: &[Visible], count: usize) -> Vec<usize> {
-    (0..count).map(|turn| if count == 0 { 0 } else { lines.iter().position(|line| line.turn_index == Some(turn)).unwrap_or(0) }).collect()
+    let mut starts = vec![0; count];
+    if count == 0 { return starts; }
+    let mut seen = vec![false; count];
+    for (at, line) in lines.iter().enumerate() {
+        if let Some(turn) = line.turn_index.filter(|turn| *turn < count) && !seen[turn] {
+            starts[turn] = at;
+            seen[turn] = true;
+        }
+    }
+    starts
 }
 
 /// Colour is information: live accent, failure, edits, then quiet conversation.
@@ -137,5 +146,17 @@ mod tests {
         assert_eq!(tone(&turn, None), Tone::Failed);
         let edited = Turn { process: None, files: vec![awui_view::model::FileChange { dir: "src/".into(), name: "a.rs".into(), added: 1, removed: 0 }], ..turn };
         assert_eq!(tone(&edited, None), Tone::Edited);
+    }
+
+    #[test]
+    fn turn_starts_keep_the_first_visible_row_and_missing_turns_at_zero() {
+        let mut first = Visible::default();
+        first.turn_index = Some(1);
+        let mut second = Visible::default();
+        second.turn_index = Some(3);
+        let lines = vec![Visible::default(), first, Visible::default(), second];
+        assert_eq!(starts(&lines, 5), vec![0, 1, 0, 3, 0]);
+        assert_eq!(starts(&[], 3), vec![0, 0, 0]);
+        assert!(starts(&lines, 0).is_empty());
     }
 }
