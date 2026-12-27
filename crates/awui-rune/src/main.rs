@@ -3555,6 +3555,7 @@ impl State {
         };
         transcript_rows::TranscriptRows {
             index: self.row_index(),
+            source: &self.source,
             revisions: self.ledger.as_slice(),
             folds: &self.open,
             gives: &self.gives,

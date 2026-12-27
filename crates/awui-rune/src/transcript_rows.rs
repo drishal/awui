@@ -25,6 +25,7 @@ use std::borrow::Cow;
 use std::collections::{HashSet, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 
+use awui_view::turns::{ChatItem, ToolItem};
 use rune::{GrowthSpec, col, el};
 
 use crate::model::{AgentRun, BackgroundJob, DiffKind, JobKind, JobStatus, Notice, Process, Status, Step, ToolCall, Turn};
@@ -65,6 +66,8 @@ pub struct RowIndex<'a> {
 #[derive(Clone)]
 pub struct TranscriptRows<'a> {
     pub index: RowIndex<'a>,
+    /// The record's own items by turn: a call's row draws its time, script and state from them (`tool_body::call_item`).
+    pub source: &'a [awui_view::turns::Turn],
     /// Each turn's content revision (`TurnLedger`); a mounted row's memo version reads it.
     pub revisions: &'a [u64],
     /// The fold keys this chat has open (`ScrollMemory`), for row memo versions.
@@ -223,11 +226,28 @@ impl TranscriptRows<'_> {
         }
         steps.len().hash(&mut content);
         for step in steps { hash_step(&mut content, step); }
+        self.hash_raw_calls(&mut content, turn, stretch.steps.start, steps);
         let content = content.finish();
         let mut folds = Folds::new(self);
         folds.fold(&[&stretch.key]);
         folds.steps(steps);
         self.clock(steps).rotate_left(27) ^ content ^ self.external_version() ^ folds.finish().rotate_left(21) ^ u64::from(self.gives.landing())
+    }
+
+    /// What a stretch's calls draw from the record's own items, which a `ToolCall` does not carry: a corrected time
+    /// changes no word of the call. Items and steps run in the same order, so each look starts where the last one ended.
+    fn hash_raw_calls(&self, hasher: &mut impl Hasher, turn: Option<&Turn>, start: usize, steps: &[Step]) {
+        let Some(source) = turn.and_then(|turn| self.source.iter().find(|source| source.id == turn.id)) else { return };
+        let count = source.process.len() + source.work_after.len();
+        let item_at = |at: usize| source.process.get(at).or_else(|| source.work_after.get(at - source.process.len()));
+        let mut next = start.min(count.saturating_sub(1));
+        for step in steps {
+            let Step::Tool(call) = step else { continue };
+            let found = (next..count).chain(0..next).find(|at| matches!(item_at(*at), Some(ChatItem::Tool(item)) if item.id == call.id));
+            let Some(at) = found else { continue };
+            if let Some(ChatItem::Tool(item)) = item_at(at) { hash_raw_call(hasher, item); }
+            next = (at + 1).min(count.saturating_sub(1));
+        }
     }
 
     /// The epochs outside a turn that any mounted row may paint: the chat's re-key, find's marks, pictures, code
@@ -338,6 +358,22 @@ fn hash_tool_call(hasher: &mut impl Hasher, call: &ToolCall) {
     for job in &call.jobs { hash_job(hasher, job); }
     call.output.hash(hasher);
     call.error.hash(hasher);
+}
+
+/// The parts of a record's item its row and opened body draw. Its output and diff are the `ToolCall`'s, hashed there.
+fn hash_raw_call(hasher: &mut impl Hasher, item: &ToolItem) {
+    item.at.map(f64::to_bits).hash(hasher);
+    item.ended_at.map(f64::to_bits).hash(hasher);
+    item.status.hash(hasher);
+    item.name.hash(hasher);
+    item.category.hash(hasher);
+    item.summary.hash(hasher);
+    item.args.hash(hasher);
+    item.paths.hash(hasher);
+    item.truncated.hash(hasher);
+    item.plan.hash(hasher);
+    item.html_render.as_ref().map(|page| &page.id).hash(hasher);
+    item.extra.hash(hasher);
 }
 
 fn hash_job(hasher: &mut impl Hasher, job: &BackgroundJob) {
@@ -635,7 +671,7 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let revisions = vec![1u64; 2000];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 0, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, source: &[], revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 0, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         assert_eq!(rows.index.row_count(), 5001, "five thousand parts plus the tail");
 
         // Every even turn is [Prompt, Process, Answer]; every odd one [Prompt, Answer].
@@ -685,21 +721,21 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let mut revisions = vec![7u64; 3];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, source: &[], revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         let before = rows.row_version(1, Part::Answer);
 
         // An unrelated turn's revision does not version this row.
         revisions[0] = 8;
-        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, source: &[], revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         assert_eq!(rows.row_version(1, Part::Answer), before);
 
         // This turn's revision does.
         revisions[1] = 9;
-        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, source: &[], revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         assert_ne!(rows.row_version(1, Part::Answer), before);
 
         // The chat's identity epoch versions every row.
-        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 4, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
+        let rows = TranscriptRows { index: RowIndex { turns: &turns, starts: &ledger.starts }, source: &[], revisions: &revisions, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 4, find: 0, fallback_version: 0, now: 0.0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0, pages_version: 0, read_aloud_version: 0 };
         let changed = TranscriptRows { fallback_version: 1, ..rows };
         assert_ne!(changed.row_version(1, Part::After), before, "a card's fallback error/busy epoch redraws it");
         let rows = changed;

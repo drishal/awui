@@ -115,6 +115,21 @@ fn opening_a_call_or_a_stretch_rebuilds_that_stretch_alone() {
 }
 
 #[test]
+fn a_call_whose_time_alone_is_corrected_draws_the_new_time() {
+    let mut rt = chat(40);
+    let before = versions(&rt.state);
+    rt.update(|s, _| {
+        let tool = s.source[0].process.iter_mut().find_map(|item| match item {
+            awui_view::turns::ChatItem::Tool(tool) if tool.id == "t5" => Some(tool),
+            _ => None,
+        }).unwrap();
+        tool.ended_at = Some(tool.at.unwrap() + 95_000.0);
+    });
+    let changed: Vec<String> = before.into_iter().zip(versions(&rt.state)).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0).collect();
+    assert_eq!(changed, [format!("{RUN}-seg3")], "only the stretch holding the call is drawn again");
+}
+
+#[test]
 fn find_opens_and_reaches_a_call_far_up_a_long_run() {
     let mut rt = chat(160);
     rt.update(|s, _| { crate::find_ui::open(s); s.find.text = rune::TextEdit::new("test part_21"); });
