@@ -89,7 +89,7 @@ function remember(role, text) {
   // An adapter test with no agent folder configured runs the wire without a session store.
   if (!agent) return;
   const cwd = process.cwd();
-  const key = `--${cwd.replace(/^[/\\]/, "").replace(/[^A-Za-z0-9]/g, "-")}--`;
+  const key = `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
   const dir = `${agent}/sessions/${key}`;
   mkdirSync(dir, { recursive: true });
   const file = `${dir}/2026-12-13T00-00-00-000Z_${sessionId}.jsonl`;
