@@ -1074,6 +1074,8 @@ test("a code block in an answer has a header with its language (none without one
   // The same block as a picture: the card with room around it, twice its size, in the keyword's own ink.
   await typed.getByRole("button", { name: "Copy as image" }).click();
   await expect(typed.getByRole("button", { name: "Copied" })).toBeVisible();
+  // The text copy's own check may still be showing: the picture is there once the clipboard holds one.
+  await expect.poll(() => page.evaluate(async () => (await navigator.clipboard.read())[0]?.types ?? [])).toContain("image/png");
   const picture = await page.evaluate(async () => {
     const [item] = await navigator.clipboard.read();
     const bitmap = await createImageBitmap(await (item as ClipboardItem).getType("image/png"));

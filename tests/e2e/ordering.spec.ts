@@ -127,13 +127,16 @@ async function startChat(page: Page, harness: "Awui" | "Fake", project = "alpha"
   await chooseHarness(page, harness);
   await page.getByRole("button", { name: "New chat", exact: true }).click();
   const picker = page.getByRole("dialog", { name: "Choose a project folder" });
+  const hero = page.getByRole("heading", { name: harness === "Awui" ? /^Ask anything$/ : new RegExp(`^What should ${harness} do in ${project}\\?$`) });
+  // Either one may take a moment to arrive; asking about the picker at once would miss it.
+  await expect(picker.or(hero).first()).toBeVisible();
   if (await picker.isVisible()) {
     // The picker opens wherever the server last had a folder; name this project outright.
     await picker.getByLabel("Or type a path").fill(path.join(root, project));
     await picker.getByRole("button", { name: "Open", exact: true }).click();
     await expect(picker).toBeHidden();
   }
-  await expect(page.getByRole("heading", { name: harness === "Awui" ? /^Ask anything$/ : new RegExp(`^What should ${harness} do in ${project}\\?$`) })).toBeVisible();
+  await expect(hero).toBeVisible();
 }
 
 /** A bot on the `fake` harness, made through the room editor's only entry, leaving the room dialog open. */
