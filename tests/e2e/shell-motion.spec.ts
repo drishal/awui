@@ -78,11 +78,22 @@ test("selection glides and the session title lands in the header, without replay
   const wash = list.locator(".session-active-bg");
   await expect(wash).toBeVisible();
   const target = row(page, "glide first session");
+  // Watched from inside the page, every frame: the title's landing is 240ms, shorter than the gap between two polls.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __moves: string[] }).__moves = seen;
+    const tick = () => {
+      for (const [part, selector] of [["wash", ".session-active-bg"], ["title", ".chat-title h1"]] as const)
+        for (const el of document.querySelectorAll(selector)) for (const run of el.getAnimations()) if (!seen.includes(`${part} ${run.id}`)) seen.push(`${part} ${run.id}`);
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
   await target.click();
-  const header = page.locator(".chat-title h1");
   // In the order they start: the wash moves on the click, the title lands once the chat has opened.
-  await expect.poll(() => wash.evaluate((el) => el.getAnimations().map((a) => a.id))).toContain("morph:session-active");
-  await expect.poll(() => header.evaluate((el) => el.getAnimations().map((a) => a.id))).toContain("morph:sidebar-title");
+  const moves = () => page.evaluate(() => (window as unknown as { __moves: string[] }).__moves);
+  await expect.poll(moves).toContain("title morph:sidebar-title");
+  expect(await moves()).toContain("wash morph:session-active");
   await expect.poll(async () => {
     const a = (await wash.boundingBox())?.y ?? -1000;
     const b = (await target.boundingBox())?.y ?? 1000;

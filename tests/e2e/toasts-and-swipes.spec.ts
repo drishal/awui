@@ -132,7 +132,8 @@ test("a notice keeps its lane left of the context panel", async ({ page }) => {
   await expect(cards(page).first()).toBeVisible();
   // The saved column owns a reserved right lane: the stack stays wholly outside its heading and control.
   const panel = page.locator(".context-panel.is-expanded");
-  await expect(panel).toBeVisible();
+  // The panel's own control, not only its box: the same box stands in while the panel's code loads, then is replaced.
+  await expect(panel.getByRole("button", { name: "Close chat context" })).toBeVisible();
   const rail = await panel.boundingBox();
   await expectNoticeEdge(page, "--toast-right");
   const stack = await page.getByTestId("toast-stack").boundingBox();

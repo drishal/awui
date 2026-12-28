@@ -505,7 +505,7 @@ test("an approval summary grows into its request and closes on the quick exit", 
   const card = panel.locator(".context-section-questions");
   const sample = async () => page.evaluate(() => {
     const at = (selector: string) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect();
-    return { summary: at(".context-section-questions"), chat: at('[data-testid="approval-card"]') };
+    return { summary: at(".context-section-questions"), head: at(".context-section-questions .context-section-head"), chat: at('[data-testid="approval-card"]') };
   });
   if (!(await summary.getAttribute("aria-expanded") === "true")) await summary.click();
   await expect(summary).toHaveAttribute("aria-expanded", "true");
@@ -565,7 +565,9 @@ test("an approval summary grows into its request and closes on the quick exit", 
   expect(closeTiming, "the details close on the quick 120ms exit, never the spring").toEqual([120]);
   await expect(card.locator(".context-section-body")).toHaveCount(0);
   const closed = await sample();
-  expect(Math.round(closed.summary.height)).toBe(32);
+  // Folded, the card is its head and its two hairlines: 32px, or a line more where a wide device font wraps the title.
+  expect(Math.round(closed.summary.height)).toBe(Math.round(closed.head.height) + 2);
+  expect(closed.head.height).toBeLessThan(50);
   expect(closed.chat).toEqual(chatAtClose);
   await expect(approval.getByRole("button", { name: "Approve", exact: true })).toBeEnabled();
   await expect(approval.getByRole("button", { name: "Deny", exact: true })).toBeEnabled();

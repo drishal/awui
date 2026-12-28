@@ -827,7 +827,16 @@ test("a base shift under the flight is retargeted, not stepped", async ({ page }
   // edge would show by the height still in flight.
   const before = await holdFlight(page, 0.2);
   // 30 px of extra padding on the composer moves the card's own box: the base the flight is a transform against.
+  // The flight that replaces the held one has as little as 80 ms left, less than a slow machine takes between two
+  // steps of this test: it is paused in the same turn it starts, as the mark that counts it changes.
   await page.evaluate(() => {
+    const card = document.querySelector(".chat-body .composer-card") as HTMLElement;
+    const watch = new MutationObserver(() => {
+      if (!card.dataset.landingRetargets) return;
+      watch.disconnect();
+      document.getAnimations().find((run) => run.id === "morph:start-card")?.pause();
+    });
+    watch.observe(card, { attributes: true, attributeFilter: ["data-landing-retargets"] });
     const composer = document.querySelector(".chat-body > .composer") as HTMLElement;
     composer.style.paddingBottom = "30px";
   });

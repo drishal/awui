@@ -396,8 +396,11 @@ test.describe("the separated rows", () => {
     expect(tooltip, "and says it was cut").toContain("…");
     // Hover gives the ⋯ the age at the subline's end, not 22px of the title: the title's box keeps the
     // width it had, so its own ellipsis does not move and no glyph is cut under the control.
-    await item.locator(".session").hover();
-    await expect(item.locator(".session-more")).toHaveCSS("opacity", "1");
+    // The renamed chat can still move up the list under a resting pointer, so the hover is taken again until it holds.
+    await expect(async () => {
+      await item.locator(".session").hover();
+      await expect(item.locator(".session-more")).toHaveCSS("opacity", "1", { timeout: 1000 });
+    }).toPass({ timeout: 8000 });
         await expect(item.locator(".session-sub .session-meta > .session-time")).toHaveCSS("opacity", "0", { timeout: 2000 });
         // Compare the two-line layout once its 160ms entrance transform is done.
         await expect(item.locator(".session")).toHaveCSS("transform", "none");
@@ -642,6 +645,8 @@ test.describe("the compact rows", () => {
       json.sessions = Array.from({ length: 40 }, (_, i) => ({ id: `fill-${i}`, harnessId: "fake", title: `fill ${i}`, updatedAt, workspaceId: json.workspaces[0]!.id }));
       await route.fulfill({ response, json });
     });
+    // Rooms other specs made on this server would take the height the rows are counted in.
+    await page.route("**/api/rooms", (route) => route.fulfill({ json: [] }));
     const rows = sidebar(page).locator(".flat-group .session-item");
     await page.setViewportSize({ width: 1360, height: 480 });
     await signInAndOpen(page);

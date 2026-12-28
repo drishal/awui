@@ -2475,7 +2475,8 @@ test("images can be pasted, dropped, or picked, then removed or sent with the pr
   await sendAndWait(page, "read this screenshot as a file");
   const snapshot = await (await page.request.get(`/api/chats/${page.url().split("#chat=")[1]}`)).json() as { items: Array<{ kind: string; text?: string; imageCount?: number }>; status: string };
   const pathOnly = snapshot.items.find((item) => item.kind === "user" && item.text?.includes("read this screenshot as a file"));
-  expect(pathOnly?.text).toContain("[Image is saved as /tmp/awui-pastes/");
+  // The server's own temp folder, which TMPDIR can move off /tmp.
+  expect(pathOnly?.text).toMatch(/\[Image is saved as \/\S*\/awui-pastes\//);
   expect(pathOnly?.imageCount).toBeUndefined();
   // Selecting Fake Echo restores inline input on this same chat.
   await pick("fake echo");
