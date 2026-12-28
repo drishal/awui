@@ -602,10 +602,9 @@ test.describe("shared look in config.yml", () => {
     // A thought and a call share the header's edges: the icon column, the words, and the chevron.
     await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text: "widethought", mode: "normal" } });
     const fold = page.getByTestId("process-toggle").last();
-    await expect(fold).toContainText(/command/);
     // A run that is still going keeps its fold open by itself, then folds it away as it settles: read a finished
     // run, so the click below is the one that opens it and the rows stay still while they are measured.
-    await expect(fold.locator(".process-time")).toHaveCount(0);
+    await expect(fold).toContainText(/^Worked for .*command/);
     if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
     await expect(fold).toHaveAttribute("aria-expanded", "true");
     const openedBody = page.locator(`#${await fold.getAttribute("aria-controls")}`);

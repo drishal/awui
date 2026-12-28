@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { newChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
+import { newChat, send, sendAndWait, signInAndOpen, slowMotion } from "./helpers.js";
 
 // The composer's row as one set of capsules: one height, one centre line, one label size, round ends, on the start
 // screen and in a chat. AWUI_SCREENSHOTS=<dir> also writes the pictures a change to the row is reviewed by.
@@ -117,6 +117,7 @@ test("the row keeps its order and never spills as the window narrows, and a phon
 test("Send stays inside the card on every frame while the window narrows", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
+  await slowMotion(page, 0.3); // a busy machine still draws widths between the two it rests at
   const narrow = async (from: number, to: number) => {
     await page.setViewportSize({ width: from, height: 760 });
     const resting = () => page.locator(".composer-card").first().evaluate((card) => card.getAnimations({ subtree: true }).every((run) => run.id === "" || !run.id.startsWith("use-morph")));

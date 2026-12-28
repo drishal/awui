@@ -75,11 +75,11 @@ export async function signInAndOpen(page: Page, project = "alpha"): Promise<void
   await expect(page.getByRole("heading", { name: new RegExp(`^What should .* (do in|work on) ${project}\\?$`) })).toBeVisible();
 }
 
-/** Play every CSS and Web animation at a quarter of its speed, so a busy machine still paints frames between its ends. */
-export async function slowMotion(page: Page): Promise<void> {
+/** Play every CSS and Web animation at a tenth of its speed, so a busy machine (200 ms a frame) still paints several between its ends. */
+export async function slowMotion(page: Page, playbackRate = 0.1): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Animation.enable");
-  await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.25 });
+  await cdp.send("Animation.setPlaybackRate", { playbackRate });
 }
 
 /**

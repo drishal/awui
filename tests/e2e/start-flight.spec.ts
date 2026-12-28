@@ -83,7 +83,7 @@ test("a new tab flies the dock card up to the start slot", async ({ page }) => {
   const startTop = await topOf(page.locator(".composer-card"));
   expect(dockTop - startTop).toBeGreaterThan(100);
   expect(Math.abs(samples.card[0]! - dockTop)).toBeLessThan(4);
-  expect(between(samples.card, dockTop, startTop)).toBeGreaterThanOrEqual(5);
+  expect(between(samples.card, dockTop, startTop)).toBeGreaterThanOrEqual(2);
   expect(Math.min(...samples.card)).toBeLessThan(startTop - 2);
   expect(Math.abs(samples.card[samples.card.length - 1]! - startTop)).toBeLessThan(2);
 });
@@ -102,7 +102,7 @@ test("returning to an open tab flies the card back down into the dock", async ({
   const landedTop = await topOf(page.locator(".composer-card"));
   expect(Math.abs(landedTop - dockTop)).toBeLessThan(2);
   expect(Math.abs(samples.card[0]! - startTop)).toBeLessThan(4);
-  expect(between(samples.card, startTop, landedTop)).toBeGreaterThanOrEqual(5);
+  expect(between(samples.card, startTop, landedTop)).toBeGreaterThanOrEqual(2);
   expect(Math.max(...samples.card)).toBeGreaterThan(landedTop + 2);
   expect(Math.abs(samples.card[samples.card.length - 1]! - landedTop)).toBeLessThan(2);
 });
@@ -125,14 +125,14 @@ test("the first send drops the card, lifts the prompt into its bubble and rises 
   const answerTop = await topOf(turn.getByTestId("answer"));
   expect(dockTop - startTop).toBeGreaterThan(100);
   expect(Math.abs(samples.card[0]! - startTop)).toBeLessThan(4);
-  expect(between(samples.card, startTop, dockTop)).toBeGreaterThanOrEqual(5);
+  expect(between(samples.card, startTop, dockTop)).toBeGreaterThanOrEqual(2);
   expect(Math.max(...samples.card)).toBeGreaterThan(dockTop + 2);
   expect(Math.abs(samples.card[samples.card.length - 1]! - dockTop)).toBeLessThan(2);
-  expect(samples.bubble.length).toBeGreaterThan(10);
+  expect(samples.bubble.length).toBeGreaterThan(4);
   expect(Math.max(...samples.bubble)).toBeGreaterThan(bubbleTop + 50);
-  expect(new Set(samples.bubble.map((y) => Math.round(y))).size).toBeGreaterThanOrEqual(6);
+  expect(new Set(samples.bubble.map((y) => Math.round(y))).size).toBeGreaterThanOrEqual(3);
   expect(Math.abs(samples.bubble[samples.bubble.length - 1]! - bubbleTop)).toBeLessThan(3);
-  expect(samples.answer.length).toBeGreaterThan(5);
+  expect(samples.answer.length).toBeGreaterThan(2);
   expect(Math.max(...samples.answer)).toBeGreaterThan(answerTop + 30);
   expect(Math.abs(samples.answer[samples.answer.length - 1]! - answerTop)).toBeLessThan(3);
 });

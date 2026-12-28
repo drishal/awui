@@ -810,6 +810,8 @@ test("model popovers keep their choices, contrast and native lifecycle while ope
   await openCodeChat(page);
   const trigger = page.getByTestId("model-picker");
   const pop = page.locator(".model-pop");
+  // Each move is watched for before it starts and read in one page turn: the leave is over in 160 ms, less than a slow
+  // machine takes between two calls.
   const phase = async (t: number, leaving: boolean) => {
     const facts = await page.waitForFunction(({ phase, at }) => {
       const panel = document.querySelector<HTMLElement>(".model-pop");
@@ -819,23 +821,26 @@ test("model popovers keep their choices, contrast and native lifecycle while ope
       run.pause(); run.currentTime = at;
       const box = panel.getBoundingClientRect();
       const result = {
-        clip: getComputedStyle(panel).clipPath, opacity: Number(getComputedStyle(panel).opacity), width: box.width, height: box.height,
+        clip: getComputedStyle(panel).clipPath, opacity: Number(getComputedStyle(panel).opacity), width: box.width, height: box.height, ended: null as number | null,
+        gap: document.querySelector<HTMLElement>('[data-testid="model-picker"]')!.getBoundingClientRect().top - box.bottom,
         parts: [...panel.querySelectorAll<HTMLElement>(".model-name,.model-tag,.model-check")].map(part => {
           const r = part.getBoundingClientRect();
           return { text: part.textContent, inside: r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom };
         }),
       };
-      run.play();
+      if (phase) {
+        run.finish();
+        // After whatever the finish itself runs. (An async check would not be polled: its promise counts as an answer.)
+        queueMicrotask(() => { result.ended = Number(getComputedStyle(panel).opacity); });
+      } else run.play();
       return result;
     }, { phase: leaving, at: t }, { polling: "raf", timeout: 5_000 });
     try { return await assertPhase(await facts.jsonValue(), leaving ? "model closing" : "model opening"); } finally { await facts.dispose(); }
   };
-  await trigger.click();
-  const opening = await phase(40, false);
+  const [opening] = await Promise.all([phase(40, false), trigger.click()]);
   // Its eight-pixel rise starts close to the trigger and settles at the resting gap below.
-  const openingGap = await pop.evaluate(el => document.querySelector<HTMLElement>('[data-testid="model-picker"]')!.getBoundingClientRect().top - el.getBoundingClientRect().bottom);
-  expect(openingGap).toBeGreaterThanOrEqual(0);
-  expect(openingGap).toBeLessThan(8);
+  expect(opening.gap).toBeGreaterThanOrEqual(0);
+  expect(opening.gap).toBeLessThan(8);
   expect(opening.clip).toBe("none");
   // The enter ramp is below 1 mid-flight but the settled frame is fully opaque over the hero.
   expect(opening.opacity, "the entering panel is already legible over large text behind it").toBeGreaterThanOrEqual(0.8);
@@ -852,22 +857,15 @@ test("model popovers keep their choices, contrast and native lifecycle while ope
   expect(box.bottom).toBe(await trigger.evaluate(el => el.getBoundingClientRect().top - 8));
   await pop.screenshot({ path: "test-results/model-motion-rest.png" });
   expect(await pop.evaluate(el => getComputedStyle(el).willChange)).toBe("auto");
-  await page.keyboard.press("Escape");
   // Early in the leave, while the fast-start ramp is still legible.
-  const closing = await phase(20, true);
+  const [closing] = await Promise.all([phase(20, true), page.keyboard.press("Escape")]);
   expect(closing.clip).toBe("none");
   expect(closing.opacity, "the outgoing model menu is still legible early in its leave").toBeGreaterThanOrEqual(0.4);
   expect(closing.width).toBe(opening.width);
   expect(closing.height).toBe(opening.height);
   expect(closing.parts.every(part => part.inside)).toBe(true);
   // The finished leave holds opacity 0 through the unmount window; clearing it would flash the panel.
-  expect(await pop.evaluate(async (el) => {
-    const run = el.getAnimations().find(animation => animation.id === "morph:popup");
-    if (!run) return null;
-    run.finish();
-    await Promise.resolve();
-    return Number(getComputedStyle(el).opacity);
-  })).toBe(0);
+  expect(closing.ended).toBe(0);
   await pop.waitFor({ state: "detached" });
   await expect(pop).toHaveCount(0);
   await page.emulateMedia({ reducedMotion: "reduce" });
