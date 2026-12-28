@@ -42,19 +42,105 @@ fn chunk_delay() -> Duration {
 
 /// A fixture runs its render extension against the same real HTTP endpoint the extension uses.
 fn post_render(endpoint:&str,token:&str,body:&serde_json::Value)->Result<serde_json::Value,String>{
-    use std::io::{Read,Write};
-    let rest=endpoint.strip_prefix("http://").ok_or_else(||"The render endpoint is not loopback HTTP".to_string())?;
-    let (authority,path)=rest.split_once('/').ok_or_else(||"The render endpoint has no route".to_string())?;
-    let path=format!("/{path}");
-    let mut stream=std::net::TcpStream::connect(authority).map_err(|error|error.to_string())?;
     let options=serde_json::json!({"html":body["html"],"title":body["title"],"height":body["height"]});
-    let request=format!("POST {path} HTTP/1.1\r\nHost: {authority}\r\nX-Awui-Render-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{options}",options.to_string().len());
+    match post_json(endpoint,"X-Awui-Render-Token",token,&options)? {
+        (200,body)=>Ok(body),
+        (status,_)=>Err(format!("render endpoint returned {status}")),
+    }
+}
+
+/// A tool's own POST to this server, over plain loopback HTTP: its status and its JSON answer. Blocking.
+fn post_json(endpoint:&str,header:&str,token:&str,body:&serde_json::Value)->Result<(u16,serde_json::Value),String>{
+    use std::io::{Read,Write};
+    let rest=endpoint.strip_prefix("http://").ok_or_else(||"The tool endpoint is not loopback HTTP".to_string())?;
+    let (authority,path)=rest.split_once('/').ok_or_else(||"The tool endpoint has no route".to_string())?;
+    let mut stream=std::net::TcpStream::connect(authority).map_err(|error|error.to_string())?;
+    let body=body.to_string();
+    let request=format!("POST /{path} HTTP/1.1\r\nHost: {authority}\r\n{header}: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
     stream.write_all(request.as_bytes()).map_err(|error|error.to_string())?;
     let mut response=String::new();stream.read_to_string(&mut response).map_err(|error|error.to_string())?;
-    let status=response.split_once(' ').and_then(|(_,rest)|rest.split_once(' ')).map(|(status,_)|status).unwrap_or("");
+    let status=response.split_whitespace().nth(1).and_then(|status|status.parse().ok()).ok_or_else(||"The tool endpoint gave no status".to_string())?;
     let body=response.split_once("\r\n\r\n").map(|(_,body)|body).unwrap_or("");
-    if status!="200" {return Err(format!("render endpoint returned {status}"));}
-    serde_json::from_str(body).map_err(|error|error.to_string())
+    Ok((status,serde_json::from_str(body).map_err(|error|error.to_string())?))
+}
+
+/// A step that only thinks, read out in six pieces with `factor` beats before each, however long it is.
+async fn think(send:&(impl Fn(HarnessEvent)+Sync),thinking:&str,factor:u32){
+    send(HarnessEvent::AssistantStart{model:Some(FAKE_MODEL.to_string())});
+    for chunk in chunks(thinking,thinking.chars().count().div_ceil(6)) {
+        tokio::time::sleep(chunk_delay()*factor).await;
+        send(HarnessEvent::AssistantDelta{field:DeltaField::Thinking,delta:chunk});
+    }
+    send(HarnessEvent::AssistantEnd{text:String::new(),thinking:thinking.to_string(),error:None,usage:None});
+}
+
+/// One call from its start to its result, with a word of output on the way.
+async fn call(send:&(impl Fn(HarnessEvent)+Sync),id:&str,name:&str,args:serde_json::Value,output:&str,is_error:bool,details:Option<serde_json::Value>){
+    send(HarnessEvent::ToolStart{tool_call_id:id.to_string(),name:name.to_string(),args});
+    tokio::time::sleep(chunk_delay()*2).await;
+    send(HarnessEvent::ToolOutput{tool_call_id:id.to_string(),output:"partial output…".to_string(),details:None});
+    tokio::time::sleep(chunk_delay()*2).await;
+    send(HarnessEvent::ToolEnd{tool_call_id:id.to_string(),output:output.to_string(),is_error,details});
+}
+
+/// One of the orchestration tools, called where a real harness calls it: what it said, its data, and whether it failed;
+/// nothing when no server answers there.
+async fn orchestrate(endpoint:&(String,String),tool:&str,args:&serde_json::Value)->Option<(String,serde_json::Value,bool)>{
+    let (url,token)=(format!("{}/call",endpoint.0),endpoint.1.clone());
+    let body=serde_json::json!({"tool":tool,"args":args});
+    let answer=tokio::task::spawn_blocking(move||post_json(&url,"X-Awui-Orch-Token",&token,&body)).await.ok()?.ok()?;
+    Some(match answer {
+        (_,body) if body["ok"]==true=>(body["text"].as_str().unwrap_or("").to_string(),body["data"].clone(),false),
+        (status,body)=>(format!("{}: {}",body["code"].as_str().map_or_else(||format!("HTTP {status}"),str::to_string),body["message"].as_str().unwrap_or("the call failed")),serde_json::Value::Null,true),
+    })
+}
+
+/// Delegate a task and wait for it, as an agent would. The parent's own words pick the child's script: `askchild` a
+/// question it waits on, `slow` a stream long enough to act on, `worktree` its own checkout and an edit to review.
+/// False, with nothing said, when no server answers at the endpoint (an app a test drives without a socket).
+async fn delegate(send:&(impl Fn(HarnessEvent)+Sync),endpoint:&(String,String),text:&str)->bool{
+    let worktree=word(text,"worktree");
+    let brief=if word(text,"askchild") {"quiz about the plan"} else if word(text,"slow") {"slow work on the parser"} else if worktree {"edit the parser in your own checkout"} else {"Reply with the word child."};
+    let shown=serde_json::json!({"brief":brief,"role":"test","title":"Fake delegated task"});
+    let mut args=shown.clone();
+    if worktree {args["isolation"]=serde_json::json!("worktree");}
+    let Some((output,data,failed))=orchestrate(endpoint,"delegate_task",&args).await else {return false;};
+    call(send,"fake-delegate-1","delegate_task",shown,&output,failed,None).await;
+    let Some(task)=data["taskId"].as_str() else {return true;};
+    let args=serde_json::json!({"taskIds":[task],"waitMs":20_000});
+    let Some((output,_,failed))=orchestrate(endpoint,"thread_wait",&args).await else {return true;};
+    call(send,"fake-delegate-2","thread_wait",args,&output,failed,None).await;
+    true
+}
+
+/// What omp's eval reports about the two agents a cell started, at one moment.
+fn eval_agents_details(statuses:[&str;2],output:&str)->serde_json::Value{
+    let row=|name:&str,answer:&str,status:&str|serde_json::json!({
+        "index":0,"id":name,"agent":"task","status":status,
+        "task":format!("Complete assignment thoroughly:\n\nReply with exactly {answer}."),
+        "assignment":format!("Reply with exactly {answer}."),
+        "resolvedModel":"opencode-go/deepseek-v4.1-flash:high",
+    });
+    let (mut one,mut two)=(row("probe-one","ONE",statuses[0]),row("probe-two","TWO",statuses[1]));
+    one["recentTools"]=serde_json::json!([{"tool":"bash","args":"sleep 6"}]);
+    one["toolCount"]=serde_json::json!(1);one["tokens"]=serde_json::json!(8433);one["cost"]=serde_json::json!(0.0013);one["durationMs"]=serde_json::json!(10_074);
+    let working=statuses[1]=="running";
+    two["toolCount"]=serde_json::json!(if working {0} else {2});two["tokens"]=serde_json::json!(if working {0} else {17_864});two["durationMs"]=serde_json::json!(22_945);
+    let done=statuses==["completed","completed"];
+    if done {
+        // The answer comes from the agent's own `yield`, once it has one.
+        for (row,answer) in [(&mut one,"ONE"),(&mut two,"TWO")] {row["extractedToolData"]=serde_json::json!({"yield":[{"data":{"reply":answer},"status":"success"}]});}
+    }
+    serde_json::json!({"language":"python","languages":["python"],"cells":[{"index":0,"title":"probe-one / probe-two","code":EVAL_AGENTS_CODE,"language":"python","output":output,"status":if done {"complete"} else {"running"},"statusEvents":[one,two]}]})
+}
+const EVAL_AGENTS_CODE:&str="h1 = agent(\"Reply with exactly ONE.\", label=\"probe-one\")\nh2 = agent(\"Reply with exactly TWO.\", label=\"probe-two\")\nprint(wait([h1, h2], raise_errors=False))";
+
+/// A finished call as the session keeps it: the row its two messages read back as, so a reopened chat has its work.
+fn stored_call(id:&str,name:&str,args:&serde_json::Value,output:&str,is_error:bool,details:Option<&serde_json::Value>)->Option<serde_json::Value>{
+    let mut result=serde_json::json!({"role":"toolResult","toolCallId":id,"toolName":name,"content":[{"type":"text","text":output}],"isError":is_error,"timestamp":now_millis()});
+    if let Some(details)=details {result["details"]=details.clone();}
+    let asked=serde_json::json!({"role":"assistant","content":[{"type":"toolCall","id":id,"name":name,"arguments":args}],"stopReason":"toolUse","timestamp":now_millis()});
+    crate::history::messages_items(&[asked,result],&[]).into_iter().find(|item|item["kind"]=="tool")
 }
 
 /// A harness whose chats run scripts.
@@ -196,6 +282,7 @@ impl FakeAdapter {
                 adapter: self.clone(),
                 native_id,
                 render_endpoint:None,
+                orch_endpoint:None,
                 tx,
                 permission_mode: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -207,6 +294,7 @@ impl FakeAdapter {
                 last_prompt: Default::default(),
                 usagevary: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 run_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                run: Default::default(),
                 model: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 turns: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 cwd: String::new(),
@@ -395,12 +483,27 @@ pub(crate) fn eval_result(cell: &serde_json::Value, steps: usize, settled: bool)
 /// The sessions the stand-in keeps, by native id.
 type FakeStore = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<serde_json::Value>>>>;
 
+/// Where the prompt a script is answering stands. A script's events go out under this lock, so none of a stopped
+/// run's can follow its end.
+#[derive(Debug, Default)]
+struct Run {
+    /// The generation of the newest prompt, and the newest one a stop has ended.
+    generation: u64,
+    stopped: u64,
+    /// Between a prompt and its settle.
+    open: bool,
+    /// "stopstuck": it takes a stop and never says it is over.
+    stuck: bool,
+}
+
 /// One live fake chat: it streams a scripted answer for every prompt.
 #[derive(Debug, Clone)]
 pub struct FakeChat {
     pub adapter: FakeAdapter,
     pub native_id: String,
     render_endpoint:Option<(String,String)>,
+    /// Where the orchestration tools answer, and this chat's token for them.
+    orch_endpoint:Option<(String,String)>,
     tx: mpsc::UnboundedSender<HarnessEvent>,
     /// The permission mode the chat selected, when a test gave the stand-in its own modes.
     permission_mode: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -423,6 +526,8 @@ pub struct FakeChat {
     /// A stop the script honours: each prompt takes a generation, and a stop moves it on so
     /// the streamed answer stops where it is, as a real harness's does.
     run_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The run a stop would end.
+    run: std::sync::Arc<std::sync::Mutex<Run>>,
     /// The model the picker chose, reported on the answer as a harness reports its own.
     model: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// What was asked last: "nextup" in it has a next prompt to suggest.
@@ -570,10 +675,9 @@ impl Adapter for FakeAdapter {
             (other, _) => other.map(str::to_string),
         };
         let (mut chat, rx) = FakeAdapter::open(self, resume.as_deref());
-        chat.render_endpoint=options.tool_env.as_ref().and_then(|env| {
-            let get=|name:&str|env.iter().find(|(key,_)|key==name).map(|(_,value)|value.to_string());
-            Some((get("AWUI_RENDER_URL")?,get("AWUI_RENDER_TOKEN")?))
-        });
+        let given=|name:&str|options.tool_env.as_ref()?.iter().find(|(key,_)|key==name).map(|(_,value)|value.to_string());
+        chat.render_endpoint=given("AWUI_RENDER_URL").zip(given("AWUI_RENDER_TOKEN"));
+        chat.orch_endpoint=given("AWUI_ORCH_URL").zip(given("AWUI_ORCH_TOKEN"));
         chat.cwd = cwd.to_string_lossy().to_string();
         if let Ok(mut meta) = self.meta.lock() {
             meta.insert(chat.native_id.clone(), (chat.cwd.clone(), now_millis()));
@@ -799,8 +903,13 @@ impl LiveChat for FakeChat {
     }
     fn stop(&self) {
         self.replace_queue(&[], &[]);
-        // A long scripted answer stops where it is; the chat's own abort settles the run.
+        // A long scripted answer stops where it is, and the run says it was stopped and is over, as the reference's does.
+        let Ok(mut run) = self.run.lock() else { return };
         self.run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if run.stuck || !std::mem::take(&mut run.open) { return; }
+        run.stopped = run.generation;
+        let _ = self.tx.send(HarnessEvent::AssistantEnd { text: String::new(), thinking: String::new(), error: Some("Stopped".into()), usage: None });
+        let _ = self.tx.send(HarnessEvent::Settled);
     }
     fn form_html(&self, request_id: &str) -> Option<String> {
         self.forms.lock().ok()?.get(request_id).cloned()
@@ -924,15 +1033,47 @@ impl FakeChat {
         let board_forms=forms.clone();
         let board_state=self.adapter.render_root.clone();
         let board_render=self.render_endpoint.clone();
+        let orch=self.orch_endpoint.clone();
         let interactive = self.adapter.capabilities().supports_interactive_requests;
         let run_gen = std::sync::Arc::clone(&self.run_gen);
-        let generation = run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let run = std::sync::Arc::clone(&self.run);
+        let generation = {
+            let mut run = run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let generation = run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            *run = Run { generation, stopped: run.stopped, open: true, stuck: word(&text, "stopstuck") };
+            generation
+        };
         let model_name = self.model_name();
         let read_only_harness = self.adapter.id == "awui";
         let record_answer = record.clone();
         let session_answer = session.clone();
         tokio::spawn(async move {
+            let open_calls: std::sync::Mutex<Vec<(String, String, serde_json::Value)>> = Default::default();
             let send = |event: HarnessEvent| {
+                let mut run = run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if generation <= run.stopped { return; }
+                if matches!(event, HarnessEvent::Settled) && run.generation == generation { run.open = false; }
+                match &event {
+                    HarnessEvent::ToolStart { tool_call_id, name, args } => {
+                        if let Ok(mut open) = open_calls.lock() { open.push((tool_call_id.clone(), name.clone(), args.clone())); }
+                    }
+                    HarnessEvent::ToolEnd { tool_call_id, output, is_error, details } => {
+                        let asked = open_calls.lock().ok().and_then(|mut open| {
+                            let at = open.iter().rposition(|(id, ..)| id == tool_call_id)?;
+                            Some(open.remove(at))
+                        });
+                        if let Some((id, name, args)) = asked
+                            && let Some(mut row) = stored_call(&id, &name, &args, output, *is_error, details.as_ref())
+                            && let Some(mut sessions) = record_answer.as_ref().and_then(|store| store.lock().ok())
+                        {
+                            let items = sessions.entry(session_answer.clone()).or_default();
+                            // A script run twice uses the same call ids; a session's rows each have their own.
+                            row["id"] = serde_json::json!(format!("t:{id}-{}", items.len()));
+                            items.push(row);
+                        }
+                    }
+                    _ => {}
+                }
                 // The reference's usage reading counts assistant messages; a tool call is one,
                 // and so is every answer (a thought's own closing frame included).
                 if !command_turn
@@ -981,10 +1122,16 @@ impl FakeChat {
                     return;
                 } else if word(&task,"slow") {
                     // A test can see Working and queue behind this run before it settles.
-                    if run_gen.load(std::sync::atomic::Ordering::SeqCst)!=generation{return;}
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    if run_gen.load(std::sync::atomic::Ordering::SeqCst)!=generation{return;}
-                    Some(format!("Echo from {name}: {task}"))
+                    let body=format!("Echo from {name}: {task}\n{}","x".repeat(400));
+                    send(HarnessEvent::AssistantStart{model:Some(model_name.clone())});
+                    for chunk in chunks(&body,8) {
+                        tokio::time::sleep(chunk_delay()*15).await;
+                        if run_gen.load(std::sync::atomic::Ordering::SeqCst)!=generation{return;}
+                        send(HarnessEvent::AssistantDelta{field:DeltaField::Text,delta:chunk});
+                    }
+                    let output=body.len().div_ceil(4) as u64;
+                    send(HarnessEvent::AssistantEnd{text:body,thinking:String::new(),error:None,usage:Some(crate::types::StepUsage{input:1200,output,cache_read:0,cache_write:0,cost:Some((1200+output*5) as f64/1_000_000.0)})});
+                    None
                 } else if word(&task,"roomtwice") {
                     Some(format!("Answer from {name} (@{handle}) about: {}",task.chars().take(80).collect::<String>()))
                 } else if task.split_whitespace().any(|word|word.eq_ignore_ascii_case("ask")) {
@@ -1285,7 +1432,7 @@ impl FakeChat {
             }
             if word(&text, "stopstuck") {
                 // A stop the harness takes without ever saying the run is over, with a question
-                // open (pi did this once): the run stays running until the chat is disposed.
+                // open (pi did this once): the chat gives up waiting for it in its own time.
                 send(HarnessEvent::ToolStart {
                     tool_call_id: "stuck-1".to_string(),
                     name: "ask_user".to_string(),
@@ -1827,20 +1974,7 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
                 let thought = "Pushed successfully. Summarize briefly.";
-                send(HarnessEvent::AssistantStart { model: Some(model_name.clone()) });
-                for chunk in chunks(thought, 3) {
-                    tokio::time::sleep(chunk_delay()).await;
-                    send(HarnessEvent::AssistantDelta {
-                        field: DeltaField::Thinking,
-                        delta: chunk,
-                    });
-                }
-                send(HarnessEvent::AssistantEnd {
-                    text: String::new(),
-                    thinking: thought.to_string(),
-                    error: None,
-                    usage: None,
-                });
+                think(&send, thought, 1).await;
                 tokio::time::sleep(chunk_delay() * 4).await;
             }
             if word(&text, "labeledthought") {
@@ -1865,20 +1999,7 @@ impl FakeChat {
                     });
                     tokio::time::sleep(chunk_delay()).await;
                     if n == 0 {
-                        send(HarnessEvent::AssistantStart { model: Some(model_name.clone()) });
-                        for chunk in chunks(FENCED_THOUGHT, 6) {
-                            tokio::time::sleep(chunk_delay()).await;
-                            send(HarnessEvent::AssistantDelta {
-                                field: DeltaField::Thinking,
-                                delta: chunk,
-                            });
-                        }
-                        send(HarnessEvent::AssistantEnd {
-                            text: String::new(),
-                            thinking: FENCED_THOUGHT.to_string(),
-                            error: None,
-                            usage: None,
-                        });
+                        think(&send, FENCED_THOUGHT, 1).await;
                         tokio::time::sleep(chunk_delay()).await;
                     }
                 }
@@ -2033,49 +2154,24 @@ impl FakeChat {
                 tokio::time::sleep(chunk_delay()).await;
             }
             if eval_agents {
-                let args = serde_json::json!({
-                    "tasks": [
-                        { "name": "probe-one", "agent": "task", "task": "Complete assignment thoroughly:\n\nReply with exactly ONE." },
-                        { "name": "probe-two", "agent": "task", "task": "Complete assignment thoroughly:\n\nReply with exactly TWO." }
-                    ]
-                });
+                let id = "fake-eval".to_string();
                 send(HarnessEvent::ToolStart {
-                    tool_call_id: "fake-eval".to_string(),
+                    tool_call_id: id.clone(),
                     name: "eval".to_string(),
-                    args: args.clone(),
+                    args: serde_json::json!({ "language": "py", "code": EVAL_AGENTS_CODE, "title": "probe-one / probe-two" }),
                 });
                 tokio::time::sleep(chunk_delay() * 2).await;
-                let progress = |first: &str, second: &str| {
-                    serde_json::json!({
-                        "mode": "parallel",
-                        "progress": [
-                            { "index": 0, "id": "probe-one", "agent": "task", "status": first, "task": "Complete assignment thoroughly:\n\nReply with exactly ONE.", "recentTools": [], "toolCount": 0, "tokens": 0, "durationMs": 0 },
-                            { "index": 1, "id": "probe-two", "agent": "task", "status": second, "task": "Complete assignment thoroughly:\n\nReply with exactly TWO.", "recentTools": [], "toolCount": 0, "tokens": 0, "durationMs": 0 }
-                        ]
-                    })
-                };
-                send(HarnessEvent::ToolOutput {
-                    tool_call_id: "fake-eval".to_string(),
-                    output: "(running...)".to_string(),
-                    details: Some(progress("running", "running")),
-                });
-                // Long enough for a person (or a test) to open the island while both are still running.
-                tokio::time::sleep(chunk_delay() * 60).await;
-                send(HarnessEvent::ToolOutput {
-                    tool_call_id: "fake-eval".to_string(),
-                    output: "(running...)".to_string(),
-                    details: Some(progress("completed", "running")),
-                });
-                tokio::time::sleep(chunk_delay() * 12).await;
-                let results = serde_json::json!([
-                    { "index": 0, "id": "probe-one", "agent": "task", "status": "completed", "task": "Complete assignment thoroughly:\n\nReply with exactly ONE.", "exitCode": 0, "model": FAKE_MODEL, "finalOutput": "\"ONE\"", "usage": { "input": 10, "output": 1, "cacheRead": 0, "cacheWrite": 0, "cost": 0.0, "turns": 1 }, "toolCalls": [] },
-                    { "index": 1, "id": "probe-two", "agent": "task", "status": "completed", "task": "Complete assignment thoroughly:\n\nReply with exactly TWO.", "exitCode": 0, "model": FAKE_MODEL, "finalOutput": "\"TWO\"", "usage": { "input": 10, "output": 1, "cacheRead": 0, "cacheWrite": 0, "cost": 0.0, "turns": 1 }, "toolCalls": [] }
-                ]);
+                // The first wait is long enough for a person (or a test) to open the island while both still run.
+                for (statuses, beats) in [(["running", "running"], 60), (["completed", "running"], 12)] {
+                    send(HarnessEvent::ToolOutput { tool_call_id: id.clone(), output: String::new(), details: Some(eval_agents_details(statuses, "")) });
+                    tokio::time::sleep(chunk_delay() * beats).await;
+                }
+                let output = "[\"ONE\",\"TWO\"]";
                 send(HarnessEvent::ToolEnd {
-                    tool_call_id: "fake-eval".to_string(),
-                    output: "\"ONE\"\n\n\"TWO\"".to_string(),
+                    tool_call_id: id,
+                    output: output.to_string(),
                     is_error: false,
-                    details: Some(serde_json::json!({ "mode": "parallel", "results": results })),
+                    details: Some(eval_agents_details(["completed", "completed"], output)),
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
@@ -2131,20 +2227,23 @@ impl FakeChat {
                     tokio::time::sleep(chunk_delay()).await;
                     if n == 0 {
                         // A code line far wider than the column, between the two calls.
-                        send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
-                        for chunk in chunks(WIDE_THOUGHT, 6) {
-                            tokio::time::sleep(chunk_delay()).await;
-                            send(HarnessEvent::AssistantDelta { field: DeltaField::Thinking, delta: chunk });
-                        }
-                        send(HarnessEvent::AssistantEnd {
-                            text: String::new(),
-                            thinking: WIDE_THOUGHT.to_string(),
-                            error: None,
-                            usage: None,
-                        });
+                        think(&send, WIDE_THOUGHT, 1).await;
                         tokio::time::sleep(chunk_delay()).await;
                     }
                 }
+            }
+            if word(&text, "midcompact") {
+                // A compaction inside a run: live, then the run carries on. The status returns
+                // to running, as pi's does when it compacts and continues.
+                send(HarnessEvent::Compacting { active: true });
+                tokio::time::sleep(chunk_delay() * 60).await;
+                store_compaction(record_answer.as_ref(), &session_answer);
+                send(HarnessEvent::Compacting { active: false });
+                send(HarnessEvent::Notice {
+                    level: NoticeLevel::Info,
+                    text: "Compacted conversation automatically".to_string(),
+                });
+                tokio::time::sleep(chunk_delay() * 60).await;
             }
             if ticking {
                 let lines: Vec<String> = (1..=6)
@@ -2218,23 +2317,9 @@ impl FakeChat {
                 // A thought read out slowly, then a command: the row is open while it streams
                 // and folds once the call starts. The bold word stays in the summary preview.
                 let thought = "Looking for the card's **model**, then its driver, before running the command.";
-                send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
-                // Read out slowly (the reference's factor 8): six pieces, each a longer beat, so a
-                // test can watch the thought unfold before the call folds it away.
-                let size = thought.chars().count().div_ceil(6);
-                for chunk in chunks(thought, size) {
-                    tokio::time::sleep(chunk_delay() * 8).await;
-                    send(HarnessEvent::AssistantDelta {
-                        field: DeltaField::Thinking,
-                        delta: chunk,
-                    });
-                }
-                send(HarnessEvent::AssistantEnd {
-                    text: String::new(),
-                    thinking: thought.to_string(),
-                    error: None,
-                    usage: None,
-                });
+                // Read out slowly: each piece is a longer beat, so a test can watch the thought unfold before the call
+                // folds it away.
+                think(&send, thought, 8).await;
                 tokio::time::sleep(chunk_delay()).await;
                 send(HarnessEvent::ToolStart {
                     tool_call_id: "fake-slow-thought-1".to_string(),
@@ -2430,17 +2515,7 @@ impl FakeChat {
                     tokio::time::sleep(chunk_delay()).await;
                     if command.starts_with("grep") {
                         let thought = "`nixpkgs-master.url = ...` is a one-liner — my grep for `= {` missed it. So total = 26 + 1 = 27.\n\nLet me verify with a count.";
-                        send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
-                        for chunk in chunks(thought, 8) {
-                            tokio::time::sleep(chunk_delay()).await;
-                            send(HarnessEvent::AssistantDelta { field: DeltaField::Thinking, delta: chunk });
-                        }
-                        send(HarnessEvent::AssistantEnd {
-                            text: String::new(),
-                            thinking: thought.to_string(),
-                            error: None,
-                            usage: None,
-                        });
+                        think(&send, thought, 1).await;
                         tokio::time::sleep(chunk_delay()).await;
                     }
                 }
@@ -2468,6 +2543,23 @@ impl FakeChat {
                     key: "fake:status".to_string(),
                     text: None,
                 });
+            }
+            if word(&text, "skillcall") {
+                let output = "<skill_content name=\"dsh-doc\">\nInstructions\n</skill_content>";
+                call(&send, "fake-skill-1", "skill", serde_json::json!({ "name": "dsh-doc" }), output, false, None).await;
+            }
+            if word(&text, "orphanshell") {
+                // A backgrounded shell whose result never arrives: the run settles with a `running` job on the file.
+                let details = serde_json::json!({ "async": { "state": "running", "jobId": "bg_1", "type": "bash" } });
+                call(&send, "fake-orphan-1", "bash", serde_json::json!({ "command": "sleep 30", "i": "Sleeping" }), "Backgrounded as job bg_1", false, Some(details)).await;
+            }
+            if word(&text, "todoflip") {
+                // A running conversation reports the same task going from active to completed.
+                let status = if word(&text, "finish") { "completed" } else { "in_progress" };
+                if let Ok(mut held) = todos.lock() {
+                    *held = vec![TodoItem { text: "Complete the live task".to_string(), status: status.to_string(), phase: None }];
+                }
+                send(HarnessEvent::TodosChanged);
             }
             if word(&text, "todolist") {
                 let last = if word(&text, "finished") { "completed" } else if word(&text, "tail") { "in_progress" } else { "pending" };
@@ -2502,29 +2594,24 @@ impl FakeChat {
                 tokio::time::sleep(chunk_delay()).await;
             }
             if word(&text, "delegate") {
-                // The fake has no HTTP client: it asks the server through the same event the
-                // orchestration endpoint would answer, and the chat starts the child.
-                let title = if word(&text,"computer") {format!("{text} folder:{cwd}")} else {"Fake delegated task".into()};
-                let brief = if word(&text, "slow") { "slow work on the parser" } else { "Reply with the word child." };
-                send(HarnessEvent::Delegate { title: title.to_string(), brief: brief.to_string() });
-                send(HarnessEvent::Settled);
-                return;
+                let asked = match orch.as_ref().filter(|_| !word(&text, "computer")) {
+                    Some(endpoint) => delegate(&send, endpoint, &text).await,
+                    None => false,
+                };
+                if !asked {
+                    // No server to ask (or the task is for another computer): the chat starts the child itself.
+                    let title = if word(&text,"computer") {format!("{text} folder:{cwd}")} else {"Fake delegated task".into()};
+                    let brief = if word(&text, "slow") { "slow work on the parser" } else { "Reply with the word child." };
+                    send(HarnessEvent::Delegate { title, brief: brief.to_string() });
+                    send(HarnessEvent::Settled);
+                    return;
+                }
+                if run_gen.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                    return;
+                }
             }
             if bloat {
                 bloat_turns.fetch_add(70, std::sync::atomic::Ordering::Relaxed);
-            }
-            if word(&text, "midcompact") {
-                // A compaction inside a run: live, then the run carries on. The status returns
-                // to running, as pi's does when it compacts and continues.
-                send(HarnessEvent::Compacting { active: true });
-                tokio::time::sleep(chunk_delay() * 60).await;
-                store_compaction(record_answer.as_ref(), &session_answer);
-                send(HarnessEvent::Compacting { active: false });
-                send(HarnessEvent::Notice {
-                    level: NoticeLevel::Info,
-                    text: "Compacted conversation automatically".to_string(),
-                });
-                tokio::time::sleep(chunk_delay() * 60).await;
             }
             send(HarnessEvent::AssistantStart {
                 model: Some(model_name.clone()),
@@ -2532,7 +2619,10 @@ impl FakeChat {
             // The reference thinks about the answer it is about to give, which opens with
             // the user's words, not about the raw prompt.
             let echo = format!("Echo: {text}");
-            let thinking = format!("Considering: {}", echo.chars().take(40).collect::<String>());
+            // "longcode": a genuine long answer (72 code lines, 34 paragraphs), so the reading
+            // controls can prove they draw all of it rather than folding it away. It is said without a thought first.
+            let long_code = word(&text, "longcode");
+            let thinking = if long_code { String::new() } else { format!("Considering: {}", echo.chars().take(40).collect::<String>()) };
             for chunk in chunks(&thinking, 3) {
                 tokio::time::sleep(chunk_delay()).await;
                 send(HarnessEvent::AssistantDelta {
@@ -2543,9 +2633,6 @@ impl FakeChat {
             // "slow" is the reference's long answer: sixty markdown lines, so the thread grows
             // past the viewport and a test can act while the run goes (and scroll the prompt off).
             let repeat = if slow { 60 } else { 1 };
-            // "longcode": a genuine long answer (72 code lines, 34 paragraphs), so the reading
-            // controls can prove they draw all of it rather than folding it away.
-            let long_code = word(&text, "longcode");
             let body = if long_code {
                 let source = (1..=72).map(|n| format!("const fact{n:02} = {n};")).collect::<Vec<_>>().join("\n");
                 let explanations = (1..=34)
@@ -2561,7 +2648,9 @@ impl FakeChat {
             } else {
                 format!("{echo}\n\n- line 1 with **markdown**")
             };
-            let chunk_size = if slow { 24 } else { 8 };
+            // An answer arrives in a handful of pieces however long it is; only "slow" takes its time.
+            let length = body.chars().count();
+            let chunk_size = if slow { 24 } else { length.div_ceil(if long_code { 6 } else { 8 }).max(4) };
             let delay = chunk_delay();
             for chunk in chunks(&body, chunk_size) {
                 if run_gen.load(std::sync::atomic::Ordering::SeqCst) != generation {
@@ -2606,7 +2695,7 @@ impl FakeChat {
                 if let Ok(mut held) = todos.lock() {
                     *held = vec![
                         TodoItem { text: "Read the code".to_string(), status: "completed".to_string(), phase: Some("Plan".to_string()) },
-                        TodoItem { text: "Write the fix".to_string(), status: "in_progress".to_string(), phase: Some("Plan".to_string()) },
+                        TodoItem { text: "Ship the change".to_string(), status: "in_progress".to_string(), phase: Some("Implement".to_string()) },
                         TodoItem { text: "Run the tests".to_string(), status: "pending".to_string(), phase: Some("Verify".to_string()) },
                     ];
                 }

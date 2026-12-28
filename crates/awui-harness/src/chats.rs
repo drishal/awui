@@ -5386,7 +5386,7 @@ mod tests {
         }
         assert_eq!(
             todos,
-            vec!["Read the code".to_string(), "Write the fix".to_string(), "Run the tests".to_string()],
+            vec!["Read the code".to_string(), "Ship the change".to_string(), "Run the tests".to_string()],
             "the chat carries the list the harness wrote"
         );
         // The list is a reading at the run's end, as the reference's `getTodos` is: the prompt

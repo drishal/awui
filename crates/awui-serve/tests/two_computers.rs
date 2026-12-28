@@ -508,9 +508,12 @@ async fn link_origin_hop_guard_local_fanout_decision_and_dedup() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
     let root_id=root.lineage().unwrap()["linkOrigin"].as_str().unwrap().to_string();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let nested=computers.b.app_state().chats().list().into_iter().filter(|chat|chat.lineage().is_some_and(|lineage|lineage["parentChatId"]==json!(root.chat_id))).collect::<Vec<_>>();
-    assert!(!nested.is_empty(),"B-local delegation inside remaining depth did not run: {:?}",computers.b.app_state().chats().list().iter().map(|chat|chat.lineage()).collect::<Vec<_>>());
+    // The root is also idle before its prompt is taken, so its child is waited for, not looked for once.
+    loop{
+        if computers.b.app_state().chats().list().iter().any(|chat|chat.lineage().is_some_and(|lineage|lineage["parentChatId"]==json!(root.chat_id))){break}
+        assert!(Instant::now()<deadline,"B-local delegation inside remaining depth did not run: {:?}",root.items());
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     let a_peer=computers.a_client.async_computers().await.unwrap().computers.first().expect("A records B").id.clone();
     computers.a_client.async_patch_computer(&a_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
     let grant=computers.b_client.async_computers().await.unwrap();
