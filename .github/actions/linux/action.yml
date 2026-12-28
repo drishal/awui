@@ -1,0 +1,48 @@
+name: AWUI Linux tools
+description: Use the project's pinned Node, Bun, Zig and Playwright builds on Ubuntu.
+inputs:
+  native:
+    description: Prepare the Rust toolchain and Cargo downloads
+    default: 'false'
+  browser:
+    description: Supply the Chromium build matching the Playwright lockfile
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+    - name: Resolve tools from devenv.lock
+      shell: bash
+      env:
+        NATIVE: ${{ inputs.native }}
+        BROWSER: ${{ inputs.browser }}
+      run: |
+        set -euo pipefail
+        rev=$(jq -er '.nodes.nixpkgs.locked.rev | select(test("^[a-f0-9]{40}$"))' devenv.lock)
+        pkgs="github:NixOS/nixpkgs/$rev"
+        tools=("$pkgs#nodejs_22" "$pkgs#bun" "$pkgs#fish" "$pkgs#direnv" "$pkgs#actionlint" "$pkgs#shellcheck")
+        if [[ $NATIVE == true ]]; then
+          tools+=("$pkgs#zig" "$pkgs#cargo-zigbuild")
+          rustup toolchain install 1.99.1 --profile minimal
+          echo 'RUSTUP_TOOLCHAIN=1.99.1' >> "$GITHUB_ENV"
+        fi
+        nix build --no-link --print-out-paths "${tools[@]}" | sed 's|$|/bin|' >> "$GITHUB_PATH"
+        if [[ $BROWSER == true ]]; then
+          browsers=$(nix build --no-link --print-out-paths "$pkgs#playwright-driver.browsers")
+          echo "PLAYWRIGHT_BROWSERS_PATH=$browsers" >> "$GITHUB_ENV"
+          echo 'PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=true' >> "$GITHUB_ENV"
+        fi
+    - uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: ~/.npm/_cacache
+        key: npm-linux-${{ hashFiles('package-lock.json') }}
+    - if: inputs.native == 'true'
+      uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: cargo-linux-${{ hashFiles('Cargo.lock', 'crates/awui-rune/Cargo.lock') }}
+    - shell: bash
+      run: npm ci --no-audit --no-fund

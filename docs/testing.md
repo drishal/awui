@@ -1,5 +1,15 @@
 # Testing
 
+## GitHub Actions
+
+[CI](../.github/workflows/ci.yml) runs on pull requests and pushes to `rust` and `main`. Use **Required checks** as the branch protection check. It requires workflow lint, typechecking, web units, the production build, Node API contracts, Tern and the Rust workspace tests. A PR changing only the README or Markdown under `docs/` skips Rust. A missing diff runs everything.
+
+[Extended verification](../.github/workflows/verification.yml) runs the browser suite against Node and the unpacked Linux binary on separate runners. It also tests Rune and starts the same tarball on six Linux distributions. The native API comparison is advisory while its responses differ from the Node contracts. Check the run summary before releasing. Reproduce that comparison after building the web bundle and native binary with `AWUI_CONTRACT_TARGET=rust AWUI_RUST_BIN="$PWD/target/debug/awui-serve" npm run test:contract`.
+
+The extended checks run nightly on the default branch. Saturday's UTC run adds clean Arch and Debian source builds with Rune and a Windows x64 ZIP build. Manual runs and pushes to `rust` changing the extended workflow, shared setup or packaging scripts run the full set. GitHub enables scheduled and manual triggers once the workflow is on the default branch.
+
+Download the Linux tarball or Windows ZIP and checksums from a successful job's artifacts for seven days. Failed browser jobs keep Playwright traces and error reports for five days. These jobs use fake harnesses, require no model credentials and never publish releases. Linux test tools come from the nixpkgs revision in `devenv.lock`. The clean distribution builds run without Nix.
+
 ## Checking both servers
 
 Build the web bundle with `npm run build`, then run `cargo build --locked -p awui-serve`. The native build embeds the bundle, so let the web build finish before starting Cargo. In the test shell, run these suites one at a time to keep their ports and trace folders separate.

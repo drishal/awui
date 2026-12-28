@@ -1,0 +1,148 @@
+name: Extended verification
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 21 * * 0-5'
+    - cron: '41 20 * * 6'
+  # Exercise the workflow on the integration branch before it reaches main.
+  push:
+    branches: [rust]
+    paths:
+      - .github/workflows/verification.yml
+      - .github/actions/linux/**
+      - scripts/check-linux.sh
+      - scripts/package-serve.mjs
+      - scripts/linux-compat.mjs
+      - setup.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verification-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '2'
+
+jobs:
+  browser:
+    name: Browser / ${{ matrix.server }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [node, native]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux
+        with:
+          native: ${{ matrix.server == 'native' && 'true' || 'false' }}
+      - run: npm run build
+      - name: Package and verify the embedded UI
+        if: matrix.server == 'native'
+        run: |
+          node scripts/package-serve.mjs --portable
+          (cd dist/packages && sha256sum -c ./*.tar.gz.sha256)
+          mkdir "$RUNNER_TEMP/package"
+          tar -xzf dist/packages/*.tar.gz -C "$RUNNER_TEMP/package"
+          echo "AWUI_E2E_SERVER=$RUNNER_TEMP/package/awui-serve" >> "$GITHUB_ENV"
+      - name: Check the tarball on six distributions
+        if: matrix.server == 'native'
+        run: scripts/check-linux.sh package dist/packages/*.tar.gz
+      # The Node fixtures currently expose native parity gaps. Report them
+      # separately so they cannot prevent the packaged browser run.
+      - name: Compare native API with Node contracts
+        id: parity
+        if: matrix.server == 'native'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: AWUI_CONTRACT_TARGET=rust AWUI_RUST_BIN="$AWUI_E2E_SERVER" npm run test:contract
+      - if: steps.parity.outcome == 'failure'
+        run: |
+          echo "::warning::Native API contract check failed. Inspect the parity step before releasing."
+          echo '### Native API contract check failed (advisory)' >> "$GITHUB_STEP_SUMMARY"
+      - name: Run browser tests with isolated servers
+        env:
+          AWUI_E2E_SHARDS: '3'
+        run: node scripts/e2e-parallel.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-${{ matrix.server }}
+          path: |
+            test-results/shard-*/**/trace.zip
+            test-results/shard-*/**/error-context.md
+          if-no-files-found: ignore
+          retention-days: 5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.server == 'native'
+        with:
+          name: linux-x64
+          path: dist/packages/*.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
+
+  rune:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux
+        with:
+          native: 'true'
+          browser: 'false'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libwayland-client0 libxkbcommon0 mesa-vulkan-drivers libvulkan1 fonts-dejavu-core
+      - working-directory: crates/awui-rune
+        run: cargo test --locked --profile fast
+
+  # Cold installs and Windows builds run weekly, or on demand and packaging changes.
+  source:
+    if: github.event_name != 'schedule' || github.event.schedule == '41 20 * * 6'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [arch, debian]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install from source without Nix and render a Rune scene
+        env:
+          AWUI_CHECK_RUST: '1.96.0'
+        run: scripts/check-linux.sh build ${{ matrix.distro }} --rune
+
+  windows:
+    if: github.event_name != 'schedule' || github.event.schedule == '41 20 * * 6'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: '0.17.1'
+      - run: rustup default 1.99.1-x86_64-pc-windows-msvc
+      - run: npm.cmd ci --no-audit --no-fund
+      - run: npm.cmd run build:binary
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: dist/packages/*.zip*
+          if-no-files-found: error
+          retention-days: 7

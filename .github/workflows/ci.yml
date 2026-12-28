@@ -1,0 +1,90 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [rust, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: diff
+        name: Skip expensive jobs only for documentation-only PRs
+        shell: bash
+        run: |
+          # The first parent of the PR merge commit is the base. A missing
+          # parent or failed diff runs all checks. Some tests read docs.
+          code=true
+          if [[ $GITHUB_EVENT_NAME == pull_request ]] &&
+            git diff --quiet HEAD^1 HEAD -- . ':!docs/*.md' ':!README.md'; then
+            code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux
+      - run: actionlint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:contract
+        env:
+          AWUI_CONTRACT_SKIP_BUILD: "1"
+      - run: npm run test:tern
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux
+        with:
+          native: 'true'
+      - run: npm run build
+      - run: cargo test --workspace --locked --no-fail-fast
+
+  required:
+    name: Required checks
+    needs: [changes, web, rust]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all selected jobs
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          WEB: ${{ needs.web.result }}
+          RUST: ${{ needs.rust.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+        run: |
+          [[ $CHANGES == success && $WEB == success ]]
+          [[ $RUST == success || ( $CODE == false && $RUST == skipped ) ]]
