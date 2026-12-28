@@ -1,7 +1,7 @@
 // The start screen: the main pane with no chat — one question, a box, and the
 // agent and folder chips. Nothing spawns until a send.
 import { expect, test, type Page } from "@playwright/test";
-import { alwaysShowTabs, newChat, openChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+import { alwaysShowTabs, holdMotion, newChat, openChat, releaseMotion, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
 
 // The strip from the first chat on: these tests read or press its tabs.
 test.beforeEach(({ page }) => alwaysShowTabs(page));
@@ -769,22 +769,25 @@ const holdFlight = (page: import("@playwright/test").Page, share: number) =>
 const endFlight = async (page: import("@playwright/test").Page) => {
   // Released rather than finished: the flight ends the way it does for a reader who does not pause it, which is
   // also the path that stops its watch.
-  await page.evaluate(() => {
-    for (const run of document.getAnimations()) if (run.id === "morph:start-card") run.play();
-  });
+  await releaseMotion(page, "morph:start-card");
   await expect(page.locator(".composer-card.is-landing")).toHaveCount(0, { timeout: 5000 });
   await expect(page.locator(".composer-card[data-landing-watch]")).toHaveCount(0);
 };
 
-/** Send by pressing Enter from inside the page, so the box the screen hands over is read in the same tick. */
-const sendFromBox = (page: import("@playwright/test").Page) =>
-  page.evaluate(() => {
+/**
+ * Send by pressing Enter from inside the page, so the box the screen hands over is read in the same tick. The dock's
+ * flight, and every retarget of it, starts paused: `endFlight` lets it go.
+ */
+const sendFromBox = async (page: import("@playwright/test").Page) => {
+  await holdMotion(page, "morph:start-card");
+  return page.evaluate(() => {
     const card = document.querySelector(".start-screen .composer-card") as HTMLElement;
     const field = document.querySelector(".start-screen textarea") as HTMLTextAreaElement;
     const rect = card.getBoundingClientRect();
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     return { top: rect.top, left: rect.left, width: rect.width, height: rect.height };
   });
+};
 
 test("the dock flies from the start screen's box to its own place", async ({ page }) => {
   await signInAndOpen(page);
@@ -832,16 +835,7 @@ test("a base shift under the flight is retargeted, not stepped", async ({ page }
   // edge would show by the height still in flight.
   const before = await holdFlight(page, 0.2);
   // 30 px of extra padding on the composer moves the card's own box: the base the flight is a transform against.
-  // The flight that replaces the held one has as little as 80 ms left, less than a slow machine takes between two
-  // steps of this test: it is paused in the same turn it starts, as the mark that counts it changes.
   await page.evaluate(() => {
-    const card = document.querySelector(".chat-body .composer-card") as HTMLElement;
-    const watch = new MutationObserver(() => {
-      if (!card.dataset.landingRetargets) return;
-      watch.disconnect();
-      document.getAnimations().find((run) => run.id === "morph:start-card")?.pause();
-    });
-    watch.observe(card, { attributes: true, attributeFilter: ["data-landing-retargets"] });
     const composer = document.querySelector(".chat-body > .composer") as HTMLElement;
     composer.style.paddingBottom = "30px";
   });

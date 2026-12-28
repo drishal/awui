@@ -82,6 +82,30 @@ export async function slowMotion(page: Page): Promise<void> {
   await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.25 });
 }
 
+/**
+ * Start every animation the app names `id` paused, until `releaseMotion`: a slow machine can take longer between two
+ * calls of a test than the whole move lasts, so one looked for after the click that starts it may already be over.
+ */
+export async function holdMotion(page: Page, id: string): Promise<void> {
+  await page.evaluate((id) => {
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (frames, options) {
+      const run = animate.call(this, frames, options);
+      if (run.id === id) run.pause();
+      return run;
+    };
+    (window as unknown as { releaseMotion?: () => void }).releaseMotion = () => { Element.prototype.animate = animate; };
+  }, id);
+}
+
+/** Let the moves `holdMotion` stopped, and any new one, play. */
+export async function releaseMotion(page: Page, id: string): Promise<void> {
+  await page.evaluate((id) => {
+    (window as unknown as { releaseMotion?: () => void }).releaseMotion?.();
+    for (const run of document.getAnimations()) if (run.id === id) run.play();
+  }, id);
+}
+
 /** Pick the sidebar's harness from its menu. */
 export async function chooseHarness(page: Page, harness: string): Promise<void> {
   await page.getByRole("complementary", { name: "Sessions" }).getByRole("button", { name: /^Harness: / }).click();

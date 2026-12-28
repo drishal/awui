@@ -2,7 +2,7 @@
 // effects and the phone sheet. Model inference is still the scripted fixture.
 import { test, expect, type Page } from "@playwright/test";
 import { existsSync, readFileSync } from "node:fs";
-import { alwaysShowTabs, chooseHarness, newChat, openCodeChat, signInAndOpen } from "./helpers.js";
+import { alwaysShowTabs, chooseHarness, holdMotion, newChat, openCodeChat, releaseMotion, signInAndOpen } from "./helpers.js";
 
 // The strip from the first chat on: these tests read or press its tabs.
 test.beforeEach(({ page }) => alwaysShowTabs(page));
@@ -505,15 +505,11 @@ test("the role surface keeps its labels and selection intact throughout its morp
   await page.getByRole("textbox", { name: "Message" }).fill("ticking");
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.getByTestId("answer").last()).toContainText("Echo: ticking", { timeout: 15_000 });
+  // Hold the actual opening glide while inspecting its frames, so it cannot finish between calls under load.
+  await holdMotion(page, "morph:popup");
   await page.getByTestId("agent-picker").click();
   const menu = page.getByRole("listbox", { name: "Primary agent" });
   await expect(menu).toBeFocused();
-  // Hold the actual opening glide while inspecting its frames, so it cannot finish between calls under load.
-  await menu.evaluate((el) => {
-    const run = el.getAnimations().find((a) => a.id === "morph:popup");
-    if (!run) throw new Error("missing measured popup motion");
-    run.pause();
-  });
   await expect(menu.getByRole("option", { name: "Build", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(menu.getByRole("option", { name: "Build", exact: true }).locator(".harness-option-check")).toBeVisible();
   await expect(menu.getByRole("option", { name: "Plan", exact: true })).toHaveAttribute("aria-describedby", /-desc$/);
@@ -522,7 +518,6 @@ test("the role surface keeps its labels and selection intact throughout its morp
     await menu.evaluate((el, t) => {
       const run = el.getAnimations().find((a) => a.id === "morph:popup");
       if (!run) throw new Error("missing measured popup motion");
-      run.pause();
       run.currentTime = t;
     }, at);
     const result = await menu.evaluate((el) => {
@@ -553,6 +548,7 @@ test("the role surface keeps its labels and selection intact throughout its morp
     expect(result.labels.filter((line) => line.selected === "true").map((line) => line.text)).toEqual(["Build"]);
   };
   for (const at of [40, 90, 140]) await sample(at);
+  await releaseMotion(page, "morph:popup");
   await menu.getByRole("option", { name: "Plan", exact: true }).click();
   await expect(page.getByTestId("agent-picker")).toHaveAccessibleName("Agent: Plan");
   await menu.waitFor({ state: "detached" });
