@@ -305,7 +305,7 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.agent-row'] .sf-agent-name { flex: none; }
 [data-role='awui.agent-row'] .sf-agent-task { min-width: 0; max-width: 58%; }
 [data-role='awui.agent-row'] .sf-agent-row,
-[data-role='awui.agent-row'] .sf-tool-head { align-items: flex-start; min-height: 30px; padding-right: 12px; }
+[data-role='awui.agent-row'] .sf-tool-head { align-items: center; min-height: 34px; padding-right: 16px; }
 [data-role='awui.agent-row'] .sf-tool-body { padding-right: 16px; }
 [data-role='awui.agent-row'] .sf-agent-st,
 [data-role='awui.agent-row'] .sf-tool-took { padding-right: 12px; }
@@ -392,12 +392,15 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.composer-busy'] { border-color: ${tint(40, HARNESS)}; }
 /* Tern sizes the scroller by the line height, and its tight one is a pixel under the reading font's own: an empty field "scrolled" and drew a thumb. */
 [data-role^='awui.composer'] .sf-editor { --sf-lh: 20px; line-height: 20px; background: transparent; box-shadow: none; border: 0; outline: 0; padding-left: 4px; }
-[data-role='awui.chips'] { align-items: center; gap: 6px; }
-.chip { border-radius: 8px; padding: 2px 10px; font-size: 0.86em; color: var(--t2); background: ${tint(8)}; }
+/* In a pane too narrow for one line the chips wrap beside the ring and Send, which keep the last line's right end: never past the card's inset. */
+[data-role='awui.chips'] { align-items: flex-end; gap: 6px; }
+[data-role='awui.chips'] > :first-child { flex: 1 1 0; min-width: 0; flex-wrap: wrap; }
+[data-role='awui.chips'] > :last-child { flex: none; }
+.chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; border-radius: 8px; padding: 2px 10px; font-size: 0.86em; color: var(--t2); background: ${tint(8)}; }
 .chip:hover { background: ${tint(13)}; color: var(--t1); }
 .chip.think { display: inline-flex; align-items: center; gap: 5px; }
 /* A chip that opens a picker ends in the sidebar switch's drawn chevron, not a text "⌄" that rode above the label's centre. */
-.chip.menu::after { content: ''; display: inline-block; vertical-align: middle; width: 4px; height: 4px; margin-left: 5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; opacity: 0.7; transform: translateY(-2px) rotate(45deg); }
+.chip.menu::after { content: ''; display: inline-block; flex: none; box-sizing: content-box; vertical-align: middle; width: 4px; height: 4px; margin-left: 5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; opacity: 0.7; transform: translateY(-2px) rotate(45deg); }
 .chip.think.menu::after { margin-left: 2px; }
 /* The context ring: a visible track under its arc, a step larger, its figure the third grey, clear of Send. */
 [data-role^='awui.composer'] .sf-meter { gap: 5px; margin-right: 4px; }
@@ -405,7 +408,7 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role^='awui.composer'] .sf-mt-ring .track { stroke: ${tint(18)}; opacity: 1; }
 [data-role^='awui.composer'] .sf-mt-lbl { font-size: 0.8em; color: var(--t3); font-variant-numeric: tabular-nums; }
 /* The harness chip is a chip like its neighbours, told apart by its colour dot rather than a tinted fill. */
-.chip.harness-chip::before { content: '●'; margin-right: 5px; color: ${HARNESS}; }
+.chip.harness-chip::before { content: '●'; color: ${HARNESS}; }
 .chip.caution { color: var(--warn); background: ${tint(14, 'var(--warn)')}; }
 
 /* The todo card over the composer, as the web UI's status stack. */

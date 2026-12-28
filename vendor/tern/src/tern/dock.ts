@@ -314,7 +314,10 @@ function gitNode(git: GitStatus): Node {
   if (dirty === 0) right.push(span("● clean", "success"));
   else {
     right.push(span(`● ${countsLine(git)}  `, "warning"));
-    if (git.added || git.removed) right.push(span(`+${git.added}`, "ins"), span(" "), span(`−${git.removed}`, "del"));
+    // As in the web UI, a side that is zero is not written.
+    if (git.added) right.push(span(`+${git.added}`, "ins"));
+    if (git.added && git.removed) right.push(span(" "));
+    if (git.removed) right.push(span(`−${git.removed}`, "del"));
   }
   return ui.row(
     { key: "git", role: "awui.git" },
