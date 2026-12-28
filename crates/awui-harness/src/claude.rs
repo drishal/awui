@@ -2721,7 +2721,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
             && item.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty()))).await;
         chat.send_mode("never run", "followUp").await.expect("queued");
         chat.abort();
-        assert_eq!(chat.status(), Status::Idle);
+        until(|| chat.status() == Status::Idle).await;
+        assert_eq!(chat.items().last().unwrap()["error"], "Stopped", "{:?}", chat.items());
         assert_eq!(fixture.record("cancelled").len(), 1);
         let queue = chat.snapshot().get("queue").cloned().unwrap_or(Value::Null);
         assert_eq!(queue.get("followUp").and_then(Value::as_array).map(Vec::len), Some(0), "queue={queue:?}");

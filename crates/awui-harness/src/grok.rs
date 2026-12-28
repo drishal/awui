@@ -439,7 +439,7 @@ impl GrokState {
         });
         let older = first_heard.is_some_and(|heard| heard < turn);
         // The last words of a stopped turn are not the opening words of the next one's answer.
-        // Stop leaves the chat idle at once, so the next prompt can be in the chat before its own turn
+        // The chat takes the next prompt as soon as the stop has settled, before that prompt's own turn
         // opens here: until then the stopped turn is still the current one, and its words are as late.
         let stopped = self.stopped_turn.load(Ordering::SeqCst);
         let heard = first_heard.unwrap_or(turn);
@@ -518,10 +518,6 @@ impl GrokState {
             self.send(HarnessEvent::ToolEnd { tool_call_id:id, output:String::new(), is_error:true, details:None });
         }
         self.assistant_open.store(false, Ordering::SeqCst);
-        // Stop ends the run in the chat itself, at once. The stopped turn's own end comes later, and a prompt
-        // sent in between would be settled by it before its answer began, which lost that answer.
-        let turn = *self.turn_id.lock().unwrap();
-        if turn > 0 && turn == self.stopped_turn.load(Ordering::SeqCst) { return }
         // Empty text: the streamed bubble stays; this only closes the turn and counts it.
         self.send(HarnessEvent::AssistantEnd { text:String::new(), thinking:String::new(), error:None, usage:step });
         self.send(HarnessEvent::Settled);
@@ -1367,7 +1363,7 @@ mod live {
         chat.send("slow please");
         scene.wait(|| Scene::assistants(&chat).iter().any(|item| item["text"].as_str().is_some_and(|text| !text.is_empty())), 5).await;
         chat.abort();
-        assert_eq!(chat.status(), crate::chats::Status::Idle);
+        scene.wait(|| chat.status() == crate::chats::Status::Idle, 3).await;
         scene.wait(|| scene.record("cancels").len() == 1, 3).await;
         chat.dispose("done");
     }

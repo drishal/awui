@@ -229,7 +229,7 @@ pub async fn file_diff(tree: &str, fork: &str, file: &str) -> Option<Value> {
 /// A status as the panel words it, from the chat's own status string.
 pub fn member_status(status: Option<&str>) -> &'static str {
     match status {
-        Some("running") | Some("compacting") => "running",
+        Some("starting" | "running" | "stopping" | "compacting") => "running",
         Some("error") => "failed",
         Some(_) => "settled",
         None => "closed",

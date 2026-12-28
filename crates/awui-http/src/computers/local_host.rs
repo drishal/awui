@@ -1086,7 +1086,7 @@ impl LocalHost for LocalComputerHost {
             let mut running = 0;
             let mut asking = 0;
             for chat in chats.into_iter().filter(|chat|self.visible_chat(chat)) {
-                running += u64::from(matches!(chat.status(), awui_harness::chats::Status::Running|awui_harness::chats::Status::Starting|awui_harness::chats::Status::Compacting));
+                running += u64::from(chat.status()==awui_harness::chats::Status::Starting || chat.status().is_busy());
                 asking += u64::from(chat.session_meta().get("asking").and_then(Value::as_bool)==Some(true));
             }
             let folders = self.folders();

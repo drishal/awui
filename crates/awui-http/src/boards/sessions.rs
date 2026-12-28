@@ -380,7 +380,7 @@ impl Sessions {
                 Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
                 Err(_) => {}
             }
-            if stop.load(Ordering::SeqCst) || std::time::Instant::now() > deadline {
+            if (stop.load(Ordering::SeqCst) || std::time::Instant::now() > deadline) && chat.status() != Status::Stopping {
                 chat.abort();
             }
             // Some harnesses report a native session only after the prompt starts. Claim that
@@ -395,7 +395,7 @@ impl Sessions {
             let status_now = chat.status();
             if matches!(
                 status_now,
-                Status::Running | Status::Starting | Status::Compacting
+                Status::Running | Status::Stopping | Status::Starting | Status::Compacting
             ) {
                 if !chat.pending_requests().is_empty() {
                     let mut turn=state.boards().runtime_of(&context.room.id).1.unwrap_or_default();

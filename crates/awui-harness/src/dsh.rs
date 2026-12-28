@@ -1127,7 +1127,7 @@ mod live {
         chat.send("slow please");
         scene.wait(||Scene::assistants(&chat).iter().any(|item|item["text"].as_str().is_some_and(|text|text.contains("slow"))),3).await;
         chat.abort();
-        assert_eq!(chat.status(),crate::chats::Status::Idle);
+        scene.wait(||chat.status()==crate::chats::Status::Idle,3).await;
         scene.wait(||scene.record("cancels").len()==1,3).await;
         chat.dispose("done");
     }

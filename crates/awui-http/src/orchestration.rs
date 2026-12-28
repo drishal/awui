@@ -172,7 +172,9 @@ impl ChatHost for ServerChatHost {
     }
     fn interrupt(&self, child: &ChatId) -> HostFuture<'_, ()> {
         let chat = self.get(child);
-        Box::pin(async move { chat?.abort(); Ok(()) })
+        // The report a cancelled task hands back is read once its run is over; the engine is held meanwhile, so a child
+        // that will not stop is not waited for long.
+        Box::pin(async move { let _ = tokio::time::timeout(std::time::Duration::from_secs(3), chat?.abort_and_wait()).await; Ok(()) })
     }
     fn items(&self, child: &ChatId) -> HostFuture<'_, Vec<ChildItem>> {
         let chat = self.get(child);
@@ -862,7 +864,7 @@ impl OrchestrationService {
             return;
         };
         let _delivery = chat.reserve_work();
-        let busy = matches!(chat.status(), Status::Running | Status::Starting | Status::Compacting);
+        let busy = chat.status() == Status::Starting || chat.status().is_busy();
         let capabilities = chat.snapshot().get("capabilities").cloned().unwrap_or(Value::Null);
         let mode = if busy && capabilities["supportsSteer"] == true { "steer" } else if busy && capabilities["supportsFollowUp"] == true { "followUp" } else { "normal" };
         match chat.send_mode(&text, mode).await {

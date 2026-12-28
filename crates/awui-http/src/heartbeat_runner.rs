@@ -41,7 +41,7 @@ pub async fn send_due(state:&AppState,beat:&Heartbeat)->Outcome{
         Err(reason)=>{heartbeat_outcome(state,&beat.id,Outcome::Skipped,Some(&reason)).await;Outcome::Skipped},
         Ok(None)=>{heartbeat_outcome(state,&beat.id,Outcome::Skipped,Some(&format!("the {} session that scheduled this no longer exists",beat.owner_harness_id))).await;Outcome::Skipped},
         Ok(Some(chat))=>{
-            if matches!(chat.status(),Status::Running|Status::Compacting){
+            if chat.status().is_busy(){
                 heartbeat_outcome(state,&beat.id,Outcome::Skipped,Some("its chat is busy")).await;
                 Outcome::Skipped
             }else{

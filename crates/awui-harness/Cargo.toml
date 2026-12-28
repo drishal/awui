@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dev-dependencies]
 awui-view.workspace = true
+# The paused clock: a test of a twenty-second wait takes none.
+tokio = { workspace = true, features = ["test-util"] }
 
 [dependencies]
 awui-core = { workspace = true }

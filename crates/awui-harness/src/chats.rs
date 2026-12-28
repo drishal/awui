@@ -179,6 +179,8 @@ impl Drop for Subscription {
 pub enum Status {
     Idle,
     Running,
+    /// Stopped by a person, and the harness has not said yet that the run is over.
+    Stopping,
     Starting,
     Compacting,
     Error,
@@ -190,12 +192,28 @@ impl Status {
         match self {
             Status::Idle => "idle",
             Status::Running => "running",
+            Status::Stopping => "stopping",
             Status::Starting => "starting",
             Status::Compacting => "compacting",
             Status::Error => "error",
             Status::Disposed => "disposed",
         }
     }
+
+    /// The harness is at work in this chat: an ordinary prompt has to wait.
+    pub fn is_busy(self) -> bool { matches!(self, Status::Running | Status::Stopping | Status::Compacting) }
+}
+
+/// How long a stop waits for the harness to say the run is over, before the chat calls it over (the reference's
+/// `SETTLE_TIMEOUT_MS`).
+const SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A stop on its way: which one, the reply it cut, and whether it stopped a run (not a compaction between runs).
+#[derive(Debug)]
+struct Stop {
+    seq: u64,
+    reply: Option<usize>,
+    ran: bool,
 }
 
 #[derive(Debug)]
@@ -282,6 +300,9 @@ struct State {
     awaiting_replay: bool,
     /// A person stopped the run. A later Settled must not count as a fresh completion.
     stopped: bool,
+    /// The stop under way while the status says `Stopping`, and how many there have been.
+    stopping: Option<Stop>,
+    stops: u64,
     /// The harness rejected a contend-while-running prompt before accepting a turn.
     rejected: bool,
     /// The notice row a rejection wrote (its id and the harness's message), until the
@@ -303,7 +324,7 @@ fn is_handoff_step(step: &Value) -> bool { step["kind"] == "handoff" }
 impl State {
     /// Side-effect-free: whether this chat still holds work that closing it would lose.
     fn has_outstanding_work(&self) -> bool {
-        if matches!(self.status, Status::Starting | Status::Running | Status::Compacting) { return true; }
+        if self.status == Status::Starting || self.status.is_busy() { return true; }
         if self.run_started_at.is_some() || self.awaiting_replay { return true; }
         if !self.tool_args.is_empty() || !self.pending.is_empty() { return true; }
         if !self.queue.0.is_empty() || !self.queue.1.is_empty() || !self.steer_images.is_empty() { return true; }
@@ -382,6 +403,8 @@ pub struct Chat {
     lifecycle: Mutex<Lifecycle>,
     /// Told whenever `lifecycle` moves.
     moved: std::sync::Condvar,
+    /// Told whenever an event moves the status, for whoever waits out a stop.
+    status_moved: tokio::sync::Notify,
     parked: Mutex<Option<Parked>>,
     /// The session was given something a fresh child would not come back with: a pinned account, another
     /// permission mode. Its child stays.
@@ -749,7 +772,7 @@ impl Chat {
         if *handoff { return false; }
         let mut started = None;
         if let Ok(mut state) = self.state.lock() {
-            if state.status == Status::Disposed {
+            if matches!(state.status, Status::Disposed | Status::Stopping) {
                 return false;
             }
             if state.status != Status::Running {
@@ -859,7 +882,8 @@ impl Chat {
     pub async fn send_mode_with_images(&self, text: &str, mode: &str, images: Vec<Value>) -> Result<(), (u16, &'static str)> {
         let _child = self.with_child().map_err(|error| (error.status, error.code))?;
         let capabilities = &self.capabilities;
-        let running = matches!(self.status(), Status::Running);
+        let status = self.status();
+        let running = status == Status::Running;
         match mode {
             "steer" => {
                 if !capabilities.supports_steer {
@@ -897,14 +921,12 @@ impl Chat {
             }
             "stopAndSend" => {
                 self.checkpoint_before(text).await;
-                if running {
-                    self.abort();
-                }
+                if status.is_busy() { self.abort_and_wait().await; }
                 self.send_with_images(text, images);
                 Ok(())
             }
             _ => {
-                if running {
+                if status.is_busy() {
                     return Err((409, "busy"));
                 }
                 self.checkpoint_before(text).await;
@@ -1065,6 +1087,11 @@ impl Chat {
     }
 
     fn send_linked(&self, text: &str, source: Option<&'static str>, images: Vec<Value>, queue_id: Option<String>) {
+        // A prompt of the server's own that cannot wait for the stop: that run is over as far as this chat goes.
+        if self.status() == Status::Stopping {
+            self.apply(HarnessEvent::Settled);
+            self.drain();
+        }
         let Ok(handoff) = self.fallback_handoff.lock() else { return };
         if *handoff { return; }
         self.ran_here.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1248,52 +1275,65 @@ impl Chat {
         Ok(())
     }
 
-    /// Abort the run: the scripted answer stops and the chat settles. A stop calls
+    /// Stop the run. The chat says `stopping` until the harness says the run is over, so nothing is sent into one
+    /// that still winds down; a harness that takes the stop and never says so is given `SETTLE_TIMEOUT`. A stop calls
     /// off a continuation the user scheduled, as the reference's own stop does.
     pub fn abort(&self) {
-        if !self.has_live() && !matches!(self.status(), Status::Running | Status::Compacting) { return; }
+        self.clear_continue(true);
+        let mut started = None;
+        let mut begun = None;
         if let Ok(mut state) = self.state.lock() {
+            if !state.status.is_busy() { return; }
             state.links = Default::default();
             state.queue = Default::default();
-        }
-        self.cancel_requests();
-        if let Some(live) = self.live() { blocking(move || live.stop()); }
-        self.clear_continue(true);
-        let mut stopped = None;
-        let settled_here = self.status() == Status::Running;
-        if let Ok(mut state) = self.state.lock()
-            && state.status == Status::Running
-        {
-            state.status = Status::Idle;
-            state.run_started_at = None;
-            state.stopped = true;
-            // The reply that was streaming ends as stopped: the page marks that turn with its
-            // own pill, and the harness's later deltas are ignored by its generation.
-            if let Some(at) = state.stream_item.take()
-                && let Some(item) = state.items.get_mut(at)
-            {
-                item["streaming"] = json!(false);
-                item["error"] = json!("Stopped");
-                item["endedAt"] = json!(now_ms());
-                stopped = Some(item.clone());
+            // Pressed again while it stops: the harness is asked again, and the first stop's clock runs on.
+            if state.status != Status::Stopping {
+                state.stops += 1;
+                let ran = state.status == Status::Running || state.ran_before_compact;
+                state.stopping = Some(Stop { seq: state.stops, reply: state.stream_item, ran });
+                state.status = Status::Stopping;
+                state.stopped = true;
+                started = state.run_started_at;
+                begun = Some(state.stops);
             }
         }
-        if let Some(item) = stopped {
-            self.publish(json!({ "type": "item", "item": item }));
+        if begun.is_some() {
+            self.publish(json!({ "type": "status", "status": "stopping", "runStartedAt": started }));
+            self.announce_row();
         }
-        if settled_here { self.drain(); }
-        // A harness can take the stop and never say the run is over: no row spins on an idle chat. A result
-        // that still comes is the call's own answer and replaces this.
-        self.close_open_rows();
-        // A stopped run settles at once here (idle without a later settled frame): capture still sees it.
-        if settled_here && let Some(registry) = self.registry.as_ref().and_then(std::sync::Weak::upgrade)
-            && let Some(this) = self.self_ref.get().and_then(std::sync::Weak::upgrade)
-        {
-            for callback in registry.settled_hooks.lock().unwrap_or_else(|error| error.into_inner()).iter() { callback(&this); }
-        }
+        self.cancel_requests();
         // A stop pauses what is left of the chain; Resume is the person's own press.
         self.pause_chain("Stopped");
-        self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": null }));
+        if let Some(live) = self.live() { blocking(move || live.stop()); }
+        if let Some(seq) = begun { self.end_stop_later(seq); }
+    }
+
+    /// Stop the run and wait until it is over.
+    pub async fn abort_and_wait(&self) {
+        self.abort();
+        self.stopped().await;
+    }
+
+    /// Wait for a stop under way to end, at once when there is none.
+    pub async fn stopped(&self) {
+        loop {
+            let moved = self.status_moved.notified();
+            if self.status() != Status::Stopping { return; }
+            moved.await;
+        }
+    }
+
+    /// A harness can take the stop and never say the run is over (pi stopped inside an ask_user question did): end
+    /// what its settle would have, so no row spins and the chat can be used again.
+    fn end_stop_later(&self, seq: u64) {
+        let Some(chat) = self.self_ref.get().cloned() else { return };
+        let task = async move {
+            tokio::time::sleep(SETTLE_TIMEOUT).await;
+            let Some(chat) = chat.upgrade() else { return };
+            let waiting = chat.state.lock().is_ok_and(|state| state.status == Status::Stopping && state.stopping.as_ref().is_some_and(|stop| stop.seq == seq));
+            if waiting { chat.apply(HarnessEvent::Settled); }
+        };
+        match &self.runtime { Some(runtime) => runtime.spawn(task), None => tokio::spawn(task) };
     }
 
     /// Replace the chain's steps; `resume` clears a pause and starts the next step now.
@@ -1909,6 +1949,7 @@ impl Chat {
         if let Ok(mut state) = self.state.lock() {
             state.status = Status::Disposed;
         }
+        self.status_moved.notify_waiters();
         // The harness's stop and dispose can take seconds; readers must still get items() meanwhile.
         blocking(|| {
             // A park or a wake under way ends first, so the child it leaves is the one stopped here.
@@ -2579,7 +2620,7 @@ impl Chat {
         let said = match &event {
             HarnessEvent::UserMessage { .. } => true,
             HarnessEvent::AssistantEnd { text, thinking, error, .. } => {
-                !text.is_empty() || !thinking.is_empty() || error.is_some() || self.status() == Status::Running
+                !text.is_empty() || !thinking.is_empty() || error.is_some() || matches!(self.status(), Status::Running | Status::Stopping)
             }
             _ => false,
         };
@@ -2595,6 +2636,9 @@ impl Chat {
         let settled = matches!(event, HarnessEvent::Settled)
             && (matches!(before, Status::Running | Status::Compacting | Status::Error) || rejected)
             && !stopped && self.ran_here();
+        // A stopped run settles too: memory capture still sees it, though nobody is told it finished.
+        let stop_settled = matches!(event, HarnessEvent::Settled) && before == Status::Stopping
+            && self.state.lock().is_ok_and(|state| state.stopping.as_ref().is_some_and(|stop| stop.ran));
         let requesting = matches!(event, HarnessEvent::Request(_));
         let request = match &event { HarnessEvent::Request(request) => serde_json::to_value(request).unwrap_or(Value::Null), _ => Value::Null };
         let user_message = matches!(event, HarnessEvent::UserMessage { .. });
@@ -2607,6 +2651,12 @@ impl Chat {
             if !self.is_hidden() && let Some(callback) = registry.settled_hook.get() { callback(&this); }
             // Memory capture sees hidden delegated children and routine runs too, but only a run: not a refused prompt or a compaction.
             if before == Status::Running && !rejected { for callback in registry.settled_hooks.lock().unwrap_or_else(|error| error.into_inner()).iter() { callback(&this); } }
+        }
+        if stop_settled
+            && let Some(registry) = self.registry.as_ref().and_then(std::sync::Weak::upgrade)
+            && let Some(this) = self.self_ref.get().and_then(std::sync::Weak::upgrade)
+        {
+            for callback in registry.settled_hooks.lock().unwrap_or_else(|error| error.into_inner()).iter() { callback(&this); }
         }
         if settled && before == Status::Running && !rejected && after == Status::Idle && !self.is_quiet() && self.viewers() > 0
             && self.state.lock().is_ok_and(|state| state.chain.is_empty()) && self.suggests() && let Some(live) = self.live() { live.suggest_prompt(); }
@@ -2634,6 +2684,7 @@ impl Chat {
         // A sidebar draws the row by its status, and its Needs you mark by the requests waiting:
         // a run that settled must say so, and so must a harness that starts (or stops) asking,
         // which leaves the status running. Without the second the dot only appeared on a reload.
+        if self.status() != before { self.status_moved.notify_waiters(); }
         if self.status() != before || self.pending_len() != pending_before {
             if !self.hidden.load(std::sync::atomic::Ordering::Relaxed)
                 && let Some(overview) = &self.overview
@@ -2761,7 +2812,8 @@ impl Chat {
                 // A reply that streamed nothing and then said nothing (a quiet run) leaves
                 // no bubble; one that streamed only thinking keeps what it streamed, because
                 // the closing frame's own text may be empty.
-                let open = self.state.lock().ok().and_then(|state| state.stream_item);
+                // Nor does a stopped run's last word that comes once the chat called the run over.
+                let (open, late) = self.state.lock().map(|state| (state.stream_item, state.stopped && state.status == Status::Idle)).unwrap_or_default();
                 // Measured by this server, over the step it just watched: the panel's three figures.
                 let ended = now_ms();
                 let timing = {
@@ -2795,7 +2847,7 @@ impl Chat {
                 };
                 let at = match open {
                     Some(at) => at,
-                    None if text.is_empty() && thinking.is_empty() && error.is_none() => {
+                    None if late || (text.is_empty() && thinking.is_empty() && error.is_none()) => {
                         // A step whose words its own tool call closed was timed all the same.
                         if let Some(value) = merged {
                             if let Ok(mut state) = self.state.lock() {
@@ -3259,7 +3311,7 @@ impl Chat {
                     }
                     state.next_item += 1;
                     // A notice that arrives while nothing runs belongs to no turn.
-                    let between = ambient || !matches!(state.status, Status::Running | Status::Compacting);
+                    let between = ambient || !state.status.is_busy();
                     (item_id(&chat_id, state.next_item), between)
                 };
                 let mut item = json!({ "kind": "notice", "id": id, "level": level.as_str(), "text": text, "at": now_ms() });
@@ -3326,6 +3378,13 @@ impl Chat {
             HarnessEvent::Delegate { .. } => {}
             HarnessEvent::Compacting { active } => {
                 let mut restored = None;
+                // A stop that caught a compaction between runs ends with it: no run is left to settle. One inside a
+                // run waits for the run.
+                let stopping = self.state.lock().ok().and_then(|state| state.stopping.as_ref().filter(|_| state.status == Status::Stopping).map(|stop| stop.ran));
+                if let Some(ran) = stopping {
+                    if !active && !ran { self.apply_event(HarnessEvent::Settled); }
+                    return;
+                }
                 if let Ok(mut state) = self.state.lock() {
                     if active {
                         if state.status != Status::Compacting {
@@ -3364,11 +3423,24 @@ impl Chat {
                 self.refresh_usage();
             }
             HarnessEvent::Settled => {
+                let mut cut = None;
                 if let Ok(mut state) = self.state.lock()
                     && !matches!(state.status, Status::Disposed | Status::Error)
                 {
+                    // The reply a stop cut ends as stopped, whether or not its harness said so: the page marks that turn.
+                    if state.status == Status::Stopping
+                        && let Some(at) = state.stopping.take().and_then(|stop| stop.reply).or(state.stream_item)
+                        && let Some(item) = state.items.get_mut(at)
+                        && item["kind"] == "assistant" && item["error"].is_null()
+                    {
+                        if item["streaming"] == true { item["endedAt"] = json!(now_ms()); }
+                        item["streaming"] = json!(false);
+                        item["error"] = json!("Stopped");
+                        cut = Some(item.clone());
+                    }
                     state.status = Status::Idle;
                     state.run_started_at = None;
+                    state.ran_before_compact = false;
                     state.stream_item = None;
                     // A prompt stopped before the harness took it is still echoed a moment later: while its
                     // row is the last one, that echo belongs to it. Pi's echoes match any text, so not there.
@@ -3377,6 +3449,7 @@ impl Chat {
                     if !unanswered { state.expected_echo = None; }
                     state.steer_images.retain(|entry| entry.queued);
                 }
+                if let Some(item) = cut { self.publish(json!({ "type": "item", "item": item })); }
                 self.close_open_rows();
                 self.refresh_context();
                 self.refresh_usage();
@@ -3783,7 +3856,7 @@ impl serde::Serialize for SnapshotBorrowed<'_> {
         let side = self.side.as_ref().map(|side| {
             let pending = state.pending.len();
             let status = match state.status {
-                Status::Running | Status::Compacting => "running",
+                status if status.is_busy() => "running",
                 Status::Error => "error",
                 _ if pending > 0 => "needs_attention",
                 _ => "done",
@@ -4343,6 +4416,7 @@ impl Chats {
             open_options: Mutex::new(options.clone()),
             lifecycle: Mutex::new(Lifecycle { phase: Phase::Live, refused: None }),
             moved: std::sync::Condvar::new(),
+            status_moved: tokio::sync::Notify::new(),
             parked: Mutex::new(None),
             unreplayable: std::sync::atomic::AtomicBool::new(false),
             kept_mode: Mutex::new(kept_mode.clone()),
@@ -4391,6 +4465,8 @@ impl Chats {
                 quiet: false,
                 awaiting_replay,
                 stopped: false,
+                stopping: None,
+                stops: 0,
                 rejected: false,
                 rejection_notice: None,
                 recalled_in: None,
@@ -4956,6 +5032,73 @@ mod tests {
         assert_eq!(chat.title(), "the first question");
         adapter.say(HarnessEvent::Settled);
         soon(|| chat.status() == Status::Idle).await;
+    }
+
+    #[tokio::test]
+    async fn a_stop_is_over_when_the_harness_says_so() {
+        let adapter = Replaying::new();
+        let chat = adapter.reopen(Vec::new());
+        adapter.say(HarnessEvent::Ready);
+        soon(|| chat.status() == Status::Idle).await;
+        chat.send("first");
+        adapter.say(HarnessEvent::AssistantDelta { field: crate::types::DeltaField::Text, delta: "one".into() });
+        soon(|| chat.items().iter().any(|item| item["text"] == "one")).await;
+        chat.abort();
+        assert_eq!(chat.snapshot()["status"], "stopping");
+        assert_eq!(chat.send_mode("second", "prompt").await, Err((409, "busy")), "nothing is sent into a run that has not ended");
+        // What the run still says belongs to it.
+        adapter.say(HarnessEvent::AssistantDelta { field: crate::types::DeltaField::Text, delta: " two".into() });
+        soon(|| chat.items().iter().any(|item| item["text"] == "one two")).await;
+        assert_eq!(chat.status(), Status::Stopping);
+        adapter.say(HarnessEvent::Settled);
+        chat.stopped().await;
+        assert_eq!(chat.status(), Status::Idle);
+        let reply = chat.items().into_iter().find(|item| item["kind"] == "assistant").unwrap();
+        assert_eq!((&reply["error"], &reply["streaming"]), (&json!("Stopped"), &json!(false)));
+        // A last word after that opens no reply of its own.
+        adapter.say(HarnessEvent::AssistantEnd { text: "one two three".into(), thinking: String::new(), error: Some("Stopped".into()), usage: None });
+        adapter.say(HarnessEvent::Title { title: "read".into() });
+        soon(|| chat.title() == "read").await;
+        assert_eq!(chat.items().iter().filter(|item| item["kind"] == "assistant").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_compaction_stopped_between_runs_ends_with_the_compaction() {
+        let adapter = Replaying::new();
+        let chat = adapter.reopen(Vec::new());
+        adapter.say(HarnessEvent::Ready);
+        soon(|| chat.status() == Status::Idle).await;
+        adapter.say(HarnessEvent::Compacting { active: true });
+        soon(|| chat.status() == Status::Compacting).await;
+        chat.abort();
+        assert_eq!(chat.status(), Status::Stopping);
+        adapter.say(HarnessEvent::Compacting { active: false });
+        soon(|| chat.status() == Status::Idle).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_the_harness_never_confirms_ends_by_itself() {
+        let chat = Chats::new().create(&FakeAdapter::default(), workspace());
+        chat.send("stopstuck");
+        while !chat.items().iter().any(|item| item["kind"] == "tool") { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        chat.abort();
+        tokio::time::sleep(SETTLE_TIMEOUT - std::time::Duration::from_secs(1)).await;
+        assert_eq!(chat.status(), Status::Stopping);
+        assert_eq!(chat.items().iter().find(|item| item["kind"] == "tool").unwrap()["status"], "running");
+        tokio::time::timeout(std::time::Duration::from_secs(5), chat.stopped()).await.expect("the chat calls the run over");
+        assert_eq!(chat.status(), Status::Idle);
+        assert_eq!(chat.items().iter().find(|item| item["kind"] == "tool").unwrap()["unfinished"], true);
+    }
+
+    #[tokio::test]
+    async fn stop_and_send_waits_for_the_stop() {
+        let chat = Chats::new().create(&FakeAdapter::default(), workspace());
+        chat.send("slow please");
+        soon(|| chat.items().iter().any(|item| item["kind"] == "assistant")).await;
+        chat.send_mode("hello", "stopAndSend").await.unwrap();
+        soon(|| chat.status() == Status::Idle).await;
+        let rows: Vec<_> = chat.items().iter().filter(|item| matches!(item["kind"].as_str(), Some("user" | "assistant"))).map(|item| (item["kind"].clone(), item["error"].clone())).collect();
+        assert_eq!(rows, [(json!("user"), Value::Null), (json!("assistant"), json!("Stopped")), (json!("user"), Value::Null), (json!("assistant"), Value::Null)]);
     }
 
     #[tokio::test]

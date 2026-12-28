@@ -556,7 +556,7 @@ impl AppState {
             }
             let Some(meta) = chat.side_meta() else { return };
             let pending = chat.pending_requests().len();
-            let status = if pending > 0 { "needs_attention" } else { match chat.status() { awui_harness::chats::Status::Running | awui_harness::chats::Status::Compacting => "running", awui_harness::chats::Status::Error => "error", _ => "done" } };
+            let status = if pending > 0 { "needs_attention" } else { match chat.status() { status if status.is_busy() => "running", awui_harness::chats::Status::Error => "error", _ => "done" } };
             let title = chat.title();
             let tool = chat.with_items(|items| items.iter().any(|item| item["kind"] == "tool")) && !meta.read_only;
             inner.side_chats.note(&meta.id, crate::side_chats::SideNote { status: Some(status), title: Some(&title), tool_activity: Some(tool), interrupted: Some(false) });
@@ -3616,7 +3616,7 @@ pub(crate) async fn send_message(
     }
     // A run in progress refuses an ordinary prompt: the page offers steering, a follow-up, or a
     // stop instead, as the reference's `busy` does.
-    if matches!(chat.status(), awui_harness::chats::Status::Running) {
+    if chat.status().is_busy() {
         return error_response(
             StatusCode::CONFLICT,
             "busy",
@@ -3655,7 +3655,7 @@ pub(crate) async fn abort_chat(
         Ok(chat) => chat,
         Err(response) => return response,
     };
-    chat.abort();
+    chat.abort_and_wait().await;
     (StatusCode::ACCEPTED, Json(json!({ "accepted": true }))).into_response()
 }
 /// `POST /api/chats/{id}/continue-at`: schedule (or cancel with `at: null`) the
@@ -4483,7 +4483,7 @@ fn checkpoints_of(state: &AppState, chat: &Chat, write: bool) -> Result<Arc<awui
     if write && let Some(session) = chat.session_id() {
         let untracked: Vec<_> = state.side_chats().of(&session).into_iter().filter_map(|record| {
             let live = state.chats().list().into_iter().find(|candidate| candidate.side_id().as_deref() == Some(record.id.as_str()));
-            let running = matches!(live.as_ref().map(|side| side.status()), Some(awui_harness::chats::Status::Running | awui_harness::chats::Status::Compacting));
+            let running = live.as_ref().is_some_and(|side| side.status().is_busy());
             let tools = live.is_some_and(|side| side.with_items(|items| items.iter().any(|item| item["kind"] == "tool")));
             if record.last_status == "running" || running || (!record.read_only && tools) { Some((record.id, record.title)) } else { None }
         }).collect();
@@ -7214,7 +7214,7 @@ struct WriterGuard {
 
 impl Drop for WriterGuard {
     fn drop(&mut self) {
-        if matches!(self.writer.status(), awui_harness::chats::Status::Running | awui_harness::chats::Status::Compacting) {
+        if self.writer.status().is_busy() {
             self.writer.abort();
         }
         self.writer.dispose("Pull request draft written");
@@ -7777,7 +7777,7 @@ async fn perform_handoff(
             return error_response(StatusCode::PAYLOAD_TOO_LARGE,"message_too_long",&format!("The request leaves no room for the handoff's record ({} characters at most)",awui_harness::handoff::MAX_MESSAGE_CHARS),None);
         }
     }
-    if matches!(source.status(),awui_harness::chats::Status::Running|awui_harness::chats::Status::Compacting|awui_harness::chats::Status::Starting){source.abort();}
+    if source.status().is_busy(){source.abort_and_wait().await;}
     let snapshot=source.snapshot();
     // The whole conversation goes, with what the harness kept from before a compaction; a chosen turn counts from there.
     let earlier=source.earlier();
@@ -9993,7 +9993,7 @@ fn side_summary_of(state: &AppState, record: &crate::side_chats::SideChatRecord)
         "needs_attention"
     } else {
         match chat.status() {
-            awui_harness::chats::Status::Running | awui_harness::chats::Status::Compacting => "running",
+            status if status.is_busy() => "running",
             awui_harness::chats::Status::Error => "error",
             _ => "done",
         }
