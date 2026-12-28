@@ -2368,6 +2368,45 @@ test("image paste inserts real inline # tags and keeps attachment identity acros
   await expect(box).toHaveText("fresh image ");
 });
 
+test("words typed while a pasted image is being prepared stay in the draft", async ({ page }) => {
+  // Every picture is measured before it attaches; holding that step stands in for a large screenshot.
+  await page.addInitScript(() => {
+    const real = window.createImageBitmap.bind(window) as (...args: unknown[]) => Promise<ImageBitmap>;
+    const held = window as unknown as { hold?: boolean; release?: () => void };
+    window.createImageBitmap = (async (...args: unknown[]) => {
+      if (held.hold) await new Promise<void>((resolve) => { const before = held.release; held.release = () => { before?.(); resolve(); }; });
+      return real(...args);
+    }) as typeof window.createImageBitmap;
+  });
+  await signInAndOpen(page);
+  await openChat(page, "Fake B");
+  const box = page.getByRole("textbox", { name: "Message" });
+  const strip = page.getByRole("list", { name: "Attached images" });
+  const paste = () => page.evaluate((b64) => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], "shot.png", { type: "image/png" }));
+    document.querySelector(".composer-input")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, PNG_1X1);
+  await box.click();
+  await page.keyboard.type("look");
+  await page.evaluate(() => { (window as unknown as { hold: boolean }).hold = true; });
+  // Two at once: the second must not undo the first either.
+  await paste();
+  await paste();
+  await page.waitForFunction(() => Boolean((window as unknown as { release?: () => void }).release));
+  await page.keyboard.type(" at this");
+  await expect(strip).toHaveCount(0);
+  await page.evaluate(() => { const held = window as unknown as { hold: boolean; release: () => void }; held.hold = false; held.release(); });
+  await expect(strip.getByRole("img")).toHaveCount(2);
+  await expect(box).toContainText("look at this [Image #1] [Image #2]");
+  // Both are real chips, and the caret is after them.
+  await expect(box.locator(".draft-chip.is-image")).toHaveCount(2);
+  await page.keyboard.type("please");
+  await expect(box).toContainText("[Image #2] please");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByTestId("user-prompt").last()).toHaveText("look at this [Image #1] [Image #2] please");
+});
+
 test("images can be pasted, dropped, or picked, then removed or sent with the prompt", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);

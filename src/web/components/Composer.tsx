@@ -17,8 +17,8 @@ import { managePrompts, useSavedPrompts } from "../saved-prompts.js";
 import { IconArrowRight, IconArrowUp, IconFile, IconImage, IconLink, IconPlan, IconPlus, IconSpark, IconScreen, IconStash, IconTerminal, IconX } from "../icons.js";
 import { draftImages, saveDraftImages } from "../draft-images.js";
 import { dataUrl, imageFiles, type PendingImage, pendingImage, prepareImage } from "../images.js";
-import { imageRef, type ImageRefRange } from "../draft-chips.js";
-import { normalizeImageTags, refsAfterTextEdit, removeImageRefAt } from "../image-tags.js";
+import type { ImageRefRange } from "../draft-chips.js";
+import { insertImageRefs, normalizeImageTags, refsAfterTextEdit, removeImageRefAt } from "../image-tags.js";
 import { addQuestion, dropHint, fileMention, insertReference, matchProjectFile, MAX_CHOICES, otherFiles, uploadProblem } from "../file-drop.js";
 import { UploadError, uploadToProject } from "../upload.js";
 import { canCaptureScreen, captureScreen } from "../screen-capture.js";
@@ -223,6 +223,11 @@ export function Composer({
   // (App.tsx keys it by chatId), and a draft's pictures must come back with it.
   const [images, setImages] = useState<PendingImage[]>(() => draftImages(chat.chatId));
   const [imageRefs, setImageRefs] = useState<ImageRefRange[]>([]);
+  // The draft as it stands, for work that finishes after the render that started it (an image being prepared, a file looked up).
+  const draftNow = useRef(text);
+  draftNow.current = text;
+  const imageRefsNow = useRef(imageRefs);
+  imageRefsNow.current = imageRefs;
   const attachmentKey = images.map(image => image.id).join(",");
 
   const [imageError, setImageError] = useState<string | null>(null);
@@ -479,19 +484,16 @@ export function Composer({
       }
     }
     if (files.length > room) setImageError(`Up to ${MAX_IMAGES} images per message`);
-    let next = text;
-    let caret = area.current?.selectionEnd ?? next.length;
-    const refs = [...imageRefs];
-    for (const image of added) {
-      const token = imageRef(refs.length + 1);
-      const start = Math.min(caret, next.length);
-      const insertion = insertReference(next, start, start, token);
-      next = insertion.text;
-      caret = insertion.caret;
-      refs.push({ id: image.id, start, length: token.length });
-    }
-    setTextAt(next, caret);
-    setImageRefs(refs);
+    if (added.length === 0) return;
+    // Preparing a large picture takes a moment, and the person keeps typing: the tags go into the draft as it is now.
+    // A caret still on its way (another picture just ahead of this one) is where the box's will be.
+    const draft = draftNow.current;
+    const caret = caretAfter.current?.[1] ?? area.current?.selectionEnd ?? draft.length;
+    const next = insertImageRefs(draft, imageRefsNow.current, caret, added.map((image) => image.id));
+    draftNow.current = next.text;
+    imageRefsNow.current = next.refs;
+    setTextAt(next.text, next.caret);
+    setImageRefs(next.refs);
     setImages((current) => [...current, ...added].slice(0, MAX_IMAGES));
     area.current?.focus();
   };
@@ -626,8 +628,6 @@ export function Composer({
   const [missing, setMissing] = useState<File[]>([]);
   const [fileNote, setFileNote] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const draftNow = useRef(text);
-  draftNow.current = text;
   /** Where the next reference goes: the caret when the files came, then after each one put in. */
   const referenceAt = useRef(0);
   const reference = (path: string) => {
