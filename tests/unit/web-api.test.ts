@@ -8,10 +8,11 @@ const sent: Array<{ url: string; init: RequestInit }> = [];
 
 function stubFetch(): void {
   sent.length = 0;
-  globalThis.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+  // Stubbed, never assigned: files share a worker, and a fetch left behind hangs the next file that needs the real one.
+  vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     sent.push({ url: String(url), init: init ?? {} });
     return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
-  }) as unknown as typeof fetch;
+  }));
 }
 
 const header = (at: number): string | undefined => (sent[at]?.init.headers as Record<string, string>)?.[IDEMPOTENCY_KEY_HEADER];
@@ -85,7 +86,7 @@ describe("reads in flight", () => {
   });
 
   it("gives every joined caller the same error", async () => {
-    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ error: "nope", code: "bad" }), { status: 409 })) as unknown as typeof fetch;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "nope", code: "bad" }), { status: 409 })));
     const results = await Promise.allSettled([api("/api/x"), api("/api/x")]);
     expect(results.map((r) => (r.status === "rejected" ? (r.reason as { code: string }).code : "ok"))).toEqual(["bad", "bad"]);
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);

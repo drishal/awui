@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyFluidEffects, fluidEffectsOn, setFluidEffects } from "../../src/web/capillary.js";
 
 const saved = new Map<string, string>();
@@ -19,6 +19,8 @@ beforeEach(() => {
     },
   });
 });
+// Files share a worker: a window left behind makes the next file's modules think they run in a page.
+afterAll(() => void vi.unstubAllGlobals());
 
 describe("the one local motion preference", () => {
   it("reads the previous meter choice as one browser defaults migration, with safe local fallback", () => {

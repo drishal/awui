@@ -1,6 +1,6 @@
 // The sidebar's saved view: recent until a person picks projects or team, anything else saved falls back to
 // recent, and Team draws only in the Awui scope without the saved choice being overwritten.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = new Map<string, string>();
 beforeEach(() => {
@@ -11,6 +11,8 @@ beforeEach(() => {
     removeEventListener: () => {},
   });
 });
+// Files share a worker: a window left behind makes the next file's modules think they run in a page.
+afterAll(() => void vi.unstubAllGlobals());
 
 describe("sidebar view", () => {
   it("is recent by default", async () => {

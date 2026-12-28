@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatSnapshot } from "../../src/shared/protocol.js";
 import { setPinned } from "../../src/web/tab-order.js";
 import {
@@ -196,6 +196,8 @@ describe("room tabs kept per device", () => {
     },
   });
   afterEach(() => store.clear());
+  // Files share a worker: a window left behind makes the next file's modules think they run in a page.
+  afterAll(() => void vi.unstubAllGlobals());
 
   it("round-trips a room tab's roomId and title, and keeps it the shown tab", () => {
     const s = placeRoomTab(placeChat(NO_TABS, snap("a")), { roomId: "r1", title: "Room One" });

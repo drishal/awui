@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { clampDrag, dropSlot, groupRange, keepGroups, moveTab, pinnedCount, setPinned, slideOf, type TabRect } from "../../src/web/tab-order.js";
 import { loadTabs, saveTabs, type Tab, type TabState } from "../../src/web/tabs.js";
 
@@ -109,6 +109,8 @@ describe("tabs kept per device", () => {
     },
   });
   afterEach(() => store.clear());
+  // Files share a worker: a window left behind makes the next file's modules think they run in a page.
+  afterAll(() => void vi.unstubAllGlobals());
 
   it("brings back the order and the pins, with the shown tab the same tab", () => {
     saveTabs(setPinned(moveTab(state("a b c d", 3), 3, 0), 3, true));
