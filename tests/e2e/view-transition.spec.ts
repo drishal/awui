@@ -127,7 +127,7 @@ test("a Settings section change swaps only its detail pane, guarded like every o
 
   // A run streaming behind the dialog: a transcript must never be photographed, so neither the section
   // change nor the route into Settings starts one.
-  await send(page, "slow and long");
+  await send(page, "slow work");
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
   await openSection("Agents");
   expect(await paneNames(page)).toEqual([]);

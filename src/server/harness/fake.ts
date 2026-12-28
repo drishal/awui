@@ -4,7 +4,7 @@
 //   "skillcall" load the named DSH skill and its instructions (its real argument/result shapes)
 //   "askexpiry" raise a confirm that already expires (for the routine-approval sweep)
 //   "asktimeout" raise a confirm that expires through a real dialog timer in 200 ms
-//   "fail"  end with an error        "slow"  stream many chunks
+//   "fail"  end with an error        "slow"  stream many chunks (about 5 s; "slow and long" twice that)
 //   "silent" end with an empty answer (a run with nothing to report)
 //   "quietrun" answer "QUIET: …" (a run that says in words that it has nothing to report)
 //   "big"   produce oversized tool output    "edit"  edit a file (src/app.ts)
@@ -1468,7 +1468,7 @@ class FakeLiveChat implements LiveChat {
       }
       // The answer is about the user's words: a prompt may carry a hidden contract (envelope.ts),
       // and a fixture that repeated it would put it in the transcript the app promises to keep clean.
-      await this.reply(`Echo: ${visibleOfEnvelope(text)}`, signal, /\bslow\b/i.test(text) ? 60 : 1);
+      await this.reply(`Echo: ${visibleOfEnvelope(text)}`, signal, /\bslow and long\b/i.test(text) ? 120 : /\bslow\b/i.test(text) ? 60 : 1);
       while (this.steering.length > 0) {
         const steer = this.steering.shift() as string;
         this.emitQueue();

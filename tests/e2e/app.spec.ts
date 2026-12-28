@@ -540,9 +540,11 @@ test("the harness menu lists every harness with its mark and accent and works fr
 });
 
 test("steer and follow-up while running, shown in the status stack", async ({ page }) => {
+  test.setTimeout(60_000);
   await signInAndOpen(page);
   await newChat(page);
-  await send(page, "slow work");
+  // Twice the usual run: every step below up to the steer's row happens while it goes.
+  await send(page, "slow and long");
   // The start screen is held, inert, until the chat draws; words typed before then are dropped, so wait for the chat.
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
   const box = page.getByRole("textbox", { name: "Message" });
@@ -579,10 +581,10 @@ test("steer and follow-up while running, shown in the status stack", async ({ pa
   const steering = page.getByTestId("queue-row").filter({ hasText: "focus on tests" });
   await expect(steering).toContainText("Steer now");
   expect((await steering.boundingBox())!.y).toBeLessThan((await box.boundingBox())!.y);
-  await expect(prompts(page)).toHaveText(["slow work"]);
-  await expect(status(page)).toHaveText("Idle", { timeout: 20_000 });
+  await expect(prompts(page)).toHaveText(["slow and long"]);
+  await expect(status(page)).toHaveText("Idle", { timeout: 30_000 });
   // The steer is an ordinary bubble, in the order it reached the agent.
-  await expect(prompts(page)).toHaveText(["slow work", "focus on tests", "then summarize"]);
+  await expect(prompts(page)).toHaveText(["slow and long", "focus on tests", "then summarize"]);
   await expect(page.getByTestId("queue-row")).toHaveCount(0);
 });
 

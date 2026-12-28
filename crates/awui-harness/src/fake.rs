@@ -2673,7 +2673,8 @@ impl FakeChat {
             }
             // "slow" is the reference's long answer: sixty markdown lines, so the thread grows
             // past the viewport and a test can act while the run goes (and scroll the prompt off).
-            let repeat = if slow { 60 } else { 1 };
+            // "slow and long" is twice that, for a test with several steps to take while it runs.
+            let repeat = if text.to_ascii_lowercase().contains("slow and long") { 120 } else if slow { 60 } else { 1 };
             let body = if long_code {
                 let source = (1..=72).map(|n| format!("const fact{n:02} = {n};")).collect::<Vec<_>>().join("\n");
                 let explanations = (1..=34)
@@ -2886,6 +2887,8 @@ mod tests {
         let slow_text = text(&slow);
         assert!(slow_text.starts_with("Echo: hello there slow"));
         assert!(slow_text.contains("- line 60 with **markdown**"), "sixty lines, as the reference writes");
+        assert!(!slow_text.contains("- line 61 "));
+        assert!(text(&run_script("slow and long").await).contains("- line 120 with **markdown**"), "twice as long");
         assert!(!text(&fast).contains("- line 2 "), "a fast answer keeps one line");
     }
 
