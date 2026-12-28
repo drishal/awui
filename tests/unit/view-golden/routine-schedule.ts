@@ -26,7 +26,8 @@ const cases: Array<[string, unknown[]]> = [
   ...inputs.map(([cadence, timestamp, timezone]): [string, unknown[]] => ["cadenceProblem", [cadence, timestamp, timezone]]),
   ...crons.map((expr): [string, unknown[]] => ["cronProblem", [expr]]),
   ...["", "Europe/Berlin", "UTC", "Mars/Olympus", "x".repeat(65), "../UTC", "/UTC"].map((zone): [string, unknown[]] => ["zoneProblem", [zone]]),
-  ...labels.map((cadence): [string, unknown[]] => ["cadenceLabel", [cadence, cadence.kind === "once" ? cadenceLabel(cadence).replace(/^once at /, "") : ""]]),
+  // The Rust port takes the localized date as input. Keep that input stable across hosts.
+  ...labels.map((cadence): [string, unknown[]] => ["cadenceLabel", [cadence, cadence.kind === "once" ? new Date(cadence.at).toLocaleString("en-US", { timeZone: "Asia/Kolkata" }) : ""]]),
 ];
 const withUtc = <T,>(call: () => T): T => { const previous = process.env.TZ; process.env.TZ = "UTC"; try { return call(); } finally { process.env.TZ = previous; } };
 export const golden: GoldenModule = { name: "routine-schedule", fns: { constants: () => ({ MAX_CRON_CHARS }), nextRunAt: (cadence: RoutineCadence, timestamp: number, timezone: string) => withUtc(() => nextRunAt(cadence, timestamp, timezone)), cadenceProblem: (cadence: RoutineCadence, timestamp: number, timezone: string) => withUtc(() => cadenceProblem(cadence, timestamp, timezone)), cronProblem, zoneProblem, cadenceLabel: (cadence: RoutineCadence, onceLabel: string) => cadence.kind === "once" ? `once at ${onceLabel}` : cadenceLabel(cadence) }, cases };

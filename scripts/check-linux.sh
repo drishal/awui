@@ -67,7 +67,7 @@ ln -s "/opt/zig-$arch-linux-0.17.1/zig" /usr/local/bin/zig
 IN
   cat > "$WORK/user.sh" <<'IN'
 set -euo pipefail
-. /check/serves.sh
+. /home/me/serves.sh
 cd ~/awui && git init -q .
 if command -v rustup >/dev/null; then rustup default "$RUST" 2>&1 | tail -1; fi
 echo "node $(node --version), $(rustc --version), zig $(zig version), $(ldd --version | head -1)"
@@ -86,7 +86,9 @@ IN
     useradd -m -s /bin/bash me
     install -d -o me /home/me/awui
     tar xzf /check/src.tgz -C /home/me/awui && chown -R me /home/me/awui
-    exec su me -c 'RUNE=\"$rune\" RUST=\"${AWUI_CHECK_RUST:-stable}\" bash /check/user.sh'"
+    # The host temp folder is private and its UID can differ from the build user.
+    install -m 0644 /check/serves.sh /check/user.sh /home/me/
+    exec su me -c 'RUNE=\"$rune\" RUST=\"${AWUI_CHECK_RUST:-stable}\" bash /home/me/user.sh'"
   echo "awui builds, installs and runs on plain $distro${rune:+, desktop client included}"
 }
 

@@ -475,19 +475,16 @@ describe("hibernation", () => {
 			chmodSync(file, 0o755);
 			return file;
 		};
-		const waitIdle = async (chat: { status: string }, ms = 8000) => {
-			const end = Date.now() + ms;
-			while (chat.status !== "idle" && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
-		};
 		const parkAndWake = async (adapter: FakeAdapter | PiAdapter | OmpAdapter | DshAdapter | CodexAdapter | OpenCodeAdapter, ws: string) => {
 			const manager = new ChatManager(60 * 60_000);
 			const chat = await manager.create(adapter, { id: "w", path: ws, name: "ws" });
 			await chat.send("hello", "normal");
-			await waitIdle(chat);
+			// Pi can report idle before the separate agent_settled event arrives.
+			await until(() => chat.status === "idle" && !chat.hasOutstandingWork, 8000);
 			// The harness must say it can park this session, and parking releases the child.
 			expect(await chat.tryPark()).toBe(true);
 			await chat.send("after park", "normal");
-			await waitIdle(chat);
+			await until(() => chat.status === "idle" && !chat.hasOutstandingWork, 8000);
 			expect(chat.snapshot().items.some((i) => i.kind === "user" && i.text === "after park")).toBe(true);
 			await manager.shutdown();
 			await adapter.shutdown();
