@@ -101,7 +101,7 @@ fn app_options(config: ServerConfig, workspaces: Workspaces, gh: PathBuf) -> App
     chats.set_self();
     let adapter: Arc<dyn Adapter> = Arc::new(FakeAdapter::new(None, None));
     let codex: Arc<dyn Adapter> = Arc::new(awui_harness::codex::CodexAdapter::new());
-    let hermes: Arc<dyn Adapter> = Arc::new(awui_harness::hermes::HermesAdapter::new());
+    let hermes: Arc<dyn Adapter> = Arc::new(awui_harness::hermes::HermesAdapter::with_command("node", vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fake-hermes.mjs").into()]));
     let fake_status = adapter.status();
     let codex_status = codex.status();
     let runner = || awui_core::github::Runner::new(gh.clone(), PathBuf::from("git"));

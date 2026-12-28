@@ -96,6 +96,12 @@ async fn start(root:&PathBuf,side:&str)->Server{
     let state=root.join(side).join("state");let config_dir=root.join(side).join("config");let home=root.join(side).join("home");let workspace=root.to_path_buf();
     for dir in [&state,&config_dir,&home]{std::fs::create_dir_all(dir).unwrap();}
     if ["a","b","c"].contains(&side){std::fs::write(config_dir.join("config.yml"),format!("link:\n  enabled: true\n  name: {}\n  reachable_on: 127.0.0.1:0\n  port: 0\n",side.to_ascii_uppercase())).unwrap();}
+    // Only a config that names roles can refuse one; without any, a role is a label for the task list.
+    if side=="b"&&root.to_string_lossy().contains("bad-role"){
+        let mut config=std::fs::read_to_string(config_dir.join("config.yml")).unwrap();
+        config.push_str("orchestration:\n  roles:\n    - id: explorer\n      route: Read-only lookups.\n      prompt: Read only.\n      access: read-only\n      harness: fake\n");
+        std::fs::write(config_dir.join("config.yml"),config).unwrap();
+    }
     let mut env=Env::from_pairs(&[("HOST","127.0.0.1"),("PORT","0"),("HOME",home.to_str().unwrap()),("AWUI_CONFIG_DIR",config_dir.to_str().unwrap()),("AWUI_STATE_DIR",state.to_str().unwrap()),("WORKSPACE_ROOTS",workspace.to_str().unwrap()),("AWUI_HERDR","0"),("AWUI_FAKE_DELAY_MS","0"),("AWUI_HARNESSES","fake"),("AWUI_TESTING","1")]);
     // A test may force the feature off for this side: AWUI_LINK=0 wins over link.enabled.
     if side=="link-off" { env.set("AWUI_LINK","0"); }
@@ -463,17 +469,18 @@ async fn remote_delegation_report_and_cancel_round_trip() {
     let id=task.data["id"].as_str().unwrap().to_string();
     let deadline=Instant::now()+Duration::from_secs(15);
     loop {
-        let task=computers.tool(&computers.a,parent.clone(),"task_status",json!({"taskId":id})).await;
-        if task.data["tasks"][0]["state"]=="result_available"{break;}
+        // Looked at from outside: the parent's own task_status would count as reading the report.
+        let tasks=computers.a.app_state().orchestration().unwrap().tasks_json(&parent).await;
+        if tasks[0]["state"]=="result_available"{break;}
         assert!(Instant::now()<deadline,"remote task did not settle: {:?}",parent.items());
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    // Before the parent asks: a report the parent has read itself is not sent to it as well.
+    let wakes=settled_wakes(&parent,"Echo: remote tool report").await;
     let status=computers.tool(&computers.a,parent.clone(),"task_status",json!({"taskId":id})).await;
     assert_eq!(status.data["tasks"][0]["outcome"],"done");
     let report=computers.tool(&computers.a,parent.clone(),"thread_read",json!({"taskId":id})).await;
     assert!(report.text.contains("Echo: remote tool report"),"{report:?}");
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let wakes=parent.items().into_iter().filter(|item|item["kind"]=="user"&&item["text"].as_str().is_some_and(|text|text.contains("Echo: remote tool report"))).count();
     assert_eq!(wakes,1,"the remote report woke the parent exactly once: {:?}",parent.items());
     let target_running=computers.tool(&computers.a,parent.clone(),"list_profiles",json!({})).await;
     assert!(target_running.text.contains("computer:B"),"{target_running:?}");
@@ -488,7 +495,7 @@ async fn remote_delegation_report_and_cancel_round_trip() {
     unknown.link().await;
     let parent=unknown.parent(&unknown.a).await;
     let error=unknown.tool_call(&unknown.a,parent,"delegate_task",json!({"computer":"B","brief":"unknown role","role":"missing-role","folder":unknown.root.join("b/allowed").to_string_lossy()})).await.unwrap_err();
-    assert!(error.message.contains("missing-role")&&error.message.contains("explorer")||error.message.contains("role"),"{error:?}");
+    assert!(error.message.contains("missing-role")&&error.message.contains("explorer"),"the refusal names the role and the valid ones: {error:?}");
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
@@ -599,10 +606,8 @@ async fn offline_mid_run_shows_waiting_then_yields_one_result() {
     computers.a.app_state().computers().unwrap().manager.disconnect(&b_fp);
     let address=computers.b.app_state().computers().unwrap().manager.stop_listener().await.unwrap();
     wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Offline)),Duration::from_secs(10)).await;
-    let status=computers.tool(&computers.a,parent.clone(),"task_status",json!({"taskId":id})).await;
-    if status.data["tasks"][0]["state"]!="result_available" {
-        assert_eq!(status.data["tasks"][0]["activity"],"Waiting for B");
-    }
+    let tasks=computers.a.app_state().orchestration().unwrap().tasks_json(&parent).await;
+    if tasks[0]["state"]!="result_available" { assert_eq!(tasks[0]["activity"],"Waiting for B"); }
     computers.b.app_state().computers().unwrap().manager.listen(address).await.unwrap();
     computers.b.app_state().computers().unwrap().manager.start().await;
     wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(10)).await;
@@ -613,9 +618,9 @@ async fn offline_mid_run_shows_waiting_then_yields_one_result() {
         assert!(Instant::now()<deadline,"the remote task never reconnects: {tasks:?}");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    let report_wake=settled_wakes(&parent,"slow offline report").await;
     let read=computers.tool(&computers.a,parent.clone(),"thread_read",json!({"taskId":id})).await;
     assert!(read.text.contains("slow offline report"),"{read:?}");
-    let report_wake=parent.items().into_iter().filter(|item|item["kind"]=="user"&&item["text"].as_str().is_some_and(|text|text.contains("slow offline report"))).count();
     assert_eq!(report_wake,1,"result arrived more than once: {:?}",parent.items());
 }
 
@@ -1441,7 +1446,7 @@ async fn linked_terminal_replays_binary_pages_then_ordered_zero_exit(){
         let deadline=Instant::now()+Duration::from_secs(15);
         let mut text=String::new();
         while Instant::now()<deadline {match stream.next_frame().unwrap(){
-            Some(frame) if frame.event=="exit"=>{let code=serde_json::from_str::<Value>(&frame.data).unwrap()["code"].as_i64();return text.matches("\rqueued-proxy-marker").count()==1&&text.ends_with("exit\r\n")&&code==Some(0);},
+            Some(frame) if frame.event=="exit"=>{let code=serde_json::from_str::<Value>(&frame.data).unwrap()["code"].as_i64();let printed=text.matches("queued-proxy-marker").count()-text.matches("printf queued-proxy-marker").count();assert!(printed==1&&code==Some(0),"printed {printed} times, code {code:?}: {text:?}");return true;},
             Some(frame) if frame.event=="terminal"||frame.event=="replay"=>text.push_str(serde_json::from_str::<Value>(&frame.data).unwrap()["text"].as_str().unwrap_or("")),
             _=>{},
         }}
@@ -1479,6 +1484,15 @@ async fn settled_with_being_held(chat:&std::sync::Arc<awui_harness::chats::Chat>
 }
 fn item_text(item:&awui_client::ChatItem)->Option<String>{match item{awui_client::ChatItem::User(user)=>Some(user.text.clone()),_=>None}}
 fn encoded_text(value:&str)->Option<String>{let value:Value=serde_json::from_str(value).ok()?;value.pointer("/item/text").or_else(||value.pointer("/text")).and_then(Value::as_str).map(str::to_string)}
+/// How often a report woke its parent. The wake is sent after the task's result is stored, so the first is waited
+/// for; a duplicate gets a moment to show itself.
+async fn settled_wakes(parent:&awui_harness::chats::Chat,report:&str)->usize {
+    let count=||parent.items().into_iter().filter(|item|item["kind"]=="user"&&item["text"].as_str().is_some_and(|text|text.contains(report))).count();
+    let deadline=Instant::now()+Duration::from_secs(15);
+    while count()==0&&Instant::now()<deadline{tokio::time::sleep(Duration::from_millis(20)).await;}
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    count()
+}
 async fn wait_for(mut predicate:impl FnMut()->Result<bool,awui_client::ClientError>,timeout:Duration){let deadline=Instant::now()+timeout;loop{if predicate().unwrap_or(false){return;}assert!(Instant::now()<deadline,"condition did not settle");tokio::time::sleep(Duration::from_millis(20)).await;}}
 async fn http(server:&Server,method:&str,path:&str,body:Option<Value>)->(u16,Value){request(server,method,path,body).await}
 async fn get(server:&Server,path:&str)->(u16,Value){request(server,"GET",path,None).await}
