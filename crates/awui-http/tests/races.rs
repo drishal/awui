@@ -194,3 +194,70 @@ async fn cleanup_keeps_unmerged_work_and_removes_only_a_discarded_branch() {
     assert!(state.trees().list(&workspace).await.is_empty());
     assert_eq!(discarded["race"]["members"].as_array().unwrap().len(), 1);
 }
+
+/// Two members, no winner picked: the fixture's race before its choice.
+fn unpicked(state: &awui_http::app::AppState) -> String {
+    let mut record = state.races().get("race-1").unwrap();
+    record.id = "race-2".into();
+    record.winner = None;
+    let chat = record.members[0].chat_id.clone();
+    state.races().create(record);
+    chat
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn applying_a_winner_writes_its_whole_tree_into_the_checkout_uncommitted() {
+    let (temporary, app, state, _, winner, _) = fixture().await;
+    let repo = temporary.path("repo");
+    let chat = unpicked(&state);
+    // One change committed, one not, one file git has never seen: a member need not commit.
+    std::fs::write(winner.join("a.txt"), "winner\n").unwrap();
+    git(&winner, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "winner"]);
+    std::fs::write(winner.join("a.txt"), "winner, later\n").unwrap();
+    std::fs::write(winner.join("new.bin"), [0u8, 159, 146, 150, 10]).unwrap();
+    let before = git(&winner, &["status", "--porcelain"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let server = serve(app).await;
+    let (status, picked) = http(&server.base, "/api/races/race-2/winner", json!({ "chatId": chat, "mode": "apply" })).await;
+    assert!(status.starts_with("HTTP/1.1 200"), "{status} {picked}");
+    assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "winner, later\n");
+    assert_eq!(std::fs::read(repo.join("new.bin")).unwrap(), [0u8, 159, 146, 150, 10]);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head, "nothing is committed");
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "", "nothing is staged");
+    assert_eq!(git(&winner, &["status", "--porcelain"]), before, "the member's own tree is only read");
+    let choice = state.races().get("race-2").unwrap().winner.unwrap();
+    assert_eq!((choice.chat_id, choice.mode), (chat, "apply".to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_winner_that_cannot_be_applied_is_refused_and_not_recorded() {
+    let (temporary, app, state, _, winner, _) = fixture().await;
+    let repo = temporary.path("repo");
+    let chat = unpicked(&state);
+    let server = serve(app).await;
+    let pick = |mode: &'static str| http(&server.base, "/api/races/race-2/winner", json!({ "chatId": chat, "mode": mode }));
+
+    let (status, body) = pick("merge").await;
+    assert!(status.starts_with("HTTP/1.1 400"), "{status} {body}");
+    let (status, body) = pick("apply").await;
+    assert!(status.starts_with("HTTP/1.1 409"), "{status} {body}");
+    assert_eq!(body["code"], "nothing_to_apply");
+
+    std::fs::write(winner.join("a.txt"), "winner\n").unwrap();
+    std::fs::write(repo.join("a.txt"), "mine\n").unwrap();
+    let (_, body) = pick("apply").await;
+    assert_eq!(body["code"], "dirty_checkout");
+    assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "mine\n");
+
+    git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "moved on"]);
+    let (_, body) = pick("apply").await;
+    assert_eq!(body["code"], "head_moved");
+    assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "mine\n");
+    assert!(state.races().get("race-2").unwrap().winner.is_none(), "a refusal records no winner");
+
+    // Keeping it writes nothing, so a moved checkout does not matter.
+    let (status, body) = pick("keep").await;
+    assert!(status.starts_with("HTTP/1.1 200"), "{status} {body}");
+    assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "mine\n");
+    assert_eq!(state.races().get("race-2").unwrap().winner.unwrap().mode, "keep");
+}

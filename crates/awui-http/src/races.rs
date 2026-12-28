@@ -58,7 +58,21 @@ pub struct Races {
     busy: Mutex<std::collections::HashSet<String>>,
 }
 
-pub enum Lock { Open, Busy }
+/// A project's one race operation, given back when it is dropped (an early return included).
+pub struct Held<'a> { races: &'a Races, root: String }
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut busy) = self.races.busy.lock() { busy.remove(&self.root); }
+    }
+}
+
+/// Why a winner's changes were not written: the status, code and words the route answers with.
+pub struct Refusal { pub status: u16, pub code: &'static str, pub message: String }
+fn refuse(status: u16, code: &'static str, message: impl Into<String>) -> Refusal { Refusal { status, code, message: message.into() } }
+
+/// A patch this may write into a project; a larger one is merged by hand instead.
+const MAX_PATCH_BYTES: usize = 2 * 1024 * 1024;
+
 impl Races {
     pub fn in_memory() -> Self {
         Self { file: None, records: Mutex::new(Vec::new()), busy: Mutex::new(std::collections::HashSet::new()) }
@@ -89,16 +103,12 @@ impl Races {
         self.records.lock().ok()?.iter().find(|record| record.id == id).cloned()
     }
 
-    /// One cleanup per project, so two removals cannot interleave in one checkout.
-    pub fn lock(&self, root: &str) -> Lock {
-        let Ok(mut busy) = self.busy.lock() else { return Lock::Busy };
-        if !busy.insert(root.to_string()) { return Lock::Busy }
-        Lock::Open
+    /// One apply or cleanup per project, so two cannot interleave in one checkout. None while another holds it.
+    pub fn hold(&self, root: &str) -> Option<Held<'_>> {
+        if !self.busy.lock().ok()?.insert(root.to_string()) { return None }
+        Some(Held { races: self, root: root.to_string() })
     }
 
-    pub fn unlock(&self, root: &str) {
-        if let Ok(mut busy) = self.busy.lock() { busy.remove(root); }
-    }
     /// Keep a new comparison: bounded, and the oldest with no winner makes room.
     pub fn create(&self, mut record: RaceRecord) -> RaceRecord {
         record.members.truncate(MAX_RACE_MEMBERS);
@@ -224,6 +234,56 @@ pub async fn file_diff(tree: &str, fork: &str, file: &str) -> Option<Value> {
         return None;
     }
     awui_core::unified_diff::parse_unified(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// The patch a member's tree makes against its fork point, untracked files included: a member need not
+/// commit, and a plain `git diff` would silently leave its new files out. A throwaway index is built for
+/// this one read, so the member's own index and status are untouched. Bytes, not text: a Latin-1 file's
+/// patch decoded and encoded again would be applied corrupted.
+async fn worktree_patch(tools: &awui_core::github::Runner, tree: &std::path::Path, fork: &str) -> Result<Vec<u8>, awui_core::git::Error> {
+    let index = std::env::temp_dir().join(format!("awui-patch-{:032x}.index", rand::random::<u128>()));
+    let steps: [&[&str]; 3] = [
+        &["read-tree", fork],
+        &["add", "--all", "--", "."],
+        &["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", fork],
+    ];
+    let mut answer = Ok(Vec::new());
+    for step in steps {
+        let args: Vec<String> = step.iter().map(|arg| (*arg).to_string()).collect();
+        let options = awui_core::git::Options { index_file: Some(index.clone()), ..read_options() };
+        answer = awui_core::git::run(&tools.git, tree, &args, options).await.map(|output| output.stdout);
+        if answer.is_err() { break }
+    }
+    let _ = tokio::fs::remove_file(&index).await;
+    answer
+}
+
+/// Write the winner's changes into the project's checkout, unstaged and never committed. Only a clean
+/// checkout still at the fork point is written: nothing can conflict there, and nothing of the person's is lost.
+pub async fn apply_member(tools: &awui_core::github::Runner, root: &str, member: &RaceMember) -> Result<(), Refusal> {
+    let root = std::path::Path::new(root);
+    if member.fork.is_empty() {
+        return Err(refuse(409, "no_fork_point", "This member's fork point was not recorded, so its changes cannot be applied"));
+    }
+    if dirty(tools, &root.to_string_lossy()).await {
+        return Err(refuse(409, "dirty_checkout", "This project has uncommitted changes. Commit or stash them, then pick apply again; nothing was changed"));
+    }
+    let head = tools.git(root, &["rev-parse", "--verify", "--end-of-options", "HEAD"], read_options()).await.map_err(|error| refuse(422, "git_failed", error.message))?;
+    if head.trim() != member.fork {
+        return Err(refuse(409, "head_moved", format!("The project's HEAD has moved past the fork point, so nothing was applied. Merge its branch `{}` by hand instead", member.branch)));
+    }
+    let patch = worktree_patch(tools, std::path::Path::new(&member.path), &member.fork).await.map_err(|error| refuse(422, "git_failed", error.message))?;
+    if patch.is_empty() {
+        return Err(refuse(409, "nothing_to_apply", "This member changed nothing against its fork point"));
+    }
+    if patch.len() > MAX_PATCH_BYTES {
+        return Err(refuse(413, "patch_too_large", "This change is too large to apply from here; merge its branch by hand instead"));
+    }
+    for (args, words) in [(vec!["apply".to_string(), "--check".into(), "-".into()], "The patch does not apply"), (vec!["apply".to_string(), "-".into()], "The patch could not be written")] {
+        let options = awui_core::git::Options { input: Some(patch.clone()), ..read_options() };
+        awui_core::git::run(&tools.git, root, &args, options).await.map_err(|error| refuse(409, "apply_failed", format!("{words}: {}", error.message)))?;
+    }
+    Ok(())
 }
 
 /// A status as the panel words it, from the chat's own status string.

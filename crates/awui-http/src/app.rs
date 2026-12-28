@@ -9351,36 +9351,61 @@ async fn compare_agents(State(state): State<AppState>, req: Request) -> Response
     (StatusCode::CREATED, Json(json!({ "raceId": race_id, "results": results }))).into_response()
 }
 
-/// `POST /api/races/{id}/winner { chatId }`: mark the member kept (the project is untouched).
+/// `POST /api/races/{id}/winner { chatId, mode }`: `keep` marks the member and leaves the project untouched; `apply`
+/// also writes its changes into a clean checkout, unstaged.
 async fn race_winner(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+    let trusted = trusted_of(&req);
+    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
         return refusal;
     }
     let body = match object_body(req, 16 * 1024).await {
         Ok(body) => body,
         Err(response) => return response,
     };
-    let Some(chat_id) = body.get("chatId").and_then(Value::as_str) else {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "chatId: is required", None);
+    let Some(chat_id) = body.get("chatId").and_then(Value::as_str).filter(|id| !id.is_empty() && id.chars().count() <= 128) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "chatId: takes 1-128 characters", None);
     };
-    let Some(record) = state.races().get(&id) else {
-        return error_response(StatusCode::NOT_FOUND, "no_race", "No such race", None);
+    let mode = match body.get("mode") {
+        None => "keep",
+        Some(mode) => match mode.as_str() {
+            Some("keep") => "keep",
+            Some("apply") => "apply",
+            _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "mode: is keep or apply", None),
+        },
     };
-    if !record.members.iter().any(|member| member.chat_id == chat_id) {
-        return error_response(StatusCode::NOT_FOUND, "no_member", "That chat is not a member of this race", None);
+    // Only `apply` writes: it puts the winner's changes into the checkout, so it is the
+    // git panel's write class, not a remote device's call.
+    if mode == "apply" && let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
+        return refusal;
     }
-    let mode = if body.get("mode").and_then(Value::as_str) == Some("apply") { "apply" } else { "keep" };
-    // Applying a patch is a separate, explicit action in this port: the winner is marked, the
-    // project's own working tree is not written here.
+    let Some(record) = state.races().get(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "no_race", "No such comparison; it may have been pruned", None);
+    };
+    let workspace = match state.workspaces().get(&record.workspace_id).await {
+        Ok(workspace) => workspace,
+        Err(error) => return workspace_refusal(error),
+    };
+    let Some(member) = record.members.iter().find(|member| member.chat_id == chat_id) else {
+        return error_response(StatusCode::NOT_FOUND, "no_member", "That chat is not in this comparison", None);
+    };
+    if mode == "apply" {
+        let Some(_held) = state.races().hold(&workspace.path) else { return race_busy() };
+        if let Err(refused) = crate::races::apply_member(state.github(), &workspace.path, member).await {
+            return error_response(StatusCode::from_u16(refused.status).unwrap_or(StatusCode::CONFLICT), refused.code, &refused.message, None);
+        }
+    }
+    let instructions = if mode == "apply" {
+        format!("Its changes are in this project's working tree, unstaged. Review them with git diff, then commit what you want; its branch `{}` stays as it was.", member.branch)
+    } else {
+        format!("Keep `{}` as the winner: merge it by hand, or pick apply to copy its changes into a clean checkout.", member.branch)
+    };
     state.races().set_winner(&id, crate::races::RaceWinner { chat_id: chat_id.to_string(), mode: mode.to_string(), at: now_ms() });
-    let record = state.races().get(&id).unwrap();
-    Json(json!({
-        "race": race_view(&state, &record).await,
-        "mode": "keep",
-        "applied": false,
-        "instructions": "The winner is kept in its worktree. Apply it into the project from its checkout when you are ready.",
-    }))
-    .into_response()
+    let record = state.races().get(&id).unwrap_or(record);
+    Json(json!({ "race": race_view(&state, &record).await, "mode": mode, "applied": mode == "apply", "instructions": instructions })).into_response()
+}
+
+fn race_busy() -> Response {
+    error_response(StatusCode::CONFLICT, "busy", "This project is already applying or cleaning up a comparison; try again in a moment", None)
 }
 
 /// `POST /api/races/{id}/cleanup`: remove the losers git agrees to drop; anything with
@@ -9389,6 +9414,10 @@ async fn race_cleanup(State(state): State<AppState>, axum::extract::Path(id): ax
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;
     }
+    // The record first, as the reference does: a comparison that is gone says so whatever was sent.
+    let Some(record) = state.races().get(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "no_race", "No such comparison; it may have been pruned", None);
+    };
     let body = match object_body(req, 16 * 1024).await {
         Ok(body) => body,
         Err(response) => return response,
@@ -9408,22 +9437,12 @@ async fn race_cleanup(State(state): State<AppState>, axum::extract::Path(id): ax
         Some(Value::Array(_)) => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "discard: at most 8 chat ids are allowed", None),
         _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "discard: must be an array", None),
     };
-    let Some(record) = state.races().get(&id) else {
-        return error_response(StatusCode::NOT_FOUND, "no_race", "No such race", None);
-    };
     let winner = record.winner.clone();
     let workspace = match state.workspaces().get(&record.workspace_id).await {
         Ok(workspace) => workspace,
         Err(error) => return workspace_refusal(error),
     };
-    if let crate::races::Lock::Busy = state.races().lock(&workspace.path) {
-        return error_response(StatusCode::CONFLICT, "busy", "This project is already applying or cleaning up a comparison; try again in a moment", None);
-    }
-    struct Unlock<'a>(&'a crate::races::Races, &'a str);
-    impl Drop for Unlock<'_> {
-        fn drop(&mut self) { self.0.unlock(self.1) }
-    }
-    let _unlock = Unlock(state.races(), &workspace.path);
+    let Some(_held) = state.races().hold(&workspace.path) else { return race_busy() };
     let tools = state.github();
     // A missing winner is already forgotten, so the project branch is then the reference.
     let reference = match record.members.iter().find(|member| winner.as_ref().is_some_and(|winner| member.chat_id == winner.chat_id)) {
