@@ -86,8 +86,13 @@ export class DeferredLiveChat implements LiveChat {
     this.ready.catch(() => undefined);
   }
 
+  /**
+   * The harness's own id once it has attached. The constructor's id is the preset a resume was
+   * asked for and names no session yet: before the harness is up this must read null, not hand
+   * out a phantom id for a session the harness has not opened.
+   */
   get nativeId(): string | null {
-    return this.real?.nativeId ?? this.id;
+    return this.real?.nativeId ?? null;
   }
 
   get title(): string | null {
