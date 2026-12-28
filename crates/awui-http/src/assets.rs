@@ -97,7 +97,7 @@ pub fn cache_control_for(url_path: &str) -> &'static str {
 }
 
 /// The content type express's `res.type(ext)` gives a built file. The embedded map
-/// keeps its own types (scripts/build-binary.ts's table), which differ for JSON.
+/// keeps its own types (awui-serve's build.rs), which differ for JSON.
 pub fn content_type_for_path(path: &str) -> &'static str {
     let ext = Path::new(path)
         .extension()

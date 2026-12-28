@@ -77,7 +77,7 @@ fn main() {
     }
 }
 
-/// `"version": "0.0.3"` from package.json, without a JSON dependency at build time.
+/// `"version": "…"` from package.json, without a JSON dependency at build time.
 fn package_version(text: &str) -> Option<String> {
     let at = text.find("\n  \"version\"")?;
     let rest = &text[at + "\"version\"".len()..];
@@ -103,7 +103,7 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-/// The types scripts/build-binary.ts's embedded map uses; an unknown extension is bytes.
+/// The types the embedded map serves its files as; an unknown extension is bytes.
 fn content_type(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
         "html" => "text/html; charset=utf-8",

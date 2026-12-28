@@ -98,9 +98,8 @@ in {
   };
 
   tasks."awui:binary" = {
-    description = "Compile the self-contained awui binary";
-    exec = "bun run scripts/build-binary.ts";
-    after = ["awui:build"];
+    description = "Build and package the native awui-serve and awui-tui";
+    exec = "npm run build:binary";
   };
 
   processes.webui.exec = "npm run dev";
