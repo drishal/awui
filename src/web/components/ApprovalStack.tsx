@@ -26,10 +26,16 @@ function Countdown({ expiresAt }: { expiresAt: number }) {
  * the conversation keeps the real record (the request row).
  */
 export function ApprovalFolded({ folded, onDone }: { folded: FoldedRequest; onDone: () => void }) {
+  // The composer draws again with every piece of a streaming answer and hands over a new `onDone` each time: the
+  // clock runs once from the first drawing, or the line would stay for as long as the answer streams.
+  const done = useRef(onDone);
   useEffect(() => {
-    const t = setTimeout(onDone, 2600);
-    return () => clearTimeout(t);
+    done.current = onDone;
   }, [onDone]);
+  useEffect(() => {
+    const t = setTimeout(() => done.current(), 2600);
+    return () => clearTimeout(t);
+  }, []);
   return (
     <div className={`approval-folded${folded.ok ? "" : " is-no"}`} role="status" data-testid="approval-folded">
       <span className="approval-folded-mark" aria-hidden="true">

@@ -42,6 +42,18 @@ test("an answered request folds into one line naming the answer", async ({ page 
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 15_000 });
 });
 
+test("the answered line leaves on its own clock while the answer is still streaming", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "ask, then a slow answer");
+  await page.getByTestId("approval-card").getByRole("button", { name: "Approve" }).click();
+  const folded = page.getByTestId("approval-folded");
+  await expect(folded).toHaveText("Approved: Allow tool: read");
+  // Every piece of the answer draws the composer again, which once started the line's clock over each time.
+  await expect(folded).toHaveCount(0, { timeout: 4_500 });
+  await expect(page.getByTestId("chat-status")).not.toHaveText("Idle");
+});
+
 test("a denied request folds into a line that says so", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
