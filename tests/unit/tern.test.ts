@@ -471,7 +471,7 @@ describe("the Tern conversation", () => {
     ];
     const chat = { chatId: "c", workspace: { id: "w", path: "/w", name: "w" }, status: "idle", items, capabilities: {}, checkpoints: [] } as unknown as ChatState;
     const noop = () => undefined;
-    const cx: ConversationCx = { chat, harness: null, webUrl: "http://x", now: 0, phase: "", age: () => undefined, supports: () => true, shown: 30, folds: new Map(), picked: null, blob: () => null, on: { fold: noop, pick: noop, showEarlier: noop, retry: noop, edit: noop, fork: noop, undo: noop, copy: noop, copyTurn: noop, timing: noop } };
+    const cx: ConversationCx = { chat, harness: null, webUrl: "http://x", now: 0, phase: "", age: () => undefined, supports: () => true, shown: 30, folds: new Map(), picked: null, blob: () => null, on: { fold: noop, pick: noop, showEarlier: noop, retry: noop, edit: noop, fork: noop, undo: noop, copy: noop, copyTurn: noop, timing: noop, review: noop } };
     const [turn] = conversation(cx);
     const kinds = (n: Node): string[] => [n.kind, ...n.children.flatMap(kinds)];
     expect(kinds(turn as Node)).not.toContain("section");
@@ -491,7 +491,7 @@ describe("the Tern conversation", () => {
     ];
     const chat = { chatId: "c", workspace: { id: "w", path: "/w", name: "w" }, status: "idle", items, capabilities: {}, checkpoints: [] } as unknown as ChatState;
     const noop = () => undefined;
-    const cx: ConversationCx = { chat, harness: null, webUrl: "http://x", now: 0, phase: "", age: () => undefined, supports: () => true, shown: 30, folds: new Map([["u1#0", true]]), picked: null, blob: () => null, on: { fold: noop, pick: noop, showEarlier: noop, retry: noop, edit: noop, fork: noop, undo: noop, copy: noop, copyTurn: noop, timing: noop } };
+    const cx: ConversationCx = { chat, harness: null, webUrl: "http://x", now: 0, phase: "", age: () => undefined, supports: () => true, shown: 30, folds: new Map([["u1#0", true]]), picked: null, blob: () => null, on: { fold: noop, pick: noop, showEarlier: noop, retry: noop, edit: noop, fork: noop, undo: noop, copy: noop, copyTurn: noop, timing: noop, review: noop } };
     const all = (n: Node): Node[] => [n, ...n.children.flatMap(all)];
     const thought = conversation(cx).flatMap((n) => all(n as Node)).find((n) => n.kind === "tool" && n.props.name === "thinking");
     expect(thought?.props).toMatchObject({ title: "Thought", target: "Considering the config first", frame: "inline", collapsed: true });
@@ -520,7 +520,7 @@ describe("the Tern conversation", () => {
     const chatOf = (items: ChatItem[], status: ChatState["status"]) => ({ chatId: "c", workspace: { id: "w", path: "/w", name: "w" }, status, items, pending: [], capabilities: {}, checkpoints: [] }) as unknown as ChatState;
     const cxOf = (chat: ChatState, over: Partial<ConversationCx> = {}): ConversationCx => ({
       chat, harness: null, webUrl: "http://x", now: 0, phase: "", age: () => undefined, supports: () => true, shown: 30, folds: new Map(), picked: null, blob: () => null,
-      on: { fold: noop, pick: noop, showEarlier: noop, retry: noop, edit: noop, fork: noop, undo: noop, copy: noop, copyTurn: noop, timing: noop }, ...over,
+      on: { fold: noop, pick: noop, showEarlier: noop, retry: noop, edit: noop, fork: noop, undo: noop, copy: noop, copyTurn: noop, timing: noop, review: noop }, ...over,
     });
     const buildTurnsOf = (chat: ChatState) => buildTurns(chat.items, chat.status);
     const reply = (id: string, text: string): ChatItem => ({ kind: "assistant", id, text, thinking: "", streaming: false });
@@ -640,7 +640,7 @@ describe("the Tern conversation", () => {
     const chatOf = (items: ChatItem[]) => ({ chatId: "c", workspace: { id: "w", path: "/w", name: "w" }, status: "idle", items, capabilities: {}, checkpoints: [] }) as unknown as ChatState;
     const cxOf = (chat: ChatState): ConversationCx => ({
       chat, harness: null, webUrl: "http://x", now: 0, phase: "", age: () => undefined, supports: () => true, shown: 30, folds: new Map(), picked: null, blob: () => null,
-      on: { fold: noop, pick: noop, showEarlier: noop, retry: noop, edit: noop, fork: noop, undo: noop, copy: noop, copyTurn: noop, timing: noop },
+      on: { fold: noop, pick: noop, showEarlier: noop, retry: noop, edit: noop, fork: noop, undo: noop, copy: noop, copyTurn: noop, timing: noop, review: noop },
     });
     const nodes = (cx: ConversationCx) => conversation(cx).flatMap(all);
 

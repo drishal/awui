@@ -1980,6 +1980,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
               copy,
               copyTurn: (turn) => copy(turnMarkdown(turn, c.workspace.path)),
               timing: (turn) => openTiming(buildTurns(c.items, c.status, c.runStartedAt).findIndex((t) => t.id === turn.id)),
+              review: openReview,
             },
           }),
         );

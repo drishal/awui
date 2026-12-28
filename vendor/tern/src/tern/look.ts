@@ -247,6 +247,7 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.fold-live'] > .sf-section-head { color: var(--t2); }
 [data-role^='awui.fold'] > .sf-section-head .sf-head { flex: 1 1 auto; min-width: 0; }
 [data-role='awui.work-head'] { width: 100%; }
+[data-role='awui.work-head'] .sf-t-strong { font-weight: 550; color: var(--t1); }
 [data-role='awui.kinds'] { gap: 3px; }
 [data-role='awui.kinds'] .sf-icon { padding: 1px; color: var(--t3); background: none; }
 [data-role='awui.kinds'] .sf-icon svg { width: 13px; height: 13px; }
@@ -292,6 +293,9 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 /* The row's line is a flex row ending in a spacer: the facts go after it, to the right edge, as the web UI's. */
 [data-role='awui.calls'] .sf-tool.inline .sf-tool-sp { order: 1; }
 [data-role='awui.calls'] .sf-tool.inline .sf-tool-meta { order: 2; font-family: var(--sans); color: var(--t3); }
+/* A call's +/− in the colours every other count here has, not the terminal theme's neon pair. */
+[data-role='awui.calls'] .sf-tool-meta .add { color: var(--sf-c-ins); }
+[data-role='awui.calls'] .sf-tool-meta .del { color: var(--sf-c-del); }
 [data-role='awui.calls'] .sf-tool.st-done .sf-tool-st { color: var(--ok); }
 /* A row's body is inset from the card's edge, as the web UI insets a diff or an output block, so neither
    touches the frame. */
@@ -324,11 +328,17 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 /* A turn ends a little further from the next prompt than its own parts sit from each other, so two turns do not read as one stream. */
 [data-role^='awui.turn'] + [data-role^='awui.turn'] { margin-top: 14px; }
 [data-role^='awui.turn']:hover [data-role='awui.answer-acts-past'], [data-role='awui.answer-acts-past']:focus-within { opacity: 1; }
-[data-role='awui.changed'] { font-size: 0.88em; color: var(--t3); }
-/* The changed line is already the smaller size: its +/− keeps it, as the same figures in a fold head read, not shrunk twice. */
-[data-role='awui.changed'] [data-role='awui.work-stat'] { font-size: 1em; padding-left: 6px; }
-[data-role='awui.changed'] .sf-icon { color: var(--t3); }
-[data-role='awui.changed'] .sf-t-path { font-family: var(--mono, monospace); font-size: 1em; color: var(--t2); }
+/* The turn's changed files: the web's .changed-card, in the fold card's own frame and 12 px inset. */
+[data-role='awui.changed'] { border: 1px solid ${tint(10)}; border-radius: 12px; background: ${tint(2)}; padding: 0 0 6px; }
+[data-role='awui.changed-head'] { min-height: 36px; padding: 4px 8px 4px 12px; font-size: 0.93em; }
+[data-role='awui.changed-row'] { min-height: 28px; padding: 0 12px; font-size: 0.88em; }
+[data-role^='awui.changed'] .sf-icon { color: var(--t3); }
+[data-role='awui.changed-row'] .sf-t-path, [data-role='awui.changed-row'] .sf-t-muted { font-family: var(--mono, monospace); }
+[data-role='awui.changed-row'] .sf-t-path { color: var(--t1); }
+/* Tern paints a link's words in its link blue; here the folder is context, as the web's .changed-dir. */
+[data-role='awui.changed-row'] .sf-t-muted.sf-link { color: var(--t3); }
+[data-role='awui.changed-head'] .sf-button { font-size: 0.93em; }
+[data-role^='awui.changed-'] [data-role='awui.work-stat'] { font-size: 0.93em; padding-right: 0; }
 [data-role='awui.working'] { color: var(--t2); }
 /* While it waits on the person the line is still: the first ink and no spinner or clock, so it is found mid-pane. */
 [data-role='awui.waiting'] { color: var(--t1); font-weight: 500; }
@@ -380,7 +390,8 @@ export function stylesheet(width: ChatWidth | null, sidebar: "open" | "rail" | n
 [data-role='awui.git'].sf-act:hover { background: ${tint(9)}; }
 [data-role^='awui.composer'] { gap: 6px; padding: 9px 10px 8px; border-radius: 16px; background: ${cardTint(7)}; border: 1px solid ${tint(10)}; }
 [data-role='awui.composer-busy'] { border-color: ${tint(40, HARNESS)}; }
-[data-role^='awui.composer'] .sf-editor { background: transparent; box-shadow: none; border: 0; outline: 0; padding-left: 4px; }
+/* Tern sizes the scroller by the line height, and its tight one is a pixel under the reading font's own: an empty field "scrolled" and drew a thumb. */
+[data-role^='awui.composer'] .sf-editor { --sf-lh: 20px; line-height: 20px; background: transparent; box-shadow: none; border: 0; outline: 0; padding-left: 4px; }
 [data-role='awui.chips'] { align-items: center; gap: 6px; }
 .chip { border-radius: 8px; padding: 2px 10px; font-size: 0.86em; color: var(--t2); background: ${tint(8)}; }
 .chip:hover { background: ${tint(13)}; color: var(--t1); }

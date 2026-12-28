@@ -1208,6 +1208,20 @@ const settled = (c: Client) => c.until(() => (c.app.chat()?.status === "idle" &&
     expect(tern.errors).toEqual([]);
   }, 30_000);
 
+  it("lists a turn's changed files on a card, each with its own lines, and opens Review from it", async () => {
+    client = await start();
+    const { tern, app, until } = client;
+    tern.type("showcase please\r");
+    await until(() => app.chat()?.status === "idle" && [...tern.nodes.keys()].some((id) => id.endsWith(".changed.head.review")), "the card");
+    const head = [...tern.nodes.keys()].find((id) => id.endsWith(".changed.head")) as string;
+    const card = head.slice(0, -".head".length);
+    expect(tern.text(head)).toMatch(/Edited 2 files.*\+7.*−2/s);
+    expect(tern.text(card)).toMatch(/src\/.*server\.ts.*\+3.*−2.*notes\/.*todo\.md.*\+4/s);
+    tern.event({ ev: "action", id: `${head}.review`, act: "click" });
+    await until(() => tern.text("layer").includes("Review changes"), "the review screen");
+    expect(tern.errors).toEqual([]);
+  });
+
   it("reviews from the C-x d screen: a comment on a line, its resolve, and the send", async () => {
     client = await start();
     const { tern, app, until } = client;

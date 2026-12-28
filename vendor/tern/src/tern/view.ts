@@ -77,6 +77,8 @@ export interface ConversationCx {
     copyTurn: (turn: Turn) => void;
     /** The turn's time as the waterfall overlay. */
     timing: (turn: Turn) => void;
+    /** The Review screen, from a turn's changed files. */
+    review: () => void;
   };
 }
 
@@ -344,7 +346,7 @@ export function toolNode(item: ToolItem, workspace: string, age: ConversationCx[
   // What follows the target joins it when it is a continuation (": triage ticket"), else is a fact beside it ("in src").
   const subject = item.category === "command" && !item.subagents && row.detail?.startsWith("$ ") ? commandLine(row.detail.slice(2), Infinity) : sentence.target;
   const target = sentence.rest?.startsWith(":") ? `${subject}${sentence.rest}` : subject;
-  const targetKind = item.category === "command" ? "command" : item.category === "search" ? "pattern" : item.category === "web" ? "query" : item.paths.length > 0 ? "path" : "text";
+  const targetKind = item.category === "command" ? "command" : item.category === "search" ? "pattern" : item.category === "web" && !/fetch/i.test(sentence.verb) ? "query" : item.paths.length > 0 ? "path" : "text";
   // The web UI's row: the diff count at the end, else the facts its output holds ("412 lines", "12 passed").
   const exit = /^exit (\d+)$/.exec(sentence.facts.find((f) => f.startsWith("exit ")) ?? "");
   const meta: string[] = [];
@@ -527,11 +529,13 @@ export function foldTitle(segment: WorkSegment): string {
 
 /**
  * The fold line with what the web UI's header adds to it: the turn's +/− on the first stretch, unless the
- * "Changed N files" row under the answer says it already. A failed call is not tallied here: the row keeps its
+ * "Edited N files" card under the answer says it already. A failed call is not tallied here: the row keeps its
  * own small mark, and C-x f (Show failed calls) jumps to it when the user asks.
  */
 export function foldHeadSpans(turn: Turn, segment: WorkSegment, place: "first" | "middle" | "last" | "only", waiting = false): Span[] {
-  const spans: Span[] = [span(foldHead(turn, segment, place, waiting), "muted")];
+  // The web's header: how it went carries the line, what it used is context.
+  const [label = "", ...used] = foldHead(turn, segment, place, waiting).split(" · ");
+  const spans: Span[] = label.startsWith("Used ") ? [span(label, "muted")] : [span(label, "strong"), ...used.map((u) => span(` · ${u}`, "muted"))];
   const changedRow = !turn.live && (turn.changedFiles?.length ?? 0) > 0;
   const stat = (place === "first" || place === "only") && !changedRow ? turn.changeStat : null;
   if (stat) {
@@ -807,38 +811,52 @@ function turnNode(turn: Turn, cx: ConversationCx, latest = true): Node {
       ),
     );
   }
-  if (!turn.live && turn.changedFiles.length > 0) {
-    const ws = cx.chat.workspace.path;
-    // The web UI's row: a pen, the count, the paths in mono, and the turn's +/− at the right, with its file count only
-    // when that differs from the row's own ("Changed 1 file · … · 1 file" said it twice).
-    const files: (string | Span)[] = [span(`Changed ${plural(turn.changedFiles.length, "file")} · `, "muted")];
-    turn.changedFiles.slice(0, 3).forEach((f, i) => {
-      if (i > 0) files.push(span(",\u00a0", "path")); // set in the paths' own mono so the space is as wide as theirs; a plain space after the comma is trimmed from a span's edge, running the paths together
-      files.push(span(shortPath(f, ws), "path", { href: fileUrl(f, ws) }));
-    });
-    if (turn.changedFiles.length > 3) files.push(span(` +${turn.changedFiles.length - 3}`, "dim"));
-    const stat = turn.changeStat;
-    parts.push(
-      ui.row(
-        { key: "changed", role: "awui.changed", align: "center", gap: "sm" },
-        ui.icon({ key: "i", name: "pen" }),
-        // The +/− follows the files it counts, not 600 px away at the column's edge.
-        ui.text({ key: "t", truncate: "end" }, files),
-        stat
-          ? ui.text(
-              { key: "s", role: "awui.work-stat" },
-              // The web's DiffBadge hides a side that is zero ("+4" for a new file, not "+4 −0").
-              stat.added ? span(`+${stat.added}`, "ins") : "",
-              stat.added && stat.removed ? " " : "",
-              stat.removed ? span(`−${stat.removed}`, "del") : "",
-              stat.files !== turn.changedFiles.length ? span(` · ${plural(stat.files, "file")}`, "muted") : "",
-            )
-          : null,
-      ),
-    );
-  }
+  if (!turn.live && turn.changedFiles.length > 0) parts.push(changedCard(turn, cx));
   for (const n of turn.after) parts.push(ui.text({ key: n.id, role: "awui.after" }, span(n.text, n.level === "error" ? "error" : "muted")));
   return ui.col({ key: turn.id, role: cx.arrived?.(turn.id) ? "awui.turn-new" : "awui.turn", gap: "md" }, parts);
+}
+
+/** "+42 −7"; a side that is zero is left out, as the web's DiffBadge does. */
+function counts(added: number, removed: number): (string | Span)[] {
+  return [...(added ? [span(`+${added}`, "ins")] : []), ...(added && removed ? [" "] : []), ...(removed ? [span(`−${removed}`, "del")] : [])];
+}
+
+/**
+ * The files a turn changed, as the web's card under its answer: how many and how much on the head with the way
+ * into Review, then a row per file with its own lines. Past four, the rest wait behind one more click.
+ */
+function changedCard(turn: Turn, cx: ConversationCx): Node {
+  const ws = cx.chat.workspace.path;
+  const files = turn.changedFiles;
+  const key = `changed-${turn.id}`;
+  const open = cx.folds.get(key) ?? false;
+  const stat = turn.changeStat;
+  return ui.col(
+    { key: "changed", role: "awui.changed", gap: "none" },
+    ui.row(
+      { key: "head", role: "awui.changed-head", align: "center", gap: "sm" },
+      ui.icon({ key: "i", name: "pen" }),
+      ui.text({ key: "t" }, span(`Edited ${plural(files.length, "file")}`, "strong")),
+      stat ? ui.text({ key: "s", role: "awui.work-stat", grow: 1 }, counts(stat.added, stat.removed)) : ui.text({ key: "s", grow: 1 }, ""),
+      ui.button({ key: "review", variant: "default", size: "sm", text: "Review", title: "Review the chat's changes (C-x d)", onClick: cx.on.review }),
+    ),
+    (open ? files : files.slice(0, 4)).map((f) => {
+      const rel = shortPath(f, ws);
+      const cut = rel.lastIndexOf("/") + 1;
+      const href = fileUrl(f, ws);
+      const own = turn.changedLines[f];
+      return ui.row(
+        { key: `f-${f}`, role: "awui.changed-row", align: "center", gap: "sm" },
+        ui.icon({ key: "i", name: "file" }),
+        // The file's own name carries the row; its folder is context, so it goes quieter.
+        ui.text({ key: "p", grow: 1, truncate: "middle" }, ...(cut > 0 ? [span(rel.slice(0, cut), "muted", { href })] : []), span(rel.slice(cut), "path", { href })),
+        own ? ui.text({ key: "s", role: "awui.work-stat" }, counts(own.added, own.removed)) : null,
+      );
+    }),
+    files.length > 4
+      ? ui.row({ key: "more", role: "awui.changed-row" }, ui.button({ key: "b", variant: "quiet", size: "sm", text: open ? "Show fewer" : `+${files.length - 4} more`, onClick: () => cx.on.fold(key, !open) }))
+      : null,
+  );
 }
 
 /** The chat's header: title, harness, state, project. */
