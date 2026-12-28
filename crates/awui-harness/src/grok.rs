@@ -399,7 +399,6 @@ impl GrokState {
         self.ready_done.store(true, Ordering::SeqCst);
         if let Some(signal) = self.ready_signal.lock().unwrap().take() { let _ = signal.send(failure.is_none()); }
         self.ready.notify_waiters();
-        if self.turn_open.load(Ordering::SeqCst) { self.complete_turn(); }
     }
     async fn wait_ready(&self) -> bool {
         let end = tokio::time::Instant::now() + READY;

@@ -365,7 +365,6 @@ impl DshState {
         self.ready_done.store(true, Ordering::SeqCst);
         if let Some(signal) = self.ready_signal.lock().unwrap().take() { let _ = signal.send(failure.is_none()); }
         self.ready.notify_waiters();
-        if self.turn_open.swap(false, Ordering::SeqCst) { self.send(HarnessEvent::AssistantEnd { text: String::new(), thinking: String::new(), error: None, usage: None }); self.send(HarnessEvent::Settled); }
     }
     async fn wait_ready(&self) -> bool {
         let end = tokio::time::Instant::now() + READY;
@@ -808,7 +807,6 @@ async fn drive(adapter: DshAdapter, state: Arc<DshState>, mut connection: Arc<Co
         state.send(HarnessEvent::AssistantEnd { text:String::new(), thinking:String::new(), error:None, usage:None });
         if resume.is_some() { state.send(HarnessEvent::Ready); }
         if let Some(models) = state.config.lock().unwrap().get("models").and_then(Value::as_array).cloned() { *adapter.model_cache.lock().unwrap() = models; }
-        state.ready_now(None);
         break;
     }
     let client = state.client();
@@ -824,6 +822,9 @@ async fn drive(adapter: DshAdapter, state: Arc<DshState>, mut connection: Arc<Co
         In::Request { id, method, .. } => folding.client().refuse(&id,&method),
         _ => {}
     });
+    // Prompts wait for this, so the sink is in place first: an answer that came before it settled its turn ahead of the
+    // turn's own words, which were still queued for the loop below.
+    state.ready_now(None);
     loop {
         let deadline = state.commit_at.lock().unwrap().as_ref().map(|at| tokio::time::Instant::from_std(*at));
         let commit = async { if let Some(deadline) = deadline { tokio::time::sleep_until(deadline).await } else { std::future::pending::<()>().await } };
