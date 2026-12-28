@@ -7,7 +7,7 @@
 .page-dialog { max-width: min(960px, calc(100vw - 32px)); width: min(960px, calc(100vw - 32px)); }
 .page-owner-line { margin: 0 0 12px; color: var(--muted-text); font-size: 12px; }
 .page-version-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; color: var(--muted-text); font-size: 12px; }
-.page-version-frame { width: 100%; min-width: 0; }
+.page-version-frame { min-width: 0; }
 .page-guest-url { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; color: var(--muted-text); font-size: 11.5px; }
 .page-guest-url input { width: 100%; min-width: 0; padding: 8px 10px; color: var(--text); font: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-control); }
 .page-guest-links { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--muted-text); }

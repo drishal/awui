@@ -93,6 +93,8 @@ test("pin a rendered page, version it, and open only that page as a guest", asyn
   };
   const heightBefore = await settledHeight();
   const inner = await (await frame.elementHandle())?.contentFrame();
+  // The page is given the whole height the agent asked for: the frame's border is outside it, not taken from it.
+  expect(await inner?.evaluate(() => window.innerHeight)).toBe(160);
   await inner?.evaluate(() => window.parent.postMessage({ method: "awui-html-render/height", height: 900 }, "*"));
   await page.waitForTimeout(300);
   // The forged height is ignored: the frame keeps the height it settled at, never 900.
@@ -132,6 +134,8 @@ test("pin a rendered page, version it, and open only that page as a guest", asyn
   await guest.goto(url);
   await expect(guest.getByRole("heading", { name: "Fake report", exact: true })).toBeVisible();
   await expect(guest.getByText("Read-only page", { exact: false })).toBeVisible();
+  // Its frame fills the view and stays inside it, border included.
+  await expect.poll(() => guest.locator(".page-version-frame").evaluate((el) => el.getBoundingClientRect().width - (el.parentElement as HTMLElement).clientWidth)).toBe(0);
   await expect(guest.locator(".page-version-frame iframe")).toHaveAttribute("src", /\/api\/page-guest\/document\/[0-9a-f]{32}/);
   await expect(guest.getByRole("button", { name: "Unpin page" })).toHaveCount(0);
   await expect(guest.getByRole("textbox")).toHaveCount(0);

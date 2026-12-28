@@ -358,6 +358,9 @@
   margin: 8px 0;
 }
 .html-render {
+  /* The height set on it is the page's own: with the border inside it the page was two pixels short, so it scrolled, and each
+     height it reported back took the frame two pixels further down. */
+  box-sizing: content-box;
   position: relative;
   border: 1px solid var(--border);
   border-radius: 12px;
