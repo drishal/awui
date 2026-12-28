@@ -323,9 +323,12 @@ test("a composer menu drifts back toward its chip as it closes, and the next one
   await card.getByRole("button", { name: /^Permissions/ }).click();
   const frames = await arriving;
   expect(frames.length).toBeGreaterThan(2);
-  const final = frames[frames.length - 1]!;
-  expect(Math.abs(frames[0]!.left - final.left)).toBeGreaterThan(20);
-  expect(Math.abs(final.left - frames[frames.length - 2]!.left)).toBeLessThanOrEqual(1);
+  // Its own place is where it stands once nothing moves it, however long the machine takes to get there.
+  const menu = page.locator(".permission-menu:not(.is-leaving)");
+  await expect.poll(() => menu.evaluate((el) => el.getAnimations().length)).toBe(0);
+  const [at, chip] = [(await menu.boundingBox())!, (await card.getByRole("button", { name: /^Permissions/ }).boundingBox())!];
+  expect(Math.abs(frames[0]!.left - at.x)).toBeGreaterThan(20);
+  expect(Math.abs(at.x - (chip.x - 4))).toBeLessThanOrEqual(1.5);
   await expect(page.locator(".model-pop")).toHaveCount(0);
 });
 
