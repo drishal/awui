@@ -438,7 +438,7 @@ of an agent is one level deeper than its parent; a grandchild is depth 2 and may
 delegate again, because depth is what multiplies cost.
 
 `delegate_task` also takes a harness, a saved bot `profile` (its harness, model, and
-permission mode), `model`, `thinkingLevel`, `permissionMode`, `role` (a label), `title`, a
+permission mode), `model`, `thinkingLevel`, `permissionMode`, `role` (a label; once `orchestration.roles` in config.yml names roles, one of their ids), `title`, a
 `workspaceId` (an *open* project by id, never a path), `notify` (`wake` by default: the parent
 is woken with the result), `clientRequestId` (a repeat returns the same task instead of
 spawning a second child), and `writeScope` (see below).

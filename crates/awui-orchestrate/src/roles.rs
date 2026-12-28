@@ -199,7 +199,8 @@ fn resolve_or_direct(
     supports_read_only: &dyn Fn(&HarnessId) -> bool,
 ) -> Result<LaunchSpec, RoleError> {
     if request.brief.trim().is_empty() { return Err(RoleError::new(request.role.as_ref().map_or("direct", RoleId::as_str), "brief must not be empty")); }
-    let role = request.role.as_ref().map(|id| {
+    // Without named roles in the config, `role` is what the tool says it is: a label for the task list ("review").
+    let role = request.role.as_ref().filter(|_| !roles.is_empty()).map(|id| {
         roles.iter().find(|role| role.id == *id).ok_or_else(|| RoleError::new(id.as_str(), format!("unknown role. Valid role ids: {}", roles.iter().map(|role| role.id.to_string()).collect::<Vec<_>>().join(", "))))
     }).transpose()?;
     let selected = role.is_some();
@@ -377,6 +378,19 @@ mod tests {
         let error = registry.resolve(rejected, &models, &caller, |_| true).expect_err("explicit unknown model");
         assert!(error.to_string().contains("Valid ids for pi: acme/good"), "{error}");
         request_none_override_is_left_out_of_execution();
+    }
+
+    #[test]
+    fn a_role_is_only_a_label_until_the_config_names_roles() {
+        let outer = OrchestrationLimits::default();
+        let labelled = || LaunchRequest { role: Some(RoleId::parse("review").expect("label")), harness: Some(HarnessId::parse("pi").expect("pi")), brief: "Review only.".into(), ..LaunchRequest::role("", &fixture()) };
+        let registry = RoleRegistry::new(&[], &outer).expect("empty registry");
+        let spec = registry.resolve(labelled(), &catalogue(), &caller(), |_| true).expect("a label needs no config");
+        assert_eq!((spec.brief.as_str(), spec.access, spec.model.as_deref()), ("Review only.", Access::Write, Some("acme/good")));
+        let roles = [DelegationRole { model: Some("acme/good".into()), ..fixture() }];
+        let registry = RoleRegistry::new(&roles, &outer).expect("one role");
+        let error = registry.resolve(labelled(), &catalogue(), &caller(), |_| true).expect_err("a name nobody configured");
+        assert!(error.to_string().contains("Valid role ids: explorer"), "{error}");
     }
 
     fn request_none_override_is_left_out_of_execution() {
