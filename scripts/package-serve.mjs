@@ -10,8 +10,13 @@
 // dist/web in at build time), so a packaged binary serves the UI with no folder
 // beside it — that is asserted by the verification step below, not assumed.
 //
-// Usage: node scripts/package-serve.mjs [--target <triple>] [--out <dir>]
+// Usage: node scripts/package-serve.mjs [--portable] [--target <triple>] [--out <dir>]
 //        [--appimage] [--deb] [--skip-verify] [--appimage-extract-and-run]
+//   --portable      Linux: build the release that runs on other computers (glibc
+//                   2.28 and later) with cargo-zigbuild, and refuse to write one
+//                   that would not (scripts/linux-compat.mjs). `npm run
+//                   build:release` is this. Without it the package is built with
+//                   this computer's own libraries, and says what it needs.
 //   AWUI_SERVE_BIN  the binary to package (default target/release/awui-serve)
 //   AWUI_TUI_BIN    a prebuilt awui-tui to stage beside it (default: built here
 //                   into the same target when cargo is available; a package
@@ -28,6 +33,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, w
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { GLIBC_FLOOR, compareVersions, inspectBinary, portableEnv, portableProblem } from "./linux-compat.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const args = process.argv.slice(2);
@@ -40,60 +46,11 @@ const windows = process.platform === "win32";
 const exe = windows ? ".exe" : "";
 const serverName = `awui-serve${exe}`;
 const targetDir = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target");
-const binary = flag("--binary", process.env.AWUI_SERVE_BIN ?? path.join(targetDir, "release", serverName));
-const outDir = path.resolve(flag("--out", path.join(root, "dist", "packages")));
-const wantAppImage = has("--appimage");
-const wantDeb = has("--deb");
-const skipVerify = has("--skip-verify");
-const extractAndRun = has("--appimage-extract-and-run");
-// The TUI sidecar: an explicit path wins, else the one this script builds into the
-// same cargo target (never a second CARGO_TARGET_DIR — one target, one pair of
-// binaries, so the staged client is the one compiled from this tree's sources).
-const explicitTui = flag("--tui-bin", process.env.AWUI_TUI_BIN ?? null);
-const tuiName = `awui-tui${exe}`;
-const tuiDefault = path.join(path.dirname(binary), tuiName);
-const tuiBinary = explicitTui ?? (existsSync(tuiDefault) ? tuiDefault : null);
-
-/** Build one package artifact with cargo, when cargo is on PATH here. */
-function hasCargo() {
-  try {
-    execFileSync("cargo", ["--version"], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// The embed flow: build the client into the same target, then rebuild the server
-// with AWUI_TUI_BINARY naming it, so the compiled one-binary carries its own
-// client and a bare install materializes it on first `awui tui`. A packaging run
-// is an explicit request, so this is on here by default; `--no-embed-tui` skips
-// it, and a plain server build (no env) never compiles the client.
-const embedTui = !has("--no-embed-tui") && !process.env.AWUI_SERVE_BIN;
-if (!existsSync(binary) && !embedTui) {
-  console.error(`no binary at ${binary}\nBuild one first: devenv shell -- cargo build --release -p awui-serve`);
+const portable = has("--portable");
+if (portable && process.platform !== "linux") {
+  console.error("--portable is for Linux: a macOS or Windows build already runs on other computers");
   process.exit(1);
 }
-
-/** The version the binary reports, so a package name matches what it answers with. */
-const version = (() => {
-  try {
-    // The workspace version (Cargo.toml [workspace.package]), not package.json's:
-    // this is the Rust server's package and its Cargo.lock says the same.
-    const workspace = readFileSync(path.join(root, "Cargo.toml"), "utf8");
-    const at = workspace.indexOf("[workspace.package]");
-    const m = workspace.slice(at).match(/^version\s*=\s*"([^"]+)"/m);
-    if (m) return m[1];
-  } catch {
-    /* fall through to package.json */
-  }
-  try {
-    const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
-    return String(pkg.version ?? "0.0.0");
-  } catch {
-    return "0.0.0";
-  }
-})();
 
 /** The triple this binary was built for, so two packages never share a name. */
 const triple = flag("--target", (() => {
@@ -114,6 +71,45 @@ const triple = flag("--target", (() => {
   return `${arch}-${os}`;
 })());
 
+// cargo-zigbuild builds for a named target, so its binaries land in that target's own folder.
+const binary = flag("--binary", process.env.AWUI_SERVE_BIN ?? path.join(targetDir, ...(portable ? [triple] : []), "release", serverName));
+const outDir = path.resolve(flag("--out", path.join(root, "dist", "packages")));
+const wantAppImage = has("--appimage");
+const wantDeb = has("--deb");
+const skipVerify = has("--skip-verify");
+const extractAndRun = has("--appimage-extract-and-run");
+// The TUI sidecar: an explicit path wins, else the one this script builds into the
+// same cargo target (never a second CARGO_TARGET_DIR — one target, one pair of
+// binaries, so the staged client is the one compiled from this tree's sources).
+const explicitTui = flag("--tui-bin", process.env.AWUI_TUI_BIN ?? null);
+const tuiName = `awui-tui${exe}`;
+const tuiDefault = path.join(path.dirname(binary), tuiName);
+const tuiBinary = explicitTui ?? (existsSync(tuiDefault) ? tuiDefault : null);
+
+/** Whether a program (cargo, or a cargo subcommand's own binary) is installed here. */
+function hasTool(name) {
+  try {
+    execFileSync(name, ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The embed flow: build the client into the same target, then rebuild the server
+// with AWUI_TUI_BINARY naming it, so the compiled one-binary carries its own
+// client and a bare install materializes it on first `awui tui`. A packaging run
+// is an explicit request, so this is on here by default; `--no-embed-tui` skips
+// it, and a plain server build (no env) never compiles the client.
+const embedTui = !has("--no-embed-tui") && !process.env.AWUI_SERVE_BIN;
+if (!existsSync(binary) && !embedTui) {
+  console.error(`no binary at ${binary}\nBuild one first: devenv shell -- cargo build --release -p awui-serve`);
+  process.exit(1);
+}
+
+/** The version the binary reports (crates/awui-serve/build.rs reads the same file), so a package is named by what it answers with. */
+const version = String(JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version);
+
 const debArch = (() => {
   const arch = triple.split("-")[0];
   if (arch === "x86_64") return "amd64";
@@ -124,44 +120,56 @@ const debArch = (() => {
 console.log(`packaging ${binary} for ${triple}`);
 
 /**
- * Build the pair in one cargo invocation: awui-serve and awui-tui together, so the
- * server's build.rs bakes the web bundle and, when the embed flow is on, the client's
- * bytes (AWUI_TUI_BINARY names the sidecar the same compile will produce; both binaries
- * land in this tree's target). A caller-staged binary (--binary/AWUI_SERVE_BIN) still
- * gets the pair built around it, and --no-embed-tui stages the sidecar unembedded.
+ * Build the pair, the client first: the server's build bakes the finished client's bytes in (AWUI_TUI_EMBED reaches
+ * awui-cli's build.rs), so on a cold target one command for both would embed nothing. Both commands select both
+ * packages, so cargo picks the same dependency features each time and compiles nothing twice.
+ * A caller-staged binary (AWUI_SERVE_BIN) is packaged as it is, and --no-embed-tui stages the sidecar unembedded.
  * Throws when the pair cannot be built: a package with half a pair is not a package.
  */
 function buildPair() {
   if (!embedTui) return { server: binary, tui: tuiBinary };
-  if (!hasCargo()) {
-    throw new Error(`no cargo here; a package needs the pair\nBuild one first: devenv shell -- node scripts/package-serve.mjs ${args.join(" ")}`);
+  if (!hasTool("cargo")) {
+    throw new Error(`no cargo here; a package needs the pair\nInstall Rust (docs/install.md), or run this inside \`devenv shell\``);
   }
-  // The sidecar is named by its own target path, so the one compile that produces it
-  // also bakes its bytes in: AWUI_TUI_EMBED reaches awui-cli's build.rs (the launcher's
-  // bytes) and AWUI_TUI_BINARY this crate's. The profile follows the --binary location
-  // (a debug test-server build stays in target/debug), because the pair must land
-  // exactly where binary and tuiDefault point or the staging below reads stale files.
-  // On a cold target the two binaries compile in parallel and the sidecar may not
-  // exist yet when awui-cli's build.rs runs: the embed then comes out empty and the
-  // package still works off the staged sidecar (rerun packaging to bake it).
-  const profile = path.basename(path.dirname(binary)) === "debug" ? "debug" : "release";
-  const env = { ...process.env, AWUI_TUI_EMBED: tuiDefault, AWUI_TUI_BINARY: tuiDefault };
-  console.log(`  cargo build -p awui-serve -p awui-tui --${profile} (one invocation, same target)`);
-  try {
-    execFileSync("cargo", ["build", "-p", "awui-serve", "-p", "awui-tui", "--profile", profile], { cwd: root, stdio: "inherit", env });
-  } catch (error) {
-    throw new Error(`the pair build failed (${error.message?.split("\n")[0] ?? error})`);
+  if (portable && !hasTool("cargo-zigbuild")) {
+    throw new Error("--portable needs cargo-zigbuild: it is in this repo's devenv shell and in Arch's packages; elsewhere, `cargo install --locked cargo-zigbuild`");
   }
-  const serverPath = existsSync(binary) ? binary : null;
-  const tuiPath = existsSync(tuiDefault) ? tuiDefault : null;
-  if (!serverPath || !tuiPath) {
-    throw new Error(`the pair build wrote ${!serverPath ? "no server" : ""}${!serverPath && !tuiPath ? " and " : ""}${!tuiPath ? "no sidecar" : ""} for this target`);
+  // The profile follows the --binary location (a debug test-server build stays in target/debug), because the pair must
+  // land exactly where binary and tuiDefault point or the staging below reads stale files.
+  const profile = path.basename(path.dirname(binary)) === "debug" ? "dev" : "release";
+  const build = [portable ? "zigbuild" : "build", "-p", "awui-serve", "-p", "awui-tui", "--profile", profile, ...(portable ? ["--target", `${triple}.${GLIBC_FLOOR}`] : [])];
+  const env = { ...(portable ? portableEnv(targetDir, triple) : process.env), AWUI_TUI_EMBED: tuiDefault, AWUI_TUI_BINARY: tuiDefault };
+  for (const only of [["--bin", "awui-tui"], ["--bin", "awui-serve"]]) {
+    console.log(`  cargo ${[...build, ...only].join(" ")}`);
+    try {
+      execFileSync("cargo", [...build, ...only], { cwd: root, stdio: "inherit", env });
+    } catch (error) {
+      throw new Error(`the pair build failed (${error.message?.split("\n")[0] ?? error})`);
+    }
   }
-  return { server: serverPath, tui: tuiPath };
+  const missing = [binary, tuiDefault].filter((file) => !existsSync(file));
+  if (missing.length > 0) throw new Error(`the pair build wrote no ${missing.join(" and no ")}`);
+  // Said only when true: a slice from the client's middle is in the server.
+  const client = readFileSync(tuiDefault);
+  const middle = Math.floor(client.length / 2);
+  if (!readFileSync(binary).includes(client.subarray(middle, middle + 4096))) throw new Error("the server was built without the terminal client inside it");
+  return { server: binary, tui: tuiDefault };
 }
 
 const { server: stagedBinary, tui: packagedTui } = buildPair();
 const tuiSource = packagedTui;
+
+// What this package needs from the computer it runs on, read from the binaries themselves.
+const facts = process.platform === "linux" ? [stagedBinary, ...(tuiSource ? [tuiSource] : [])].map(inspectBinary) : [];
+if (portable) {
+  const problem = facts.map(portableProblem).find(Boolean);
+  if (problem) throw new Error(`not a portable build: ${problem}`);
+}
+const nixOnly = facts.some((fact) => fact?.nixOnly);
+const glibc = facts.map((fact) => fact?.glibc).filter(Boolean).sort(compareVersions).at(-1) ?? null;
+const needs = nixOnly
+  ? "Runs only on this computer: it was linked against its /nix/store. Build a package for others with `npm run build:release`."
+  : glibc ? `Needs a Linux with glibc ${glibc} or later (\`ldd --version\` shows yours).` : "";
 
 const staging = path.join(tmpdir(), `awui-serve-package-${process.pid}`);
 rmSync(staging, { recursive: true, force: true });
@@ -203,7 +211,7 @@ The web bundle is inside the binary; there is no folder to keep beside it. State
 check this machine, or open the URL it prints — the first run serves loopback without a
 sign-in and refuses remote peers until a password is set.
 ${stagedTui ? `\nThe terminal client \`${tuiName}\` sits beside this binary (and is also inside it); \`${run} tui\` or \`${run} install tui\` puts \`atui\` on your PATH.\n` : ""}
-Built for ${triple}; stripped size ${mebibytes} MiB.
+Built for ${triple}; stripped size ${mebibytes} MiB.${needs ? ` ${needs}` : ""}
 `,
 );
 
@@ -372,7 +380,8 @@ if (!debTool && wantDeb) {
   process.exit(1);
 }
 
-const name = `awui-serve-${version}-${triple}`;
+// A Nix-linked package says so in its name: on any other computer it fails with an error that names no cause.
+const name = `awui-serve-${version}-${triple}${nixOnly ? "-nix-only" : ""}`;
 const archive = path.join(outDir, `${name}${windows ? ".zip" : ".tar.gz"}`);
 mkdirSync(outDir, { recursive: true });
 rmSync(archive, { force: true });
@@ -398,8 +407,9 @@ StartupNotify=false
 `;
 }
 
+// Neither is of any use on the one computer a Nix-linked binary runs on, so they are built from it only when asked for.
 let appImagePath = null;
-if (appImageTool) {
+if (appImageTool && (wantAppImage || !nixOnly)) {
   // The AppDir: bin/awui-serve, usr/share icons, the .desktop at the root.
   const appDir = path.join(staging, "AppDir");
   mkdirSync(path.join(appDir, "usr", "share", "icons", "hicolor", "scalable", "apps"), { recursive: true });
@@ -437,7 +447,7 @@ exec "$HERE/usr/bin/awui-serve" --port 4783 "$@"
 }
 
 let debPath = null;
-if (debTool) {
+if (debTool && (wantDeb || !nixOnly)) {
   // The package tree: control, /usr/bin, the systemd user unit, the desktop file.
   const debRoot = path.join(staging, "deb");
   for (const dir of ["DEBIAN", "usr/bin", "usr/share/applications", "usr/share/icons/hicolor/512x512/apps", "usr/lib/systemd/user"]) {
@@ -478,8 +488,7 @@ Version: ${version}
 Section: web
 Priority: optional
 Architecture: ${debArch}
-Depends:
-Maintainer: Drishal <drishal@drishal.dev>
+${glibc && !nixOnly ? `Depends: libc6 (>= ${glibc})\n` : ""}Maintainer: Drishal <drishal@drishal.dev>
 Description: One binary, one port: the awui server and the web UI it serves.
  The Rust server (awui-serve) serves the awui agent web UI with the web
  bundle baked into the binary: no Node, no dist folder beside it. State
@@ -527,7 +536,7 @@ try {
 
     const digest = sha256(archive);
     console.log(`packaged ${archive}`);
-    console.log(`  binary   ${mebibytes} MiB stripped (plan v2 §10.9 target: ≤ 25 MiB)`);
+    console.log(`  binary   ${mebibytes} MiB stripped`);
     if (stagedTui) console.log(`  sidecar  ${tuiName} (${embedTui ? "embedded and " : ""}staged beside awui-serve)`);
     console.log(`  sha256   ${digest}`);
     writeFileSync(`${archive}.sha256`, `${digest}  ${path.basename(archive)}\n`);
@@ -538,6 +547,7 @@ try {
         console.log(`  sha256   ${artifactDigest}  ${path.basename(artifact)}`);
       }
     }
+    if (needs) console.log(`  ${nixOnly ? "WARNING  " : "needs    "}${needs}`);
     for (const [label, , , served] of runs) {
       console.log(`  verified the ${label} serves its own UI from an empty folder: a ${served.pageBytes}-byte page and ${served.asset}`);
     }

@@ -49,6 +49,8 @@ in {
     pkgs.alsa-lib
     # libghostty-vt-sys builds its C implementation with Zig's builder rather than rustc itself.
     pkgs.zig
+    # `npm run build:release`: the Linux package for other computers, linked against an old glibc by Zig.
+    pkgs.cargo-zigbuild
     # Matching editor support for the Zig/C build and the native Rust workspace.
     pkgs.zls
     pkgs.rust-analyzer
