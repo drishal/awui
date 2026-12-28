@@ -1151,8 +1151,11 @@ describe("awui tern", () => {
   const repo = (name: string, withFile = true): string => {
     const dir = path.join(server.root, name);
     mkdirSync(path.join(dir, "src"), { recursive: true });
-    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, encoding: "utf8" });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
     git("init", "-q", "-b", "main");
+    // In the repository, not on these calls: the client's own commit needs an identity too, and a CI runner has none.
+    git("config", "user.name", "t");
+    git("config", "user.email", "t@t");
     if (withFile) {
       writeFileSync(path.join(dir, "src/app.ts"), "const a = 1;\n");
       git("add", ".");
