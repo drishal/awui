@@ -8,9 +8,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=AWUI_TUI_EMBED");
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_else(|_| ".".to_string()));
     let target = out_dir.join("awui_tui_embed.rs");
-    match std::env::var_os("AWUI_TUI_EMBED").map(PathBuf::from).filter(|path| path.is_file()) {
+    let named = std::env::var_os("AWUI_TUI_EMBED").map(PathBuf::from);
+    if let Some(tui) = &named {
+        // Watched even while it does not exist yet, so a client compiled later is baked into the next build.
+        println!("cargo:rerun-if-changed={}", tui.display());
+    }
+    match named.filter(|path| path.is_file()) {
         Some(tui) => {
-            println!("cargo:rerun-if-changed={}", tui.display());
             // The bytes stay beside this generated file in OUT_DIR; include_bytes!
             // resolves against the path written here, never copied into the source tree.
             std::fs::write(&target, format!("pub static TUI: &[u8] = include_bytes!({:?});", tui))
