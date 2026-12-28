@@ -24,3 +24,6 @@ pub mod types;
 pub mod wait;
 pub mod wake;
 pub use types::*;
+
+/// Milliseconds since the epoch, as every record here dates itself.
+pub(crate) fn now_ms() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64) }

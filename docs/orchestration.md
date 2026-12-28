@@ -193,10 +193,10 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 | `task_cancel` | `taskId` (idempotent) | yes |
 | `thread_send` | `taskId`, `text` (1–32 000 chars) | yes |
 | `thread_read` | `taskId`, `before`, `limit` (≤200, default 40) | yes |
-| `thread_wait` | `taskIds` (1–4), `waitMs` (default 55 000, max 110 000) | yes |
+| `thread_wait` | `taskIds` (1–4), `waitMs` (native default and maximum 25 000, Node default 55 000 and maximum 110 000) | yes |
 | `list_profiles` | `workspaceId`; defaults, availability, permission modes, and bounded models with option ids/values per harness | yes |
 | `set_status` | `status` (`working`/`blocked`/`review`/`done`), `comment` (≤200 chars, optional) | yes |
-| `request_decision` | `question` (1–200 chars), `decisionId` (≤128 chars), `message` (≤2 000 chars, optional), `kind` (`confirm`/`select`), `options` (≤6, for select), `waitMs` (≤110 000, optional) | yes |
+| `request_decision` | `question` (1–200 chars), `decisionId` (≤128 chars), `message` (≤2 000 chars, optional), `kind` (`confirm`/`select`), `options` (≤6, for select), `waitMs` (≤25 000 on native, ≤110 000 on Node, optional) | yes |
 | `memory_propose` | `kind` (`rule`/`preference`/`worklog`), `text` (≤500 chars), `waitMs` (≤110 000, optional) | yes |
 | `memory` | `action` (`search`/`read`/`write`/`update`/`delete`/`appendix`/`history`/`move`) and that action's fields; listed only while `memory.enabled` is on | yes; the actions that change the book are refused to a read-only permission mode |
 | `web_search` | `query` or `queries` (≤4), `numResults` (1–20), `recencyFilter` (`day`/`week`/`month`/`year`), `domainFilter` (≤16); listed only while `memory.web.enabled` is on and the harness is allowed | yes |
@@ -651,7 +651,7 @@ orchestration:
 |---|---|---|
 | Brief or follow-up | 32 000 characters | fixed |
 | Tasks waited on at once | 4 | fixed |
-| A wait's own duration | 55 000 ms (at most 110 000) | fixed |
+| A wait's own duration | Native 25 000 ms at most, Node 55 000 ms by default and 110 000 ms at most | fixed |
 | Profiles listed, models per harness, values per model option, permission modes per harness | 64, 64, 16, 16 | fixed |
 | Delegation depth | 2 (a grandchild may not delegate) | `maxDepth` |
 | Children per chat | 4 | `maxChildrenPerChat` |

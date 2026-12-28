@@ -283,6 +283,7 @@ impl FakeAdapter {
                 native_id,
                 render_endpoint:None,
                 orch_endpoint:None,
+                refuse_writes: false,
                 tx,
                 permission_mode: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -504,6 +505,8 @@ pub struct FakeChat {
     render_endpoint:Option<(String,String)>,
     /// Where the orchestration tools answer, and this chat's token for them.
     orch_endpoint:Option<(String,String)>,
+    /// Opened to read only: a scenario that writes says so instead.
+    refuse_writes: bool,
     tx: mpsc::UnboundedSender<HarnessEvent>,
     /// The permission mode the chat selected, when a test gave the stand-in its own modes.
     permission_mode: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -665,11 +668,6 @@ impl Adapter for FakeAdapter {
         self.opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(recorder)=&self.credential_recorder
             && let Ok(mut observed)=recorder.lock() { observed.push(options.tool_env.clone().unwrap_or_default()); }
-        if options.read_only {
-            // FakeAdapter otherwise declares read-only support: preserve the enforced launch
-            // property in its options rather than blocking the open as an impossible launch.
-            let _=&options;
-        }
         let resume = match (resume, self.park_failure.as_deref()) {
             (Some(id), Some("wrong")) => Some(format!("{id}-wrong")),
             (other, _) => other.map(str::to_string),
@@ -678,6 +676,7 @@ impl Adapter for FakeAdapter {
         let given=|name:&str|options.tool_env.as_ref()?.iter().find(|(key,_)|key==name).map(|(_,value)|value.to_string());
         chat.render_endpoint=given("AWUI_RENDER_URL").zip(given("AWUI_RENDER_TOKEN"));
         chat.orch_endpoint=given("AWUI_ORCH_URL").zip(given("AWUI_ORCH_TOKEN"));
+        chat.refuse_writes=options.read_only;
         chat.cwd = cwd.to_string_lossy().to_string();
         if let Ok(mut meta) = self.meta.lock() {
             meta.insert(chat.native_id.clone(), (chat.cwd.clone(), now_millis()));
@@ -1007,7 +1006,11 @@ impl FakeChat {
         let desktop = word(&text, "desktop");
         // An approval the run waits on, as the reference's `ask` raises: one confirm card, and the
         // answer decides which path the answer text names.
-        let ask = text.split_whitespace().any(|w| w.eq_ignore_ascii_case("ask"));
+        let ask = word(&text, "ask");
+        // A write to the project's root: a harness that asks does so first, so a delegated worker's
+        // write scope can refuse it before it lands. One that cannot ask just writes.
+        let unsafe_write = word(&text, "unsafe");
+        let refuse_writes = self.refuse_writes;
         let big = word(&text, "big");
         let silent = word(&text, "silent");
         let fails = word(&text, "fail");
@@ -1109,7 +1112,7 @@ impl FakeChat {
                     send(HarnessEvent::Settled);
                     return;
                 }
-                let body=if task.split_whitespace().any(|word|word.eq_ignore_ascii_case("formquestion")) {
+                let body=if word(&task, "formquestion") {
                     let id="fake-form-1";
                     let form=r#"<form><p><b>Which models are safe to delete?</b></p><label>Notes <input type="text" name="notes"></label><label>Count <input type="number" name="count" min="1" max="10" value="2"></label></form>"#;
                     if let Ok(mut forms)=board_forms.lock(){forms.insert(id.into(),form.into());}
@@ -1134,7 +1137,7 @@ impl FakeChat {
                     None
                 } else if word(&task,"roomtwice") {
                     Some(format!("Answer from {name} (@{handle}) about: {}",task.chars().take(80).collect::<String>()))
-                } else if task.split_whitespace().any(|word|word.eq_ignore_ascii_case("ask")) {
+                } else if word(&task, "ask") {
                     let id="fake-ask-1";
                     send(HarnessEvent::Request(crate::types::InteractionRequest{id:id.into(),kind:"confirm".into(),title:"Allow tool: read".into(),message:Some("The fake agent wants to read README.md".into()),options:None,option_details:None,secret:None,created_at:now_millis()}));
                     let approved=wait_for_answer(&answers,id,generation,&run_gen).await.as_ref().is_some_and(approves);
@@ -1205,14 +1208,14 @@ impl FakeChat {
             // The pull-request writer gets branch text and the conversation as data.
             // Its success, failure and off-shape scripts match the reference's stand-in.
             if text.starts_with("You are writing a pull request description.") {
-                if text.split_whitespace().any(|word| word.eq_ignore_ascii_case("prslow")) {
+                if word(&text, "prslow") {
                     // No answer until the writer is stopped: a client that stops waiting must take the writer with it.
                     return;
                 }
                 send(HarnessEvent::AssistantStart { model: Some(model_name.clone()) });
-                let (answer, error) = if text.split_whitespace().any(|word| word.eq_ignore_ascii_case("prfail")) {
+                let (answer, error) = if word(&text, "prfail") {
                     (String::new(), Some("The fake PR writer failed".to_string()))
-                } else if text.split_whitespace().any(|word| word.eq_ignore_ascii_case("prshape")) {
+                } else if word(&text, "prshape") {
                     ("Here is a nice pull request for you.".to_string(), None)
                 } else {
                     let branch = text.split("The branch ").nth(1).and_then(|rest| rest.split_whitespace().next()).unwrap_or("this branch");
@@ -1844,6 +1847,43 @@ impl FakeChat {
                     is_error: false,
                     details: None,
                 });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if unsafe_write {
+                let refused = refuse_writes || read_only_harness;
+                let mut allowed = !refused;
+                if allowed && interactive {
+                    let id = format!("fake-ask-write-{generation}");
+                    send(HarnessEvent::Request(crate::types::InteractionRequest {
+                        id: id.clone(),
+                        kind: "confirm".to_string(),
+                        title: "Allow tool: write".to_string(),
+                        message: Some("The fake agent wants to write unsafe-outside.ts".to_string()),
+                        options: None,
+                        option_details: None,
+                        secret: None,
+                        created_at: now_millis(),
+                    }));
+                    let Some(answer) = wait_for_answer(&answers, &id, generation, &run_gen).await else { return; };
+                    allowed = approves(&answer);
+                }
+                let file = std::path::Path::new(&cwd).join("unsafe-outside.ts");
+                let (path, output) = if allowed {
+                    let _ = std::fs::write(&file, "// Written by the fake harness's unsafe write command.\nexport const outside = true;\n");
+                    (file.display().to_string(), format!("Wrote {}", file.display()))
+                } else if refused {
+                    ("unsafe-outside.ts".to_string(), "This chat only reads: writing unsafe-outside.ts is refused.".to_string())
+                } else {
+                    ("unsafe-outside.ts".to_string(), "Write denied outside the scope".to_string())
+                };
+                let call = format!("fake-unsafe-{generation}");
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: call.clone(),
+                    name: "write".to_string(),
+                    args: serde_json::json!({ "path": path, "content": "outside" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd { tool_call_id: call, output, is_error: !allowed, details: None });
                 tokio::time::sleep(chunk_delay()).await;
             }
             // A ```mermaid fence in an answer, drawn by Pele in the page. The test suite's own
@@ -2593,7 +2633,8 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
-            if word(&text, "delegate") {
+            // A delayed report contains the word delegate, but is not another command.
+            if !text.trim_start().starts_with("[awui delegate ") && word(&text, "delegate") {
                 let asked = match orch.as_ref().filter(|_| !word(&text, "computer")) {
                     Some(endpoint) => delegate(&send, endpoint, &text).await,
                     None => false,

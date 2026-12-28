@@ -69,7 +69,6 @@ impl RemoteHost for RemoteFake {
         let _ = send;
         Box::pin(async move { Ok(receive) })
     }
-    fn settled_status(&self, _child: &ChatId) -> Option<ChildSettled> { None }
     fn computer_id(&self, _child: &ChatId) -> Option<String> { Some("0123456789abcdef".into()) }
     fn computer_name(&self, _child: &ChatId) -> Option<String> { Some("Desk".into()) }
     fn remote_task(&self, _child: &ChatId) -> Option<String> { Some("target-task-1".into()) }

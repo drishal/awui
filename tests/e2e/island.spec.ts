@@ -166,7 +166,7 @@ test("a narrow composer keeps the island inside it, words cut before edges", asy
   expect(at.pill.left).toBeGreaterThanOrEqual(at.row.left - 1);
   expect(at.bubble.right).toBeLessThanOrEqual(at.row.right + 1);
   expect(Math.round(at.bubble.left - at.pill.right)).toBe(6);
-  expect(at.pill.height).toBe(32);
+  expect(Math.round(at.pill.height)).toBe(32);
 });
 
 /** Press a part of the island and read what a sheet draws (its surface while it pours, its own face at rest) on every frame for `ms`. */

@@ -3,7 +3,7 @@
 //! beside its golden fixture. Brushes register `exposure: "direct"`; no HTTP, harness SDK, or
 //! model probing belongs here. Dispatch delegates to the O2 engine using typed caller context.
 
-use std::{collections::BTreeMap,time::Duration};
+use std::collections::BTreeMap;
 pub use crate::plan_store::{PlanStore,StoredPlan,MAX_PLANS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -320,6 +320,52 @@ fn decode<T: for<'a> Deserialize<'a>>(args: Value) -> Result<T, OrchestrationErr
     serde_json::from_value(args).map_err(|error| OrchestrationError::new("invalid_request", error.to_string()))
 }
 
+/// The delegation that starts one worker of a confirmed plan. Its request id makes a second start the same task.
+pub fn plan_request(plan_id: &str, draft: &crate::plans::PlanTask, now: i64) -> Result<DelegateRequest, OrchestrationError> {
+    let invalid = |error: String| OrchestrationError::new("invalid_plan", error);
+    Ok(DelegateRequest {
+        brief: draft.prompt.clone(), title: draft.title.clone().or_else(|| Some(draft.id.clone())),
+        harness: draft.harness.as_deref().map(|id| HarnessId::parse(id).map_err(|error| invalid(error.to_string()))).transpose()?,
+        model: draft.model.clone(), thinking_level: None, role: None, access: None,
+        isolation: (draft.isolation.as_deref() == Some("worktree")).then_some(Isolation::Worktree),
+        write_scope: (!draft.write_scope.is_empty()).then(|| TaskScope { globs: draft.write_scope.clone(), ..Default::default() }),
+        client_request_id: Some(crate::RequestId::parse(format!("plan:{plan_id}:{}", draft.id)).map_err(|error| invalid(error.to_string()))?),
+        completion_group: Some(format!("plan:{plan_id}")), notify: Some(Notify::None), now, computer: None, folder: None, link_origin: None,
+    })
+}
+
+/// A `thread_wait` the engine has taken note of. The caller lets go of the engine until it is over, or the tasks it
+/// waits for could never finish.
+#[derive(Debug, Clone)]
+pub struct Wait { pub ids: Vec<crate::TaskId>, pub wait_ms: u64 }
+impl Wait {
+    /// Every task has an answer, or a question only the person can settle.
+    pub fn over<H: ChatHost, S: crate::store::TaskStore>(&self, engine: &Orchestrator<H, S>) -> bool {
+        self.ids.iter().all(|id| engine.ledger.task(id).is_none_or(|task| matches!(task.state, TaskState::ResultAvailable | TaskState::WaitingForUser)))
+    }
+}
+pub fn begin_wait<H: ChatHost, S: crate::store::TaskStore>(arguments: Value, engine: &mut Orchestrator<H, S>, context: &DispatchContext) -> Result<Wait, OrchestrationError> {
+    let args: ThreadWaitArgs = decode(arguments)?;
+    if args.task_ids.is_empty() || args.task_ids.len() > MAX_WAIT_TASKS { return Err(OrchestrationError::new("invalid_request", format!("taskIds must contain 1-{MAX_WAIT_TASKS} ids"))); }
+    let wait_ms = args.wait_ms.unwrap_or(DEFAULT_WAIT_MS);
+    let ids = args.task_ids.iter().map(|prefix| engine.resolve_task_id(&context.caller, prefix)).collect::<Result<Vec<_>, _>>()?;
+    engine.wait(&context.caller, context.turn_id.clone(), &ids, wait_ms)?;
+    Ok(Wait { ids, wait_ms: wait_ms.min(MAX_WAIT_MS) })
+}
+/// The tasks as they are when the wait ends. A result in this answer is read: it is not also sent as a report.
+pub async fn finish_wait<H: ChatHost, S: crate::store::TaskStore>(engine: &mut Orchestrator<H, S>, context: &DispatchContext, wait: &Wait) -> Result<ToolOutput, OrchestrationError> {
+    engine.consume(&wait.ids).await?;
+    let tasks = wait.ids.iter().filter_map(|id| engine.ledger.task(id)).map(|task| task.view()).collect::<Vec<_>>();
+    let mut text = tasks_text_at(engine, &tasks, context.now);
+    let mut data = serde_json::json!({ "tasks": tasks });
+    if let Some(asking) = tasks.iter().find(|task| task.state == TaskState::WaitingForUser) {
+        let title = asking.asking.clone().unwrap_or_default();
+        text.push_str(&format!("\n\nTask {} is asking: \"{title}\". The user sees the question too; relay it or answer through the child chat.", asking.id));
+        data["pendingRequest"] = serde_json::json!({ "taskId": asking.id, "title": title });
+    }
+    Ok(ToolOutput { text, data, truncated: false })
+}
+
 /// Run one call through the engine. Profile listing/status side effects flow through ToolServices;
 /// tool types from peer, mesh, PR, heartbeat, and proposal modules stay in the catalogue but their
 /// execution belongs to their own work packages, not hidden inside this delegate dispatcher.
@@ -331,6 +377,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
 ) -> Result<ToolOutput, OrchestrationError> {
     if OrchTool::find_tool(&call.name, &orch_tools()).is_none() { return Err(OrchestrationError::new("unknown_tool", format!("No such tool: {}", call.name))); }
     if known_but_refused_for_caller(&call.name, context.caller_kind) { return Err(OrchestrationError::new("caller_read_only", format!("{} is not available to a read-only caller", call.name))); }
+    engine.limits = context.limits.clone();
     match call.name.as_str() {
         "delegate_task" => {
             let args: DelegateTaskArgs = decode(call.arguments)?;
@@ -355,15 +402,22 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                 client_request_id: args.client_request_id, completion_group: args.completion_group, notify: args.notify, now: context.now, computer: None, folder: None, link_origin: None,
             }
             };
+            let quota = args.role.as_deref().and_then(|name| context.roles.iter().find(|role| role.id.as_str() == name));
+            engine.admit(&context.caller, quota, request.client_request_id.as_ref())?;
             let started = engine.spawn(context.caller.clone(), &request).await?;
             if !started.deduplicated { engine.save().await?; }
             let task = &started.task;
-            Ok(ToolOutput { text: crate::wait::delegate_output(&task.id, &task.harness_id, &task.title), data: serde_json::to_value(task).map_err(|error| OrchestrationError::new("encode_failed", error.to_string()))?, truncated: false })
+            // Keep the native id field for existing clients. Harnesses use the reference server's taskId for thread_wait.
+            let mut data = serde_json::to_value(task).map_err(|error| OrchestrationError::new("encode_failed", error.to_string()))?;
+            data["taskId"] = data["id"].clone();
+            Ok(ToolOutput { text: crate::wait::delegate_output(&task.id, &task.harness_id, &task.title), data, truncated: false })
         },
         "task_status" => {
             let args: TaskStatusArgs = decode(call.arguments)?;
             let id = args.task_id.as_ref().map(|prefix| engine.resolve_task_id(&context.caller, prefix)).transpose()?;
             let tasks = match id { Some(id) => vec![engine.owned_task(&context.caller, &id)?.view()], None => engine.caller_owned_tasks(&context.caller).into_iter().take(50).map(|task| task.view()).collect::<Vec<_>>() };
+            let ids = tasks.iter().map(|task| task.id.clone()).collect::<Vec<_>>();
+            engine.consume(&ids).await?;
             let text = if tasks.is_empty() { "This chat has not delegated any tasks.".into() } else { tasks_text_at(&engine, &tasks, context.now) };
             Ok(ToolOutput { text, data: serde_json::json!({ "tasks": tasks }), truncated: false })
         },
@@ -372,6 +426,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
             let id = engine.resolve_task_id(&context.caller, &args.task_id)?;
             let already = engine.owned_task(&context.caller, &id)?.state == TaskState::ResultAvailable;
             let task = engine.cancel(&context.caller, &id).await?;
+            if already { engine.consume(std::slice::from_ref(&id)).await?; }
             let text = if already { format!("Task {} already finished ({}).", id, task.outcome.map_or("unknown".into(), |outcome| outcome.to_string())) } else { format!("Cancelled task {id} ({}). Its chat is stopped.", task.title) };
             Ok(ToolOutput { text, data: serde_json::json!({ "task": task.view() }), truncated: false })
         },
@@ -392,18 +447,10 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
             Ok(ToolOutput { text: format!("{head}\n\n{}", page.rendered_text()), data: serde_json::json!({ "task": task, "items": [], "offset": page.offset, "nextOffset": page.next_offset, "truncated": !page.returned_final_result() }), truncated: !page.returned_final_result() })
         },
         "thread_wait" => {
-            let args: ThreadWaitArgs = decode(call.arguments)?;
-            if args.task_ids.is_empty() || args.task_ids.len() > MAX_WAIT_TASKS { return Err(OrchestrationError::new("invalid_request", format!("taskIds must contain 1-{MAX_WAIT_TASKS} ids"))); }
-            let wait_ms = args.wait_ms.unwrap_or(DEFAULT_WAIT_MS);
-            let ids = args.task_ids.iter().map(|prefix| engine.resolve_task_id(&context.caller, prefix)).collect::<Result<Vec<_>, _>>()?;
-            let tasks = engine.wait(&context.caller, context.turn_id.clone(), &ids, wait_ms)?;
-            // Observation is synchronous and bounded. A live adapter parks a notification for at
-            // most this many ms; status polls never consume a wake and no sleep can outlive it.
-            let wait_ms = wait_ms.min(MAX_WAIT_MS);
-            if tasks.iter().any(|task| task.state.is_live()) {
-                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
-            }
-            Ok(ToolOutput { text: tasks_text(engine, &tasks), data: serde_json::json!({ "tasks": tasks }), truncated: false })
+            // Whoever holds the engine keeps it for this whole call, so nothing can finish meanwhile: this answers with
+            // the state as it is. A server that serves others at the same time lets go of it between the two halves.
+            let wait = begin_wait(call.arguments, engine, context)?;
+            finish_wait(engine, context, &wait).await
         },
         "list_profiles" => {
             let args: ListProfilesArgs = decode(call.arguments)?;
@@ -491,41 +538,12 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                     // dependency validator, and a live member blocks every dependent next wave.
                     crate::plans::assert_independent_scopes(&plan.tasks).map_err(|error| OrchestrationError::new(error.code, error.message))?;
                     let batches = crate::plans::plan_batches(&plan.tasks).map_err(|error| OrchestrationError::new(error.code, error.message))?;
-                    services.plans.own_mut(&context.caller, &plan_id).map(|record| { record.status = "running".into(); record.updated_at = context.now; })?;
-                    let mut assignments = BTreeMap::new();
-                    for batch in batches {
-                        if services.plans.own(&context.caller, &plan_id)?.status == "cancelled" { break; }
-                        let mut wave_ids = Vec::new();
-                        for draft in batch {
-                            let harness = draft.harness.as_deref().map(|id| crate::HarnessId::parse(id).map_err(|error| OrchestrationError::new("invalid_plan", error.to_string()))).transpose()?;
-                            let write_scope = if draft.write_scope.is_empty() { None } else { Some(TaskScope { globs: draft.write_scope.clone(), ..Default::default() }) };
-                            let request = DelegateRequest {
-                                brief: draft.prompt.clone(), title: draft.title.clone().or_else(|| Some(draft.id.clone())), harness, model: draft.model.clone(), thinking_level: None, role: None, access: None,
-                                isolation: if draft.isolation.as_deref() == Some("worktree") { Some(Isolation::Worktree) } else { None }, write_scope,
-                                client_request_id: Some(crate::RequestId::parse(format!("plan:{plan_id}:{}", draft.id)).map_err(|error| OrchestrationError::new("invalid_plan", error.to_string()))?),
-                                completion_group: Some(format!("plan:{plan_id}")), notify: Some(Notify::None), now: context.now, computer: None, folder: None, link_origin: None,
-                            };
-                            let assigned = engine.spawn(context.caller.clone(), &request).await?;
-                            assignments.insert(draft.id.clone(), assigned.task.id.to_string());
-                            services.plans.own_mut(&context.caller, &plan_id)?.task_ids = assignments.clone();
-                            if assigned.task.outcome != Some(crate::TaskOutcome::Done) { wave_ids.push(assigned.task.id.clone()); }
-                        }
-                        if !wave_ids.is_empty() {
-                            for id in &wave_ids{engine.observe_settled(id,MAX_WAIT_MS).await?;}
-                            for id in wave_ids {
-                                if engine.ledger.task(&id).is_some_and(|task| task.state.is_live() || task.outcome != Some(crate::TaskOutcome::Done)) {
-                                    let failed = services.plans.own_mut(&context.caller, &plan_id)?;
-                                    failed.status = "failed".into(); failed.note = Some(format!("Worker {id} did not complete successfully")); failed.updated_at = context.now;
-                                        return Err(OrchestrationError::new("plan_failed", format!("Worker {id} did not complete successfully")));
-                                }
-                            }
-                        }
-                    }
+                    // A worker that could never start is better refused here than halfway through.
+                    for draft in batches.into_iter().flatten() { plan_request(&plan_id, draft, context.now)?; }
                     let record = services.plans.own_mut(&context.caller, &plan_id)?;
-                    record.status = if assignments.values().any(|id| engine.ledger.task(&id.parse().expect("task id")).is_some_and(|task| task.state.is_live())) { "running".into() } else { "done".into() };
-                    record.task_ids = assignments.clone();
-                    record.updated_at = context.now;
-                    Ok(ToolOutput { text: format!("Confirmed plan {plan_id}; {} worker(s) assigned.", assignments.len()), data: serde_json::json!({"state": record.status.clone(), "plan": record.clone(), "taskIds": assignments}), truncated: false })
+                    record.status = "running".into(); record.updated_at = context.now; record.note = None;
+                    // The workers start from here on without the caller: a plan takes far longer than one tool call may.
+                    Ok(ToolOutput { text: format!("Confirmed plan {plan_id}. Its workers start as their dependencies finish; task_status lists them."), data: serde_json::json!({"state": record.status.clone(), "plan": record.clone(), "taskIds": record.task_ids.clone()}), truncated: false })
                 },
                 PlanEdit::Cancel { plan_id, .. } => {
                     let mut record = services.plans.own_mut(&context.caller, &plan_id)?.clone();
@@ -538,10 +556,6 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
         },
         other => Err(OrchestrationError::new("unsupported", format!("{other} is not wired on this server yet"))),
     }
-}
-fn tasks_text<H: ChatHost, S: crate::store::TaskStore>(engine: &Orchestrator<H, S>, tasks: &[crate::DelegatedTaskView]) -> String {
-    let now = tasks.iter().filter_map(|task| task.ended_at).max().unwrap_or(0);
-    tasks_text_at(engine, tasks, now)
 }
 fn tasks_text_at<H: ChatHost, S: crate::store::TaskStore>(engine: &Orchestrator<H, S>, tasks: &[crate::DelegatedTaskView], now: i64) -> String {
     let mut lines = Vec::new();

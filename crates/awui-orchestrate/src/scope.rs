@@ -356,6 +356,10 @@ pub fn would_refuse(request: &InteractionRequest, guard: Option<&ScopeGuard>) ->
 pub fn blocked_notice(path: &str, why: &str) -> String { format!("Write blocked outside this task's scope: {path} — {why}") }
 pub fn landed_notice(path: &str, why: &str) -> String { format!("Write landed outside this task's scope (reported, not blocked): {path} — {why}") }
 
+/// Text somebody else wrote, with any contract marker in it quoted, so it cannot pass for one.
+pub fn escape_markers(text: &str) -> String {
+    text.replace(ENVELOPE_BEGIN, "<<<AWUI_BOARD_ CONTROL (quoted)").replace(ENVELOPE_END, "AWUI_BOARD_ CONTROL (quoted)")
+}
 /// The scope travels in the one machine-readable control envelope; pretty JSON matches
 /// `JSON.stringify(payload, null, 2)` so existing briefs need no migration.
 pub fn assignment_envelope(scope: &TaskScope) -> String {

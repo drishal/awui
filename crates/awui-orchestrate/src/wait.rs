@@ -1,10 +1,10 @@
-//! Short waits are observations, not report delivery. Repeat detection is data: the same
+//! A wait is a short observation, and a result it answers with is read: it is not sent as a report too. Repeat detection is data: the same
 //! caller turn, sorted task ids, and unchanged revision tuple. State may change even while
 //! ids stay the same, so a wait set alone is insufficient.
 
 use serde::{Deserialize, Serialize};
 
-use std::{collections::HashMap, fmt};
+use std::{collections::HashMap, fmt, sync::{Arc, Mutex}};
 
 use crate::{types::{TaskId, TaskState}, ChatId, HarnessId, SessionId};
 use crate::lifecycle::CallContext;
@@ -36,6 +36,30 @@ impl WaitKey {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct WaitLedger { observations: HashMap<WaitKey, WaitObservation> }
+
+/// How many callers are waiting for each task. The engine is free while they wait, so this is what tells it that a
+/// finished task's report has a reader already.
+#[derive(Debug, Clone, Default)]
+pub struct Parked(Arc<Mutex<HashMap<TaskId, usize>>>);
+impl Parked {
+    /// Wait for these tasks until the answer is dropped, however the wait ends (its caller may simply go away).
+    pub fn enter(&self, ids: &[TaskId]) -> ParkedCaller {
+        let mut waiting = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        for id in ids { *waiting.entry(id.clone()).or_default() += 1; }
+        ParkedCaller { parked: self.clone(), ids: ids.to_vec() }
+    }
+    pub fn holds(&self, id: &TaskId) -> bool { self.0.lock().unwrap_or_else(|error| error.into_inner()).contains_key(id) }
+}
+#[derive(Debug)]
+pub struct ParkedCaller { parked: Parked, ids: Vec<TaskId> }
+impl Drop for ParkedCaller {
+    fn drop(&mut self) {
+        let mut waiting = self.parked.0.lock().unwrap_or_else(|error| error.into_inner());
+        for id in &self.ids {
+            if let Some(count) = waiting.get_mut(id) { *count -= 1; if *count == 0 { waiting.remove(id); } }
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WaitRefusal {

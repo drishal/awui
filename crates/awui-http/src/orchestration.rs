@@ -5,22 +5,27 @@
 //! ledger marks it delivered only after that path accepts it. Catalogues and tokens remain in
 //! the state folder and process memory respectively, never in a snapshot or log.
 
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, pin::Pin, sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicBool, Ordering}}, time::Duration};
 use awui_core::workspaces::WorkspaceInfo;
-use awui_harness::{chats::{Chat, Chats, Status}, types::Adapter};
+use awui_harness::{chats::{Chat, Chats, Status, Subscription, WorkClaim}, types::Adapter};
 use awui_orchestrate::{
     lifecycle::{CallContext, ChatHost, ChildHandle, ChildLaunch, ChildSettled, DelegateRequest, Effect, HostFuture, HostRouter, OrchestrationError, Orchestrator},
     limits::OrchestrationLimits,
     results::ChildItem,
     review::IntegrationRecord,
     roles::DelegationRole,
+    scope::{self, InteractionKind, InteractionRequest as ScopeRequest, ScopeGuard},
     tools::{self, DispatchContext, OrchCallerKind, ToolCall, ToolOutput, ToolServices},
-    types::{ChatId, HarnessId, SessionId, TaskId},
+    types::{ChatId, HarnessId, SessionId, StoredTask, TaskId, TaskOutcome, TaskState, format_elapsed},
 };
 use awui_core::orchestration_store::TaskStore;
 use awui_link::protocol::{ChatSnapshot,SessionAttachResponse,TaskOpenResponse,TaskDecisionResponse};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::{sync::{Mutex as AsyncMutex, MutexGuard, Notify, broadcast, oneshot, watch}, time::Instant};
+
+mod children;
+mod delivery;
+use children::{locked, supports};
 
 pub const ORCH_TOKEN_HEADER: &str = "x-awui-orch-token";
 const TOKEN_TTL_MS: i64 = 12 * 60 * 60 * 1000;
@@ -32,52 +37,24 @@ type Settings = Arc<dyn Fn() -> (OrchestrationLimits, Vec<DelegationRole>) + Sen
 #[derive(Clone)]
 struct Credential { chat: Option<String>, expires_at: i64 }
 
-/// A host-owned registry subscription; a consumer may be replaced only after it has ended.
+/// The chats of this process, as the engine opens, prompts and reads them. Following them is the service's (`children`).
 #[derive(Clone)]
 pub struct ServerChatHost {
     chats: Arc<Chats>,
     adapters: Vec<Arc<dyn Adapter>>,
     operations: Arc<Mutex<Option<crate::operations::Operations>>>,
-    waiting: Arc<Mutex<HashMap<String, watch::Receiver<Option<ChildSettled>>>>>,
-    observers: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
-    /// Work reservations held while a watched child task runs, released when it settles.
-    claims: Arc<Mutex<HashMap<String, awui_harness::chats::WorkClaim>>>,
     pub service: std::sync::Arc<std::sync::OnceLock<OrchestrationService>>,
 }
 
 impl ServerChatHost {
     pub fn new(chats: Arc<Chats>, adapters: Vec<Arc<dyn Adapter>>) -> Self {
-        Self { chats, adapters, operations: Arc::new(Mutex::new(None)), waiting: Arc::new(Mutex::new(HashMap::new())), observers: Arc::new(Mutex::new(HashMap::new())), claims: Arc::new(Mutex::new(HashMap::new())), service:Default::default() }
+        Self { chats, adapters, operations: Arc::new(Mutex::new(None)), service:Default::default() }
     }
     fn adapter(&self, id: &str) -> Result<Arc<dyn Adapter>, OrchestrationError> {
         self.adapters.iter().find(|adapter| adapter.id() == id).cloned().ok_or_else(|| OrchestrationError::new("unknown_harness", format!("No live harness {id}")))
     }
     fn get(&self, id: &ChatId) -> Result<Arc<Chat>, OrchestrationError> {
         self.chats.get(id.as_str()).ok_or_else(|| OrchestrationError::new("chat_not_found", "The child's chat is not live in this server"))
-    }
-    fn watch(&self, service: &OrchestrationService, child: ChatId, receiver: watch::Receiver<Option<ChildSettled>>) {
-        if self.observers.lock().unwrap_or_else(|error| error.into_inner()).contains_key(child.as_str()) { return; }
-        let weak = Arc::downgrade(&service.inner);
-        let host = self.clone();
-        let key = child.to_string();
-        let handle = tokio::spawn({
-            let finished = host.observers.clone();
-            let claims = host.claims.clone();
-            let key = key.clone();
-            async move {
-            let mut settled = receiver;
-            loop {
-                if let Some(outcome) = { *settled.borrow() } {
-                    if let Some(inner) = weak.upgrade() { OrchestrationService { inner }.child_settled(&child, outcome).await; }
-                    if !settled.has_changed().unwrap_or(false) { break; }
-                }
-                if settled.changed().await.is_err() { break; }
-            }
-            finished.lock().unwrap_or_else(|error| error.into_inner()).remove(&key);
-            claims.lock().unwrap_or_else(|error| error.into_inner()).remove(&key);
-            }
-        });
-        self.observers.lock().unwrap_or_else(|error| error.into_inner()).insert(key, handle);
     }
 }
 
@@ -142,33 +119,21 @@ impl ChatHost for ServerChatHost {
             }
             let session_id = child.session_id().map(SessionId::parse).transpose().map_err(|error| OrchestrationError::new("invalid_session", error.to_string()))?;
             let chat_id = ChatId::parse(&child.chat_id).map_err(|error| OrchestrationError::new("invalid_chat", error.to_string()))?;
-            // The watcher drives the child until the task settles: the idle cleanup must not close it meanwhile.
-            self.claims.lock().unwrap_or_else(|error| error.into_inner()).insert(child.chat_id.clone(), child.reserve_work());
-            let (settle_tx, settle_rx) = watch::channel(None);
-            self.waiting.lock().unwrap_or_else(|error| error.into_inner()).insert(child.chat_id.clone(), settle_rx.clone());
-            // Subscribe before the engine sends. An immediately-settling fake cannot lose its end.
-            let mut events = child.subscribe(None).1;
-            tokio::spawn(async move {
-                loop {
-                    match events.recv().await {
-                        Ok(frame) if frame.kind() == "status" => match frame.event().get("status").and_then(Value::as_str) {
-                            Some("idle") => { let _ = settle_tx.send(Some(ChildSettled::Done)); },
-                            Some("error") => { let _ = settle_tx.send(Some(ChildSettled::Failed)); },
-                            Some("disposed") => { let _ = settle_tx.send(Some(ChildSettled::Closed)); break; },
-                            _ => {},
-                        },
-                        Ok(_) => {},
-                        Err(_) => break,
-                    }
-                }
-            });
             Ok(ChildHandle { chat_id, isolated, session_id, initial_send: true, computer_id: None, computer_name: None, remote_task_id: None, harness_id: None })
         })
     }
 
     fn send(&self, child: &ChatId, prompt: &str) -> HostFuture<'_, ()> {
         let prompt = prompt.to_string(); let chat = self.get(child);
-        Box::pin(async move { chat?.send(&prompt); Ok(()) })
+        Box::pin(async move {
+            let chat = chat?;
+            if !chat.status().is_busy() { chat.send(&prompt); return Ok(()); }
+            // Mid-run, only the way this harness takes a message: a plain prompt would start a second run on top.
+            let Some(mode) = supports(&chat, "supportsSteer").then_some("steer").or(supports(&chat, "supportsFollowUp").then_some("followUp")) else {
+                return Err(OrchestrationError::new("cannot_send", format!("{} cannot take a message mid-run", self.adapter(&chat.harness_id).map_or_else(|_| chat.harness_id.clone(), |adapter| adapter.display_name().to_string()))));
+            };
+            chat.send_mode(&prompt, mode).await.map_err(|_| OrchestrationError::new("cannot_send", format!("it is {} right now", chat.status().as_str())))
+        })
     }
     fn interrupt(&self, child: &ChatId) -> HostFuture<'_, ()> {
         let chat = self.get(child);
@@ -192,17 +157,27 @@ impl ChatHost for ServerChatHost {
             }).collect())
         })
     }
-    fn settled_status(&self, child: &ChatId) -> Option<ChildSettled> {
-        self.get(child).ok().and_then(|chat|match chat.status(){Status::Idle=>Some(ChildSettled::Done),Status::Error|Status::Disposed=>Some(ChildSettled::Failed),_=>None})
-    }
-    fn subscribe_settled(&self, child: &ChatId) -> HostFuture<'_, watch::Receiver<Option<ChildSettled>>> {
-        let receiver = self.waiting.lock().unwrap_or_else(|error| error.into_inner()).get(child.as_str()).cloned();
-        Box::pin(async move { receiver.ok_or_else(|| OrchestrationError::new("subscription_failed", "This child has no settlement subscription")) })
+    fn usage(&self, child: &ChatId) -> Option<Value> { self.get(child).ok().map(|chat| chat.snapshot()["usage"].clone()).filter(|usage| !usage.is_null()) }
+    fn session_of(&self, child: &ChatId) -> Option<SessionId> { SessionId::parse(self.get(child).ok()?.session_id()?).ok() }
+    /// The engine never settles a child of this host by itself: `children` knows when a run is really over.
+    fn subscribe_settled(&self, _child: &ChatId) -> HostFuture<'_, watch::Receiver<Option<ChildSettled>>> {
+        Box::pin(async { Err(OrchestrationError::new("unsupported", "The service follows its own children")) })
     }
 }
 
+/// Locks are taken in this order: decisions, plans, engine. The plain mutexes are never held across an await.
 struct Inner {
     engine: AsyncMutex<Engine>,
+    /// The watcher of each live task whose chat runs here.
+    watched: Mutex<HashMap<TaskId, children::Watch>>,
+    /// Decisions a person answered and the worker has not read, by task: it may have ended its turn meanwhile.
+    unread: Mutex<HashMap<TaskId, Vec<String>>>,
+    /// Told when a decision is answered, for the worker parked on it.
+    answered: Notify,
+    /// Whether a round of reports is already on its way.
+    flushing: AtomicBool,
+    /// When each chat called a tool within the last minute.
+    calls: Mutex<HashMap<String, Vec<i64>>>,
     // Admission is one writer through dedup, the live-root cap, and adoption.
     linked_open: AsyncMutex<()>,
     credentials: Mutex<HashMap<String, Credential>>,
@@ -251,6 +226,7 @@ impl OrchestrationService {
         let base_url = std::env::var("AWUI_BASE_URL").unwrap_or_else(|_| format!("http://127.0.0.1:{port}"));
         let inner = Arc::new(Inner {
             engine: AsyncMutex::new(engine),
+            watched: Default::default(), unread: Default::default(), answered: Notify::new(), flushing: AtomicBool::new(false), calls: Default::default(),
             linked_open: AsyncMutex::new(()),
             decisions: AsyncMutex::new(awui_orchestrate::decisions::DecisionStore::new(Some(state_dir.join("orchestration").join("decisions.json"))).ready(now_ms())),
             plans:AsyncMutex::new(awui_orchestrate::plan_store::PlanStore::open(Some(state_dir.join("orchestration").join("plans.json")),now_ms())),
@@ -263,13 +239,12 @@ impl OrchestrationService {
         });
         let service = Self { inner };
         let _=service.inner.host.service.set(service.clone());
-        let effects = {
+        {
             let mut engine = service.inner.engine.lock().await;
+            engine.limits = service.settings().0;
             if let Err(error) = engine.recover().await { (service.inner.log)(&format!("orchestration recovery: {error}")); }
-            let _ = engine.flush_wakes();
-            engine.take_effects()
-        };
-        service.dispatch_effects(effects).await;
+            service.release(engine).await;
+        }
         Ok(service)
     }
 
@@ -545,7 +520,6 @@ impl OrchestrationService {
             lineage["linkOrigin"]=json!(result.task.id.to_string());
             chat.set_lineage(lineage);
         }
-        self.observe_children(vec![child_id.clone()]).await;
         Ok(TaskOpenResponse{remote_task_id:result.task.id.to_string(),chat_id:child_id.to_string(),session_id:Some(session),isolated:isolated.map(|tree|awui_link::protocol::WorktreeIsolation{worktree_id:tree.worktree_id,branch:tree.branch,fork:tree.fork}),config,attach:SessionAttachResponse{remote_chat_id:String::new(),snapshot:ChatSnapshot{chat_id:String::new(),session_id:None,harness_id:String::new(),status:String::new(),capabilities:Default::default(),items:Vec::new(),title:String::new(),extra:Default::default()},seq:0,reset:false},deduplicated:result.deduplicated})
     }
     async fn task_open_existing(&self,task:awui_orchestrate::StoredTask)->Result<awui_link::protocol::TaskOpenResponse,OrchestrationError>{
@@ -555,7 +529,9 @@ impl OrchestrationService {
     fn empty_attach()->SessionAttachResponse{SessionAttachResponse{remote_chat_id:String::new(),snapshot:ChatSnapshot{chat_id:String::new(),session_id:None,harness_id:String::new(),status:String::new(),capabilities:Default::default(),items:Vec::new(),title:String::new(),extra:Default::default()},seq:0,reset:false}}
     async fn spawn_link(&self,parent:CallContext,request:DelegateRequest,child:ChildHandle,origin:String)->Result<awui_orchestrate::lifecycle::SpawnResult,OrchestrationError>{
         let mut engine=self.inner.engine.lock().await;
-        engine.spawn_linked(parent,&request,child,origin).await
+        let spawned=engine.spawn_linked(parent,&request,child,origin).await;
+        self.release(engine).await;
+        spawned
     }
     async fn target_models(&self,folder:&Path)->Vec<awui_orchestrate::roles::ModelEntry>{
         let mut models=Vec::new();
@@ -600,8 +576,9 @@ impl OrchestrationService {
         let task=self.link_task(id,origin).await?;
         let caller=CallContext{chat_id:task.parent_chat_id.clone(),session_id:task.parent_session_id.clone(),harness_id:task.harness_id.clone(),workspace_path:task.workspace_path.clone(),title:task.parent_title.clone(),depth:task.depth.saturating_sub(1),link_origin:false,remaining_depth:None};
         let mut engine=self.inner.engine.lock().await;
-        engine.cancel(&caller,&task.id).await?;
-        Ok(())
+        let cancelled=engine.cancel(&caller,&task.id).await;
+        self.release(engine).await;
+        cancelled.map(|_|())
     }
 
     pub async fn context(&self, chat: Arc<Chat>) -> DispatchContext {
@@ -655,9 +632,31 @@ impl OrchestrationService {
         let mut context = self.context(chat.clone()).await;
         context.limits = limits;
         context.roles = roles;
+        if name=="thread_wait" { return self.wait_call(context, arguments).await; }
+        let decision_wait=(name=="request_decision").then(||arguments.get("waitMs").and_then(Value::as_u64).unwrap_or(awui_orchestrate::wait::DEFAULT_WAIT_MS));
+        if name=="plan_workers" && arguments.get("action").and_then(Value::as_str)==Some("confirm")
+            && let Some(plan)=arguments.get("planId").and_then(Value::as_str) { self.check_plan(&context.caller,plan).await?; }
+        let caller=context.caller.clone();
+        // In a task of its own: a harness that gives up on its request must not stop a launch halfway, nor take the
+        // stores lent to the engine with it.
+        let (service, tool)=(self.clone(), name.clone());
+        let output=tokio::spawn(async move { service.dispatch_tool(tool, arguments, context).await }).await
+            .map_err(|_|OrchestrationError::new("internal","The tool call stopped unexpectedly"))??;
+        if name=="plan_workers" && output.data["state"]=="running" && let Some(plan)=output.data["plan"]["id"].as_str() { self.run_plan(caller.clone(), plan.to_string()); }
+        let Some(wait_ms)=decision_wait else { return Ok(output) };
+        if let Some(request)=output.data.get("gateRequest") { self.publish_gate(&caller.chat_id,request).await; }
+        self.follow(&chat).await;
+        let Some((task, decision))=self.decision_named(&caller.chat_id, &output.data).await else { return Ok(output) };
+        Ok(self.decision_answer(&task, &decision, if output.data["state"]=="pending" { wait_ms } else { 0 }).await.unwrap_or(output))
+    }
+
+    /// One tool call through the engine, with the stores it may change lent to it and put back however it ends.
+    async fn dispatch_tool(&self, name: String, arguments: Value, context: DispatchContext) -> Result<ToolOutput, OrchestrationError> {
         let mut decisions=self.inner.decisions.lock().await;
         let mut plans=self.inner.plans.lock().await;
-        let mut services = ToolServices {decisions:Some(std::mem::replace(&mut *decisions,awui_orchestrate::decisions::DecisionStore::memory())),plans:std::mem::take(&mut *plans),statuses:self.inner.statuses.lock().unwrap_or_else(|error|error.into_inner()).clone(),..Default::default()};
+        // Only a plan call can change them; what it changed is undone if it fails or cannot be saved.
+        let before=(name=="plan_workers").then(||plans.clone());
+        let mut services = ToolServices {decisions:Some(std::mem::replace(&mut *decisions,awui_orchestrate::decisions::DecisionStore::memory())),plans:std::mem::take(&mut *plans),statuses:locked(&self.inner.statuses).clone(),..Default::default()};
         // The resident store owns bot bindings; a resident's native ordinary chat is opened
         // through the same resume path as an ordinary chat, never a second transcript writer.
         services.residents = Some(self.resident_store());
@@ -673,72 +672,90 @@ impl OrchestrationService {
                 task.activity=host.activity_text();
             }
         }
-        let result = tools::dispatch(ToolCall { name: name.clone(), arguments }, &mut *engine, &context, &mut services).await;
-        let effects = engine.take_effects();
-        if result.is_ok() { let output=std::mem::take(&mut services.plans); *plans=output;plans.persist(&context.caller).await?; }
-        drop(plans);
-        if let Some(store)=services.decisions {*decisions=store;}
-        {
-            let mut held=self.inner.statuses.lock().unwrap_or_else(|error|error.into_inner());
+        let mut result = tools::dispatch(ToolCall { name, arguments }, &mut *engine, &context, &mut services).await;
+        *plans=std::mem::take(&mut services.plans);
+        if let Some(before)=before {
+            if result.is_ok() && let Err(error)=plans.persist(&context.caller).await { result=Err(error); }
+            if result.is_err() { *plans=before; } else { engine.changed.notify_waiters(); }
+        }
+        if let Some(store)=services.decisions.take() { *decisions=store; }
+        let changed={
+            let mut held=locked(&self.inner.statuses);
             let changed=*held!=services.statuses;
             *held=services.statuses;
-            drop(held);
-            if changed { self.statuses_changed(); }
-        }
-        drop(decisions);
-        let children = engine.ledger.tasks.iter().filter(|task| task.state.is_live()).filter_map(|task| task.child_chat_id.clone()).collect::<Vec<_>>();
-        drop(engine);
-        self.observe_children(children).await;
-        self.announce().await;
-        self.dispatch_effects(effects).await;
-        self.announce().await;
-        if name=="request_decision" && let Ok(output)=&result
-            && let Some(request)=output.data.get("gateRequest") { self.publish_gate(&context.caller.chat_id,request).await; }
-        self.refresh_decision_task(&chat).await;
-        self.announce().await;
+            changed
+        };
+        if changed { self.statuses_changed(); }
+        drop(plans); drop(decisions);
+        self.release(engine).await;
         result
     }
 
-    /// The fake's delegate event follows exactly the same engine dispatch as an external tool.
-    pub fn handle_delegate(&self, parent: &Arc<Chat>, request: DelegateRequest) {
-        let parent = parent.clone(); let service = self.clone();
-        tokio::spawn(async move {
-            let brief = request.brief.clone(); let title = request.title.clone();
-            let (limits, roles) = service.settings();
-            let mut context = service.context(parent.clone()).await;
-            let tool = ToolCall::new("delegate_task", serde_json::to_value(awui_orchestrate::tools::DelegateTaskArgs { brief, harness: None, profile: None, model: None, thinking_level: None, permission_mode: None, role: None, title, workspace_id: None, isolation: None, notify: None, client_request_id: None, completion_group: None, write_scope: None, access: None, computer: request.computer, folder: request.folder }).unwrap_or(Value::Null));
-            context.limits = limits; context.roles = roles;
-            let mut decisions = service.inner.decisions.lock().await;
-            let mut services = ToolServices { decisions: Some(std::mem::replace(&mut *decisions, awui_orchestrate::decisions::DecisionStore::memory())), ..Default::default() };
-            let mut engine = service.inner.engine.lock().await;
-            let dispatch_result = tools::dispatch(tool, &mut *engine, &context, &mut services).await;
-            if let Some(store)=services.decisions {*decisions=store;}
-            drop(decisions);
-            if let Err(error) = dispatch_result {
-                (service.inner.log)(&format!("orchestration dispatch: {error}"));
+    /// `thread_wait`: the engine is free while its caller waits, or the tasks it waits for could never finish.
+    async fn wait_call(&self, mut context: DispatchContext, arguments: Value) -> Result<ToolOutput, OrchestrationError> {
+        let (wait, changed, waiting)={
+            let mut engine=self.inner.engine.lock().await;
+            engine.limits=context.limits.clone();
+            let wait=tools::begin_wait(arguments, &mut *engine, &context)?;
+            let waiting=Waiting { parked: Some(engine.parked.enter(&wait.ids)), service: self.clone() };
+            (wait, engine.changed.clone(), waiting)
+        };
+        let deadline=Instant::now()+Duration::from_millis(wait.wait_ms);
+        loop {
+            let notified=changed.notified();
+            tokio::pin!(notified);
+            // Listening before looking: a task that settles in between is not missed.
+            notified.as_mut().enable();
+            if wait.over(&*self.inner.engine.lock().await) { break; }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() { break; }
+        }
+        let mut engine=self.inner.engine.lock().await;
+        context.now=now_ms();
+        let mut output=tools::finish_wait(&mut *engine, &context, &wait).await;
+        if let Ok(output)=&mut output
+            && let Some(id)=output.data["pendingRequest"]["taskId"].as_str().and_then(|id|TaskId::parse(id).ok())
+            && let Some(chat)=engine.ledger.task(&id).and_then(|task|task.child_chat_id.as_ref()).and_then(|child|self.inner.host.chats.get(child.as_str()))
+            && let Some(request)=children::question_of(&chat) { output.data["pendingRequest"]["requestId"]=request["id"].clone(); }
+        drop(waiting);
+        self.release(engine).await;
+        output
+    }
+
+    /// The task and decision a `request_decision` answer is about.
+    async fn decision_named(&self, child: &ChatId, data: &Value) -> Option<(TaskId, String)> {
+        let decision=data["decision"]["decisionId"].as_str()?.to_string();
+        let task=self.inner.engine.lock().await.task_by_child(child)?.id.clone();
+        Some((task, decision))
+    }
+    /// The person's answer to a worker's decision, waited for up to `wait_ms`. Reading it here is what the worker is
+    /// owed; one that comes later is sent to it when it next rests (`hand_over_answers`).
+    async fn decision_answer(&self, task: &TaskId, decision: &str, wait_ms: u64) -> Option<ToolOutput> {
+        let deadline=Instant::now()+Duration::from_millis(wait_ms.min(awui_orchestrate::wait::MAX_WAIT_MS));
+        loop {
+            let notified=self.inner.answered.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let decisions=self.inner.decisions.lock().await;
+                if let Some(found)=decisions.find(task, decision).filter(|found|found.state==awui_orchestrate::decisions::DecisionState::Answered) {
+                    if let Some(unread)=locked(&self.inner.unread).get_mut(task) { unread.retain(|id|id!=decision); }
+                    let (text, data)=awui_orchestrate::decisions::decision_output(found);
+                    return Some(ToolOutput { text, data, truncated: false });
+                }
             }
-            let effects = engine.take_effects();
-            let children = engine.ledger.tasks.iter().filter(|task| task.state.is_live()).filter_map(|task| task.child_chat_id.clone()).collect::<Vec<_>>();
-            drop(engine);
-            service.observe_children(children).await;
-            service.announce().await;
-            service.dispatch_effects(effects).await;
-            service.announce().await;
+            if tokio::time::timeout_at(deadline, notified).await.is_err() { return None; }
+        }
+    }
+
+    /// The fake's delegate event is the same tool call an external harness makes.
+    pub fn handle_delegate(&self, parent: &Arc<Chat>, request: DelegateRequest) {
+        let (service, parent)=(self.clone(), parent.clone());
+        let arguments=serde_json::to_value(awui_orchestrate::tools::DelegateTaskArgs { brief: request.brief, harness: None, profile: None, model: None, thinking_level: None, permission_mode: None, role: None, title: request.title, workspace_id: None, isolation: None, notify: None, client_request_id: None, completion_group: None, write_scope: None, access: None, computer: request.computer, folder: request.folder }).unwrap_or_default();
+        tokio::spawn(async move {
+            if let Err(error)=service.call(parent, "delegate_task".into(), arguments).await { (service.inner.log)(&format!("orchestration dispatch: {error}")); }
         });
     }
 
-    async fn observe_children(&self, children: Vec<ChatId>) {
-        for child in children {
-            let receiver = self.inner.host.waiting.lock().unwrap_or_else(|error| error.into_inner()).get(child.as_str()).cloned();
-            if let Some(receiver) = receiver {
-                if let Some(chat) = self.inner.host.chats.get(child.as_str()) {
-                    let mut claims = self.inner.host.claims.lock().unwrap_or_else(|error| error.into_inner());
-                    claims.entry(child.to_string()).or_insert_with(|| chat.reserve_work());
-                }
-                self.inner.host.watch(self, child, receiver);
-            }
-        }
-    }
     pub async fn all_decisions(&self) -> Vec<awui_orchestrate::decisions::StoredDecision> {
         self.inner.decisions.lock().await.decisions().to_vec()
     }
@@ -764,7 +781,7 @@ impl OrchestrationService {
         if let Some(store) = services.decisions { *decisions = store; }
         match outcome { Ok(output) => {
             if let Some(request)=output.data.get("gateRequest") { self.publish_gate(&child_context.caller.chat_id,request).await; }
-            let child=self.host_child(child_context.caller.chat_id).await?;self.refresh_decision_task(&child).await;
+            let child=self.host_child(child_context.caller.chat_id).await?;self.follow(&child).await;
             self.announce().await;
             Ok(output.data) }, Err(error) => Err(error) }
     }
@@ -822,59 +839,13 @@ impl OrchestrationService {
             self.inner.router.insert(record.id,std::sync::Arc::new(host));
         }
     }
-    pub async fn notify_remote_settled(&self,child:ChatId,outcome:ChildSettled){self.child_settled(&child,outcome).await;}
-    async fn child_settled(&self, child: &ChatId, outcome: ChildSettled) {
-        let mut engine = self.inner.engine.lock().await;
-        let Some(id) = engine.task_by_child(child).map(|task| task.id.clone()) else { return };
-        let reason = (outcome != ChildSettled::Done).then(|| "the harness's run did not settle successfully".to_string());
-        if let Err(error) = engine.settle(&id, outcome.outcome(), reason, None).await { (self.inner.log)(&format!("orchestration settle: {error}")); }
-        let _ = engine.flush_wakes();
-        let effects = engine.take_effects();
-        let task = engine.task_by_child(child).cloned();
-        drop(engine);
-        if let Some(task)=task && task.isolation.is_some() {
-            let Some(parent)=self.inner.host.chats.get(task.parent_chat_id.as_str()) else{return};
-            let Some(isolation)=task.isolation else{return};
-            let load = async {
-                let owner=self.reviews()?;
-                let lead=owner.git_runner().git(Path::new(&parent.workspace.path),&["rev-parse","HEAD"],Default::default()).await.map_err(|error|OrchestrationError::new("git_failed",error.message))?;
-                owner.track(awui_orchestrate::review::IntegrationRecord {task_id:task.id.to_string(),workspace_id:parent.workspace.id.clone(),workspace_path:parent.workspace.path.clone(),worktree_id:isolation.worktree_id,branch:isolation.branch,fork:isolation.fork,lead_head:lead.trim().to_string(),created_at:now_ms(),review:None,applied_at:None,discarded_at:None}).await
-            };
-            if let Err(error)=load.await {(self.inner.log)(&format!("orchestration review track: {error}"));}
-        }
-        self.announce().await;
-        self.dispatch_effects(effects).await;
-        self.announce().await;
-    }
-
-    async fn dispatch_effects(&self, effects: Vec<Effect>) {
-        for effect in effects {
-            match effect {
-                Effect::Wake { parent, text, task_ids } => self.wake_parent(parent, text, task_ids).await,
-                Effect::Interrupt(child) => { let _ = self.inner.host.interrupt(&child).await; },
-            }
-        }
-    }
-
-    async fn wake_parent(&self, parent: CallContext, text: String, ids: Vec<TaskId>) {
-        let Some(chat) = self.inner.host.chats.get(parent.chat_id.as_str()).or_else(|| parent.session_id.as_ref().and_then(|session| self.inner.host.chats.live_for(&parent.harness_id.to_string(), session.as_str().strip_prefix(&format!("{}:", parent.harness_id)).unwrap_or(session.as_str())))) else {
-            // A pending durable group is eligible again after its next ordinary parent registers.
-            let mut engine = self.inner.engine.lock().await;
-            for group in &mut engine.ledger.runtime.groups { if ids.iter().all(|id| group.members.contains_key(id)) { group.dispatched = false; } }
-            return;
-        };
-        let _delivery = chat.reserve_work();
-        let busy = chat.status() == Status::Starting || chat.status().is_busy();
-        let capabilities = chat.snapshot().get("capabilities").cloned().unwrap_or(Value::Null);
-        let mode = if busy && capabilities["supportsSteer"] == true { "steer" } else if busy && capabilities["supportsFollowUp"] == true { "followUp" } else { "normal" };
-        match chat.send_mode(&text, mode).await {
-            Ok(()) => { let mut engine = self.inner.engine.lock().await; let _ = engine.mark_wake_delivered(&ids, now_ms()).await; },
-            Err((_, message)) => {
-                (self.inner.log)(&format!("orchestration: could not wake parent {}: {message}", parent.chat_id));
-                let mut engine = self.inner.engine.lock().await;
-                for group in &mut engine.ledger.runtime.groups { if ids.iter().all(|id| group.members.contains_key(id)) { group.dispatched = false; } }
-            },
-        }
+    /// A linked computer says one of its workers is done: its chat, its questions and its review are there, not here.
+    pub async fn notify_remote_settled(&self,child:ChatId,outcome:ChildSettled){
+        let mut engine=self.inner.engine.lock().await;
+        let Some(id)=engine.task_by_child(&child).map(|task|task.id.clone()) else{return};
+        let reason=(outcome!=ChildSettled::Done).then(||"the harness's run did not settle successfully".to_string());
+        if let Err(error)=engine.settle(&id,outcome.outcome(),reason,None).await{(self.inner.log)(&format!("orchestration settle: {error}"));}
+        self.release(engine).await;
     }
 
     /// Publish the task row, as well as its parent snapshot; there is no second transcript DB.
@@ -900,6 +871,8 @@ impl OrchestrationService {
         let views = tasks.into_iter().filter(|task|task.parent_chat_id.as_str()==chat.chat_id || session.as_ref().is_some_and(|session|task.parent_session_id.as_ref().is_some_and(|id|id.as_str()==session))).map(|task|serde_json::to_value(task.view()).unwrap_or(Value::Null)).collect();
         chat.replace_delegated(views,false);
         self.restore_pending_decisions(chat).await;
+        let owed={let engine=self.inner.engine.lock().await;ChatId::parse(&chat.chat_id).is_ok_and(|id|engine.owes_wake(&id,session.as_deref().and_then(|session|SessionId::parse(session).ok()).as_ref()))};
+        if owed{self.flush_soon();}
     }
     pub async fn sync_chat(&self, chat: &Arc<Chat>) { self.announce().await; let _ = chat; }
     pub async fn latest_plan(&self,chat:Arc<Chat>)->Result<Option<awui_orchestrate::plan_store::StoredPlan>,OrchestrationError>{let context=self.context(chat).await;Ok(self.inner.plans.lock().await.latest_for(&context.caller).cloned())}
@@ -990,7 +963,7 @@ impl OrchestrationService {
             }
             self.publish_gate(&ChatId::parse(&chat.chat_id).unwrap(),&serde_json::to_value(request).unwrap_or(Value::Null)).await;
         }
-        self.refresh_decision_task(chat).await;
+        self.follow(chat).await;
     }
     /// Persist the human answer before consuming the visible question. A refusal keeps it.
     pub async fn answer_decision(&self,chat:&Chat,request_id:&str,answer:&Value,denial_reason:Option<&str>)->Result<bool,String>{
@@ -1013,20 +986,14 @@ impl OrchestrationService {
         let child=ChatId::parse(&chat.chat_id).map_err(|_|"The worker's chat id is invalid".to_string())?;
         let mut decisions=self.inner.decisions.lock().await;
         decisions.answer(request_id,&child,answer,outcome,denial_reason.map(str::to_string),now_ms()).map_err(|error|error.to_string())?;
-        drop(decisions);
-        self.refresh_decision_task(chat).await;
-        Ok(true)
-    }
-    async fn refresh_decision_task(&self,chat:&Chat){
-        let Some(child)=ChatId::parse(&chat.chat_id).ok() else{return};
-        let mut engine=self.inner.engine.lock().await;
-        let Some(id)=engine.task_by_child(&child).map(|task|task.id.clone()) else{return};
-        let pending={self.inner.decisions.lock().await.pending_for_task(&id).into_iter().next().cloned()};
-        if let Some(task)=engine.ledger.task_mut(&id)
-            && task.state.is_live() {
-            task.state=if let Some(decision)=pending{task.asking=Some(decision.question);awui_orchestrate::TaskState::WaitingForUser}else{task.asking=None;awui_orchestrate::TaskState::Working};
-            if let Err(error)=engine.save().await{(self.inner.log)(&format!("orchestration decision state: {error}"));}
+        // Unread until a call answers with it: the worker may have ended its turn without waiting this long.
+        if let Some(record)=decisions.decisions().iter().find(|record|request_id.strip_prefix("dc-")==Some(record.id.as_str()))
+            && self.inner.engine.lock().await.ledger.task(&record.task_id).is_some_and(|task|task.state.is_live()) {
+            locked(&self.inner.unread).entry(record.task_id.clone()).or_default().push(record.decision_id.clone());
         }
+        drop(decisions);
+        self.inner.answered.notify_waiters();
+        Ok(true)
     }
     pub async fn restore_proposals(&self,chat:&Arc<Chat>){
         let bot=chat.bot_identity().and_then(|(id,_,_)|self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).as_ref().and_then(|ops|ops.board.bot(&id)));
@@ -1060,9 +1027,9 @@ impl OrchestrationService {
         let caller = self.context(chat).await.caller;
         let mut engine = self.inner.engine.lock().await;
         let id = engine.resolve_task_id(&caller, prefix)?;
-        let task = engine.cancel(&caller, &id).await?;
-        let effects = engine.take_effects(); drop(engine);
-        self.dispatch_effects(effects).await; self.announce().await;
+        let cancelled = engine.cancel(&caller, &id).await;
+        self.release(engine).await;
+        let task = cancelled?;
         Ok(serde_json::to_value(task.view()).unwrap_or(Value::Null))
     }
     /// Told after a status line changes.
@@ -1089,6 +1056,12 @@ impl OrchestrationService {
         let Ok(engine) = self.inner.engine.try_lock() else { return false };
         engine.ledger.tasks.iter().any(|task| task.child_session_id.as_ref().is_some_and(|owned| owned.as_str() == session))
     }
+}
+
+/// A caller parked in `thread_wait`. However its wait ends, answered or given up, a report held back for it is owed again.
+struct Waiting { parked: Option<awui_orchestrate::wait::ParkedCaller>, service: OrchestrationService }
+impl Drop for Waiting {
+    fn drop(&mut self) { drop(self.parked.take()); self.service.flush_soon(); }
 }
 
 /// Set on AppState; it forwards the registry's open hook to the service's exact token binding.

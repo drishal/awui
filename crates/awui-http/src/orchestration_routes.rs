@@ -44,7 +44,7 @@ fn failure(error:OrchestrationError)->Response {
         "review_off"=>StatusCode::NOT_IMPLEMENTED,
         // `unsupported` is 501 for an unwired tool and 409 when memory or the web tools are off (orchestrator.ts).
         "unsupported" if error.message.starts_with("Memory is off")||error.message.starts_with("Web tools")=>StatusCode::CONFLICT,
-        "too_many_calls"=>StatusCode::TOO_MANY_REQUESTS,
+        "too_many_calls"|"too_many_tasks"|"max_depth"=>StatusCode::TOO_MANY_REQUESTS,
         "web_failed"=>StatusCode::BAD_GATEWAY,
         "web_timeout"=>StatusCode::GATEWAY_TIMEOUT,
         "unsupported"=>StatusCode::NOT_IMPLEMENTED,
@@ -82,6 +82,7 @@ pub async fn call(State(state):State<AppState>, req:Request)->Response {
     };
     let name=input.get("tool").and_then(Value::as_str).unwrap_or("");
     if name.is_empty()||name.len()>64||input.as_object().is_none_or(|object|object.keys().any(|key|!matches!(key.as_str(),"tool"|"args"))) {return refusal(StatusCode::BAD_REQUEST,"invalid_request","tool must contain 1-64 characters; only tool and args are accepted")}
+    if let Err(error)=state.orchestration().expect("caller implies service").count_call(&chat) {return failure(error)}
     if name=="schedule_heartbeat" {
         return heartbeat_call(&state, &chat, &input.get("args").cloned().unwrap_or(json!({}))).await;
     }
@@ -248,7 +249,7 @@ pub async fn mcp(State(state):State<AppState>,req:Request)->Response {
         call:move |name,args| {
             let service=service.clone();let chat=chat.clone();
             async move {match chat {
-                Some(chat)=>match service.call(chat,name,args).await {Ok(out)=>McpCallOutcome::from(out),Err(error)=>McpCallOutcome::from(error)},
+                Some(chat)=>match async {service.count_call(&chat)?;service.call(chat,name,args).await}.await {Ok(out)=>McpCallOutcome::from(out),Err(error)=>McpCallOutcome::from(error)},
                 None=>McpCallOutcome::from(OrchestrationError::new("bad_orch_token","Not a live chat's orchestration token")),
             }}
         },

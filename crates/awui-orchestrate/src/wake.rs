@@ -46,9 +46,13 @@ pub struct WakeReport {
 pub fn wake_report(tasks: &[StoredTask], now: i64) -> WakeReport {
     wake_report_with_budget(tasks, now, MAX_WAKE_CHARS)
 }
+/// Every report gets an equal share, but never less than this: with more tasks than that leaves room for, the last
+/// ones wait for the next prompt.
+const MIN_SHARE: usize = 600;
+/// The first report always fits its header, its error and the start of its answer, so no prompt goes out empty.
+const FIRST_SHARE: usize = 1_200;
 pub fn wake_report_with_budget(tasks: &[StoredTask], now: i64, budget: usize) -> WakeReport {
-    let count = tasks.len().max(1);
-    let share = budget.saturating_add(200) / count;
+    let share = (budget.saturating_add(200) / tasks.len().max(1)).max(MIN_SHARE);
     let mut used = 0_usize;
     let mut blocks = Vec::new();
     let mut delivered = BTreeSet::new();
@@ -56,7 +60,8 @@ pub fn wake_report_with_budget(tasks: &[StoredTask], now: i64, budget: usize) ->
     let mut deferred = Vec::new();
     for task in tasks {
         participants.push(task.id.clone());
-        match report_block(task, now, tasks.len(), share, budget.saturating_sub(used)) {
+        let share = if blocks.is_empty() { share.max(FIRST_SHARE) } else { share };
+        match report_block(task, now, share.min(budget.saturating_sub(used))) {
             Some(block) => {
                 if task.wake.pending_since.is_some() { delivered.insert(task.id.clone()); }
                 used = used.saturating_add(block.chars().count() + if blocks.is_empty() { 0 } else { 2 });
@@ -74,28 +79,35 @@ pub fn wake_report_with_budget(tasks: &[StoredTask], now: i64, budget: usize) ->
     WakeReport { text: blocks.join("\n\n"), delivered, participants }
 }
 
-fn report_block(task: &StoredTask, now: i64, count: usize, share: usize, left: usize) -> Option<String> {
+/// One task's report within `allowed` characters, or nothing when its fixed lines alone need more.
+fn report_block(task: &StoredTask, now: i64, allowed: usize) -> Option<String> {
     if task.outcome == Some(TaskOutcome::Cancelled) || task.notify == Notify::None { return None; }
-    // Single tasks get the whole bound, plural members never exceed their assigned share.
-    let allowed = if count == 1 { left.min(MAX_WAKE_CHARS + 200) } else { left.min(share) };
-    let header = format!("[awui delegate {} · {} · {} · {}]\n\"{}\"", task.id, task.outcome.map_or_else(|| task.state.to_string(), |outcome| outcome.to_string()), task.harness_id, format_elapsed(task.ended_at.unwrap_or(now) - task.created_at), task.title);
+    let header = format!("[awui delegate {} · {} · {} · {}]\n\"{}\"", task.id, task.outcome.map_or_else(|| task.state.to_string(), |outcome| outcome.to_string()), task.harness_id, format_elapsed(task.ended_at.unwrap_or(now) - task.created_at), take_chars(&task.title, 200).0);
     let scope = task.scope.as_ref().filter(|scope| scope.attempted > 0).map(|scope| format!("\n[write scope: {} attempted, {} blocked, {} landed outside]", scope.attempted, scope.blocked, scope.landed)).unwrap_or_default();
     let footer = format!("thread_read(\"{}\") for more; thread_send(\"{}\", …) to continue it.", task.id, task.id);
-    let prefix_len = header.chars().count() + scope.chars().count();
     let result = task.result.as_ref();
-    let answer = result.map_or("", |result| result.final_text.as_str()).trim();
-    let available = allowed.saturating_sub(prefix_len + footer.chars().count() + 4);
-    let full = result.map_or(0, |result| result.final_text.chars().count());
-    let guess = available.saturating_sub(48);
-    let offset = if full > 0 && full > guess { 0 } else { guess };
-    let available = available.saturating_sub(if full > 0 { crate::results::continuation_hint(&task.id, full, offset).chars().count() + 1 } else { 0 });
-    let raw_preview = preview_result(&task.id, answer, available.max(1), result.map_or(0, |result| result.omitted_chars.unwrap_or(0)));
-    let preview = if raw_preview.next_offset.is_none() && answer.chars().count() > allowed { return None; } else { raw_preview };
     let error = result.and_then(|result| result.error.as_ref()).map(|error| format!("\nError: {}", take_chars(error, MAX_ERROR_CHARS).0)).unwrap_or_default();
-    let answer = if preview.next_offset.is_none() && preview.omitted_chars.unwrap_or(0) > 0 { format!("{}\n[{} chars more exceeded the 20000-character stored-result limit.]", preview.text, preview.omitted_chars.unwrap_or(0)) } else { preview.text };
-    let body = if answer.is_empty() { String::new() } else { format!("\n{answer}") };
-    let block = format!("{header}{scope}{body}{error}\n{footer}");
-    (block.chars().count() <= allowed).then_some(block)
+    // The answer takes what the lines around it leave; the 2 are its own line break and the footer's.
+    let fixed = [&header, &scope, &error, &footer].iter().map(|part| part.chars().count()).sum::<usize>() + 2;
+    if fixed > allowed { return None; }
+    let body = answer_within(&task.id, result.map_or("", |result| result.final_text.as_str()).trim(), result.and_then(|result| result.omitted_chars).unwrap_or(0), allowed - fixed);
+    let body = if body.is_empty() { body } else { format!("\n{body}") };
+    Some(format!("{header}{scope}{body}{error}\n{footer}"))
+}
+
+/// An answer whole, or cut to `room` characters with the call that reads on.
+fn answer_within(id: &TaskId, answer: &str, dropped: usize, room: usize) -> String {
+    let total = answer.chars().count();
+    if total == 0 { return String::new(); }
+    let omission = if dropped > 0 { format!("\n[{dropped} chars more exceeded the 20000-character stored-result limit.]") } else { String::new() };
+    if total + omission.chars().count() <= room { return format!("{answer}{omission}"); }
+    let cut = room.saturating_sub(crate::results::continuation_hint(id, total, total).chars().count() + 1);
+    if cut == 0 { return String::new(); }
+    let preview = preview_result(id, answer, cut, dropped);
+    if preview.next_offset.is_some() { return preview.text; }
+    // Nowhere clean to cut (one long line, a table, a code block): the beginning of it says more than no report at
+    // all, which is what the parent would get, and it would wait for ever.
+    format!("{}\n{}", take_chars(answer, cut).0.trim_end(), crate::results::continuation_hint(id, total - cut.min(total), cut))
 }
 
 fn take_chars(text: &str, limit: usize) -> (&str, usize) { text.char_indices().nth(limit).map_or((text, text.chars().count()), |(byte, _)| (&text[..byte], limit)) }
@@ -127,17 +139,43 @@ mod tests {
     }
 
     #[test]
-    fn equal_shares_name_even_the_answers_which_did_not_fit() {
+    fn a_long_answer_is_cut_and_never_left_out() {
         let mut tasks = [fixture_task("aa11aaaa", "first finding\nsecond finding"), fixture_task("bb22bbbb", "second answer"), fixture_task("cc33cccc", "third answer")];
         let text = wake_report_with_budget(&tasks, 1_000, MAX_WAKE_CHARS);
         for id in ["aa11aaaa", "bb22bbbb", "cc33cccc"] { assert!(text.text.contains(id)); }
         assert_eq!(text.delivered.len(), 3);
         tasks[2].result.as_mut().expect("third result").final_text = "x".repeat(20_000);
-        let overflow = wake_report(&tasks[2..], 1_000);
-        assert!(overflow.text.contains("cc33cccc (20000 chars)"));
-        assert!(overflow.text.contains("did not fit"));
-        assert!(overflow.delivered.is_empty());
-        tasks[0].wake.pending_since = None;
-        assert_eq!(wake_report(&tasks[2..], 1_000).delivered.len(), 0);
+        // One line with nowhere clean to cut it, alone and beside others: a report goes out, within the bound, with the way to the rest.
+        for tasks in [&tasks[2..], &tasks[..]] {
+            let long = wake_report(tasks, 1_000);
+            assert_eq!(long.delivered.len(), tasks.len());
+            assert!(long.text.chars().count() <= MAX_WAKE_CHARS, "{}", long.text.chars().count());
+            assert!(long.text.contains("xxxx\n[") && long.text.contains(" chars more: thread_read(\"cc33cccc\", { offset: "));
+        }
+        for block in [format!("| a | b |\n|---|---|\n{}", "| one | two |\n".repeat(900)), format!("```\n{}```", "let x = 1;\n".repeat(900))] {
+            tasks[2].result.as_mut().expect("third result").final_text = block;
+            assert_eq!(wake_report(&tasks[2..], 1_000).delivered.len(), 1);
+        }
+        // An error beside a long answer fits too.
+        let result = tasks[2].result.as_mut().expect("third result");
+        result.final_text = "word ".repeat(4_000); result.error = Some("e".repeat(2_000));
+        let failed = wake_report(&tasks[2..], 1_000);
+        assert_eq!(failed.delivered.len(), 1);
+        assert!(failed.text.contains("Error: eee") && failed.text.chars().count() <= MAX_WAKE_CHARS);
+        tasks[2].wake.pending_since = None;
+        assert_eq!(wake_report(&tasks[2..], 1_000).delivered.len(), 0, "a report already read is not delivered again");
+    }
+
+    #[test]
+    fn more_reports_than_one_prompt_holds_go_out_in_turns() {
+        let mut left = (0..32).map(|at| fixture_task(&format!("{at:02}bb22bb"), &"finding ".repeat(400))).collect::<Vec<_>>();
+        let mut prompts = 0;
+        while !left.is_empty() {
+            let report = wake_report(&left, 1_000);
+            assert!(!report.delivered.is_empty(), "a prompt always carries a report");
+            left.retain(|task| !report.delivered.contains(&task.id));
+            prompts += 1;
+        }
+        assert!(prompts <= 5, "{prompts}");
     }
 }

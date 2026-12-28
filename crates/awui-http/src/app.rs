@@ -3655,7 +3655,7 @@ pub(crate) async fn abort_chat(
         Ok(chat) => chat,
         Err(response) => return response,
     };
-    chat.abort_and_wait().await;
+    chat.abort();
     (StatusCode::ACCEPTED, Json(json!({ "accepted": true }))).into_response()
 }
 /// `POST /api/chats/{id}/continue-at`: schedule (or cancel with `at: null`) the
@@ -10292,10 +10292,6 @@ fn room_turn_view(id: &str, text: &str, mentions: &[String], direct: &[String], 
     })
 }
 
-fn emit_turn(state: &AppState, room_id: &str, turn: &Value) {
-    state.boards().emit_room(room_id, json!({ "type": "turn", "turn": turn }));
-}
-
 /// `POST /api/rooms/{id}/messages { text, mentions, clientId }`: the turn runs asynchronously.
 async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "boards.manage") {
@@ -10361,7 +10357,7 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
         Ok(value)=>value,
         Err(error)=>return error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),error.code,&error.message,None),
     };
-    emit_turn(&state, &id, &turn);
+    // A turn event names the room's active turn: this one's comes when it starts (`Manager::drive`), never while it queues.
     if !start {
         state.boards().emit_room(&id, json!({ "type": "queue", "queued": queued }));
         return (StatusCode::ACCEPTED, Json(json!({ "turn": turn, "queued": queued }))).into_response();
@@ -10389,7 +10385,6 @@ pub(crate) async fn post_room_turn(state:&AppState,id:&str,text:&str,direct_memb
         Ok(value)=>value,
         Err(error)=>return Err(error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),error.code,&error.message,None)),
     };
-    emit_turn(state,id,&turn);
     if !start{
         state.boards().emit_room(id,json!({"type":"queue","queued":queued}));
         return Ok(())

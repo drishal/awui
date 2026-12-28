@@ -173,7 +173,19 @@ async fn a_plan_saved_over_http_is_confirmed_by_its_owner_only(){
     let app=fixture(true).await;let source=chat(&app,"fake").await;let id=source["chatId"].as_str().unwrap();
     let(status,draft)=call(&app.base,"POST",&format!("/api/chats/{id}/plans"),Some(json!({"title":"Inspect","tasks":[{"id":"inspect","prompt":"inspect the checked-in inventory","writeScope":[]}],"maxParallel":1}))).await;assert_eq!(status,201,"{draft}");let plan=draft["planId"].as_str().unwrap();
     let(status,listed)=call(&app.base,"GET",&format!("/api/chats/{id}/plans"),None).await;assert_eq!(status,200,"{listed}");assert_eq!(listed["plan"]["status"],"draft");
-    let(status,confirmed)=call(&app.base,"POST",&format!("/api/chats/{id}/plans/confirm"),Some(json!({"planId":plan}))).await;assert_eq!(status,200,"{confirmed}");assert!(matches!(confirmed["plan"]["status"].as_str(),Some("done"|"running")));assert_eq!(confirmed["plan"]["taskIds"]["inspect"].is_string(),true);
+    let(status,confirmed)=call(&app.base,"POST",&format!("/api/chats/{id}/plans/confirm"),Some(json!({"planId":plan}))).await;assert_eq!(status,200,"{confirmed}");assert_eq!(confirmed["plan"]["status"],"running");
+    // Confirmation returns before admission. The task id belongs to the saved plan once its worker starts.
+    let deadline=Instant::now()+Duration::from_secs(5);
+    loop {
+        let (status,listed)=call(&app.base,"GET",&format!("/api/chats/{id}/plans"),None).await;
+        assert_eq!(status,200,"{listed}");
+        if listed["plan"]["status"]=="review" {
+            assert!(listed["plan"]["taskIds"]["inspect"].is_string(),"{listed}");
+            break;
+        }
+        assert!(Instant::now()<deadline,"plan did not reach review: {listed}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     let other=chat(&app,"fake").await;let(status,_)=call(&app.base,"POST",&format!("/api/chats/{}/plans/confirm",other["chatId"].as_str().unwrap()),Some(json!({"planId":plan}))).await;assert_eq!(status,404);
     let source=chat(&app,"fake-brief").await;let parent=source["chatId"].as_str().unwrap();send(&app,parent,"parent of a prompt-only side").await;
     let(status,side)=call(&app.base,"POST",&format!("/api/chats/{parent}/side"),Some(json!({"question":"Can you read this without writing?"}))).await;assert_eq!(status,201,"{side}");assert_eq!(side["side"]["contextMode"],"brief");assert_eq!(side["readOnly"],true);

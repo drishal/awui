@@ -144,7 +144,6 @@ impl RemoteHost for RemoteChatHost {
     fn send(&self,child:&ChatId,prompt:&str)->HostFuture<'_,()> {ChatHost::send(self,child,prompt)}
     fn interrupt(&self,child:&ChatId)->HostFuture<'_,()> {ChatHost::interrupt(self,child)}
     fn items(&self,child:&ChatId)->HostFuture<'_,Vec<ChildItem>> {ChatHost::items(self,child)}
-    fn settled_status(&self,child:&ChatId)->Option<ChildSettled> {ChatHost::settled_status(self,child)}
     fn subscribe_settled(&self,child:&ChatId)->HostFuture<'_,watch::Receiver<Option<ChildSettled>>> {ChatHost::subscribe_settled(self,child)}
 }
 impl ChatHost for RemoteChatHost {
@@ -182,9 +181,6 @@ impl ChatHost for RemoteChatHost {
     fn items(&self,child:&ChildChatId)->HostFuture<'_,Vec<ChildItem>> {
         let child=child.clone();
         Box::pin(async move {let session=self.get(&child)?.lock().await.session_id.clone();self.history(&session).await})
-    }
-    fn settled_status(&self,child:&ChildChatId)->Option<ChildSettled> {
-        self.tasks.read().unwrap_or_else(|error|error.into_inner()).get(child.as_str()).and_then(|task|task.try_lock().ok().and_then(|task|task.settled.borrow().to_owned()))
     }
     fn subscribe_settled(&self,child:&ChildChatId)->HostFuture<'_,watch::Receiver<Option<ChildSettled>>> {
         let child=child.clone();

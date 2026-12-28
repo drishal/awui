@@ -18,7 +18,8 @@ const sideSection = (page: Page) => rail(page).locator(".context-section-sideCha
 async function openContext(page: Page): Promise<void> {
   // Close the side pane, then restore Context from its header button.
   const close = sidePane(page).getByRole("button", { name: "Close the chat beside" });
-  if (await close.isVisible().catch(() => false)) await close.click();
+  // A completion notice can cover the pane button. The header toggles the same pane.
+  if (await close.isVisible()) await page.getByRole("button", { name: "Close the chat beside", pressed: true }).click();
   // The side pane owns the shared right slot until its explicit close; the header restores Context on request.
   await openPersistentContext(page);
   // The detail is drawn: its own heading is the one thing every chat has.

@@ -496,11 +496,17 @@ async fn a_form_is_retrieved_and_answered_through_the_room_route(){
 async fn queued_turns_run_one_at_a_time_even_when_two_writers_race(){
     let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;
     let room=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=room["room"]["id"].as_str().unwrap();
+    let initial=raw(&app,&format!("/api/rooms/{id}/events"),&[]).await.1;
+    let cursor=initial.lines().filter_map(|line|line.strip_prefix("id: ")).filter_map(|id|id.parse::<u64>().ok()).max().unwrap_or(0);
     let first=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"ask","mentions":[]}))).await;assert_eq!(first.0,202,"{first:?}");
     let second=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await;assert_eq!(second.0,202,"{second:?}");
     // The first turn waits for its answer, so the second is queued however slowly it was accepted.
     let waiting=first_pending(&app,id).await;let request_id=waiting["id"].as_str().unwrap();
     let queued_seen=call(&app,"GET",&format!("/api/rooms/{id}"),None).await.1["queued"].as_array().map_or(0,Vec::len);
+    // A turn event says which turn the room is working on, so the queued one has none yet: a client would drop "Working" for it.
+    let events=raw(&app,&format!("/api/rooms/{id}/events?lastEventId={cursor}"),&[]).await.1;
+    let turns=events.lines().filter_map(|line|line.strip_prefix("data: ")).filter_map(|data|serde_json::from_str::<Value>(data).ok()).filter(|event|event["type"]=="turn").collect::<Vec<_>>();
+    assert!(!turns.is_empty()&&turns.iter().all(|event|event["turn"]["id"]==first.1["turn"]["id"]),"{turns:?}");
     let answered=call(&app,"POST",&format!("/api/rooms/{id}/requests/{request_id}/answer"),Some(json!({"answer":{"kind":"confirm","confirmed":true}}))).await;assert_eq!(answered.0,200,"{answered:?}");
     let started=Instant::now();
     let snapshot=loop {

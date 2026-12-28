@@ -88,7 +88,7 @@ async fn local_decision_answers_persist_before_the_question_closes(){
     let (status,started)=call(&app,&parent,"delegate_task",json!({"brief":"ask before making the choice"})).await;assert_eq!(status,200,"{started}");
     let worker=worker_token(&app);
     assert_ne!(worker,parent,"each worker has its own scoped token");
-    let (status,pending)=call(&app,&worker,"request_decision",json!({"question":"Which approach?","kind":"select","options":["Expand","Big bang"],"decisionId":"choice"})).await;
+    let (status,pending)=call(&app,&worker,"request_decision",json!({"question":"Which approach?","kind":"select","options":["Expand","Big bang"],"decisionId":"choice","waitMs":0})).await;
     assert_eq!(status,200,"{pending}");
     let id=pending["data"]["gateRequest"]["id"].as_str().unwrap().to_string();
     let (_,tasks)=request(&app,"GET",&format!("/api/chats/{}/tasks",app.parent.chat_id),None,false,None).await;
@@ -129,7 +129,7 @@ async fn decision_denial_has_a_reason_and_leaves_a_refused_card_pending(){
     let app=start().await;let parent=token(&app);
     let (status,started)=call(&app,&parent,"delegate_task",json!({"brief":"ask before making the choice"})).await;assert_eq!(status,200,"{started}");
     let worker=worker_token(&app);
-    let (_,pending)=call(&app,&worker,"request_decision",json!({"question":"Rewrite the parser?","decisionId":"choice"})).await;
+    let (_,pending)=call(&app,&worker,"request_decision",json!({"question":"Rewrite the parser?","decisionId":"choice","waitMs":0})).await;
     let id=pending["data"]["gateRequest"]["id"].as_str().unwrap().to_string();
     let (_,tasks)=request(&app,"GET",&format!("/api/chats/{}/tasks",app.parent.chat_id),None,false,None).await;
     let child=tasks["tasks"].as_array().unwrap().iter().find(|task|task["id"]==started["data"]["id"]).unwrap_or_else(||panic!("{started} is not in {tasks}"))["childChatId"].as_str().unwrap().to_string();
@@ -139,4 +139,77 @@ async fn decision_denial_has_a_reason_and_leaves_a_refused_card_pending(){
     assert_eq!(status,200);
     let (status,retry)=call(&app,&worker,"request_decision",json!({"question":"Rewrite the parser?","decisionId":"choice"})).await;
     assert_eq!(status,200,"{retry}");assert_eq!(retry["data"]["decision"]["denialReason"],"Keep the existing assertion and explain why.");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_wait_reads_the_result_before_its_deadline_without_a_second_prompt() {
+    let app=start().await;
+    let token=token(&app);
+    let (_,begin)=call(&app,&token,"delegate_task",json!({"brief":"child"})).await;
+    let id=&begin["data"]["taskId"];
+    assert!(id.is_string() && id==&begin["data"]["id"],"{begin}");
+    let (_,answer)=tokio::time::timeout(Duration::from_secs(6),
+        call(&app,&token,"thread_wait",json!({"taskIds":[id],"waitMs":12000})))
+        .await.expect("the watcher must be able to settle a child while its parent waits");
+    let task=&answer["data"]["tasks"][0];
+    assert_eq!(task["id"],*id,"{answer}");
+    assert_eq!(task["outcome"],"done","{answer}");
+    tokio::time::sleep(Duration::from_millis(awui_orchestrate::wake::WAKE_COALESCE_MS as u64+500)).await;
+    assert!(!app.parent.items().iter().any(|item|item["kind"]=="user"),"{:?}",app.parent.items());
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_scoped_worker_cannot_approve_a_write_outside_its_assignment() {
+    let app=start().await;
+    let (_,begin)=call(&app,&token(&app),"delegate_task",json!({"brief":"unsafe","writeScope":["src/**"]})).await;
+    assert_eq!(begin["ok"],true,"{begin}");
+    let rows=task_done(&app).await;
+    assert_eq!(rows[0]["scope"]["blocked"],1,"{rows}");
+    assert!(!app.root.join("unsafe-outside.ts").exists());
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_confirmed_plan_runs_in_order_and_honours_cancellation() {
+    for cancel in [false,true] {
+        let app=start().await;
+        let token=token(&app);
+        let (_,saved)=call(&app,&token,"plan_workers",json!({"action":"save","title":"Inventory","maxParallel":1,
+            "tasks":[{"id":"inspect","prompt":"inspect the inventory carefully"},{"id":"report","prompt":"report","dependsOn":["inspect"]}]})).await;
+        let id=&saved["data"]["planId"];
+        let (_,confirmed)=call(&app,&token,"plan_workers",json!({"action":"confirm","planId":id})).await;
+        assert_eq!(confirmed["data"]["state"],"running","{saved} {confirmed}");
+        let deadline=Instant::now()+Duration::from_secs(10);
+        let mut cancelled=false;
+        loop {
+            let rows=app.parent.snapshot()["delegated"].clone();
+            let tasks=rows.as_array().map(Vec::as_slice).unwrap_or_default();
+            assert!(Instant::now()<deadline,"plan did not settle: {rows}");
+            if cancel && !cancelled && !tasks.is_empty() {
+                let (_,reply)=call(&app,&token,"plan_workers",json!({"action":"cancel","planId":id})).await;
+                assert_eq!(reply["data"]["state"],"cancelled","{reply}");
+                cancelled=true;
+            }
+            if tasks.len()==(if cancel {1} else {2}) && tasks.iter().all(|task|task["outcome"]=="done") { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if cancel {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert_eq!(app.parent.snapshot()["delegated"].as_array().unwrap().len(),1);
+        }
+    }
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn reading_a_finished_task_by_status_or_cancel_suppresses_its_report() {
+    for tool in ["task_status","task_cancel"] {
+        let app=start().await;
+        let token=token(&app);
+        let (_,begin)=call(&app,&token,"delegate_task",json!({"brief":"child"})).await;
+        task_done(&app).await;
+        let (_,answer)=call(&app,&token,tool,json!({"taskId":begin["data"]["taskId"]})).await;
+        let task=if tool=="task_status" {&answer["data"]["tasks"][0]} else {&answer["data"]["task"]};
+        assert_eq!(task["outcome"],"done","{answer}");
+        tokio::time::sleep(Duration::from_millis(awui_orchestrate::wake::WAKE_COALESCE_MS as u64+500)).await;
+        assert!(!app.parent.items().iter().any(|item|item["kind"]=="user"),"{tool}: {:?}",app.parent.items());
+    }
 }

@@ -86,11 +86,43 @@ pub fn assert_independent_scopes(tasks: &[PlanTask]) -> Result<(), PlanProblem> 
     }
     Ok(())
 }
+/// How one of a plan's workers is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerState { Live, Done, Failed }
+/// What a confirmed plan does next.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PlanStep<'a> { Start(Vec<&'a PlanTask>), Wait, Settled, Failed(String) }
+/// A worker starts once everything it depends on is done, with at most `max_parallel` at work. One that did not finish
+/// stops the plan: what comes after was planned on its result.
+pub fn next_step<'a>(tasks: &'a [PlanTask], max_parallel: usize, workers: &std::collections::BTreeMap<String, WorkerState>) -> PlanStep<'a> {
+    let is = |id: &str, state: WorkerState| workers.get(id) == Some(&state);
+    if let Some(task) = tasks.iter().find(|task| is(&task.id, WorkerState::Failed)) { return PlanStep::Failed(format!("Worker {} did not complete successfully", task.title.as_deref().unwrap_or(&task.id))); }
+    let live = tasks.iter().filter(|task| is(&task.id, WorkerState::Live)).count();
+    let ready = tasks.iter().filter(|task| !workers.contains_key(&task.id) && task.depends_on.iter().all(|id| is(id, WorkerState::Done))).take(max_parallel.max(1).saturating_sub(live)).collect::<Vec<_>>();
+    if !ready.is_empty() { PlanStep::Start(ready) } else if live > 0 { PlanStep::Wait } else { PlanStep::Settled }
+}
 pub fn validate_plan(plan: &Plan) -> Result<(), PlanProblem> { validate_numbers(plan)?; assert_independent_scopes(&plan.tasks) }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_plan_starts_what_is_ready_and_stops_at_a_failure() {
+        use WorkerState::{Done, Failed, Live};
+        let tasks = [task("a", &[], &[]), task("b", &[], &[]), task("c", &["a"], &[]), task("d", &["b", "c"], &[])];
+        let step = |workers: &[(&str, WorkerState)], parallel| match next_step(&tasks, parallel, &workers.iter().map(|(id, state)| (id.to_string(), *state)).collect()) {
+            PlanStep::Start(ready) => ready.iter().map(|task| task.id.as_str()).collect::<Vec<_>>().join(","),
+            other => format!("{other:?}"),
+        };
+        assert_eq!(step(&[], 2), "a,b");
+        assert_eq!(step(&[], 1), "a");
+        assert_eq!(step(&[("a", Live), ("b", Live)], 2), "Wait");
+        assert_eq!(step(&[("a", Done), ("b", Live)], 2), "c");
+        assert_eq!(step(&[("a", Done), ("b", Done), ("c", Live)], 2), "Wait");
+        assert_eq!(step(&[("a", Done), ("b", Done), ("c", Done)], 2), "d");
+        assert_eq!(step(&[("a", Failed), ("b", Live)], 2), "Failed(\"Worker a did not complete successfully\")");
+        assert_eq!(step(&[("a", Done), ("b", Done), ("c", Done), ("d", Done)], 2), "Settled");
+    }
     fn task(id: &str, dependencies: &[&str], scope: &[&str]) -> PlanTask { PlanTask { id: id.into(), prompt: format!("Do {id}"), harness: None, model: None, title: None, depends_on: dependencies.iter().map(|id| id.to_string()).collect(), write_scope: scope.iter().map(|scope| scope.to_string()).collect(), isolation: None } }
     #[test]
     fn plans_are_checked_as_workers_not_dummy_strings() {

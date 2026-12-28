@@ -90,6 +90,7 @@ test("the pre-send new-chat screen lists primary roles and uses one on OpenCode 
   await expect(picker).toHaveAccessibleName("Agent: orchestrator");
   await page.getByRole("textbox", { name: "Message" }).fill("pre-send primary agent choice");
   await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByTestId("answer").last()).toContainText("Echo: pre-send primary agent choice");
   await expect(page.getByTestId("chat-status")).toHaveText("Idle");
   const response = await page.request.get(`/api/chats/${/chat=([^/]+)$/.exec(page.url())?.[1]}`);
   const snapshot = await response.json();

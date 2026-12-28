@@ -33,6 +33,7 @@ async fn delegate_read_only_and_role_shape_live_works() {
     assert!(host.launches.lock().unwrap()[0].read_only);
     assert!(host.prompts.lock().unwrap()[0].1.starts_with("Report in under ~300 lines; cite file:line; no edits."));
     assert!(answer.text.contains(MAX_WAIT_MS.to_string().as_str()) || answer.text.contains("Its report comes to you by itself when it finishes: end your turn now unless you have other work."));
+    engine.flush_wakes().unwrap();
     assert!(engine.take_effects().iter().any(|effect| matches!(effect, Effect::Wake { .. })));
 }
 
@@ -166,8 +167,10 @@ async fn plans_persist_drafts_assign_workers_and_cancel() {
     let id = saved.data["planId"].as_str().unwrap_or(saved.data["plan"]["id"].as_str().unwrap()).to_string();
     assert_eq!(services.plans.records.len(), 1);
     let confirmed = dispatch(call("plan_workers", json!({"action":"confirm", "planId":id})), &mut engine, &context, &mut services).await.unwrap();
-    assert_eq!(confirmed.data["state"], "done");
-    assert_eq!(engine.ledger.tasks.len(), 1);
+    assert_eq!(confirmed.data["state"], "running");
+    assert!(engine.ledger.tasks.is_empty(), "confirming answers at once; the server starts the workers");
+    let again = dispatch(call("plan_workers", json!({"action":"confirm", "planId":id})), &mut engine, &context, &mut services).await.unwrap_err();
+    assert_eq!(again.code, "plan_not_draft");
     let cancelled = dispatch(call("plan_workers", json!({"action":"cancel", "planId":id})), &mut engine, &context, &mut services).await.unwrap();
-    assert_eq!(cancelled.data["plan"]["status"], "done");
+    assert_eq!(cancelled.data["plan"]["status"], "cancelled");
 }

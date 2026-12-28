@@ -2910,13 +2910,13 @@ export function App() {
     }
   };
 
-  const disposeAndClose = async (snapshot: ChatState) => {
+  const disposeAndClose = async (snapshot: ChatState, handedOver = false) => {
     setClosingBusy(true);
     resumedGone.current.add(snapshot.chatId);
     try {
       // A genuine failure is not an "already gone" success: keep the tab and
       // pending request visible so the user can resolve or retry it.
-      await disposeChat(snapshot.chatId);
+      if (!handedOver) await disposeChat(snapshot.chatId);
       setClosingChat(null);
       for (const paste of releasePastes(snapshot.chatId)) {
         await api(`/api/chats/${snapshot.chatId}/pastes/${paste.id}`, { method: "DELETE" }).catch(() => undefined);
@@ -2931,7 +2931,7 @@ export function App() {
       }
       void refreshSessions();
       const title = snapshot.title || "New chat";
-      if (snapshot.sessionId) {
+      if (snapshot.sessionId && !handedOver) {
         const s = overview.sessions.find((item) => item.id === snapshot.sessionId);
         if (s) toasts.push({
           key: `closed:${snapshot.chatId}`,
@@ -2964,11 +2964,17 @@ export function App() {
         level: "info",
         text: resume.held ? `${text} — the session is handed over: sending here is blocked until it is reclaimed.` : text,
         ...(resume.live ? { action: { label: "Hand to terminal", run: () => {
-          if (!resumable) return;
-          void api<{ command: string }>("/api/sessions/handover", { body: { ...resumable } }).then(({ command }) => {
-            void closeChat();
+          if (!resumable || !chat) return;
+          // Handover disposes the writer before the HTTP response. Its SSE event must
+          // not reopen the session while the CLI is taking ownership.
+          resumedGone.current.add(chat.chatId);
+          void api<{ command: string }>("/api/sessions/handover", { body: { ...resumable } }).then(async ({ command }) => {
+            await disposeAndClose(chat, true);
             setBanner({ level: "info", text: `${command} — handed to the terminal; bring it back from the session list.` });
-          }).catch((error: unknown) => fail(error));
+          }).catch((error: unknown) => {
+            resumedGone.current.delete(chat.chatId);
+            fail(error);
+          });
         } } } : {}),
       }),
     );
