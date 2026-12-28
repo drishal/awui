@@ -403,14 +403,18 @@ fn a_chat_opens_newest_picture_first_on_four_workers() {
     let (now, most) = (std::sync::Arc::new(AtomicUsize::new(0)), std::sync::Arc::new(AtomicUsize::new(0)));
     let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (counts, seen) = ((now, most.clone()), order.clone());
+    // No answer goes out before every picture has been asked for, so what waits is the whole list, however slow this thread is.
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let answers = asked.clone();
     std::thread::spawn(move || for socket in listener.incoming().flatten() {
-        let ((now, most), seen) = (counts.clone(), seen.clone());
+        let ((now, most), seen, answers) = (counts.clone(), seen.clone(), answers.clone());
         std::thread::spawn(move || {
             let mut socket = socket;
             most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
             let mut head = [0; 2048];
             let read = socket.read(&mut head).unwrap_or(0);
             seen.lock().unwrap().push(String::from_utf8_lossy(&head[..read]).split(' ').nth(1).unwrap_or_default().to_string());
+            while !answers.load(Ordering::SeqCst) { std::thread::sleep(std::time::Duration::from_millis(1)); }
             std::thread::sleep(std::time::Duration::from_millis(40));
             now.fetch_sub(1, Ordering::SeqCst);
             let body = png(2, 2);
@@ -418,8 +422,16 @@ fn a_chat_opens_newest_picture_first_on_four_workers() {
         });
     });
     let mut store = Store::default();
-    for index in 0..20 { store.request(&format!("id:{index}"), image_store::Source::Server { client: client.clone(), id: index.to_string() }); }
     let start = std::time::Instant::now();
+    for index in 0..20 {
+        // The oldest four fill the workers before the rest are asked for.
+        while index == image_store::WORKERS && order.lock().unwrap().len() < index {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "the workers never started");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        store.request(&format!("id:{index}"), image_store::Source::Server { client: client.clone(), id: index.to_string() });
+    }
+    asked.store(true, Ordering::SeqCst);
     while store.any_loading() {
         assert!(start.elapsed() < std::time::Duration::from_secs(10), "the pictures never came");
         store.drain();
@@ -427,7 +439,7 @@ fn a_chat_opens_newest_picture_first_on_four_workers() {
     }
     assert!((0..20).all(|index| store.picture(&format!("id:{index}")).is_some()));
     assert!(most.load(Ordering::SeqCst) <= image_store::WORKERS, "{} at once", most.load(Ordering::SeqCst));
-    // The first few were taken while the list was still being asked for; of the rest, the newest went first.
+    // The first four were taken while the list was still being asked for; of the rest, the newest went first.
     let order = order.lock().unwrap();
     assert!(order.iter().position(|path| path.ends_with("/19")) < order.iter().position(|path| path.ends_with("/10")), "{order:?}");
 }
