@@ -1,0 +1,220 @@
+/* ---- the open chats as a list (OpenChats.tsx) ----------------------------------
+   A section at the top of the sidebar, and the menu the strip's chevron and the chat header's button open. A section's
+   row keeps the session rows' numbers (sidebar.css): 8px in, a 32px one-line pitch or 48px with the line that says
+   where it runs, 13.5px titles; its mark sits in the strip's 13px slot, so a run never moves the title. */
+.open-chats-slot {
+  flex: none;
+}
+
+/* Empty with one chat open, and while the strip above the chat lists them: no gap is left for it. */
+.open-chats-slot:empty {
+  display: none;
+}
+
+.open-chats-list {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  max-height: min(40vh, 340px);
+  margin: 4px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+/* The shown chat's face: one element that glides from row to row (indicator.css). */
+.sliding-indicator.open-chats-face {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: var(--r-sm);
+  background: var(--sidebar-active-wash);
+  pointer-events: none;
+}
+
+.open-chat-item {
+  position: relative;
+}
+
+.open-chat {
+  position: relative;
+  display: grid;
+  /* The heads' own columns: a 12px mark and a 6px gap, so names start on one edge down the panel. */
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  column-gap: 6px;
+  row-gap: 1px;
+  align-items: center;
+  width: 100%;
+  /* The right pad holds the ✕ in every state, so a title is cut in one place whether or not it shows. */
+  padding: 6px 30px 6px 8px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  text-align: left;
+  transition: background-color var(--dur-press) var(--ease-out);
+}
+
+.open-chat-item:not(.is-current) > .open-chat:hover {
+  background: var(--hover);
+}
+
+.open-chat-mark {
+  display: grid;
+  place-items: center;
+  /* A 13px ring hangs a pixel or two past the slot on both sides: it stays centred where the dot was. */
+  justify-content: center;
+  width: 100%;
+  height: 18px;
+  color: var(--muted-text);
+}
+
+.open-chat-mark .harness-dot {
+  width: 7px;
+  height: 7px;
+}
+
+.open-chat-title {
+  min-width: 0;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--text) 86%, var(--muted-text));
+  font-size: 13.5px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.open-chat-item.is-current .open-chat-title {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.open-chat-detail {
+  grid-column: 2 / -1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-text);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The state word ends the title's line; the line under it says where the chat runs. */
+.open-chat-word {
+  grid-column: 3;
+  grid-row: 1;
+  color: var(--muted-text);
+  line-height: 18px;
+}
+
+.open-chat-word.is-warn {
+  color: var(--row-warn, var(--warn));
+}
+
+.open-chat-word.is-accent {
+  color: var(--row-accent, var(--accent));
+}
+
+.icon-btn.open-chat-close {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--dur-hover) var(--ease-out);
+}
+
+.open-chat-item:is(:hover, .is-current, .is-pinned, :focus-within) > .open-chat-close {
+  opacity: 1;
+}
+
+/* One line per chat, as the list under it: where it runs is on the row's tooltip. */
+:root[data-sidebar="compact"] .open-chats .open-chat-detail {
+  display: none;
+}
+
+@media (hover: none) and (max-width: 640px) {
+  .open-chat {
+    min-height: 44px;
+    padding-right: 48px;
+  }
+
+  .open-chat-title {
+    font-size: 15px;
+    line-height: 20px;
+  }
+
+  .icon-btn.open-chat-close {
+    right: 0;
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
+}
+
+/* ---- the same list as a menu ---- */
+.menu-list.open-chats-menu {
+  position: fixed;
+  z-index: 53;
+  width: min(420px, calc(100vw - 24px));
+  min-width: 260px;
+  max-height: min(60vh, 480px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.menu-list.open-chats-menu.is-left {
+  transform-origin: top left;
+}
+
+.menu-list.open-chats-menu button {
+  display: grid;
+  grid-template-columns: 13px minmax(0, 1fr) auto 13px;
+  column-gap: 8px;
+  row-gap: 1px;
+  align-items: center;
+  height: auto;
+  max-width: 100%;
+  padding: 6px 10px;
+}
+
+.menu-list.open-chats-menu .open-chat-detail {
+  grid-column: 2 / 4;
+}
+
+.menu-list.open-chats-menu button.is-current {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.menu-list.open-chats-menu button > .icon {
+  grid-column: 4;
+  grid-row: 1;
+  color: var(--accent);
+}
+
+/* ---- the header's button ---- */
+.open-chats-anchor {
+  display: flex;
+  flex: none;
+}
+
+.icon-btn.open-chats-button {
+  position: relative;
+  gap: 5px;
+  width: auto;
+  padding: 0 8px;
+}
+
+.open-chats-count {
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.open-chats-button > .session-asking-dot {
+  margin: 0;
+}

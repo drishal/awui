@@ -4,7 +4,10 @@
 // and the Markdown export. Rooms are the server's own state, so nothing here
 // touches another spec's chats; every test makes its own bots and rooms.
 import { expect, test, type Page } from "@playwright/test";
-import { showSidebar, signInAndOpen } from "./helpers.js";
+import { alwaysShowTabs, showSidebar, signInAndOpen } from "./helpers.js";
+
+// The strip from the first chat on: these tests read or press its tabs.
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 /** Create a bot through the room editor's entry (the only one), leaving the room dialog open. */
 async function makeBot(page: Page, name: string) {

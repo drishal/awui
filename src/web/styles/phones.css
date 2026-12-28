@@ -10,7 +10,6 @@ body {
 }
 
 .sheet-handle,
-.drawer-tabs,
 .menu-phone-only {
   display: none;
 }
@@ -452,62 +451,6 @@ body {
   .menu-phone-only {
     display: list-item;
   }
-
-  .drawer-tabs {
-    display: block;
-    margin: 4px 0 10px;
-  }
-
-  .drawer-tabs-head {
-    margin: 0 4px 4px;
-    font-size: var(--label-size);
-    font-weight: 600;
-    letter-spacing: var(--label-tracking);
-    text-transform: uppercase;
-    color: var(--muted-text);
-  }
-
-  .drawer-tabs ul {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .drawer-tabs li {
-    display: flex;
-    align-items: center;
-    border-radius: var(--r-lg);
-  }
-
-  .drawer-tabs li.is-active {
-    background: var(--surface-2);
-  }
-
-  .drawer-tab {
-    flex: 1;
-    min-width: 0;
-    min-height: 44px;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    padding: 4px 10px;
-    border: 0;
-    background: transparent;
-    color: var(--text);
-    text-align: left;
-  }
-
-  .drawer-tab-title {
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-
-  .drawer-tab-harness {
-    font-size: 12px;
-    color: var(--muted-text);
-  }
-
 
   /* A message's actions as a sheet (a long press). */
   .action-sheet-list {

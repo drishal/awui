@@ -2,7 +2,10 @@
 // open their chat, and are dismissed by button or by a swipe on a phone) and the
 // phone session row's swipe actions.
 import { expect, test, type Page } from "@playwright/test";
-import { newChat, openContext, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
+import { alwaysShowTabs, newChat, openContext, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
+
+// The strip from the first chat on: these tests read or press its tabs.
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 const cards = (page: Page) => page.getByTestId("notice");
 const tab = (page: Page, title: string) => page.getByRole("tablist", { name: "Open tabs" }).getByRole("tab", { name: new RegExp(title) });

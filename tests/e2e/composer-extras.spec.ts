@@ -3,7 +3,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { commandChat, expectDraft, newChat, openChat, openIsland, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
+import { alwaysShowTabs, commandChat, expectDraft, newChat, openChat, openIsland, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
+
+// The strip from the first chat on: these tests read or press its tabs.
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 const box = (page: Page) => page.getByRole("textbox", { name: "Message" });
 

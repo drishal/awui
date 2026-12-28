@@ -1,5 +1,8 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { sendAndWait, signInAndOpen, slowMotion } from "./helpers.js";
+import { alwaysShowTabs, sendAndWait, signInAndOpen, slowMotion } from "./helpers.js";
+
+// The strip from the first chat on: these tests read or press its tabs.
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 /**
  * The start card's flights (morph.ts): the composer card keeps one identity between the dock and

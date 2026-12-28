@@ -3,7 +3,7 @@
 // menus and dialogs fell back to the platform's own light bar with arrow buttons inside the dark panel. These
 // tests open the two popovers that scroll and read the bar the browser resolves for them.
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { newChat, sendAndWait, signInAndOpen } from "./helpers.js";
+import { alwaysShowTabs, newChat, sendAndWait, signInAndOpen } from "./helpers.js";
 
 /** A scroller's bar, as the browser resolves it: the width and the two colours the app sets. */
 async function bar(el: Locator): Promise<{ overflow: string; width: string; color: string }> {
@@ -20,6 +20,8 @@ async function wearsThinBar(el: Locator, what: string): Promise<void> {
   expect(style.width, `${what} wears the thin bar`).toBe("thin");
   expect(style.color, `${what}'s bar is coloured from a token`).not.toBe("auto");
 }
+
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 test("the popovers that scroll wear the app's own bar, not the platform's", async ({ page }) => {
   await signInAndOpen(page);

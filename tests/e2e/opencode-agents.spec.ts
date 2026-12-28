@@ -2,7 +2,10 @@
 // effects and the phone sheet. Model inference is still the scripted fixture.
 import { test, expect, type Page } from "@playwright/test";
 import { existsSync, readFileSync } from "node:fs";
-import { signInAndOpen, openCodeChat, newChat, chooseHarness } from "./helpers.js";
+import { alwaysShowTabs, chooseHarness, newChat, openCodeChat, signInAndOpen } from "./helpers.js";
+
+// The strip from the first chat on: these tests read or press its tabs.
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 
 function assertPhase<T>(value: T | null, phase: string): T {

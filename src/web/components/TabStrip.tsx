@@ -13,24 +13,20 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { ChatStatus } from "../../shared/protocol.js";
 import { harnessColor } from "../harness-colors.js";
-import { useDismiss } from "../hooks.js";
-import { IconCheck, IconChevronDown, IconPin, IconPlus, IconRooms, IconStop, IconX } from "../icons.js";
-import { useMenuKeys } from "../menu-focus.js";
+import { useDismiss, useLeave } from "../hooks.js";
+import { IconChevronDown, IconPin, IconPlus, IconRooms, IconStop, IconX } from "../icons.js";
+import { tabStateWord, type OpenChatRow } from "../open-chats.js";
 import { isBusy, isWorking } from "../session-groups.js";
 import { clampDrag, dropSlot, slideOf, type TabRect } from "../tab-order.js";
 import type { Tab } from "../tabs.js";
+import { OpenChatsMenu } from "./OpenChats.js";
 import { SlidingIndicator } from "./SlidingIndicator.js";
 import { WorkingRing } from "./WorkingRing.js";
 import { plainTitle } from "../plain-title.js";
 
-/** What a tab's live state adds to its accessible name: the words its dot or ring already stands for. */
-function stateWord(tab: Tab, status: ChatStatus | null, asking: boolean): string | null {
-  if (asking) return "Needs you";
-  if (isWorking(status)) return "Working";
-  return tab.unread ? "Finished while away" : null;
-}
-
 export const TabStrip = memo(function TabStrip({
+  motion = "",
+  rows,
   tabs,
   active,
   statusOf,
@@ -44,6 +40,10 @@ export const TabStrip = memo(function TabStrip({
   onNew,
   newDisabled,
 }: {
+  /** The class it arrives or leaves in (usePane): it is there only while there is another chat to go to. */
+  motion?: string;
+  /** The same tabs as the overflow menu lists them. */
+  rows: OpenChatRow[];
   tabs: Tab[];
   active: number;
   /** A tab's chat status, when the server holds its chat. */
@@ -72,9 +72,10 @@ export const TabStrip = memo(function TabStrip({
   const [keyboardArrival, setKeyboardArrival] = useState(0);
   const overflowButton = useRef<HTMLButtonElement>(null);
   const overflowRoot = useRef<HTMLSpanElement>(null);
-  const overflowMenu = useRef<HTMLUListElement>(null);
   /** Where the trigger was when its menu opened: the menu hangs under it, inside the window. */
   const [overflowAt, setOverflowAt] = useState<DOMRect | null>(null);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const overflow = useLeave(overflowOpen);
   const [overflows, setOverflows] = useState(false);
   /** The tab to focus once the list has been redrawn: a reorder moves its element, which drops focus. */
   const refocus = useRef<string | null>(null);
@@ -118,12 +119,11 @@ export const TabStrip = memo(function TabStrip({
 
   // A list that no longer overflows takes its button and menu with it.
   useEffect(() => {
-    if (!overflows) setOverflowAt(null);
+    if (!overflows) setOverflowOpen(false);
   }, [overflows]);
 
-  const closeOverflow = () => setOverflowAt(null);
-  useDismiss(overflowRoot, overflowAt !== null, closeOverflow);
-  const overflowKeys = useMenuKeys(overflowMenu, { open: overflowAt !== null, close: closeOverflow, opener: overflowButton });
+  const closeOverflow = () => setOverflowOpen(false);
+  useDismiss(overflowRoot, overflowOpen, closeOverflow);
 
   const focusTab = (i: number) => strip.current?.querySelectorAll<HTMLElement>('[role="tab"]')[i]?.focus();
 
@@ -154,8 +154,10 @@ export const TabStrip = memo(function TabStrip({
       e.preventDefault();
       // A pinned tab stays until it is unpinned.
       if (tab?.pinned) return;
+      // The neighbour by its key: the tab at this index is the one about to go.
+      const next = tabs[i + 1] ?? tabs[i - 1];
       onClose(i);
-      focusTab(Math.min(i, last - 1));
+      if (next) strip.current?.querySelector<HTMLElement>(`[data-tab-key="${next.key}"]`)?.focus();
     }
   };
 
@@ -207,7 +209,7 @@ export const TabStrip = memo(function TabStrip({
   };
 
   return (
-    <div className="tab-strip">
+    <div className={`tab-strip${motion}`}>
       <div className={`tab-list${drag ? " is-dragging" : ""}`} role="tablist" aria-label="Open tabs" ref={strip}>
         {tabs.map((tab, i) => {
           const status = statusOf(tab);
@@ -218,7 +220,7 @@ export const TabStrip = memo(function TabStrip({
           const label = plainTitle(tab.title);
           // What a screen reader hears for the tab itself: its title and its live state, never the harness
           // word or the ✕'s label, which the root aria-label would otherwise collect as descendants.
-          const state = stateWord(tab, status, asking);
+          const state = tabStateWord(tab, status, asking);
           // A room's tab says "Room" where a chat's names its harness.
           const kind = tab.roomId ? "Room" : harness;
           // The lifted tab goes where the pointer took it; the ones it passes slide a tab's width aside.
@@ -259,7 +261,7 @@ export const TabStrip = memo(function TabStrip({
                 // A key press (the menu key, Shift+F10) arrives without a pointer position: open under the tab.
                 const r = e.currentTarget.getBoundingClientRect();
                 const keyed = e.clientX === 0 && e.clientY === 0;
-                setOverflowAt(null);
+                setOverflowOpen(false);
                 setMenu({ key: tab.key, x: keyed ? r.left : e.clientX, y: keyed ? r.bottom : e.clientY });
               }}
               onKeyDown={(e) => onKey(e, i)}
@@ -307,58 +309,17 @@ export const TabStrip = memo(function TabStrip({
             aria-label="Open all tabs"
             title="Open all tabs"
             aria-haspopup="menu"
-            aria-expanded={overflowAt !== null}
+            aria-expanded={overflowOpen}
             onClick={() => {
               setMenu(null);
-              setOverflowAt(overflowAt ? null : (overflowButton.current?.getBoundingClientRect() ?? null));
+              setOverflowAt(overflowButton.current?.getBoundingClientRect() ?? null);
+              setOverflowOpen(!overflowOpen);
             }}
           >
             <IconChevronDown size={14} />
           </button>
-          {overflowAt ? (
-            <>
-              <div
-                className="menu-backdrop"
-                onClick={closeOverflow}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  closeOverflow();
-                }}
-                aria-hidden="true"
-              />
-              <ul
-                ref={overflowMenu}
-                className="menu-list tab-overflow-menu"
-                role="menu"
-                aria-label="All tabs"
-                style={{ top: overflowAt.bottom + 4, right: Math.max(8, window.innerWidth - overflowAt.right), left: "auto" }}
-                onKeyDown={overflowKeys.onKeyDown}
-              >
-                {tabs.map((tab, i) => {
-                  const label = plainTitle(tab.title);
-                  const word = stateWord(tab, statusOf(tab), askingOf?.(tab) === true);
-                  return (
-                    <li key={tab.key} role="none">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className={i === active ? "is-current" : undefined}
-                        aria-current={i === active ? "true" : undefined}
-                        title={label}
-                        onClick={() => {
-                          overflowKeys.leave();
-                          onActivate(i);
-                        }}
-                      >
-                        <span className="tab-overflow-title">{label}</span>
-                        {word ? <span className="tab-overflow-state">{word}</span> : null}
-                        {i === active ? <IconCheck size={13} /> : null}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </>
+          {overflow.render && overflowAt ? (
+            <OpenChatsMenu rows={rows} label="All tabs" at={overflowAt} align="right" opener={overflowButton} onOpen={onActivate} close={closeOverflow} leaving={overflow.leaving} />
           ) : null}
         </span>
       ) : null}

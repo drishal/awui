@@ -1,7 +1,10 @@
 // The start screen: the main pane with no chat — one question, a box, and the
 // agent and folder chips. Nothing spawns until a send.
 import { expect, test, type Page } from "@playwright/test";
-import { newChat, openChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+import { alwaysShowTabs, newChat, openChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+
+// The strip from the first chat on: these tests read or press its tabs.
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 const box = "Message";
 const folderChip = (page: import("@playwright/test").Page) => page.getByRole("button", { name: /^Folder: / });

@@ -3,7 +3,10 @@
 // card's last message, and a click that opens the chat. The server is shared with the rest of
 // the suite, so this looks for its own chats by title instead of counting cards.
 import { expect, type Page, test } from "@playwright/test";
-import { newChat, send, sendAndWait, signInAndOpen, showSidebar } from "./helpers.js";
+import { alwaysShowTabs, newChat, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
+
+// The strip from the first chat on: these tests read or press its tabs.
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 const board = (page: Page) => page.getByTestId("dashboard-board");
 const column = (page: Page, name: "Needs you" | "Working" | "Done") => page.getByRole("region", { name });

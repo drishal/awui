@@ -11,7 +11,10 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { chooseHarness, openIsland, send, showSidebar } from "./helpers.js";
+import { alwaysShowTabs, chooseHarness, openIsland, send, showSidebar } from "./helpers.js";
+
+// The strip from the first chat on: these tests read or press its tabs.
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 const PORT = Number(process.env.AWUI_E2E_PORT ?? 4791) + 9;
 

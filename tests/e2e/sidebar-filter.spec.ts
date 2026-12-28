@@ -3,8 +3,11 @@
 // An active choice is one removable token beside the search. The server is
 // shared with the other specs, so these look for their own sessions by title.
 import { expect, type Page, test } from "@playwright/test";
-import { newChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+import { alwaysShowTabs, newChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
 import { isolatedTest } from "./isolated-fixture.js";
+
+// The strip from the first chat on: these tests read or press its tabs.
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 const sidebar = (page: Page) => page.getByRole("complementary", { name: "Sessions" });
 const tokenFor = (filter: RegExp) => `Clear ${String(filter).replace(/^\/\^/, "").replace(/ \d.*$/, "")} filter`;

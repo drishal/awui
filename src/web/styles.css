@@ -32,6 +32,7 @@
 @import "./styles/ripple.css";
 @import "./styles/model-picker.css";
 @import "./styles/session-tabs.css";
+@import "./styles/open-chats.css";
 @import "./styles/settings.css";
 /* The linked-computers section: the peers row's shape over Settings' own cards. */
 @import "./styles/computers.css";

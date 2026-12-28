@@ -1,7 +1,10 @@
 // An answered request folds into one line, a queued message glides into the
 // conversation, and the model picker grows out of its chip (type to search).
 import { expect, test } from "@playwright/test";
-import { newChat, openChat, openIsland, send, signInAndOpen, slowMotion } from "./helpers.js";
+import { alwaysShowTabs, newChat, openChat, openIsland, send, signInAndOpen, slowMotion } from "./helpers.js";
+
+// The strip from the first chat on: these tests read or press its tabs.
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 test("an answered request folds into one line naming the answer", async ({ page }) => {
   await signInAndOpen(page);

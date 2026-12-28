@@ -30,6 +30,7 @@ import { SlidingIndicator } from "./SlidingIndicator.js";
 import { SaveButton, type SaveFace } from "./SaveButton.js";
 import { Switch } from "./Switch.js";
 import { TEXT_SCALES } from "./Sidebar.js";
+import { useOpenChatsPlace, type OpenChatsPlace } from "../open-chats.js";
 import { useUnifiedNavigation } from "../unified-navigation.js";
 import { IconPlus, IconRefresh, IconX } from "../icons.js";
 import { arrangeHarnesses, setHarnessOn } from "../agent-order.js";
@@ -472,6 +473,30 @@ function UnifiedNavigationSetting() {
   return <FormRow row="unified-navigation" label="Unified sessions" desc="An experimental, per-browser list of sessions across every harness. Restore the classic navigation at any time.">
     <Switch label="Unified sessions" checked={enabled} onChange={setEnabled} />
   </FormRow>;
+}
+
+const OPEN_CHATS_NOTE: Record<OpenChatsPlace, string> = {
+  auto: "As tabs above the chat, while more than one is open.",
+  always: "As tabs above the chat, from the first one.",
+  sidebar: "As a list at the top of the sidebar, with no tabs above the chat.",
+};
+
+function OpenChatsSetting({ hidden }: { hidden: boolean }) {
+  const [place, setPlace] = useOpenChatsPlace();
+  return (
+    <FormRow row="open-chats" hidden={hidden} label="Open chats" desc={OPEN_CHATS_NOTE[place]}>
+      <Segmented<OpenChatsPlace>
+        label="Open chats"
+        value={place}
+        options={[
+          { value: "auto", label: "Automatic" },
+          { value: "always", label: "Always tabs" },
+          { value: "sidebar", label: "Sidebar" },
+        ]}
+        onChange={setPlace}
+      />
+    </FormRow>
+  );
 }
 
 export function SettingsDialog({
@@ -1035,6 +1060,7 @@ export function SettingsDialog({
               <Switch label="Notifications" describedBy="notify-note" checked={notifyOn} disabled={notifyBusy || notify.mode === "unsupported"} onChange={() => void notifyAction(onToggleNotify)} />
             </FormRow>
             <UnifiedNavigationSetting />
+            <OpenChatsSetting hidden={!shows("device", "open-chats")} />
             <FormRow row="sound" hidden={!shows("device", "sound")} label="Sound" desc="A chime, in this browser, when a chat finishes out of sight or asks for an answer." toggle>
               <Switch
                 label="Sound"

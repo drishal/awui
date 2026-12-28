@@ -3,7 +3,10 @@
 // mark a row's state wears is never on its left edge. Unread is weight and full ink, with visually hidden
 // supporting text for assistive technology, not a second accent dot. See docs/ui.md.
 import { expect, type Page, test } from "@playwright/test";
-import { chooseHarness, newChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+import { alwaysShowTabs, chooseHarness, newChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+
+// The strip from the first chat on: these tests read or press its tabs.
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 const sidebar = (page: Page) => page.getByRole("complementary", { name: "Sessions" });
 const row = (page: Page, title: string) => sidebar(page).locator(".session-item", { hasText: title }).first();

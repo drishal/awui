@@ -18,6 +18,14 @@ export async function useProjectsView(page: Page): Promise<void> {
   await page.addInitScript(() => window.localStorage.setItem("awui.sidebarView", JSON.stringify("projects")));
 }
 
+/**
+ * Keep the tab strip up from the first chat (Settings → This device → Open chats → Always tabs), before the app boots:
+ * by default it waits for a second chat, and a test of the tabs themselves starts from one.
+ */
+export async function alwaysShowTabs(page: Page): Promise<void> {
+  await page.addInitScript(() => window.localStorage.setItem("awui.openChats", JSON.stringify("always")));
+}
+
 /** Leave a focused project for the all-projects list: the head is one switch button whose menu starts with "All projects". */
 export async function showAllProjects(page: Page): Promise<void> {
   await page.locator(".focus-switch").click();

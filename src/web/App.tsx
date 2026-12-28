@@ -87,6 +87,8 @@ import { NavigationSidebar as Sidebar, type MarkChange } from "./components/Side
 import { SidebarRail } from "./components/SidebarRail.js";
 import { SidebarResizer } from "./components/SidebarResizer.js";
 import { StatusBar } from "./components/StatusBar.js";
+import { Collapse } from "./components/Collapse.js";
+import { OpenChatsButton, OpenChatsSection } from "./components/OpenChats.js";
 import { TabStrip } from "./components/TabStrip.js";
 import { SwitchSplash, type SplashTarget } from "./components/SwitchSplash.js";
 import { useDocumentRequests } from "./document-bus.js";
@@ -109,6 +111,7 @@ import { IconEdit, IconFile, IconFolder, IconGauge, IconMenu, IconMore, IconSear
 import { applyHarnessAccents, harnessColor } from "./harness-colors.js";
 import { moveTab, pinnedCount, setPinned } from "./tab-order.js";
 import { draftTitle, hasDraft, StartDrafts, type StartDraft } from "./start-drafts.js";
+import { hasOthers, openChatRows, stripShown, useOpenChatsPlace } from "./open-chats.js";
 import { addDraft, closeTab, draftTab, isDraft, findRoomTab, findTab, loadTabs, markUnread, placeChat, placeRoomTab, placeTab, runningChats, saveTabs, syncActive, syncRoomTitles, syncTab, type Tab, type TabState } from "./tabs.js";
 import { useLimits } from "./limits.js";
 import { useNotifications } from "./notify.js";
@@ -928,6 +931,13 @@ export function App() {
     shownStatus.current = status;
   }, [chat?.status]);
   const { limits, refresh: refreshLimits } = useLimits(Boolean(boot), settledRuns);
+
+  const [openPlace] = useOpenChatsPlace();
+  const strip = usePane(stripShown(openPlace, tabState, narrow) ? true : null);
+  // The strip can go while the keyboard is in it (Delete on the last tab but one): the message box takes it.
+  useEffect(() => {
+    if (strip.motion === " is-pane-out" && document.activeElement?.closest(".tab-strip")) focusComposer(25, tabState.tabs[tabState.active]?.chatId ?? undefined);
+  }, [strip.motion]);
 
   const tabStatus = useCallback(
     (tab: Tab) =>
@@ -2727,6 +2737,12 @@ export function App() {
       items.push({ id: "compare", section: "Work", label: "Compare agents in isolated worktrees…", disabled: available.length < 2 ? "Need two available harnesses" : undefined, searchOnly: true, run: () => setCompareOpen(true) });
       items.push({ id: "races", section: "Work", label: "Races: compare a prompt's results…", searchOnly: true, run: () => setRacesOpen({ raceId: null }) });
     }
+    // The other chats open here, by name: the only place to search an unsent one.
+    tabState.tabs.forEach((tab, i) => {
+      if (i === tabState.active) return;
+      const label = plainTitle(tab.title) || "New chat";
+      items.push({ id: `open:${tab.key}`, section: "Work", label: `Open chat: ${label}`, hint: isDraft(tab) ? "Not sent yet" : tab.roomId ? "Room" : harnessName(tab.harnessId), keywords: "tab switch", searchOnly: true, run: () => activateTab(i) });
+    });
     // Pinned first, then newest; the eight at the top show before anything is typed.
     const sessions = [...overview.sessions.filter((x) => x.pinned), ...overview.sessions.filter((x) => !x.pinned)];
     sessions.forEach((x, i) => {
@@ -3025,37 +3041,32 @@ export function App() {
     () => <SidebarResizer width={sidebarWidth} onResize={setSidebarWidth} onCommit={stableCommitSidebarWidth} />,
     [sidebarWidth, setSidebarWidth, stableCommitSidebarWidth],
   );
+  const openRows = useMemo(
+    () => openChatRows(tabState, { statusOf: tabStatus, askingOf: tabAsking, harnessName: tabHarnessName, inProject: (id) => boot?.harnesses.find((h) => h.id === id)?.capabilities.supportsProjectFolders !== false }),
+    [tabState, tabStatus, tabAsking, tabHarnessName, boot?.harnesses],
+  );
+  const listsOpenChats = Boolean(boot) && hasOthers(tabState);
+  // A phone's drawer lists them whatever was chosen (the strip has no room there); elsewhere the strip does, unless
+  // the sidebar was asked to.
+  const phone = useMediaQuery("(hover: none) and (max-width: 640px)");
+  const listedAside = listsOpenChats && (phone || openPlace === "sidebar");
   const sidebarTabs = useMemo(
-    () =>
-      tabState.tabs.length >= 2 && boot ? (
-        <nav className="drawer-tabs" aria-label="Open tabs">
-          <p className="drawer-tabs-head">Open tabs</p>
-          <ul>
-            {tabState.tabs.map((tab, i) => (
-              <li key={tab.key} className={i === tabState.active ? "is-active" : undefined}>
-                <button
-                  type="button"
-                  className="drawer-tab"
-                  aria-current={i === tabState.active ? "page" : undefined}
-                  onClick={() => {
-                    stableActivateTab(i);
-                    setDrawerOpen(false);
-                  }}
-                >
-                  <span className="drawer-tab-title">{plainTitle(tab.title) || "New chat"}</span>
-                  <span className="drawer-tab-harness">{tab.roomId ? "Room" : (boot.harnesses.find((h) => h.id === tab.harnessId)?.displayName ?? tab.harnessId)}</span>
-                </button>
-                {tab.pinned ? null : (
-                  <button type="button" className="icon-btn drawer-tab-close" aria-label={`Close tab ${tab.title || "New chat"}`} onClick={() => stableCloseTab(i)}>
-                    ×
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </nav>
-      ) : null,
-    [tabState, boot, stableActivateTab, stableCloseTab],
+    () => (
+      <div className="open-chats-slot">
+        <Collapse open={listedAside} unfurl>
+          <OpenChatsSection
+            rows={openRows}
+            onOpen={(index) => {
+              stableActivateTab(index);
+              setDrawerOpen(false);
+            }}
+            onClose={stableCloseTab}
+            onUnpin={(index) => stablePinTab(index, false)}
+          />
+        </Collapse>
+      </div>
+    ),
+    [listedAside, openRows, stableActivateTab, stableCloseTab, stablePinTab],
   );
   if (signedOut) {
     return <LoginForm />;
@@ -3279,8 +3290,10 @@ export function App() {
 
       {/* A phone's sidebar is a modal: with the drawer open, the chat behind it is inert (no focus, no clicks). */}
       <main className={`main${viewSwap ? " is-swapping" : ""}`} inert={drawerOpen || undefined}>
-        {tabState.tabs.length >= (narrow ? 2 : 1) ? (
+        {strip.render ? (
           <TabStrip
+            motion={strip.motion}
+            rows={openRows}
             tabs={tabState.tabs}
             active={tabState.active}
             statusOf={tabStatus}
@@ -3304,6 +3317,8 @@ export function App() {
               <IconSidebar size={16} />
             </button>
           ) : null}
+          {/* The list lives in the sidebar, which is folded: the way to the other chats stays on the page. */}
+          {openPlace === "sidebar" && collapsed && listsOpenChats ? <OpenChatsButton rows={openRows} onOpen={stableActivateTab} /> : null}
           {/* Where the chat lives, then what it is called, then its facts: the crumb and the title share one size
               and one line-height, and .chat-sub keeps the same line-height, so the whole row has one baseline. */}
           <div className="chat-title">

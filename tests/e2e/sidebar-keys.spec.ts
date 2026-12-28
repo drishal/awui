@@ -1,7 +1,10 @@
 // The sidebar's menus, keyboard and focus: the row menu's task groups, the keys every menu answers
 // (arrows, Home/End, Escape back to its opener), the list as one tab stop, and the collapsed rail.
 import { expect, test, type Page } from "@playwright/test";
-import { newChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+import { alwaysShowTabs, newChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+
+// The strip from the first chat on: these tests read or press its tabs.
+test.beforeEach(({ page }) => alwaysShowTabs(page));
 
 
 /** A theme colour as the browser paints it (a token can be a hex, a mix, or a color() function). */

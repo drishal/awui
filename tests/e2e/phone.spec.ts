@@ -127,13 +127,13 @@ test("open tabs move into the drawer, and the home-screen shortcuts open a new c
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "first tab");
-  await page.getByRole("button", { name: "New chat in a new tab" }).click();
+  await newChat(page);
   await sendAndWait(page, "second tab");
   await expect(page.getByRole("tab")).toHaveCount(2);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator(".tab-strip")).toBeHidden();
   await page.getByRole("button", { name: "Open menu" }).click();
-  const tabs = page.getByRole("navigation", { name: "Open tabs" });
+  const tabs = page.getByRole("navigation", { name: "Open chats" });
   await expect(tabs.getByRole("button", { name: /^first tab/ })).toBeVisible();
   await tabs.getByRole("button", { name: /^first tab/ }).click();
   await expect(page.locator(".sidebar")).not.toHaveClass(/is-open/);
