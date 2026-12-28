@@ -39,7 +39,7 @@ describe("atui formatting", () => {
         { kind: "add", text: "z", line: 20 },
       ],
     });
-    expect(diff).toBe("--- a/src/app.ts\n+++ b/src/app.ts\n@@ -4,2 +3,2 @@\n a\n-b\n+B\n@@ -20,0 +20,1 @@\n+z\n");
+    expect(diff).toBe("--- a/src/app.ts\n+++ b/src/app.ts\n@@ -3,2 +3,2 @@\n a\n-b\n+B\n@@ -20,0 +20,1 @@\n+z\n");
   });
 
   it("words the fold line as the web UI does, live or done", () => {

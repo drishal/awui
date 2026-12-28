@@ -58,8 +58,9 @@ export function outputTail(output: string, n: number): string[] {
 
 /**
  * A tool's diff as a unified diff for OpenTUI's <diff>. Each run between
- * folds becomes a hunk; its starts come from the first numbered line (the new
- * side for added and context lines, the old side for removed ones).
+ * folds becomes a hunk. Each side's start is its first numbered line (the new
+ * side for added and context lines, the old side for removed ones) less that
+ * side's lines before it, or the leading context pushes the old numbers down.
  */
 export function unifiedDiff(file: string, diff: ToolDiff): string {
   const hunks: Array<typeof diff.lines> = [[]];
@@ -73,13 +74,17 @@ export function unifiedDiff(file: string, diff: ToolDiff): string {
   const out = [`--- a/${file}`, `+++ b/${file}`];
   for (const hunk of hunks) {
     if (hunk.length === 0) continue;
-    const firstNew = hunk.find((l) => l.kind !== "del" && l.line !== undefined)?.line;
-    const firstOld = hunk.find((l) => l.kind === "del" && l.line !== undefined)?.line;
-    const oldCount = hunk.filter((l) => l.kind !== "add").length;
-    const newCount = hunk.filter((l) => l.kind !== "del").length;
+    const oldSide = hunk.filter((l) => l.kind !== "add");
+    const newSide = hunk.filter((l) => l.kind !== "del");
+    const startOf = (side: typeof hunk, numbered: (l: (typeof hunk)[number]) => boolean) => {
+      const at = side.findIndex((l) => l.line !== undefined && numbered(l));
+      return at < 0 ? undefined : Math.max(1, (side[at]?.line as number) - at);
+    };
+    const firstNew = startOf(newSide, () => true);
+    const firstOld = startOf(oldSide, (l) => l.kind === "del");
     const newStart = firstNew ?? firstOld ?? 1;
     const oldStart = firstOld ?? newStart;
-    out.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
+    out.push(`@@ -${oldStart},${oldSide.length} +${newStart},${newSide.length} @@`);
     for (const l of hunk) out.push(`${l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "}${l.text}`);
   }
   return `${out.join("\n")}\n`;
