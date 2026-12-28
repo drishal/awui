@@ -47,6 +47,10 @@ jobs:
       - run: actionlint
       - run: npm run typecheck
       - run: npm test
+        env:
+          # The Nix installer points TMPDIR at the disk. Under /tmp the suite
+          # uses its in-memory folder, as on a developer's machine.
+          TMPDIR: /tmp
       - run: npm run build
       - run: npm run test:contract
         env:
