@@ -332,8 +332,10 @@ test("the highlight travels between categories with the session it marks", async
   // of the idle wash are that travel; a wash that is hidden is not counted (it may be anywhere once folded away).
   const moving = samples.filter((s) => s.some((w) => w.moved === "true"));
   expect(moving.length, "the highlight glides for a while").toBeGreaterThan(0);
-  const bad = samples.filter((s) => s.filter((w) => !w.hidden && !w.onRow).length > 1);
-  expect(bad.length, "never two stationary highlights").toBe(0);
+  const bad = samples.filter((s) => s.filter((w) => !w.hidden).length > 1);
+  expect(bad, "only one highlight during the handoff").toEqual([]);
+  await expect(page.locator(".unified-session-list .session-active-bg:visible")).toHaveCount(1);
+  await expect(page.locator(".pinned-group .session-active-bg")).toBeVisible();
 
   // The idle wash moved between frames: a flight, not a stale rectangle.
   const idleTop = (frame: typeof samples[number]) => frame.find((w) => w.parent.includes("inbox-idle") && !w.hidden)?.top;

@@ -967,7 +967,7 @@ const WASH_FOLLOW_FRAMES = 120;
 /** One active wash per visible list. Its identity is the actual row marked aria-current. */
 // While the wash left behind by a category change is gliding to its row in another list, the arriving list's
 // wash waits its turn: two highlights travelling at once read as two highlights.
-let washTravellingUntil = 0;
+const incomingWash = new WeakMap<HTMLElement, Animation>();
 
 function ActiveWash() {
   const ref = useRef<HTMLLIElement>(null);
@@ -1005,7 +1005,7 @@ function ActiveWash() {
   // loads first); until then the wash keeps its box, ready to carry it across.
   const leavingSince = useRef(0);
   // The animation carrying this wash to a row in another list: until it ends, later renders leave it alone.
-  const carrying = useRef<{ id: string } | null>(null);
+  const carrying = useRef<Animation | null>(null);
   const stopFollowing = () => {
     if (following.current !== null) cancelAnimationFrame(following.current);
     following.current = null;
@@ -1037,6 +1037,8 @@ function ActiveWash() {
     firstPlacement.current = false;
     domChanged.current = false;
     const row = ownRow(list);
+    // A second click can move the selection again before the first glide ends.
+    if (previous.current.row && previous.current.row !== row) incomingWash.get(previous.current.row)?.cancel();
     // A row that is not laid out has no box to mark — its section is folded, or its body has not grown yet —
     // and the wash must not keep painting the one it had.
     const laidOut = row ? row.getBoundingClientRect() : null;
@@ -1048,22 +1050,37 @@ function ActiveWash() {
       // takes over. Without a new row (a fold, a close) it simply goes.
       if (previous.current.row && leavingSince.current === 0) leavingSince.current = Date.now();
       const waiting = previous.current.row && Date.now() - leavingSince.current < 800;
-      const target = waiting ? document.querySelector<HTMLElement>('.unified-session-list .session[aria-current="true"]') : null;
+      const target = waiting ? list.closest(".unified-session-list")?.querySelector<HTMLElement>('.session[aria-current="true"]') : null;
       const targetBox = target && !list.contains(target) ? target.getBoundingClientRect() : null;
       if (target && targetBox && targetBox.height >= 1) {
         el.hidden = false;
         const from = previous.current.box;
         place(el, target);
         el.dataset.moved = "true";
-        washTravellingUntil = Date.now() + 520;
-        carrying.current = { id: "morph:session-active" };
         const run = glide(from ?? targetBox, el, { duration: MORPH_IN_MS, height: true, spring: true, id: "morph:session-active" });
-        const done = () => {
-          carrying.current = null;
+        const destination = target.closest(".session-item")?.parentElement?.querySelector<HTMLElement>(":scope > .session-active-bg");
+        if (run && destination) {
+          // Either list can render first. Hide an already placed destination now,
+          // and let later renders see the same flight until it actually finishes.
+          carrying.current = run;
+          incomingWash.set(target, run);
+          destination.hidden = true;
+          const done = () => {
+            if (carrying.current === run) {
+              carrying.current = null;
+              el.hidden = true;
+            }
+            if (incomingWash.get(target) !== run) return;
+            incomingWash.delete(target);
+            if (destination.isConnected && destination.parentElement && ownRow(destination.parentElement) === target) {
+              destination.hidden = false;
+            }
+          };
+          void run.finished.then(done, done);
+        } else {
+          run?.cancel();
           el.hidden = true;
-        };
-        if (run) void run.finished.then(done).catch(done);
-        else done();
+        }
         previous.current = { row: null, box: null };
         leavingSince.current = 0;
         stopFollowing();
@@ -1085,8 +1102,11 @@ function ActiveWash() {
       stopFollowing();
       return;
     }
-    el.hidden = false;
+    // Returning to the source interrupts its flight. A stale finish must not
+    // hide the selection that has just returned.
+    carrying.current?.cancel();
     carrying.current = null;
+    el.hidden = incomingWash.has(row);
     const box = place(el, row);
     const from = previous.current;
     const onscreen = (r: Box) => r.top + r.height > 0 && r.top < window.innerHeight;
@@ -1149,7 +1169,10 @@ function ActiveWash() {
     };
     wake.current();
   });
-  useEffect(() => () => stopFollowing(), []);
+  useEffect(() => () => {
+    carrying.current?.cancel();
+    stopFollowing();
+  }, []);
   useEffect(() => {
     const el = ref.current;
     const list = el?.parentElement;
