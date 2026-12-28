@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+use p256::elliptic_curve::Generate as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -131,8 +132,8 @@ pub fn push_endpoint_problem(endpoint: &str) -> Option<&'static str> {
 struct VapIdKey { signing: Arc<SigningKey>, jwk: Value }
 impl VapIdKey {
     fn generate() -> Self {
-        let signing = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
-        let point = signing.verifying_key().to_encoded_point(false);
+        let signing = SigningKey::generate();
+        let point = signing.verifying_key().to_sec1_point(false);
         let jwk = json!({
             "kty":"EC", "crv":"P-256", "d":b64(signing.to_bytes()),
             "x":b64(point.x().expect("an uncompressed P-256 point")),
@@ -148,12 +149,11 @@ impl VapIdKey {
         if jwk.get("kty")?.as_str()? != "EC" || jwk.get("crv")?.as_str()? != "P-256" { return None; }
         let decode = |field: &str| jwk.get(field)?.as_str().and_then(|text| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(text).ok());
         let signing = SigningKey::from_slice(&decode("d")?).ok()?;
-        let point = p256::EncodedPoint::from_affine_coordinates(
-            p256::FieldBytes::from_slice(&decode("x")?), p256::FieldBytes::from_slice(&decode("y")?), false,
-        );
-        (signing.verifying_key().to_encoded_point(false) == point).then_some(Self { signing: Arc::new(signing), jwk: jwk.clone() })
+        let coordinate = |field: &str| p256::FieldBytes::try_from(decode(field)?.as_slice()).ok();
+        let point = p256::Sec1Point::from_affine_coordinates(&coordinate("x")?, &coordinate("y")?, false);
+        (signing.verifying_key().to_sec1_point(false) == point).then_some(Self { signing: Arc::new(signing), jwk: jwk.clone() })
     }
-    fn public_key(&self) -> String { b64(self.signing.verifying_key().to_encoded_point(false).as_bytes()) }
+    fn public_key(&self) -> String { b64(self.signing.verifying_key().to_sec1_point(false).as_bytes()) }
 }
 
 fn write_json_now(file: &Path, value: &Value) -> std::io::Result<()> {
