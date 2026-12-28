@@ -2415,7 +2415,7 @@ test("images can be pasted, dropped, or picked, then removed or sent with the pr
     const thumbnailBox = (await strip.boundingBox())!;
     const promptBox = (await box.boundingBox())!;
     const sendBox = (await page.getByRole("button", { name: "Send", exact: true }).boundingBox())!;
-    return thumbnailBox.y >= promptBox.y + promptBox.height && thumbnailBox.y + thumbnailBox.height <= sendBox.y;
+    return thumbnailBox.y + thumbnailBox.height <= promptBox.y && promptBox.y + promptBox.height <= sendBox.y;
   }).toBe(true);
 
   // A text-only model's image chip says the agent gets a readable file instead.

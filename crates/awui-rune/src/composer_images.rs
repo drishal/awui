@@ -333,12 +333,12 @@ pub fn note_line(s: &State) -> Option<El> {
     None
 }
 
-/// The strip of chips above the composer bar: images first, then parked pastes. Each chip carries
+/// The strip of chips above the words they go with: images first, then parked pastes. Each chip carries
 /// the same 26 px pill face as the queue chip (composer.css), with a hover × inside its own padding.
 pub fn composer_chips(s: &State) -> Option<El> {
     if !has_chips(s) { return None; }
     // The strip has no motion of its own (`.composer-pastes`, `.composer-images`): each chip settles in by itself.
-    let mut strip = row().key("composer-chips").w_full().gap(8.0).center_y().flex_wrap().transition(rune::Transition::none());
+    let mut strip = row().key("composer-chips").w_full().mt(4.0).mb(8.0).gap(8.0).center_y().flex_wrap().transition(rune::Transition::none());
     let pending: Vec<String> = s.composer.images.iter().map(|image| crate::image_store::pending_key(image.id)).collect();
     let shown: Vec<(usize, String)> = pending.iter().enumerate().filter(|(_, key)| s.images.size(key).is_some()).map(|(at, key)| (at, key.clone())).collect();
     for (at, image) in s.composer.images.iter().enumerate() {

@@ -1182,6 +1182,9 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     if let Some(note) = crate::composer_images::note_line(s) {
         card = card.child(note);
     }
+    if let Some(chips) = crate::composer_images::composer_chips(s) {
+        card = card.child(chips);
+    }
     card = card.child(field);
     if crate::context_details::data(s).is_none() {
         // The web keeps a large draft's estimate when no harness can supply a percentage.
@@ -1190,9 +1193,6 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         }
     }
     let bar_top = if crate::ui::window_width() <= 600.0 { 2.0 } else { 6.0 };
-    if let Some(chips) = crate::composer_images::composer_chips(s) {
-        card = card.child(chips);
-    }
     card = card
         .child(controls.mt(bar_top))
         .child(menu_anchor)
@@ -1731,7 +1731,7 @@ mod tests {
     }
 
     #[test]
-    fn attachments_sit_below_the_prompt_and_above_the_controls() {
+    fn attachments_sit_above_the_prompt_and_the_controls() {
         let mut s = crate::State::new();
         s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "images", serde_json::json!({
             "chatId":"images", "harnessId":"fake", "status":"idle", "title":"images",
@@ -1747,7 +1747,7 @@ mod tests {
         rt.frame(0.0);
         let rect = |key:&str| rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)&&!e.exiting).map(|e|e.rect).unwrap_or_else(||panic!("{key} has no layout"));
         let (input,chips,bar) = (rect("composer-input"),rect("composer-chips"),rect("composer-bar"));
-        assert!(chips[1]>=input[1]+input[3] && chips[1]+chips[3]<=bar[1],"attachments sit between the prompt {:?} and controls {:?}: {:?}",input,bar,chips);
+        assert!(chips[1]+chips[3]<=input[1] && input[1]+input[3]<=bar[1],"attachments {:?}, then the prompt {:?}, then the controls {:?}",chips,input,bar);
     }
 
     /// The quit path: the draft is saved as it changes, with no tab-switch capture, so a

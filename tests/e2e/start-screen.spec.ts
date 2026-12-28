@@ -603,7 +603,7 @@ test("an image pasted or dropped on the start screen's box waits there and goes 
     const thumbnailBox = (await thumbnails.boundingBox())!;
     const textBox = (await textbox.boundingBox())!;
     const sendBox = (await sendButton.boundingBox())!;
-    return thumbnailBox.y >= textBox.y + textBox.height && thumbnailBox.y + thumbnailBox.height <= sendBox.y;
+    return thumbnailBox.y + thumbnailBox.height <= textBox.y && textBox.y + textBox.height <= sendBox.y;
   }).toBe(true);
   const thumbnailBox = (await thumbnails.boundingBox())!;
   const cardBox = (await page.locator(".start-screen .composer-card").boundingBox())!;

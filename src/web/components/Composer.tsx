@@ -1342,6 +1342,51 @@ export function Composer({
               </button>
             </p>
           ) : null}
+          {/* Above the words they go with: the card grows upward, so the text and the controls under it stay where they are. */}
+          {images.length > 0 ? (
+            <ul className="composer-images" aria-label="Attached images">
+              {images.map((image, i) => {
+                const size = imageSize(image);
+                return (
+                  <li key={image.id} className="composer-image">
+                    <button
+                      type="button"
+                      className="composer-image-open"
+                      aria-label={`View image #${i + 1}`}
+                      title={blind ? imageHint : `Image #${i + 1}${size ? ` · ${size}` : ""}`}
+                      ref={(el) => {
+                        if (el) thumbs.current.set(i, el);
+                        else thumbs.current.delete(i);
+                      }}
+                      onClick={() => setViewing(i)}
+                    >
+                      <img src={dataUrl(image)} alt={`Attached image #${i + 1}`} />
+                    </button>
+                    <span className="image-label" aria-hidden="true">
+                      <strong>#{i + 1}</strong>
+                      {blind ? <span>{imageHint}</span> : size ? <span>{size}</span> : null}
+                    </span>
+                    <button
+                      type="button"
+                      className="composer-image-remove"
+                      aria-label={`Remove image #${i + 1}`}
+                      onClick={() => {
+                        const ref = imageRefs.find(r => r.id === image.id);
+                        if (ref) {
+                          const updated = removeImageRefAt(text, imageRefs, ref.start);
+                          setText(updated.text);
+                          setImageRefs(updated.refs);
+                        } else setImageRefs(current => current.filter(r => r.id !== image.id));
+                        setImages((current) => current.filter((x) => x.id !== image.id));
+                      }}
+                    >
+                      <IconX size={11} />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
           {choices[0] ? (
             <div className="paste-offer" role="group" aria-label="Which file">
               <span className="paste-offer-note">{choices[0].name} is in {choices[0].paths.length} places in the project</span>
@@ -1500,50 +1545,6 @@ export function Composer({
             </div>
           ) : null}
           </div>
-          {images.length > 0 ? (
-            <ul className="composer-images" aria-label="Attached images">
-              {images.map((image, i) => {
-                const size = imageSize(image);
-                return (
-                  <li key={image.id} className="composer-image">
-                    <button
-                      type="button"
-                      className="composer-image-open"
-                      aria-label={`View image #${i + 1}`}
-                      title={blind ? imageHint : `Image #${i + 1}${size ? ` · ${size}` : ""}`}
-                      ref={(el) => {
-                        if (el) thumbs.current.set(i, el);
-                        else thumbs.current.delete(i);
-                      }}
-                      onClick={() => setViewing(i)}
-                    >
-                      <img src={dataUrl(image)} alt={`Attached image #${i + 1}`} />
-                    </button>
-                    <span className="image-label" aria-hidden="true">
-                      <strong>#{i + 1}</strong>
-                      {blind ? <span>{imageHint}</span> : size ? <span>{size}</span> : null}
-                    </span>
-                    <button
-                      type="button"
-                      className="composer-image-remove"
-                      aria-label={`Remove image #${i + 1}`}
-                      onClick={() => {
-                        const ref = imageRefs.find(r => r.id === image.id);
-                        if (ref) {
-                          const updated = removeImageRefAt(text, imageRefs, ref.start);
-                          setText(updated.text);
-                          setImageRefs(updated.refs);
-                        } else setImageRefs(current => current.filter(r => r.id !== image.id));
-                        setImages((current) => current.filter((x) => x.id !== image.id));
-                      }}
-                    >
-                      <IconX size={11} />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : null}
           <div className={`composer-bar${busy ? " has-pill-actions" : ""}`}>
             <button
               type="button"
