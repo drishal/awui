@@ -8,7 +8,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { newChat, openChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
 
-test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+// The share target is the service worker's, so this file lets it run (playwright.config.ts blocks it elsewhere).
+test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "allow" });
 
 async function touch(page: Page, points: Array<{ type: "touchStart" | "touchMove" | "touchEnd"; x: number; y: number; waitMs?: number }>) {
   const cdp = await page.context().newCDPSession(page);

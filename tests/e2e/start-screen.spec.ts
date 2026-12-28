@@ -552,31 +552,36 @@ test("the project's name in the header starts a chat there in a new tab, and the
   await expect(page.getByTestId("user-prompt")).toHaveText(["the chat I am reading"]);
 });
 
-test("a share's text and image wait in the start screen's box and go with the first message", async ({ page }) => {
-  await signInAndOpen(page);
-  await page.keyboard.press("Escape");
-  await page.evaluate(async () => {
-    await navigator.serviceWorker.ready;
+test.describe("shared into awui", () => {
+  // The share target is the service worker's (playwright.config.ts blocks it elsewhere).
+  test.use({ serviceWorkers: "allow" });
+
+  test("a share's text and image wait in the start screen's box and go with the first message", async ({ page }) => {
+    await signInAndOpen(page);
+    await page.keyboard.press("Escape");
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+    });
+    await page.reload();
+    await page.evaluate(() => navigator.serviceWorker.controller !== null || new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", () => r(true))));
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==";
+    const status = await page.evaluate(async (b64) => {
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const form = new FormData();
+      form.append("text", "look at this screenshot");
+      form.append("images", new File([bytes], "shot.png", { type: "image/png" }));
+      const res = await fetch("/share", { method: "POST", body: form, redirect: "manual" });
+      return res.type === "opaqueredirect" ? 303 : res.status;
+    }, png);
+    expect(status).toBe(303);
+    await page.goto("/?share=1");
+    await expect(page.getByRole("textbox", { name: box })).toHaveValue("look at this screenshot");
+    await expect(page.getByRole("list", { name: "Attached images" }).getByRole("listitem")).toHaveCount(1);
+    // Nothing exists until the send; then the image goes with the message.
+    await expect(page.getByTestId("user-prompt")).toHaveCount(0);
+    await send(page, "describe it");
+    await expect(page.getByTestId("user-prompt")).toHaveText(["describe it"]);
   });
-  await page.reload();
-  await page.evaluate(() => navigator.serviceWorker.controller !== null || new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", () => r(true))));
-  const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==";
-  const status = await page.evaluate(async (b64) => {
-    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    const form = new FormData();
-    form.append("text", "look at this screenshot");
-    form.append("images", new File([bytes], "shot.png", { type: "image/png" }));
-    const res = await fetch("/share", { method: "POST", body: form, redirect: "manual" });
-    return res.type === "opaqueredirect" ? 303 : res.status;
-  }, png);
-  expect(status).toBe(303);
-  await page.goto("/?share=1");
-  await expect(page.getByRole("textbox", { name: box })).toHaveValue("look at this screenshot");
-  await expect(page.getByRole("list", { name: "Attached images" }).getByRole("listitem")).toHaveCount(1);
-  // Nothing exists until the send; then the image goes with the message.
-  await expect(page.getByTestId("user-prompt")).toHaveCount(0);
-  await send(page, "describe it");
-  await expect(page.getByTestId("user-prompt")).toHaveText(["describe it"]);
 });
 
 test("an image pasted or dropped on the start screen's box waits there and goes with the first message", async ({ page }) => {

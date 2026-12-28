@@ -19,6 +19,9 @@ export default defineConfig({
     // A failed test keeps its trace's DOM snapshots and action log; the screencast is left out, since recording it
     // for every test cost a tenth of the suite's CPU, and the suite is CPU-bound once it runs in shards.
     trace: { mode: "retain-on-failure", screenshots: false },
+    // The app's service worker takes the page over a moment after load, and a request it lets through in that moment can miss
+    // Playwright's interception: page.route and waitForRequest then never hear of it. The specs that test the worker allow it.
+    serviceWorkers: "block",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
 });

@@ -467,7 +467,7 @@
     "start-screen.spec.ts › a project's + opens its start screen in a new tab, without replacing the shown history": 5.8,
     "start-screen.spec.ts › a run that streams from the first frame leaves the landed dock where it is": 2.9,
     "start-screen.spec.ts › a send the server refuses leaves the start screen and its draft as they were": 1.3,
-    "start-screen.spec.ts › a share's text and image wait in the start screen's box and go with the first message": 2.2,
+    "start-screen.spec.ts › shared into awui › a share's text and image wait in the start screen's box and go with the first message": 2.2,
     "start-screen.spec.ts › an image pasted or dropped on the start screen's box waits there and goes with the first message": 1.5,
     "start-screen.spec.ts › at full chat width the start screen's box keeps a gutter from the sidebar and the pane's edge": 1.1,
     "start-screen.spec.ts › reduced motion and Simple bars place the dock at once": 2.9,
