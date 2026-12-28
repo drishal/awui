@@ -320,8 +320,10 @@
 
 .search-field > input {
   flex: 1;
-  /* The search, view switch and filter share one field down to the resizer's 236px minimum. */
-  min-width: 96px;
+  /* The search, view switch and filter share one field down to the resizer's 236px minimum. The input is the part
+     that yields: the device's own font (Settings → Font: System) can draw "Projects" wider than its 60px, and a
+     firm input then pushed the filter out of the field. 64px still holds the narrow placeholder. */
+  min-width: 64px;
   border: 0;
   outline: none;
   background: transparent;
@@ -2522,15 +2524,6 @@ body.is-resizing {
     --sid-row: 36px;
     --head-h: 30px;
   }
-  /* Give the wider panel gutter its two pixels per side back from the input's floor.
-     Otherwise "Recent" truncates at the narrowest supported width. */
-  :root:not([data-sidebar="compact"]):not([data-density="compact"]) .sidebar .search-field > input {
-    min-width: 92px;
-  }
-  /* Recent is shorter than Projects: the longer view label needs 4px of the search minimum back at the floor. */
-  :root:not([data-sidebar="compact"]):not([data-density="compact"]) .sidebar[data-narrow-field] .search-field > input {
-    min-width: 86px;
-  }
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .project-group {
     --sid-edge: 26px;
   }
@@ -2617,15 +2610,6 @@ body.is-resizing {
 }
 :root[data-sidebar="compact"] .search-scope[data-marks="none"] {
   padding-left: 8px;
-}
-/* The longer Projects label must fit on the same minimum rail; coarse pointers retain their own input floor.
-   Density compact shares the fine-pointer floor: its airy default panel is one width narrower than the
-   comfortable block above, and its input otherwise stayed at 96px and squeezed the label. */
-@media (hover: hover) and (pointer: fine) {
-  :root[data-sidebar="compact"] .sidebar[data-narrow-field] .search-field > input,
-  :root[data-density="compact"] .sidebar[data-narrow-field] .search-field > input {
-    min-width: 88px;
-  }
 }
 :root[data-sidebar="compact"] .sidebar {
   --sid-row: 28px;
