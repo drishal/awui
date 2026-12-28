@@ -266,8 +266,10 @@ test("a row reached by the keyboard shows its hover card under itself", async ({
   const card = page.locator(".session-card");
   await expect(card).toBeVisible({ timeout: 3000 });
   const [rowBox, cardBox] = [await row.boundingBox(), await card.boundingBox()];
-  // Under the row, never over it: the row keeps its focus ring in sight.
-  expect(cardBox!.y).toBeGreaterThanOrEqual(rowBox!.y + rowBox!.height - 1);
+  // Under the row (above it when a list as long as this server's leaves no room there), never over it: the row keeps its focus ring in sight.
+  const under = cardBox!.y >= rowBox!.y + rowBox!.height - 1;
+  const above = cardBox!.y + cardBox!.height <= rowBox!.y + 1;
+  expect(under || above).toBe(true);
   await expect(row).toHaveAttribute("aria-describedby", /.+/);
 });
 
