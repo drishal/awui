@@ -84,7 +84,8 @@ pub fn is_mod_key(ctrl_key: bool, meta_key: bool, mac: bool) -> bool { ctrl_key 
 
 /// One key combination as the keycaps to draw on the caller's platform.
 pub fn key_caps(combo: &str, mac: bool) -> Vec<String> {
-    let parts = if combo == "+" { vec!["+"] } else { combo.split('+').collect() };
+    // A `+` after a joiner is the key itself ("Mod++"), as a lone `+` is.
+    let parts = if combo == "+" { vec!["+"] } else if let Some(held) = combo.strip_suffix("++") { held.split('+').chain(["+"]).collect() } else { combo.split('+').collect() };
     parts.into_iter().map(|part| match (mac, part) {
         (true, "Mod") => "⌘", (true, "Alt") => "⌥", (true, "Shift") => "⇧", (true, "Enter") => "↩", (true, "Esc") => "esc",
         (false, "Mod") => "Ctrl", (_, part) => part,
@@ -164,6 +165,8 @@ mod tests {
         assert_eq!(key_hint("Alt+Shift+T", false), "Alt+Shift+T");
         assert_eq!(key_hint("Alt+Shift+T", true), "⌥⇧T");
         assert_eq!(key_caps("+", false), ["+"]);
+        assert_eq!(key_caps("Mod++", false), ["Ctrl", "+"]);
+        assert_eq!(key_hint("Mod++", true), "⌘+");
     }
 
     #[test]

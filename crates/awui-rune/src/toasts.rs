@@ -160,6 +160,12 @@ impl Stack {
         self.toasts = model::push_toast(&self.toasts, &input, ms(now), self.held, &mut self.counter);
     }
 
+    /// Say how something stands now (the zoom): a later word under the same key replaces this one, uncounted.
+    pub fn say(&mut self, key: &str, text: &str, now: f64) {
+        self.push(key, text, Kind::Plain, now);
+        if let Some(front) = self.toasts.first_mut() { front.count = 1.0; }
+    }
+
     /// Add a notice carrying an action button ("Undo" for a mark change): the label crosses into
     /// the model, the callback stays here beside it, keyed by the card's id.
     pub fn push_with_action(&mut self, key: &str, text: &str, label: &str, now: f64, action: impl Fn(&mut State) + Send + Sync + 'static) {

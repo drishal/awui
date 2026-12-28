@@ -351,6 +351,9 @@ mod arrivals;
 mod fold_give;
 mod context_sweep;
 mod scroll_memory;
+mod zoom;
+#[cfg(test)]
+mod zoom_tests;
 mod open_chats_ui;
 mod tab_browser;
 #[cfg(test)]
@@ -4842,6 +4845,8 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    // Before every other owner of the keyboard: a window too small to read is zoomed with a dialog up too.
+    if zoom::key(s, key, tx) { return true; }
     // A running recording or upload owns Escape (the web's capture listener cancels it first).
     if key.key == Key::Escape && crate::voice_ui::escape(s) { return true; }
     // The picture viewer owns Escape and the arrows while it is up (the web's lightbox keydown).
@@ -6386,6 +6391,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let reduced = s.reduced || cx.system_reduced_motion();
     s.effective_reduced.store(cx.system_reduced_motion(), Ordering::Relaxed);
     cx.reduced_motion(reduced);
+    cx.zoom(zoom::factor(s) as f32);
     ripple::begin_frame(reduced);
     ui::view(s, cx)
 }

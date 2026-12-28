@@ -19,6 +19,7 @@ describe("keyboard shortcuts", () => {
     expect(keyHint("Alt+Shift+T", false)).toBe("Alt+Shift+T");
     expect(keyHint("Alt+Shift+T", true)).toBe("⌥⇧T");
     expect(keyCaps("+", false)).toEqual(["+"]);
+    expect(keyCaps("Mod++", false)).toEqual(["Ctrl", "+"]);
   });
 
   it("gives the palette its hints from the same table", () => {

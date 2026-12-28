@@ -23,6 +23,8 @@ pub const FLASK: Glyph = Glyph { stroke: "M6.25 1.75h3.5M6.75 1.75v4.5L2.9 12.4a
 pub const FILTER: Glyph = Glyph { stroke: "M2.5 3.5h11l-4.25 4.5v4L6.75 13V8L2.5 3.5z", fill: "" };
 /// `IconSearch`.
 pub const SEARCH: Glyph = Glyph { stroke: "M2.75 7a4.25 4.25 0 1 0 8.5 0a4.25 4.25 0 1 0 -8.5 0M10.25 10.25l3.5 3.5", fill: "" };
+pub const ZOOM_IN: Glyph = Glyph { stroke: "M2.75 7a4.25 4.25 0 1 0 8.5 0a4.25 4.25 0 1 0 -8.5 0M10.25 10.25l3.5 3.5M7 5.25v3.5M5.25 7h3.5", fill: "" };
+pub const ZOOM_OUT: Glyph = Glyph { stroke: "M2.75 7a4.25 4.25 0 1 0 8.5 0a4.25 4.25 0 1 0 -8.5 0M10.25 10.25l3.5 3.5M5.25 7h3.5", fill: "" };
 /// `IconGlobe`.
 pub const GLOBE: Glyph = Glyph { stroke: "M1.75 8a6.25 6.25 0 1 0 12.5 0a6.25 6.25 0 1 0 -12.5 0M1.75 8h12.5M8 1.75c1.75 1.9 2.5 3.9 2.5 6.25S9.75 12.35 8 14.25C6.25 12.35 5.5 10.35 5.5 8S6.25 3.65 8 1.75z", fill: "" };
 /// `IconTool`.

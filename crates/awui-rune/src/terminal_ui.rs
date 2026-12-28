@@ -496,6 +496,8 @@ fn ghostty_mods(m: rune::Mods) -> GhosttyMods {
 /// Ctrl+Shift+V (and Shift+Insert) pastes, Shift+PageUp/PageDown move through history. Plain Ctrl+C still reaches
 /// the shell as an interrupt.
 fn pane_key(s: &mut State, k: &KeyEvent, tx: &mut rune::Tx) -> bool {
+    // Zoom is the window's, as in the web's terminal, where the browser takes these keys before the page.
+    if crate::zoom::key(s, k, tx) { return true; }
     // Escape closes the New-terminal menu instead of reaching the shell, as the web's menu does.
     if s.term.menu_open && matches!(k.key, Key::Escape) {
         s.term.menu_open = false;

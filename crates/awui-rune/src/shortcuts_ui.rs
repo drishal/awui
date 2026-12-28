@@ -15,7 +15,12 @@ use crate::State;
 
 const RUNE_SHORTCUTS: &[ShortcutGroup] = &[ShortcutGroup {
     title: "Rune",
-    items: &[Shortcut { id: "performance-hud", keys: &[crate::performance::KEY], label: "Toggle the Performance HUD" }],
+    items: &[
+        Shortcut { id: "zoom-in", keys: &["Mod++", "Mod+="], label: "Zoom in" },
+        Shortcut { id: "zoom-out", keys: &["Mod+-"], label: "Zoom out" },
+        Shortcut { id: "zoom-reset", keys: &["Mod+0"], label: "Actual size" },
+        Shortcut { id: "performance-hud", keys: &[crate::performance::KEY], label: "Toggle the Performance HUD" },
+    ],
 }];
 
 fn groups(query: &str) -> Vec<awui_view::shortcuts::ShortcutGroupView> {

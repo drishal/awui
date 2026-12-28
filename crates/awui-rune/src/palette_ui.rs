@@ -12,6 +12,7 @@ use rune_kit::TextInput;
 use crate::icons::Glyph;
 use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
+use crate::zoom::Zoom;
 use crate::State;
 
 /// What a row does when it runs. Every variant is wired to a real action; rows whose action
@@ -64,6 +65,7 @@ pub enum Act {
     /// Flip between the light and dark scheme.
     Scheme,
     ManageThemes,
+    Zoom(crate::zoom::Zoom),
 }
 
 /// One command: its id, label, glyph, the second line, the shortcut's keys, and the section it sits in.
@@ -124,6 +126,9 @@ pub const ITEMS: &[Item] = &[
     Item { label: "Themes", glyph: icons::PALETTE, detail: "Switch between the light and dark scheme", keys: &[], section: "App", act: Act::Scheme },
     Item { label: crate::performance::LABEL, glyph: icons::GAUGE, detail: "Toggle frame timings, process load, and chat stream activity", keys: &[crate::performance::KEY], section: "App", act: Act::PerformanceHud },
     Item { label: "Manage themes…", glyph: icons::PALETTE, detail: "upload, make, edit", keys: &[], section: "App", act: Act::ManageThemes },
+    Item { label: "Zoom in", glyph: icons::ZOOM_IN, detail: "Make everything in the window larger", keys: &["Ctrl", "+"], section: "App", act: Act::Zoom(Zoom::In) },
+    Item { label: "Zoom out", glyph: icons::ZOOM_OUT, detail: "Make everything in the window smaller", keys: &["Ctrl", "-"], section: "App", act: Act::Zoom(Zoom::Out) },
+    Item { label: "Actual size", glyph: icons::SEARCH, detail: "Reset the zoom to 100%", keys: &["Ctrl", "0"], section: "App", act: Act::Zoom(Zoom::Reset) },
 ];
 
 /// The items a query keeps, best first, by the web's own ranking (`palette.ts`, ported: label start, word start, label
@@ -163,6 +168,7 @@ fn visible(s: &State, act: Act) -> bool {
         Act::UndoMark => s.toasts.undo_front_id().is_some(),
         Act::PinTab => s.tab_lifecycle.state.tabs.get(s.active_tab).is_some_and(|tab| tab.pinned != Some(true)),
         Act::CloseChat => !s.tabs.is_empty() || s.session.is_some(),
+        Act::Zoom(Zoom::Reset) => crate::zoom::factor(s) != 1.0,
         Act::HeaderReset => !matches!(s.prefs.value("headerOrder"), serde_json::Value::Null),
         Act::PrevTab => s.has_tab_step(-1),
         Act::NextTab => s.has_tab_step(1),
@@ -300,6 +306,7 @@ fn run_command(s: &mut State, index: usize) {
                 s.set_scheme(light);
             }
             Act::ManageThemes => s.open_settings(),
+            Act::Zoom(zoom) => crate::zoom::apply(s, zoom),
         }
     }
     close(s);

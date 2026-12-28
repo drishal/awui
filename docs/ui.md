@@ -739,6 +739,9 @@ intentional, and this is where they are recorded:
   as a percentage of one core, and RSS shows resident memory. Both read as `n/a` outside Linux.
   Chat SSE counts payloads per second and accumulates reconnect attempts while the HUD is open.
   Idle redraws count frames when the visible chats are idle, excluding HUD-only refreshes.
+- **Window zoom** (Ctrl and +, −, 0; `crates/awui-rune/src/zoom.rs`) is Rune's alone: on the web those keys belong to the
+  browser, whose own zoom already does it. It scales the whole layout through `cx.zoom`, so a zoomed window
+  reflows as a smaller one would, and the stop is kept in this device's prefs.json, never config.yml.
 - **The font choice is named Inter and System**, exactly the web's `BUNDLED_FONT` labels; the
   underlying config.yml value is unchanged (`font: bundled`/`system`), so no migration exists.
 - The web's warn dot on a rail row whose section holds an invalid field is not drawn: Rune's

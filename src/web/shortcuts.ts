@@ -100,8 +100,8 @@ const PC: Record<string, string> = { Mod: "Ctrl" };
 
 /** One key combination as the keys to press, for keycaps: "Mod+Shift+F" → ["Ctrl", "Shift", "F"] (["⌘", "⇧", "F"] on a Mac). */
 export function keyCaps(combo: string, mac = onMac()): string[] {
-  // "Mod++" would split badly; no shortcut uses a plus key, and a lone "+" is not a combination.
-  const parts = combo === "+" ? ["+"] : combo.split("+");
+  // A "+" after a joiner is the key itself ("Mod++"), as a lone "+" is.
+  const parts = combo === "+" ? ["+"] : combo.endsWith("++") ? [...combo.slice(0, -2).split("+"), "+"] : combo.split("+");
   return parts.map((p) => (mac ? MAC[p] : PC[p]) ?? p);
 }
 
