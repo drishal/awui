@@ -176,8 +176,11 @@ const MAX_REPLAY_CHARS = 512 * 1024;
 /** How many secret answers one chat keeps in memory, for refusing a memory edit that repeats one. */
 const MAX_SECRET_ANSWERS = 8;
 const DELTA_FLUSH_MS = 30;
-/** A change in the number of attached streams is announced after this long, so a reconnect (one leaves, one arrives) does not flicker. */
-const VIEWERS_DEBOUNCE_MS = 1000;
+/**
+ * The number of attached streams is announced once it has held this long. A page that swaps one stream for another
+ * (a reload, Make main) is seen twice until its old socket closes, and Chromium keeps a dropped one up to 5 s to drain it.
+ */
+const VIEWERS_DEBOUNCE_MS = 6000;
 
 const SETTLE_TIMEOUT_MS = 20_000;
 
@@ -1696,9 +1699,10 @@ export class Chat implements CheckpointHost {
     };
   }
 
-  /** Announce the subscriber count a second after it last changed, and only if it ended up different from what clients were told. */
+  /** Announce the subscriber count once it has stopped changing (VIEWERS_DEBOUNCE_MS), and only if it ended up different from what clients were told. */
   private noteViewers(): void {
-    if (this.viewersTimer || this.status === "disposed") return;
+    if (this.status === "disposed") return;
+    if (this.viewersTimer) clearTimeout(this.viewersTimer);
     this.viewersTimer = setTimeout(() => {
       this.viewersTimer = null;
       const count = this.log.subscriberCount;

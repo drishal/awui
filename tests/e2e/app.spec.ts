@@ -210,8 +210,6 @@ test("the harness word gives way first", async ({ page }) => {
 test("a full child header keeps its status and actions clear at every width", async ({ page, context }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   await signInAndOpen(page, "beta");
-  const other = await context.newPage();
-  await other.goto("/");
   await send(page, "delegate a slow task to another agent");
   await openIsland(page, "Activity");
   const row = page.getByRole("list", { name: "Delegated tasks" }).getByTestId("task-row");
@@ -221,7 +219,11 @@ test("a full child header keeps its status and actions clear at every width", as
   await expect(chip).toBeVisible();
   await page.getByRole("region", { name: "Chat beside" }).getByRole("button", { name: "Make main" }).click();
   await expect(page.locator(".chat-header .badge-lineage")).toBeVisible();
-  await expect(page.getByTestId("chat-viewers")).toHaveText("2", { timeout: 10_000 });
+  // One page moved the child from its side pane to its main one: still one device, until another opens it.
+  await expect(page.getByTestId("chat-viewers")).toHaveCount(0);
+  const other = await context.newPage();
+  await other.goto(page.url());
+  await expect(page.getByTestId("chat-viewers")).toHaveText("2", { timeout: 15_000 });
   const measure = async () => {
     await expect.poll(() => page.locator(".chat-title").evaluate((el) => {
       const actions = el.parentElement?.querySelector(".head-actions")?.getBoundingClientRect();

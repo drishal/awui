@@ -1,4 +1,4 @@
-// How many streams watch a chat (a count, announced a second after it changes) and the bounded
+// How many streams watch a chat (a count, announced once it has settled) and the bounded
 // history of context readings the panel's sparkline draws.
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_CONTEXT_HISTORY, type ChatSnapshot } from "../../src/shared/protocol.js";
@@ -25,23 +25,24 @@ describe("viewers", () => {
     await a.waitFor(() => a.chatEvents().some((e) => e.type === "snapshot"));
     const b = openSse(t, chat.chatId, agent.cookie);
     await b.waitFor(() => b.chatEvents().some((e) => e.type === "snapshot"));
-    await a.waitFor(() => a.chatEvents().some((e) => e.type === "viewers" && e.viewers === 2));
+    await a.waitFor(() => a.chatEvents().some((e) => e.type === "viewers" && e.viewers === 2), 15_000);
     expect(a.chatEvents().filter((e) => e.type === "viewers").every((e) => Object.keys(e).sort().join() === "type,viewers")).toBe(true);
     expect(((await agent.get(`/api/chats/${chat.chatId}`)).body as ChatSnapshot).viewers).toBe(2);
     b.close();
-    await a.waitFor(() => a.chatEvents().some((e) => e.type === "viewers" && e.viewers === 1));
+    await a.waitFor(() => a.chatEvents().some((e) => e.type === "viewers" && e.viewers === 1), 15_000);
     a.close();
-  });
+  }, 40_000);
 
-  it("says nothing when a reconnect leaves the count where it was", async () => {
+  it("does not count a stream a page is dropping as a second viewer", async () => {
     const { t, agent, chat } = await setup();
     const a = openSse(t, chat.chatId, agent.cookie);
     await a.waitFor(() => a.chatEvents().some((e) => e.type === "snapshot"));
-    await a.waitFor(() => a.chatEvents().some((e) => e.type === "viewers" && e.viewers === 1));
     const b = openSse(t, chat.chatId, agent.cookie);
     await b.waitFor(() => b.chatEvents().some((e) => e.type === "snapshot"));
+    // About as long as Chromium holds the socket of a stream its page has closed.
+    await new Promise((r) => setTimeout(r, 4000));
     b.close();
-    await new Promise((r) => setTimeout(r, 1300));
+    await a.waitFor(() => a.chatEvents().some((e) => e.type === "viewers"), 15_000);
     expect(a.chatEvents().filter((e) => e.type === "viewers").map((e) => e.viewers)).toEqual([1]);
     a.close();
   });

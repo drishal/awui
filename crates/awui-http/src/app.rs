@@ -3768,7 +3768,7 @@ async fn chat_events(
     // the stream opens with the whole chat: a client never has to guess what it missed.
     // A cursor still inside the window replays just the frames it missed instead.
     let (replay, mut live, resumable) = chat.subscribe(last);
-    // One more stream is watching: the count is said a second after it settles.
+    // One more stream is watching: the count is said once it settles.
     chat.note_viewers();
     let opening = if resumable {
         None

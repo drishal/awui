@@ -68,6 +68,9 @@ use crate::types::{Capabilities,HarnessEvent,NoticeLevel,StepUsage};
 
 /// The event log's capacity: how far behind a reconnecting client may fall.
 const LOG_CAPACITY: usize = 4096;
+/// How long a viewer count holds before it is announced. A page that swaps one stream for another (a reload, Make main)
+/// is seen twice until its old socket closes, and Chromium keeps a dropped one up to 5 s to drain it.
+const VIEWERS_SETTLE: std::time::Duration = std::time::Duration::from_secs(6);
 /// What goes when a usage limit resets: the harness carries on from the cut
 /// (`CONTINUE_TEXT` in the reference's own `shared/limit-stop.ts`).
 const CONTINUE_TEXT: &str = "Continue from where you stopped.";
@@ -439,9 +442,9 @@ pub struct Chat {
     pub checkpoints: Option<Arc<crate::checkpoints::ChatCheckpoints>>,
     /// Whether a model refresh was taken since this chat opened.
     refreshed: std::sync::atomic::AtomicBool,
-    /// The viewer count clients were last told, and whether a debounce is already running.
+    /// The viewer count clients were last told, and the count last seen with when it became that.
     viewers_said: std::sync::atomic::AtomicUsize,
-    viewers_timer: std::sync::atomic::AtomicBool,
+    viewers_seen: Mutex<(usize, tokio::time::Instant)>,
     /// Set when this chat is a side question asked beside another: its own metadata, never the
     /// parent's content (the reference's SideAttachment).
     side: Mutex<Option<SideMeta>>,
@@ -1632,26 +1635,20 @@ impl Chat {
         self.tx.receiver_count()
     }
 
-    /// Say the subscriber count a second after it last changed, and only when it ended up different
-    /// from what clients were told (`noteViewers` in the reference). A page reload opens its new
-    /// stream before it closes the old one, so an immediate frame would read as one person too many.
-    pub fn note_viewers(self: &Arc<Self>) {
-        if self.viewers_said.load(std::sync::atomic::Ordering::SeqCst) == self.viewers() {
-            return;
+    /// Say the subscriber count once it has held for VIEWERS_SETTLE, and only when it differs from what clients
+    /// were told (`noteViewers` in the reference). Called when a stream opens and on the server's half-second clock,
+    /// which is what sees a stream leave.
+    pub fn note_viewers(&self) {
+        let count = self.viewers();
+        let mut seen = self.viewers_seen.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.0 != count {
+            *seen = (count, tokio::time::Instant::now());
         }
-        if self.viewers_timer.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return;
+        let settled = seen.1.elapsed() >= VIEWERS_SETTLE;
+        drop(seen);
+        if settled && self.viewers_said.swap(count, std::sync::atomic::Ordering::SeqCst) != count {
+            self.publish(json!({ "type": "viewers", "viewers": count }));
         }
-        let chat = Arc::clone(self);
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-            chat.viewers_timer.store(false, std::sync::atomic::Ordering::SeqCst);
-            let count = chat.viewers();
-            if chat.viewers_said.swap(count, std::sync::atomic::Ordering::SeqCst) == count {
-                return;
-            }
-            chat.publish(json!({ "type": "viewers", "viewers": count }));
-        });
     }
 
     fn session_native(&self) -> Option<String> {
@@ -3905,7 +3902,8 @@ impl serde::Serialize for SnapshotBorrowed<'_> {
         wire.serialize_field("chain", &state.chain)?;
         wire.serialize_field("chainPaused", &state.chain_paused)?;
         wire.serialize_field("continueAt", &state.continue_at)?;
-        wire.serialize_field("viewers", &self.chat.viewers())?;
+        // What clients were told, not the live count: one that settles back unsaid would never be corrected.
+        wire.serialize_field("viewers", &self.chat.viewers_said.load(std::sync::atomic::Ordering::SeqCst))?;
         wire.serialize_field("generation", &1)?;
         wire.serialize_field("lastEventId", &self.last_event_id)?;
         wire.serialize_field("limitedAccounts", &state.limited_accounts)?;
@@ -4401,7 +4399,7 @@ impl Chats {
             checkpoints: checkpoints.clone(),
             refreshed: std::sync::atomic::AtomicBool::new(false),
             viewers_said: std::sync::atomic::AtomicUsize::new(0),
-            viewers_timer: std::sync::atomic::AtomicBool::new(false),
+            viewers_seen: Mutex::new((0, tokio::time::Instant::now())),
             side: Mutex::new(None),
             side_chats: Mutex::new(Value::Null),
             overview: Some(Arc::clone(&self.overview)),
@@ -5261,6 +5259,28 @@ mod tests {
         assert_eq!(users.iter().filter_map(|item| item.get("text").and_then(Value::as_str)).collect::<Vec<_>>(), vec!["hold please", "use the other file"]);
         assert_eq!(users[1]["interjected"], true);
         chat.dispose("test");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_a_page_is_dropping_is_not_a_second_viewer() {
+        let chat = Chats::new().create(&FakeAdapter::default(), workspace());
+        let clock = async |ms: u64| for _ in 0..ms / 500 { tokio::time::sleep(std::time::Duration::from_millis(500)).await; chat.note_viewers(); };
+        let told = || chat.snapshot()["viewers"].clone();
+        let old = chat.subscribe(None);
+        chat.note_viewers();
+        clock(1_000).await;
+        let page = chat.subscribe(None);
+        chat.note_viewers();
+        clock(5_000).await;
+        assert_eq!(told(), 0, "two streams are open, and nothing is said yet");
+        drop(old);
+        clock(7_000).await;
+        assert_eq!(told(), 1);
+        let other = chat.subscribe(None);
+        chat.note_viewers();
+        clock(7_000).await;
+        assert_eq!(told(), 2, "one that stays is a viewer");
+        drop((page, other));
     }
 
     #[tokio::test]
