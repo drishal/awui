@@ -314,6 +314,8 @@ test("every head's count ends on the rows' age column", async ({ page, request }
   // way to it under the pointer, as a row's age gives way to its "⋯".
   const folder = page.locator('[data-testid="project-group"]:not(.focus-group)').first();
   const count = folder.locator(".project-toggle > .group-count");
+  // Choosing All projects leaves the pointer over the list, where a folder's head can come to rest under it.
+  await page.mouse.move(900, 400);
   await expect(count).toHaveCSS("opacity", "1");
   const plus = await folder.locator(".project-new").boundingBox();
   expect((plus as { x: number }).x, "the + is over the count column, not a slot beside it").toBeGreaterThan(age - 32);

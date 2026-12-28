@@ -78,7 +78,7 @@ test("the last call ends the card: no gutter or fade under it, and its opened ti
   await expect(last).not.toHaveClass(/is-open/);
   await expect(body).toHaveCSS("padding-bottom", "0px");
   await expect(body).toHaveCSS("mask-image", "none");
-  expect(await tailGap()).toBeLessThan(0.1);
+  await expect.poll(tailGap).toBeLessThan(0.1);
 
   // Opened, the tile runs to the foot and takes the card's own bottom corners: the card's fill must not show as a
   // gutter under it, and the fade must not eat its last lines. Past the grow, so the tile is its own height.
@@ -116,7 +116,7 @@ test("the last call ends the card: no gutter or fade under it, and its opened ti
   await expect(middle).toHaveClass(/is-open/);
   await expect(body).toHaveCSS("padding-bottom", "0px");
   await expect(body).toHaveCSS("mask-image", "none");
-  expect(await tailGap()).toBeLessThan(0.1);
+  await expect.poll(tailGap).toBeLessThan(0.1);
 });
 
 test("a collapsed last thought sits flush with the card's foot, and opening it brings the gutter back", async ({ page }) => {

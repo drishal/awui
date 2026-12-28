@@ -594,7 +594,12 @@ test("stop shows Stopping, then settles with the turn marked stopped", async ({ 
   const stop = page.getByRole("button", { name: "Stop the agent" });
   const restWash = await stop.evaluate((el) => getComputedStyle(el).backgroundColor);
   await stop.hover();
-  const hovered = await stop.evaluate((el) => ({ bg: getComputedStyle(el).backgroundColor, edge: getComputedStyle(el).borderTopColor }));
+  // The wash eases in: read it once it has started to change and its transitions are over, not on the frame the pointer lands.
+  await expect(stop).not.toHaveCSS("background-color", restWash);
+  const hovered = await stop.evaluate(async (el) => {
+    await Promise.all(el.getAnimations().map((a) => a.finished.catch(() => undefined)));
+    return { bg: getComputedStyle(el).backgroundColor, edge: getComputedStyle(el).borderTopColor };
+  });
   const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
   // The neutral round-button hover must not erase the danger wash: both fill and edge stay red-dominant.
   expect(hovered.bg).not.toBe(restWash);
@@ -1072,8 +1077,10 @@ test("a code block in an answer has a header with its language (none without one
   await expect(typed.getByRole("button", { name: "Copied" })).toBeVisible();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("const v1 = 1;");
   // The same block as a picture: the card with room around it, twice its size, in the keyword's own ink.
-  await typed.getByRole("button", { name: "Copy as image" }).click();
-  await expect(typed.getByRole("button", { name: "Copied" })).toBeVisible();
+  // By its title, which stays: the text copy beside it can still be saying "Copied" too.
+  const asImage = typed.getByTitle("Copy as image");
+  await asImage.click();
+  await expect(asImage).toHaveAccessibleName("Copied");
   // The text copy's own check may still be showing: the picture is there once the clipboard holds one.
   await expect.poll(() => page.evaluate(async () => (await navigator.clipboard.read())[0]?.types ?? [])).toContain("image/png");
   const picture = await page.evaluate(async () => {

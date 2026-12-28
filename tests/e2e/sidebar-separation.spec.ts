@@ -802,6 +802,8 @@ test("single-line switch rows centre their labels, marks and counts", async ({ p
   await showSidebar(page);
   await page.getByRole("searchbox", { name: "Search sessions" }).fill("single line menu beta");
   await page.locator(".session", { hasText: "single line menu beta" }).first().click();
+  // The chat takes the focus as it opens: cleared before that, the box would lose the keystroke to the composer.
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeFocused();
   await page.getByRole("searchbox", { name: "Search sessions" }).fill("");
   await page.locator(".focus-group .project-toggle").first().click();
   const menu = page.getByRole("menu", { name: "Project" });

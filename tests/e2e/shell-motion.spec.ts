@@ -90,10 +90,10 @@ test("selection glides and the session title lands in the header, without replay
     tick();
   });
   await target.click();
-  // In the order they start: the wash moves on the click, the title lands once the chat has opened.
+  // Either can start first: a server that answers at once lands the title in the frame the wash would have had to itself.
   const moves = () => page.evaluate(() => (window as unknown as { __moves: string[] }).__moves);
   await expect.poll(moves).toContain("title morph:sidebar-title");
-  expect(await moves()).toContain("wash morph:session-active");
+  await expect.poll(moves).toContain("wash morph:session-active");
   await expect.poll(async () => {
     const a = (await wash.boundingBox())?.y ?? -1000;
     const b = (await target.boundingBox())?.y ?? 1000;
