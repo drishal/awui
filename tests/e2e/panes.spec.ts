@@ -7,10 +7,11 @@ import { openChat, openContext, signInAndOpen } from "./helpers.js";
 const width = (locator: Locator) => locator.evaluate((el) => (el as HTMLElement).offsetWidth);
 
 async function drag(page: Page, handle: Locator, dx: number) {
-  await expect(handle).toBeVisible();
+  // The pane can still be sliding in an ancestor when its own animations
+  // have ended. Wait for a stable handle that actually receives the pointer.
+  await handle.hover();
   const box = await handle.boundingBox();
   if (!box) throw new Error("no handle");
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2, { steps: 6 });
   await page.mouse.up();

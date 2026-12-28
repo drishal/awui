@@ -59,13 +59,17 @@ test("a chat switch lands with the island already in place", async ({ page, requ
     .toBe("idle");
   await page.goto(`/#chat=${plain.chatId}`);
   await expect(page.getByTestId("git-row")).toBeVisible();
+  // Project git status and sidebar history load independently. Start sampling
+  // only when the target of the click is available.
+  const { sessionId } = await (await request.get(`/api/chats/${work.chatId}`)).json() as { sessionId: string };
+  const target = page.locator(`.sidebar .session[data-session-id="${sessionId}"]`);
+  await expect(target).toContainText(title);
+  await expect(target).toBeVisible();
   // Sample every frame of the switch: a git status belongs to the project, so the dock already has it on the
   // frame the transcript lands. Without that, the lane arrives a round trip later and pushes the composer up.
-  const frames = await page.evaluate(async (title) => {
+  const frames = await target.evaluate(async (row) => {
     const out: Array<{ turns: number; height: number }> = [];
-    const row = [...document.querySelectorAll<HTMLElement>(".sidebar .session")].find((el) => el.querySelector(".session-title")?.textContent === title);
-    if (!row) throw new Error(`no sidebar session titled ${title}`);
-    row.click();
+    (row as HTMLElement).click();
     // Up to two seconds for the switch to land (a resumed harness starts first), then eight frames of it.
     for (let i = 0; i < 120; i += 1) {
       await new Promise((resolve) => requestAnimationFrame(resolve));
@@ -75,7 +79,7 @@ test("a chat switch lands with the island already in place", async ({ page, requ
       if (out.filter((frame) => frame.turns > 0).length >= 8) break;
     }
     return out;
-  }, title);
+  });
   const landed = frames.findIndex((frame) => frame.turns > 0);
   expect(landed).toBeGreaterThanOrEqual(0);
   // There on that frame, at the one height it ever has.
