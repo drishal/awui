@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "awui-rune"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "awui-api",
  "awui-client",

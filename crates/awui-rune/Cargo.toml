@@ -2,7 +2,8 @@
 
 [package]
 name = "awui-rune"
-version = "0.0.1"
+version = "0.1.0"
+rust-version = "1.96"
 edition = "2024"
 license = "MIT"
 publish = false
