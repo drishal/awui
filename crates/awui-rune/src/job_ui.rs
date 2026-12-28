@@ -211,10 +211,13 @@ fn job_card_titled(s: &State, job: &JobView, variant: Variant, titled: bool) -> 
     }
     // Untitled, the tally/headline itself opens the head's text column: it starts where the
     // command and widget start (mark slot + gap past the card's left padding), with the check
-    // in that gutter, as the web's head does; a spacer after it keeps the chip at the right inset.
+    // in that gutter, as the web's head does; its spare room (or a spacer) keeps the chip at the right inset.
     if let Some(index) = counted {
         if let Some(JobBlock::Stat { items }) = blocks.get(index) {
+            // Untitled, the tally takes the row's spare room itself: an empty spacer would cost the head a second gap,
+            // which at panel width pushed the id chip through the card's right inset.
             let mut tally = row().key("job-tally").gap(6.0).center_y();
+            if !titled { tally = tally.grow(1.0); }
             for (j, item) in items.iter().enumerate() {
                 if j > 0 {
                     tally = tally.child(el().key("job-tally-dot").size(3.0, 3.0).radius(1.5).fill(t.muted));
@@ -236,7 +239,7 @@ fn job_card_titled(s: &State, job: &JobView, variant: Variant, titled: bool) -> 
         }
         head = head.child(headline);
     }
-    if !titled {
+    if !titled && counted.is_none() {
         head = head.child(el().key("job-head-spacer").grow(1.0));
     }
     if !flat {

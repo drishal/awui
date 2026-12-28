@@ -1061,6 +1061,8 @@ impl State {
     }
 
     fn new() -> State {
+        #[cfg(test)]
+        bundled_test_fonts();
         let prefs = prefs::Prefs::load();
         let context_open = prefs.flag("context.open");
         let overlay = prefs.flag(performance::PREF);
@@ -8547,6 +8549,18 @@ static FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/JetBrainsMono.ttf"),
     include_bytes!("../assets/fonts/SymbolsNerdFontMono.ttf"),
 ];
+
+/// A test measures text in the faces the app ships, as `AppSpec` sets them up, never in whatever fonts the machine has.
+/// The families belong to a thread, so each test thread chooses them once, before its first runtime.
+#[cfg(test)]
+fn bundled_test_fonts() {
+    thread_local!(static CHOSEN: () = {
+        let mut rt = rune::Runtime::new((), |_: &(), _: &mut Cx<()>| rune::el(), (1.0, 1.0), rune::Env::new(true, 1.0));
+        for face in FONTS { rt.add_static_font(face); }
+        rt.set_font_families(ui::FONT_STACKS_BUNDLED.0, ui::FONT_STACKS_BUNDLED.1);
+    });
+    CHOSEN.with(|_| ());
+}
 
 /// Flags `main` parsed, since `AppSpec::init` takes a plain fn and cannot capture them.
 static NO_STREAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

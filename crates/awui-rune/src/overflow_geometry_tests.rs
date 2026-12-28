@@ -57,19 +57,15 @@ fn routine_cards_and_form_texts_stay_inside_the_dialog_at_phone_widths() {
         crate::routines_ui::open(&mut s);
         s.routines.creating = true;
         let rt = framed(s, width);
-        let dialog = rt.elements().iter().find(|e| e.key.as_deref() == Some("routines")).map(|e| e.rect).expect("routines dialog drawn");
+        let elements = rt.elements();
+        let (dialog, path) = elements.iter().find(|e| e.key.as_deref() == Some("routines")).map(|e| (e.rect, format!("{}/", e.path))).expect("routines dialog drawn");
         let dialog_right = dialog[0] + dialog[2];
         assert!(dialog[0] >= 0.0 && dialog_right <= width + 0.5, "dialog inside the window at {width}px: {dialog:?}");
         let mut saw_outcome = false;
         let mut saw_halted = false;
         let mut saw_webhook = false;
-        for (text, rect, inset) in texts(&rt) {
-            // Only texts overlapping the dialog horizontally are its own; the
-            // fixture's hidden demo transcript sits off-window behind it.
-            let center_x = rect[0] + rect[2] / 2.0;
-            // The hidden fixture transcript sits off-window behind the dialog: a horizontal
-            // check alone can pick up a line that happens to share the dialog's x range.
-            if center_x < dialog[0] || center_x > dialog_right { continue; }
+        // Its own texts, by where they stand in the tree: the chat behind it draws code lines that run on under it.
+        for (text, rect, inset) in elements.iter().filter(|e| e.path.starts_with(&path)).filter_map(|e| e.text.clone().map(|text| (text, e.rect, e.inset))).filter(|(text, _, _)| !text.trim().is_empty()) {
             if rect[1] + rect[3] <= dialog[1] || rect[1] >= dialog[1] + dialog[3] { continue; }
             assert!(rect[0] + inset[0] >= -0.5, "text {text:?} starts off-window at {width}px: {rect:?}");
             assert!(rect[0] + rect[2] - inset[2] <= width + 0.5, "text {text:?} ends off-window at {width}px: {rect:?}");
