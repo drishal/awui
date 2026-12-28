@@ -109,7 +109,9 @@ fn try_out(s: &mut State, index: usize) -> Result<(), String> {
     }
     // The pop-out has the pin; `close_tab` protects a pinned tab.
     if let Some(tab) = s.tab_lifecycle.state.tabs.get_mut(index) { tab.pinned = None; }
-    s.close_tab(index);
+    s.put_tab_away(index);
+    // Its words went with it: one copy, in the window that has the chat.
+    s.prefs.set_tab_draft(&native, None);
     Ok(())
 }
 

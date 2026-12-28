@@ -1179,7 +1179,7 @@ fn cached_two_provider_tabs_each_keep_their_mementos_and_readers() {
     assert_eq!(tab_state::canonical(s.session.as_ref().unwrap()), "fake:one");
     assert_eq!(s.draft.text, "draft-0");
     assert_eq!(s.pending_scroll, Some(("fake:one".into(), Some(320.0))));
-    assert_eq!(s.prefs.tab_draft("fake-b:two"), None);
+    assert_eq!(s.prefs.tab_draft("fake-b:two").as_deref(), Some("draft-1"), "closing a tab only puts it away: its unsent words wait for the chat");
     let reopened = s.tab_lifecycle.reopen().expect("replay metadata retained");
     assert_eq!(s.tab_lifecycle.state.tabs[reopened].session_id.as_deref(), Some("fake-b:two"));
     assert_eq!(s.tab_lifecycle.state.tabs[reopened].harness_id, "fake-b");

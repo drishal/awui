@@ -2293,6 +2293,8 @@ impl State {
         if self.session.is_none() && self.tab_lifecycle.tab_is_draft(self.active_tab) {
             if let Some(tab) = self.tab_lifecycle.state.tabs.get(self.active_tab).cloned() {
                 self.tab_lifecycle.stash_draft(&tab.key, &self.draft.text, &mut self.prefs);
+                self.attachment_drafts.capture(&tab.key, &self.composer.images, &self.composer.refs, &self.composer.pastes);
+                self.tab_lifecycle.name_draft(&tab.key, &self.draft.text, !self.composer.images.is_empty() || !self.composer.pastes.is_empty());
             }
         }
         let Some(session) = self.session.take() else { return };
@@ -2335,7 +2337,8 @@ impl State {
         self.open = self.prefs.tab_folds(native).into_iter().collect();
         // A whole new edit, so the caret stands after the words that came back.
         let focused = self.draft.focused;
-        self.draft = TextEdit::new(&self.tab_lifecycle.take_draft(native).unwrap_or_default());
+        // A chat whose tab was closed left its words in the prefs, for whenever it is opened again.
+        self.draft = TextEdit::new(&self.tab_lifecycle.take_draft(native).or_else(|| self.prefs.tab_draft(native)).unwrap_or_default());
         self.draft.focused = focused;
         let (images, refs, pastes) = self.attachment_drafts.restore(native);
         self.composer.images = images;
@@ -3250,8 +3253,24 @@ impl State {
     }
 
     /// Close a tab: the neighbour on its left takes the screen (or the right one at the edge); the last tab leaves
-    /// the start screen's empty chat.
+    /// the start screen's empty chat. It only puts the tab away: a run goes on, and unsent words are kept.
     pub(crate) fn close_tab(&mut self, i: usize) {
+        let Some(tab) = self.tab_lifecycle.state.tabs.get(i).filter(|tab| tab.pinned != Some(true)).cloned() else { return };
+        let mark = tab_browser::live_mark(self, i, &tab);
+        self.put_tab_away(i);
+        let title = tab_browser::display_title(&tab);
+        let said = match mark {
+            tab_browser::LiveMark::Asking => format!("“{title}” is still waiting for your answer."),
+            tab_browser::LiveMark::Working => format!("“{title}” keeps running."),
+            tab_browser::LiveMark::Idle => return,
+        };
+        if !self.tab_lifecycle.is_closed(&tab.key) { return; }
+        let (key, now) = (tab.key, self.now);
+        self.toasts.push_with_action(&format!("put-away:{key}"), &said, "Reopen", now, move |s| s.reopen_tab(Some(&key)));
+    }
+
+    /// `close_tab` without its notice (a pop-out takes the chat over).
+    pub(crate) fn put_tab_away(&mut self, i: usize) {
         if i >= self.tabs.len() {
             return;
         }
@@ -3259,6 +3278,7 @@ impl State {
         let was_active = self.active_tab == i;
         if was_active { self.capture_tab_session(); }
         let Some(tab) = self.tab_lifecycle.close(i) else { return };
+        if awui_view::open_chats::is_draft(&tab) { self.put_draft_away(tab.clone()); }
         let closing_room = was_active && tab.room_id.is_some();
         if closing_room {
             self.room_ui.view = false;
@@ -3267,10 +3287,8 @@ impl State {
         }
         self.pages.retain(|page| !page.is_of(tab.chat_id.as_deref()));
         if let Some(native) = tab.session_id {
-            self.prefs.set_tab_draft(&native, None);
             self.prefs.set_tab_scroll(&native, None);
             self.prefs.set_tab_folds(&native, &[]);
-            self.attachment_drafts.forget(&native);
             if self.memento_session.as_deref() == Some(native.as_str()) { self.memento_session = None; }
         }
         self.sync_tab_projection();
@@ -3278,7 +3296,8 @@ impl State {
         if self.tabs.is_empty() {
             // A window opened for one chat has nothing left to show.
             if popout::is_child() { self.popouts.quit = true; }
-            // The last tab leaves a start screen rather than touching other harnesses.
+            // The last tab leaves a start screen rather than touching other harnesses, and an empty one.
+            self.load_draft_tab();
             self.show_start();
             return;
         }
@@ -3288,6 +3307,7 @@ impl State {
                 self.activate_tab(next);
             } else if self.is_draft_tab(self.active_tab) {
                 self.session = None;
+                self.load_draft_tab();
                 self.show_start_surface();
             } else if let Some(room) = self.tab_lifecycle.state.tabs.get(self.active_tab).and_then(|tab| tab.room_id.clone()) {
                 crate::room_ui::open(self, &room);
@@ -3299,6 +3319,27 @@ impl State {
         } else if self.session.is_none() && !self.tab_lifecycle.tab_is_draft(self.active_tab) {
             self.foreground_current_tab();
         }
+    }
+
+    /// Put the shown draft tab's own words and attachments in the composer (nothing, when no draft is shown), before its
+    /// start screen saves what the composer holds under its key.
+    pub(crate) fn load_draft_tab(&mut self) {
+        let key = self.tab_lifecycle.state.tabs.get(self.tab_lifecycle.active_index()).filter(|tab| awui_view::open_chats::is_draft(tab)).map(|tab| tab.key.clone()).unwrap_or_default();
+        self.draft = TextEdit::new(&self.prefs.tab_draft(&key).unwrap_or_default());
+        (self.composer.images, self.composer.refs, self.composer.pastes) = self.attachment_drafts.restore(&key);
+    }
+
+    /// A closed draft exists nowhere else: its words leave the prefs and wait with its tab, and a notice offers it back.
+    fn put_draft_away(&mut self, tab: awui_view::tabs::Tab) {
+        let words = self.prefs.tab_draft(&tab.key).unwrap_or_default();
+        self.prefs.set_tab_draft(&tab.key, None);
+        let (images, _, pastes) = self.attachment_drafts.restore(&tab.key);
+        if words.is_empty() && images.is_empty() && pastes.is_empty() { return; }
+        let title = awui_view::open_chats::draft_title(&words);
+        let said = if words.is_empty() { "Unsent chat closed.".to_string() } else { format!("Unsent chat “{title}” closed.") };
+        let (key, now) = (tab.key.clone(), self.now);
+        self.tab_lifecycle.keep_closed(awui_view::tabs::Tab { title, ..tab }, words);
+        self.toasts.push_with_action(&format!("closed-draft:{key}"), &said, "Undo", now, move |s| s.reopen_tab(Some(&key)));
     }
 
     /// Whether a tab is the start screen waiting for its first prompt.
@@ -8574,7 +8615,7 @@ fn start_state() -> State {
             }
         }
         // A new real chat begins with its own start configuration; it does not auto-open the newest session.
-        if s.tab_lifecycle.has_sessions() {
+        if s.tab_lifecycle.has_sessions() && !s.tab_lifecycle.tab_is_draft(s.tab_lifecycle.active_index()) {
             s.session = s.tab_lifecycle.take_current();
             s.active_tab = s.tab_lifecycle.active_index();
             let native = s.session.as_ref().map(tab_state::canonical).unwrap_or_default();
@@ -8586,6 +8627,8 @@ fn start_state() -> State {
             s.sync_tab_projection();
             s.activate_tab(0);
         } else {
+            // The draft that was on screen is shown again, not left behind for a new one.
+            if !s.tab_lifecycle.state.tabs.is_empty() { s.sync_tab_projection(); }
             s.show_start();
         }
         s.boot_start();

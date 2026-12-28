@@ -51,6 +51,12 @@ pub(crate) fn draft_key(s: &State) -> Option<String> {
 /// composer (sent, stashed) forgets them, exactly as the web's storage does. Images and parked
 /// pastes stay in memory across tab switches only, as the web's draft maps do.
 pub(crate) fn save_draft_now(s: &mut State) {
+    // Words on a start screen that belongs to no tab (the last one was closed) get one, so they are kept like any others.
+    if s.tab_lifecycle.state.active < 0 && s.session.is_none() && s.opening.is_none() && !s.start.busy && !s.room_ui.view && s.base.is_some() && !s.draft.text.trim().is_empty() {
+        let folder = s.start.workspace.as_ref().map(|workspace| workspace.path.clone()).unwrap_or_default();
+        s.tab_lifecycle.new_draft(&s.start.harness.clone(), &folder);
+        s.sync_tab_projection();
+    }
     let Some(key) = draft_key(s) else { return };
     if s.prefs.tab_draft_is(&key, &s.draft.text) {
         return;

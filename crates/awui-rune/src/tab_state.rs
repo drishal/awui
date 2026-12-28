@@ -1,9 +1,9 @@
 
 //! Retain each open chat's live reader and metadata per stable native session id.
 //! The harness owns run lifetimes; closing a tab drops only this client's stream.
-use awui_view::{session::Session, session_groups::ProjectSession, tab_order, tabs::{self, Tab}};
+use awui_view::{open_chats, session::Session, session_groups::ProjectSession, tab_order, tabs::{self, Tab}};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn canonical(session: &Session) -> String {
     session.value.get("sessionId").and_then(Value::as_str).unwrap_or(session.chat_id.as_str()).into()
@@ -58,9 +58,14 @@ pub(crate) struct TabLifecycle {
     pub state: tabs::TabState,
     readers: BTreeMap<String, Session>,
     pending_drafts: BTreeMap<String, String>,
-    closed: Vec<Tab>,
+    /// The draft tabs, by key, that hold something unsent: another chat opens beside one, never in its place.
+    unsent: BTreeSet<String>,
+    closed: Vec<Closed>,
     used: u64,
 }
+
+/// A closed tab that can be brought back. A draft exists nowhere else, so its words wait here with it.
+struct Closed { tab: Tab, words: String }
 
 impl TabLifecycle {
     pub fn has_sessions(&self) -> bool { !self.readers.is_empty() }
@@ -105,7 +110,16 @@ impl TabLifecycle {
     /// Empty-start-tab text uses a draft key (not a session id). It remains local to this tab.
     pub fn stash_draft(&self, key: &str, draft: &str, prefs: &mut crate::prefs::Prefs) {
         if !key.is_empty() { prefs.set_tab_draft(key, if draft.is_empty() { None } else { Some(draft) }); }
-    }    pub fn select_index(&mut self, index: usize) {
+    }
+
+    /// Name a draft tab after its words, and note whether it holds anything (a picture counts, and has no name).
+    pub fn name_draft(&mut self, key: &str, text: &str, attached: bool) {
+        let Some(tab) = self.state.tabs.iter_mut().find(|tab| tab.key == key && open_chats::is_draft(tab)) else { return };
+        tab.title = open_chats::draft_title(text);
+        if attached || !text.trim().is_empty() { self.unsent.insert(key.into()); } else { self.unsent.remove(key); }
+    }
+
+    pub fn select_index(&mut self, index: usize) {
         if index < self.state.tabs.len() { self.state.active = index as i64; }
     }
 
@@ -140,7 +154,7 @@ impl TabLifecycle {
         }
         // A start tab becomes its first chat. Every other distinct native session keeps its own tab,
         // so placing it beside the old one never strands the retained reader behind a replaced identity.
-        let new_tab = !self.tab_is_draft(self.active_index());
+        let new_tab = !self.tab_is_draft(self.active_index()) || self.state.tabs.get(self.active_index()).is_some_and(|tab| self.unsent.contains(&tab.key));
         self.state = tabs::place_tab(&self.state, &incoming, new_tab, crate::wall_ms() as u64, &mut self.used);
     }
 
@@ -197,7 +211,8 @@ impl TabLifecycle {
     /// A reopened tab whose session would not open goes back to history, and the tab shown before it takes the screen.
     pub(crate) fn abandon(&mut self, shown: Option<&str>, reopened: bool) {
         if reopened && let Some(at) = usize::try_from(self.state.active).ok().filter(|at| *at < self.state.tabs.len()) {
-            self.closed.push(self.state.tabs.remove(at));
+            let tab = self.state.tabs.remove(at);
+            self.keep_closed(tab, String::new());
         }
         self.state.active = shown.and_then(|key| self.state.tabs.iter().position(|tab| tab.key == key)).map_or(
             self.state.active.clamp(-1, self.state.tabs.len() as i64 - 1),
@@ -240,28 +255,46 @@ impl TabLifecycle {
             self.pending_drafts.remove(native);
         }
         self.state = tabs::close_tab(&self.state, index as i64);
-        // Metadata survives only for explicit reopen; the closed reader stays dropped.
-        self.closed.push(tab.clone());
-        if self.closed.len() > 10 { self.closed.remove(0); }
+        self.unsent.remove(&tab.key);
+        // Metadata survives only for explicit reopen; the closed reader stays dropped. A draft is kept by `keep_closed`,
+        // with its words, when it had any.
+        if tab.session_id.is_some() { self.keep_closed(tab.clone(), String::new()); }
         Some(tab)
     }
-    
-    pub fn has_closed_tab(&self) -> bool { self.closed.iter().any(|tab| tab.session_id.is_some()) }
 
-    pub fn reopen(&mut self) -> Option<usize> {
-        let mut tab = self.closed.pop()?;
+    /// Remember a closed tab for Reopen: the last ten.
+    pub fn keep_closed(&mut self, tab: Tab, words: String) {
+        self.closed.push(Closed { tab, words });
+        if self.closed.len() > 10 { self.closed.remove(0); }
+    }
+
+    pub fn has_closed_tab(&self) -> bool { !self.closed.is_empty() }
+
+    /// Whether a notice's Reopen or Undo still has its tab to bring back.
+    pub fn is_closed(&self, key: &str) -> bool { self.closed.iter().any(|closed| closed.tab.key == key) }
+
+    #[cfg(test)]
+    pub fn reopen(&mut self) -> Option<usize> { self.reopen_tab(None).map(|(at, _)| at) }
+
+    /// Bring back a closed tab, the newest or the one named, and the words a draft had.
+    pub fn reopen_tab(&mut self, key: Option<&str>) -> Option<(usize, String)> {
+        let from = match key {
+            Some(key) => self.closed.iter().position(|closed| closed.tab.key == key)?,
+            None => self.closed.len().checked_sub(1)?,
+        };
+        let Closed { mut tab, words } = self.closed.remove(from);
         tab.pinned = None;
         if let Some(native) = tab.session_id.as_deref() {
             if let Some(at) = self.index_of(native) {
                 self.state.active = at as i64;
-                return Some(at);
+                return Some((at, words));
             }
         }
         let pins = self.state.tabs.iter().filter(|tab| tab.pinned == Some(true)).count();
         let at = (self.active_index() + 1).max(pins).min(self.state.tabs.len());
         self.state.tabs.insert(at, tab);
         self.state.active = at as i64;
-        Some(at)
+        Some((at, words))
     }
     pub fn pin(&mut self, index: usize) {
         let pinned = self.state.tabs.get(index).is_some_and(|tab| tab.pinned == Some(true));
@@ -285,6 +318,7 @@ impl TabLifecycle {
     /// never silently replace the session identity that tab actually belongs to.
     pub fn restore(&mut self, saved: tabs::TabState, overview: &[ProjectSession], base: &str, prefs: &crate::prefs::Prefs) {
         for tab in &saved.tabs {
+            if open_chats::is_draft(tab) && prefs.tab_draft(&tab.key).is_some() { self.unsent.insert(tab.key.clone()); }
             let Some(raw) = raw_id(tab) else { continue };
             if let Some(text) = prefs.tab_draft(raw) { self.pending_drafts.insert(raw.to_string(), text); }
             if self.readers.contains_key(raw) { continue; }
@@ -311,7 +345,7 @@ impl TabLifecycle {
         self.state = saved;
         self.state.active = if self.state.tabs.is_empty() { -1 } else {
             let wanted = self.state.active.clamp(0, self.state.tabs.len().saturating_sub(1) as i64) as usize;
-            if self.state.tabs.get(wanted).and_then(raw_id).is_some_and(|native| self.readers.contains_key(native)) { wanted as i64 }
+            if self.state.tabs.get(wanted).is_some_and(|tab| self.unsent.contains(&tab.key) || raw_id(tab).is_some_and(|native| self.readers.contains_key(native))) { wanted as i64 }
             else if let Some(at) = self.state.tabs.iter().position(|tab| raw_id(tab).is_some_and(|native| self.readers.contains_key(native))) { at as i64 }
             else { wanted as i64 }
         };

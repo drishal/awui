@@ -20,6 +20,7 @@ pub mod mcp_inventory;
 pub mod sidebar_nav;
 pub mod sessions;
 pub mod export;
+pub mod open_chats;
 pub mod tabs;
 pub mod tab_order;
 pub mod team;

@@ -1084,6 +1084,9 @@ impl State {
         self.start.remote_attempt = None;
         match opened {
             Ok((opened, page)) => {
+                // Sent words are no draft: the tab they were typed in becomes the chat. A refused send keeps its attachments.
+                self.draft = TextEdit::new("");
+                let attached = (std::mem::take(&mut self.composer.images), std::mem::take(&mut self.composer.refs), std::mem::take(&mut self.composer.pastes));
                 self.capture_tab_session();
                 self.base = Some(base.to_string());
                 self.keep_page(page);
@@ -1092,6 +1095,7 @@ impl State {
                 self.opening = self.start.pending.take().map(|prompt| Opening { chat_id: chat, prompt, at: self.now, fixture: false });
                 self.draft = TextEdit::new(&draft);
                 self.draft.focused = true;
+                if refused.is_some() { (self.composer.images, self.composer.refs, self.composer.pastes) = attached; }
                 if let Some(session) = &self.session {
                     let title = session.value.get("title").and_then(serde_json::Value::as_str).unwrap_or_else(|| self.tabs.get(self.active_tab).map_or("New chat", String::as_str)).to_string();
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) { *tab = title; }
@@ -1235,7 +1239,9 @@ fn fixtures_allowed(live: bool) -> bool { !live }
     pub(crate) fn show_start(&mut self) {
         self.room_stream = None;
         self.room_ui.view = false;
-        let fresh = self.session.is_some() || self.opening.is_some()
+        // A new chat never takes the place of one with something unsent in it.
+        let unsent = !self.start.busy && (!self.draft.text.trim().is_empty() || !self.composer.images.is_empty() || !self.composer.pastes.is_empty());
+        let fresh = self.session.is_some() || self.opening.is_some() || (unsent && self.is_draft_tab(self.active_tab))
             || (!self.is_draft_tab(self.active_tab) && (self.tab_lifecycle.state.active >= 0 || self.tabs.iter().any(|tab| tab != "New chat")));
         if fresh {
             let harness = self.session.as_ref().and_then(|session| session.value.get("harnessId").and_then(serde_json::Value::as_str)).unwrap_or(&self.nav.harness).to_string();
@@ -1247,6 +1253,8 @@ fn fixtures_allowed(live: bool) -> bool { !live }
             self.tab_lifecycle.new_draft(&harness, &workspace);
             if origin.is_some() { self.start.workspace = origin; }
             self.sync_tab_projection();
+            // The surface saves what the composer holds under the shown tab, which is the new one by now.
+            self.load_draft_tab();
         }
         self.show_start_surface();
     }
@@ -1306,10 +1314,8 @@ fn fixtures_allowed(live: bool) -> bool { !live }
                 .find(|workspace| workspace.path == tab.workspace_path)
                 .cloned()
                 .or_else(|| self.start.workspace.take().filter(|project| project.path == tab.workspace_path));
-            self.draft.text = self.prefs.tab_draft(&tab.key).unwrap_or_default();
-        } else if self.tab_lifecycle.has_sessions() {
-            self.draft.text.clear();
         }
+        if self.tab_lifecycle.has_sessions() || self.is_draft_tab(self.tab_lifecycle.active_index()) { self.load_draft_tab(); }
         self.draft.focused = true;
         self.load_start_config(false);
     }

@@ -45,13 +45,6 @@ impl AttachmentDrafts {
         let (refs, pastes) = self.rest.get(id).cloned().unwrap_or_default();
         (self.images.draft_images(id), refs, pastes)
     }
-
-    /// Forget a chat closed for good. Parked pastes stay on the server; only the local handles go.
-    pub fn forget(&mut self, id: &str) {
-        self.images.save_draft_images(id, Vec::new());
-        self.rest.remove(id);
-        self.order.retain(|chat| chat != id);
-    }
 }
 
 #[cfg(test)]
@@ -82,7 +75,5 @@ mod tests {
         drafts.capture("a", &[], &[], &[]);
         assert!(drafts.restore("a").0.is_empty() && drafts.restore("a").2.is_empty(), "a cleared composer forgets its chat");
         assert_eq!(drafts.restore("b").2[0].id, "paste-b", "forgetting one chat leaves the others");
-        drafts.forget("b");
-        assert!(drafts.restore("b").2.is_empty());
     }
 }

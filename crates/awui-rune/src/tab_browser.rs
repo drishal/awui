@@ -140,16 +140,29 @@ impl State {
         }
     }
 
-    /// Reinsert the last closed native session's tab at once, then resume it at its real workspace.
-    pub(crate) fn reopen_closed_tab(&mut self) {
+    /// Reinsert the last closed tab at once, then resume its session at its real workspace.
+    pub(crate) fn reopen_closed_tab(&mut self) { self.reopen_tab(None); }
+
+    /// Bring back a closed tab: the newest, or the one a notice names. A draft comes back with its words.
+    pub(crate) fn reopen_tab(&mut self, key: Option<&str>) {
         self.tab_controls.action = None;
         self.tab_controls.overflow = false;
-        if self.base.is_none() || !self.tab_lifecycle.has_closed_tab() { return; }
+        if self.base.is_none() || !key.map_or_else(|| self.tab_lifecycle.has_closed_tab(), |key| self.tab_lifecycle.is_closed(key)) { return; }
         self.cancel_splash();
         let from = self.shown_tab();
         self.capture_tab_session();
-        let Some(at) = self.tab_lifecycle.reopen() else { return };
+        let Some((at, words)) = self.tab_lifecycle.reopen_tab(key) else { return };
         let Some(tab) = self.tab_lifecycle.state.tabs.get(at).cloned() else { return };
+        self.room_stream = None;
+        self.room_ui.view = false;
+        if awui_view::open_chats::is_draft(&tab) {
+            self.prefs.set_tab_draft(&tab.key, Some(&words));
+            self.sync_tab_projection();
+            self.load_draft_tab();
+            self.show_start_surface();
+            self.tab_lifecycle.save(&mut self.prefs);
+            return;
+        }
         if tab.session_id.as_deref().is_some_and(|native| self.tab_lifecycle.reader(native).is_some()) {
             self.foreground_current_tab();
             return;
@@ -335,9 +348,9 @@ fn all_tabs_menu(s: &State) -> El {
 
 /// What a tab's live chat is doing, for its leading mark and the state word its name carries.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LiveMark { Asking, Working, Idle }
+pub(crate) enum LiveMark { Asking, Working, Idle }
 
-fn live_mark(s: &State, index: usize, tab: &awui_view::tabs::Tab) -> LiveMark {
+pub(crate) fn live_mark(s: &State, index: usize, tab: &awui_view::tabs::Tab) -> LiveMark {
     fn from_value(value: &serde_json::Value) -> LiveMark {
         if value.get("pending").and_then(serde_json::Value::as_array).is_some_and(|p| !p.is_empty()) {
             LiveMark::Asking
@@ -372,7 +385,7 @@ fn state_word(mark: LiveMark, unread: bool) -> Option<&'static str> {
 
 /// A tab's title as plain words (the web's `plainTitle`): a harness-named session's Markdown
 /// markers read as noise on a tab. The stored title keeps its characters everywhere else.
-fn display_title(tab: &awui_view::tabs::Tab) -> String {
+pub(crate) fn display_title(tab: &awui_view::tabs::Tab) -> String {
     let plain = awui_view::plain_title::plain_title(&tab.title);
     if plain.is_empty() { tab.title.clone() } else { plain }
 }
@@ -963,6 +976,72 @@ mod native_interaction_tests {
         assert_eq!(rt.state.start.harness, "fake-b");
         assert_eq!(rt.state.start.workspace.as_ref().map(|workspace| workspace.path.as_str()), Some("/tmp/beta"));
         assert_eq!(rt.state.start.workspace.as_ref().map(|workspace| workspace.id.as_str()), Some("ws-fake-b:beta"));
+    }
+
+    /// One running chat, and a start screen that holds words nobody has sent yet.
+    fn beside_a_draft() -> State {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        s.base = Some("http://127.0.0.1:1".into());
+        s.adopt_native_session(Session::recorded("http://127.0.0.1:1", "a", json!({
+            "chatId":"a", "sessionId":"fake:a", "harnessId":"fake", "title":"Alpha", "status":"running",
+            "workspace":{"id":"ws-a", "name":"Alpha", "path":"/tmp/alpha"}, "config":{}, "capabilities":{}, "items":[], "pending":[]
+        })));
+        s.sessions.workspaces = vec![awui_client::Workspace { id: "ws-a".into(), name: "Alpha".into(), path: "/tmp/alpha".into(), direnv: None }];
+        s.show_start();
+        s.draft.text = "words that wait".into();
+        s
+    }
+
+    #[test]
+    fn closing_an_unsent_chat_offers_its_words_back() {
+        let mut s = beside_a_draft();
+        let at = s.tab_lifecycle.active_index();
+        let key = s.tab_lifecycle.state.tabs[at].key.clone();
+        s.close_tab(at);
+        assert!(s.tab_lifecycle.state.tabs.iter().all(|tab| tab.key != key));
+        assert_eq!(crate::tab_state::canonical(s.session.as_ref().expect("the other chat is shown")), "fake:a");
+        assert_eq!(s.draft.text, "", "the closed draft's words do not land in the chat beside it");
+        s.reopen_tab(Some(&key));
+        assert_eq!(s.shown_tab().as_deref(), Some(key.as_str()));
+        assert!(s.session.is_none());
+        assert_eq!(s.draft.text, "words that wait");
+    }
+
+    #[test]
+    fn a_new_chat_or_another_one_never_takes_the_place_of_unsent_words() {
+        let mut s = beside_a_draft();
+        let key = s.shown_tab().unwrap();
+        s.show_start();
+        assert_ne!(s.shown_tab().as_deref(), Some(key.as_str()), "New chat over a written draft is a second one");
+        assert_eq!(s.draft.text, "");
+        let kept = s.tab_lifecycle.state.tabs.iter().position(|tab| tab.key == key).expect("the first is still open");
+        assert_eq!(s.tab_lifecycle.state.tabs[kept].title, "words that wait", "and it is named after its words");
+        s.activate_tab(kept);
+        assert_eq!(s.draft.text, "words that wait");
+        // A chat opened from the sidebar goes beside it too.
+        s.adopt_native_session(Session::recorded("http://127.0.0.1:1", "b", json!({
+            "chatId":"b", "sessionId":"fake:b", "harnessId":"fake", "title":"Beta", "status":"idle",
+            "workspace":{"id":"ws-a", "name":"Alpha", "path":"/tmp/alpha"}, "config":{}, "capabilities":{}, "items":[], "pending":[]
+        })));
+        let kept = s.tab_lifecycle.state.tabs.iter().position(|tab| tab.key == key).expect("still open beside the chat");
+        s.activate_tab(kept);
+        assert_eq!(s.draft.text, "words that wait");
+    }
+
+    #[test]
+    fn closing_the_only_tab_leaves_an_empty_start_screen() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        s.adopt_native_session(Session::recorded("http://127.0.0.1:1", "a", json!({
+            "chatId":"a", "sessionId":"fake:a", "harnessId":"fake", "title":"Alpha", "status":"running",
+            "workspace":{"id":"ws-a", "name":"Alpha", "path":"/tmp/alpha"}, "config":{}, "capabilities":{}, "items":[], "pending":[]
+        })));
+        s.draft.text = "for alpha".into();
+        s.close_tab(0);
+        assert!(s.session.is_none());
+        assert_eq!(s.draft.text, "", "words written to that chat do not start a new one");
+        assert_eq!(s.prefs.tab_draft("fake:a").as_deref(), Some("for alpha"));
     }
 
     #[test]
