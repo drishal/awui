@@ -155,7 +155,16 @@ function RowMenu({
   const [height, setHeight] = useState(300);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   useLayoutEffect(() => {
-    if (list.current) setHeight(list.current.scrollHeight);
+    const measure = () => {
+      const el = list.current;
+      if (!el) return;
+      const fold = el.querySelector(".menu-fold > .collapse");
+      // The fold is still growing from nothing: what counts is the height it grows to.
+      setHeight(el.scrollHeight + (fold ? (fold.firstElementChild?.scrollHeight ?? 0) - fold.clientHeight : 0));
+    };
+    measure();
+    // The fold draws its rows in a second pass, after this effect and before the next paint.
+    if (snoozeOpen) queueMicrotask(measure);
   }, [snoozeOpen]);
   const snoozed = (s.snoozedUntil ?? 0) > Date.now();
   // Its own keyboard: one tab stop, arrows between the rows, Escape back to the button that opened it.

@@ -542,6 +542,30 @@ test("a long chat draws its end first, then the rest above it", async ({ page })
     .toBeLessThanOrEqual(1);
 });
 
+test("the snooze choices stay inside a window with room for the folded menu only", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "snooze low down");
+  await showSidebar(page);
+  const row = page.locator(".session-item", { hasText: "snooze low down" }).first().locator(".session");
+  const menu = page.getByRole("menu", { name: /^Actions for / });
+  await row.click({ button: "right" });
+  const at = await menu.evaluate((el) => (el as HTMLElement).offsetTop + (el as HTMLElement).offsetHeight);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  // The folded menu just fits under its row; its choices do not.
+  await page.setViewportSize({ width: 1280, height: Math.ceil(at) + 24 });
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Snooze", exact: true }).click();
+  await expect(page.locator(".menu-fold .collapse.is-settled")).toHaveCount(1);
+  const box = (await menu.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+  await page.getByRole("menuitem", { name: "Archive", exact: true }).hover({ timeout: 5_000 });
+  await page.getByRole("menuitem", { name: "Until a time…" }).click({ timeout: 5_000 });
+  await expect(page.getByRole("dialog", { name: "Snooze until" })).toBeVisible();
+});
+
 test("a session can be snoozed until a time you pick", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
