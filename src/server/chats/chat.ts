@@ -1231,7 +1231,7 @@ export class Chat implements CheckpointHost {
   ) {
     this.binding = live;
     this.accountSelectionCached = Boolean(live.pinAccount);
-    this.reducer = new EventReducer(this.log, this.timing, adapter.id, config, live.nativeId, {
+    this.reducer = new EventReducer(this.log, this.timing, adapter.id, config, live.nativeId ?? live.transcriptNativeId ?? null, {
       status: () => this.status,
       setStatus: (status) => this.setStatus(status),
       refreshContext: () => void this.refreshContext(),

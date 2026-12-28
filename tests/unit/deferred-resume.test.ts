@@ -72,6 +72,9 @@ describe("resume from the session file", () => {
     const chat = await manager.resume(adapter, ws, nativeId);
     expect(Date.now() - t0).toBeLessThan(200);
     expect(chat.status).toBe("starting");
+    expect(chat.snapshot().sessionId).toBe(`${adapter.id}:${nativeId}`);
+    expect(manager.liveChatFor(adapter.id, nativeId)).toBe(chat);
+    expect(await manager.resume(adapter, ws, nativeId)).toBe(chat);
     expect(chat.snapshot().items.map((i) => i.kind)).toEqual(["user", "assistant"]);
     expect(chat.snapshot().config.model).toBeNull();
     await until(() => chat.status === "idle");

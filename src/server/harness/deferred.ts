@@ -46,7 +46,7 @@ export class DeferredLiveChat implements LiveChat {
   private readonly ready: Promise<LiveChat>;
 
   constructor(
-    private readonly id: string,
+    readonly transcriptNativeId: string,
     private readonly transcript: { items: ChatItem[]; title: string | null },
     start: () => Promise<LiveChat>,
     describe: (error: unknown) => string,
@@ -60,6 +60,9 @@ export class DeferredLiveChat implements LiveChat {
           throw new Error("This chat was closed");
         }
         this.real = live;
+        if (live.nativeId && live.nativeId !== this.transcriptNativeId) {
+          this.hub.emit({ type: "session", nativeId: live.nativeId });
+        }
         live.subscribe((event) => {
           if (event.type === "busy" && !this.asked && !this.running && !this.warned) {
             // Nobody here asked for it: say so where it shows, above the work, so a forgotten task picked back up is noticed and stopped.

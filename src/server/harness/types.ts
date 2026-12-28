@@ -194,6 +194,8 @@ export type HarnessEventListener = (event: HarnessEvent) => void;
 export interface LiveChat {
   /** Known once the harness has assigned a session; stable afterwards. */
   readonly nativeId: string | null;
+  /** Saved transcript already read for a resume. Reserve its writer while the harness starts. */
+  readonly transcriptNativeId?: string;
   readonly title: string | null;
   /** True while the harness behind it is still starting (a resumed chat shown from its file). */
   readonly starting?: boolean;
