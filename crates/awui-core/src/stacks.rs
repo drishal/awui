@@ -249,6 +249,7 @@ impl PrStacks {
 
     pub async fn forget(&self, id: &str) -> Result<(), Error> {
         let _held = self.mutations.lock().await;
+        self.required(id)?;
         let mut records = self.records.lock().map_err(|_| internal())?.clone();
         records.retain(|stack| stack.id != id);
         self.write(&records).await?;

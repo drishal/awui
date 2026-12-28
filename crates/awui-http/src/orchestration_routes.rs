@@ -148,10 +148,10 @@ pub async fn save_plan(State(state):State<AppState>,Path(id):Path<String>,req:Re
 }
 pub async fn act_plan(State(state):State<AppState>,Path((id,action)):Path<(String,String)>,req:Request)->Response{
     if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.write"){return refusal}
-    if !matches!(action.as_str(),"confirm"|"cancel"){return refusal(StatusCode::NOT_FOUND,"not_found","No such plan action")}
     let bytes=match body(req).await{Ok(bytes)=>bytes,Err(response)=>return response};
     let input:Value=match serde_json::from_slice(&bytes){Ok(input)=>input,Err(_)=>return refusal(StatusCode::BAD_REQUEST,"invalid_request","Expected a JSON object")};
     if input.as_object().is_none_or(|object|object.keys().any(|key|key!="planId")){return refusal(StatusCode::BAD_REQUEST,"invalid_request","Only planId is accepted")}
+    if !matches!(action.as_str(),"confirm"|"cancel"){return refusal(StatusCode::NOT_FOUND,"not_found","No such plan action")}
     let Some(chat)=state.chats().get(&id)else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};
     let Some(service)=state.orchestration()else{return refusal(StatusCode::NOT_IMPLEMENTED,"orchestration_off","Plans are not wired on this server")};
     match service.call(chat,"plan_workers".into(),json!({"action":action,"planId":input.get("planId")})).await{Ok(output)=>axum::Json(json!({"state":output.data["state"],"plan":output.data["plan"],"taskIds":output.data["taskIds"]})).into_response(),Err(error)=>plan_failure(error)}

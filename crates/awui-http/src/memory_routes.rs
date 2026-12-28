@@ -48,8 +48,8 @@ async fn read_memory(State(state):State<AppState>,Path(id):Path<String>,req:Requ
 }
 async fn write_memory(State(state):State<AppState>,Path(id):Path<String>,req:Request)->Response{
     if let Err(response)=grant(&state,&req,true){return response;}
-    let Ok(_)=bot_id(&state,&id)else{return bot_error(StatusCode::NOT_FOUND);};
     let Ok(body)=crate::app::object_body(req,256*1024).await else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","Expected an object body",None)};
+    let Ok(_)=bot_id(&state,&id)else{return bot_error(StatusCode::NOT_FOUND);};
     let Ok(body)=object(body.clone())else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","Expected an object body",None)};
     if let Err(response)=exact_keys(&body,&["rules","preferences","worklog"]){return response;}
     let Ok(mut memory)=serde_json::from_value::<BotMemory>(Value::Object(body.clone()))else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","Memory needs rules, preferences, and worklog rows",None)};
@@ -62,8 +62,8 @@ async fn write_memory(State(state):State<AppState>,Path(id):Path<String>,req:Req
 }
 async fn import_memory(State(state):State<AppState>,Path(id):Path<String>,req:Request)->Response{
     if let Err(response)=grant(&state,&req,true){return response;}
-    let Ok(_)=bot_id(&state,&id)else{return bot_error(StatusCode::NOT_FOUND);};
     let Ok(body)=crate::app::object_body(req,32*1024).await else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","Expected an object body",None)};
+    let Ok(_)=bot_id(&state,&id)else{return bot_error(StatusCode::NOT_FOUND);};
     let body=body.as_object().cloned().unwrap_or_default();if let Err(response)=exact_keys(&body,&["residentName"]){return response;}
     let Some(name)=body.get("residentName").and_then(Value::as_str).map(str::trim).filter(|name|!name.is_empty())else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","residentName is required",None)};
     let Some(orchestration)=state.orchestration()else{return error_response(StatusCode::NOT_IMPLEMENTED,"unsupported","Residents are not wired on this server",None)};
@@ -72,8 +72,8 @@ async fn import_memory(State(state):State<AppState>,Path(id):Path<String>,req:Re
 }
 async fn memory_row(State(state):State<AppState>,Path(id):Path<String>,req:Request)->Response{
     if let Err(response)=grant(&state,&req,true){return response;}
-    let Ok(_)=bot_id(&state,&id)else{return bot_error(StatusCode::NOT_FOUND);};
     let Ok(body)=crate::app::object_body(req,32*1024).await else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","Expected an object body",None)};
+    let Ok(_)=bot_id(&state,&id)else{return bot_error(StatusCode::NOT_FOUND);};
     let Some(op)=body.get("op").and_then(Value::as_str)else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","A row operation is required",None)};
     if !matches!(body.get("kind").and_then(Value::as_str),Some("rule"|"preference"|"worklog")) {return error_response(StatusCode::BAD_REQUEST,"invalid_request","A row kind is rule, preference, or worklog",None);}
     if op=="pin" && body.get("kind").and_then(Value::as_str)==Some("rule") {return error_response(StatusCode::BAD_REQUEST,"invalid_request","Only a preference or work-log row can be pinned",None);}

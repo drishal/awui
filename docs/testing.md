@@ -4,7 +4,7 @@
 
 [CI](../.github/workflows/ci.yml) runs on pull requests and pushes to `rust` and `main`. Use **Required checks** as the branch protection check. It requires workflow lint, typechecking, web units, the production build, Node API contracts, Tern and the Rust workspace tests. A PR changing only the README or Markdown under `docs/` skips Rust. A missing diff runs everything.
 
-[Extended verification](../.github/workflows/verification.yml) runs the browser suite against Node and the unpacked Linux binary on separate runners. It also tests Rune and starts the same tarball on six Linux distributions. The native API comparison is advisory while its responses differ from the Node contracts. Check the run summary before releasing. Reproduce that comparison after building the web bundle and native binary with `AWUI_CONTRACT_TARGET=rust AWUI_RUST_BIN="$PWD/target/debug/awui-serve" npm run test:contract`.
+[Extended verification](../.github/workflows/verification.yml) runs the browser suite against Node and the unpacked Linux binary on separate runners. It also tests Rune and starts the same tarball on six Linux distributions. The native browser job also requires the packaged server to pass the same HTTP contracts as Node. Reproduce that comparison after building the web bundle and native binary with `AWUI_CONTRACT_TARGET=rust AWUI_RUST_BIN="$PWD/target/debug/awui-serve" npm run test:contract`.
 
 The extended checks run nightly on the default branch. Saturday's UTC run adds clean Arch and Debian source builds with Rune and a Windows x64 ZIP build. Manual runs and pushes to `rust` changing the extended workflow, shared setup or packaging scripts run the full set. GitHub enables scheduled and manual triggers once the workflow is on the default branch.
 

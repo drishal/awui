@@ -2,7 +2,7 @@
 //! an internal room chat. Page guests use the existing browser-bound guest store.
 use axum::{extract::{Path,Request,State}, response::{IntoResponse,Response}, Json};
 use serde_json::{Value,json};
-use crate::{app::{AppState,error_response,object_body,require_grant,trusted_of},html_render::{self,document_response,is_render_id},pinned_pages::{Owner,PageError}};
+use crate::{app::{AppState,error_response,object_body,read_json_body,require_grant,trusted_of},html_render::{self,document_response,is_render_id},pinned_pages::{Owner,PageError}};
 use axum::http::{StatusCode,header::SET_COOKIE};
 
 fn refusal(error:PageError)->Response{error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),error.code,&error.message,None)}
@@ -55,14 +55,17 @@ pub async fn document(State(state):State<AppState>,Path((kind,owner_id,render_id
 /// Whether that render is a version of a page pinned to this bot or room; the refusal to send when it is not.
 #[allow(clippy::result_large_err)]
 pub fn pinned(state:&AppState,kind:&str,owner_id:&str,render_id:&str)->Result<(),Response>{
-    let owner=owner(state,kind,owner_id)?;
-    state.pages().list(&owner,render_id).map(|_|()).map_err(refusal)
+    pinned_page(state,kind,owner_id,render_id).map(|_|())
+}
+/// One pin, looked up by its owner: an owner that does not exist has pinned nothing, so both answer `page_not_pinned`.
+fn pinned_page(state:&AppState,kind:&str,owner_id:&str,render_id:&str)->Result<(Owner,crate::pinned_pages::Page),Response>{
+    let Some(owner)=Owner::of(kind,owner_id)else{return Err(error_response(StatusCode::BAD_REQUEST,"invalid_owner","A page owner is a bot or a room",None));};
+    let page=state.pages().list(&owner,render_id).map_err(refusal)?;Ok((owner,page))
 }
 
 pub async fn create_guest(State(state):State<AppState>,Path((kind,owner_id,render_id)):Path<(String,String,String)>,req:Request)->Response{
     if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"boards.manage"){return refusal;}
-    let owner=match owner(&state,&kind,&owner_id){Ok(owner)=>owner,Err(response)=>return response};
-    let page=match state.pages().list(&owner,&render_id){Ok(page)=>page,Err(error)=>return refusal(error)};
+    let (owner,page)=match pinned_page(&state,&kind,&owner_id,&render_id){Ok(found)=>found,Err(response)=>return response};
     match state.guests().create_page(&owner,&render_id,&page.title){Ok((guest,token))=>(StatusCode::CREATED,Json(json!({"guest":guest,"url":format!("/page-guest/{token}")}))).into_response(),Err(error)=>guest_refusal(error)}
 }
 
@@ -91,8 +94,9 @@ pub async fn guest_document(State(state):State<AppState>,Path(render_id):Path<St
 pub async fn redeem(State(state):State<AppState>,req:Request)->Response{
     let trusted=match trusted_of(&req){Some(trusted)=>trusted,None=>return error_response(StatusCode::BAD_REQUEST,"invalid_request","Missing trust context",None)};
     let old=state.security().guest_browser_key(&trusted.headers,&trusted.trust.authority);
-    let body=match object_body(req,8*1024).await{Ok(body)=>body,Err(response)=>return response};
-    let token=body["token"].as_str().unwrap_or("");
+    // Any JSON without a token is a link nobody holds, so it is answered as one rather than as a bad request.
+    let body=match read_json_body(req,8*1024).await{Ok(body)=>body,Err(response)=>return response};
+    let token=body.get("token").and_then(Value::as_str).unwrap_or("");
     match state.guests().redeem(token,old.as_deref()){
         Ok((view,browser_key)) if view.page.is_some()=>{
             let cookie=state.security().issue_guest_cookie(&trusted.trust.authority,!trusted.trust.local,&browser_key,crate::security::now_ms());

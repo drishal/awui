@@ -54,18 +54,10 @@ jobs:
       - name: Check the tarball on six distributions
         if: matrix.server == 'native'
         run: scripts/check-linux.sh package dist/packages/*.tar.gz
-      # The Node fixtures currently expose native parity gaps. Report them
-      # separately so they cannot prevent the packaged browser run.
       - name: Compare native API with Node contracts
-        id: parity
         if: matrix.server == 'native'
-        continue-on-error: true
         timeout-minutes: 10
         run: AWUI_CONTRACT_TARGET=rust AWUI_RUST_BIN="$AWUI_E2E_SERVER" npm run test:contract
-      - if: steps.parity.outcome == 'failure'
-        run: |
-          echo "::warning::Native API contract check failed. Inspect the parity step before releasing."
-          echo '### Native API contract check failed (advisory)' >> "$GITHUB_STEP_SUMMARY"
       - name: Run browser tests with isolated servers
         env:
           AWUI_E2E_SHARDS: '3'

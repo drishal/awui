@@ -1548,13 +1548,13 @@ async fn save_routine(State(state): State<AppState>, req: Request<axum::body::Bo
     };
     let input: RoutineInput = match serde_json::from_value(value) {
         Ok(input) => input,
-        Err(error) => return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_routine", &error.to_string(), None),
+        Err(error) => return crate::app::error_response(StatusCode::BAD_REQUEST, "invalid_request", &error.to_string(), None),
     };
     if input.name.trim().is_empty() || input.name.chars().count() > 80 {
-        return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_routine", "name: must be 1-80 characters", None);
+        return crate::app::error_response(StatusCode::BAD_REQUEST, "invalid_request", "name: must be 1-80 characters", None);
     }
     if input.prompt.trim().is_empty() {
-        return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_routine", "prompt: must not be empty", None);
+        return crate::app::error_response(StatusCode::BAD_REQUEST, "invalid_request", "prompt: must not be empty", None);
     }
     if input.timezone.chars().count() > 64 {
         return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_cadence", "a timezone name is at most 64 characters", None);

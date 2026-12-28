@@ -8542,8 +8542,9 @@ async fn chat_branches(State(state):State<AppState>, axum::extract::Path(id):axu
     if let Some(refusal) = require_grant(&state,trusted_of(&req).as_ref(),"chat.read") { return refusal }
     let Ok(chat) = chat_or_404(&state,&id) else { return error_response(StatusCode::NOT_FOUND,"chat_not_found","No such chat",None) };
     let Some(adapter) = state.adapter_for(&chat.harness_id) else { return error_response(StatusCode::NOT_FOUND,"unknown_harness","Unknown harness",None) };
-    let Some(native_id) = native_session(&chat) else { return error_response(StatusCode::NOT_FOUND,"session_not_found","This chat has no native session yet",None) };
-    let Some(branches) = adapter.branches(std::path::Path::new(&chat.workspace.path),&native_id) else { return error_response(StatusCode::BAD_REQUEST,"unsupported","This harness cannot list native branches",None) };
+    if !adapter.capabilities().supports_branches { return error_response(StatusCode::BAD_REQUEST,"unsupported",&format!("{} sessions keep no branches",adapter.status().display_name),None) }
+    // No session yet, or one whose file cannot be read, has no branches: that is an answer, not a refusal.
+    let branches = native_session(&chat).and_then(|native_id| adapter.branches(std::path::Path::new(&chat.workspace.path),&native_id)).unwrap_or_default();
     Json(json!({"branches": branches})).into_response()
 }
 
@@ -9555,7 +9556,7 @@ async fn push_unsubscribe(State(state): State<AppState>, req: Request) -> Respon
 }
 async fn push_test(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
-    let body = match push_body(req).await { Ok(body) => body, Err(response) => return response };
+    let body = match object_body(req, 16 * 1024).await { Ok(body) => body, Err(response) => return response };
     let endpoint = match body.get("endpoint") {
         None => None,
         Some(Value::String(endpoint)) if endpoint.len() <= 2048 => Some(endpoint.as_str()),
@@ -9615,10 +9616,9 @@ async fn worktree_delete(State(state): State<AppState>, axum::extract::Path((id,
 async fn worktree_archive(State(state): State<AppState>, axum::extract::Path((id, tree_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") { return refusal; }
     let ws = match workspace_of(&state, &id).await { Ok(ws) => ws, Err(response) => return response };
-    let Some(pr) = query_param(&req, "pr").and_then(|pr| pr.parse::<u32>().ok()).filter(|pr| *pr > 0) else {
-        return error_response(StatusCode::BAD_REQUEST, "bad_pr", "A pull request number is required", None);
-    };
-    let Some(detail) = state.github().detail(&ws, pr).await else { return error_response(StatusCode::NOT_FOUND, "bad_pr", "GitHub has no pull request like that in this repository", None); };
+    let no_pr = || error_response(StatusCode::NOT_FOUND, "bad_pr", "GitHub has no pull request like that in this repository", None);
+    let Some(pr) = query_param(&req, "pr").and_then(|pr| pr.parse::<u32>().ok()).filter(|pr| *pr > 0) else { return no_pr(); };
+    let Some(detail) = state.github().detail(&ws, pr).await else { return no_pr(); };
     if detail.state != "MERGED" { return error_response(StatusCode::CONFLICT, "not_merged", &format!("#{pr} is {}, not MERGED; archive only runs on a merged pull request", detail.state), None); }
     match state.trees().archive_merged(&ws, &tree_id, pr).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
@@ -9779,7 +9779,7 @@ fn heartbeat_ms() -> u64 {
 
 /// Express's JSON parsers: only a JSON body is read, a malformed one is a 400, and
 /// a body past the route's limit is a 413.
-async fn read_json_body(req: Request, limit: usize) -> Result<serde_json::Value, Response> {
+pub(crate) async fn read_json_body(req: Request, limit: usize) -> Result<serde_json::Value, Response> {
     let is_json = req
         .headers()
         .get(header::CONTENT_TYPE)
@@ -10316,12 +10316,12 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "boards.manage") {
         return refusal;
     }
-    let Some(room) = state.boards().room(&id) else {
-        return error_response(StatusCode::NOT_FOUND, "no_room", "No such room", None);
-    };
     let body = match object_body(req, 256 * 1024).await {
         Ok(body) => body,
         Err(response) => return response,
+    };
+    let Some(room) = state.boards().room(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "no_room", "No such room", None);
     };
     let Some(text) = body.get("text").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "text: must not be empty", None);
