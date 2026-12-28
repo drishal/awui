@@ -2576,6 +2576,8 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       const loop = (async () => {
         for await (const input of session) {
           if (closed) break;
+          // A clipboard packet answers a read awui never makes; left out of the log too, since it holds what was copied.
+          if (input.type === "clipboard") continue;
           try {
             log?.({ t: Date.now(), ...input });
             // Events reach the handlers the view attached before this loop sees them; the rest need nothing.

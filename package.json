@@ -22,7 +22,7 @@
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.test.json",
+    "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.test.json && tsc -p vendor/tern --noEmit",
     "test": "vitest run",
     "test:contract": "vitest run --config vitest.contract.config.ts",
     "test:orchestration-evals": "vitest run --reporter=verbose tests/evals/orchestration-replay.test.ts",
@@ -44,7 +44,7 @@
   },
   "dependencies": {
     "@lydell/node-pty": "^1.2.0-beta.18",
-    "@stencil-hq/tern": "1.0.2",
+    "@stencil-hq/tern": "1.0.6",
     "express": "5.2.1",
     "helmet": "8.3.0",
     "pele": "1.13.0",

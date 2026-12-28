@@ -996,6 +996,16 @@ describe("awui tern", () => {
     expect(tern.errors).toEqual([]);
   });
 
+  it("takes no notice of a clipboard packet, and reads the keys after it", async () => {
+    client = await start();
+    const { tern, until } = client;
+    tern.type("\x1b]5522;type=read:status=DONE\x1b\\");
+    tern.type("still here");
+    await until(() => tern.text("dock").includes("still here"), "the draft");
+    expect(tern.find("toast", "layer")).toEqual([]);
+    expect(tern.errors).toEqual([]);
+  }, 30_000);
+
   it("quits with C-c C-c, and leaves the chat on the server", async () => {
     client = await start();
     const { tern, app, running, until } = client;
