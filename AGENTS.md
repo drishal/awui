@@ -269,6 +269,7 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   prompt-history.ts           ↑/↓ recall of a chat's sent prompts in the composer.
   list-continue.ts            Markdown lists in the composer: Shift+Enter continues one, Tab indents it.
   prompt-link.ts              Prompt links (?prompt=): hidden characters taken out, a link made.
+  start-drafts.ts             The words of chats nobody has sent yet, by the draft tab that holds them (browser storage; pictures in memory).
   stash.ts                    The prompt stash: drafts parked in browser storage, images within a budget.
   token-estimate.ts           The draft's size in tokens while typed (a rough estimate) and its share of the context; the ring draws it.
   limit-stop.ts               A run stopped on a usage limit, and when the limit resets.

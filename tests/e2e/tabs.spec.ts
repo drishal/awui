@@ -1018,3 +1018,72 @@ test("pointer edges lead and lag and reversal keeps the drawn face inside its ta
   expect(frames.at(-1)!.left).toBeCloseTo(last.x, 0);
   expect(frames.at(-1)!.right).toBeCloseTo(end, 0);
 });
+
+test("closing a running tab leaves its run going, and the notice brings it back", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "the one beside it");
+  await newTab(page);
+  await send(page, "slow and put away");
+  await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  await tab(page, "slow and put away").getByRole("button", { name: /^Close / }).click();
+  // No question asked: nothing was stopped.
+  await expect(page.getByRole("dialog", { name: "Stop and close chat" })).toHaveCount(0);
+  await expect(prompts(page)).toHaveText(["the one beside it"]);
+  const notice = page.locator(".toast", { hasText: "“slow and put away” keeps running." });
+  await expect(notice).toBeVisible();
+  await notice.getByRole("button", { name: "Reopen" }).click();
+  await expect(prompts(page)).toHaveText(["slow and put away"]);
+  await expect(page.getByTestId("answer").last()).toContainText("Echo: slow and put away", { timeout: 20_000 });
+});
+
+test("a running tab's menu stops and closes its chat, after asking", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "slow to be stopped");
+  await newTab(page);
+  const background = tab(page, "slow to be stopped");
+  await expect(background.getByRole("img", { name: "Working" })).toBeVisible();
+  await background.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Stop and close chat" }).click();
+  await page.getByRole("dialog", { name: "Stop and close chat" }).getByRole("button", { name: "Stop and close" }).click();
+  await expect(background).toHaveCount(0);
+  // An idle tab's menu has nothing to stop.
+  await tabs(page).last().click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Close tab" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Stop and close chat" })).toHaveCount(0);
+});
+
+test("an unsent chat's words survive leaving, a reload, and closing its tab", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "a chat that was sent");
+  const box = page.getByRole("textbox", { name: "Message" });
+  // The start screen belongs to no tab here; leaving it gives its words one.
+  await newChat(page);
+  await box.fill("half a thought");
+  await tab(page, "a chat that was sent").click();
+  await expect(prompts(page)).toHaveText(["a chat that was sent"]);
+  await expect(tab(page, "half a thought")).toBeVisible();
+  await tab(page, "half a thought").click();
+  await expect(box).toHaveText("half a thought");
+  await page.reload();
+  await expect(box).toHaveText("half a thought", { timeout: 20_000 });
+  // Restoring it asks for nothing: its folder is known.
+  await expect(page.locator(".banner")).toHaveCount(0);
+  await tab(page, "half a thought").getByRole("button", { name: /^Close / }).click();
+  await expect(tab(page, "half a thought")).toHaveCount(0);
+  await page.locator(".toast", { hasText: "Unsent chat “half a thought” closed." }).getByRole("button", { name: "Undo" }).click();
+  await expect(box).toHaveText("half a thought");
+});
+
+test("words on a start screen with no tab come back after a reload", async ({ page }) => {
+  await signInAndOpen(page);
+  const box = page.getByRole("textbox", { name: "Message" });
+  await box.fill("typed and reloaded");
+  await page.reload();
+  await expect(box).toHaveText("typed and reloaded", { timeout: 20_000 });
+  await sendAndWait(page, "typed and sent");
+  await page.reload();
+  await expect(prompts(page)).toHaveText(["typed and sent"]);
+});

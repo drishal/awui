@@ -1,7 +1,8 @@
 // Session tabs above the conversation (Hermes Desktop's): one per open chat or
 // Board room, harness-coloured for a chat, a working ring while it runs and a
-// dot when a run finished out of sight. Closing a tab only hides it; the chat
-// keeps running on the server. Keys: ←/→ (Home/End) move, Alt+Shift+←/→ reorder,
+// dot when a run finished out of sight. Closing a tab only hides it: the chat
+// keeps running on the server, and "Stop and close chat" in a running tab's menu
+// is how one ends from here. Keys: ←/→ (Home/End) move, Alt+Shift+←/→ reorder,
 // Enter opens, Delete closes. The browser owns Ctrl+T/W/Tab, so the strip claims
 // none of them.
 // A tab drags sideways to reorder (pointer events, so touch works too; a few px of
@@ -13,9 +14,9 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent,
 import type { ChatStatus } from "../../shared/protocol.js";
 import { harnessColor } from "../harness-colors.js";
 import { useDismiss } from "../hooks.js";
-import { IconCheck, IconChevronDown, IconPin, IconPlus, IconRooms, IconX } from "../icons.js";
+import { IconCheck, IconChevronDown, IconPin, IconPlus, IconRooms, IconStop, IconX } from "../icons.js";
 import { useMenuKeys } from "../menu-focus.js";
-import { isWorking } from "../session-groups.js";
+import { isBusy, isWorking } from "../session-groups.js";
 import { clampDrag, dropSlot, slideOf, type TabRect } from "../tab-order.js";
 import type { Tab } from "../tabs.js";
 import { SlidingIndicator } from "./SlidingIndicator.js";
@@ -37,6 +38,7 @@ export const TabStrip = memo(function TabStrip({
   harnessName,
   onActivate,
   onClose,
+  onStop,
   onMove,
   onPin,
   onNew,
@@ -50,7 +52,10 @@ export const TabStrip = memo(function TabStrip({
   askingOf?: (tab: Tab) => boolean;
   harnessName: (id: string) => string;
   onActivate: (index: number) => void;
+  /** Put the tab away; its chat goes on. */
   onClose: (index: number) => void;
+  /** Stop the tab's running chat and close it (asked about first). */
+  onStop: (index: number) => void;
   /** Reorder: the tab at `from` goes to `to` (kept inside its pinned or unpinned group). */
   onMove: (from: number, to: number) => void;
   onPin: (index: number, pinned: boolean) => void;
@@ -195,6 +200,7 @@ export const TabStrip = memo(function TabStrip({
   };
 
   const menuTab = menu ? tabs.findIndex((t) => t.key === menu.key) : -1;
+  const menuTabWorks = tabs[menuTab] !== undefined && isBusy(statusOf(tabs[menuTab] as Tab));
   const closeMenu = (focusKey?: string) => {
     setMenu(null);
     if (focusKey) strip.current?.querySelector<HTMLElement>(`[data-tab-key="${focusKey}"]`)?.focus();
@@ -374,7 +380,7 @@ export const TabStrip = memo(function TabStrip({
             className="menu-list row-menu tab-menu"
             role="menu"
             aria-label={`Tab ${tabs[menuTab]?.title ?? ""}`}
-            style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 220)), top: Math.min(menu.y + 4, window.innerHeight - 100), right: "auto" }}
+            style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 220)), top: Math.min(menu.y + 4, window.innerHeight - 132), right: "auto" }}
             onKeyDown={(e) => e.key === "Escape" && closeMenu(menu.key)}
           >
             <li role="none">
@@ -404,6 +410,20 @@ export const TabStrip = memo(function TabStrip({
                 </button>
               </li>
             )}
+            {menuTabWorks ? (
+              <li role="none">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMenu();
+                    onStop(menuTab);
+                  }}
+                >
+                  <IconStop size={14} /> Stop and close chat
+                </button>
+              </li>
+            ) : null}
           </ul>
         </>
       ) : null}

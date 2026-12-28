@@ -239,7 +239,8 @@ test("words typed on a new tab's start screen are still there when its tab is sh
   await page.getByRole("tablist", { name: "Open tabs" }).getByRole("tab", { name: /a chat to switch back to/ }).click();
   await expect(page.getByTestId("user-prompt")).toHaveText(["a chat to switch back to"]);
   await expect(page.getByRole("heading", { name: /What should/ })).toHaveCount(0);
-  await page.getByRole("tablist", { name: "Open tabs" }).getByRole("tab", { name: /^New chat$/ }).click();
+  // Its tab is named after them, so two unsent chats can be told apart.
+  await page.getByRole("tablist", { name: "Open tabs" }).getByRole("tab", { name: /^words I have not sent$/ }).click();
   await expect(page.getByRole("textbox", { name: box })).toHaveText("words I have not sent");
   // And a send from it still fills that same tab in.
   const before = await tabs(page).count();

@@ -61,6 +61,16 @@ export function draftTab(harnessId: string, workspacePath: string): Omit<Tab, "k
   return { chatId: null, sessionId: null, harnessId, workspacePath, title: "New chat" };
 }
 
+/** A tab for a chat nobody has started: it holds words at most. */
+export function isDraft(tab: Tab): boolean {
+  return !tab.roomId && tab.chatId === null && tab.sessionId === null;
+}
+
+/** A draft tab at the end of the row, not shown: the other tabs keep their places. */
+export function addDraft(state: TabState, draft: Omit<Tab, "key">): TabState {
+  return { tabs: [...state.tabs, { ...draft, key: newKey() }], active: state.active };
+}
+
 /** The tab already holding this chat or session, if any. */
 export function findTab(state: TabState, chat: { chatId: string | null; sessionId: string | null }): number {
   return state.tabs.findIndex((t) => (chat.chatId !== null && t.chatId === chat.chatId) || (chat.sessionId !== null && t.sessionId === chat.sessionId));

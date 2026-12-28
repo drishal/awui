@@ -108,7 +108,8 @@ import { chatMarkdown, downloadText, exportFileName } from "./export.js";
 import { IconEdit, IconFile, IconFolder, IconGauge, IconMenu, IconMore, IconSearch, IconSidebar, IconSplit, IconTerminal, IconBranch, IconWarning } from "./icons.js";
 import { applyHarnessAccents, harnessColor } from "./harness-colors.js";
 import { moveTab, pinnedCount, setPinned } from "./tab-order.js";
-import { closeTab, draftTab, findRoomTab, findTab, loadTabs, markUnread, placeChat, placeRoomTab, placeTab, runningChats, saveTabs, syncActive, syncRoomTitles, syncTab, type Tab, type TabState } from "./tabs.js";
+import { draftTitle, hasDraft, StartDrafts, type StartDraft } from "./start-drafts.js";
+import { addDraft, closeTab, draftTab, isDraft, findRoomTab, findTab, loadTabs, markUnread, placeChat, placeRoomTab, placeTab, runningChats, saveTabs, syncActive, syncRoomTitles, syncTab, type Tab, type TabState } from "./tabs.js";
 import { useLimits } from "./limits.js";
 import { useNotifications } from "./notify.js";
 import { usePresenceReporting } from "./presence.js";
@@ -343,7 +344,9 @@ export function App() {
   /** What a share or prompt link put into the start screen's box (it waits there until Send). */
   const [startSeed, setStartSeed] = useState<{ text?: string; images?: PendingImage[]; hidden?: number } | null>(null);
   /** What each draft tab's start screen holds (its words and pictures), by the tab's key, kept while another tab is shown: the screen unmounts, and its box would come back empty. */
-  const startDrafts = useRef(new Map<string, { text: string; images: PendingImage[] }>());
+  const startDrafts = useRef(new StartDrafts());
+  /** The words on the start screen while it belongs to no tab: they get one when the screen is left (keepDraft). */
+  const looseDraft = useRef<StartDraft | null>(null);
   /** Bumped when a draft tab's words are put back, so the start screen remounts with them (it reads its words once, on mount). */
   const [restoreSerial, setRestoreSerial] = useState(0);
   /** Bumped when a folder is picked from the start screen: its box takes the focus again. */
@@ -739,6 +742,32 @@ export function App() {
     const shown = chatRef.current;
     const tab = tabs[active];
     if (shown && tab && tab.chatId === shown.chatId) tabCache.current.set(tab.key, shown);
+    keepDraft();
+  };
+  /**
+   * Leaving the start screen never loses what was typed there. A draft tab takes its name from its words; words typed
+   * on the screen that belongs to no tab get a draft tab at the end of the row, so no other tab's place moves. A send in
+   * flight owns its words until it has landed or failed.
+   */
+  const keepDraft = () => {
+    if (startingRef.current) return;
+    const key = startTabKey.current;
+    let next = tabsRef.current;
+    if (key) {
+      const title = draftTitle(startDrafts.current.get(key));
+      if (next.tabs.some((t) => t.key === key && isDraft(t) && t.title !== title)) next = { ...next, tabs: next.tabs.map((t) => (t.key === key ? { ...t, title } : t)) };
+    } else if (hasDraft(looseDraft.current)) next = withDraftTab(looseDraft.current, harnessId ?? "", workspace?.path ?? "");
+    looseDraft.current = null;
+    if (next === tabsRef.current) return;
+    tabsRef.current = next;
+    setTabState(next);
+  };
+  /** The tabs with a draft tab at their end that holds these words. */
+  const withDraftTab = (draft: StartDraft, harness: string, folder: string): TabState => {
+    const next = addDraft(tabsRef.current, { ...draftTab(harness, folder), title: draftTitle(draft) });
+    const tab = next.tabs[next.tabs.length - 1];
+    if (tab) startDrafts.current.set(tab.key, draft);
+    return next;
   };
 
   // Whatever chat is shown lives in a tab: adopt one that arrived another way (the URL hash),
@@ -954,6 +983,8 @@ export function App() {
   // screen show while the snapshot comes, and the screen fades once the chat has drawn.
   // Each open takes a number, so a slow earlier one landing after a later click is dropped.
   const nav = useRef(0);
+  /** The latest thing asked for, a tab or an open: a tab's swap can wait for a frame, and one that has been overtaken by then is dropped. */
+  const asked = useRef(0);
   const [splash, setSplash] = useState<{ target: SplashTarget; leaving: boolean } | null>(null);
   const splashFor = (tab: Pick<Tab, "title" | "harnessId" | "workspacePath">): SplashTarget => ({
     title: tab.title || "Chat",
@@ -964,6 +995,7 @@ export function App() {
   /** Start an open: later ones win. With a target, its loading screen shows until showChat. */
   const beginOpen = (target: SplashTarget | null): number => {
     nav.current += 1;
+    asked.current += 1;
     setSplashReady(false);
     setSplash(target ? { target, leaving: false } : null);
     return nav.current;
@@ -1407,6 +1439,13 @@ export function App() {
     const startKey = `${startSeed ? "seeded" : "plain"}${restoreSerial ? `:${restoreSerial}` : ""}`;
     // Start ownership belongs to this submission, not whichever view next consumes the shared draft key.
     const originKey = startTabKey.current;
+    /** The user went elsewhere and the start failed: words that had no tab get one, so they wait among the open chats. */
+    const keepUnsent = () => {
+      if (originKey || !hasDraft({ text, images })) return;
+      const kept = withDraftTab({ text, images }, startHarness, target.path);
+      tabsRef.current = kept;
+      setTabState(kept);
+    };
     const startHarness = harnessId;
     const prior = startAttempt.current;
     const retry = prior !== null && prior.harness === startHarness && prior.path === target.path && prior.model === startModel && prior.agent === startAgent && prior.thinking === startThinking && prior.text === text && prior.images === images;
@@ -1442,13 +1481,16 @@ export function App() {
       } catch (e) {
         // The chat exists but has no message: open it with the text as its draft, so the words are not lost.
         save(`draft.${snapshot.chatId}`, text);
+        looseDraft.current = null;
+        if (originKey) startDrafts.current.drop(originKey);
         if (token === nav.current) showChat(snapshot);
         else setTabState((current) => placeChat(current, snapshot, { background: true, ...(originKey ? { forKey: originKey } : {}) }));
         fail(e);
         return false;
       }
       setStartSeed(null);
-      if (originKey) startDrafts.current.delete(originKey);
+      looseDraft.current = null;
+      if (originKey) startDrafts.current.drop(originKey);
       // The chat took the picks; a next New chat starts on the harness's defaults again.
       setStartModel(null);
       setStartAgent(null);
@@ -1478,7 +1520,8 @@ export function App() {
       landed = true;
       return true;
     } catch (e) {
-      if (token === nav.current) fail(e);
+      if (token !== nav.current) keepUnsent();
+      fail(e);
       return false;
     } finally {
       // setStartBusy always schedules a render, so the effect above is sure to run after this one commits.
@@ -1589,17 +1632,22 @@ export function App() {
       setOpening(false);
       // The words typed here before another tab was shown come back with it, and a send fills this tab in.
       const kept = startDrafts.current.get(tab.key);
-      setStartSeed(kept && (kept.text !== "" || kept.images.length > 0) ? { text: kept.text, images: kept.images } : null);
+      setStartSeed(kept ? { text: kept.text, images: kept.images } : null);
       setRestoreSerial((n) => n + 1);
       startTabKey.current = tab.key;
       setChat(null);
       setHash(null);
       setBanner(null);
-      const draftWorkspace = overview.workspaces.find((w) => w.path === tab.workspacePath);
-      if (draftWorkspace) {
-        try { await enterWorkspace(draftWorkspace); } catch (error) { fail(error); }
-      } else {
-        fail(new Error("Choose that folder again to start the chat"));
+      if (!tab.workspacePath || tab.workspacePath === workspace?.path) return;
+      // By its path, not from the sidebar's list: a tab restored on load is here before that list is.
+      const at = nav.current;
+      try {
+        const opened = await api<WorkspaceInfo>("/api/workspaces/open", { body: { path: tab.workspacePath } });
+        if (at !== nav.current) return;
+        setWorkspace(opened);
+        setRecent(rememberWorkspace(opened.path));
+      } catch (error) {
+        if (at === nav.current) fail(error);
       }
       return;
     }
@@ -1681,14 +1729,20 @@ export function App() {
     // A draft tab shows the start screen, whose card is the dock's at another place, as a chat's is the start screen's.
     const toStart = tab !== undefined && !tab.chatId && !tab.sessionId && !tab.roomId;
     if (toStart || document.querySelector(START_CARD)) leaveCard();
-    surfaceSwap(() => activateTabNow(index), toStart);
+    const ask = ++asked.current;
+    surfaceSwap(() => {
+      if (ask === asked.current) activateTabNow(index);
+    }, toStart);
   };
 
   /** Closed tabs, newest last, for Alt+Shift+T (the browser keeps Ctrl+Shift+T). */
   const closedTabs = useRef<Tab[]>([]);
   const reopenClosedTab = () => {
-    const popped = closedTabs.current.pop();
-    if (!popped) return;
+    const last = closedTabs.current[closedTabs.current.length - 1];
+    if (last) reopenTab(last);
+  };
+  const reopenTab = (popped: Tab) => {
+    closedTabs.current = closedTabs.current.filter((t) => t.key !== popped.key);
     // Back unpinned, whatever it was: it is not among the pinned ones at the left any more.
     const tab = { ...popped, pinned: undefined };
     const open = findTab(tabsRef.current, tab);
@@ -1697,6 +1751,8 @@ export function App() {
       return;
     }
     rememberShown();
+    const words = isDraft(tab) ? startDrafts.current.get(tab.key) : null;
+    if (words) startDrafts.current.set(tab.key, words);
     const at = Math.max(tabsRef.current.active + 1, pinnedCount(tabsRef.current.tabs));
     const next = { tabs: [...tabsRef.current.tabs.slice(0, at), tab, ...tabsRef.current.tabs.slice(at)], active: at };
     tabsRef.current = next;
@@ -1730,35 +1786,54 @@ export function App() {
       finishClosedTab(closing);
       return;
     }
-    if (!closing.chatId) finishClosedTab(closing);
-    else if (closing.chatId === chat?.chatId) void closeChat(chat);
-    else void closeBackgroundTab(closing, closing.chatId);
+    if (isDraft(closing)) {
+      const draft = startDrafts.current.get(closing.key);
+      const named = { ...closing, title: draftTitle(draft) };
+      finishClosedTab(named);
+      if (hasDraft(draft)) toasts.push({ key: `closed-draft:${closing.key}`, text: draft.text.trim() === "" ? "Unsent chat closed." : `Unsent chat “${named.title}” closed.`, action: { label: "Undo", run: () => stableReopenTab(named) }, kind: "undo", ms: 12_000 });
+      return;
+    }
+    // A closed tab only puts its chat away: a run goes on, and the server lets go of an idle chat after half an hour.
+    // One where nothing was ever said has nothing to come back to, so its harness is let go of now.
+    const state = closing.chatId === null ? null : closing.chatId === chat?.chatId ? chat : (tabCache.current.get(closing.key) ?? null);
+    if (state && state.status === "idle" && state.items.length === 0 && !state.side && load(`draft.${state.chatId}`, "") === "") {
+      void disposeChat(state.chatId).then(refreshSessions, () => undefined);
+      finishClosedTab(closing, { forget: true });
+      return;
+    }
+    const asking = tabAsking(closing);
+    const running = isBusy(closing.chatId === chat?.chatId ? chat?.status : tabStatus(closing));
+    finishClosedTab(closing);
+    if (asking || running) {
+      const title = plainTitle(closing.title) || "New chat";
+      toasts.push({ key: `put-away:${closing.key}`, text: asking ? `“${title}” is still waiting for your answer.` : `“${title}” keeps running.`, action: { label: "Reopen", run: () => stableReopenTab(closing) }, ms: 8000 });
+    }
   };
-  // A background tab may have no cached state, so a busy one is fetched before
-  // the confirm dialog: a running turn is never stopped without asking.
-  const closeBackgroundTab = async (closing: Tab, chatId: string) => {
+  /** Stop a tab's chat for good, from its menu. Read fresh from the server: a background tab's own copy is as old as its last visit. */
+  const stopTabAt = async (index: number) => {
+    const tab = tabsRef.current.tabs[index];
+    if (!tab?.chatId) return;
+    if (tab.chatId === chat?.chatId) {
+      await closeChat(chat);
+      return;
+    }
     try {
-      const cached = tabCache.current.get(closing.key);
-      if (isBusy(cached?.status ?? tabStatus(closing))) {
-        const state = cached ?? (await api<ChatSnapshot>(`/api/chats/${chatId}`));
-        if (isBusy(state.status)) {
-          setClosingChat(state);
-          return;
-        }
-      }
-      await disposeChat(chatId);
-      for (const paste of releasePastes(chatId)) await api(`/api/chats/${chatId}/pastes/${paste.id}`, { method: "DELETE" }).catch(() => undefined);
-      finishClosedTab(closing);
+      await closeChat(await api<ChatSnapshot>(`/api/chats/${tab.chatId}`));
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) finishClosedTab(closing);
+      if (e instanceof ApiError && e.status === 404) finishClosedTab(tab);
       else fail(e);
     }
   };
-  const finishClosedTab = (closing: Tab) => {
-    if (closing.chatId || closing.sessionId) closedTabs.current = [...closedTabs.current.filter((t) => t.key !== closing.key), closing].slice(-10);
+  const finishClosedTab = (closing: Tab, { forget = false }: { forget?: boolean } = {}) => {
+    const words = isDraft(closing) && hasDraft(startDrafts.current.get(closing.key));
+    if (!forget && (closing.chatId || closing.sessionId || words)) {
+      const kept = [...closedTabs.current.filter((t) => t.key !== closing.key), closing];
+      for (const gone of kept.slice(0, -10)) startDrafts.current.drop(gone.key);
+      closedTabs.current = kept.slice(-10);
+    }
     tabCache.current.delete(closing.key);
-    // A closed draft tab's words and images can never be shown again: the pasted pictures go with it.
-    startDrafts.current.delete(closing.key);
+    if (words) startDrafts.current.park(closing.key);
+    else startDrafts.current.drop(closing.key);
     const before = tabsRef.current;
     const after = closeTab(before, before.tabs.findIndex((t) => t.key === closing.key));
     if (after === before) return;
@@ -1770,11 +1845,44 @@ export function App() {
     if (next) activateTab(after.active);
     else {
       leaveCard();
+      // The start screen that comes back belongs to no tab, and not to the draft just closed.
+      startTabKey.current = null;
+      if (words) {
+        setStartSeed(null);
+        setRestoreSerial((n) => n + 1);
+      }
       beginOpen(null);
       setChat(null);
       setHash(null);
     }
   };
+
+  // A page that goes away while words sit on the start screen with no tab: they are stored as the shown draft tab, so
+  // the reload opens on them. A page brought back from the browser's cache still has its box, and drops that copy.
+  const leftWith = useRef<string | null>(null);
+  const pageHandler = useRef<(e: PageTransitionEvent) => void>(() => {});
+  pageHandler.current = (e) => {
+    if (e.type === "pageshow") {
+      if (!e.persisted || !leftWith.current) return;
+      startDrafts.current.drop(leftWith.current);
+      leftWith.current = null;
+      saveTabs(tabsRef.current);
+      return;
+    }
+    if (chatRef.current || startingRef.current || startTabKey.current || !hasDraft(looseDraft.current)) return;
+    const kept = withDraftTab(looseDraft.current, harnessId ?? "", workspace?.path ?? "");
+    leftWith.current = kept.tabs[kept.tabs.length - 1]?.key ?? null;
+    saveTabs({ ...kept, active: kept.tabs.length - 1 });
+  };
+  useEffect(() => {
+    const on = (e: PageTransitionEvent) => pageHandler.current(e);
+    window.addEventListener("pagehide", on);
+    window.addEventListener("pageshow", on);
+    return () => {
+      window.removeEventListener("pagehide", on);
+      window.removeEventListener("pageshow", on);
+    };
+  }, []);
 
   // Browser Back/Forward: the URL names the target, so the tabs follow it. Each
   // hash write in this app uses pushState/replaceState plus a synthetic
@@ -2886,6 +2994,8 @@ export function App() {
   const stableOpenSessionRail = useLatestCallback((s: ProjectSession) => { leaveRoom(); void openSession(s); });
   const stableActivateTab = useLatestCallback((index: number) => activateTab(index));
   const stableCloseTab = useLatestCallback((index: number) => closeTabAt(index));
+  const stableReopenTab = useLatestCallback((tab: Tab) => reopenTab(tab));
+  const stableStopTab = useLatestCallback((index: number) => void stopTabAt(index));
   const stableMoveTab = useLatestCallback((from: number, to: number) => moveTabTo(from, to));
   const stablePinTab = useLatestCallback((index: number, pinned: boolean) => pinTabAt(index, pinned));
   const stableNewTab = useLatestCallback(() => newTab());
@@ -3173,6 +3283,7 @@ export function App() {
             harnessName={tabHarnessName}
             onActivate={stableActivateTab}
             onClose={stableCloseTab}
+            onStop={stableStopTab}
             onMove={stableMoveTab}
             onPin={stablePinTab}
             onNew={stableNewTab}
@@ -3743,9 +3854,8 @@ export function App() {
                 onSend={startSend}
                 onDraft={(text, images) => {
                   const key = startTabKey.current;
-                  if (!key) return;
-                  if (text === "" && images.length === 0) startDrafts.current.delete(key);
-                  else startDrafts.current.set(key, { text, images });
+                  if (key) startDrafts.current.set(key, { text, images });
+                  else looseDraft.current = { text, images };
                 }}
               />
               </CrashGuard>
