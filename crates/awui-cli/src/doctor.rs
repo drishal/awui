@@ -289,9 +289,10 @@ async fn gather_link(env: &Env, config: &awui_core::user_config::UserConfig, con
 }
 
 /// Where a chat's child would find an orchestration bridge: the server's materialized copy first,
-/// then the checkout this binary was built from. Embedded extension sources land in the state folder.
-fn missing_bridges(state_dir: &Path) -> Vec<String> {
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+/// then the checkout this binary was built from. Embedded extension sources land in the state folder
+/// when the server starts, so before its first start nothing is missing yet.
+fn missing_bridges(state_dir: &Path, checkout: &Path) -> Vec<String> {
+    if !state_dir.join("extensions").is_dir() && !state_dir.join("server.json").is_file() { return Vec::new(); }
     ["orchestrate.ts", "orchestrate-mcp.mjs"]
         .into_iter()
         .filter(|name| !state_dir.join("extensions").join(name).is_file() && !checkout.join(name).is_file())
@@ -370,7 +371,7 @@ pub async fn gather(env: &Env) -> DoctorInput {
         max_children_per_chat: config.orchestration.max_children_per_chat,
         max_depth: config.orchestration.max_depth,
         max_live_tasks: config.orchestration.max_live_tasks,
-        missing_bridges: if config.orchestration.enabled { missing_bridges(&config.state_dir) } else { Vec::new() },
+        missing_bridges: if config.orchestration.enabled { missing_bridges(&config.state_dir, &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions")) } else { Vec::new() },
     };
     let hermes_gateway = harnesses.iter().find(|row| row.id == "hermes").map(|row| GatewayProbe::Status {
         available: row.available,
@@ -727,6 +728,23 @@ mod tests {
         assert_eq!(by(&checks, "Orchestration").ok, CheckStatus::Warn);
         assert!(by(&checks, "Orchestration").detail.contains("extensions/orchestrate.ts"));
         assert!(render(&checks).contains("! Orchestration"));
+    }
+
+    #[test]
+    fn a_server_that_never_started_is_not_missing_its_bridges() {
+        let state = std::env::temp_dir().join(format!("awui-doctor-bridges-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let nowhere = state.join("no-checkout");
+        std::fs::create_dir_all(&state).unwrap();
+        // The server unpacks the bridges when it starts: a fresh install has nothing to repair.
+        assert!(missing_bridges(&state, &nowhere).is_empty());
+        // One that is running and could not write them, or wrote only some, is worth a warning.
+        std::fs::write(state.join("server.json"), "{}").unwrap();
+        assert_eq!(missing_bridges(&state, &nowhere).len(), 2);
+        std::fs::create_dir_all(state.join("extensions")).unwrap();
+        std::fs::write(state.join("extensions/orchestrate.ts"), "").unwrap();
+        assert_eq!(missing_bridges(&state, &nowhere), ["extensions/orchestrate-mcp.mjs"]);
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]
