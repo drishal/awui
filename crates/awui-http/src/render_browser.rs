@@ -383,9 +383,22 @@ fn chromium_args(profile: &Path) -> Vec<String> {
     args
 }
 
+/// The most of a socket's path a system temp folder may take. Chromium puts its lock socket inside the profile's own
+/// `tmp`, some 80 bytes further down, and aborts at launch when the whole path passes the system's ~104 byte limit.
+#[cfg(unix)]
+const TEMP_ROOT_BYTES: usize = 22;
+
+/// Where a profile is made: the system temp folder, or `/tmp` when that one's path is too long for Chromium's socket
+/// (a CI runner's, macOS's `/var/folders/…`).
+fn profile_root(temp: PathBuf) -> PathBuf {
+    #[cfg(unix)]
+    if temp.as_os_str().len() > TEMP_ROOT_BYTES && Path::new("/tmp").is_dir() { return PathBuf::from("/tmp") }
+    temp
+}
+
 /// A fresh private profile under the system temp directory, removed with the browser.
 fn make_profile() -> Result<PathBuf, DriverError> {
-    let profile = std::env::temp_dir().join(format!("awui-chromium-{}-{:016x}", std::process::id(), rand::random::<u64>()));
+    let profile = profile_root(std::env::temp_dir()).join(format!("awui-chromium-{:016x}", rand::random::<u64>()));
     std::fs::create_dir_all(&profile).map_err(|error| DriverError::failed(format!("Unable to create the Chromium profile: {error}")))?;
     #[cfg(unix)]
     {
@@ -541,6 +554,8 @@ async fn read_endpoint(stderr: ChildStderr, limit: Duration) -> Result<(String, 
 }
 
 fn tail_suffix(tail: &[String]) -> String {
+    // A crash prints its reason first and a stack trace after it: the reason is the line worth reading.
+    if let Some(fatal) = tail.iter().find(|line| line.contains(":FATAL:")) { return format!(" ({})", DriverError::one_line(fatal, 400)) }
     let last = tail.iter().rev().take(3).cloned().collect::<Vec<_>>();
     if last.is_empty() { return String::new() }
     let joined = last.into_iter().rev().collect::<Vec<_>>().join("; ");
@@ -1175,6 +1190,23 @@ pub fn preview_origin() -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_temp_folder_leaves_room_for_chromiums_lock_socket() {
+        for temp in ["/tmp", "/home/runner/work/_temp", "/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T"] {
+            let socket = profile_root(PathBuf::from(temp)).join(format!("awui-chromium-{:016x}", u64::MAX)).join("tmp/org.chromium.Chromium.XXXXXX/SingletonSocket");
+            assert!(socket.as_os_str().len() < 104, "{}", socket.display());
+        }
+        assert_eq!(profile_root(PathBuf::from("/run/tmp")), PathBuf::from("/run/tmp"));
+    }
+
+    #[test]
+    fn a_crash_is_told_by_its_reason_not_its_stack() {
+        let tail = ["[1:1:FATAL:x.cc:1] Socket path too long".to_string(), "#0 0x1".into(), "#1 0x2".into(), "#2 0x3".into(), "[end of stack trace]".into()];
+        assert!(tail_suffix(&tail).contains("Socket path too long"));
+        assert!(!tail_suffix(&tail).contains("stack trace"));
+    }
 
     #[test]
     fn error_codes_match_the_typescript_golden() {
