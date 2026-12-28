@@ -5,6 +5,10 @@ import type { ChatState } from "../chat-state.js";
 import type { OauthAccountChoice } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 
+/** Whether each harness had an account to offer when last asked, so a sheet opened again has its row (or knows it has
+ *  none) from its first frame. Only that: which account is current belongs to one chat. */
+const offered = new Map<string, boolean>();
+
 export function AccountPicker({ chat }: { chat: ChatState }) {
   const [choices, setChoices] = useState<OauthAccountChoice[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -13,11 +17,15 @@ export function AccountPicker({ chat }: { chat: ChatState }) {
     let mounted = true;
     if (!chat.capabilities.supportsAccountSelection) return;
     void api<{ accounts: OauthAccountChoice[] }>(`/api/chats/${chat.chatId}/accounts`).then((result) => {
+      offered.set(chat.harnessId, result.accounts.some((choice) => choice.supported));
       if (mounted) setChoices(result.accounts);
     }).catch(() => mounted && setChoices([]));
     return () => { mounted = false; };
-  }, [chat.capabilities.supportsAccountSelection, chat.chatId]);
-  if (!chat.capabilities.supportsAccountSelection || !choices?.some((choice) => choice.supported) ) return null;
+  }, [chat.capabilities.supportsAccountSelection, chat.chatId, chat.harnessId]);
+  // The row is drawn (disabled) while the list is on its way: a row arriving late makes a phone's sheet jump up by its
+  // height in the middle of growing out of its chip.
+  const shown = choices ? choices.some((choice) => choice.supported) : offered.get(chat.harnessId) ?? true;
+  if (!chat.capabilities.supportsAccountSelection || !shown) return null;
   const idle = chat.status === "idle" || chat.status === "error";
   return (
     <div className="config-row">
@@ -27,8 +35,8 @@ export function AccountPicker({ chat }: { chat: ChatState }) {
           id={`account-${chat.chatId}`}
           className="input"
           aria-label="Native session account"
-          disabled={!idle || busy}
-          value={choices.find((choice) => choice.current)?.id ?? "default"}
+          disabled={!idle || busy || !choices}
+          value={choices?.find((choice) => choice.current)?.id ?? "default"}
           onChange={async (e) => {
             setBusy(true); setError(null);
             try {
@@ -39,7 +47,7 @@ export function AccountPicker({ chat }: { chat: ChatState }) {
           }}
         >
           <option value="default" disabled={true}>Native account…</option>
-          {choices.filter((a) => a.supported).map((a) => <option key={a.id} value={a.id}>{a.provider} account {a.index}</option>)}
+          {choices?.filter((a) => a.supported).map((a) => <option key={a.id} value={a.id}>{a.provider} account {a.index}</option>)}
         </select>
 
         {error ? <span className="notice-error">{error}</span> : null}
