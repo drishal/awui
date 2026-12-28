@@ -79,26 +79,24 @@ fn one_press_creates_one_fresh_tab_and_retains_the_original_reader() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (requests_tx,requests_rx) = mpsc::channel::<String>();
     let server = std::thread::spawn(move || {
-        let mut tasks = Vec::new();
-        for _ in 0..3 {
+        // Until the stream is asked for: the opened chat's own reads (its tasks, the bootstrap) come in any order around it.
+        let mut streamed = false;
+        while !streamed {
             let Ok((mut socket,_)) = listener.accept() else { break };
-            let paths = requests_tx.clone();
-            tasks.push(std::thread::spawn(move || {
-                let request = read_request(&mut socket);
-                paths.send(request.clone()).unwrap();
-                let (status,kind,response) = if request.starts_with("GET /api/chats/fresh/events ") {
-                    ("200 OK","text/event-stream",String::new())
-                } else if request.starts_with("POST /api/chats/origin/rotate ") {
-                    assert!(request.to_ascii_lowercase().contains("idempotency-key:"), "one explicit retry uses one receipt: {request}");
-                    assert!(request.ends_with("{}"), "the empty request body: {request}");
-                    ("201 Created","application/json",fresh().to_string())
-                } else {
-                    ("200 OK","application/json","{}".into())
-                };
-                write!(socket,"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",response.len()).unwrap();
-            }));
+            let request = read_request(&mut socket);
+            requests_tx.send(request.clone()).unwrap();
+            streamed = request.starts_with("GET /api/chats/fresh/events ");
+            let (status,kind,response) = if request.starts_with("GET /api/chats/fresh/events ") {
+                ("200 OK","text/event-stream",String::new())
+            } else if request.starts_with("POST /api/chats/origin/rotate ") {
+                assert!(request.to_ascii_lowercase().contains("idempotency-key:"), "one explicit retry uses one receipt: {request}");
+                assert!(request.ends_with("{}"), "the empty request body: {request}");
+                ("201 Created","application/json",fresh().to_string())
+            } else {
+                ("200 OK","application/json","{}".into())
+            };
+            write!(socket,"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",response.len()).unwrap();
         }
-        for task in tasks { task.join().unwrap(); }
     });
     let mut rt = Runtime::new(state(&base), crate::view, (1280.0,800.0), Env::new(true,1.0));
     rt.frame(0.0);
