@@ -136,7 +136,23 @@ pub fn session_matches(s: &State) -> Vec<usize> {
     s.rows.iter().enumerate().filter(|(_, row)| format!("{} {} {}", row.title, row.subtitle, row.harness).to_lowercase().contains(&query)).take(12).map(|(index, _)| index).collect()
 }
 
-pub fn len(s: &State) -> usize { matches(s, &s.palette.text).len() + session_matches(s).len() }
+/// The other chats open here, by name: the only place to search an unsent one. Only a query lists them.
+pub fn open_matches(s: &State) -> Vec<crate::open_chats_ui::OpenRow> {
+    if s.palette.text.trim().is_empty() { return Vec::new(); }
+    let rows = crate::open_chats_ui::rows(s);
+    let items = rows.iter().filter(|row| !row.current)
+        .map(|row| awui_view::palette::PaletteItem { id: row.index.to_string(), section: "Work".into(), label: open_label(row), hint: Some(open_hint(row).into()), keywords: Some("tab switch".into()), ..Default::default() })
+        .collect::<Vec<_>>();
+    let found = awui_view::palette::rank_items(&items, &s.palette.text, items.len()).into_iter().filter_map(|item| item.id.parse::<usize>().ok()).collect::<Vec<_>>();
+    let mut rows = rows.into_iter().map(Some).collect::<Vec<_>>();
+    found.into_iter().filter_map(|index| rows.get_mut(index)?.take()).collect()
+}
+
+fn open_label(row: &crate::open_chats_ui::OpenRow) -> String { format!("Open chat: {}", row.title) }
+
+fn open_hint(row: &crate::open_chats_ui::OpenRow) -> &str { if row.draft { "Not sent yet" } else { &row.detail } }
+
+pub fn len(s: &State) -> usize { matches(s, &s.palette.text).len() + open_matches(s).len() + session_matches(s).len() }
 
 /// Whether a row's moment has come: Stop only while a run is going (the web draws it only
 /// then), Undo only while its card stands, Pin only on an unpinned tab, the header reset only
@@ -191,15 +207,25 @@ fn chat_link(s: &State) -> Option<String> {
     Some(format!("{}/#chat={}", base.trim_end_matches('/'), encode_component(&key)))
 }
 
-/// Run the row at `index` of the current matches, then close.
-fn choice(s: &State, position: usize) -> Option<Result<usize, usize>> {
-    let commands = matches(s, &s.palette.text);
-    if position < commands.len() { Some(Ok(commands[position])) } else { session_matches(s).get(position - commands.len()).copied().map(Err) }
+/// What the row at a place in the list is: a command, an open chat's tab, or a session's row.
+enum Choice { Command, Open(usize), Session(usize) }
+
+fn choice(s: &State, position: usize) -> Option<Choice> {
+    let commands = matches(s, &s.palette.text).len();
+    if position < commands { return Some(Choice::Command); }
+    let open = open_matches(s);
+    if let Some(row) = open.get(position - commands) { return Some(Choice::Open(row.index)); }
+    session_matches(s).get(position - commands - open.len()).copied().map(Choice::Session)
 }
 
+/// Run the row at `index` of the current matches, then close.
 pub fn run(s: &mut State, index: usize) {
     let Some(choice) = choice(s, index) else { return };
-    let Err(row) = choice else { run_command(s, index); return };
+    let row = match choice {
+        Choice::Command => { run_command(s, index); return }
+        Choice::Open(tab) => { close(s); s.activate_tab(tab); return }
+        Choice::Session(row) => row,
+    };
     if let Some(row) = s.rows.get(row).map(|row| row.id.clone()) {
         if let Some(index) = s.rows.iter().position(|candidate| candidate.id == row) { s.open_row(index); }
     }
@@ -386,17 +412,15 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
         }
         list = list.child(option(s, pos, i, pos == sel, window.0 <= 480.0));
     }
-    let sessions = session_matches(s);
-    if !sessions.is_empty() {
-        for (offset, row_index) in sessions.iter().copied().enumerate() {
-            let position = found.len() + offset;
-            let Some(entry) = s.rows.get(row_index) else { continue };
-            list = list.child(row().key(format!("palette-session-{row_index}")).w_full().h(40.0).px(10.0).gap(10.0).radius(8.0).center_y().role("option").label(format!("{}, {}", entry.title, entry.subtitle)).a11y_selected(position == sel).focusable(false).fill(if position == sel { t.active() } else { t.card() }).hover(t.hover())
-                .on_press(move |s: &mut State| crate::palette_ui::run(s, position))
-                .child(icon("session", icons::CHAT, 16.0, t.muted))
-                .child(text(entry.title.clone()).font(TextStyle::new(14.0, 400.0).lh(20.0)).color(t.text).truncate().grow(1.0))
-                .child(text(entry.subtitle.clone()).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted).truncate()));
-        }
+    let open = open_matches(s);
+    for (offset, chat) in open.iter().enumerate() {
+        let position = found.len() + offset;
+        list = list.child(chat_option(t, format!("palette-open-{}", chat.key), &open_label(chat), open_hint(chat), position, position == sel));
+    }
+    for (offset, row_index) in session_matches(s).into_iter().enumerate() {
+        let position = found.len() + open.len() + offset;
+        let Some(entry) = s.rows.get(row_index) else { continue };
+        list = list.child(chat_option(t, format!("palette-session-{row_index}"), &entry.title, &entry.subtitle, position, position == sel));
     }
 
     // The web's card is 600px (`banners-dialogs.css`), but never wider than the window minus
@@ -429,6 +453,15 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
         .on_press(|s: &mut State| close(s))
         .child(card);
     crate::dialog::modal(scrim, "palette", window, Color::p3(0.0, 0.0, 0.0).alpha(0.30))
+}
+
+/// A chat in the list, open here or not: its name over the whole row, and where it is at the end.
+fn chat_option(t: &Theme, key: String, title: &str, note: &str, position: usize, chosen: bool) -> El {
+    row().key(key).w_full().h(40.0).px(10.0).gap(10.0).radius(8.0).center_y().role("option").label(format!("{title}, {note}")).a11y_selected(chosen).focusable(false).fill(if chosen { t.active() } else { t.card() }).hover(t.hover())
+        .on_press(move |s: &mut State| crate::palette_ui::run(s, position))
+        .child(icon("session", icons::CHAT, 16.0, t.muted))
+        .child(text(title.to_string()).font(TextStyle::new(14.0, 400.0).lh(20.0)).color(t.text).truncate().grow(1.0))
+        .child(text(note.to_string()).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted).truncate())
 }
 
 fn foot_cap(label: &'static str, t: &Theme) -> El {

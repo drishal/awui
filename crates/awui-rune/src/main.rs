@@ -50,6 +50,8 @@ mod perf_bench_tests;
 #[cfg(test)]
 mod composer_prompts_tests;
 #[cfg(test)]
+mod open_chats_tests;
+#[cfg(test)]
 mod composer_keys_tests;
 #[cfg(test)]
 mod keys_tests;
@@ -349,6 +351,7 @@ mod arrivals;
 mod fold_give;
 mod context_sweep;
 mod scroll_memory;
+mod open_chats_ui;
 mod tab_browser;
 #[cfg(test)]
 mod tab_drag_tests;
@@ -6496,6 +6499,25 @@ fn scene_tabs_live(s: &mut State) {
     s.player.no_stream = true;
 }
 
+/// The open chats as the sidebar's section (`open-chats`), or as the header button's menu with the sidebar folded:
+/// `scene_tabs_live`'s marks beside an unsent chat.
+fn scene_open_chats(s: &mut State, folded: bool) {
+    scene_session_nav(s, "recent");
+    scene_tabs_live(s);
+    s.tab_lifecycle.new_draft("claude", "/home/drishal/awui");
+    for harness in &mut s.harnesses { harness.capabilities.supports_project_folders = true; }
+    let draft = s.tab_lifecycle.state.tabs.iter().find(|tab| awui_view::open_chats::is_draft(tab)).map(|tab| tab.key.clone()).unwrap_or_default();
+    s.tab_lifecycle.name_draft(&draft, "Ask why the cache misses on a cold start", false);
+    s.sync_tab_projection();
+    let shown = s.tab_lifecycle.index_of("fake:tab-0").expect("the shown tab");
+    s.activate_tab(shown);
+    open_chats_ui::choose(s, awui_view::open_chats::OpenChatsPlace::Sidebar);
+    if folded {
+        s.sidebar_pref = Some(false);
+        s.tab_controls.overflow = true;
+    }
+}
+
 fn scene_tabs_overflow_many(s: &mut State) {
     for index in 0..12 {
         let native = format!("fake:tab-{index}");
@@ -6885,6 +6907,12 @@ fn main() {
             ("tabs-many", |st| scene_tabs_overflow_many(st)),
             ("tabs-overflow", |st| scene_tabs(st, true)),
             ("tabs-live", scene_tabs_live),
+            ("open-chats", |s| scene_open_chats(s, false)),
+            ("open-chats-light", |s| { scene_open_chats(s, false); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
+            ("open-chats-compact", |s| { scene_open_chats(s, false); s.appearance.sidebar_style = Some(awui_client::SidebarStyle::Compact); }),
+            ("open-chats-unified", |s| { scene_open_chats(s, false); s.prefs.set_flag("unifiedNavigation", true); }),
+            ("open-chats-menu", |s| scene_open_chats(s, true)),
+            ("open-chats-menu-light", |s| { scene_open_chats(s, true); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
             ("tabs-first", |s| {
                 s.show_start();
             }),
@@ -8305,6 +8333,13 @@ fn main() {
                     all: inv_grants(),
                 });
                 s.invitations.issued = Some("http://127.0.0.1:4783/login?invite=inv-b&key=shown-once".into());
+            }),
+            ("settings-device", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = settings_ui::section_at("device");
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
             }),
             ("settings-desktop", |s| {
                 s.load_fixture("showcase");

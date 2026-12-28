@@ -219,6 +219,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         shell = shell
             .child(search)
             .child(top)
+            .children(crate::open_chats_ui::section(s))
             .child(heading)
             .child(if let Some(bar) = crate::browse_ui::bulk_bar(s) { bar } else { el() })
             .child(list)
@@ -226,7 +227,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
     } else {
         // Classic navigation adds nothing between search and list when it has nothing to show: an empty
         // placeholder in the column still costs a gap, which read as an empty band above "Yesterday".
-        shell = shell.child(search);
+        shell = shell.children(crate::open_chats_ui::section(s)).child(search);
         if !s.nav.query.text.trim().is_empty() && classic_list_empty {
             shell = shell.child(crate::classic_sidebar::empty(s));
         }

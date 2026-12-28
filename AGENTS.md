@@ -270,7 +270,8 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   list-continue.ts            Markdown lists in the composer: Shift+Enter continues one, Tab indents it.
   prompt-link.ts              Prompt links (?prompt=): hidden characters taken out, a link made.
   open-chats.ts               Where this browser's open chats are listed (the strip while there is another, always, or a sidebar section) and
-                              what a row of that list says (pure); components/OpenChats.tsx draws the section, the menu and the header's button.
+                              what a row of that list says (pure); components/OpenChats.tsx draws the section, the menu and the header's button
+                              (awui-view's open_chats.rs is Rune's twin, drawn by crates/awui-rune/src/open_chats_ui.rs).
   start-drafts.ts             The words of chats nobody has sent yet, by the draft tab that holds them (browser storage; pictures in memory).
   stash.ts                    The prompt stash: drafts parked in browser storage, images within a budget.
   token-estimate.ts           The draft's size in tokens while typed (a rough estimate) and its share of the context; the ring draws it.

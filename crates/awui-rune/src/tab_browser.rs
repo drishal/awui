@@ -170,12 +170,20 @@ impl State {
         self.open_saved_tab(&tab, from, true);
     }
 
+    /// Pin a tab, or let go of a pinned one; the chat on screen stays the same whatever order that leaves.
+    pub(crate) fn pin_tab(&mut self, index: usize) {
+        let shown = self.shown_tab();
+        self.tab_lifecycle.pin(index);
+        if let Some(at) = shown.and_then(|key| self.tab_lifecycle.state.tabs.iter().position(|tab| tab.key == key)) { self.tab_lifecycle.select_index(at); }
+        self.sync_tab_projection();
+        self.tab_lifecycle.save(&mut self.prefs);
+    }
+
     /// The key of the tab on screen, to go back to when another will not open.
     pub(crate) fn shown_tab(&self) -> Option<String> { self.tab_lifecycle.state.tabs.get(self.tab_lifecycle.active_index()).map(|tab| tab.key.clone()) }
 }
 
 pub fn strip(s: &State) -> El {
-    if s.tab_lifecycle.state.tabs.is_empty() { return col().key("tab-strip-empty"); }
     // Selection marks retained tab identity, so only a cached session is any state's visible selected row.
     let t = &s.theme;
     let tabs = &s.tab_lifecycle.state.tabs;
@@ -245,7 +253,12 @@ pub fn strip(s: &State) -> El {
                 .on_press(|s: &mut State| s.show_start()),
         ))
         .child(el().key("tabs-rest").grow(1.0));
+    // It drops in from the window's edge as a second chat opens and slides back up as the last other one goes; the
+    // header and the chat under it glide with it.
     col().key("tab-strip-wrap").w_full().child(strip).child(el().w_full().h(1.0).fill(t.hairline()))
+        .transition(Transition::offset(0.0, -ui::TAB_H).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition_opacity_motion(theme::ENTER, theme::LEAVE)
 }
 
 /// Popovers live at the root so neither the horizontally scrolling tabs nor the sidebar can swallow them.
@@ -256,7 +269,7 @@ pub fn overlays(s: &State) -> Option<El> {
     if let Some(key) = &s.tab_controls.action {
         if let Some(menu) = action_menu(s, key) { overlays.push(menu); }
     }
-    if s.tab_controls.overflow { overlays.push(all_tabs_menu(s)); }
+    if s.tab_controls.overflow { overlays.extend(crate::open_chats_ui::menu(s)); }
     if overlays.is_empty() { None } else { Some(col().key("session-tab-overlays").transition(Transition::none()).children(overlays)) }
 }
 
@@ -289,9 +302,10 @@ fn action(s: &State, index: usize, key: &str, label: &str, action: Action, disab
     menu_item(key, label, s, disabled).on_press(move |s: &mut State| {
         s.tab_controls.action = None;
         if disabled || index >= s.tab_lifecycle.state.tabs.len() { return; }
+        if action == Action::Pin { s.pin_tab(index); return; }
         let shown = s.tab_lifecycle.state.tabs.get(s.active_tab).map(|tab| tab.key.clone());
         match action {
-            Action::Pin => s.tab_lifecycle.pin(index),
+            Action::Pin => {}
             Action::Left => s.tab_lifecycle.moved(index, -1),
             Action::Right => s.tab_lifecycle.moved(index, 1),
             Action::PopOut => crate::popout::out(s, index),
@@ -307,43 +321,12 @@ fn action(s: &State, index: usize, key: &str, label: &str, action: Action, disab
     })
 }
 
-fn menu_item(key: &str, label: &str, s: &State, disabled: bool) -> El {
+pub(crate) fn menu_item(key: &str, label: &str, s: &State, disabled: bool) -> El {
     let r = row().key(key.to_string()).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y()
         .role("menuitem").label(label.to_string()).focusable(!disabled).disabled(disabled)
         .hover(s.theme.active()).fill(s.theme.card())
         .child(text(label.to_string()).font(theme::small()).color(if disabled { s.theme.muted } else { s.theme.text }));
     crate::ripple::row(r, key, 8.0, s.theme.text, 0.16)
-}
-
-fn all_tabs_menu(s: &State) -> El {
-    let items = s.tab_lifecycle.state.tabs.iter().enumerate().map(|(index, tab)| {
-        let word = state_word(live_mark(s, index, tab), tab.unread == Some(true));
-        let current = index == s.active_tab;
-        let spoken = format!("Open {}{}", display_title(tab), word.map(|word| format!(", {word}")).unwrap_or_default());
-        let key = format!("overflow-tab-{}", tab.key);
-        let r = row().key(key.clone()).w_full().h(32.0).radius(8.0).px(10.0).gap(8.0).center_y()
-            .role("menuitem").label(spoken).focusable(true)
-            .hover(s.theme.hover()).fill(if current { s.theme.hover() } else { Color::TRANSPARENT })
-            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                s.activate_tab(index);
-                tx.scroll_into_view_in("tabs-scroll", format!("tab-{index}"));
-            })
-            .child(text(display_title(tab)).font(rune::TextStyle::new(13.5, 400.0).lh(19.5)).color(s.theme.text).truncate().min_w(0.0).shrink())
-            .children(word.map(|word| text(word).font(theme::subline()).color(s.theme.muted)))
-            .children(current.then(|| icon("current", icons::CHECK, 13.0, s.theme.accent)));
-        crate::ripple::row(r, &key, 8.0, s.theme.text, 0.16)
-    }).collect::<Vec<_>>();
-    let max_rows = rune::memo::layout_with("root", |rect| (rect[3] * 0.6).min(480.0)).unwrap_or(480.0);
-    let mut menu = col().key("tab-overflow-menu").w(if ui::narrow() { (ui::window_width() - 24.0).clamp(260.0, 420.0) } else { 420.0 }).radius(12.0).px(5.0).py(6.0).gap(2.0)
-        .fill(s.theme.dock()).border(1.0, s.theme.hairline_strong()).role("menu").label("All tabs")
-        .on_escape(|s: &mut State, _| s.tab_controls.overflow = false)
-        .child(col().key("tab-overflow-rows").max_h(max_rows).scroll(ScrollSpec { stick_bottom: false }).children(items));
-    if s.base.is_some() && s.tab_lifecycle.has_closed_tab() {
-        menu = menu.child(menu_item("tabs-reopen", "Reopen closed tab", s, false)
-            .on_press(|s: &mut State| s.reopen_closed_tab()));
-    }
-    // `.menu-list.tab-overflow-menu`: pop-down on the spring, unmounted at once on close (no leave).
-    crate::menus_ui::anchored(menu, "tab-overflow", Side::Bottom, Align::End, 4.0, false)
 }
 
 /// What a tab's live chat is doing, for its leading mark and the state word its name carries.
@@ -374,7 +357,7 @@ pub(crate) fn live_mark(s: &State, index: usize, tab: &awui_view::tabs::Tab) -> 
 }
 
 /// The words a tab's dot, ring or unread mark stands for, in its accessible name (`TabStrip`'s `stateWord`).
-fn state_word(mark: LiveMark, unread: bool) -> Option<&'static str> {
+pub(crate) fn state_word(mark: LiveMark, unread: bool) -> Option<&'static str> {
     match mark {
         LiveMark::Asking => Some("Needs you"),
         LiveMark::Working => Some("Working"),
@@ -391,7 +374,7 @@ pub(crate) fn display_title(tab: &awui_view::tabs::Tab) -> String {
 }
 
 /// A harness's hue for its tab dot and working ring, from the server's accent token; muted when unknown.
-fn harness_ink(s: &State, harness_id: &str) -> Color {
+pub(crate) fn harness_ink(s: &State, harness_id: &str) -> Color {
     s.harnesses.iter().find(|h| h.id == harness_id).map_or(s.theme.muted, |h| crate::harness_mark::accent(&s.theme, &h.accent))
 }
 
@@ -678,24 +661,29 @@ mod native_interaction_tests {
     }
 
     #[test]
-    fn an_untouched_start_has_no_strip_and_a_retained_draft_becomes_one_tab() {
+    fn one_chat_has_no_strip_and_a_draft_keeps_its_tab_as_it_starts() {
         let mut s = State::new();
         s.prefs = crate::prefs::Prefs::memory();
         s.tab_lifecycle.new_draft("fake", "/tmp/demo");
         s.sync_tab_projection();
         let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
         for _ in 0..3 { rt.frame(0.0); }
-        assert_eq!(rt.elements().iter().filter(|e| e.role == "tab" && !e.exiting).count(), 1, "a draft is a tab, not an empty strip");
+        let strip = |rt: &rune::Runtime<State>| rt.elements().iter().filter(|e| e.role == "tab" && !e.exiting).count();
+        assert_eq!(strip(&rt), 0, "a strip of one leads nowhere");
         rt.update(|s, _tx| s.adopt_native_session(fixture("fake:only")));
         for _ in 0..3 { rt.frame(0.0); }
-        assert_eq!(rt.elements().iter().filter(|e| e.role == "tab" && !e.exiting).count(), 1, "a live session keeps the same tab slot");
-        assert_eq!(rt.state.tabs.len(), 1);
+        assert_eq!(rt.state.tabs.len(), 1, "a live session keeps the same tab slot");
+        assert_eq!(strip(&rt), 0);
+        rt.update(|s, _tx| s.adopt_native_session(fixture("fake:second")));
+        for _ in 0..3 { rt.frame(0.0); }
+        assert_eq!(strip(&rt), 2, "a second chat brings the way between them");
     }
 
     #[test]
     fn a_new_start_tab_is_drawn_once_without_an_empty_toolbar() {
         let mut s = State::new();
         s.prefs = crate::prefs::Prefs::memory();
+        crate::open_chats_ui::choose(&mut s, awui_view::open_chats::OpenChatsPlace::Always);
         s.show_start();
         let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
         for _ in 0..3 { rt.frame(0.0); }
@@ -717,7 +705,7 @@ mod native_interaction_tests {
 
         assert_eq!(rt.elements().iter().find(|e| e.key.as_deref() == Some("tab-overflow-menu")).expect("the live overflow list").rect[2], 420.0);
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("current")), "the shown tab is marked");
-        rt.click_by_role("menuitem", "Open fake:f, Working");
+        rt.click_by_role("menuitem", "fake:f · Working");
         assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:f");
         assert!(!rt.state.tab_controls.overflow);
         rt.click("tab-overflow");
@@ -813,7 +801,7 @@ mod native_interaction_tests {
             "the keyboard-selected tab is revealed: tab {:?}, strip {:?}", active.rect, viewport.rect);
         rt.click("tab-overflow");
         rt.frame(0.0);
-        rt.click_by_role("menuitem", "Open fake:overflow-0, Working");
+        rt.click_by_role("menuitem", "fake:overflow-0 · Working");
         for _ in 0..32 { rt.frame(1.0 / 60.0); }
         let elements = rt.elements();
         let active = elements.iter().find(|element| element.key.as_deref() == Some("tab-0")).expect("menu-selected tab");
@@ -826,6 +814,7 @@ mod native_interaction_tests {
     fn new_tab_follows_the_last_tab_when_the_strip_has_room() {
         let mut s = State::new();
         s.prefs = crate::prefs::Prefs::memory();
+        crate::open_chats_ui::choose(&mut s, awui_view::open_chats::OpenChatsPlace::Always);
         s.adopt_native_session(fixture("fake:a"));
         s.activate_tab(0);
         let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 700.0), rune::Env::new(true, 1.0));

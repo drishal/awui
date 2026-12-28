@@ -301,7 +301,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         crate::code_ui::panel(s, &mut layer)
     } else if s.ctx_open && s.ctx_selected && !narrow {
         // The slot starts after the actual header and visible tabs, without paying TAB_H twice.
-        crate::context_ui::dock(s, window_w).offset(0.0, HEADER_H + if s.tab_lifecycle.state.tabs.is_empty() { 0.0 } else { TAB_H })
+        crate::context_ui::dock(s, window_w).offset(0.0, HEADER_H + crate::open_chats_ui::strip_height(s))
     } else {
         el()
     });
@@ -848,14 +848,12 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
     if s.sidebar_animating { column = column.frame_motion(rune::Anim::INSTANT); }
     let mut column = column
         .on_layout_tx(|s: &mut State, [_, _, width, _], tx| { tx.live_only(); crate::code_ui::record_main_width(s, width); });
-    // The web always shows one first tab on desktop. There is no blank toolbar above a start,
-    // even before the first draft or live chat opens.
-    let tabbed = !starting || !s.tabs.is_empty();
-    if tabbed { column = column.child(tab_strip(s)); }
+    // The strip is a way between chats: by default it is there only while another one is open (`open_chats_ui`).
+    if crate::open_chats_ui::strip_shown(s) { column = column.child(tab_strip(s)); }
     // A chat still being opened has the pane to itself, so nothing typed can reach the chat that was left. Once it has
     // landed the splash lies over it for a frame and fades.
     let splash = crate::splash_ui::view(s).map(|splash| {
-        let top = if tabbed { TAB_H } else { 0.0 };
+        let top = crate::open_chats_ui::strip_height(s);
         el().key("splash-pane").pin(Some(0.0), Some(top), Some(0.0), Some(0.0)).child(splash)
     });
     if crate::splash_ui::covers(s) { return column.children(splash); }
@@ -873,7 +871,7 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
 pub(crate) fn splash_header(s: &State, title: &str) -> El {
     let t = &s.theme;
     row().key("splash-header").w_full().h(HEADER_H).px(12.0).gap(8.0).center_y()
-        .children(drawer_button(s, t)).children(expand_button(s, t))
+        .children(drawer_button(s, t)).children(expand_button(s, t)).children(crate::open_chats_ui::header_button(s))
         .child(text(title.to_string()).font(theme::header_title()).color(t.text).truncate().min_w(0.0).shrink())
         .child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()))
 }
@@ -1004,6 +1002,7 @@ fn chat_header(s: &State) -> El {
         let mut head = row().key("chat-header").w_full().h(HEADER_H).px(12.0).gap(8.0).center_y();
         if let Some(button) = drawer_button(s, t) { head = head.child(button); }
         if let Some(button) = expand_button(s, t) { head = head.child(button); }
+        head = head.children(crate::open_chats_ui::header_button(s));
         return head.child(text("New chat").key("new-chat-title").font(theme::row_title()).color(t.text)).child(el().grow(1.0)).child(icon_button("more", icons::MORE, "More", t.muted, t).size(32.0, 32.0).on_press(|s: &mut State| s.pop(3))).child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()));
     }
     // The header names the chat on screen: the active tab, which is the newest session when a
@@ -1063,9 +1062,10 @@ fn chat_header(s: &State) -> El {
         // The second line starts under the title, where the web's crumb starts (its `.chat-path`
         // sits in the title block, after the drawer button), not under the header's own edge:
         // the stand-in's gap, then each lead button with its gap, is the title's offset.
-        let lead = 8.0 + if drawer.is_some() { 40.0 } else { 0.0 } + if expand.is_some() { 40.0 } else { 0.0 };
+        let lead = 8.0 + if drawer.is_some() { 40.0 } else { 0.0 } + if expand.is_some() { 40.0 } else { 0.0 } + crate::open_chats_ui::header_button_room(s);
         if let Some(button) = drawer { line1 = line1.child(button); }
         if let Some(button) = expand { line1 = line1.child(button); }
+        line1 = line1.children(crate::open_chats_ui::header_button(s));
         let mut line2 = row()
             .key("breadcrumb")
             .h(20.0)
@@ -1130,7 +1130,7 @@ fn chat_header(s: &State) -> El {
         .child(el().key("sidebar-toggle").size(0.0, 0.0).child(el().size(0.0, 0.0)));
     if let Some(button) = drawer_button(s, t) { head = head.child(button); }
     if let Some(button) = expand_button(s, t) { head = head.child(button); }
-    head.child(crumb)
+    head.children(crate::open_chats_ui::header_button(s)).child(crumb)
         .child(el().grow(1.0))
         .children(review)
         .child(tools)
@@ -2555,8 +2555,8 @@ fn overlay(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut panel = col()
         .key("overlay")
         .role("group").label(crate::performance::LABEL)
-        // Below the tab strip so the header toolbar stays reachable.
-        .absolute(right - width - inset, HEADER_H + TAB_H + inset)
+        // Below the header and any tab strip, so their controls stay reachable.
+        .absolute(right - width - inset, HEADER_H + crate::open_chats_ui::strip_height(s) + inset)
         .w(width)
         .padding(inset)
         .gap(3.0)

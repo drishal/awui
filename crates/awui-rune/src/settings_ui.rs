@@ -9,6 +9,7 @@
 //! the keys that changed; the server's refusal is shown in the Save bar and the draft stays as typed. A window with no server
 //! draws a sample draft, and Save says there is nothing to save to.
 
+use awui_view::open_chats::OpenChatsPlace;
 use awui_view::settings::{SettingsDraft, SettingsView};
 use awui_client::{ApiError, HarnessStatus, ServerSettings};
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Transition, col, el, row, text};
@@ -820,6 +821,14 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                 t, "performance-hud-setting".into(), crate::performance::LABEL,
                 "Show frame timings, process load, and chat stream activity. You can also press F12.",
                 crate::controls::switch(s, "switch-performance-hud".into(), s.overlay, crate::performance::LABEL, crate::performance::toggle),
+                false,
+            ));
+            let place = crate::open_chats_ui::place(s);
+            rows.push(setting_row(
+                t, "open-chats".into(), OpenChatsPlace::SETTING, place.note(),
+                segmented_fit(t, "open-chats-place", &OpenChatsPlace::LABELS, OpenChatsPlace::ALL.iter().position(|p| *p == place).unwrap_or(0), |s: &mut State, i| {
+                    if let Some(place) = OpenChatsPlace::ALL.get(i) { crate::open_chats_ui::choose(s, *place); }
+                }),
                 false,
             ));
             rows.extend(

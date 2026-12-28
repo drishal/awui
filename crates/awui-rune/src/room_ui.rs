@@ -307,7 +307,7 @@ pub fn header(s: &State) -> El {
         // The chat phone header's shape: the title takes the first line whole
         // beside the tools, and the crumb and facts share the second.
         let line1 = row().key("room-header-line1").h(28.0).gap(8.0).center_y().child(stand_in)
-            .child(title).child(el().grow(1.0)).children(actions);
+            .children(crate::open_chats_ui::header_button(s)).child(title).child(el().grow(1.0)).children(actions);
         let mut line2 = row().key("room-header-line2").min_h(30.0).pl(8.0).gap(7.0).center_y().min_w(0.0)
             .child(text(if project.is_empty() { "awui" } else { project }).font(theme::small()).color(t.muted).truncate().max_w(72.0).shrink_by(1.0))
             .child(text(status.clone()).font(theme::label()).color(if status == "Idle" { t.muted } else { t.accent }).truncate())
@@ -318,6 +318,7 @@ pub fn header(s: &State) -> El {
     }
     let mut head = row().key("room-header").w_full().h(44.0).px(12.0).gap(8.0).center_y()
         .child(stand_in)
+        .children(crate::open_chats_ui::header_button(s))
         .child(text(if project.is_empty() { "awui" } else { project }).font(theme::small()).color(t.muted).truncate())
         .child(text("/").font(theme::small()).color(t.faint()))
         .child(title)
