@@ -2170,7 +2170,12 @@ export function App() {
     setOpening(true);
     setBanner(null);
     try {
-      const { ws, snapshot } = await (takeEarly(s) ?? fetchSession(s, target, ignoreHerdr, reclaim));
+      const { ws, snapshot } = await (takeEarly(s) ?? fetchSession(s, target, ignoreHerdr, reclaim)).catch((e: unknown) => {
+        // The list can still call a chat live that was closed a moment ago: its file is all there is, so open that.
+        if (!s.liveChatId || s.herdr || s.handover || !(e instanceof ApiError && e.status === 404) || token !== nav.current) throw e;
+        const { liveChatId: _closed, ...filed } = s;
+        return fetchSession(filed, target, ignoreHerdr, reclaim);
+      });
       if (token !== nav.current) return;
       if (ws.id !== workspace?.id) {
         setWorkspace(ws);
