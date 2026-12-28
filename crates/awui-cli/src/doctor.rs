@@ -591,7 +591,8 @@ mod tests {
         drop(held);
         assert!(nobody_listens(address, &std::io::Error::from(std::io::ErrorKind::ConnectionRefused)));
         assert_eq!(nobody_listens(address, &timed_out), cfg!(windows));
-        assert_eq!(probe_link_listener(address), Ok(None), "the real connect to a free port, on this system");
+        // Not the port just let go: a program another test is starting still holds a copy of its listener between fork and exec, and answers.
+        assert_eq!(probe_link_listener(([127, 0, 0, 1], 1).into()), Ok(None), "the real connect to a free port, on this system");
     }
 
     fn mcp_entry(kind: McpKind, verdict: Option<McpVerdict>) -> McpEntry {
