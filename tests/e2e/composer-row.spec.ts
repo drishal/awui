@@ -113,3 +113,38 @@ test("the row keeps its order and never spills as the window narrows, and a phon
     expect((await row(page)).bar.overflow, `${width}px`).toBeLessThanOrEqual(0);
   }
 });
+
+test("Send stays inside the card on every frame while the window narrows", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  const narrow = async (from: number, to: number) => {
+    await page.setViewportSize({ width: from, height: 760 });
+    const resting = () => page.locator(".composer-card").first().evaluate((card) => card.getAnimations({ subtree: true }).every((run) => run.id === "" || !run.id.startsWith("use-morph")));
+    await expect.poll(resting).toBe(true);
+    await page.evaluate(() => {
+      const seen = { frames: 0, widths: new Set<number>(), past: -Infinity };
+      (window as unknown as { seen: typeof seen }).seen = seen;
+      const look = () => {
+        const card = document.querySelector(".composer-card")!.getBoundingClientRect();
+        const send = document.querySelector(".composer-card .composer-actions .round-btn")!.getBoundingClientRect();
+        seen.frames++;
+        seen.widths.add(Math.round(card.width));
+        seen.past = Math.max(seen.past, send.right - card.right);
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+    await page.setViewportSize({ width: to, height: 760 });
+    await page.waitForTimeout(700);
+    await expect.poll(resting).toBe(true);
+    const seen = await page.evaluate(() => { const { frames, widths, past } = (window as unknown as { seen: { frames: number; widths: Set<number>; past: number } }).seen; return { frames, widths: widths.size, past }; });
+    // The card did animate (more than its two resting widths were drawn), or there was nothing to look at.
+    expect(seen.widths, `${from} to ${to}: ${seen.frames} frames`).toBeGreaterThan(2);
+    expect(seen.past, `${from} to ${to}`).toBeLessThanOrEqual(0);
+  };
+  await narrow(390, 320);
+  await narrow(900, 700);
+  await sendAndWait(page, "narrowing frames");
+  await narrow(900, 700);
+  await narrow(390, 320);
+});

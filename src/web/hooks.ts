@@ -272,6 +272,9 @@ export function useMorph(root: RefObject<HTMLElement | null>, state: unknown, pa
     ], timing);
     active.current = grow;
     grow.onfinish = grow.oncancel = () => { if (active.current === grow) active.current = null; el.classList.remove("is-morphing"); };
+    // A new width lays the parts out again on every frame, so what hangs off the right edge already rides it. Gliding it
+    // as well moved Send twice, out past the card while the window narrowed.
+    if (Math.abs(heightBefore.width - now.box.width) >= 0.5) return;
     parts.forEach((sel, i) => {
       const from = before.parts[i];
       const to = now.parts[i];
