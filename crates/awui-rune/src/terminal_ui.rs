@@ -997,6 +997,7 @@ pub fn panel(s: &State, width: f32) -> El {
         let extra = s.term.strip_h();
         s.term.chrome_h = extra;
         // A scale change (a move to another monitor, page zoom) changes the whole-pixel pitch and the fit.
+        s.scale_hint = tx.scale();
         s.term.wanted_pitch = Pitch::at(s.scale_hint);
         let (cols, rows) = cells_for_rect(w, h - extra, s.scale_hint);
         s.term.fit(cols, rows);

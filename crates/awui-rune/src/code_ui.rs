@@ -821,8 +821,9 @@ fn pane_label(kind: &str) -> &'static str {
     }
 }
 
+/// The window's width. Outside a view (a drag's handler, the terminal's fit in poll) no layout can be read, so the last view's stands in.
 fn root_width() -> f32 {
-    rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0)
+    rune::memo::layout_with("root", |r| r[2]).unwrap_or_else(crate::ui::window_width)
 }
 
 /// The main chat column's actual width (its own `centre` box), else the room beside a default sidebar.
@@ -1019,9 +1020,9 @@ pub(crate) fn slot_width(kind: &str) -> f32 {
 /// the recorded window width at phone sizes, where the pane takes the whole window, else the pane's
 /// own width. The layout memo `slot_width` reads is empty at poll time, so this reads the window
 /// width the last view recorded instead.
-pub(crate) fn terminal_fit_width() -> f32 {
+pub(crate) fn terminal_fit_width(s: &State) -> f32 {
     let window = crate::ui::window_width();
-    if window < awui_view::sidebar_layout::PHONE_BELOW as f32 { window } else { pane_width_kind("terminal") }
+    if window < awui_view::sidebar_layout::PHONE_BELOW as f32 { window } else { pane_width_in(s, "terminal") }
 }
 
 /// Work is a rounded card 12 px from its occupied row boundaries. On a phone it keeps full width and

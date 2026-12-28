@@ -1515,8 +1515,7 @@ impl State {
         self.file_rx = None;
         self.term.reset();
         self.file_open = Some(FileOpen::Terminal);
-        let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
-        let (cols, rows) = terminal_ui::cells_for_at(code_ui::terminal_fit_width(), root.1, self.scale_hint);
+        let (cols, rows) = terminal_ui::cells_for_at(code_ui::terminal_fit_width(self), ui::window_height(), self.scale_hint);
         self.term.wanted_pitch = terminal_ui::Pitch::at(self.scale_hint);
         self.term.pitch = self.term.wanted_pitch;
         self.term.size = (cols, rows);
@@ -4203,8 +4202,8 @@ fn poll_app(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if matches!(s.file_open, Some(FileOpen::Terminal)) {
         // The pane follows the window: a resize re-fits the shell, then output is drawn as it arrives.
         // The tab strip sits over the screen, so the fit leaves its height room.
-        let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
-        let (cols, rows) = terminal_ui::cells_for_at(code_ui::terminal_fit_width(), (root.1 - s.term.chrome_h).max(120.0), s.scale_hint);
+        // The height is the last view's: a layout read answers only while a view is being built, never here.
+        let (cols, rows) = terminal_ui::cells_for_at(code_ui::terminal_fit_width(s), (ui::window_height() - s.term.chrome_h).max(120.0), s.scale_hint);
         s.term.wanted_pitch = terminal_ui::Pitch::at(s.scale_hint);
         if s.term.fit(cols, rows) || s.term.apply_due_pty_resize() {
             changed = true;

@@ -182,3 +182,13 @@ fn the_pty_resize_is_debounced_and_coalesced() {
     client.terminal_close("project", "term").unwrap();
     let _requests = server.finish();
 }
+
+#[test]
+fn the_terminal_grid_follows_the_window_height() {
+    for height in [560.0, 1100.0] {
+        let mut rt = runtime(terminal_state(), 1280.0, height);
+        settle(&mut rt);
+        let expect = crate::terminal_ui::cells_for(crate::code_ui::pane_width_kind("terminal"), height);
+        assert_eq!(grid_at(&rt), expect, "the shell has the rows a {height} pt window shows");
+    }
+}
