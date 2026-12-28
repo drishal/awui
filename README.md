@@ -12,7 +12,7 @@ Each agent keeps its own models, logins, settings, tools, and session files. awu
 
 ### From a release (beta)
 
-Download the native `awui-serve` package for your platform from the [releases page](https://github.com/drishal/awui/releases): the tarball (any Linux or macOS), the `.zip` (Windows), the AppImage, or the `.deb`. The native `awui-tui` terminal client is staged beside the server and embedded in the packaged binary; the `awui-rune` desktop client is a separate package. No Node or Bun is needed for either.
+Download the native `awui-serve` package for your platform from the [releases page](https://github.com/drishal/awui/releases): the tarball, the AppImage, or the `.deb` (Linux with glibc 2.28 or later: Debian 10, Ubuntu 20.04, Fedora, Arch, and newer), a macOS tarball, or the Windows `.zip`. The native `awui-tui` terminal client is staged beside the server and embedded in the packaged binary; the `awui-rune` desktop client is a separate package. No Node or Bun is needed for either.
 
 ```bash
 tar xzf awui-serve-<version>-<triple>.tar.gz
@@ -24,25 +24,27 @@ Open http://127.0.0.1:4783. macOS and Windows builds are unsigned, so the system
 
 ### From source
 
-You need Node 22.19+ and npm for the reference web server, and a Rust toolchain (inside `devenv shell` on NixOS) plus Bun 1.3.14+ for the Tern client and packaging. `npm run build:binary` builds the native `awui-serve` and packages it under `dist/packages`.
+You need git, curl, a C compiler, Node 22.19 or later with npm, Rust 1.96 or later, and Zig 0.17. Nix is not needed. On Arch that is one line:
+
+```bash
+sudo pacman -S --needed git curl base-devel nodejs npm rust zig
+```
+
+Debian and Ubuntu are a few lines more: see [the install guide](docs/install.md#from-source). Then:
 
 ```bash
 git clone https://github.com/drishal/awui.git
 cd awui
-npm ci
-npm run build:binary      # native awui-serve + awui-tui package (dist/packages)
-npm run dev               # legacy Node reference server + Vite on http://127.0.0.1:5173
-# or run the native package:
-./target/release/awui-serve
+./setup.sh                # builds awui, links ~/.local/bin/awui, and starts it as a user service
 ```
 
-`npm run build` then `npm start` serves the reference web UI from `dist/` without the Vite dev server. The native package is the product; the Node server is the parity reference.
+It names anything that is missing before it builds. To build by hand, run `npm ci && npm run build:binary`, then `./target/release/awui-serve`; the package is under `dist/packages`. To work on awui, `npm run dev` runs the Node reference server and Vite on http://127.0.0.1:5173.
 
 The agent CLIs you use are installed and logged in separately; a missing one shows as unavailable instead of breaking the app.
 
 ### Desktop client (optional)
 
-The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune`; it loads the page the server serves, so there is no second UI. The packaged `awui-serve`'s `awui desktop` launches it when `awui-rune` is beside the server or on `PATH`. Electron and `apps/desktop` have retired.
+The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune`; it is a client of the same server. `./setup.sh --rune` builds and installs it. The packaged `awui-serve`'s `awui desktop` launches it when `awui-rune` is beside the server or on `PATH`. Electron and `apps/desktop` have retired.
 
 ## First chat
 

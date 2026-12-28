@@ -78,6 +78,23 @@ It enforces each harness shutdown and disposes each scenario's chats; never run 
 devenv shell -- bash -c 'echo $PATH | tr : "\n" | grep playwright'
 ```
 
+## Linux distributions
+
+`scripts/check-linux.sh` proves what a computer with Nix cannot show about the others, in clean containers (docker or podman):
+
+```bash
+scripts/check-linux.sh build arch --rune      # ./setup.sh with Arch's own packages: server, terminal and desktop client
+scripts/check-linux.sh build debian --rune    # the same on Debian stable (AWUI_CHECK_RUST=1.96.0 proves the oldest Rust)
+npm run build:release                         # the package for every Linux, then:
+scripts/check-linux.sh package dist/packages/awui-serve-<version>-<triple>.tar.gz
+```
+
+`build` copies the working tree in, installs exactly the packages the [install guide](install.md#from-source) names, runs `setup.sh`
+as an ordinary user, and asks the server it built for its health, its page and its terminal client; with `--rune` the desktop client also
+draws one screen. A build takes 10 to 20 minutes, and the two can run side by side. `package` starts one tarball on Debian 10, Ubuntu 20.04 and
+22.04, Debian stable, Fedora and Arch at once. `tests/unit/linux-compat.test.ts` covers how a binary's needs are read, and
+`tests/unit/versions.test.ts` that every manifest states one version and one oldest Rust.
+
 ## Web modules and their Rust ports
 
 `tests/unit/view-golden.test.ts` runs the web's pure modules over the cases in `tests/unit/view-golden/<module>.ts` and keeps their answers in

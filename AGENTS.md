@@ -46,7 +46,9 @@ Match the task to a guide before opening code:
 | `npm ci` | Install. Never `npm -g`, never `npx playwright install` (see Environment). |
 | `npm run dev` | Backend under `tsx watch` plus Vite on http://127.0.0.1:5173 (proxies `/api` to the backend's port). |
 | `npm run build` | `vite build` → `dist/web`, `scripts/build-tern.mjs` → `dist/tern` (the one-file Tern client), then `tsc -p tsconfig.server.json` → `dist/server`. The server entry is `dist/server/server/index.js`. |
-| `npm run build:binary` | Packages the native `awui-serve` (`scripts/package-serve.mjs`): a tarball, AppImage, and `.deb` under `dist/packages`, with the native `awui-tui` staged beside it and embedded when cargo can build it. Run inside `devenv shell`. |
+| `npm run build:binary` | Packages the native `awui-serve` (`scripts/package-serve.mjs`): a tarball, AppImage, and `.deb` under `dist/packages`, with the native `awui-tui` staged beside it and embedded when cargo can build it. Needs Node, Rust (`rust-version` in Cargo.toml) and Zig 0.17: inside `devenv shell`, or a plain distribution's own (docs/install.md, "From source"). Built with Nix's libraries, a package is named `-nix-only`. |
+| `npm run build:release` | The Linux package to publish: the same build against glibc 2.28 through `cargo-zigbuild` (`scripts/linux-compat.mjs`), refused if a binary still points into `/nix/store` or asks for a newer glibc. |
+| `scripts/check-linux.sh` | In clean containers: `build arch\|debian [--rune]` runs `setup.sh` on a plain distribution, `package <tar.gz>` starts a package on six. Run it after changing `setup.sh`, the packaging, the build scripts, or a native dependency. |
 | `npm start` / `bin/awui` | Run the legacy Node web UI + API from a checkout (the reference runtime; the native `awui-serve` is the packaged product). |
 | `npm run typecheck` | Three projects: server, web, tests. **Run it before every commit.** |
 | `npm test` | Vitest: `tests/unit/**` (and `tests/smoke/**`, which skips itself unless `SMOKE=1`). |
@@ -357,7 +359,7 @@ DESIGN.md                      The design language for every surface: the shared
 docs/ui.md                    Finding and fixing a part of the web UI: regions → components → styles → e2e specs, tokens, a sandbox, measuring.
 docs/install.md, configuration.md, usage.md, terminal.md, architecture.md, security.md, theme.md, testing.md, credits.md
                              The user guide the README points at: install (release, source, desktop, service), settings, the interface, the terminal clients, the harnesses, security, theming, tests, credits.
-scripts/                      dev.mjs (npm run dev), package-serve.mjs (the native package), use-tern.mjs, build-tern.mjs (the one-file Tern client the binary embeds), service.mjs, set-password.mjs, ui-shot.mjs (see Commands), rune-align-check.py (Rune's edge-alignment guard: every scene's --tree, text or child cards within 6 px of a container's edge; run before merging any Rune UI change).
+scripts/                      dev.mjs (npm run dev), package-serve.mjs (the native package), linux-compat.mjs (what a Linux binary needs, and the environment that builds one for old glibc), check-linux.sh (both proven in containers), use-tern.mjs, build-tern.mjs (the one-file Tern client the binary embeds), service.mjs, set-password.mjs, ui-shot.mjs (see Commands), rune-align-check.py (Rune's edge-alignment guard: every scene's --tree, text or child cards within 6 px of a container's edge; run before merging any Rune UI change).
 design/                       App icon drafts. .todo/ is gitignored: private notes, never committed.
 ```
 

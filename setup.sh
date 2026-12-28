@@ -8,14 +8,16 @@
 #   ./setup.sh --fast     use the fast release-codegen profile for awui-rune (no cross-crate LTO)
 #   ./setup.sh --rune     also build the desktop client and link ~/.local/bin/awui-rune (with install or
 #                         --update); when awui is already installed, builds and links only the client
+#   ./setup.sh --no-devenv  build with the tools on your PATH even where devenv is installed
 #
 # Both build the release profile (including thin LTO for awui-rune) unless --debug or --fast is given.
 #
 # The desktop client is awui-rune, its own cargo workspace: only --rune installs it, and once it is
 # installed (~/.local/bin/awui-rune or awui-rune on PATH) --update rebuilds and relinks it too.
 #
-# Inside a checkout with devenv (NixOS), every build runs in `devenv shell` for its Rust toolchain.
-# Elsewhere it needs Node 22.19+, npm, and a Rust toolchain (and Zig for --rune's terminal engine).
+# Where devenv is installed (NixOS), every build runs in `devenv shell` for its toolchain. Anywhere else it
+# uses the system's own Node, Rust, Zig and C compiler: a missing or old one is named before anything is
+# built, with the line that installs it on Arch and Debian. docs/install.md has the full list.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -54,12 +56,14 @@ MODE=install
 DEBUG=0
 FAST=0
 RUNE=0
+DEVENV=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --update) MODE=update ;;
     --debug) DEBUG=1 ;;
     --fast) FAST=1 ;;
     --rune) RUNE=1 ;;
+    --no-devenv) DEVENV=0 ;;
     -h | --help) usage; exit 0 ;;
     *)
       usage >&2
@@ -71,7 +75,7 @@ done
 
 # ---- the toolchain ----------------------------------------------------------------------
 
-use_devenv() { command -v devenv >/dev/null 2>&1 && [ -f "$ROOT/devenv.nix" ] && [ -z "${DEVENV_ROOT:-}" ]; }
+use_devenv() { [ "$DEVENV" = 1 ] && command -v devenv >/dev/null 2>&1 && [ -f "$ROOT/devenv.nix" ] && [ -z "${DEVENV_ROOT:-}" ]; }
 
 # Run one shell command line with the build toolchain: in devenv when this checkout has one.
 in_toolchain() {
@@ -80,18 +84,92 @@ in_toolchain() {
 
 version_at_least() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
 
+# The terminal engine (libghostty-vt) builds only with this Zig series; the oldest Rust is the workspace's own claim.
+ZIG_SERIES=0.17
+rust_min() { sed -n 's/^rust-version = "\([0-9.]*\)"$/\1/p' "$ROOT/Cargo.toml" | head -n1; }
+
+# The family of distribution this is, for the install line: arch, debian (Ubuntu and Mint too), nixos, or other.
+distro() {
+  local ids
+  ids=$(. /etc/os-release 2>/dev/null && echo "${ID:-} ${ID_LIKE:-}") || ids=""
+  case " $ids " in
+    *" nixos "*) echo nixos ;;
+    *" arch "*) echo arch ;;
+    *" debian "* | *" ubuntu "*) echo debian ;;
+    *) echo other ;;
+  esac
+}
+
+# How to install what is missing here. Debian's own Node and Rust are too old and it has no Zig, so those come from their makers.
+install_hint() {
+  local rune=""
+  case "$(distro)" in
+    nixos) echo "  run this in \`devenv shell\`, or install devenv and run it again" ;;
+    arch)
+      has_rune && rune=" alsa-lib"
+      echo "  sudo pacman -S --needed git curl base-devel nodejs npm rust zig$rune"
+      ;;
+    debian)
+      has_rune && rune=" pkg-config libasound2-dev"
+      echo "  sudo apt install git curl xz-utils build-essential rustup$rune && rustup default stable"
+      echo "  Node 24:  https://nodejs.org/en/download (Debian's own is too old)"
+      echo "  Zig $ZIG_SERIES: https://ziglang.org/download (unpack it and put its folder on your PATH)"
+      ;;
+    *)
+      echo "  Node 24:  https://nodejs.org/en/download"
+      echo "  Rust:     https://rustup.rs"
+      echo "  Zig $ZIG_SERIES: https://ziglang.org/download"
+      echo "  a C compiler, git and curl from your system's packages"
+      ;;
+  esac
+  echo "  docs/install.md has the exact commands"
+}
+
+# Everything a build needs, checked together, so one run names all that is missing instead of one thing at a time.
 check_prereqs() {
-  command -v git >/dev/null 2>&1 || die "git is not installed"
   if use_devenv; then
+    command -v git >/dev/null 2>&1 || die "git is not installed"
     say "Building inside devenv shell"
     return
   fi
-  command -v node >/dev/null 2>&1 || die "Node 22.19+ is needed (https://nodejs.org)"
-  command -v npm >/dev/null 2>&1 || die "npm is needed (it comes with Node)"
-  command -v cargo >/dev/null 2>&1 || die "a Rust toolchain is needed (https://rustup.rs); on NixOS use ./setup.sh inside devenv"
-  version_at_least "$(node -p 'process.versions.node')" 22.19.0 || die "Node $(node -p 'process.versions.node') is too old: 22.19+ is needed"
-  # libghostty-vt-sys builds the desktop client's terminal engine with Zig.
-  if [ "$RUNE" = 1 ]; then command -v zig >/dev/null 2>&1 || die "--rune needs Zig (https://ziglang.org) to build the desktop client"; fi
+  local missing=() found tool min
+  for tool in git curl cc; do
+    command -v "$tool" >/dev/null 2>&1 || missing+=("$([ "$tool" = cc ] && echo "a C compiler (cc)" || echo "$tool")")
+  done
+  if ! command -v node >/dev/null 2>&1; then
+    missing+=("Node 22.19 or later")
+  else
+    found=$(node -p 'process.versions.node')
+    version_at_least "$found" 22.19.0 || missing+=("Node 22.19 or later (this is $found)")
+  fi
+  command -v npm >/dev/null 2>&1 || missing+=("npm")
+  min=$(rust_min)
+  if ! command -v cargo >/dev/null 2>&1; then
+    missing+=("Rust $min or later")
+  elif ! found=$(rustc --version 2>/dev/null | cut -d' ' -f2) || [ -z "$found" ]; then
+    missing+=("a Rust toolchain (rustup has none yet: rustup default stable)")
+  else
+    version_at_least "$found" "$min" || missing+=("Rust $min or later (this is $found)")
+  fi
+  if ! command -v zig >/dev/null 2>&1; then
+    missing+=("Zig $ZIG_SERIES")
+  else
+    found=$(zig version)
+    case "$found" in "$ZIG_SERIES".*) ;; *) missing+=("Zig $ZIG_SERIES (this is $found; the terminal engine builds with no other series)") ;; esac
+  fi
+  # The desktop client records a dictation through ALSA, found by pkg-config. Its window libraries load when it starts.
+  if [ "$(uname -s)" = Linux ] && has_rune; then
+    if ! command -v pkg-config >/dev/null 2>&1; then
+      missing+=("pkg-config (for the desktop client)")
+    elif ! pkg-config --exists alsa; then
+      missing+=("ALSA's development files (for the desktop client)")
+    fi
+  fi
+  [ "${#missing[@]}" -eq 0 ] && return
+  printf '%serror:%s awui cannot be built here yet. Missing:\n' "$red" "$reset" >&2
+  printf '  - %s\n' "${missing[@]}" >&2
+  printf 'To install them:\n%s\n' "$(install_hint)" >&2
+  exit 1
 }
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"

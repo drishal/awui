@@ -2,18 +2,19 @@
 
 ## Install
 
-The packaged product is the native Rust server **awui-serve**: the web bundle, harness extensions, and orchestration skills are embedded, and the native terminal client `awui-tui` is staged beside it (and embedded when packaging builds it). Take the tarball, AppImage, or `.deb` from the [releases page](https://github.com/drishal/awui/releases), or build it from a checkout.
+The packaged product is the native Rust server **awui-serve**: the web bundle, harness extensions, and orchestration skills are embedded, and the native terminal client `awui-tui` is staged beside it (and embedded when packaging builds it). Take the tarball, AppImage, or `.deb` from the [releases page](https://github.com/drishal/awui/releases), or build it from a checkout ([what that needs](#from-source)).
 
-`./setup.sh` in a checkout asks, builds with the pinned toolchain, links `~/.local/bin/awui` to the native server, and enables the user service. If `awui` is already on your PATH it stops and points you at `./setup.sh --update`, which asks before it starts whether to restart the service afterwards (defaulting to no when chats are live), so you can step away while it pulls, rebuilds, relinks, and restarts; it also rebuilds `awui-rune` and relinks `~/.local/bin/awui-rune` when the desktop client is installed. Add `--rune` to install the desktop client too (`./setup.sh --rune` on a machine that already has awui builds and links only `awui-rune`; outside devenv it needs Zig). Both build the release profile (the desktop client uses thin LTO by default); pass `--debug` to either mode to build the debug profile instead, or `--fast` to build `awui-rune` with the fast release-codegen profile (no cross-crate LTO, more codegen units, incremental). By hand:
+The Linux packages run on any distribution with **glibc 2.28 or later** (Debian 10, Ubuntu 20.04, Fedora, Arch, and newer; `ldd --version` prints yours). They need nothing else installed. Alpine and other musl systems build from source.
+
+`./setup.sh` in a checkout asks, builds with the pinned toolchain, links `~/.local/bin/awui` to the native server, and enables the user service. If `awui` is already on your PATH it stops and points you at `./setup.sh --update`, which asks before it starts whether to restart the service afterwards (defaulting to no when chats are live), so you can step away while it pulls, rebuilds, relinks, and restarts; it also rebuilds `awui-rune` and relinks `~/.local/bin/awui-rune` when the desktop client is installed. Add `--rune` to install the desktop client too (`./setup.sh --rune` on a machine that already has awui builds and links only `awui-rune`). Where devenv is installed it builds inside `devenv shell`; anywhere else, or with `--no-devenv`, it uses the tools on your PATH, and says what is missing or too old before it builds anything. Both build the release profile (the desktop client uses thin LTO by default); pass `--debug` to either mode to build the debug profile instead, or `--fast` to build `awui-rune` with the fast release-codegen profile (no cross-crate LTO, more codegen units, incremental). By hand:
 
 ```bash
 git clone https://github.com/drishal/awui.git
 cd awui
 npm ci
-npm run build:binary       # native awui-serve + awui-tui package under dist/packages
-tar xzf dist/packages/awui-serve-*.tar.gz -C /tmp/awui
-/tmp/awui/awui-serve       # web UI + API on http://127.0.0.1:4783
-/tmp/awui/awui-serve tui   # the native terminal client
+npm run build:binary       # builds target/release/awui-serve, and packages it under dist/packages
+./target/release/awui-serve       # web UI + API on http://127.0.0.1:4783
+./target/release/awui-serve tui   # the native terminal client
 ./target/release/awui-serve install tui      # puts `atui` on PATH
 ./target/release/awui-serve install service  # systemd user unit (Linux)
 ./target/release/awui-serve doctor
@@ -24,7 +25,48 @@ tar xzf dist/packages/awui-serve-*.tar.gz -C /tmp/awui
 
 ## From source
 
-Requirements: Node ≥ 22.19 (24 LTS recommended), npm, a Rust toolchain (inside `devenv shell` on NixOS), and `pi`, `omp`, `hermes`, `claude`, `codex`, `opencode`, `grok`, and/or `dsh` installed and logged in. A missing harness shows as unavailable instead of crashing the app. The native build is the flow above; the reference web server is `npm run dev`, or `npm run build` then `npm start`. From a checkout the Tern client runs under Bun 1.3.14+ as `npm run tern`; its dependencies (`@stencil-hq/tern`, `solid-js`, `zod`) are the root lock's pinned versions, resolved from the root `node_modules` (the vendored package is not a separate install). The compiled native server carries `awui-tui`; the Rune desktop client (`crates/awui-rune`) is a separate package and `awui desktop` launches it.
+awui builds with a distribution's ordinary tools; Nix and devenv are a convenience, not a requirement.
+
+| Needed | Version | For |
+|---|---|---|
+| git, curl, a C compiler | any | the build |
+| Node and npm | 22.19 or later (24 LTS recommended) | the web page and the build scripts |
+| Rust | 1.96 or later (Rust 1.96 is the oldest that builds every dependency) | the server and the native clients |
+| Zig | 0.17 (no other series) | the terminal engine inside the native clients |
+| pkg-config and ALSA's development files | any | only the desktop client (`awui-rune`), for dictation |
+
+**Arch** has all of it in its own repositories:
+
+```bash
+sudo pacman -S --needed git curl base-devel nodejs npm rust zig
+sudo pacman -S --needed alsa-lib          # only for the desktop client
+```
+
+**Debian 13 and Ubuntu 24.04** have an older Node and Rust and no Zig, so those come from their makers:
+
+```bash
+sudo apt install git curl xz-utils build-essential rustup
+sudo apt install pkg-config libasound2-dev          # only for the desktop client
+rustup default stable
+
+# Node 24 and Zig 0.17.1 for x86_64, unpacked under /opt and linked onto the PATH.
+node=$(curl -fsSL https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt | grep -o 'node-v24[^ ]*linux-x64.tar.xz')
+curl -fsSL "https://nodejs.org/dist/latest-v24.x/$node" | sudo tar xJ -C /opt
+curl -fsSL https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz | sudo tar xJ -C /opt
+sudo ln -s /opt/zig-x86_64-linux-0.17.1/zig /opt/"${node%.tar.xz}"/bin/{node,npm,npx} /usr/local/bin/
+```
+
+An older release without a `rustup` package takes Rust from [rustup.rs](https://rustup.rs) instead. Then, on either:
+
+```bash
+git clone https://github.com/drishal/awui.git
+cd awui
+./setup.sh            # add --rune for the desktop client
+```
+
+A package built this way (`npm run build:binary`) runs on that machine and on newer ones. `npm run build:release` builds the one that runs from glibc 2.28 on; it also needs [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild), and refuses to package a binary that still points into `/nix/store` or asks for a newer glibc. `scripts/check-linux.sh` proves both in clean containers (see [Testing](testing.md#linux-distributions)).
+
+The agents (`pi`, `omp`, `hermes`, `claude`, `codex`, `opencode`, `grok`, `dsh`) are installed and logged in separately. A missing one shows as unavailable instead of crashing the app. The reference web server is `npm run dev`, or `npm run build` then `npm start`. From a checkout the Tern client runs under Bun 1.3.14+ as `npm run tern`; its dependencies (`@stencil-hq/tern`, `solid-js`, `zod`) are the root lock's pinned versions, resolved from the root `node_modules` (the vendored package is not a separate install). The compiled native server carries `awui-tui`; the Rune desktop client (`crates/awui-rune`) is a separate package and `awui desktop` launches it.
 
 ### Windows
 
@@ -80,12 +122,14 @@ then restart. Other devices get a sign-in form; this machine still opens directl
 | `npm run test:e2e:fast` | The same suite in parallel shards (one per four cores, `AWUI_E2E_SHARDS` to choose) with distinct ports, state folders and output dirs (about 6 min on a 36-thread box) |
 | `npm run smoke` | Opt-in checks against the real installed Pi, omp, Hermes, Claude Code, Grok Build, and DeepSeek Harness (see [Testing](testing.md)) |
 | `npm run build` / `npm start` | Build and run the reference Node web UI + API from source |
-| `npm run build:binary` | Build and package the native `awui-serve` and `awui-tui` under `dist/packages` (run inside devenv shell) |
+| `npm run build:binary` | Build and package the native `awui-serve` and `awui-tui` under `dist/packages`, with the tools listed under [From source](#from-source) |
+| `npm run build:release` | The same for a release: a Linux package that runs on glibc 2.28 and later (needs cargo-zigbuild) |
+| `scripts/check-linux.sh` | Builds from source on plain Arch or Debian, or starts a package on six distributions, in containers |
 | `npm run tern` | The Tern client from a checkout, under Bun with `--conditions=browser` |
 
 ## Desktop client (optional)
 
-The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune` (its own cargo workspace). It loads the page the server serves, so there is no second UI, and it is a client like the browser. The native `awui-serve`'s `awui desktop` launches it when `awui-rune` sits beside the server, is on `PATH`, or is named by `AWUI_RUNE_BIN`.
+The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune` (its own cargo workspace). It is a client of the same server as the browser, drawn natively. The native `awui-serve`'s `awui desktop` launches it when `awui-rune` sits beside the server, is on `PATH`, or is named by `AWUI_RUNE_BIN`.
 
 ```bash
 awui desktop          # from the native package: launches awui-rune
@@ -96,7 +140,7 @@ There is no Electron shell, no `apps/desktop`, and no `awui install desktop`; th
 
 ## Developer environment
 
-`devenv` gives the pinned toolchain (Node 22, Rust, Bun for the Tern client, the e2e browsers): `devenv shell` enters it, `devenv up` runs `npm run dev` as a process. `npm run build:binary` builds and packages the native server and terminal client; run it inside the shell so cargo and the system libraries match. Without `devenv`, install Node 22.19+, a Rust toolchain, and Bun 1.3.14+ (the Tern client needs Bun; the native `awui-tui` does not). The doctor check flags a missing harness, not a missing Bun.
+`devenv` gives the pinned toolchain (Node 22, Rust, Bun for the Tern client, the e2e browsers): `devenv shell` enters it, `devenv up` runs `npm run dev` as a process. `npm run build:binary` builds and packages the native server and terminal client; a package built inside the shell is linked against Nix's own libraries, so its file name ends in `-nix-only` and it starts only on this machine; `npm run build:release` makes one for every Linux. Without `devenv`, install what [From source](#from-source) lists, plus Bun 1.3.14+ for the Tern client from a checkout (the native `awui-tui` does not need it). The doctor check flags a missing harness, not a missing Bun.
 
 ## Autostart (systemd user service)
 
