@@ -188,6 +188,8 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
       // travelling under the pointer moves the item they are reaching for.
       if (!steady || !from || el.closest(".session-item")?.classList.contains("is-menu-open")) continue;
       if (Math.abs(from.top - box.top) < 1 && Math.abs(from.left - box.left) < 1) continue;
+      // Nobody sees a row travel from below the list's edge to below it, and each glide costs a style pass at both ends.
+      if (![from, box].some((b) => b.top < frame.bottom && b.top + b.height > frame.top)) continue;
       // `is-gliding` (unified-navigation.css) holds the row at full strength where it was: drawn again under a
       // new head, its entry fade and lift would hide the first frames of the move it is in the middle of.
       el.classList.add("is-gliding");

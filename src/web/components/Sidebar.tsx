@@ -1161,11 +1161,11 @@ function ActiveWash() {
       last = now;
       following.current = requestAnimationFrame(step);
     };
-    // Renders and resize/attribute observers wake this loop only when there is a moving body to follow.
+    // Renders and resize/attribute observers wake this loop, which sleeps again unless a body is moving. The look
+    // waits for the frame: `getAnimations` forces a style pass, and three hundred rows ending their glides in one
+    // frame each woke it, which froze a long list for twenty seconds.
     wake.current = () => {
-      if (following.current !== null) return;
-      const folding = Array.from((el.closest<HTMLElement>(".session-list") ?? list).querySelectorAll(".collapse")).some((body) => body.getAnimations().some((a) => a.playState === "running" || a.pending));
-      if (folding || el.getAnimations().some((a) => a.id === "morph:session-active" && (a.playState === "running" || a.pending))) following.current = requestAnimationFrame(step);
+      if (following.current === null) following.current = requestAnimationFrame(step);
     };
     wake.current();
   });

@@ -401,3 +401,35 @@ test.describe("the unified inbox on a phone", () => {
     await expect(page.getByRole("button", { name: "Open menu", exact: true })).toBeFocused();
   });
 });
+test("a row that changes section in a long inbox moves only the rows on screen", async ({ page }) => {
+  // Every glide costs a style pass as it starts and as it ends: three hundred of them, most below the fold, froze the page.
+  let pinned = false;
+  await page.route(/\/api\/sessions(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const overview = (await response.json()) as { sessions: Array<Record<string, unknown>> };
+    const real = overview.sessions.find((s) => s.title === "the long inbox");
+    const copies = real ? Array.from({ length: 120 }, (_, i) => ({ ...real, id: `copy-${i}`, title: `copy ${i}`, liveChatId: undefined, inbox: true, pinned: pinned && i === 119 })) : [];
+    await route.fulfill({ response, json: { ...overview, sessions: [...overview.sessions, ...copies] } });
+  });
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "the long inbox");
+  await unified(page);
+  await expect(inbox(page).locator(".session", { hasText: "copy 118" })).toHaveCount(1);
+  await quiet(page);
+  await page.evaluate(() => {
+    const w = window as unknown as { __glides: number };
+    w.__glides = 0;
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (frames, options) {
+      if (typeof options === "object" && options.id === "morph:inbox-row") w.__glides += 1;
+      return animate.call(this, frames, options);
+    };
+  });
+  pinned = true;
+  await sendAndWait(page, "again");
+  await expect(inbox(page).getByRole("img", { name: "Pinned" }).first()).toBeVisible();
+  const glides = await page.evaluate(() => (window as unknown as { __glides: number }).__glides);
+  expect(glides).toBeGreaterThan(0);
+  expect(glides).toBeLessThan(60);
+});
