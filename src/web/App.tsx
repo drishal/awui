@@ -212,7 +212,7 @@ export function App() {
   // the next line); this closure only runs on an event, long after this render
   // finished, so the forward reference is safe.
   const { chat, setChat, conn } = useChatStream({ onSignedOut: () => setSignedOut(true) });
-  const { boot, setBoot, bootError, signedOut, setSignedOut } = useBootstrap({
+  const { boot, setBoot, bootError, signedOut, setSignedOut, linkRead } = useBootstrap({
     onTheme: initTheme,
     setHarnessId,
     setWorkspace,
@@ -1908,6 +1908,8 @@ export function App() {
     }
     const hashChat = chatIdFromHash();
     if (hashChat) {
+      // Followed while the page is still starting: the start opens it, and opening it here too would show it in both panes.
+      if (!linkRead.current) return;
       const at = tabsRef.current.tabs.findIndex((t) => t.chatId === hashChat || t.sessionId === hashChat);
       if (at >= 0) {
         activateTab(at);

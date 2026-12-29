@@ -1,7 +1,7 @@
 // Session bootstrap: the bootstrap payload, the signed-out flag behind the
 // login form, and the one-time side effects that ride along with the fetch
 // (theme, default harness, last project, chat named in the URL hash).
-import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { Bootstrap, ThemeChoice, ThemeInfo, WorkspaceInfo } from "../shared/protocol.js";
 import { api, ApiError, errorText, onUnauthorized } from "./api.js";
 import type { ChatState } from "./chat-state.js";
@@ -24,6 +24,8 @@ export function useBootstrap(targets: BootstrapTargets) {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
   const [signedOut, setSignedOut] = useState(false);
+  /** Whether the start has read the URL's chat: until then a link that arrives is the start's to open, not the history handler's too. */
+  const linkRead = useRef(false);
 
   useEffect(() => onUnauthorized(() => setSignedOut(true)), []);
 
@@ -56,6 +58,7 @@ export function useBootstrap(targets: BootstrapTargets) {
             setRecent(forgetWorkspace(last));
           }
         }
+        linkRead.current = true;
         const fromHash = chatIdFromHash();
         if (fromHash) {
           try {
@@ -85,5 +88,5 @@ export function useBootstrap(targets: BootstrapTargets) {
     };
   }, []);
 
-  return { boot, setBoot, bootError, signedOut, setSignedOut };
+  return { boot, setBoot, bootError, signedOut, setSignedOut, linkRead };
 }
