@@ -4845,6 +4845,17 @@ pub(crate) async fn answer_request(
             }
         }
     }
+    if request_id.starts_with(crate::role_proposals::PREFIX) {
+        if let Some(service)=state.orchestration() {
+            let file=awui_core::settings_edit::config_file(state.config().config_dir.as_deref());
+            if service.answer_role(&chat,&request_id,&answer,file.as_deref()).await {
+                return match chat.answer_local(&request_id,answer.clone(),denial_reason.as_deref()) {
+                    Ok(result)=>{let replay=chat.with_items(|items|items.iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==request_id).and_then(|item|item["outcome"].as_str().map(str::to_string))).unwrap_or(result);Json(json!({"outcome":replay})).into_response()},
+                    Err((status,code,message))=>error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT),code,message,None),
+                };
+            }
+        }
+    }
     if request_id.starts_with("rtn-") {
         if let Some(service)=state.orchestration() {
             let handled=service.answer_proposal(chat.clone(),&request_id,&answer).await;

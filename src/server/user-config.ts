@@ -374,7 +374,7 @@ const schema = z
           access: z.enum(["read-only", "write"]).optional(),
           isolation: z.enum(["none", "worktree"]).optional(),
           harness: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).nullable().optional(),
-          model: z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a provider/model id").nullable().optional(),
+          model: z.string().trim().min(1).max(512).regex(/^\S+$/, "must be a model key without spaces").nullable().optional(),
           thinkingLevel: z.string().trim().min(1).max(64).nullable().optional(),
           fallbackHarness: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).nullable().optional(),
           maxPerTask: z.number().int().min(1).max(64).optional(),

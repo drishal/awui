@@ -74,8 +74,9 @@ pub fn validate_role(role: &DelegationRole, outer: &OrchestrationLimits) -> Resu
     if role.route.trim().is_empty() { return Err(RoleError::new(id, "route must not be empty")); }
     if role.route.chars().count() > 2_000 { return Err(RoleError::new(id, "route must be at most 2000 characters")); }
     if role.prompt.chars().count() > 16_000 { return Err(RoleError::new(id, "prompt must be at most 16000 characters")); }
-    if role.model.as_ref().is_some_and(|model| model.trim().is_empty() || model.chars().count() > 512 || !model.contains('/')) {
-        return Err(RoleError::new(id, "model must be a nonempty provider/model id"));
+    // A key as the harness's own catalogue spells it: Pi's `provider/model`, Codex's bare `gpt-6-luna`. Launch checks the catalogue.
+    if role.model.as_ref().is_some_and(|model| model.trim().is_empty() || model.chars().count() > 512 || model.chars().any(char::is_whitespace)) {
+        return Err(RoleError::new(id, "model must be a nonempty model key without spaces"));
     }
     if role.thinking_level.as_ref().is_some_and(|level| level.trim().is_empty() || level.chars().count() > 64) {
         return Err(RoleError::new(id, "thinkingLevel must be 1-64 characters"));
@@ -200,13 +201,13 @@ fn resolve_or_direct(
 ) -> Result<LaunchSpec, RoleError> {
     if request.brief.trim().is_empty() { return Err(RoleError::new(request.role.as_ref().map_or("direct", RoleId::as_str), "brief must not be empty")); }
     // Without named roles in the config, `role` is what the tool says it is: a label for the task list ("review").
-    let role = request.role.as_ref().filter(|_| !roles.is_empty()).map(|id| {
+    // Beside an explicit harness or model an unknown name stays that label too (the council's `review`); alone it is a typo.
+    let named = request.harness.is_some() || request.model.is_some() || request.thinking_level.is_some();
+    let role = request.role.as_ref().filter(|id| !roles.is_empty() && (!named || roles.iter().any(|role| role.id == **id))).map(|id| {
         roles.iter().find(|role| role.id == *id).ok_or_else(|| RoleError::new(id.as_str(), format!("unknown role. Valid role ids: {}", roles.iter().map(|role| role.id.to_string()).collect::<Vec<_>>().join(", "))))
     }).transpose()?;
+    // Roles sit beside direct harness/model choices: saving an explorer must not stop "ask Codex Astra" from working.
     let selected = role.is_some();
-    if !selected && !roles.is_empty() {
-        return Err(RoleError::new("direct", "no role was selected. Valid role ids: ".to_string() + &roles.iter().map(|role| role.id.to_string()).collect::<Vec<_>>().join(", ")));
-    }
     if selected && (request.harness.is_some() || request.model.is_some() || request.thinking_level.is_some() || request.access.is_some() || request.isolation.is_some()) {
         return Err(RoleError::new(role_label(role), "a role cannot be combined with harness, model, thinkingLevel, access, or isolation overrides"));
     }
@@ -389,8 +390,25 @@ mod tests {
         assert_eq!((spec.brief.as_str(), spec.access, spec.model.as_deref()), ("Review only.", Access::Write, Some("acme/good")));
         let roles = [DelegationRole { model: Some("acme/good".into()), ..fixture() }];
         let registry = RoleRegistry::new(&roles, &outer).expect("one role");
-        let error = registry.resolve(labelled(), &catalogue(), &caller(), |_| true).expect_err("a name nobody configured");
+        let spec = registry.resolve(labelled(), &catalogue(), &caller(), |_| true).expect("a label beside a harness stays a label");
+        assert_eq!(spec.harness.as_str(), "pi");
+        let typo = LaunchRequest { harness: None, ..labelled() };
+        let error = registry.resolve(typo, &catalogue(), &caller(), |_| true).expect_err("a name nobody configured, alone");
         assert!(error.to_string().contains("Valid role ids: explorer"), "{error}");
+    }
+
+    #[test]
+    fn saved_roles_leave_direct_delegation_working() {
+        let outer = OrchestrationLimits::default();
+        let roles = [DelegationRole { model: Some("acme/good".into()), ..fixture() }];
+        let registry = RoleRegistry::new(&roles, &outer).expect("one role");
+        let direct = LaunchRequest { role: None, brief: "Ask Codex.".into(), harness: Some(HarnessId::parse("codex").expect("codex")), model: Some("gpt-6-luna".into()), thinking_level: None, access: None, isolation: None, primary_harness_available: true, fallback_harness_available: true };
+        let models = vec![ModelEntry { harness: HarnessId::parse("codex").expect("codex"), id: "gpt-6-luna".into() }];
+        let spec = registry.resolve(direct, &models, &caller(), |_| true).expect("direct beside a role");
+        assert_eq!((spec.harness.as_str(), spec.model.as_deref()), ("codex", Some("gpt-6-luna")));
+        // A Codex key has no provider slash; a role may still name it.
+        validate_role(&DelegationRole { harness: Some(HarnessId::parse("codex").expect("codex")), model: Some("gpt-6.3-astra".into()), ..fixture() }, &outer).expect("bare model key");
+        assert!(validate_role(&DelegationRole { model: Some("two words".into()), ..fixture() }, &outer).is_err());
     }
 
     fn request_none_override_is_left_out_of_execution() {

@@ -564,6 +564,29 @@ const DEFINED_TOOLS: OrchTool[] = [
     ),
   },
   {
+    name: "role_propose",
+    description:
+      "Ask the person to save, change or remove a delegation role: a saved specialist such as an explorer on Pi or an oracle on Codex, which delegate_task then runs by role alone. " +
+      "They answer one card — Save or Decline — and nothing changes before they do; a saved role is in Settings → Agents and in list_profiles at once. " +
+      "save creates the role, or changes only the fields you pass on an existing one; harness and model are the keys list_profiles names, and left out the role runs on the delegating chat's own harness. " +
+      "starters adds explorer, oracle, designer and fixer where those ids are free. Only a chat the person started may ask; a delegated child may not.",
+    parameters: object(
+      {
+        action: { type: "string", enum: ["save", "remove", "starters"], description: "save (default), remove, or starters." },
+        id: stringProperty("The role's id: lowercase letters, digits and dashes, starting with a letter (not needed for starters).", 64),
+        route: stringProperty("When to use it: the sentence a delegating agent reads first (required for a new role).", 2_000),
+        prompt: stringProperty("Standing instructions the child gets before each brief.", 16_000),
+        harness: stringProperty("The harness id it runs on, as list_profiles names it."),
+        model: stringProperty("The model key on that harness, as list_profiles names it."),
+        thinkingLevel: stringProperty("That harness's own thinking level id."),
+        access: { type: "string", enum: ["read-only", "write"], description: "read-only (the default for a new role) or write." },
+        isolation: { type: "string", enum: ["none", "worktree"], description: "worktree gives a writing role its own checkout." },
+        waitMs: { type: "integer", minimum: 0, maximum: MAX_WAIT_MS, description: `How long to wait for the person's answer, in ms (default ${DEFAULT_WAIT_MS}, at most ${MAX_WAIT_MS}).` },
+      },
+      [],
+    ),
+  },
+  {
     // pi-book's own tool, so a model that knows it from Pi's terminal finds the same one in every harness here.
     name: "memory",
     description:
@@ -658,7 +681,7 @@ export const ORCH_TOOL_GROUPS: readonly OrchToolGroupInfo[] = [
   { id: "status", tools: ["list_profiles", "set_status", "schedule_heartbeat"], readOnlyPermission: true, dispatcher: ["list_profiles", "set_status"] },
   { id: "pr-read", tools: ["pr_read", "ci_logs", "pr_watch", "pr_unwatch"], readOnlyPermission: true, dispatcher: ["pr_read", "ci_logs", "pr_watch", "pr_unwatch"] },
   { id: "outward-write", tools: ["pr_create", "ci_rerun"], readOnlyPermission: true, outwardWrites: ["pr_create", "ci_rerun"] },
-  { id: "proposals", tools: ["request_decision", "memory_propose", "routine_propose"], readOnlyPermission: true, dispatcher: ["request_decision", "memory_propose", "routine_propose"] },
+  { id: "proposals", tools: ["request_decision", "memory_propose", "routine_propose", "role_propose"], readOnlyPermission: true, dispatcher: ["request_decision", "memory_propose", "routine_propose"] },
   // Reads for every caller that has these tools; what changes the book is refused to a read-only one by its action.
   { id: "memory", tools: ["memory"], readOnlyPermission: true, dispatcher: ["memory"] },
   // Web reads through pi-web-access; listed only while memory.web is on and the harness has the package.
@@ -735,7 +758,7 @@ Delegating
 - After delegating, thread_wait blocks until the child finishes or asks a question. Never poll in a loop. task_status shows where your tasks stand, thread_read what a child said, thread_send continues it, task_cancel stops a run you no longer need.
 - plan_workers drafts a lead/worker plan for a person to confirm before any worker starts. resident_agent keeps one named chat to come back to.
 - ${DELEGATION_RULE}
-- pr_read, ci_logs and pr_watch only read or follow. pr_create, ci_rerun and routine_propose raise a card and act only if the person approves it. No tool merges; that stays theirs.
+- pr_read, ci_logs and pr_watch only read or follow. pr_create, ci_rerun, routine_propose and role_propose raise a card and act only if the person approves it. No tool merges; that stays theirs.
 - As a delegated child, do the work yourself; start no further delegates unless your task says to.
 
 Talking to the person

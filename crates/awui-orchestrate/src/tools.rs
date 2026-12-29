@@ -99,7 +99,7 @@ pub const ORCH_TOOL_GROUPS: &[OrchToolGroupInfo] = &[
     OrchToolGroupInfo { id: OrchToolGroup::Status, tools: &["list_profiles", "set_status", "schedule_heartbeat"], dispatcher: &["list_profiles", "set_status"], outward_writes: &[] },
     OrchToolGroupInfo { id: OrchToolGroup::PrRead, tools: &["pr_read", "ci_logs", "pr_watch", "pr_unwatch"], dispatcher: &["pr_read", "ci_logs", "pr_watch", "pr_unwatch"], outward_writes: &[] },
     OrchToolGroupInfo { id: OrchToolGroup::OutwardWrite, tools: &["pr_create", "ci_rerun"], dispatcher: &[], outward_writes: &["pr_create", "ci_rerun"] },
-    OrchToolGroupInfo { id: OrchToolGroup::Proposals, tools: &["request_decision", "memory_propose", "routine_propose"], dispatcher: &["request_decision", "memory_propose", "routine_propose"], outward_writes: &[] },
+    OrchToolGroupInfo { id: OrchToolGroup::Proposals, tools: &["request_decision", "memory_propose", "routine_propose", "role_propose"], dispatcher: &["request_decision", "memory_propose", "routine_propose"], outward_writes: &[] },
     // Reads for every caller that has these tools; what changes the book is refused to a read-only one by its action.
     OrchToolGroupInfo { id: OrchToolGroup::Memory, tools: &["memory"], dispatcher: &["memory"], outward_writes: &[] },
     // Web reads through pi-web-access; listed only while memory.web is on and the harness has the package.
@@ -433,9 +433,10 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
             } else {
                 let role = args.role.clone().map(|role| RoleId::parse(role).map_err(|error| OrchestrationError::new("invalid_request", error.to_string()))).transpose()?;
                 let ask = Ask { harness: args.harness.as_deref(), profile: args.profile.as_deref(), model: args.model.as_deref(), thinking_level: args.thinking_level.as_deref(), permission_mode: args.permission_mode.as_deref() };
-                // With named roles in the config the role says who does the work; anything named beside it is refused below.
+                // A saved role says who does the work; anything named beside it is refused below. Without one this is a direct choice.
                 let named = [ask.harness, ask.profile, ask.model, ask.thinking_level, ask.permission_mode].iter().any(Option::is_some);
-                let choice = (context.roles.is_empty() || named).then(|| context.targets.choose(&context.caller.harness_id, ask)).transpose()?;
+                let saved_role = role.as_ref().is_some_and(|id| context.roles.iter().any(|role| role.id == *id));
+                let choice = (!saved_role || named).then(|| context.targets.choose(&context.caller.harness_id, ask)).transpose()?;
                 let mut launch = LaunchRequest { role, brief: args.brief.clone(), harness: None, model: None, thinking_level: None, access: args.access, isolation: args.isolation, primary_harness_available: context.primary_harness_available, fallback_harness_available: context.fallback_harness_available };
                 if let Some(choice) = &choice { (launch.harness, launch.model, launch.thinking_level) = (Some(choice.harness.clone()), choice.model.clone(), choice.thinking_level.clone()); }
                 if let Some(role) = context.roles.iter().find(|role| Some(&role.id) == launch.role.as_ref()) && !context.targets.harnesses.is_empty() {
@@ -527,17 +528,18 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
             if args.offset != 0 { return Err(OrchestrationError::new("invalid_request","Pass harness with offset")); }
             let remaining_depth = context.limits.max_depth.saturating_sub(context.caller.depth);
             let remaining_tasks = context.limits.max_live_tasks.saturating_sub(engine.status(&context.caller).iter().filter(|task| task.state.is_live()).count() as u32);
-            let mut lines = context.roles.iter().map(|role| format!("- role:{} · {}", role.id, role.route)).collect::<Vec<_>>();
+            let mut lines = context.roles.iter().map(role_line).collect::<Vec<_>>();
             if context.targets.harnesses.is_empty() { lines.push(format!("- harness:{} · its own default model", context.caller_launch.harness)); }
             lines.extend(context.targets.lines());
             let mut text = format!("{} to delegate to.\n{}{}", lines.len() + context.computers.len().min(32), lines.join("\n"), computer_profiles(context));
             if context.targets.name_projects && !context.targets.projects.is_empty() {
                 text.push_str(&format!("\nProjects you may pass as workspaceId:\n{}", context.targets.projects.iter().map(|project| format!("- {} · {}", project.id, project.name)).collect::<Vec<_>>().join("\n")));
             }
-            text.push_str(if context.roles.is_empty() { "\nPass harness and model as named here, or a profile's id as profile. For more models, call list_profiles with harness and offset 64. An exact model key works even when omitted here." } else { "\nThis awui delegates by role: pass role, and leave harness and model to it." });
+            if !context.roles.is_empty() { text.push_str("\nA role line is a saved specialist: pass role alone and it brings its own harness, model and access."); }
+            text.push_str("\nOtherwise pass harness and model as named here, or a profile's id as profile. For more models, call list_profiles with harness and offset 64. An exact model key works even when omitted here.");
             text.push_str(&format!("\n{}", budget_line(remaining_depth, remaining_tasks)));
             let mut data = context.targets.data();
-            data["roles"] = serde_json::json!(context.roles.iter().map(|role| serde_json::json!({ "id": role.id, "route": role.route })).collect::<Vec<_>>());
+            data["roles"] = serde_json::json!(context.roles.iter().map(|role| serde_json::json!({ "id": role.id, "route": role.route, "harness": role.harness, "model": role.model, "access": role.access, "isolation": role.isolation })).collect::<Vec<_>>());
             data["workspaceId"] = serde_json::json!(args.workspace_id);
             data["remainingDepth"] = serde_json::json!(remaining_depth);
             data["remainingTasks"] = serde_json::json!(remaining_tasks);
@@ -770,6 +772,17 @@ pub async fn answer_mcp<F, Fut>(message: Value, deps: &McpDeps<F>) -> McpAnswer 
     }
 }
 
+/// One saved specialist for list_profiles: who runs it and with what access, so a parent can choose without a second call.
+fn role_line(role: &DelegationRole) -> String {
+    let target = match (&role.harness, &role.model) {
+        (Some(harness), Some(model)) => format!("{harness} {model}"),
+        (Some(harness), None) => format!("{harness} default model"),
+        (None, _) => "your own harness".into(),
+    };
+    let access = if role.access == crate::Access::ReadOnly { "read-only" } else if role.isolation == Isolation::Worktree { "writes in its own worktree" } else { "writes" };
+    format!("- role:{} · {target} · {access} · {}", role.id, role.route)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,7 +797,7 @@ mod tests {
         let golden_registrations = expected["tools"].as_array().unwrap().iter().map(|tool| serde_json::json!({"name": tool["name"], "description": tool["description"], "parameters": tool["parameters"], "exposure": "direct"})).collect::<Vec<_>>();
         assert_eq!(serde_json::to_value(golden_registrations).unwrap(), serde_json::to_value(orch_tools().iter().map(OrchTool::registration).collect::<Vec<_>>()).unwrap());
         let tools = orch_tools();
-        assert_eq!(tools.len(), 26);
+        assert_eq!(tools.len(), 27);
         assert!(tools.iter().all(|tool| tool.exposure == EXPOSURE_DIRECT));
         for tool in tools.iter().skip(3) { assert_eq!(tool.exposure, "direct"); assert!(tool.description.starts_with("awui: ")); }
         assert!(tools[0].description.starts_with(&format!("awui: {}", AWUI_FIRST_RULE)));
@@ -867,7 +880,7 @@ mod tests {
             let body = answer.body.unwrap();
             assert_eq!(answer.status, 200);
             let listed = body["result"]["tools"].as_array().unwrap();
-            assert_eq!(listed.len(), 26);
+            assert_eq!(listed.len(), 27);
             assert!(listed[0].get("inputSchema").is_some());
             assert!(listed[0].get("parameters").is_none());
             assert_eq!(answer_mcp(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}), &deps).await.status, 202);

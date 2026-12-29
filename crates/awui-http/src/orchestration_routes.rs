@@ -34,7 +34,7 @@ fn caller(state:&AppState,req:&Request)->Result<std::sync::Arc<awui_harness::cha
 fn failure(error:OrchestrationError)->Response {
     let status=match error.code.as_str() {
         "bad_orch_token"|"orch_token_expired"=>StatusCode::UNAUTHORIZED,
-        "caller_read_only"|"mode_escalation_denied"|"not_your_task"|"not_your_bot"|"not_minebot"|"not_a_bot"=>StatusCode::FORBIDDEN,
+        "caller_read_only"|"mode_escalation_denied"|"not_your_task"|"not_your_bot"|"not_minebot"|"not_a_bot"|"not_top_level"=>StatusCode::FORBIDDEN,
         "secret_refused"|"memory_full"=>StatusCode::UNPROCESSABLE_ENTITY,
         "too_many_proposals"|"memory_limit"=>StatusCode::TOO_MANY_REQUESTS,
         "unknown_task"|"unknown_tool"|"chat_not_found"|"no_integration"|"no_pr"|"no_watch"|"no_bot"|"not_handed_off"|"no_such_turn"=>StatusCode::NOT_FOUND,

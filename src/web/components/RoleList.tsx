@@ -7,7 +7,8 @@ import type { DelegationRoleSettings, HarnessStatus, ModelInfo } from "../../sha
 import { asHarnessId } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { IconSettings, IconX } from "../icons.js";
-import { addRoleModel, newRoleDraft, removeRoleModel, roleModelGlob, type RoleDraft } from "../role-draft.js";
+import { addRoleModel, newRoleDraft, removeRoleModel, roleDraftOf, roleModelGlob, type RoleDraft } from "../role-draft.js";
+import { missingStarters } from "../../shared/starter-roles.js";
 import { Collapse } from "./Collapse.js";
 import { HarnessMark } from "./HarnessMark.js";
 import { Select } from "./Select.js";
@@ -42,6 +43,7 @@ export function RoleList({ roles, saved, harnesses, workspaceId, editable, issue
     return [{ id: "", name: "Caller harness", hint: undefined }, ...list.map((h) => ({ id: h.id, name: h.displayName, hint: h.available ? h.version : h.reason }))];
   };
 
+  const starters = missingStarters(roles.map((role) => role.name.trim()));
   const patch = (at: number, change: Partial<RoleDraft>) => onChange(roles.map((role, i) => i === at ? { ...role, ...change } : role));
   const toggle = (at: number) => setOpened((old) => {
     const next = new Set(old);
@@ -108,7 +110,7 @@ export function RoleList({ roles, saved, harnesses, workspaceId, editable, issue
                           </li>
                         </ul>
                       ) : <p className="form-empty">Harness default</p>}
-                      {draft.models.length > 0 && rule?.includes("*") ? <p className="form-error" role="alert">Choose a concrete provider/model, or remove this pattern to use the harness default.</p> : null}
+                      {draft.models.length > 0 && rule?.includes("*") ? <p className="form-error" role="alert">Choose a concrete model, or remove this pattern to use the harness default.</p> : null}
                       <ModelDefaultsPicker harnessId={draft.harness} workspaceId={workspaceId} disabled={!editable || draft.models.length > 0} models={models[draft.harness] ?? []} error={catalogErrors[draft.harness] ?? null} onModels={(list) => setModels((old) => ({ ...old, [draft.harness]: list }))} onError={(error) => setCatalogErrors((old) => ({ ...old, [draft.harness]: error }))} onSelect={(model) => {
                         const next = addRoleModel(draft.models, roleModelGlob(draft.harness, model));
                         if (next.ok) patch(at, { models: next.models });
@@ -139,10 +141,15 @@ export function RoleList({ roles, saved, harnesses, workspaceId, editable, issue
           })}
         </ol>
       ) : <p className="form-empty">No roles yet.</p>}
-      <button type="button" className="btn btn-small settings-add" disabled={!editable} onClick={() => {
-        onChange([...roles, newRoleDraft(harnesses.find((h) => h.available && h.enabled !== false)?.id ?? harnesses[0]?.id ?? "")]);
-        setOpened((old) => new Set(old).add(roles.length));
-      }}>Add a delegation role</button>
+      <div className="role-actions">
+        <button type="button" className="btn btn-small settings-add" disabled={!editable} onClick={() => {
+          onChange([...roles, newRoleDraft(harnesses.find((h) => h.available && h.enabled !== false)?.id ?? harnesses[0]?.id ?? "")]);
+          setOpened((old) => new Set(old).add(roles.length));
+        }}>Add a delegation role</button>
+        <button type="button" className="btn btn-small settings-add" disabled={!editable || starters.length === 0} title="Explorer, oracle and designer read; fixer writes in its own worktree. Each runs on the caller's harness until you pick one." onClick={() => onChange([...roles, ...starters.map((role) => ({ ...roleDraftOf(role), isolation: role.isolation }))])}>
+          {starters.length === 0 ? "Starter roles added" : "Add starter roles"}
+        </button>
+      </div>
       {undo ? <div className="role-undo" role="status"><span>Removed {undo.role.name.trim() || "new role"}.</span><button type="button" className="btn btn-small" onClick={onUndo}>Undo</button></div> : null}
     </div>
   );

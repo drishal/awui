@@ -6,6 +6,13 @@
 
 use serde_json::Value;
 
+/// The four starter specialists Settings and a chat can add (explorer, oracle, designer, fixer). Each leaves
+/// harness and model unset, so it runs on the caller's own until the person picks: no paid model is chosen for them.
+/// The web's `src/shared/starter-roles.ts` is held to this file by a unit test.
+pub fn starter_roles() -> Vec<crate::DelegationRoleSettings> {
+    serde_json::from_str(include_str!("starter_roles.json")).expect("checked-in starter roles")
+}
+
 /// Parse the strict editor schema. The returned values are normalized like Zod's
 /// trim transforms, while explicit null optional targets remain explicit null.
 pub fn delegation_roles_patch(value: &Value) -> Result<Vec<Value>, String> {
@@ -60,8 +67,8 @@ pub fn delegation_role_patch(value: &Value) -> Result<Value, String> {
             let model = optional_text(value, "model")?;
             if model.is_empty() { return Err("Too small: expected string to have >=1 characters".into()); }
             if model.chars().count() > 512 { return Err("Too big: expected string to have <=512 characters".into()); }
-            let valid = model.split_once('/').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty() && !provider.chars().any(char::is_whitespace) && !id.chars().any(char::is_whitespace));
-            if !valid { return Err("must be a provider/model id".into()); }
+            // The harness's own key: Pi's `provider/model`, Codex's bare `gpt-6-luna`.
+            if model.chars().any(char::is_whitespace) { return Err("must be a model key without spaces".into()); }
             out.insert("model".into(), Value::String(model));
         }
     }
@@ -118,6 +125,13 @@ fn valid_slug(value: &str, letter_first: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_starter_roles_pass_the_editor_schema() {
+        let roles = super::starter_roles();
+        assert_eq!(roles.iter().map(|role| role.id.as_str()).collect::<Vec<_>>(), ["explorer", "oracle", "designer", "fixer"]);
+        super::delegation_roles_patch(&serde_json::to_value(&roles).unwrap()).expect("valid starters");
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -126,7 +140,7 @@ mod tests {
         let cases = [
             (json!({"id":"not valid","route":"No."}), "Invalid string: must match pattern /^[a-z][a-z0-9-]{0,63}$/"),
             (json!({"id":"ok","route":"Route","mystery":true}), "Unrecognized key: \"mystery\""),
-            (json!({"id":"ok","route":"Route","model":"not model"}), "must be a provider/model id"),
+            (json!({"id":"ok","route":"Route","model":"not model"}), "must be a model key without spaces"),
             (json!({"id":"ok","route":"Route","maxPerTask":0}), "Too small: expected number to be >=1"),
             (json!({"id":"ok","route":"Route","maxPerSession":501}), "Too big: expected number to be <=500"),
             (json!({"id":"ok"}), "Invalid input: expected string, received undefined"),

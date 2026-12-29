@@ -1,5 +1,5 @@
 // Settings → Agents' delegation roles, the pure side: execution calls a role's description `route` and holds one
-// concrete provider/model id; this form edits those as words and removable model chips. The chips share the outer
+// concrete model key (Pi's `provider/model`, Codex's bare `gpt-6-luna`); this form edits those as words and removable model chips. The chips share the outer
 // allow/deny glob model, but a wildcard is not silently stored as a concrete target. Advanced saved fields are preserved.
 import type { DelegationRolePatch, DelegationRoleSettings } from "../shared/protocol.js";
 import type { ModelPolicy } from "../shared/model-policy.js";
@@ -14,6 +14,8 @@ export interface RoleDraft {
   models: string[];
   thinkingLevel: string;
   readOnly: boolean;
+  /** Only a starter sets it (the fixer's worktree); otherwise the saved role's own stays. This form does not edit it. */
+  isolation?: "none" | "worktree";
 }
 
 export interface RoleRule {
@@ -107,7 +109,7 @@ export function roleIssue(draft: RoleDraft, all: RoleDraft[] = [draft], context:
   if (draft.models.some((rule) => !/^\S+\/\S+$/.test(rule.trim()) || rule.trim().length > 512)) return "Every model pattern must be a harness/model glob of at most 512 characters.";
   if (!harness && draft.models.length > 0) return "Choose a harness before adding model patterns.";
   if (draft.models.some((rule) => rule.slice(0, rule.indexOf("/")) !== harness)) return "A role's model pattern must select its own harness.";
-  if (!concreteRoleModel(draft) && draft.models.length > 0) return "Choose a concrete provider/model, or remove the pattern to use the harness default.";
+  if (!concreteRoleModel(draft) && draft.models.length > 0) return "Choose a concrete model, or remove the pattern to use the harness default.";
   if (draft.thinkingLevel.trim().length > 64) return "A thinking level must be 1–64 characters.";
   if (context.policy && harness && !modelAllowed(context.policy, harness, concreteRoleModel(draft))) return "This role's model is outside the allowed delegation models.";
   if (context.policy && harness && context.policy.allowedModels && context.policy.allowedModels.length > 0 && draft.models.length === 0 && !(context.policy.allowedModels ?? []).some((rule) => modelRuleMatches(rule, harness, null))) return "The overall model rules need a delegation default for this harness.";
@@ -151,7 +153,7 @@ export function rolePatchOf(draft: RoleDraft, saved?: DelegationRoleSettings): D
     route: draft.description.trim(),
     prompt: draft.prompt.trim(),
     access: draft.readOnly ? "read-only" : "write",
-    isolation: saved?.isolation ?? "none",
+    isolation: draft.isolation ?? saved?.isolation ?? "none",
     harness: draft.harness.trim() || null,
     model: concreteRoleModel(draft),
     thinkingLevel: draft.thinkingLevel.trim() || null,

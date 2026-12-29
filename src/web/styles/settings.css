@@ -1082,6 +1082,13 @@
   contain: inline-size;
 }
 
+/* Add a role and Add starter roles side by side, wrapping on a phone. */
+.role-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .role-row {
   padding: 6px 12px;
   animation: settle-in var(--dur-enter) var(--ease-out);

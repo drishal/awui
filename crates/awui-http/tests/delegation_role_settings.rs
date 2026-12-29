@@ -144,7 +144,7 @@ async fn the_editor_schema_refuses_invalid_roles_with_the_typescripts_words_and_
     let cases = [
         (json!({"id":"not valid","route":"No."}), "Invalid string: must match pattern /^[a-z][a-z0-9-]{0,63}$/"),
         (json!({"id":"reviewer","route":"Review changes.","mystery":true}), "Unrecognized key: \"mystery\""),
-        (json!({"id":"reviewer","route":"Review changes.","model":"not model"}), "must be a provider/model id"),
+        (json!({"id":"reviewer","route":"Review changes.","model":"not model"}), "must be a model key without spaces"),
         (json!({"id":"reviewer","route":"Review changes.","maxPerTask":0}), "Too small: expected number to be >=1"),
         (json!({"id":"reviewer","route":"Review changes.","maxPerSession":501}), "Too big: expected number to be <=500"),
     ];

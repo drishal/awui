@@ -320,6 +320,18 @@ fn add(s: &mut State) {
     s.settings.role_open = Some(at);
 }
 
+/// The starters whose ids are free (`starter-roles.ts`'s `missingStarters`): adding twice never duplicates or overwrites.
+fn missing_starters(s: &State) -> Vec<DelegationRoleSettings> {
+    let taken = s.settings.draft.as_ref().map(|d| d.values.orchestration_roles.iter().map(|role| role.id.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    awui_client::starter_roles().into_iter().filter(|role| !taken.contains(&role.id)).collect()
+}
+
+fn add_starters(s: &mut State) {
+    let starters = missing_starters(s);
+    s.settings.roles.extend(starters.iter().map(RoleEdit::of));
+    edit(s, |d| d.values.orchestration_roles.extend(starters));
+}
+
 /// The roles as one block under its row: a card per role, then the add button and the first reason Save must wait.
 pub fn editor(s: &State, editable: bool) -> El {
     let t = &s.theme;
@@ -374,7 +386,13 @@ pub fn editor(s: &State, editable: bool) -> El {
         add_button = add_button.on_press(add);
     }
     let add_button = add_button.build(&s.kit).key("role-add").opacity(if editable { 1.0 } else { 0.5 });
-    let mut block = col().key("roles").w_full().gap(8.0).child(list).child(row().child(add_button));
+    let free = !missing_starters(s).is_empty();
+    let mut starters = Button::new(if free { "Add starter roles" } else { "Starter roles added" }).variant(ButtonVariant::Ghost).control_size(ControlSize::Small);
+    if editable && free {
+        starters = starters.on_press(add_starters);
+    }
+    let starters = starters.build(&s.kit).key("role-starters").opacity(if editable && free { 1.0 } else { 0.5 });
+    let mut block = col().key("roles").w_full().gap(8.0).child(list).child(row().gap(8.0).child(add_button).child(starters));
     if let Some((_, removed, _)) = s.settings.role_removed.clone() {
             let label = format!("Removed {}.", if removed.id.is_empty() { "new role".to_string() } else { removed.id.clone() });
             let undo = Button::new("Undo").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut State| undo_remove(s)).build(&s.kit).key("role-undo");
@@ -398,6 +416,23 @@ mod tests {
         let mut st = SettingsState { draft: Some(sample_draft()), ..SettingsState::default() };
         st.reseed();
         st
+    }
+
+    #[test]
+    fn starter_roles_add_once_and_keep_the_fixers_worktree() {
+        let mut s = crate::State::new();
+        s.settings = loaded();
+        let before = s.settings.draft.as_ref().unwrap().values.orchestration_roles.len();
+        let free = missing_starters(&s).len();
+        assert!((1..4).contains(&free), "the sample's explorer is never overwritten");
+        add_starters(&mut s);
+        let roles = &s.settings.draft.as_ref().unwrap().values.orchestration_roles;
+        assert_eq!(roles.len(), before + free);
+        assert_eq!(s.settings.roles.len(), roles.len());
+        assert!(roles.iter().any(|role| role.id == "fixer" && role.isolation == Some(RoleIsolation::Worktree)));
+        add_starters(&mut s);
+        assert_eq!(s.settings.draft.as_ref().unwrap().values.orchestration_roles.len(), before + free);
+        assert!(issue(&s.settings).is_none(), "{:?}", issue(&s.settings));
     }
 
     #[test]

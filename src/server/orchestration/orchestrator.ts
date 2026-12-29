@@ -353,6 +353,9 @@ export class Orchestrator {
         return this.web(caller, "get_search_content", getSearchContentSchema.parse(args));
       case "routine_propose":
         return this.routinePropose(caller, routineProposeSchema.parse(args));
+      case "role_propose":
+        // Roles are resolved only by the native server; this reference server keeps them as Settings data.
+        throw denial(501, "unsupported", "Delegation roles are saved in Settings → Agents on this server; role_propose needs the native awui-serve");
       case "set_status":
         return setStatus(caller, setStatusSchema.parse(args), this.deps.statuses);
       case "schedule_heartbeat":

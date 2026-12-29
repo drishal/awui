@@ -1,0 +1,235 @@
+//! `role_propose`: a chat's agent asks to save, change or remove a delegation role (or add the starters), the person
+//! answers one card, and only that answer writes config.yml, through the same writer and schema as Settings. The change
+//! is applied to the roles as they are when the person answers, so an edit made in Settings meanwhile is never lost.
+//! Only a chat the person started may ask: a delegated child, a bot's or room's chat, or a hidden one is refused, so a
+//! worker's output cannot install standing instructions without the person seeing the card in their own chat.
+use std::{collections::HashMap, path::Path, sync::Arc};
+
+use awui_harness::chats::Chat;
+use awui_orchestrate::{lifecycle::OrchestrationError, limits::OrchestrationLimits, roles::{DelegationRole, ModelCatalogue}, targets::Targets, tools::ToolOutput, HarnessId};
+use serde_json::{json, Map, Value};
+use tokio::sync::{Mutex, Notify};
+
+/// A role card's request id. awui mints it, so the answer route can tell it from a question the harness asked.
+pub const PREFIX: &str = "role-";
+const MAX_WAIT_MS: u64 = 300_000;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Change { Save { id: String, fields: Map<String, Value> }, Remove(String), Starters }
+
+#[derive(Clone, Debug, PartialEq)]
+enum Outcome { Pending, Done(String), Declined, Failed(String) }
+
+struct Proposal { chat_id: String, change: Change, outcome: Outcome }
+
+// shortcut: kept in memory, so a restart drops an unanswered card (its answer then reports it expired); persist like routine proposals if that bites.
+#[derive(Clone, Default)]
+pub struct RoleProposals { proposals: Arc<Mutex<HashMap<String, Proposal>>>, wake: Arc<Notify> }
+
+fn error(code: &str, message: impl Into<String>) -> OrchestrationError { OrchestrationError::new(code, message.into()) }
+fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64) }
+
+/// The roles as the Settings writer takes them: unset fields left out rather than written as null.
+pub fn roles_document(roles: &[DelegationRole]) -> Vec<Value> {
+    roles.iter().filter_map(|role| serde_json::to_value(role).ok()).map(|mut role| {
+        if let Some(fields) = role.as_object_mut() { fields.retain(|key, value| !value.is_null() && !(key == "prompt" && value == "")); }
+        role
+    }).collect()
+}
+
+fn change_of(arguments: &Value) -> Result<Change, OrchestrationError> {
+    let action = arguments.get("action").and_then(Value::as_str).unwrap_or("save");
+    if action == "starters" { return Ok(Change::Starters) }
+    let id = arguments.get("id").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()).ok_or_else(|| error("invalid_request", "id is required"))?.to_string();
+    match action {
+        "remove" => Ok(Change::Remove(id)),
+        "save" => {
+            let mut fields = Map::new();
+            for key in ["route", "prompt", "harness", "model", "thinkingLevel", "access", "isolation"] {
+                if let Some(value) = arguments.get(key).filter(|value| !value.is_null()) {
+                    let text = value.as_str().ok_or_else(|| error("invalid_request", format!("{key} must be a string")))?.trim();
+                    fields.insert(key.into(), if text.is_empty() { Value::Null } else { Value::String(text.into()) });
+                }
+            }
+            Ok(Change::Save { id, fields })
+        }
+        other => Err(error("invalid_request", format!("action must be save, remove or starters, not {other}"))),
+    }
+}
+
+/// The roles after one change, checked by the Settings schema and the execution validator.
+fn apply(change: &Change, mut roles: Vec<Value>, limits: &OrchestrationLimits) -> Result<Vec<Value>, String> {
+    let at = |roles: &[Value], id: &str| roles.iter().position(|role| role["id"] == id);
+    match change {
+        Change::Save { id, fields } => {
+            let role = match at(&roles, id) {
+                Some(index) => &mut roles[index],
+                None => {
+                    if fields.get("route").is_none_or(Value::is_null) { return Err(format!("{id} is a new role, so it needs a route: when to use it")) }
+                    roles.push(json!({ "id": id, "access": "read-only", "isolation": "none" }));
+                    roles.last_mut().expect("pushed")
+                }
+            };
+            let entry = role.as_object_mut().expect("a role is an object");
+            // A new harness makes the old model meaningless: it belonged to the other catalogue.
+            if fields.contains_key("harness") && !fields.contains_key("model") { entry.remove("model"); }
+            for (key, value) in fields {
+                if value.is_null() { entry.remove(key); } else { entry.insert(key.clone(), value.clone()); }
+            }
+        }
+        Change::Remove(id) => { let index = at(&roles, id).ok_or_else(|| format!("there is no role called {id}"))?; roles.remove(index); }
+        Change::Starters => {
+            let missing = awui_api::starter_roles().into_iter().filter(|starter| at(&roles, &starter.id).is_none()).collect::<Vec<_>>();
+            if missing.is_empty() { return Err("explorer, oracle, designer and fixer are all saved already".into()) }
+            roles.extend(missing.iter().filter_map(|role| serde_json::to_value(role).ok()));
+        }
+    }
+    let roles = awui_api::delegation_roles_patch(&Value::Array(roles))?;
+    let parsed = serde_json::from_value::<Vec<DelegationRole>>(Value::Array(roles.clone())).map_err(|error| error.to_string())?;
+    awui_orchestrate::roles::validate_roles(&parsed, limits).map_err(|error| error.to_string())?;
+    Ok(roles)
+}
+
+/// What the card says: the change in the words Settings uses, every instruction shown in full.
+fn card(change: &Change, before: &[Value], after: &[Value]) -> (String, String, Vec<String>) {
+    let line = |role: &Value| {
+        let target = match (role["harness"].as_str(), role["model"].as_str()) {
+            (Some(harness), Some(model)) => format!("{harness} · {model}"),
+            (Some(harness), None) => format!("{harness} · its default model"),
+            _ => "the delegating chat's own harness".into(),
+        };
+        let access = if role["access"] == "write" { if role["isolation"] == "worktree" { "writes in its own worktree" } else { "writes" } } else { "read-only" };
+        let prompt = role["prompt"].as_str().map_or(String::new(), |prompt| format!("\nInstructions: {prompt}"));
+        format!("{}: {target}, {access}\nWhen: {}{prompt}", role["id"].as_str().unwrap_or(""), role["route"].as_str().unwrap_or(""))
+    };
+    match change {
+        Change::Save { id, .. } => {
+            let role = after.iter().find(|role| role["id"] == id.as_str()).cloned().unwrap_or(Value::Null);
+            (format!("Save the {id} role?"), line(&role), vec!["Save".into(), "Decline".into()])
+        }
+        Change::Remove(id) => (format!("Remove the {id} role?"), "Delegations already running keep going; new ones can no longer pick it.".into(), vec!["Remove".into(), "Decline".into()]),
+        Change::Starters => {
+            let added = after.iter().filter(|role| !before.iter().any(|old| old["id"] == role["id"])).map(line).collect::<Vec<_>>();
+            ("Add the starter roles?".into(), added.join("\n\n"), vec!["Add".into(), "Decline".into()])
+        }
+    }
+}
+
+impl RoleProposals {
+    /// Check the change now (so the agent hears a refusal at once), raise the card, and wait for the person's answer.
+    pub async fn propose(&self, chat: Arc<Chat>, arguments: Value, roles: &[DelegationRole], limits: &OrchestrationLimits, targets: &Targets, depth: u32) -> Result<ToolOutput, OrchestrationError> {
+        if depth > 0 || chat.lineage().is_some() || chat.bot_identity().is_some() || chat.is_hidden() {
+            return Err(error("not_top_level", "Only a chat the person started can propose a role; report the role you would want instead"));
+        }
+        let change = change_of(&arguments)?;
+        if let Change::Save { fields, .. } = &change {
+            let harness = fields.get("harness").and_then(Value::as_str);
+            if let Some(harness) = harness && targets.harness(harness).is_none() { return Err(error("unknown_harness", format!("No harness called {harness}. Call list_profiles for harness ids."))) }
+            if let Some(model) = fields.get("model").and_then(Value::as_str) {
+                let harness = harness.ok_or_else(|| error("invalid_request", "Name the harness the model belongs to"))?;
+                let id = HarnessId::parse(harness).map_err(|problem| error("invalid_request", problem.to_string()))?;
+                if !targets.contains(&id, model) { return Err(error("unknown_model", format!("{harness} has no model {model}. Call list_profiles with harness {harness} for its keys."))) }
+            }
+        }
+        let before = roles_document(roles);
+        let after = apply(&change, before.clone(), limits).map_err(|reason| error("invalid_role", reason))?;
+        let id = format!("{PREFIX}{}", &awui_harness::chats::uuid_v4().replace('-', "")[..16]);
+        let (title, message, options) = card(&change, &before, &after);
+        self.proposals.lock().await.insert(id.clone(), Proposal { chat_id: chat.chat_id.clone(), change, outcome: Outcome::Pending });
+        chat.publish_orchestration_event(awui_harness::types::HarnessEvent::Request(awui_harness::types::InteractionRequest { id: id.clone(), kind: "select".into(), title: title.clone(), message: Some(message), options: Some(options), option_details: None, secret: None, created_at: now() }));
+        let wait = arguments.get("waitMs").and_then(Value::as_u64).unwrap_or(MAX_WAIT_MS).min(MAX_WAIT_MS);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(wait);
+        loop {
+            let notified = self.wake.notified();
+            match self.proposals.lock().await.get(&id).map(|proposal| proposal.outcome.clone()) {
+                Some(Outcome::Done(words)) => return Ok(ToolOutput { text: format!("{words}. It is in Settings → Agents and list_profiles now."), data: json!({ "proposalId": id, "state": "saved" }), truncated: false }),
+                Some(Outcome::Declined) => return Ok(ToolOutput { text: "The person declined; no role changed.".into(), data: json!({ "proposalId": id, "state": "declined" }), truncated: false }),
+                Some(Outcome::Failed(reason)) => return Ok(ToolOutput { text: format!("The person said yes, but it could not be saved: {reason}. No role changed."), data: json!({ "proposalId": id, "state": "failed" }), truncated: false }),
+                _ => {}
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return Ok(ToolOutput { text: format!("Still waiting for the person to answer the card (“{title}”). They answer it in this chat; nothing changes before they do."), data: json!({ "proposalId": id, "state": "pending" }), truncated: false });
+            }
+        }
+    }
+
+    /// The person's answer to a role card. Returns false for a card this does not own, so the route answers it as usual.
+    pub async fn answer(&self, chat: &Chat, request_id: &str, answer: &Value, roles: &[DelegationRole], limits: &OrchestrationLimits, config_file: Option<&Path>) -> bool {
+        if !request_id.starts_with(PREFIX) || !chat.pending_requests().iter().any(|request| request["id"] == request_id) { return false }
+        let mut proposals = self.proposals.lock().await;
+        let Some(proposal) = proposals.get_mut(request_id).filter(|proposal| proposal.chat_id == chat.chat_id && proposal.outcome == Outcome::Pending) else {
+            drop(proposals);
+            chat.settle_orchestration_request(request_id, "Expired: ask again");
+            return true;
+        };
+        let choice = answer.get("value").and_then(Value::as_str);
+        let words = if answer["kind"] != "select" || !matches!(choice, Some("Save" | "Remove" | "Add")) {
+            proposal.outcome = Outcome::Declined;
+            "Declined".to_string()
+        } else {
+            let saved = apply(&proposal.change, roles_document(roles), limits).and_then(|after| {
+                let file = config_file.ok_or("this server runs without a settings folder")?;
+                let patch = Map::from_iter([("orchestrationRoles".to_string(), Value::Array(after))]);
+                awui_core::settings_edit::write_patch(file, &patch).map(|_| ()).map_err(|problem| problem.message)
+            });
+            match saved {
+                Ok(()) => {
+                    let done = match &proposal.change { Change::Save { id, .. } => format!("Saved the {id} role"), Change::Remove(id) => format!("Removed the {id} role"), Change::Starters => "Added the starter roles".into() };
+                    proposal.outcome = Outcome::Done(done.clone());
+                    done
+                }
+                Err(reason) => {
+                    proposal.outcome = Outcome::Failed(reason.clone());
+                    format!("Not saved: {reason}")
+                }
+            }
+        };
+        drop(proposals);
+        chat.settle_orchestration_request(request_id, &words);
+        self.wake.notify_waiters();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roles() -> Vec<Value> { vec![json!({"id":"designer","route":"Review screens.","access":"read-only","isolation":"none","harness":"claude","model":"haiku"})] }
+
+    #[test]
+    fn a_save_changes_only_the_fields_named_and_a_new_harness_drops_the_old_model() {
+        let limits = OrchestrationLimits::default();
+        let change = change_of(&json!({"id":"designer","harness":"codex"})).unwrap();
+        let after = apply(&change, roles(), &limits).unwrap();
+        assert_eq!(after[0]["route"], "Review screens.");
+        assert_eq!(after[0]["harness"], "codex");
+        assert!(after[0].get("model").is_none());
+        let change = change_of(&json!({"id":"oracle","route":"Hard calls.","harness":"codex","model":"gpt-6.3-astra"})).unwrap();
+        let after = apply(&change, roles(), &limits).unwrap();
+        assert_eq!((after[1]["model"].as_str(), after[1]["access"].as_str()), (Some("gpt-6.3-astra"), Some("read-only")));
+    }
+
+    #[test]
+    fn refusals_name_the_reason() {
+        let limits = OrchestrationLimits::default();
+        assert!(apply(&change_of(&json!({"id":"new"})).unwrap(), roles(), &limits).unwrap_err().contains("needs a route"));
+        assert!(apply(&Change::Remove("ghost".into()), roles(), &limits).unwrap_err().contains("no role called ghost"));
+        assert!(apply(&change_of(&json!({"id":"Bad Id","route":"x"})).unwrap(), roles(), &limits).is_err());
+        assert!(change_of(&json!({"action":"rename","id":"x"})).is_err());
+    }
+
+    #[test]
+    fn starters_fill_only_free_ids_and_say_everything_on_the_card() {
+        let limits = OrchestrationLimits::default();
+        let after = apply(&Change::Starters, roles(), &limits).unwrap();
+        assert_eq!(after.iter().map(|role| role["id"].as_str().unwrap()).collect::<Vec<_>>(), ["designer", "explorer", "oracle", "fixer"]);
+        assert_eq!(after[0]["harness"], "claude", "an existing role is never overwritten");
+        let (title, message, options) = card(&Change::Starters, &roles(), &after);
+        assert_eq!(title, "Add the starter roles?");
+        assert!(message.contains("fixer: the delegating chat's own harness, writes in its own worktree"), "{message}");
+        assert!(!message.contains("designer"), "only what it adds: {message}");
+        assert_eq!(options, ["Add", "Decline"]);
+        assert!(apply(&Change::Starters, after, &limits).is_err());
+    }
+}

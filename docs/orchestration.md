@@ -203,6 +203,7 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 | `fetch_content` | `url` or `urls` (≤4, http/https only), `mode` (`readable`/`raw`); same listing rule | yes |
 | `get_search_content` | `responseId`, `offset`, `limit` (≤20 000), `findText`; same listing rule | yes |
 | `routine_propose` | `name` (≤80 chars), `prompt` (1–4 000 chars), `schedule` (`{interval, minutes}` 5 to 10 080, or `{cron, expr}`), `botId` (only the caller's own bot), `roomId`, `waitMs` (≤110 000, optional) | yes |
+| `role_propose` | `action` (`save` by default, `remove`, `starters`), `id`, `route`, `prompt`, `harness`, `model`, `thinkingLevel`, `access`, `isolation`, `waitMs` (optional) | yes |
 | `schedule_heartbeat` | `name` (≤80 chars), `prompt` (1–32 000 chars), `intervalMs` (5 minutes to a day), `maxRuns` (≤10 000, optional), `cancelId` (optional) | yes |
 | `pr_read` | `pr` (number; omitted: the current branch's PR) | yes |
 | `ci_logs` | `pr`, `check` (a failing check's name) | yes |
@@ -335,6 +336,22 @@ sees the first, and nothing is ever auto-answered. Credential-shaped text is ref
 reason that names the keychain, and never stored. Proposals persist in
 `bot-memory/proposals.json`; a reopened thread gets its pending cards back.
 
+## Role proposals
+
+`role_propose` is how a chat's agent asks for a delegation role to be saved, changed, or removed,
+or for the four starter roles (explorer, oracle, designer, fixer: three read-only, the fixer
+writing in its own worktree, each on the delegating chat's own harness until one is picked). The
+person answers one card on the chat that asked: the change in Settings' own words and every
+instruction in full, with **Save** (or **Remove**, **Add**) and **Decline**. Nothing is written
+before that answer; the answer saves through the Settings writer into config.yml's
+`orchestration.roles`, checked again against the roles as they are by then, and the next
+`list_profiles` names the role (`role:<id> · harness model · access · route`). The harness and the
+model are checked against the server's own list when the agent asks, so a misspelt key is refused
+at once (`unknown_harness`, `unknown_model`), and a role that would not pass Settings' check is
+refused `invalid_role`. Only a chat a person started may ask: a delegated child, a bot's thread, or
+a hidden chat is refused `not_top_level`. The native awui-serve serves it; the Node server refuses
+it as `unsupported`. An unanswered card is held in memory, so a restart expires it.
+
 ## Routine proposals
 
 `routine_propose` is how a chat's agent asks for a standing routine. A person answers one **Add a
@@ -448,7 +465,7 @@ of an agent is one level deeper than its parent; a grandchild is depth 2 and may
 delegate again, because depth is what multiplies cost.
 
 `delegate_task` also takes a harness, a saved bot `profile` (its harness, model, and
-permission mode), `model`, `thinkingLevel`, `permissionMode`, `role` (a label; once `orchestration.roles` in config.yml names roles, one of their ids), `title`, a
+permission mode), `model`, `thinkingLevel`, `permissionMode`, `role` (a saved role's id brings that role's harness, model and access; any other name, or a role named beside an explicit `harness`, `model` or `thinkingLevel`, is only a label, so saved roles never stop direct delegation), `title`, a
 `workspaceId` (an *open* project by id, never a path), `notify` (`wake` by default: the parent
 is woken with the result), `clientRequestId` (a repeat returns the same task instead of
 spawning a second child), and `writeScope` (see below).
@@ -747,6 +764,8 @@ parsing the words:
 | `bad_scope` | 400 | a `writeScope` pattern holds `..`; name paths inside the project |
 | `caller_read_only` | 403 | a read-only harness may not delegate |
 | `not_your_bot` | 403 | `routine_propose` named a bot other than the caller's own |
+| `not_top_level` | 403 | `role_propose` from a delegated child, a bot's thread, or a hidden chat |
+| `invalid_role` | 400 | a role that Settings would refuse, or a role name the config does not hold |
 | `delegated_caller` | 403 | a delegated worker may not schedule a heartbeat; the chat that delegated it can |
 | `mode_escalation_denied` | 403 | a permission mode broader than the caller's own |
 | `model_not_allowed` | 403 | the target model is denied or outside `allowedModels`; alternatives are named |

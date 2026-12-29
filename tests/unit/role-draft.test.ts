@@ -43,7 +43,7 @@ describe("delegation role drafts", () => {
     expect(removeRoleModel(["fake/acme/gpt"], "fake/acme/gpt")).toEqual([]);
     expect(concreteRoleModel({ models: ["fake/acme/gpt"] })).toBe("acme/gpt");
     expect(concreteRoleModel({ models: ["fake/**"] })).toBeNull();
-    expect(roleIssue({ ...roleDraftOf(saved), models: ["fake/**"] })).toMatch(/concrete provider\/model/);
+    expect(roleIssue({ ...roleDraftOf(saved), models: ["fake/**"] })).toMatch(/concrete model/);
     expect(roleIssue({ ...roleDraftOf(saved), models: ["other/acme/gpt"] })).toMatch(/own harness/);
   });
 
@@ -80,5 +80,18 @@ describe("delegation role drafts", () => {
     expect(roleRulesIssue({ maxPerSession: "33" }, bounds)).toMatch(/bound 32/);
     expect(roleRulesIssue({ maxPerTask: "8", maxConcurrent: "9" }, bounds)).toMatch(/Concurrent/);
     expect(roleRulesIssue({ maxPerTask: "8", maxPerSession: "7" }, bounds)).toMatch(/PerTask/);
+  });
+});
+
+describe("starter roles", () => {
+  it("match the Rust list and add only what is missing, the fixer keeping its worktree", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { STARTER_ROLES, missingStarters } = await import("../../src/shared/starter-roles.js");
+    const rust = JSON.parse(readFileSync(new URL("../../crates/awui-api/src/starter_roles.json", import.meta.url), "utf8"));
+    expect(STARTER_ROLES).toEqual(rust);
+    expect(missingStarters(["oracle"]).map((role) => role.id)).toEqual(["explorer", "designer", "fixer"]);
+    const starter = missingStarters([]).find((role) => role.id === "fixer") as DelegationRoleSettings;
+    const fixer = rolePatchOf({ ...roleDraftOf(starter), isolation: starter.isolation });
+    expect(fixer).toMatchObject({ id: "fixer", access: "write", isolation: "worktree", harness: null, model: null });
   });
 });

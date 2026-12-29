@@ -8239,6 +8239,15 @@ fn main() {
                 s.settings.reseed();
                 s.settings.role_open = Some(1);
             }),
+            // The roles list's foot: the add button and the starter roles beside it.
+            ("settings-roles-starters", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = crate::settings_ui::section_at("agents");
+                s.settings.draft = Some(settings_ui::sample_draft_with(0));
+                s.settings.reseed();
+                s.scene_scroll = Some("role-starters".into());
+            }),
             ("remote-online", |s| scene_remote(s, true, false, false)),
             ("remote-reconnecting", |s| scene_remote(s, false, true, true)),
             ("remote-offline", |s| { scene_remote(s, false, false, true); s.sidebar_pref = Some(false); }),

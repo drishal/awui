@@ -121,7 +121,7 @@ fn role_issue_inner(draft: &RoleDraft, all: &[RoleDraft], at: usize, context: Op
     if draft.models.iter().any(|rule| !qualified(rule.trim()) || rule.trim().chars().count() > 512) { return Some("Every model pattern must be a harness/model glob of at most 512 characters.".into()); }
     if harness.is_empty() && !draft.models.is_empty() { return Some("Choose a harness before adding model patterns.".into()); }
     if draft.models.iter().any(|rule| rule.split_once('/').map(|(prefix, _)| prefix) != Some(harness)) { return Some("A role's model pattern must select its own harness.".into()); }
-    if !draft.models.is_empty() && concrete_role_model(draft).is_none() { return Some("Choose a concrete provider/model, or remove the pattern to use the harness default.".into()); }
+    if !draft.models.is_empty() && concrete_role_model(draft).is_none() { return Some("Choose a concrete model, or remove the pattern to use the harness default.".into()); }
     if draft.thinking_level.trim().chars().count() > 64 { return Some("A thinking level must be 1–64 characters.".into()); }
     if let Some(context) = context && !harness.is_empty() && !model_allowed(&context.policy, harness, concrete_role_model(draft).as_deref()) { return Some("This role's model is outside the allowed delegation models.".into()); }
     if let Some(context) = context && !harness.is_empty() && context.policy.allowed_models.as_ref().is_some_and(|rules| !rules.is_empty()) && draft.models.is_empty() && !context.policy.allowed_models.as_ref().is_some_and(|rules| rules.iter().any(|rule| model_rule_matches(rule, harness, None))) { return Some("The overall model rules need a delegation default for this harness.".into()); }

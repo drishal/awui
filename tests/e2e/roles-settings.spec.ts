@@ -109,3 +109,22 @@ test("delegation roles add, edit, save, reload, remove and undo by accessible na
   const geometry = await card.evaluate((el) => ({ outer: el.getBoundingClientRect().right, inner: Math.max(...Array.from(el.querySelectorAll("input, textarea, button"), (control) => control.getBoundingClientRect().right)) }));
   expect(geometry.inner).toBeLessThanOrEqual(geometry.outer + 1);
 });
+
+test("starter roles fill only the free names and keep the fixer in its own worktree", async ({ page }) => {
+  // Runs after the test above (one worker, file order), so explorer is already saved and must not be doubled.
+  await page.goto(base);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Agents", exact: true }).click();
+  const card = settings.locator('[data-settings-row="delegation-roles"]');
+  await card.getByRole("button", { name: "Add starter roles", exact: true }).click();
+  await expect(card.getByRole("button", { name: "Starter roles added", exact: true })).toBeDisabled();
+  for (const name of ["explorer", "oracle", "designer", "fixer"]) await expect(card.getByRole("button", { name: `${name} role settings`, exact: true })).toHaveCount(1);
+  await settings.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+  const roles = (parseYaml(readFileSync(configFile, "utf8")) as { orchestration: { roles: Array<Record<string, unknown>> } }).orchestration.roles;
+  expect(roles.map((role) => role.id)).toEqual(["explorer", "oracle", "designer", "fixer"]);
+  expect(roles.find((role) => role.id === "fixer")).toMatchObject({ access: "write", isolation: "worktree" });
+  expect(roles.find((role) => role.id === "oracle")).toMatchObject({ access: "read-only", isolation: "none" });
+  expect(roles.find((role) => role.id === "oracle")).not.toHaveProperty("harness");
+});

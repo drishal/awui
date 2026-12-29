@@ -222,6 +222,7 @@ struct Inner {
     settings: Settings,
     plans: AsyncMutex<awui_orchestrate::plan_store::PlanStore>,
     proposals: OnceLock<crate::proposal_tools::Proposals>,
+    roles: crate::role_proposals::RoleProposals,
     memory: OnceLock<crate::memory_tools::MemoryTools>,
     pr: OnceLock<crate::pr_tools::PrOperationTools>,
     review: OnceLock<crate::review_tools::ReviewTools>,
@@ -267,6 +268,7 @@ impl OrchestrationService {
             review: OnceLock::new(),
             pr: OnceLock::new(),
             proposals: OnceLock::new(),
+            roles: Default::default(),
             memory:OnceLock::new(),
             host, router, app: OnceLock::new(), computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), status_hook:Mutex::new(None), handoff_grants:Mutex::new(None), book_hook:Mutex::new(None), web:Mutex::new(None), log,
         });
@@ -647,6 +649,12 @@ impl OrchestrationService {
         // Keep the large debug-mode PR future off the worker's poll stack, especially after a card resumes into git.
         if matches!(name.as_str(),"pr_read"|"ci_logs"|"pr_watch"|"pr_unwatch"|"pr_create"|"ci_rerun"){return Box::pin(self.pr_call(chat,&name,arguments)).await;}
         if name=="routine_propose"{return self.proposals()?.propose(chat,arguments).await;}
+        if name=="role_propose"{
+            let (limits,roles)=self.settings();
+            let context=self.context(chat.clone()).await;
+            let targets=self.targets(&context.caller,None).await?;
+            return self.inner.roles.propose(chat,arguments,&roles,&limits,&targets,context.caller.depth).await;
+        }
         if name=="memory_propose" {
             let bot=self.bot_for_memory(&chat).await?;
             let secret=awui_orchestrate::residents::contains_live_secret(arguments.get("text").and_then(Value::as_str).unwrap_or(""),&chat.secret_values());
@@ -1015,6 +1023,11 @@ impl OrchestrationService {
         let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Routines are not wired on this server"))?;
         let root=self.inner.catalogue.parent().and_then(Path::parent).unwrap_or_else(||Path::new(""));
         Ok(self.inner.proposals.get_or_init(||crate::proposal_tools::Proposals::new(root,operations.board)))
+    }
+    /// A person's answer to a `role_propose` card: saved through the Settings writer, against the roles as they are now.
+    pub async fn answer_role(&self,chat:&Chat,request_id:&str,answer:&Value,config_file:Option<&std::path::Path>)->bool{
+        let (limits,roles)=self.settings();
+        self.inner.roles.answer(chat,request_id,answer,&roles,&limits,config_file).await
     }
     pub async fn answer_proposal(&self,chat:Arc<Chat>,request_id:&str,answer:&Value)->bool {match self.proposals(){Ok(proposals)=>proposals.answer(chat,request_id,answer).await,Err(_)=>false}}
     /// A record becomes a normal request only on the worker's own chat.
