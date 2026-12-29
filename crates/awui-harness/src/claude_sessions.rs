@@ -345,7 +345,7 @@ fn classify_tail(text: &str, has_tool_result: bool, has_image: bool) -> Option<S
     // The boundary is what a compaction leaves in the transcript. A bare /compact after it says nothing more.
     if let Some(typed) = typed_command(trimmed) { return (typed != "/compact").then_some(typed); }
     if trimmed.starts_with(COMMAND_OUTPUT) { return None; }
-    for marker in ["<local-command-caveat>", "<local-command-stderr>", "<system-reminder>"] {
+    for marker in ["<local-command-caveat>", "<local-command-stderr>", "<system-reminder>", TASK_NOTIFICATION] {
         if trimmed.starts_with(marker) { return None; }
     }
     Some(trimmed.to_string())
@@ -366,7 +366,7 @@ fn shallow_prompt(ty: &str, head: &RawHead<'_>) -> Result<Option<String>, ()> {
         let att = serde_json::from_str::<Att<'_>>(att.get()).map_err(|_| ())?;
         if raw_string(att.kind).as_deref() != Some("queued_command") { return Ok(None); }
         let prompt = raw_string(att.prompt).filter(|prompt| !prompt.trim().is_empty());
-        return Ok(prompt.filter(|prompt| !prompt.trim_start().starts_with("<task-notification>")));
+        return Ok(prompt.filter(|prompt| !task_notification(prompt)));
     }
     if ty != "user" { return Ok(None); }
     if raw_bool(head.is_meta) || raw_bool(head.visible_only) || raw_bool(head.compact_summary) { return Ok(None); }
@@ -817,6 +817,13 @@ impl SessionFold {
             // id and state ride along as job details, so the call that started it is told how it ended.
             let id = self.new_id();
             let mut item = json!({ "kind": "notice", "id": id, "title": "Background task", "level": "info", "text": text.0, "at": at });
+            // Stored as the turn's opening line, not inside a running one: it woke the agent.
+            if entry.get("type").and_then(Value::as_str) == Some("user") {
+                self.open_message = None;
+                self.answer = (None, 0);
+                self.assistant_index = None;
+                item["wakes"] = json!(true);
+            }
             if let Some(job) = text.1 {
                 let mut job_row = json!({ "id": job.0, "status": job.1, "label": job.2 });
                 if let Some(title) = job.3 { job_row["title"] = json!(title); }
@@ -1051,14 +1058,27 @@ fn queued_text(entry: &Value) -> Option<String> {
 
 fn entry_text(value: Option<&Value>) -> Option<String> { value.and_then(Value::as_str).map(str::to_string) }
 
-fn task_notification(text: &str) -> bool { text.trim_start().starts_with("<task-notification>") }
+const TASK_NOTIFICATION: &str = "<task-notification>";
 
-/// A queued task completion is a notice, not a new turn. Its summary is the row's text, and its
-/// task's id and state ride along as the job details a call's row folds.
+fn task_notification(text: &str) -> bool { text.trim_start().starts_with(TASK_NOTIFICATION) }
+
+/// The task a `<task-notification>` names and the line shown for it; `None` for any other text.
+pub(crate) fn task_notice_line(text: &str) -> Option<(String, String)> {
+    task_notification(text).then(|| (tag(text, "task-id").unwrap_or_default(), task_summary(tag(text, "summary").unwrap_or_default())))
+}
+
+pub(crate) fn task_summary(summary: String) -> String {
+    if summary.trim().is_empty() { "A background task finished".to_string() } else { summary }
+}
+
+/// A task completion is a notice, never the person's prompt: queued into a running turn, or stored as
+/// a user entry when it woke an idle one. Its summary is the row's text, and its task's id and state
+/// ride along as the job details a call's row folds.
 fn task_notice(entry: &Value) -> Option<(String, Option<(String, String, String, Option<String>)>)> {
-    let text = queued_text(entry)?;
-    if !task_notification(&text) { return None }
-    let summary = tag(&text, "summary").filter(|summary| !summary.is_empty()).unwrap_or_else(|| "A background task finished".to_string());
+    let text = queued_text(entry).or_else(|| {
+        (entry.get("type").and_then(Value::as_str) == Some("user")).then(|| entry.get("message")?.get("content").map(text_of)).flatten()
+    })?;
+    let (_, summary) = task_notice_line(&text)?;
     let job = claude_task_job(&text).map(|(id, status, title)| (id.clone(), status, id, title));
     Some((summary, job))
 }

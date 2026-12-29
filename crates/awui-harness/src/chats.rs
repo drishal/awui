@@ -3355,6 +3355,17 @@ impl Chat {
                 self.push_item(item.clone());
                 self.publish(json!({ "type": "item", "item": item }));
             }
+            HarnessEvent::TaskNotice { text, wakes } => {
+                let id = {
+                    let Ok(mut state) = self.state.lock() else { return };
+                    state.next_item += 1;
+                    item_id(&chat_id, state.next_item)
+                };
+                let mut item = json!({ "kind": "notice", "id": id, "title": "Background task", "level": "info", "text": text, "at": now_ms() });
+                if wakes { item["wakes"] = json!(true); }
+                self.push_item(item.clone());
+                self.publish(json!({ "type": "item", "item": item }));
+            }
             HarnessEvent::History { items } => self.load_replay(items),
             HarnessEvent::Title { title } => {
                 let visible = awui_core::envelope::title_without_memory(&awui_core::envelope::visible_of_envelope(&title));

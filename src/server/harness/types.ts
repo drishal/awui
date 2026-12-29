@@ -178,7 +178,7 @@ export type HarnessEvent =
   | { type: "prompt_suggestion"; text: string }
   | { type: "compacting"; active: boolean }
   | { type: "queue"; queue: QueueState }
-  | { type: "notice"; level: "info" | "warning" | "error"; text: string; title?: string; detail?: string; /** The detail is Markdown (Hermes's MoA reference advice). */ detailFormat?: "markdown"; /** Awui's own line with one action (a hit budget): a harness never sends this. */ action?: NoticeAction; /** Say where it belongs instead of guessing from the status (a one-shot command's notice lands before its turn starts). */ ambient?: boolean }
+  | { type: "notice"; level: "info" | "warning" | "error"; text: string; title?: string; detail?: string; /** The detail is Markdown (Hermes's MoA reference advice). */ detailFormat?: "markdown"; /** Awui's own line with one action (a hit budget): a harness never sends this. */ action?: NoticeAction; /** Say where it belongs instead of guessing from the status (a one-shot command's notice lands before its turn starts). */ ambient?: boolean; /** It woke an idle agent: the work after it is a turn of its own. */ wakes?: boolean }
   | { type: "config"; config: Partial<ChatConfig> }
   | { type: "title"; title: string }
   | { type: "session"; nativeId: string }

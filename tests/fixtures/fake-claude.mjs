@@ -320,6 +320,14 @@ async function runTurn(m) {
       record("permissions", verdict);
       toolResult(id, verdict.behavior === "allow" ? `answered ${JSON.stringify(verdict.updatedInput?.answers ?? {})}` : "dismissed", verdict.behavior !== "allow");
     }
+    if (/\bbgtask\b/.test(text)) {
+      // As recorded from 2.1.358: a background task ending inside a run replays its notice, a call the run waits on does not.
+      taskFrames("fg", "Wait", false);
+      const notice = taskFrames("bg1", "Build", true);
+      const uuid = randomUUID();
+      out({ type: "user", message: { role: "user", content: notice }, parent_tool_use_id: null, session_id: sessionId, uuid, isReplay: true, origin: { kind: "task-notification" }, timestamp: new Date().toISOString() });
+      chained({ type: "attachment", attachment: { type: "queued_command", prompt: notice, source_uuid: uuid, commandMode: "task-notification" } });
+    }
     const slow = /\bslow\b/.test(text);
     answer = await modelCall(`claude says ${text}`, slow ? { chunks: Array.from({ length: 40 }, (_, i) => `${i} `), delay: 20 } : {});
     if (/\bfail\b/.test(text)) error = "fake failure";
@@ -343,6 +351,27 @@ async function runTurn(m) {
   busy = false;
   const next = followUps.shift() ?? steering.shift();
   if (next) void runTurn(next);
+  else if (/\bbgtask\b/.test(text)) setTimeout(wake, 60);
+}
+
+/** A task's start and end as the CLI tells them; returns the notice its agent gets. */
+function taskFrames(id, name, background) {
+  const summary = `Background command "${name}" completed (exit code 0)`;
+  const system = (frame) => out({ type: "system", task_id: id, session_id: sessionId, uuid: randomUUID(), ...frame });
+  system({ subtype: "task_started", description: name, is_backgrounded: background, task_type: "local_bash" });
+  system({ subtype: "task_updated", patch: { status: "completed", end_time: Date.now() } });
+  system({ subtype: "task_notification", status: "completed", output_file: background ? `/tmp/${id}.output` : "", summary });
+  return `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n<summary>${summary}</summary>\n</task-notification>`;
+}
+
+/** A background task ends with nothing running: the CLI starts a run for it, announced by `init` alone (no replayed prompt). */
+async function wake() {
+  busy = true;
+  chained({ type: "user", message: { role: "user", content: taskFrames("bg2", "Test", true) }, origin: { kind: "task-notification" } });
+  out({ type: "system", subtype: "init", session_id: sessionId, cwd, model: "fake-opus", tools: ["Bash", "Read"], permissionMode });
+  const answer = await modelCall("claude was woken", {});
+  out({ type: "result", subtype: "success", is_error: false, terminal_reason: "completed", result: answer, usage: usage(12), total_cost_usd: 0.01, num_turns: 1, session_id: sessionId });
+  busy = false;
 }
 
 let suggests = false;

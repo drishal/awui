@@ -122,12 +122,18 @@ pub fn refold(kept: Kept, snapshot: &Value, from: usize) -> Folded {
     }
 }
 
+/// Whether a turn's group begins at `at`: a prompt, a line that woke the agent, or the work after one (`turns::build_turns`).
+fn splits(items: &[Value], at: usize) -> bool {
+    let wakes = |item: &Value| kind_of(item) == "notice" && item["wakes"] == true;
+    kind_of(&items[at]) == "user" || wakes(&items[at]) || at.checked_sub(1).is_some_and(|before| wakes(&items[before]))
+}
+
 /// Group starts in the item list, including the divider a leading compaction split adds.
 fn group_starts(items: &[Value]) -> Vec<usize> {
     let mut starts = Vec::new();
     let mut start = 0;
-    for (at, item) in items.iter().enumerate() {
-        if kind_of(item) == "user" && at > start {
+    for at in 0..items.len() {
+        if at > start && splits(items, at) {
             starts.push(start);
             start = at;
         }
@@ -395,8 +401,8 @@ fn refold_slow(mut kept: Kept, snapshot: &Value, from: usize) -> Folded {
     let items = snapshot.get("items").and_then(Value::as_array).unwrap_or(&empty);
     let mut groups: Vec<&[Value]> = Vec::new();
     let mut start = 0;
-    for (at, item) in items.iter().enumerate() {
-        if kind_of(item) == "user" && at > start {
+    for at in 0..items.len() {
+        if at > start && splits(items, at) {
             groups.push(&items[start..at]);
             start = at;
         }
@@ -2459,6 +2465,27 @@ mod long_chat_tests {
             }
             times.sort_by(f64::total_cmp);
             println!("{calls:>4} calls: p50={:.3}ms p95={:.3}ms max={:.3}ms", times[times.len() / 2], times[(times.len() - 1) * 95 / 100], times[times.len() - 1]);
+        }
+    }
+
+    #[test]
+    fn a_line_that_woke_the_agent_refolds_as_a_whole_fold_does() {
+        let mut record = serde_json::json!({"status": "running", "runStartedAt": 60, "items": [
+            {"kind": "user", "id": "u", "text": "build it", "at": 1},
+            {"kind": "assistant", "id": "a", "text": "Building.", "thinking": "", "streaming": false, "at": 2},
+        ]});
+        let mut folded = fold(&record);
+        for next in [
+            serde_json::json!({"kind": "notice", "id": "n", "level": "info", "text": "Build finished", "at": 60, "wakes": true}),
+            serde_json::json!({"kind": "assistant", "id": "b", "text": "It passed.", "thinking": "", "streaming": true, "at": 61}),
+        ] {
+            let items = record["items"].as_array_mut().unwrap();
+            let from = items.len();
+            items.push(next);
+            folded = refold(folded.into(), &record, from);
+            let shape = |folded: &Folded| folded.source.iter().map(|turn| (turn.id.clone(), turn.live, turn.answer.as_ref().map(|a| a.id.clone()))).collect::<Vec<_>>();
+            assert_eq!(shape(&folded), shape(&fold(&record)));
+            assert_eq!(folded.source.len(), from, "each wake and the work after it is a turn of its own");
         }
     }
 

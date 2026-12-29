@@ -300,6 +300,9 @@ struct State {
     usage: Usage,
     cache: Option<(i64, i64, i64)>,
     withdrawn: std::collections::HashSet<String>,
+    /// Background tasks still running, and those that ended (id, summary) before the agent was told.
+    background: std::collections::HashSet<String>,
+    ended: Vec<(String, String)>,
     calls: BTreeMap<String, (String, Value)>,
     context: Option<Value>,
     /// A question set part answered: its input, the answers so far, and the question index.
@@ -469,6 +472,9 @@ impl Fold {
     }
     fn with<R>(&self, read: impl FnOnce(&State) -> R) -> R {
         read(&self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+    fn with_mut<R>(&self, change: impl FnOnce(&mut State) -> R) -> R {
+        change(&mut self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
     fn note_cache(&self, usage: &Value, requested_at: i64) {
         let Some(ttl) = prompt_cache_ttl(usage) else { return };
@@ -689,6 +695,12 @@ impl Fold {
             if let Some(queue) = queue {
                 self.emit(queue);
             }
+            // A background task that ended while the agent worked: the CLI's word to its own agent, not a prompt.
+            if let Some((id, summary)) = crate::claude_sessions::task_notice_line(&text) {
+                self.with_mut(|state| state.ended.retain(|(ended, _)| *ended != id));
+                self.task_notices(vec![summary]);
+                return;
+            }
             // The CLI replays its own bookkeeping the same way (a command as tags, what it printed): read as the session file is.
             if let Some(printed) = crate::claude_sessions::user_command_output(frame) {
                 self.emit(HarnessEvent::AssistantStart { model: None });
@@ -745,6 +757,15 @@ impl Fold {
                     self.emit(HarnessEvent::Session { native_id: id });
                 }
                 self.note_permission_mode(&str_of(frame.get("permissionMode")));
+                // A task that ended while nothing ran starts a run the CLI announces with this frame alone.
+                let ended = self.with_mut(|state| if state.running { Vec::new() } else { std::mem::take(&mut state.ended) });
+                self.task_notices(ended.into_iter().map(|(_, summary)| summary).collect());
+            }
+            "task_started" => {
+                // Only a background task's end is told to the agent; a call it waits on just returns.
+                if frame.get("is_backgrounded").and_then(Value::as_bool) == Some(true) {
+                    self.with_mut(|state| state.background.insert(str_of(frame.get("task_id"))));
+                }
             }
             "status" => {
                 if frame.get("status").and_then(Value::as_str) == Some("compacting") {
@@ -802,6 +823,9 @@ impl Fold {
                     return;
                 }
                 let summary = str_of(frame.get("summary"));
+                if frame.get("subtype").and_then(Value::as_str) == Some("task_notification") {
+                    self.with_mut(|state| if state.background.remove(&id) { state.ended.push((id.clone(), crate::claude_sessions::task_summary(summary.clone()))); });
+                }
                 let mut report = json!({"id": id, "kind": "shell", "status": crate::jobs::status_of(&state), "label": id});
                 if !summary.trim().is_empty() {
                     report["title"] = json!(summary.chars().take(200).collect::<String>());
@@ -810,6 +834,14 @@ impl Fold {
             }
             _ => {}
         }
+    }
+
+    /// Background tasks the agent was just told about. With no run going, they started one.
+    fn task_notices(&self, notices: Vec<String>) {
+        if notices.is_empty() { return; }
+        let wakes = self.with_mut(|state| !std::mem::replace(&mut state.running, true));
+        if wakes { self.emit(HarnessEvent::Busy); }
+        for text in notices { self.emit(HarnessEvent::TaskNotice { text, wakes }); }
     }
 
     fn note_permission_mode(&self, mode: &str) {
@@ -3072,6 +3104,31 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         chat.compact(Some("nothing")).expect("the CLI is asked");
         until(|| rows(&chat).contains(&"notice: Not enough messages to compact.".to_string())).await;
         until(|| chat.status() == Status::Idle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_background_task_ending_is_a_notice_and_one_that_wakes_the_agent_starts_a_run() {
+        let fixture = Fixture::new("claude-bgtask");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("bgtask please");
+        until(|| answered(&chat, "woken") && chat.status() == Status::Idle).await;
+        let expected = vec![
+            "user: bgtask please",
+            "notice: Background command \"Build\" completed (exit code 0)",
+            "assistant: claude says bgtask please",
+            "notice: Background command \"Test\" completed (exit code 0)",
+            "assistant: claude was woken",
+        ];
+        let wakes = |items: Vec<Value>| items.iter().filter(|item| item["kind"] == "notice").map(|item| item["wakes"] == true).collect::<Vec<_>>();
+        assert_eq!(rows(&chat), expected);
+        assert_eq!(wakes(chat.items()), vec![false, true], "only the one that found the agent idle starts a turn");
+        // Read back from the file, the chat says the same.
+        let again = open_resume(&adapter, &fixture.project(), &native_of(&chat), adapter.history(&fixture.project(), &native_of(&chat))).await;
+        until(|| rows(&again).len() == expected.len()).await;
+        assert_eq!(rows(&again), expected);
+        assert_eq!(wakes(again.items()), vec![false, true]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

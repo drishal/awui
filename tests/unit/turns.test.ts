@@ -326,6 +326,28 @@ describe("notices that arrive while idle", () => {
   });
 });
 
+describe("a background task that wakes the agent", () => {
+  const woke = (at: number): ChatItem => ({ kind: "notice", id: "n1", level: "info", title: "Background task", text: "Build finished", at, wakes: true });
+  const items: ChatItem[] = [
+    { kind: "user", id: "u1", text: "build it", at: 1_000 },
+    { kind: "assistant", id: "a1", text: "Building.", thinking: "", streaming: false, at: 2_000 },
+    woke(60_000),
+    tool("t1", "read", { at: 61_000 }),
+  ];
+  it("stands on its own line, leaves the answer before it whole, and starts a live turn", () => {
+    const turns = buildTurns(items, "running", 60_000);
+    expect(turns.map((turn) => [turn.process.map((item) => item.id), turn.answer?.id, turn.live, isPreamble(turn)])).toEqual([
+      [[], "a1", false, false],
+      [["n1"], undefined, false, true],
+      [["t1"], undefined, true, false],
+    ]);
+  });
+  it("is itself live while the run has said nothing, and a notice inside a turn splits nothing", () => {
+    expect(buildTurns(items.slice(0, 3), "running", 60_000).map((turn) => turn.live)).toEqual([false, true]);
+    expect(buildTurns([...items.slice(0, 2), { kind: "notice", id: "n1", level: "info", text: "Build finished", at: 3_000 }, items[3] as ChatItem], "idle")).toHaveLength(1);
+  });
+});
+
 describe("model switches", () => {
   const turn = (n: number, model?: string): ChatItem[] => [
     { kind: "user", id: `u${n}`, text: `q${n}` },

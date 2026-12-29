@@ -1047,7 +1047,10 @@ export function historyToItems(messages: unknown[], extension?: { entries: Obj[]
         if (reports.length > 0) report(reports);
         const jobs = jobReports(raw.customType, raw.content, raw.details);
         if (jobs.length > 0) reportJobs(jobs, at);
-        if (raw.display === true) {
+        if (raw.customType === "background-task") {
+          // Claude's own line about a task that ended: said whole, with nothing behind it to open.
+          items.push({ kind: "notice", id: nextId("n"), level: "info", title: "Background task", text: textOf(raw.content), ...(raw.wakes === true ? { wakes: true } : {}), ...stamp });
+        } else if (raw.display === true) {
           const shown = extensionMessage(raw.customType, raw.content);
           if (shown) items.push({ kind: "notice", id: nextId("n"), level: "info", ...shown, ...stamp });
         }

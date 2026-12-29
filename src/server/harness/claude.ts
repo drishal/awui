@@ -38,6 +38,7 @@ import { PendingRequests, StderrTail, terminateChild } from "./child-process.js"
 import { foldJsonlFile, FoldStore, parseJsonlLine, readJsonlEntries, scanJsonlLines } from "./jsonl.js";
 import {
   classifyUser,
+  taskNoticeLine,
   forkSessionText,
   latestTodos,
   finishMeta,
@@ -55,7 +56,7 @@ import {
   type SessionMeta,
   type UsageBaseline,
 } from "./claude-sessions.js";
-import { claudeTaskReport } from "./jobs.js";
+import { claudeTaskNotice, claudeTaskReport } from "./jobs.js";
 import { StreamedInput } from "./streamed-input.js";
 import { seedTranscript, type HandoffSeed } from "./handoff.js";
 import { claudeLimits, claudeUsageLimits } from "./limits.js";
@@ -411,6 +412,9 @@ class ClaudeLiveChat implements LiveChat {
   private queued: QueuedMessage[] = [];
   private step: Step | null = null;
   private running = false;
+  /** Background tasks still running, and those that ended (id to summary) before the agent was told. */
+  private readonly background = new Set<string>();
+  private readonly ended = new Map<string, string>();
   private todos: TodoItem[] = [];
   private usage: UsageBaseline = { turns: 0, steps: 0, input: 0, cachedInput: 0, cacheWrite: 0, output: 0, cost: 0 };
   /** How long this session's prompt cache lives and when it runs out, from the newest call that said. */
@@ -683,6 +687,13 @@ class ClaudeLiveChat implements LiveChat {
         this.queued.splice(fallback, 1);
         this.emitQueue();
       }
+      // A background task that ended while the agent worked: the CLI's word to its own agent, not a prompt.
+      const ended = taskNoticeLine(text);
+      if (ended !== null) {
+        this.ended.delete(claudeTaskNotice(text)?.id ?? "");
+        this.taskNotices([ended]);
+        return;
+      }
       // The CLI replays its own bookkeeping the same way (a command as tags, what it printed): read as the session file is.
       const kind = classifyUser(frame);
       if (kind.kind === "command_output") for (const event of commandOutputEvents("", kind.text).slice(1)) this.emit(event);
@@ -759,6 +770,15 @@ class ClaudeLiveChat implements LiveChat {
     }
   }
 
+  /** Background tasks the agent was just told about. With no run going, they started one. */
+  private taskNotices(notices: string[]): void {
+    if (notices.length === 0) return;
+    const wakes = !this.running;
+    this.running = true;
+    if (wakes) this.emit({ type: "busy" });
+    for (const text of notices) this.emit({ type: "notice", level: "info", title: "Background task", text, ambient: false, ...(wakes ? { wakes } : {}) });
+  }
+
   private onSystem(frame: Obj): void {
     switch (frame.subtype) {
       case "init": {
@@ -768,8 +788,18 @@ class ClaudeLiveChat implements LiveChat {
           this.emit({ type: "session", nativeId: id });
         }
         this.notePermissionMode(str(frame.permissionMode));
+        // A task that ended while nothing ran starts a run the CLI announces with this frame alone.
+        if (!this.running) {
+          const ended = [...this.ended.values()];
+          this.ended.clear();
+          this.taskNotices(ended);
+        }
         return;
       }
+      // Only a background task's end is told to the agent; a call it waits on just returns.
+      case "task_started":
+        if (frame.is_backgrounded === true) this.background.add(str(frame.task_id));
+        return;
       case "status":
         if (frame.status === "compacting") this.emit({ type: "compacting", active: true });
         // A compaction that did not happen draws no boundary, so it says why.
@@ -805,6 +835,7 @@ class ClaudeLiveChat implements LiveChat {
         const id = str(frame.task_id);
         const state = frame.subtype === "task_notification" ? str(frame.status) : isObj(frame.patch) ? str(frame.patch.status) : "";
         if (!id || !state) return;
+        if (frame.subtype === "task_notification" && this.background.delete(id)) this.ended.set(id, str(frame.summary) || "A background task finished");
         this.emit({ type: "job_reports", jobs: [claudeTaskReport(id, state, str(frame.summary))] });
         return;
       }

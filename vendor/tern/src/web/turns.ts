@@ -81,9 +81,14 @@ export function isEmojiOnly(text: string): boolean {
  * leaves the group before it as the last one; its prompt is older than the run, so it is not live.
  * A prompt with no clock (a session read from a file) is trusted to be the run's.
  */
-function ownsRun(prompt: UserItem | null, runStartedAt: number | null): boolean {
+function ownsRun(prompt: UserItem | NoticeItem | null, runStartedAt: number | null): boolean {
   if (runStartedAt === null) return true;
   return prompt !== null && (prompt.at === undefined || prompt.at >= runStartedAt);
+}
+
+/** A line that woke an idle agent: a turn begins at it, with no prompt. */
+function startsRun(item: ChatItem | undefined): item is NoticeItem {
+  return item?.kind === "notice" && item.wakes === true;
 }
 
 /** A reason as one bounded line: an error's first line says what happened without a wall of stack. */
@@ -127,6 +132,11 @@ function turnEnding(rest: readonly ChatItem[], last: boolean, status: ChatStatus
   return last && status === "error" ? { kind: "error", reason: "The run failed" } : null;
 }
 
+/** Startup notices, or a compaction's divider: a group with no prompt and no calls, drawn as plain rows with no fold. */
+export function isPreamble(turn: Turn): boolean {
+  return turn.prompt === null && ![...turn.process, ...turn.workAfter].some((item) => item.kind === "tool");
+}
+
 /**
  * The turns a chat's items make. `runStartedAt` is the server's clock reading for when the run the
  * chat is busy with was accepted: a run's events come after its prompt, so only a group whose prompt
@@ -137,11 +147,16 @@ export function buildTurns(items: ChatItem[], status: ChatStatus, runStartedAt: 
   const groups: ChatItem[][] = [];
   let current: ChatItem[] = [];
   for (const item of items) {
-    if (item.kind === "user" && current.length > 0) {
+    if ((item.kind === "user" || startsRun(item)) && current.length > 0) {
       groups.push(current);
       current = [];
     }
     current.push(item);
+    // The line that woke the agent is a group of its own, so it stays in sight above the work it started.
+    if (startsRun(item)) {
+      groups.push(current);
+      current = [];
+    }
   }
   if (current.length > 0) groups.push(current);
 
@@ -162,7 +177,7 @@ export function buildTurns(items: ChatItem[], status: ChatStatus, runStartedAt: 
     // A send turns the chat running before its prompt is echoed: for that gap the group before it
     // is the last one, and it must not wear the run's clock or open its fold (it did, for as long
     // as the checkpoint took, and the fold shut again when the prompt arrived).
-    const live = busy && index === groups.length - 1 && ownsRun(prompt, runStartedAt);
+    const live = busy && index === groups.length - 1 && ownsRun(prompt ?? [group[0], groups[index - 1]?.[0]].find(startsRun) ?? null, runStartedAt);
     // How the run ended, settled turns only: a live turn is still going, so it has no ending yet.
     const ending = live ? null : turnEnding(rest, index === groups.length - 1, status);
 

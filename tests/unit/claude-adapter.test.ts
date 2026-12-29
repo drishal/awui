@@ -6,7 +6,7 @@ import { ChatManager } from "../../src/server/chats/manager.js";
 import { ClaudeAdapter, liveClaudeChildren } from "../../src/server/harness/claude.js";
 import type { HarnessEvent, LiveChat } from "../../src/server/harness/types.js";
 import type { HandoffSeed } from "../../src/server/harness/handoff.js";
-import type { WorkspaceInfo } from "../../src/shared/protocol.js";
+import type { ChatItem, WorkspaceInfo } from "../../src/shared/protocol.js";
 import { tempDir } from "../helpers/app.js";
 
 const script = path.join(import.meta.dirname, "..", "fixtures", "fake-claude.mjs");
@@ -536,6 +536,23 @@ describe("claude adapter (scripted CLI)", () => {
 
   it("refuses a session that is not in the project's folder", async () => {
     await expect(adapter.openChat({ cwd: project, resumeNativeId: "00000000-0000-4000-8000-000000000000" })).rejects.toThrow(/not found/);
+  });
+
+  it("shows a background task's end as a notice, and one that wakes the agent as the start of a run", async () => {
+    const { live, chat } = await openChat();
+    await chat.send("bgtask please", "normal");
+    await until(() => answered(chat, "woken") && chat.snapshot().status === "idle");
+    const said = (items: ChatItem[]) => items.flatMap((i) => (i.kind === "tool" || i.kind === "request" ? [] : [`${i.kind}: ${i.text}${i.kind === "notice" && i.wakes ? " (wakes)" : ""}`]));
+    const expected = [
+      "user: bgtask please",
+      'notice: Background command "Build" completed (exit code 0)',
+      "assistant: claude says bgtask please",
+      'notice: Background command "Test" completed (exit code 0) (wakes)',
+      "assistant: claude was woken",
+    ];
+    expect(said(chat.snapshot().items)).toEqual(expected);
+    const again = await openChat(live.nativeId as string);
+    expect(said(again.chat.snapshot().items)).toEqual(expected);
   });
 });
 

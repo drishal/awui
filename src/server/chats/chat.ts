@@ -752,7 +752,7 @@ class EventReducer {
         this.emit({ type: "queue", queue: this.queue });
         break;
       case "notice":
-        this.notice(event.level, event.text, event.ambient, { ...(event.title ? { title: event.title } : {}), ...(event.detail ? { detail: event.detail } : {}), ...(event.detailFormat ? { detailFormat: event.detailFormat } : {}), ...(event.action ? { action: event.action } : {}) });
+        this.notice(event.level, event.text, event.ambient, { ...(event.title ? { title: event.title } : {}), ...(event.detail ? { detail: event.detail } : {}), ...(event.detailFormat ? { detailFormat: event.detailFormat } : {}), ...(event.action ? { action: event.action } : {}), ...(event.wakes ? { wakes: true } : {}) });
         break;
       case "config":
         this.config = { ...this.config, ...event.config };
@@ -814,7 +814,7 @@ class EventReducer {
     this.log.record(event);
   }
 
-  notice(level: "info" | "warning" | "error", text: string, ambient?: boolean, more: { title?: string; detail?: string; detailFormat?: "markdown"; chatId?: string; action?: NoticeAction } = {}): void {
+  notice(level: "info" | "warning" | "error", text: string, ambient?: boolean, more: { title?: string; detail?: string; detailFormat?: "markdown"; chatId?: string; action?: NoticeAction; wakes?: boolean } = {}): void {
     const status = this.fx.status();
     const busy = status === "running" || status === "stopping" || status === "compacting";
     const between = ambient ?? !busy;
@@ -828,6 +828,7 @@ class EventReducer {
       ...(more.detailFormat ? { detailFormat: more.detailFormat } : {}),
       ...(more.chatId ? { chatId: more.chatId } : {}),
       ...(more.action ? { action: more.action } : {}),
+      ...(more.wakes ? { wakes: true } : {}),
       at: Date.now(),
       ...(between ? { ambient: true } : {}),
     });

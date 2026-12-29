@@ -11,7 +11,7 @@ import { span, ui, html, type IconName, type CommonProps, type Json, type MdProp
 import { formatFullWhen, formatWhen } from "../web/turn-time.js";
 import { iconStack, scriptLeadChip, toolKind, toolKinds, type ToolKindChip } from "../web/tool-kinds.js";
 import type { AssistantItem, ChatItem, HarnessStatus, JobBlock, JobTone, NoticeItem, RequestItem, SubagentRun, ToolItem, UserItem } from "../shared/protocol.js";
-import { buildTurns, countParts, formatDuration, latestThought, segmentStartsOpen, workAfterSegment, workSegments, type Turn, type WorkSegment } from "../web/turns.js";
+import { buildTurns, countParts, formatDuration, isPreamble, latestThought, segmentStartsOpen, workAfterSegment, workSegments, type Turn, type WorkSegment } from "../web/turns.js";
 import { isBusy } from "../web/session-groups.js";
 import { plainTitle } from "../web/plain-title.js";
 import { chatJobs, jobElapsed, jobStart, type ChatJob } from "../web/jobs.js";
@@ -701,7 +701,7 @@ function preambleNode(turn: Turn, cx: ConversationCx): Node {
 
 /** One turn: its prompt, then each stretch of work and the reply after it, then what it changed. */
 function turnNode(turn: Turn, cx: ConversationCx, latest = true): Node {
-  if (!turn.prompt) return preambleNode(turn, cx);
+  if (isPreamble(turn)) return preambleNode(turn, cx);
   const parts: (Node | null)[] = [];
   if (turn.prompt) parts.push(promptNode(turn, turn.prompt, cx));
   const segments = workSegments(turn);

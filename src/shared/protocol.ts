@@ -1139,6 +1139,8 @@ export interface NoticeItem {
   at?: number;
   /** Arrived while the agent was idle (e.g. extension notices on open): not part of any turn's work. */
   ambient?: boolean;
+  /** This line started the run after it (a background task ended while the agent was idle): a turn begins here with no prompt. */
+  wakes?: boolean;
   /** The transcript starts at this compaction: what came before it is read apart (`GET /api/chats/:id/earlier`), as no turn of this chat. */
   earlier?: boolean;
   /**

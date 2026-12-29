@@ -315,6 +315,12 @@ pub enum HarnessEvent {
         level: NoticeLevel,
         text: String,
     },
+    /// The harness telling its own agent that a background task ended: a notice, never a prompt.
+    TaskNotice {
+        text: String,
+        /// It woke an idle agent, so the work after it is a turn of its own.
+        wakes: bool,
+    },
     /// A notice displayed outside the current turn's work, even while it is running.
     AmbientNotice {
         level: NoticeLevel,

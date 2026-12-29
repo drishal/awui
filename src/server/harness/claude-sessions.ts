@@ -124,7 +124,7 @@ export function classifyUser(entry: Obj): UserEntryKind {
   const stdout = text.startsWith("<local-command-stdout>") ? tag(text, "local-command-stdout") : null;
   // What /compact prints is "Compacted" and its hooks' own command lines.
   if (stdout !== null) return stdout && !/^Compacted\b/.test(stdout) ? { kind: "command_output", text: stdout } : { kind: "hidden" };
-  if (/^<(local-command-caveat|local-command-stderr|system-reminder)>/.test(text)) return { kind: "hidden" };
+  if (/^<(local-command-caveat|local-command-stderr|system-reminder|task-notification)>/.test(text)) return { kind: "hidden" };
   return { kind: "prompt", text, content };
 }
 
@@ -148,11 +148,15 @@ function queuedPrompt(entry: Obj): string | null {
   return text === null || TASK_NOTIFICATION.test(text) ? null : text;
 }
 
-/** A background task's notification, as the line Claude Code shows for it: its summary. */
-function taskNotice(entry: Obj): string | null {
-  const text = queuedText(entry);
-  if (text === null || !TASK_NOTIFICATION.test(text)) return null;
-  return tag(text, "summary") || "A background task finished";
+/** A `<task-notification>` an entry holds: queued into a running turn, or a user entry when it woke an idle agent. */
+function taskNotification(entry: Obj): string | null {
+  const text = queuedText(entry) ?? (entry.type === "user" && isObj(entry.message) ? textOf(entry.message.content) : "");
+  return TASK_NOTIFICATION.test(text) ? text : null;
+}
+
+/** The line Claude Code shows for a background task's notification: its summary. Null for any other text. */
+export function taskNoticeLine(text: string): string | null {
+  return TASK_NOTIFICATION.test(text) ? tag(text, "summary") || "A background task finished" : null;
 }
 
 /** The text of a prompt the user sent (typed, a command, or injected mid-turn), or null. */
@@ -243,12 +247,15 @@ export function transcriptMessages(entries: Obj[]): Obj[] {
       out.push({ role: "user", content: queued, ...stamp });
       continue;
     }
-    const notice = taskNotice(entry);
-    if (notice !== null) {
+    const notification = taskNotification(entry);
+    if (notification !== null) {
+      // Stored as the turn's opening line, not inside a running one: it woke the agent.
+      const wakes = entry.type === "user";
+      if (wakes) assistant = null;
       // A displayed custom message is a notice row in historyToItems, inside the turn it arrived in.
       // Its task's id and state ride along, so the call that started it is told how it ended.
-      const job = claudeTaskNotice(queuedText(entry) ?? "");
-      out.push({ role: "custom", customType: "background-task", display: true, content: notice, ...(job ? { details: { jobs: [{ id: job.id, status: job.status, label: job.label, ...(job.title ? { title: job.title } : {}) }] } } : {}), ...stamp });
+      const job = claudeTaskNotice(notification);
+      out.push({ role: "custom", customType: "background-task", display: true, content: taskNoticeLine(notification), ...(wakes ? { wakes: true } : {}), ...(job ? { details: { jobs: [{ id: job.id, status: job.status, label: job.label, ...(job.title ? { title: job.title } : {}) }] } } : {}), ...stamp });
       continue;
     }
     if (entry.type !== "user") continue;

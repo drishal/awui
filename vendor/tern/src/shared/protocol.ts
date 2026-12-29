@@ -1120,6 +1120,8 @@ export interface NoticeItem {
   at?: number;
   /** Arrived while the agent was idle (e.g. extension notices on open): not part of any turn's work. */
   ambient?: boolean;
+  /** This line started the run after it (a background task ended while the agent was idle): a turn begins here with no prompt. */
+  wakes?: boolean;
   /**
    * A chat this notice points at, which a client can open from it: the new chat a handoff went to. Live state only
    * (a notice is not in the harness's transcript), and a client that cannot open one draws the line as text.
