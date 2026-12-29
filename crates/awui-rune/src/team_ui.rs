@@ -307,6 +307,10 @@ pub struct BotEditorState {
     pub auto_worklog: bool,
     /// Bots this one asks first, by id (the web's preferred delegates, at most 8).
     pub preferred: Vec<String>,
+    /// The version this form opened; a save or a restore over a newer one is refused.
+    pub revision: Option<u64>,
+    /// The earlier versions the server keeps, newest first; a failed read leaves the list out.
+    pub revisions: Vec<awui_view::session_groups::BotRevision>,
     /// The projects (workspace ids) where delegating chats are offered it; empty is every project. A closed project's id is kept.
     pub projects: Vec<String>,
     /// Delete was pressed once and waits for its confirming press ("Delete?").
@@ -320,6 +324,7 @@ pub struct BotEditorState {
 }
 
 pub enum BotReply {
+    Revisions { seq: u64, value: Vec<awui_view::session_groups::BotRevision> },
     Models { seq: u64, value: Result<Vec<(String, String)>, String> },
     Saved { seq: u64, value: Result<serde_json::Value, String> },
     Deleted { seq: u64, value: Result<(), String> },
@@ -596,6 +601,8 @@ pub fn open_editor(s: &mut State, id: Option<&str>) {
         projects: profile.as_ref().and_then(|bot| bot.extra.get("projects")).and_then(|v| v.as_array()).map_or_else(Vec::new, |ids| ids.iter().filter_map(|id| id.as_str().map(str::to_string)).collect()),
         confirm_delete: false,
         tab_memory: false,
+        revision: profile.as_ref().and_then(|bot| bot.extra.get("revision")).and_then(|v| v.as_u64()),
+        revisions: Vec::new(),
         models: None,
         error: None,
         busy: false,
@@ -613,11 +620,30 @@ fn load_bot_models(s: &mut State) {
         let _=tx.send(BotReply::Models {seq:s.team.editor.seq,value:Ok(vec![("deepseek-v4.1-flash".into(),"DeepSeek V4.1 Flash".into()),("sonnet-4.6".into(),"Sonnet 4.6".into()),("opus-4.6".into(),"Opus 4.6".into())])});return;
     }
     let Some(base)=s.base.clone() else{return};
-    let harness=s.team.editor.harness_id.clone();let seq=s.team.editor.seq;
+    let harness=s.team.editor.harness_id.clone();let seq=s.team.editor.seq;let bot=s.team.editor.id.clone();
     let workspace=s.room_ui.state.as_ref().map(|room|room.room["workspaceId"].as_str().unwrap_or("").into()).or_else(||s.rows.first().map(|row|row.workspace.clone())).unwrap_or_default();
     std::thread::spawn(move||{
         let value=awui_client::Client::new(&base).and_then(|client|client.harness_models_raw(&harness,&workspace)).map_err(|e|e.to_string()).map(|value|value["models"].as_array().into_iter().flatten().map(|model|(model["key"].as_str().unwrap_or("").into(),model["name"].as_str().unwrap_or("").into())).filter(|model:&(String,String)|!model.0.is_empty()).collect());
         let _=tx.send(BotReply::Models {seq,value});
+        let Some(bot)=bot else{return};
+        if let Ok(kept)=awui_client::Client::new(&base).and_then(|client|client.bot_revisions(&bot)) {
+            let _=tx.send(BotReply::Revisions {seq,value:serde_json::from_value(kept).unwrap_or_default()});
+        }
+    });
+}
+
+/// Put an earlier version back as a new one; the editor closes on it, as after a save.
+pub fn restore_revision(s: &mut State, revision: u64) {
+    if s.team.editor.busy { return; }
+    let (Some(base), Some(id)) = (s.base.clone(), s.team.editor.id.clone()) else { s.team.editor.error = Some("This fixture is read-only.".into()); return };
+    let seq = s.team.editor.seq;
+    let body = s.team.editor.revision.map_or_else(|| serde_json::json!({}), |base| serde_json::json!({"baseRevision": base}));
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.bot_rx = Some(rx);
+    s.team.editor.busy = true;
+    std::thread::spawn(move || {
+        let value = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.restore_bot_revision(&id, revision, body).map_err(|e| e.to_string()));
+        let _ = tx.send(BotReply::Saved { seq, value });
     });
 }
 
@@ -673,7 +699,7 @@ pub fn save_bot(s: &mut State) {
     std::thread::spawn(move || {
         let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| {
             let mut body = body;
-            if let Some(id) = id { client.patch_bot(&id, body).map_err(|e| e.to_string()) } else { body["harnessId"] = serde_json::Value::String(draft.harness_id.clone()); client.create_bot(body).map_err(|e| e.to_string()) }
+            if let Some(id) = id { if let Some(base) = draft.revision { body["baseRevision"] = base.into(); } client.patch_bot(&id, body).map_err(|e| e.to_string()) } else { body["harnessId"] = serde_json::Value::String(draft.harness_id.clone()); client.create_bot(body).map_err(|e| e.to_string()) }
         });
         let _ = tx.send(BotReply::Saved { seq, value: result });
     });
@@ -685,6 +711,7 @@ pub fn apply_bot_reply(s: &mut State, reply: BotReply) {
             Ok(models) => { s.team.editor.models = Some(models); s.team.editor.error = None; }
             Err(error) => s.team.editor.error = Some(format!("Could not read the model catalog: {error}")),
         },
+        BotReply::Revisions { seq, value } if seq == s.team.editor.seq => s.team.editor.revisions = value,
         BotReply::Saved { seq, value } if seq == s.team.editor.seq => {
             s.team.editor.busy = false;
             match value {
@@ -939,6 +966,19 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     }
     form = form.child(accents);
     form = form.child(row().w_full().gap(10.0).child(field(s,"cost","Daily dollar cap","No cap",&draft.max_cost, |draft| &mut draft.max_cost, false).grow(1.0).min_w(0.0)).child(field(s,"runs","Daily runs cap","No cap",&draft.max_invocations, |draft| &mut draft.max_invocations, false).grow(1.0).min_w(0.0)));
+    if !draft.revisions.is_empty() {
+        let mut versions = col().key("bot-versions").role("list").label("Earlier versions").w_full().gap(6.0)
+            .child(col().w_full().gap(2.0).child(text("Earlier versions").font(theme::small()).color(t.text))
+                .child(text("Restore puts one back as a new version, so a restore can be undone the same way.").font(theme::label()).color(t.muted).wrap()));
+        for kept in &draft.revisions {
+            let revision = kept.revision;
+            let words = format!("Version {revision} · {} · {}", awui_view::words::ago(kept.updated_at, crate::wall_ms()), awui_api::revision_words(&kept.changed));
+            versions = versions.child(row().key(format!("bot-version-{revision}")).role("listitem").w_full().gap(6.0).center_y()
+                .child(text(words).font(theme::small()).color(t.text_2).wrap().grow(1.0).min_w(0.0))
+                .child(crate::bot_memory_ui::action_button(s, &format!("bot-restore-{revision}"), "Restore", 72.0, draft.busy, move |s: &mut State| restore_revision(s, revision))));
+        }
+        form = form.child(versions);
+    }
     if let Some(error) = &draft.error { form = form.child(text(error.clone()).font(theme::small()).color(t.danger).wrap()); }
     let mut actions = row().key("bot-actions").w_full().gap(8.0).center_y();
     if existing {

@@ -24,6 +24,7 @@ import type {
   AboutYou,
   BotMemory,
   BotProfile,
+  BotRevision,
   MemoryChange,
   MemoryRowOp,
   ChatItem,
@@ -322,6 +323,10 @@ export interface BoardManager {
   listBots(): Promise<BotProfile[]>;
   createBot(input: BotCreateInput): Promise<BotProfile>;
   patchBot(id: string, input: BotPatchInput): Promise<BotProfile>;
+  /** A bot's earlier versions, newest first. */
+  botRevisions(id: string): Promise<BotRevision[]>;
+  /** Put an earlier version back as a new revision. */
+  restoreBot(id: string, revision: number, baseRevision?: number): Promise<BotProfile>;
   /** Only a profile no room uses; otherwise a 409 explains what to do instead. */
   deleteBot(id: string): Promise<void>;
   /**

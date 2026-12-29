@@ -21,6 +21,7 @@ import {
   memoryRowOpSchema,
   aboutYouSchema,
   botPatchSchema,
+  botRestoreSchema,
   memberAddSchema,
   memberPatchSchema,
   roomAnswerSchema,
@@ -3304,6 +3305,15 @@ export async function createApp(deps: AppDeps) {
   // the old words forever.
   app.patch("/api/bots/:id", requireGrant("boards.manage"), async (req, res) => {
     const bot = await board().patchBot(req.params.id, body(botPatchSchema, req));
+    await manager.refreshBotContracts();
+    res.json(bot);
+  });
+  app.get("/api/bots/:id/revisions", requireGrant("chat.read"), async (req, res) => {
+    res.json(await board().botRevisions(req.params.id));
+  });
+  app.post("/api/bots/:id/revisions/:revision/restore", requireGrant("boards.manage"), async (req, res) => {
+    const { baseRevision } = body(botRestoreSchema, req);
+    const bot = await board().restoreBot(req.params.id, Number(req.params.revision), baseRevision);
     await manager.refreshBotContracts();
     res.json(bot);
   });

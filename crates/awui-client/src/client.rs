@@ -466,6 +466,8 @@ impl Client {
     pub fn patch_bot(&self, bot_id: &str, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::patch_bot(bot_id, &body)?, None)) }
     pub fn delete_bot(&self, bot_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::delete_bot(bot_id), None)) }
     /// One bot's memory rows, as the server holds them.
+    pub fn bot_revisions(&self, bot_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::bot_revisions(bot_id), None)) }
+    pub fn restore_bot_revision(&self, bot_id: &str, revision: u64, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::restore_bot_revision(bot_id, revision, &body)?, None)) }
     pub fn bot_memory(&self, bot_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::bot_memory(bot_id), None)) }
     /// Apply one Memory-tab row operation; the answer carries the memory and its logged change.
     pub fn bot_memory_row(&self, bot_id: &str, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::bot_memory_row(bot_id, &body)?, None)) }

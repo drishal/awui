@@ -15,6 +15,20 @@ export function agentSlug(name: string): string {
 }
 
 /** Whether a delegating chat in this project is offered the agent: one that names no projects is offered in every one. */
+/** How an earlier version's differing fields read in the editor's list, the person's words for each (Rune's team_ui says the same). */
+const FIELD_WORDS: Record<string, string> = {
+  name: "name", model: "model", thinkingLevel: "level", instructions: "instructions", role: "role", accent: "accent", permissionMode: "permission mode",
+  preferredBotIds: "preferred delegates", maxCost: "dollar cap", maxInvocations: "runs cap", memoryEnabled: "memory", autoAcceptWorklog: "work log", tone: "tone",
+  route: "when to use", access: "may change files", isolation: "own worktree", followCaller: "caller's harness", fallbackHarness: "fallback",
+  maxPerTask: "caps", maxConcurrent: "caps", maxPerSession: "caps", maxDepth: "caps", projects: "offered in",
+};
+
+/** What restoring an earlier version would change back, as one phrase ("instructions, when to use"). */
+export function revisionWords(changed: readonly string[]): string {
+  const words = [...new Set(changed.map((key) => FIELD_WORDS[key] ?? key))];
+  return words.length ? words.join(", ") : "same as now";
+}
+
 export function offeredIn(bot: Pick<BotProfile, "projects">, workspaceId: string): boolean {
   return !bot.projects?.length || bot.projects.includes(workspaceId);
 }

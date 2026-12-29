@@ -1153,6 +1153,8 @@ pub fn build_app(
             "/api/bots/{id}",
             axum::routing::patch(patch_bot).delete(delete_bot),
         )
+        .route("/api/bots/{id}/revisions", get(bot_revisions))
+        .route("/api/bots/{id}/revisions/{revision}/restore", post(restore_bot))
         .route("/api/team-pages/{kind}/{ownerId}", get(crate::page_routes::list))
         .route("/api/pages", post(crate::page_routes::pin))
         .route("/api/pages/{kind}/{ownerId}/{renderId}", axum::routing::delete(crate::page_routes::unpin))
@@ -5992,6 +5994,28 @@ async fn patch_bot(
     let patch = body.as_object().cloned().unwrap_or_default();
     if let Err(error)=state.boards().assert_bot_idle(&id){return board_refusal(error);}
     match state.boards().patch_bot(&id, &patch) {
+        Ok(bot) => Json(bot_view(&bot)).into_response(),
+        Err(error) => board_refusal(error),
+    }
+}
+
+/// `GET /api/bots/{id}/revisions`: a bot's earlier versions, newest first.
+async fn bot_revisions(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") { return refusal; }
+    match state.boards().bot_revisions(&id) {
+        Ok(list) => Json(list).into_response(),
+        Err(error) => board_refusal(error),
+    }
+}
+
+/// `POST /api/bots/{id}/revisions/{revision}/restore`: an earlier version back as a new revision; `baseRevision` is
+/// the revision the editor shows, so a restore over a newer save is refused like a stale patch.
+async fn restore_bot(State(state): State<AppState>, axum::extract::Path((id, revision)): axum::extract::Path<(String, String)>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "boards.manage") { return refusal; }
+    let body = match object_body(req, 4 * 1024).await { Ok(body) => body, Err(response) => return response };
+    let Ok(revision) = revision.parse::<u32>() else { return error_response(StatusCode::NOT_FOUND, "no_revision", "No such revision", None) };
+    if let Err(error) = state.boards().assert_bot_idle(&id) { return board_refusal(error); }
+    match state.boards().restore_bot(&id, revision, body.get("baseRevision").and_then(Value::as_u64)) {
         Ok(bot) => Json(bot_view(&bot)).into_response(),
         Err(error) => board_refusal(error),
     }

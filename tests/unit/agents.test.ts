@@ -1,9 +1,16 @@
 // Agents: config.yml's roles and shared profiles and the saved presets fold into Team bots once each, a deleted one
 // stays deleted, and `/api/presets` is a view of the bare agents that a written-back list can only change within.
 import { describe, expect, it } from "vitest";
-import { agentNameOf, agentSlug, isBareAgent } from "../../src/shared/agents.js";
+import { agentNameOf, agentSlug, isBareAgent, revisionWords } from "../../src/shared/agents.js";
 import { makeTestApp } from "../helpers/app.js";
 import { agent } from "../helpers/board.js";
+
+describe("an earlier version's words", () => {
+  it("names each differing field once, in the person's words", () => {
+    expect(revisionWords(["instructions", "route", "maxDepth", "maxPerTask"])).toBe("instructions, when to use, caps");
+    expect(revisionWords([])).toBe("same as now");
+  });
+});
 
 describe("agent names", () => {
   it("slugs a name to its role id and back", () => {

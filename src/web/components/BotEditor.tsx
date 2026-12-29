@@ -4,10 +4,12 @@
 // the harness says it has one, and never with a fictional universal value. A bot is an agent, so the same form says how it is
 // delegated to (when to use it, whether it writes, its own worktree, the caller's harness); Settings → Agents opens it too.
 import { useEffect, useRef, useState } from "react";
-import type { BotProfile, HarnessStatus, ModelInfo, WorkspaceInfo } from "../../shared/protocol.js";
+import type { BotProfile, BotRevision, HarnessStatus, ModelInfo, WorkspaceInfo } from "../../shared/protocol.js";
+import { revisionWords } from "../../shared/agents.js";
+import { ago } from "../../shared/time-words.js";
 import { BOARD_MAX_BOT_NAME_CHARS, BOARD_MAX_INSTRUCTIONS_CHARS, BOARD_MAX_ROLE_CHARS, HARNESS_ACCENTS } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
-import { createBot, deleteBot, patchBot } from "../rooms.js";
+import { botRevisions, createBot, deleteBot, patchBot, restoreBotRevision } from "../rooms.js";
 import { IconRefresh, IconX } from "../icons.js";
 import { ConfirmButton } from "./ConfirmButton.js";
 import { Dialog } from "./Dialog.js";
@@ -123,6 +125,24 @@ export function BotEditor({
   }, [focus]);
   // A refused profile (a name, a model, an id already in use) is said inside this dialog.
   const [notice, setNotice] = useState<string | null>(null);
+  // The earlier versions the server keeps; a failed read just leaves the list out.
+  const [revisions, setRevisions] = useState<BotRevision[]>([]);
+  useEffect(() => {
+    if (bot) void botRevisions(bot.id).then(setRevisions, () => setRevisions([]));
+  }, [bot]);
+  const restore = async (revision: number) => {
+    if (!bot || saving) return;
+    setSaving(true);
+    try {
+      onSaved(await restoreBotRevision(bot.id, revision, bot.revision));
+      onClose();
+    } catch (e) {
+      setNotice(errorText(e));
+      onNotice(errorText(e));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const harness = harnesses.find((h) => h.id === harnessId) ?? null;
   const chosenModel = models.find((m) => m.key === model) ?? null;
@@ -195,7 +215,8 @@ export function BotEditor({
         followCaller,
         projects,
       };
-      const saved = bot ? await patchBot(bot.id, body) : await createBot({ ...body, harnessId });
+      // The revision this form opened: a save over a newer one is refused with a reason, never merged blind.
+      const saved = bot ? await patchBot(bot.id, { ...body, baseRevision: bot.revision }) : await createBot({ ...body, harnessId });
       onSaved(saved);
       onClose();
     } catch (e) {
@@ -445,6 +466,24 @@ export function BotEditor({
             />
           </FormRow>
         </div>
+        {revisions.length > 0 ? (
+          <div className="form-card">
+            <FormRow label="Earlier versions" desc="Restore puts one back as a new version, so a restore can be undone the same way." stack>
+              <ul className="bot-memory-rows" aria-label="Earlier versions">
+                {revisions.map((r) => (
+                  <li key={r.revision} className="bot-memory-row">
+                    <span className="bot-memory-text">
+                      Version {r.revision} · {ago(r.updatedAt)} · <span className="muted">{revisionWords(r.changed)}</span>
+                    </span>
+                    <button type="button" className="btn btn-ghost btn-small" aria-label={`Restore version ${r.revision}`} disabled={saving} onClick={() => void restore(r.revision)}>
+                      Restore
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </FormRow>
+          </div>
+        ) : null}
       </div>
       {notice ? (
         <p className="room-warning" role="alert">

@@ -56,6 +56,35 @@ describe("bot profiles", () => {
   });
 });
 
+describe("an agent's earlier versions", () => {
+  it("keeps each replaced version, restores one as a new revision, and refuses a save over a newer one", async () => {
+    const t = await makeTestApp();
+    try {
+      const a = await agent(t);
+      const bot = await makeBot(a, { name: "Scout", instructions: "Look first." });
+      await a.patch(`/api/bots/${bot.id}`).send({ instructions: "Look twice.", route: "A map of the repo is needed.", baseRevision: 1 }).expect(200);
+      // An editor still showing revision 1 cannot overwrite revision 2 without seeing it.
+      const stale = await a.patch(`/api/bots/${bot.id}`).send({ model: "fake/slow", baseRevision: 1 }).expect(409);
+      expect(stale.body.code).toBe("bot_conflict");
+      const revisions = (await a.get(`/api/bots/${bot.id}/revisions`).expect(200)).body;
+      expect(revisions).toEqual([{ revision: 1, updatedAt: expect.any(Number), changed: ["instructions", "route"] }]);
+      expect((await a.post(`/api/bots/${bot.id}/revisions/1/restore`).send({ baseRevision: 1 }).expect(409)).body.code).toBe("bot_conflict");
+      const restored = (await a.post(`/api/bots/${bot.id}/revisions/1/restore`).send({ baseRevision: 2 }).expect(200)).body;
+      expect(restored).toMatchObject({ id: bot.id, instructions: "Look first.", revision: 3 });
+      expect(restored.route ?? "").toBe("");
+      // The undo is itself undoable: revision 2 is kept now, newest first.
+      expect((await a.get(`/api/bots/${bot.id}/revisions`).expect(200)).body.map((r: { revision: number }) => r.revision)).toEqual([2, 1]);
+      expect((await a.post(`/api/bots/${bot.id}/revisions/9/restore`).send({}).expect(404)).body.code).toBe("no_revision");
+      // A deleted agent's versions go with it.
+      await a.delete(`/api/bots/${bot.id}`).expect(200);
+      const again = await makeBot(a, { name: "Other" });
+      expect((await a.get(`/api/bots/${again.id}/revisions`).expect(200)).body).toEqual([]);
+    } finally {
+      await t.close();
+    }
+  });
+});
+
 describe("the retired dispatcher flag", () => {
   it("is still accepted from an older client and ignored", async () => {
     const t = await makeTestApp();

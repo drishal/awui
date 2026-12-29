@@ -141,6 +141,12 @@ impl BoardStore {
     /// The older stores already folded into agents (`agents.rs`): kept beside bots.json, read on every role lookup.
     pub fn read_imported(&self)->Result<std::collections::BTreeSet<String>,BoardError>{Ok(read_json(&self.dir.join("agents-imported.json"))?.and_then(|value|serde_json::from_value::<Vec<String>>(value["keys"].clone()).ok()).unwrap_or_default().into_iter().collect())}
     pub fn save_imported(&self,keys:&std::collections::BTreeSet<String>)->Result<(),BoardError>{self.ensure_schema()?;atomic_write(&self.dir.join("agents-imported.json"),&pretty(json!({"keys":keys})))}
+    /// Each bot's earlier versions, newest first (`bot-history.json`); an entry that does not parse is dropped.
+    pub fn read_history(&self)->Result<std::collections::BTreeMap<String,Vec<BotRecord>>,BoardError>{
+        let raw=read_json(&self.dir.join("bot-history.json"))?;
+        Ok(raw.as_ref().and_then(|raw|raw.get("bots")).and_then(Value::as_object).map(|bots|bots.iter().map(|(id,list)|(id.clone(),list.as_array().into_iter().flatten().filter_map(|entry|serde_json::from_value::<BotRecord>(entry.clone()).ok()).collect())).collect()).unwrap_or_default())
+    }
+    pub fn save_history(&self,history:&std::collections::BTreeMap<String,Vec<BotRecord>>)->Result<(),BoardError>{self.ensure_schema()?;atomic_write(&self.dir.join("bot-history.json"),&pretty(json!({"bots":history})))}
     pub fn save_bots(&self,bots:&[BotRecord])->Result<(),BoardError>{self.ensure_schema()?;atomic_write(&self.bots_file(),&pretty(json!({"bots":bots}))) }
     pub fn save_rooms_index(&self,rooms:&[RoomRecord])->Result<(),BoardError>{self.ensure_schema()?;let rows=rooms.iter().map(|room|json!({"id":room.id,"name":room.name,"archived":room.archived,"updatedAt":room.updated_at})).collect::<Vec<_>>();atomic_write(&self.rooms_file(),&pretty(json!({"rooms":rows}))) }
     pub fn save_room_config(&self,room:&RoomRecord)->Result<(),BoardError>{self.ensure_schema()?;let object=serde_json::to_value(room).unwrap_or(Value::Null);atomic_write(&self.config_file(&room.id)?,&pretty(object))}

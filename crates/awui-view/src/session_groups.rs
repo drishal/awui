@@ -11,6 +11,15 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 
+/// An earlier version of a bot (`GET /api/bots/{id}/revisions`) and the fields it holds differently from the bot now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotRevision {
+    pub revision: u64,
+    pub updated_at: f64,
+    pub changed: Vec<String>,
+}
+
 /// A project's place in its repository.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

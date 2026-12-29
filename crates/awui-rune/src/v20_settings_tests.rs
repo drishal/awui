@@ -223,6 +223,24 @@ fn an_agent_offered_in_some_projects_says_so_and_its_editor_ticks_them() {
 }
 
 #[test]
+fn the_bot_editor_lists_earlier_versions_and_a_stale_reply_adds_none() {
+    let mut s = open("agents");
+    s.team = crate::team_ui::TeamState::sample();
+    if let Some(bots) = s.team.bots.as_mut() { bots[1].extra.insert("revision".into(), serde_json::json!(4)); }
+    crate::team_ui::open_editor(&mut s, Some("scout"));
+    assert_eq!(s.team.editor.revision, Some(4), "a save names the version this form opened");
+    let kept: Vec<awui_view::session_groups::BotRevision> = serde_json::from_value(serde_json::json!([{"revision": 3, "updatedAt": 1, "changed": ["route", "maxDepth", "maxPerTask"]}])).unwrap();
+    let seq = s.team.editor.seq;
+    crate::team_ui::apply_bot_reply(&mut s, crate::team_ui::BotReply::Revisions { seq: seq.wrapping_sub(1), value: kept.clone() });
+    assert!(s.team.editor.revisions.is_empty(), "another bot's reply is dropped");
+    crate::team_ui::apply_bot_reply(&mut s, crate::team_ui::BotReply::Revisions { seq, value: kept });
+    let mut rt = runtime(s);
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("bot-restore-3")));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Version 3 · ") && t.ends_with(" · when to use, caps"))));
+}
+
+#[test]
 fn add_starters_is_offered_only_while_a_starter_name_is_free() {
     let mut s = open("agents");
     s.team = crate::team_ui::TeamState::sample();

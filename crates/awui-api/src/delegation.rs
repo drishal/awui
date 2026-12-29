@@ -30,6 +30,32 @@ pub fn agent_name_of(id: &str) -> String {
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
+/// What restoring an agent's earlier version would change back, as one phrase (shared/agents.ts's `revisionWords`).
+pub fn revision_words(changed: &[String]) -> String {
+    let mut words: Vec<&str> = Vec::new();
+    for key in changed {
+        let word = match key.as_str() {
+            "thinkingLevel" => "level",
+            "permissionMode" => "permission mode",
+            "preferredBotIds" => "preferred delegates",
+            "maxCost" => "dollar cap",
+            "maxInvocations" => "runs cap",
+            "memoryEnabled" => "memory",
+            "autoAcceptWorklog" => "work log",
+            "route" => "when to use",
+            "access" => "may change files",
+            "isolation" => "own worktree",
+            "followCaller" => "caller's harness",
+            "fallbackHarness" => "fallback",
+            "maxPerTask" | "maxConcurrent" | "maxPerSession" | "maxDepth" => "caps",
+            "projects" => "offered in",
+            other => other,
+        };
+        if !words.contains(&word) { words.push(word); }
+    }
+    if words.is_empty() { "same as now".into() } else { words.join(", ") }
+}
+
 /// Parse the strict editor schema. The returned values are normalized like Zod's
 /// trim transforms, while explicit null optional targets remain explicit null.
 pub fn delegation_roles_patch(value: &Value) -> Result<Vec<Value>, String> {

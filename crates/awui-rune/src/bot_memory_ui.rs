@@ -352,7 +352,7 @@ fn small_button(s: &State, key: String, label: &str, disabled: bool, act: impl F
 
 /// A row action in a fixed-width slot, so Edit/Pin/Forget align on their columns
 /// across every row (and the Add buttons share one column under the fields).
-fn action_button(s: &State, key: &str, label: &str, slot_w: f32, disabled: bool, act: impl Fn(&mut State) + 'static) -> El {
+pub(crate) fn action_button(s: &State, key: &str, label: &str, slot_w: f32, disabled: bool, act: impl Fn(&mut State) + 'static) -> El {
     el().key(format!("{key}-slot")).w(slot_w).center()
         .child(small_button(s, key.to_string(), label, disabled, act))
 }

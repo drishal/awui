@@ -807,6 +807,8 @@ impl Board {
                 code: "no_bot",
                 message: "No such bot".to_string(),
             })?;
+        if patch.get("baseRevision").and_then(Value::as_u64).is_some_and(|base| base != u64::from(bot.revision)) { return Err(conflict(bot)); }
+        let before = bot.clone();
         if let Some(name) = patch
             .get("name")
             .and_then(|v| v.as_str())
@@ -840,8 +842,50 @@ impl Board {
         bot.updated_at = now_ms();
         let view = bot.clone();
         drop(bots);
+        self.remember(before)?;
         self.save();
         Ok(view)
+    }
+
+    /// Keep the version a save replaces, newest first, `BOT_HISTORY_KEEP` per bot. A board with no store keeps none.
+    fn remember(&self, old: BotRecord) -> Result<(), BoardError> {
+        let Some(store) = &self.store else { return Ok(()) };
+        let mut history = store.read_history()?;
+        let list = history.entry(old.id.clone()).or_default();
+        list.insert(0, old);
+        list.truncate(BOT_HISTORY_KEEP);
+        store.save_history(&history)
+    }
+
+    /// `GET /api/bots/{id}/revisions`: a bot's earlier versions, newest first, each with the fields it holds
+    /// differently from the bot now (the reference's `botRevisions`).
+    pub fn bot_revisions(&self, id: &str) -> Result<Vec<Value>, BoardError> {
+        let bot = self.bot(id).ok_or_else(no_bot)?;
+        let kept = match &self.store { Some(store) => store.read_history()?.remove(id).unwrap_or_default(), None => Vec::new() };
+        Ok(kept.iter().map(|old| json!({"revision": old.revision, "updatedAt": old.updated_at, "changed": changed_fields(old, &bot)})).collect())
+    }
+
+    /// Put an earlier version back as a new revision, so the undo is itself undoable. Preferred bots since deleted are dropped.
+    pub fn restore_bot(&self, id: &str, revision: u32, base_revision: Option<u64>) -> Result<BotRecord, BoardError> {
+        let kept = match &self.store { Some(store) => store.read_history()?.remove(id).unwrap_or_default(), None => Vec::new() };
+        let mut bots = self.bots.lock().map_err(|_| BoardError { status: 500, code: "internal", message: "The bot list is unavailable".to_string() })?;
+        let known: std::collections::BTreeSet<String> = bots.iter().map(|bot| bot.id.clone()).collect();
+        let bot = bots.iter_mut().find(|bot| bot.id == id).ok_or_else(no_bot)?;
+        if base_revision.is_some_and(|base| base != u64::from(bot.revision)) { return Err(conflict(bot)); }
+        let old = kept.into_iter().find(|old| old.revision == revision).ok_or_else(|| BoardError { status: 404, code: "no_revision", message: format!("No kept revision {revision} of \"{}\"", bot.name) })?;
+        let before = bot.clone();
+        let mut next = old;
+        next.id = before.id.clone();
+        next.harness_id = before.harness_id.clone();
+        next.created_at = before.created_at;
+        next.preferred_bot_ids.retain(|other| other != id && known.contains(other));
+        next.revision = before.revision + 1;
+        next.updated_at = now_ms();
+        *bot = next.clone();
+        drop(bots);
+        self.remember(before)?;
+        self.save();
+        Ok(next)
     }
 
     /// Forget a bot profile. A route that must refuse an in-use bot goes through
@@ -858,6 +902,10 @@ impl Board {
             .unwrap_or(false);
         if gone {
             self.save();
+            // Its kept versions go with it, like its memory: a deletion the person believes clears it.
+            if let Some(store) = &self.store {
+                if let Ok(mut history) = store.read_history() { if history.remove(id).is_some() { let _ = store.save_history(&history); } }
+            }
             let memory = self.memory.clone();
             let bot_id = id.to_string();
             if tokio::runtime::Handle::try_current().is_ok() { tokio::spawn(async move { let _ = memory.forget_bot(&bot_id).await; }); }
@@ -1340,6 +1388,23 @@ pub fn start_live(&self,room_id:&str,record:Value){
     }
 }
 
+/// Earlier versions kept per bot, for Restore in its editor.
+const BOT_HISTORY_KEEP: usize = 10;
+
+/// The fields a person edits (the wire names), compared to word what an earlier version would change back.
+const HISTORY_FIELDS: [&str; 23] = ["name", "model", "thinkingLevel", "instructions", "role", "accent", "permissionMode", "preferredBotIds", "maxCost", "maxInvocations", "memoryEnabled", "autoAcceptWorklog", "tone", "route", "access", "isolation", "followCaller", "fallbackHarness", "maxPerTask", "maxConcurrent", "maxPerSession", "maxDepth", "projects"];
+
+fn changed_fields(old: &BotRecord, now: &BotRecord) -> Vec<&'static str> {
+    let (old, now) = (serde_json::to_value(old).unwrap_or_default(), serde_json::to_value(now).unwrap_or_default());
+    HISTORY_FIELDS.into_iter().filter(|key| old.get(key).unwrap_or(&Value::Null) != now.get(key).unwrap_or(&Value::Null)).collect()
+}
+
+fn no_bot() -> BoardError { BoardError { status: 404, code: "no_bot", message: "No such bot".to_string() } }
+
+fn conflict(bot: &BotRecord) -> BoardError {
+    BoardError { status: 409, code: "bot_conflict", message: format!("\"{}\" was saved elsewhere since you opened it (now revision {}); reopen it to see the change", bot.name, bot.revision) }
+}
+
 fn migrate_legacy(mut stored: Stored) -> Stored {
     for bot in &mut stored.bots { if bot.updated_at == 0 { bot.updated_at = bot.created_at; } }
     for room in &mut stored.rooms {
@@ -1372,6 +1437,29 @@ fn an_agent_with_delegation_fields_loads_again_after_a_restart(){
     assert!(restarted.require_healthy().is_ok(),"restart load error {:?}",restarted.load_problem);
     let scout=restarted.bots().into_iter().find(|bot|bot.name=="Scout").expect("the agent is still there");
     assert_eq!((scout.agent.route.as_deref(),scout.agent.isolation.as_deref(),scout.agent.max_depth),(Some("Look around first."),Some("worktree"),Some(1)));
+    let _=std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_bot_keeps_its_earlier_versions_restores_one_and_refuses_a_stale_save(){
+    let root=std::env::temp_dir().join(format!("awui-board-history-{}",rand::random::<u64>()));
+    let board=Board::open(Some(root.join("boards.json")));
+    let scout=board.create_bot("Scout","fake",json!({"instructions":"Look first."}).as_object().unwrap()).unwrap();
+    board.patch_bot(&scout.id,json!({"instructions":"Look twice.","route":"A map of the repo is needed.","baseRevision":1}).as_object().unwrap()).unwrap();
+    assert_eq!(board.patch_bot(&scout.id,json!({"model":"fake/slow","baseRevision":1}).as_object().unwrap()).unwrap_err().code,"bot_conflict");
+    let kept=board.bot_revisions(&scout.id).unwrap();
+    assert_eq!((kept.len(),kept[0]["revision"].as_u64(),kept[0]["changed"].clone()),(1,Some(1),json!(["instructions","route"])));
+    assert_eq!(board.restore_bot(&scout.id,1,Some(1)).unwrap_err().code,"bot_conflict");
+    let restored=board.restore_bot(&scout.id,1,Some(2)).unwrap();
+    assert_eq!((restored.instructions.as_str(),restored.agent.route.as_deref(),restored.revision),("Look first.",None,3));
+    drop(board);
+    // The versions are on disk: a restart still offers them, the undo itself among them.
+    let restarted=Board::open(Some(root.join("boards.json")));
+    let revisions:Vec<u64>=restarted.bot_revisions(&scout.id).unwrap().iter().filter_map(|r|r["revision"].as_u64()).collect();
+    assert_eq!(revisions,vec![2,1]);
+    assert_eq!(restarted.restore_bot(&scout.id,9,None).unwrap_err().code,"no_revision");
+    assert!(restarted.remove_bot(&scout.id));
+    assert!(restarted.store.as_ref().unwrap().read_history().unwrap().is_empty(),"a deleted bot's versions go with it");
     let _=std::fs::remove_dir_all(root);
 }
 

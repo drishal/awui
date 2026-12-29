@@ -24,6 +24,7 @@ import {
   type MemoryChange,
   type MemoryRowOp,
   type BotProfile,
+  type BotRevision,
   type InteractionAnswer,
   type InteractionRequest,
   type NoticeAction,
@@ -40,7 +41,7 @@ import {
 } from "../../shared/protocol.js";
 import { ChatError, errorMessage } from "../chats/chat.js";
 import { RoomEventLogImpl } from "./events.js";
-import { BoardStoreImpl, usageOfRecords } from "./store.js";
+import { BoardStoreImpl, botSchema, usageOfRecords } from "./store.js";
 import { RoomScheduler, type ActiveTurn } from "./scheduler.js";
 import { TurnRunner, type RecordDraft, type TurnRunnerHost } from "./turn-runner.js";
 import { addUsage, createTurnBudget, emptyUsage, markExpired, type TurnBudget } from "./budget.js";
@@ -77,6 +78,20 @@ const AGENT_FIELDS = ["route", "access", "isolation", "followCaller", "fallbackH
 /** The delegation fields a create or patch named: what makes a bot an agent (protocol.ts's `agentDelegationShape`). */
 function agentFields(input: BotCreateInput | BotPatchInput): Partial<StoredBot> {
   return Object.fromEntries(AGENT_FIELDS.filter((key) => input[key] !== undefined).map((key) => [key, input[key]]));
+}
+
+/** Earlier versions kept per bot, for Restore in its editor. */
+const BOT_HISTORY_KEEP = 10;
+
+/** The fields a person edits, compared to word what an earlier version would change back. */
+const HISTORY_FIELDS = ["name", "model", "thinkingLevel", "instructions", "role", "accent", "permissionMode", "preferredBotIds", "maxCost", "maxInvocations", "memoryEnabled", "autoAcceptWorklog", "tone", ...AGENT_FIELDS] as const;
+
+function changedFields(old: StoredBot, now: StoredBot): string[] {
+  return HISTORY_FIELDS.filter((key) => JSON.stringify(old[key] ?? null) !== JSON.stringify(now[key] ?? null));
+}
+
+function conflict(bot: StoredBot): ChatError {
+  return new ChatError(409, "bot_conflict", `"${bot.name}" was saved elsewhere since you opened it (now revision ${bot.revision}); reopen it to see the change`);
 }
 
 const MAX_PAGE = 100_000;
@@ -777,6 +792,7 @@ export class RoomManager implements BoardManager {
   async patchBot(id: string, input: BotPatchInput): Promise<BotProfile> {
     const bot = this.requireBot(id);
     if (this.botBusy(id)) throw new ChatError(409, "bot_busy", "This bot is running; change it after the turn");
+    if (input.baseRevision !== undefined && input.baseRevision !== bot.revision) throw conflict(bot);
     const adapter = this.deps.registry.get(bot.harnessId);
     if (adapter) {
       if (input.permissionMode && !adapter.capabilities.supportsPermissionMode) throw new ChatError(422, "unsupported_setting", `${adapter.displayName} has no permission modes`);
@@ -801,11 +817,47 @@ export class RoomManager implements BoardManager {
       revision: bot.revision + 1,
       updatedAt: Date.now(),
     };
-    const bots = [...this.bots.values()].map((existing) => (existing.id === id ? next : existing));
+    return await this.replaceBot(bot, next);
+  }
+
+  /** Save a bot's next version, keeping the one it replaces in the history (newest first, `BOT_HISTORY_KEEP` each). */
+  private async replaceBot(bot: StoredBot, next: StoredBot): Promise<BotProfile> {
+    const history = await this.readHistory();
+    history[bot.id] = [bot, ...(history[bot.id] ?? [])].slice(0, BOT_HISTORY_KEEP);
+    await writeJson(this.historyFile, { bots: history });
+    const bots = [...this.bots.values()].map((existing) => (existing.id === bot.id ? next : existing));
     await this.store.saveBots(bots);
-    this.bots.set(id, next);
-    for (const room of this.rooms.values()) if (room.members.some((member) => member.botId === id)) this.emitRoom(room);
-    return { ...next, memoryBytes: await this.memory.bytesFor(id, next.memoryEnabled !== false) };
+    this.bots.set(bot.id, next);
+    for (const room of this.rooms.values()) if (room.members.some((member) => member.botId === bot.id)) this.emitRoom(room);
+    return { ...next, memoryBytes: await this.memory.bytesFor(bot.id, next.memoryEnabled !== false) };
+  }
+
+  private get historyFile(): string {
+    return path.join(this.deps.stateDir, "boards", "bot-history.json");
+  }
+
+  /** The kept versions by bot id; an entry that does not parse is dropped, never trusted. */
+  private async readHistory(): Promise<Record<string, StoredBot[]>> {
+    const raw = await readJson(this.historyFile);
+    const bots = isObj(raw) && isObj(raw.bots) ? raw.bots : {};
+    return Object.fromEntries(Object.entries(bots).map(([id, list]) => [id, (Array.isArray(list) ? list : []).flatMap((entry) => { const parsed = botSchema.safeParse(entry); return parsed.success ? [parsed.data as StoredBot] : []; })]));
+  }
+
+  /** A bot's earlier versions, newest first, each with the fields it holds differently from the bot now. */
+  async botRevisions(id: string): Promise<BotRevision[]> {
+    const bot = this.requireBot(id);
+    return ((await this.readHistory())[id] ?? []).map((old) => ({ revision: old.revision, updatedAt: old.updatedAt, changed: changedFields(old, bot) }));
+  }
+
+  /** Put an earlier version back as a new revision (an undo that is itself undoable). Preferred bots since deleted are dropped. */
+  async restoreBot(id: string, revision: number, baseRevision?: number): Promise<BotProfile> {
+    const bot = this.requireBot(id);
+    if (this.botBusy(id)) throw new ChatError(409, "bot_busy", "This bot is running; change it after the turn");
+    if (baseRevision !== undefined && baseRevision !== bot.revision) throw conflict(bot);
+    const old = (await this.readHistory())[id]?.find((entry) => entry.revision === revision);
+    if (!old) throw new ChatError(404, "no_revision", `No kept revision ${revision} of "${bot.name}"`);
+    const preferredBotIds = (old.preferredBotIds ?? []).filter((other) => other !== id && this.bots.has(other));
+    return await this.replaceBot(bot, { ...old, id, harnessId: bot.harnessId, createdAt: bot.createdAt, preferredBotIds, revision: bot.revision + 1, updatedAt: Date.now() });
   }
 
   async deleteBot(id: string): Promise<void> {
@@ -817,8 +869,13 @@ export class RoomManager implements BoardManager {
     const bots = [...this.bots.values()].filter((existing) => existing.id !== id);
     await this.store.saveBots(bots);
     this.bots.delete(id);
-    // Personal text must not survive a deletion the user believes clears it.
+    // Personal text must not survive a deletion the user believes clears it: its memory and its kept versions go too.
     await this.memory.forgetBot(id);
+    const history = await this.readHistory();
+    if (history[id]) {
+      delete history[id];
+      await writeJson(this.historyFile, { bots: history });
+    }
   }
 
   // ---- rooms and memberships ------------------------------------------------

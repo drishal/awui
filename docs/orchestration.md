@@ -353,6 +353,13 @@ A delegating chat in another project does not see it in `list_profiles` or its r
 the planner does not pick it there; naming it explicitly still reaches it. No projects, or an
 empty list, offers it in every project.
 
+Every save keeps the version it replaces: the last ten of each agent sit in
+`boards/bot-history.json` and are listed by `GET /api/bots/:id/revisions` with the fields each
+holds differently. `POST /api/bots/:id/revisions/:revision/restore` puts one back as a new
+revision, so a restore can be undone too. A save or restore that names the revision its editor
+opened (`baseRevision`) is refused with 409 `bot_conflict` when a newer one exists. Deleting an
+agent deletes its versions.
+
 config.yml's `orchestration.roles` and `agent_profiles` and the saved presets
 (`agent-presets.json`) are folded into agents once, at the first start that sees each one; a role
 with no harness follows the caller. What was folded in is remembered in

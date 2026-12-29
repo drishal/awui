@@ -37,7 +37,7 @@ const usageSchema = z.object({
   unpriced: z.number().int().min(0),
 });
 
-const botSchema = z.object({
+export const botSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(64),
   harnessId: z.string().min(1).max(64),

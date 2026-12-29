@@ -368,6 +368,10 @@ pub fn edit_chat_plan(chat_id: &str, action: Option<&str>, body: &Value) -> Resu
     pub fn create_bot(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/bots", body) }
     pub fn patch_bot(bot_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Patch, format!("/api/bots/{}", path_segment(bot_id)), body) }
     pub fn delete_bot(bot_id: &str) -> Req { Req::delete(format!("/api/bots/{}", path_segment(bot_id))) }
+    /// A bot's earlier versions, newest first.
+    pub fn bot_revisions(bot_id: &str) -> Req { Req::get(format!("/api/bots/{}/revisions", path_segment(bot_id))) }
+    /// Put an earlier version back as a new one; the body's `baseRevision` is the one the editor shows.
+    pub fn restore_bot_revision(bot_id: &str, revision: u64, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/bots/{}/revisions/{revision}/restore", path_segment(bot_id)), body) }
     /// One bot's memory rows (rules, preferences, work log), as the server holds them.
     pub fn bot_memory(bot_id: &str) -> Req { Req::get(format!("/api/bots/{}/memory", path_segment(bot_id))) }
     /// One row operation in the Memory tab: add, edit, delete, or pin a row.

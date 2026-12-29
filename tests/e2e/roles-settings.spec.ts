@@ -93,6 +93,13 @@ test("Settings → Agents lists a folded-in role and creates and edits an agent'
   await expect(edit).toBeHidden();
   expect((await agents(page)).find((a) => a.name === "Reviewer")).toMatchObject({ access: "write", isolation: "worktree" });
   expect((await agents(page)).find((a) => a.name === "Reviewer")?.projects ?? []).toEqual([]);
+  // The version that save replaced is offered back, and restoring it is itself a new version.
+  await card.getByRole("button", { name: "Edit Reviewer", exact: true }).click();
+  const versions = edit.getByRole("list", { name: "Earlier versions" });
+  await expect(versions.getByText(/^Version 1 · .* · may change files, offered in$/)).toBeVisible();
+  await versions.getByRole("button", { name: "Restore version 1" }).click();
+  await expect(edit).toBeHidden();
+  expect((await agents(page)).find((a) => a.name === "Reviewer")).toMatchObject({ access: "read-only", projects: [workspaceId] });
   // The Settings dialog stays open under the editor it opened.
   await expect(settings).toBeVisible();
   const geometry = await card.evaluate((el) => ({ outer: el.getBoundingClientRect().right, inner: Math.max(...Array.from(el.querySelectorAll("button"), (control) => control.getBoundingClientRect().right)) }));

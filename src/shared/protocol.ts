@@ -3431,6 +3431,14 @@ export const BOARD_HANDLE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 
 /** A reusable bot: one harness, one model, its own instructions. Credentials never appear here. */
 /** One agent: a Team bot, a room seat, a delegation role and a start-a-chat preset are all this record. */
+/** An earlier version of a bot (`GET /api/bots/:id/revisions`), newest first; restoring one saves it as a new revision. */
+export interface BotRevision {
+  revision: number;
+  updatedAt: number;
+  /** The fields this version holds differently from the bot as it is now. */
+  changed: string[];
+}
+
 export interface BotProfile extends AgentDelegation {
   id: string;
   name: string;
@@ -3731,8 +3739,13 @@ export const botPatchSchema = z
     autoAcceptWorklog: z.boolean().optional(),
     tone: z.enum(["plain", "warm", "terse"]).optional(),
     ...agentDelegationShape,
+    /** The revision the editor opened: a save over a newer one is refused (409 `bot_conflict`), never merged blind. */
+    baseRevision: z.number().int().min(1).optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: "empty patch" });
+
+/** Restore an earlier version of a bot; `baseRevision` is the revision the editor shows. */
+export const botRestoreSchema = z.object({ baseRevision: z.number().int().min(1).optional() }).strict();
 
 /** One bot's memory as the editor saves it: short rows, never a transcript paste. */
 export const botMemorySchema = z
