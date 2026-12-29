@@ -161,21 +161,25 @@ export function progressNode(p: TestProgress): Node {
   );
 }
 
-/** A subagent's run as an `agent` row, its answer folded under it. */
 /**
  * An agent's Markdown. Its relative links, images, and a shell block's Run belong to the chat's own project, not to the folder
  * the pane was opened in: the sidebar opens chats from anywhere, and a command would otherwise run in the wrong one.
  */
 const prose = (props: MdProps & CommonProps, text: string, workspace: string | undefined): Node => ui.md({ ...props, icons: true, ...(workspace ? { cwd: workspace } : {}) }, text);
 
+/** omp names a run (CrookedThrush); a launch index or a session id is not a name. The web's rule (Subagents.tsx). */
+const namedRun = (id: string) => !/^\d+$/.test(id) && !/^[0-9a-f-]{36}$/i.test(id);
+
+/** A subagent's run as an `agent` row, its answer folded under it. A run with a name of its own says which agent it is in a badge. */
 function agentNode(run: SubagentRun, workspace: string): Node {
+  const name = namedRun(run.id) ? run.id : run.agent;
   const status = run.status === "stopped" ? "aborted" : run.status;
   const last = run.activity?.[run.activity.length - 1];
   return ui.agent(
     {
       key: run.id,
-      name: run.agent,
-      agent: `Agent · ${run.agent}`,
+      name,
+      ...(name !== run.agent ? { agent: run.agent } : {}),
       role: "awui.agent-row",
       status,
       title: run.task,

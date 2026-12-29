@@ -321,6 +321,12 @@ describe("awui tern", () => {
     expect(tern.text("dock.tray")).toContain("Reply with exactly ONE.");
     await until(() => app.chat()?.status === "idle" && tern.nodes.get("dock.tray")?.p.quiet === true, "the tray to fold", 20_000);
     expect(tern.text("dock.act")).toBe("2 agents finished");
+    // A named worker's row carries its agent as a badge; a run known only by its place in the call has none.
+    const agents = () => tern.find("agent", "main").map((n) => [n.p.name, n.p.agent]);
+    expect(agents()).toContainEqual(["probe-one", "task"]);
+    tern.type("subagents please\r");
+    await until(() => app.chat()?.status === "idle" && agents().some(([name]) => name === "scout"), "the scout's row", 20_000);
+    expect(agents()).toContainEqual(["scout", undefined]);
     // ← ← in the empty composer asks for the keyboard.
     const asked = tern.nodes.get("dock.tray")?.p.focus as number;
     tern.type("\x1b[D");
