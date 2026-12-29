@@ -267,8 +267,10 @@ for (const scheme of ["light", "dark"] as const) {
       });
     });
     await run(page, "printf '\\033[31mred\\033[0m \\033[1mbold\\033[0m \\033[4munderline\\033[0m \\033[7minverse\\033[0m \\033[38;5;208m256\\033[0m\\n'");
-    await run(page, "echo 'wide: 日本語 émoji: 🙂 box: ┌─┐'");
+    // Before the next line is typed: a terminal echoes keys at once, so one typed ahead lands in front of this output.
     await expectScreen(frame, /^red bold underline inverse 256$/m);
+    await run(page, "echo 'wide: 日本語 émoji: 🙂 box: ┌─┐'");
+    await expectScreen(frame, /^wide: 日本語 émoji: 🙂 box: ┌─┐$/m);
     await page.waitForTimeout(300);
     const region = page.getByRole("region", { name: /^Terminal for / });
     await region.screenshot({ path: testInfo.outputPath(`terminal-${scheme}.png`) });
