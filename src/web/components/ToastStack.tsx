@@ -8,6 +8,9 @@ import { springBack } from "../gesture-return.js";
 import { IconX } from "../icons.js";
 import { dismissToast, DOCK_GAP, holdToasts, layoutToasts, nextDeadline, pushToast, releaseToasts, stackInset, stackOffset, sweepToasts, type Toast, type ToastInput } from "../toast-stack.js";
 
+/** What a stack on a wide screen hangs below: the main chat's sticky prompt, and the head of whichever pane is open beside it. */
+const HEADS = '[data-pane="main"] .sticky-prompt, .side-pane-slot .side-head, .document-pane-slot .document-head, .work-pane-face :is(.terminal-head, .github-head)';
+
 export interface Toasts {
   stack: Toast[];
   push: (input: ToastInput) => void;
@@ -60,11 +63,11 @@ export function ToastStack({ toasts, onOpen }: { toasts: Toasts; onOpen: (t: Toa
       const tops = dock.flatMap((selector) => [...document.querySelectorAll<HTMLElement>(selector)].map((el) => el.getBoundingClientRect().top));
       const fan = open ? cards.length * 50 : 6 * (cards.length - 1);
       if (tops.length > 0) root.style.setProperty("--toast-bottom", `${stackOffset(window.innerHeight, Math.min(...tops), fan)}px`);
-      // A wide screen follows only the opaque sticky prompt's bottom; changing the fan then cannot make
-      // the top move out from under a hovering pointer. The CSS fallback keeps it below the top chrome.
-      for (const el of document.querySelectorAll<HTMLElement>('[data-pane="main"] .sticky-prompt')) {
-        root.style.setProperty("--toast-top", `${DOCK_GAP + el.getBoundingClientRect().bottom}px`);
-      }
+      // A wide screen follows only the opaque sticky prompt and the head of a pane beside the chat (its Close is
+      // there); changing the fan then cannot make the top move out from under a hovering pointer. The CSS fallback
+      // keeps it below the top chrome.
+      const heads = [...document.querySelectorAll<HTMLElement>(HEADS)].map((el) => el.getBoundingClientRect().bottom).filter((bottom) => bottom > 0);
+      if (heads.length > 0) root.style.setProperty("--toast-top", `${DOCK_GAP + Math.max(...heads)}px`);
       // The surface must be visible and stationary; a departing or remounting card never becomes a layout basis.
       const panels = [...document.querySelectorAll<HTMLElement>(".context-panel.is-expanded:not(.is-pane-out)")];
       const visible = panels.find((el) => {

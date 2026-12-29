@@ -39,6 +39,30 @@ async function twoFinishInTheBackground(page: Page, tag: string): Promise<void> 
   await sendAndWait(page, `meanwhile ${tag}`);
 }
 
+test("a notice hangs below the head of the chat beside, so its buttons stay in reach", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "beside the notice");
+  await newChat(page);
+  await send(page, "slow under the notice");
+  await expect(page.getByTestId("user-prompt").last()).toHaveText("slow under the notice");
+  await newChat(page);
+  await sendAndWait(page, "main of the notice");
+  await page.getByRole("button", { name: "Open a chat beside", exact: true }).click();
+  const side = page.getByRole("region", { name: "Chat beside" });
+  await side.getByRole("button", { name: /beside the notice/ }).first().click();
+  await expect(side.getByTestId("answer").last()).toBeVisible();
+  const notice = cards(page).filter({ hasText: "slow under the notice" });
+  await expect(notice).toBeVisible({ timeout: 25_000 });
+  const close = side.getByRole("button", { name: "Close the chat beside", exact: true });
+  await expect.poll(async () => {
+    const [card, button] = [await notice.boundingBox(), await close.boundingBox()];
+    return card && button ? card.y - (button.y + button.height) : -1;
+  }).toBeGreaterThan(0);
+  await close.click({ timeout: 2000 });
+  await expect(side).toHaveCount(0);
+});
+
 test("two background chats finishing stack as cards that fan out on hover and open their chat", async ({ page }) => {
   await twoFinishInTheBackground(page, "stacked");
   await expect(cards(page)).toHaveCount(2, { timeout: 25_000 });
