@@ -325,8 +325,8 @@ test("Work recap evidence rows sit on the card, carry severity on their mark, an
     return text ? text.getBoundingClientRect().left - el.getBoundingClientRect().left : -1;
   });
   // Polled: the island's panel can still be a hair over its size when the row is first there.
-  await expect.poll(inset).toBeLessThanOrEqual(30);
-  expect(await inset()).toBeGreaterThan(0);
+  // 34px is where every island row's title starts (DESIGN.md, "Rows of the status island").
+  await expect.poll(async () => Math.round(await inset())).toBe(34);
 
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });

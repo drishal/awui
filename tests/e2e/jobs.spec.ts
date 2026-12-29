@@ -62,14 +62,13 @@ test("a background job shows its progress above the composer and in the wait tha
   await expect(page.getByTestId("background-jobs").getByRole("progressbar").first()).toBeVisible();
   // Reported done: the card says so, and the command's row says it ran in the background.
   await expect(page.locator(".answer-actions").last()).toBeVisible({ timeout: 20_000 });
+  // Read while the island is still open: the press on the fold shuts it, and a job seen done leaves with it.
+  await expect(card.getByRole("img", { name: "Done" })).toBeVisible();
   // The finished turn may have folded its calls before actions become visible:
   // verify the visible done row itself, not a folded-away process stretch.
   await openFold(page);
   await expect(page.locator('[data-tool="wait"] .tool-sentence')).toHaveText("Waited on bg_1: Running the e2e suite");
   await expect(page.locator('[data-tool="bash"] .tool-fact')).toHaveText("in background · bg_1");
-  // The press on the fold shut the island; the job stays in it for a moment after its end.
-  await openIsland(page, "Activity");
-  await expect(card.getByRole("img", { name: "Done" })).toBeVisible();
   // The command that started the job draws its card too, not only the wait that watched it.
   const started = page.locator('[data-tool="bash"]');
   await started.locator(".tool-head").click();
