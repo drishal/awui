@@ -1,9 +1,10 @@
 // A bot profile's form: which harness runs it, which real model and thinking
 // level that harness offers here, its instructions (sent on every invocation),
 // its role label, and its accent (a row of swatches, not a list of token names). Capability-gated: a control appears only when
-// the harness says it has one, and never with a fictional universal value.
+// the harness says it has one, and never with a fictional universal value. A bot is an agent, so the same form says how it is
+// delegated to (when to use it, whether it writes, its own worktree, the caller's harness); Settings → Agents opens it too.
 import { useEffect, useRef, useState } from "react";
-import type { AgentProfileSettings, BotProfile, HarnessStatus, ModelInfo, WorkspaceInfo } from "../../shared/protocol.js";
+import type { BotProfile, HarnessStatus, ModelInfo, WorkspaceInfo } from "../../shared/protocol.js";
 import { BOARD_MAX_BOT_NAME_CHARS, BOARD_MAX_INSTRUCTIONS_CHARS, BOARD_MAX_ROLE_CHARS, HARNESS_ACCENTS } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { createBot, deleteBot, patchBot } from "../rooms.js";
@@ -59,7 +60,6 @@ export function BotEditor({
   bots,
   harnesses,
   workspaces,
-  sharedProfiles,
   defaultWorkspaceId,
   focus,
   onSaved,
@@ -73,8 +73,6 @@ export function BotEditor({
   bots: BotProfile[];
   harnesses: HarnessStatus[];
   workspaces: WorkspaceInfo[];
-  /** The shared agent profiles (Settings → Agents): one click fills the seat in. */
-  sharedProfiles?: AgentProfileSettings[];
   /** Which project's model catalog to read when the caller knows one (the open room's). */
   defaultWorkspaceId: string | null;
   /** A section to bring into view on open: "budgets" is a hit budget's Raise budget. */
@@ -94,6 +92,11 @@ export function BotEditor({
   const [accent, setAccent] = useState(bot?.accent ?? "");
   const [permissionMode, setPermissionMode] = useState(bot?.permissionMode ?? "");
   const [dispatcher, setDispatcher] = useState(bot?.dispatcher ?? false);
+  // How a delegating chat uses this agent: read-only and in place unless the person says otherwise.
+  const [route, setRoute] = useState(bot?.route ?? "");
+  const [writes, setWrites] = useState(bot?.access === "write");
+  const [ownWorktree, setOwnWorktree] = useState(bot?.isolation === "worktree");
+  const [followCaller, setFollowCaller] = useState(bot?.followCaller ?? false);
   // Memory injection is on unless the person turns it off (the rollback); the size chip names its bytes.
   const [memoryEnabled, setMemoryEnabled] = useState(bot?.memoryEnabled ?? true);
   // Work-log lines may save without the card; rules and preferences always ask.
@@ -186,6 +189,10 @@ export function BotEditor({
         preferredBotIds: preferred.filter((id) => id !== bot?.id && bots.some((b) => b.id === id)),
         maxCost: cost === "" ? null : Number(cost),
         maxInvocations: runs === "" ? null : Number(runs),
+        route: route.trim(),
+        access: writes ? ("write" as const) : ("read-only" as const),
+        isolation: ownWorktree ? ("worktree" as const) : ("none" as const),
+        followCaller,
       };
       const saved = bot ? await patchBot(bot.id, body) : await createBot({ ...body, harnessId });
       onSaved(saved);
@@ -212,29 +219,6 @@ export function BotEditor({
           <FormRow label="Name" desc="Also its @handle in a room, unless the room picks another." stack>
             <input className="input" type="text" value={name} maxLength={BOARD_MAX_BOT_NAME_CHARS} aria-label="Bot name" placeholder="e.g. reviewer" onChange={(e) => setName(e.target.value)} />
           </FormRow>
-          {!bot && sharedProfiles && sharedProfiles.length > 0 ? (
-            <FormRow label="Use a shared profile" desc="One click fills the harness, model, thinking level, and permission mode in; the name and instructions stay yours. Managed in Settings → Agents.">
-              <Select
-                label="Shared agent profile"
-                value=""
-                placeholder="From Settings → Agents…"
-                options={sharedProfiles.map((p) => ({
-                  value: p.name,
-                  label: p.name,
-                  hint: `${p.harness}${p.model ? ` · ${p.model}` : ""}${p.thinking ? ` · ${p.thinking}` : ""}`,
-                  dot: `var(--harness-${p.harness}, var(--muted))`,
-                }))}
-                onChange={(picked) => {
-                  const seat = sharedProfiles.find((p) => p.name === picked);
-                  if (!seat) return;
-                  setHarnessId(seat.harness);
-                  setModel(seat.model);
-                  setThinkingLevel(seat.thinking ?? "");
-                  setPermissionMode(seat.permissionMode ?? "");
-                }}
-              />
-            </FormRow>
-          ) : null}
           {bot || !harness?.capabilities.supportsModelSelection ? (
             <FormRow label="Harness" desc={bot ? "A bot's harness cannot change; make a new bot instead." : "The agent that runs this bot."}>
               {bot ? (
@@ -336,6 +320,21 @@ export function BotEditor({
               </div>
             </FormRow>
           ) : null}
+        </div>
+
+        <div className="form-card" role="group" aria-label="Delegation">
+          <FormRow label="When to use" desc="The sentence a delegating agent reads to pick this one. Empty uses its role, else its name." stack>
+            <textarea className="input" value={route} maxLength={2_000} rows={2} aria-label="When to use" placeholder="e.g. A consequential design choice needs a careful second opinion." onChange={(e) => setRoute(e.target.value)} />
+          </FormRow>
+          <FormRow label="May change files" desc="Off: delegated work is read-only, on a harness that can enforce it." toggle>
+            <Switch label="May change files" checked={writes} onChange={setWrites} />
+          </FormRow>
+          <FormRow label="Own worktree" desc="Delegated work runs in its own git checkout, so its edits never land in yours." toggle>
+            <Switch label="Own worktree" checked={ownWorktree} onChange={setOwnWorktree} />
+          </FormRow>
+          <FormRow label="Run on the caller's harness" desc="Delegated, it runs on the asking chat's harness and default model instead of its own seat." toggle>
+            <Switch label="Run on the caller's harness" checked={followCaller} onChange={setFollowCaller} />
+          </FormRow>
         </div>
 
         <div className="form-card" ref={budgetsRef}>

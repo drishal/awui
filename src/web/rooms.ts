@@ -4,7 +4,7 @@
 // caller shows as a banner rather than a thrown React error.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "./api.js";
-import type { AboutYou, BotMemory, BotProfile, InteractionAnswer, MemoryChange, MemoryRowOp, RoomInfo, RoomRecord, RoomSnapshot, RoomSummary, RoomTurnView, Routine, RowOpResult } from "../shared/protocol.js";
+import type { AboutYou, AgentDelegation, BotMemory, BotProfile, InteractionAnswer, MemoryChange, MemoryRowOp, RoomInfo, RoomRecord, RoomSnapshot, RoomSummary, RoomTurnView, Routine, RowOpResult } from "../shared/protocol.js";
 import { BOARD_HISTORY_PAGE } from "../shared/protocol.js";
 import { mergeRoomOverview } from "../shared/overview-events.js";
 import { useOverviewStream } from "./overview-stream.js";
@@ -48,11 +48,11 @@ export function createBot(body: {
   autoAcceptWorklog?: boolean;
   tone?: BotProfile["tone"];
   preferredBotIds?: string[];
-}): Promise<BotProfile> {
+} & AgentDelegation): Promise<BotProfile> {
   return api<BotProfile>("/api/bots", { method: "POST", body });
 }
 
-export function patchBot(id: string, patch: Partial<Pick<BotProfile, "name" | "model" | "thinkingLevel" | "instructions" | "role" | "accent" | "permissionMode" | "dispatcher" | "memoryEnabled" | "autoAcceptWorklog" | "tone" | "preferredBotIds">>): Promise<BotProfile> {
+export function patchBot(id: string, patch: Partial<Pick<BotProfile, "name" | "model" | "thinkingLevel" | "instructions" | "role" | "accent" | "permissionMode" | "dispatcher" | "memoryEnabled" | "autoAcceptWorklog" | "tone" | "preferredBotIds" | keyof AgentDelegation>>): Promise<BotProfile> {
   return api<BotProfile>(`/api/bots/${enc(id)}`, { method: "PATCH", body: patch });
 }
 

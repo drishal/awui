@@ -22,8 +22,8 @@ import { api, errorText } from "../api.js";
 import { Dialog } from "./Dialog.js";
 import { FormRow } from "./FormRow.js";
 import { DelegationModelList } from "./DelegationModelList.js";
-import { RoleList, type RoleUndo } from "./RoleList.js";
-import { roleDraftOf, roleIssue, rolesChanged, rolesPatchOf, type RoleDraft } from "../role-draft.js";
+import { AgentsCard } from "./AgentsCard.js";
+import { roleDraftOf, rolesChanged, rolesPatchOf, type RoleDraft } from "../role-draft.js";
 import { Segmented } from "./Segmented.js";
 import { Select } from "./Select.js";
 import { SlidingIndicator } from "./SlidingIndicator.js";
@@ -605,6 +605,7 @@ export function SettingsDialog({
   section,
   harnesses,
   workspaceId,
+  onAgentsChanged,
   onHarnessMark,
   onOpenMemory,
   onHarnessesSaved,
@@ -638,6 +639,8 @@ export function SettingsDialog({
   harnesses: Bootstrap["harnesses"];
   /** The project whose model catalog the delegation-model picker reads (current project, else a known one). */
   workspaceId: string | null;
+  /** An agent was saved, added or deleted in Settings → Agents: the Team list reads them again. */
+  onAgentsChanged?: () => void;
   /** Open the book only once the saved settings say it is on; closing Settings happens in App. */
   onOpenMemory: () => void;
   /** A custom agent's stored mark changed: selectors follow the server's small PNG. */
@@ -679,7 +682,6 @@ export function SettingsDialog({
   const [active, setActive] = useState<SectionId>(() => openingSection(section));
   const [query, setQuery] = useState("");
   /** A removed role is reversible until the next save closes the form's intent to change it. */
-  const [roleUndo, setRoleUndo] = useState<RoleUndo | null>(null);
   /** A phone shows the rail, then the section it was sent to; a wide screen shows both at once. */
   const [detail, setDetail] = useState(isSection(section));
   const pane = useRef<HTMLDivElement>(null);
@@ -903,7 +905,6 @@ export function SettingsDialog({
   const setAwuiRow = (i: number, change: Partial<AwuiProviderRow>) => awui && editAwui({ ...awui, rows: awui.rows.map((x, j) => (j === i ? { ...x, ...change } : x)) });
 
   const setAcpRow = (i: number, change: Partial<AcpAgentRow>) => draft && update({ acpAgents: draft.acpAgents.map((row, j) => (j === i ? { ...row, ...change } : row)) });
-  const setAgentProfileRow = (i: number, change: Partial<AgentProfileRow>) => draft && update({ agentProfiles: draft.agentProfiles.map((row, j) => (j === i ? { ...row, ...change } : row)) });
   const markFor = (row: AcpAgentRow): { id: HarnessStatus["id"]; icon?: string } | undefined => {
     const id = row.id.trim();
     const existing = harnesses.find((h) => h.id === id);
@@ -981,20 +982,8 @@ export function SettingsDialog({
     else if (draft.acpAgents.some((row) => !row.command.trim())) issues.acp = "An ACP agent needs the command that starts it.";
   }
   if (draft && editable) {
-    const issue = draft.orchestrationRoles.map((role, index, all) => roleIssue(role, all, { policy: {
-      allowedModels: draft.orchestrationAllowedModels.length > 0 ? draft.orchestrationAllowedModels : undefined,
-      deniedModels: draft.orchestrationDeniedModels,
-    } })).find(Boolean);
-    const named = draft.orchestrationRoles.find((role, index, all) => roleIssue(role, all, { policy: { allowedModels: draft.orchestrationAllowedModels.length > 0 ? draft.orchestrationAllowedModels : undefined, deniedModels: draft.orchestrationDeniedModels } }));
-    if (issue) issues.agents ??= `${named?.name.trim() || "New role"}: ${issue}`;
-  }
-  if (draft && editable) {
     const result = fallbacksSchema.safeParse(draft.fallbacks);
     if (!result.success) issues.fallbacks = "Check the fallback harness, model and thinking level.";
-  }
-  if (draft && editable && draft.agentProfiles.length > 1) {
-    const names = draft.agentProfiles.map((row) => row.name.trim().toLowerCase()).filter(Boolean);
-    if (new Set(names).size !== names.length) issues.agents = "Two shared profiles share a name.";
   }
   const launchIssues: Record<string, string | null> = Object.fromEntries(Object.entries(draft?.harnessLaunch ?? {}).map(([id, d]) => [id, launchIssue(d)]));
   if (draft && editable) {
@@ -1630,32 +1619,12 @@ export function SettingsDialog({
                 </div>
               </div>
               <div className="form-card">
-                <div className="form-row is-stack" data-settings-row="delegation-roles" hidden={!shows("agents", "delegation-roles")}>
+                <div className="form-row is-stack" data-settings-row="agents" hidden={!shows("agents", "agents")}>
                   <span className="form-row-text">
-                    <span className="form-label">Delegation roles</span>
-                    <span className="form-desc">Named starting points for a child: its description, harness, model and read-only access. Saved targets and prompts stay intact; applies when this server next reads its settings.</span>
+                    <span className="form-label">Agents</span>
+                    <span className="form-desc">Team bots, delegation roles and start presets are one list. A delegating agent picks one by when to use it; each keeps its harness, model, instructions, and whether it may change files. Changes save at once.</span>
                   </span>
-                  <RoleList
-                    roles={draft.orchestrationRoles}
-                    saved={server?.values.orchestrationRoles ?? []}
-                    harnesses={harnesses}
-                    workspaceId={workspaceId}
-                    editable={editable && server?.launchEditable === true}
-                    issueFor={(index) => {
-                      const role = draft.orchestrationRoles[index];
-                      return role ? roleIssue(role, draft.orchestrationRoles, { policy: { allowedModels: draft.orchestrationAllowedModels.length > 0 ? draft.orchestrationAllowedModels : undefined, deniedModels: draft.orchestrationDeniedModels } }) : null;
-                    }}
-                    onChange={(orchestrationRoles) => update({ orchestrationRoles })}
-                    undo={roleUndo}
-                    onRemove={(undo) => { setRoleUndo(undo); update({ orchestrationRoles: draft.orchestrationRoles.filter((_, index) => index !== undo.at) }); }}
-                    onUndo={() => {
-                      if (!roleUndo) return;
-                      const roles = [...draft.orchestrationRoles];
-                      roles.splice(roleUndo.at, 0, roleUndo.role);
-                      update({ orchestrationRoles: roles });
-                      setRoleUndo(null);
-                    }}
-                  />
+                  <AgentsCard harnesses={harnesses} workspaceId={workspaceId} editable={editable} {...(onAgentsChanged ? { onChanged: onAgentsChanged } : {})} />
                 </div>
               </div>
               <div className="form-card">
@@ -1694,40 +1663,6 @@ export function SettingsDialog({
                   emptyLabel="No models denied"
                 />
               </FormRow>
-              <div className="form-card">
-                <div className="form-row is-stack" data-settings-row="agent-profiles" hidden={!shows("agents", "agent-profiles")}>
-                  <span className="form-row-text">
-                    <span className="form-label">Shared agent profiles</span>
-                    <span className="form-desc">Named seats every room and delegation can use, in config.yml for every device: a harness, the model and thinking level it offers here, its permission mode, and a note a delegating model reads. An empty field is that harness's own default. Provider logins stay in each harness's own auth; a profile never holds one.</span>
-                  </span>
-                  {draft.agentProfiles.length > 0 ? (
-                    <div className="agent-profiles">
-                      {draft.agentProfiles.map((row, i) => (
-                        <div className="agent-profile" key={i}>
-                          <div className="agent-profile-row">
-                            <input className="input" aria-label="Profile name" placeholder="e.g. reviewer" value={row.name} disabled={!editable} onChange={(e) => setAgentProfileRow(i, { name: e.target.value })} />
-                            <input className="input" aria-label="Profile harness" placeholder="harness id (e.g. omp)" value={row.harness} disabled={!editable} onChange={(e) => setAgentProfileRow(i, { harness: e.target.value })} />
-                            <input className="input" aria-label="Profile model" placeholder="provider/id (harness default)" value={row.model} disabled={!editable} onChange={(e) => setAgentProfileRow(i, { model: e.target.value })} />
-                            <button type="button" className="ghost-icon" aria-label={`Remove ${row.name || "profile"}`} title="Remove profile" disabled={!editable} onClick={() => update({ agentProfiles: draft.agentProfiles.filter((_, j) => j !== i) })}>
-                              <IconX size={14} />
-                            </button>
-                          </div>
-                          <div className="agent-profile-row is-second">
-                            <input className="input" aria-label="Profile thinking level" placeholder="thinking level (harness default)" value={row.thinking} disabled={!editable} onChange={(e) => setAgentProfileRow(i, { thinking: e.target.value })} />
-                            <input className="input" aria-label="Profile permission mode" placeholder="permission mode (harness default)" value={row.permissionMode} disabled={!editable} onChange={(e) => setAgentProfileRow(i, { permissionMode: e.target.value })} />
-                            <input className="input" aria-label="Profile note" placeholder="one line a delegating model reads" value={row.note} disabled={!editable} onChange={(e) => setAgentProfileRow(i, { note: e.target.value })} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="form-empty">None yet.</p>
-                  )}
-                  <button type="button" className="btn btn-small settings-add" disabled={!editable} onClick={() => update({ agentProfiles: [...draft.agentProfiles, { name: "", harness: "", model: "", thinking: "", permissionMode: "", note: "" }] })}>
-                    Add a shared profile
-                  </button>
-                </div>
-              </div>
             </section>
 
             <section className="form-section" id="settings-panel-fallbacks" role="tabpanel" aria-labelledby="settings-tab-fallbacks" hidden={current !== "fallbacks"}>

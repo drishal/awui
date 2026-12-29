@@ -3255,6 +3255,7 @@ export function App() {
           section={settingsSection}
           harnesses={boot.harnesses}
           workspaceId={workspace?.id ?? overview.workspaces[0]?.id ?? null}
+          onAgentsChanged={() => void refreshBots()}
           onHarnessMark={(id, src) => setBoot((b) => (b ? { ...b, harnesses: b.harnesses.map((h) => (h.id === id ? { ...h, icon: src ?? undefined } : h)) } : b))}
           onOpenMemory={() => { setSettingsOpen(false); setMemoryOpen(true); }}
           onHarnessesSaved={(harnesses) => {
@@ -4042,7 +4043,6 @@ export function App() {
           bots={botsList ?? []}
           harnesses={offered}
           workspaces={boardWorkspaces}
-          sharedProfiles={boot.agentProfiles}
           defaultWorkspaceId={room.state?.room.workspaceId ?? workspace?.id ?? null}
           onSaved={() => void refreshBots()}
           onDeleted={() => void refreshBots()}
