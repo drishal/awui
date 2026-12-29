@@ -2090,6 +2090,8 @@ impl FakeChat {
                 return;
             }
             if subagents {
+                // "long" keeps each agent running four times as long, for a test that looks while it runs.
+                let stage = if word(&text, "long") { 48 } else { 12 };
                 let args = serde_json::json!({
                     "tasks": [
                         { "agent": "scout", "task": "Find where the server starts listening.\n\nReport the file and line." },
@@ -2117,13 +2119,13 @@ impl FakeChat {
                     output: "(running...)".to_string(),
                     details: Some(progress("running", "pending")),
                 });
-                tokio::time::sleep(chunk_delay() * 12).await;
+                tokio::time::sleep(chunk_delay() * stage).await;
                 send(HarnessEvent::ToolOutput {
                     tool_call_id: "fake-subagents".to_string(),
                     output: "(running...)".to_string(),
                     details: Some(progress("completed", "running")),
                 });
-                tokio::time::sleep(chunk_delay() * 12).await;
+                tokio::time::sleep(chunk_delay() * stage).await;
                 let answers = [
                     "`src/server.ts:13` calls `listen(port, host)`.",
                     "The server reads its config, then listens on the configured host and port.",

@@ -1055,7 +1055,7 @@ class FakeLiveChat implements LiveChat {
       if (/\bdesktop\b/i.test(text)) await this.tool("desktop", signal);
       if (/\bskillcall\b/i.test(text)) await this.call({ name: "skill", args: { name: "dsh-doc" }, output: '<skill_content name="dsh-doc">\nInstructions\n</skill_content>' }, signal);
       if (/\bshowcase\b/i.test(text)) for (const call of this.showcase()) await this.call(call, signal);
-      if (/\bsubagents\b/i.test(text)) await this.subagents(signal);
+      if (/\bsubagents\b/i.test(text)) await this.subagents(signal, /\blong\b/i.test(text) ? 48 : 12);
       if (/\bevalagents\b/i.test(text)) await this.evalAgents(signal);
       if (/\binterleaved\b/i.test(text)) {
         // A reply to the user, then a command, then the answer: the reply is not process text.
@@ -1775,7 +1775,7 @@ class FakeLiveChat implements LiveChat {
    * pi-subagents' parallel run, as it reports it: live progress snapshots,
    * then results with each agent's answer and transcript file.
    */
-  private async subagents(signal: AbortSignal): Promise<void> {
+  private async subagents(signal: AbortSignal, stage: number): Promise<void> {
     const toolCallId = randomUUID();
     const args = {
       tasks: [
@@ -1812,9 +1812,9 @@ class FakeLiveChat implements LiveChat {
     this.emit({ type: "tool_start", toolCallId, name: "subagent", args });
     await this.pause(signal, 2);
     this.emit({ type: "tool_update", toolCallId, output: "(running...)", details: { mode: "parallel", progress: progress("running", "pending") } });
-    await this.pause(signal, 12);
+    await this.pause(signal, stage);
     this.emit({ type: "tool_update", toolCallId, output: "(running...)", details: { mode: "parallel", progress: progress("completed", "running") } });
-    await this.pause(signal, 12);
+    await this.pause(signal, stage);
     const answers = ["`src/server.ts:13` calls `listen(port, host)`.", "The server reads its config, then listens on the configured host and port."];
     const results = await Promise.all(
       answers.map(async (answer, i) => ({

@@ -3021,7 +3021,7 @@ test("a MoA reference's advice opens as formatted Markdown under its model", asy
 test("subagents show live, then their answers, and open their own transcripts", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
-  await send(page, "run subagents please");
+  await send(page, "run long subagents please");
   // Seen working, the delegation is open: one agent running, the other queued.
   const row = page.locator('[data-testid="tool-row"][data-tool="subagent"]');
   await expect(row.locator(".run-status.is-running")).toHaveCount(1);
