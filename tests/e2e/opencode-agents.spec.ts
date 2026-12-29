@@ -778,11 +778,12 @@ test("a narrow side pane keeps model and effort popups inside the viewport", asy
     expect(box!.x + box!.width).toBeLessThanOrEqual(bounds.right + 1);
     expect(box!.y).toBeGreaterThanOrEqual(bounds.top - 1);
     expect(box!.y + box!.height).toBeLessThanOrEqual(bounds.bottom + 1);
-    expect(await settings.getByRole("button", { name: "Close", exact: true }).evaluate(el => {
+    // The other chat's "finished" notice can lie over the dialog's corner until it leaves by itself.
+    await expect.poll(() => settings.getByRole("button", { name: "Close", exact: true }).evaluate(el => {
       const r = el.getBoundingClientRect();
       const target = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      return target === el || el.contains(target);
-    })).toBe(true);
+      return target === el || el.contains(target) ? "Close" : (target?.closest("[role],[class]")?.className ?? "nothing");
+    }), { timeout: 15_000 }).toBe("Close");
     await page.screenshot({ path: `test-results/side-${trigger}-contained.png` });
     await page.keyboard.press("Escape");
     await expect(pop).toHaveCount(0);
