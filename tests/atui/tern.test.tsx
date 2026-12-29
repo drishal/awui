@@ -29,7 +29,7 @@ beforeAll(async () => {
   ghRecord = path.join(ghBin, "pr.json");
   ghCalls = path.join(ghBin, "calls.jsonl");
   server = await startServer({ env: { PATH: `${ghBin}:${process.env.PATH ?? ""}`, AWUI_GH_FIXTURE: ghRecord, AWUI_GH_CALLS: ghCalls } });
-});
+}, 60_000); // a cold server on a busy machine takes longer than the 5 s a hook is given
 afterAll(async () => {
   await server.stop();
 });
