@@ -400,10 +400,10 @@ test.describe("the separated rows", () => {
     await expect(async () => {
       await item.locator(".session").hover();
       await expect(item.locator(".session-more")).toHaveCSS("opacity", "1", { timeout: 1000 });
+      await expect(item.locator(".session-sub .session-meta > .session-time")).toHaveCSS("opacity", "0", { timeout: 1000 });
     }).toPass({ timeout: 8000 });
-        await expect(item.locator(".session-sub .session-meta > .session-time")).toHaveCSS("opacity", "0", { timeout: 2000 });
-        // Compare the two-line layout once its 160ms entrance transform is done.
-        await expect(item.locator(".session")).toHaveCSS("transform", "none");
+    // Compare the two-line layout once its 160ms entrance transform is done.
+    await expect(item.locator(".session")).toHaveCSS("transform", "none");
     const after = await title.evaluate((el) => {
       const s = getComputedStyle(el);
       return { width: el.clientWidth, scroll: el.scrollWidth, padding: s.paddingRight, overflow: s.textOverflow };

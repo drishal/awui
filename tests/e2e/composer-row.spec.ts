@@ -120,7 +120,11 @@ test("Send stays inside the card on every frame while the window narrows", async
   await slowMotion(page, 0.3); // a busy machine still draws widths between the two it rests at
   const narrow = async (from: number, to: number) => {
     await page.setViewportSize({ width: from, height: 760 });
-    const resting = () => page.locator(".composer-card").first().evaluate((card) => card.getAnimations({ subtree: true }).every((run) => run.id === "" || !run.id.startsWith("use-morph")));
+    // Two frames on, the resize has started its glide. A card still landing from the start screen (`morph:`) rests too: it takes no glide until it has.
+    const resting = () => page.locator(".composer-card").first().evaluate(async (card) => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      return card.getAnimations({ subtree: true }).every((run) => !/^(use-)?morph:/.test(run.id));
+    });
     await expect.poll(resting).toBe(true);
     await page.evaluate(() => {
       const seen = { frames: 0, widths: new Set<number>(), past: -Infinity };
