@@ -20,7 +20,8 @@ pub struct FallbackEditState {
     pub thinking: Vec<TextEdit>,
 }
 
-fn select_menu(s: &State, key: &str, options: Vec<SelectOption>, current: &str, label: String, editable: bool, change: impl Fn(&mut State, &str, &mut rune::Tx) + Clone + 'static) -> Select {
+/// One settings menu: its options, what is chosen, and its open state by key (every section's, not only this one's).
+pub(crate) fn select_menu(s: &State, key: &str, options: Vec<SelectOption>, current: &str, label: String, editable: bool, change: impl Fn(&mut State, &str, &mut rune::Tx) + Clone + 'static) -> Select {
     let width = if crate::settings_ui::phone_rows() { crate::settings_ui::narrow_control_width() } else { 220.0 };
     let open = s.settings.fallback.selects.get(key).cloned().unwrap_or_default();
     let key_owned = key.to_string();

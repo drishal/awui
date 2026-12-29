@@ -28,12 +28,15 @@ function writeConfig(root: string, yaml: string): string {
 }
 
 describe("the tool-card normalizer's settings", () => {
-  it("is off by default, with the local backend selected and nothing to send to", async () => {
+  it("is off by default, with the chat's own model selected and no address or key", async () => {
     t = await makeTestApp({ withSettings: true });
     const agent = await signedIn(t);
     const values = (await agent.get("/api/settings")).body.values;
     expect(values.normalizerEnabled).toBe(false);
-    expect(values.normalizerBackend).toBe("local-clef-flash");
+    expect(values.normalizerBackend).toBe("chat");
+    expect(values.normalizerRequestsPerHour).toBe(30);
+    expect(values.normalizerLiveProgress).toBe(false);
+    expect(values.hasNormalizerApiKey).toBe(false);
     expect(values.normalizerEndpoint).toBe("");
     expect(values.normalizerMinChoiceProbability).toBe(0.7);
     expect(values.normalizerMinNoul).toBe(0.7);
@@ -81,7 +84,7 @@ describe("the tool-card normalizer's settings", () => {
     const agent = await signedIn(t);
     const res = await agent.put("/api/settings").send({ normalizerEnabled: true }).expect(422);
     expect(res.body.code).toBe("invalid_settings");
-    expect(res.body.error).toContain("endpoint");
+    expect(res.body.error).toContain("no address");
     // Nothing was written: the file still says nothing about being on.
     expect(readFileSync(file, "utf8")).not.toContain("enabled: true");
 
@@ -92,6 +95,22 @@ describe("the tool-card normalizer's settings", () => {
     const remote = await agent.put("/api/settings").send({ normalizerBackend: "command-code-jev", normalizerEndpoint: "" }).expect(200);
     expect(remote.body.values.normalizerBackend).toBe("command-code-jev");
     expect(remote.body.values.normalizerEnabled).toBe(true);
+  });
+
+  it("asks for an agent or an API's address and model, and drops the key when the address changes", async () => {
+    t = await makeTestApp({ withSettings: true });
+    const file = writeConfig(t.root, "normalizer: {}\n");
+    const agent = await signedIn(t);
+    expect((await agent.put("/api/settings").send({ normalizerEnabled: true, normalizerBackend: "agent" }).expect(422)).body.error).toContain("agent");
+    expect((await agent.put("/api/settings").send({ normalizerEnabled: true, normalizerBackend: "openai-api" }).expect(422)).body.error).toContain("address");
+    const on = await agent.put("/api/settings").send({ normalizerEnabled: true, normalizerBackend: "openai-api", normalizerApiBaseUrl: "https://a.example/v1", normalizerApiModel: "m", normalizerApiKey: "key-for-a" }).expect(200);
+    expect(on.body.values.hasNormalizerApiKey).toBe(true);
+    expect(JSON.stringify(on.body)).not.toContain("key-for-a");
+    await agent.put("/api/settings").send({ normalizerApiModel: "n" }).expect(200);
+    expect(readFileSync(file, "utf8")).toContain("key-for-a");
+    const moved = await agent.put("/api/settings").send({ normalizerApiBaseUrl: "https://b.example/v1" }).expect(200);
+    expect(moved.body.values.hasNormalizerApiKey).toBe(false);
+    expect(readFileSync(file, "utf8")).not.toContain("key-for-a");
   });
 
   it("writes config.yml at 0600 when it holds a normalizer key", async () => {
@@ -134,7 +153,7 @@ describe("the tool-card normalizer's settings", () => {
     writeConfig(t.root, "normalizer:\n  enabled: true\n  backend: local-clef-flash\n");
     const unusable = await agent.post("/api/settings/normalizer/test").expect(200);
     expect(unusable.body.ok).toBe(false);
-    expect(unusable.body.error).toContain("endpoint");
+    expect(unusable.body.error).toContain("no address");
     expect(unusable.body.status.backend).toBe("unusable");
   });
 });

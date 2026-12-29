@@ -138,13 +138,14 @@ src/server/
   harness/claude-sessions.ts  Claude Code's session files.
   harness/streamed-input.ts   A call's naming arguments (path, command) read from JSON still being written, so its row can say them early.
   harness/jsonl.ts            Streaming JSONL reads (never a whole session as one string) and `foldJsonlFile`: a listing's metadata folded once, then resumed from the saved byte offset as the append-only file grows; `FoldStore` keeps that progress in the state folder (`fold-<name>.json`) so a restart only stats each file.
-  normalizer/                  The optional tool-card decision model, off by default (Phase 3 of the tool-call
-                              UX spec): systemone.ts (the one System One request builder and reply reader every
-                              backend shares), redact.ts (the clip and secret scrub, `buildEgressState` the only
+  normalizer/                  The optional model behind tool cards, off by default: reader.ts (what a chat model is
+                              asked and how its answer is checked against the output, and a job's progress patterns;
+                              app.ts's `ask` puts the question in a hidden read-only chat), systemone.ts (the one System One request builder and reply reader every
+                              decision service shares), redact.ts (the clip and secret scrub, `buildEgressState` the only
                               state a backend ever receives), cache.ts (a decision per digest, 2 000 / 7 days,
                               never the output), config.ts (config.yml's `normalizer:` block resolved, keys
                               included, server-side only), service.ts (the backends, eligibility, questions,
-                              the probability gate, the per-chat budget, and the feature's only `fetch`).
+                              the probability gate, the budgets, and the decision services' only `fetch`).
   harness/tool-diff.ts        Every harness's edit result → one DiffLine[] shape.
   harness/subagents.ts        Delegation calls (omp task, pi-subagents, Claude Task) → SubagentRun[].
   harness/render-extension.ts The render_html and orchestration extensions' files, the -e args that load them (Pi/omp), and the orchestration MCP server's file.
@@ -574,7 +575,7 @@ if every test passes.
   takes but never settles), `midcompact` (compact inside a run, then carry on), `/compact slow` (a compaction held three seconds, to act while it runs),
   `contended` (refuse a prompt while a run is going), `testrun` (a command
   printing a Vitest summary with one failure), `toolfail` (a command call that
-  errors), `longlog` (a command printing forty lines, past a framed call's cap), `imagecall` (a read of a picture, its result an image block), `manycalls`
+  errors), `oddresult` (a command whose result no built-in reader knows, for the tool-card reader, whose own prompt the fake answers), `longlog` (a command printing forty lines, past a framed call's cap), `imagecall` (a read of a picture, its result an image block), `manycalls`
   (twelve quick reads, a run long enough to fold),
   `widethought` (two calls with narrated thinking between, a code line in it
   far wider than the column), `codethought` (a thought whose first line carries inline code, for the folded preview's chips), `codemode` (a Pi codemode script sent as Pi's own events through the Pi normalizer: four inner calls, one failed and one cut off, a console log and two returned values), `tailthought` (a call, then a thought as the run's

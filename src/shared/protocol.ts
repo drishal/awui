@@ -971,10 +971,13 @@ export interface ToolCandidate {
   evidence?: string;
 }
 
-/** The decision model's backends (normalizer/service.ts holds what each one talks to). */
-export const NORMALIZER_BACKENDS = ["local-clef-flash", "command-code-jev", "jev", "workers-ai-clef-flash"] as const;
-/** A backend id, not a model name: the settings picker, and the `by` of a decision. */
+/** The sources that are a chat model (normalizer/reader.ts): this chat's own, another agent's, an OpenAI-compatible API's. */
+export const NORMALIZER_MODEL_BACKENDS = ["chat", "agent", "openai-api"] as const;
+/** What reads a tool card (normalizer/service.ts holds what each one talks to): a chat model, or a decision service. */
+export const NORMALIZER_BACKENDS = [...NORMALIZER_MODEL_BACKENDS, "local-clef-flash", "command-code-jev", "jev", "workers-ai-clef-flash"] as const;
+/** A source's id, not a model name: the settings picker, and the `by` of a decision. The two old names stay as config.yml has them. */
 export type NormalizerBackend = (typeof NORMALIZER_BACKENDS)[number];
+export const isModelBackend = (backend: NormalizerBackend): boolean => (NORMALIZER_MODEL_BACKENDS as readonly string[]).includes(backend);
 
 /**
  * What the decision model said about one call, recorded beside the row it upgraded. The row itself
@@ -984,14 +987,18 @@ export type NormalizerBackend = (typeof NORMALIZER_BACKENDS)[number];
 export interface ToolDecision {
   /** Which backend answered. */
   by: NormalizerBackend;
-  /** The probability of the option chosen (for a Noul, its own probability). The gate reads this. */
-  probability: number;
+  /** The probability of the option chosen (for a Noul, its own probability). The gate reads this. A chat model gives none. */
+  probability?: number;
   /** The Choice's derived confidence: recorded, never the gate (it can be low on a correct pick). */
   confidence?: number;
   /** Where the gated value came from: "kind", or a candidate question id ("failing_test"). */
   field?: string;
   /** Values settled from the call's candidates in the same request ("failing_test": "checkout › pays with a card"). */
   picks?: Record<string, string>;
+  /** What a chat model read in the output, its numbers and names checked against it: what the row says when no parser could. */
+  facts?: string[];
+  error?: string;
+  failed?: boolean;
   at: number;
 }
 
@@ -2827,6 +2834,18 @@ export interface ServerSettingsValues {
   normalizerJevBaseUrl: string;
   normalizerJevModel: string;
   normalizerCloudflareAccountId: string;
+  /** The model your own decision server or Workers AI is asked for ("" is the service's usual one). */
+  normalizerDecisionModel: string;
+  /** The agent source's harness and model ("" is that harness's own default). */
+  normalizerAgentHarness: string;
+  normalizerAgentModel: string;
+  /** The API source: the address before `/chat/completions`, and the model asked for. */
+  normalizerApiBaseUrl: string;
+  normalizerApiModel: string;
+  /** Read a running job's unknown progress lines once with the chat model. */
+  normalizerLiveProgress: boolean;
+  /** The most requests a chat model gets in an hour, over every chat. */
+  normalizerRequestsPerHour: number;
   /** The gate on the selected option's own probability, and on a Noul's own probability (0–1). */
   normalizerMinChoiceProbability: number;
   normalizerMinNoul: number;
@@ -2839,6 +2858,7 @@ export interface ServerSettingsValues {
   hasJevKey: boolean;
   hasCommandCodeKey: boolean;
   hasCloudflareToken: boolean;
+  hasNormalizerApiKey: boolean;
   voiceProvider: VoiceProvider | null;
   voiceEndpoint: string;
   voiceModel: string;
@@ -3259,6 +3279,13 @@ export const settingsPatchSchema = z
     normalizerJevBaseUrl: z.string().trim().max(2048).optional(),
     normalizerJevModel: z.string().trim().max(128).optional(),
     normalizerCloudflareAccountId: z.string().trim().max(128).optional(),
+    normalizerDecisionModel: z.string().trim().max(128).optional(),
+    normalizerAgentHarness: z.string().trim().max(64).optional(),
+    normalizerAgentModel: z.string().trim().max(256).optional(),
+    normalizerApiBaseUrl: z.string().trim().max(2048).optional(),
+    normalizerApiModel: z.string().trim().max(256).optional(),
+    normalizerLiveProgress: z.boolean().optional(),
+    normalizerRequestsPerHour: z.number().int().min(1).max(500).optional(),
     normalizerMinChoiceProbability: z.number().min(0.05).max(1).optional(),
     normalizerMinNoul: z.number().min(0.05).max(1).optional(),
     normalizerCache: z.boolean().optional(),
@@ -3271,6 +3298,7 @@ export const settingsPatchSchema = z
     normalizerJevApiKey: z.string().max(512).optional(),
     normalizerCommandCodeApiKey: z.string().max(512).optional(),
     normalizerCloudflareApiToken: z.string().max(512).optional(),
+    normalizerApiKey: z.string().max(512).optional(),
     voiceProvider: z.enum(VOICE_PROVIDERS).nullable().optional(),
     voiceEndpoint: voiceEndpointSchema.optional(),
     voiceModel: z.string().trim().max(128).optional(),

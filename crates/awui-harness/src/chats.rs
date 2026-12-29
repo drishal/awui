@@ -424,7 +424,7 @@ pub struct Chat {
     pump: Mutex<Option<tokio::task::AbortHandle>>,
     /// The running jobs that write a file of their own (`job_files.rs`), and what each said last. A task reads
     /// them once a second while there are any.
-    job_files: Mutex<std::collections::HashMap<String, (std::path::PathBuf, String)>>,
+    job_files: Mutex<std::collections::HashMap<String, crate::job_files::Followed>>,
     /// The events the pump reads, for a stop to take the ones already waiting (`drain`). The pump owns them.
     inbox: Mutex<std::sync::Weak<Mutex<tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>>>>,
     /// The runtime that started the original pump, used by a wake from a non-runtime thread.
@@ -3616,7 +3616,7 @@ impl Chat {
         if found.is_empty() { return; }
         let Ok(mut files) = self.job_files.lock() else { return };
         let idle = files.is_empty();
-        for (id, path) in found { files.entry(id).or_insert_with(|| (path, String::new())); }
+        for (id, path) in found { files.entry(id).or_insert_with(|| crate::job_files::Followed::new(path, now_ms())); }
         drop(files);
         if !idle { return; }
         let this = self.self_ref.get().cloned();
@@ -3634,15 +3634,35 @@ impl Chat {
     fn read_job_files(&self) -> bool {
         if self.state.lock().is_ok_and(|state| state.status == Status::Disposed) { return true; }
         let files = self.job_files.lock().map(|files| files.clone()).unwrap_or_default();
-        for (id, (path, stamp)) in files {
+        for (id, mut file) in files {
             // Asked before the read, so a job that ends meanwhile is read once more, whole.
             let running = self.state.lock().is_ok_and(|state| state.items.iter().filter_map(|item| item["jobs"].as_array()).flatten().any(|job| job["id"] == id.as_str() && job["status"] == "running"));
-            let now = crate::job_files::read_job_file(&id, &path, &stamp);
-            if let Some(now) = &now { self.lay_job(&id, &now.patch); }
+            if let Some(mut now) = crate::job_files::read_job_file(&id, &file.path, &file.stamp) {
+                file.stamp = now.stamp;
+                let ask = file.learned(&mut now.patch, now_ms()) && running;
+                self.lay_job(&id, &now.patch);
+                if ask { self.learn_progress(&id, now.patch["output"].as_str().unwrap_or("")); }
+            }
             let Ok(mut files) = self.job_files.lock() else { return true };
-            if !running { files.remove(&id); } else if let (Some(now), Some(file)) = (now, files.get_mut(&id)) { file.1 = now.stamp; }
+            if !running { files.remove(&id); } else if let Some(kept) = files.get_mut(&id) {
+                // Rules that arrived while this look was made are kept, with the stamp they cleared.
+                if kept.rules.is_none() || file.rules.is_some() { *kept = file; }
+            }
         }
         self.job_files.lock().map_or(true, |files| files.is_empty())
+    }
+
+    /// Ask once how a job's own lines say its progress, where a chat model may be asked at all.
+    fn learn_progress(&self, id: &str, output: &str) {
+        let (Some(normalizer), Some(this)) = (self.normalizer.clone().filter(|normalizer| !self.has_purpose() && normalizer.learns_progress()), self.self_ref.get().and_then(std::sync::Weak::upgrade)) else { return };
+        let label = self.state.lock().ok().and_then(|state| state.items.iter().filter_map(|item| item["jobs"].as_array()).flatten().find(|job| job["id"] == id).and_then(|job| job["label"].as_str().map(str::to_string)));
+        let (Some(label), Some(runtime)) = (label, self.runtime.clone()) else { return };
+        let (id, output) = (id.to_string(), output.to_string());
+        runtime.spawn(async move {
+            let Some(rules) = normalizer.progress_rules(&label, &output, &this.chat_id, &this.workspace.path).await else { return };
+            // The stamp goes, so the next look reads the file again with them.
+            if let Ok(mut files) = this.job_files.lock() && let Some(file) = files.get_mut(&id) { file.rules = Some(rules); file.stamp.clear(); }
+        });
     }
 
     /// What a job's own file says, laid over every row that holds it.
@@ -3709,7 +3729,8 @@ impl Chat {
     /// A call's plain row is already out when this fires. The response is a later item update;
     /// the fold never waits on a provider, and a failed decision leaves that row untouched.
     fn tool_settled(&self, item: Value) {
-        let Some(normalizer) = self.normalizer.clone() else { return };
+        // A hidden writer's rows are never seen, and one of them may be this very model at work.
+        let Some(normalizer) = self.normalizer.clone().filter(|_| !self.has_purpose()) else { return };
         let where_ = crate::normalizer::service::DecisionContext {
             chat_id: self.chat_id.clone(),
             harness: self.harness_id.clone(),
@@ -4958,8 +4979,7 @@ mod tests {
             enabled: true,
             backend: crate::normalizer::config::NormalizerBackend::LocalClefFlash,
             endpoint: "http://127.0.0.1:8000/v1/systemone".to_string(),
-            jev_base_url: String::new(), jev_model: String::new(), cloudflare_account_id: String::new(),
-            min_choice: 0.7, min_noul: 0.7, cache: false, timeout_ms: None, allow_free_text: false, keys: Default::default(),
+            min_choice: 0.7, min_noul: 0.7, ..Default::default()
         };
         chats.set_normalizer(Arc::new(crate::normalizer::service::NormalizerService::new(Arc::new(move || Some(config.clone())), Arc::new(|| "/home/dev".to_string()), Arc::new(Slow), None, Arc::new(now_ms))));
         let chat = chats.create(&FakeAdapter::default(), workspace());

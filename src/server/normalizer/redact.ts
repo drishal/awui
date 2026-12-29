@@ -69,6 +69,12 @@ export function relativizeForEgress(text: string, home: string, workspace: strin
   return out;
 }
 
+/** A call whose command and proposals are scrubbed too: a token can sit in the command line, and a proposal is a line of the output. */
+export function scrubbedItem(item: ToolItem): ToolItem {
+  const clean = <T,>(value: T): T => (typeof value === "string" ? (redactForEgress(value) as T) : value);
+  return { ...item, summary: clean(item.summary), ...(item.candidates ? { candidates: item.candidates.map((c) => ({ ...c, value: clean(c.value), ...(c.evidence ? { evidence: clean(c.evidence) } : {}) })) } : {}) };
+}
+
 /** Who is asking, for the parts of a state that are about a place rather than a call. */
 export interface EgressIdentity {
   harness: string;
@@ -83,7 +89,8 @@ export interface EgressIdentity {
  * fingerprint is computed over what was actually sent). Never the call's raw arguments, its
  * environment, or a sibling path: the one-line command, the bounded output, and the candidates.
  */
-export function buildEgressState(item: ToolItem, identity: EgressIdentity, remote: boolean): { state: Record<string, unknown>; sent: string } {
+export function buildEgressState(raw: ToolItem, identity: EgressIdentity, remote: boolean): { state: Record<string, unknown>; sent: string } {
+  const item = remote ? scrubbedItem(raw) : raw;
   const clipped = clipForSend(item.output);
   const scrubbed = remote ? redactForEgress(clipped.text) : clipped.text;
   const sent = relativizeForEgress(scrubbed, identity.home, identity.workspace);

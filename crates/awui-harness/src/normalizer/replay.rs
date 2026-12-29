@@ -89,16 +89,14 @@ mod tests {
         NormalizerConfig {
             enabled: true,
             backend: NormalizerBackend::CommandCodeJev,
-            endpoint: "".to_string(),
             jev_base_url: DEFAULT_JEV_BASE_URL.to_string(),
             jev_model: DEFAULT_JEV_MODEL.to_string(),
             cloudflare_account_id: "replay-account".to_string(),
             min_choice: 0.7,
             min_noul: 0.7,
             cache,
-            timeout_ms: None,
-            allow_free_text: false,
-            keys: NormalizerKeys { jev: Some("replay-jev".to_string()), command_code: Some("replay-command-code".to_string()), cloudflare: Some("replay-cloudflare".to_string()) },
+            keys: NormalizerKeys { jev: Some("replay-jev".to_string()), command_code: Some("replay-command-code".to_string()), cloudflare: Some("replay-cloudflare".to_string()), ..Default::default() },
+            ..Default::default()
         }
     }
 

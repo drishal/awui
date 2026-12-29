@@ -18,8 +18,9 @@ import { isObj, readJson, writeJson } from "./state-file.js";
 export const MAX_RUNS_PER_ROUTINE = 20;
 /** Everything together, so the file stays small however many routines there are. */
 export const MAX_RUNS = 200;
-/** Sessions remembered as a routine's own, after their run record went: the hidden-session list. */
-export const MAX_HIDDEN = 500;
+/** Sessions remembered as a routine's own, after their run record went: the hidden-session list. Room for the
+ *  tool-card reader's own sessions (up to 500 an hour) beside every routine's. */
+export const MAX_HIDDEN = 5000;
 
 const OUTCOMES: readonly RoutineOutcome[] = ["launched", "skipped", "failed", "posted", "quiet"];
 const outcomeOf = (raw: unknown): RoutineOutcome | null => (OUTCOMES.includes(raw as RoutineOutcome) ? (raw as RoutineOutcome) : null);

@@ -1227,6 +1227,13 @@ impl FakeChat {
                 send(HarnessEvent::Settled);
                 return;
             }
+            // The tool cards' reader (normalizer/reader.rs): the first two counts of the output, its "broken:" line, and one progress template.
+            if let Some(answer) = card_reader_answer(&text) {
+                send(HarnessEvent::AssistantStart { model: Some(model_name.clone()) });
+                send(HarnessEvent::AssistantEnd { text: answer, thinking: String::new(), error: None, usage: None });
+                send(HarnessEvent::Settled);
+                return;
+            }
             // The stand-in's own command: a harness reports it without a model call, as the
             // reference's fake does. Its output is a fenced block, like a command's result.
             if text.trim() == "/fake-status" {
@@ -1940,6 +1947,17 @@ impl FakeChat {
                     });
                     tokio::time::sleep(chunk_delay()).await;
                 }
+            }
+            if word(&text, "oddresult") {
+                send(HarnessEvent::ToolStart { tool_call_id: "fake-odd-1".to_string(), name: "bash".to_string(), args: serde_json::json!({ "command": "./verify.sh" }) });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-odd-1".to_string(),
+                    output: "suite smoke\n3 scenarios ok, 1 broken\nbroken: checkout pays with a card".to_string(),
+                    is_error: true,
+                    details: Some(serde_json::json!({ "exit": 1 })),
+                });
+                tokio::time::sleep(chunk_delay()).await;
             }
             if word(&text, "toolfail") {
                 send(HarnessEvent::ToolStart {
@@ -2799,6 +2817,18 @@ impl FakeChat {
 /// The reference fake's `WIDE_THOUGHT`, line for line: narration whose fenced command is much
 /// wider than the chat column, which is what the thought row's fold has to hold.
 const WIDE_THOUGHT: &str = "Key findings:\n\n1. The sound card symlink goes through the **USB interface** `5-1.1:1.1`, not the device. The interface has no `product` / `idVendor`, so `ATTRS{product}` walks up to the parent.\n2. udev sets `ID_MODEL=ACCENTUM_Plus`, derived from the USB product string; `ID_MODEL_ENC=ACCENTUM\\x20Plus` is its encoded form.\n\n```\nSUBSYSTEM==\"sound\", KERNEL==\"card*\", ENV{ID_USB_MODEL}==\"ACCENTUM_Plus\", RUN+=\"/run/current-system/sw/bin/amixer -c %n sset PCM 0dB /run/current-system/sw/bin/amixer -c %n sset PCM 0dB /run/current-system/sw/bin/amixer -c %n sset PCM 0dB /run/current-system/sw/bin/amixer -c %n sset PCM 0dB \"\n```\n\nWhich is better? Both match by name; combine them for robustness.";
+
+/// What the tool cards' reader is answered when this harness is the one asked; None for any other prompt.
+fn card_reader_answer(prompt: &str) -> Option<String> {
+    use crate::normalizer::reader::{PROGRESS_SYSTEM, READ_SYSTEM};
+    if prompt.starts_with(PROGRESS_SYSTEM) { return Some(r#"{"unit":"files","rules":["Linked {done} of {total} files"]}"#.into()); }
+    let state: serde_json::Value = serde_json::from_str(prompt.strip_prefix(READ_SYSTEM)?).ok()?;
+    let output = state["output"].as_str()?;
+    let facts: Vec<&str> = regex::Regex::new("[0-9]+ [a-z]+(?: ok)?").ok()?.find_iter(output).take(2).map(|fact| fact.as_str()).collect();
+    let mut said = serde_json::json!({ "kind": "test", "facts": facts });
+    if let Some(failing) = output.lines().find_map(|line| line.strip_prefix("broken: ")) { said["failing"] = failing.into(); said["failed"] = true.into(); }
+    Some(said.to_string())
+}
 
 fn word(text: &str, wanted: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')

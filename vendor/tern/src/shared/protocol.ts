@@ -954,7 +954,7 @@ export interface ToolCandidate {
 }
 
 /** The decision model's backends (normalizer/service.ts holds what each one talks to). */
-export const NORMALIZER_BACKENDS = ["local-clef-flash", "command-code-jev", "jev", "workers-ai-clef-flash"] as const;
+export const NORMALIZER_BACKENDS = ["chat", "agent", "openai-api", "local-clef-flash", "command-code-jev", "jev", "workers-ai-clef-flash"] as const;
 /** A backend id, not a model name: the settings picker, and the `by` of a decision. */
 export type NormalizerBackend = (typeof NORMALIZER_BACKENDS)[number];
 
@@ -966,14 +966,18 @@ export type NormalizerBackend = (typeof NORMALIZER_BACKENDS)[number];
 export interface ToolDecision {
   /** Which backend answered. */
   by: NormalizerBackend;
-  /** The probability of the option chosen (for a Noul, its own probability). The gate reads this. */
-  probability: number;
+  /** The probability of the option chosen (for a Noul, its own probability). The gate reads this. A chat model gives none. */
+  probability?: number;
   /** The Choice's derived confidence: recorded, never the gate (it can be low on a correct pick). */
   confidence?: number;
   /** Where the gated value came from: "kind", or a candidate question id ("failing_test"). */
   field?: string;
   /** Values settled from the call's candidates in the same request ("failing_test": "checkout › pays with a card"). */
   picks?: Record<string, string>;
+  /** What a chat model read in the output, its numbers and names checked against it: what the row says when no parser could. */
+  facts?: string[];
+  error?: string;
+  failed?: boolean;
   at: number;
 }
 

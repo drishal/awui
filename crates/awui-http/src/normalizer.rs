@@ -1,6 +1,6 @@
 //! The normalizer's only real HTTP transport. The harness owns redaction, request
 //! construction and the gate; this module owns ureq, rustls and the blocking thread.
-//! Non-HTTPS URLs are valid only for the local Clef-flash backend. Every remote backend
+//! Non-HTTPS URLs are valid only for your own decision server. Every remote backend
 //! must use TLS, and redirects never carry a provider key to another origin.
 
 use std::time::Duration;

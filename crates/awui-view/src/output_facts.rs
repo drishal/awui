@@ -669,7 +669,22 @@ pub fn tool_facts(item: &ToolItem) -> ToolFacts {
             if item.category != "search" || matches!(found.kind.as_deref(), Some("search" | "json")) { return found; }
         }
     }
-    none()
+    decided_facts(item).unwrap_or_else(none)
+}
+
+/// What the optional model read in an output no parser here knows (the server checked it against the text).
+pub(crate) fn decided_facts(item: &ToolItem) -> Option<ToolFacts> {
+    let decided = item.extra.get("decided")?;
+    let facts: Vec<String> = decided.get("facts")?.as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect();
+    if facts.is_empty() { return None; }
+    let test = item.extra.get("toolKind").and_then(Value::as_str) == Some("test");
+    Some(ToolFacts {
+        kind: test.then(|| "test".into()),
+        facts,
+        error: decided.get("error").and_then(Value::as_str).map(str::to_string),
+        failed: (decided.get("failed") == Some(&Value::Bool(true))).then_some(true),
+        ..none()
+    })
 }
 fn js_string(value: &Value) -> String {
     match value { Value::String(value) => value.clone(), Value::Null => "".into(), Value::Bool(value) => value.to_string(), Value::Number(value) => value.to_string(), Value::Array(values) => values.iter().map(js_string).collect::<Vec<_>>().join(","), Value::Object(_) => "[object Object]".into() }
@@ -763,6 +778,16 @@ pub(crate) fn cargo_test_line(line: &str) -> Option<(&str, &str)> {
 mod tests {
     use super::*;
     fn bash(output: &str, command: &str) -> ToolItem { ToolItem { output: output.into(), args: serde_json::json!({"command":command}).to_string(), ..ToolItem::new("t", "bash", "command") } }
+    #[test]
+    fn a_models_reading_shows_only_where_no_parser_reads() {
+        let mut odd = bash("3 scenarios ok, 1 broken", "./verify.sh");
+        odd.extra = serde_json::json!({ "toolKind": "test", "decided": { "by": "chat", "facts": ["3 scenarios ok"], "error": "checkout", "failed": true, "at": 1 } }).as_object().unwrap().clone();
+        let read = tool_facts(&odd);
+        assert_eq!((read.kind.as_deref(), read.facts, read.error.as_deref(), read.failed), (Some("test"), vec!["3 scenarios ok".to_string()], Some("checkout"), Some(true)));
+        odd.output = " Tests  2 passed (2)".into();
+        assert_eq!(tool_facts(&odd).facts, ["2 passed"]);
+    }
+
     #[test]
     fn claims_only_test_output_that_has_a_real_summary() {
     assert_eq!(count("1 passed", "passed"), 1.0);

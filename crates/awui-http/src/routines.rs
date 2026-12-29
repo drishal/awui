@@ -23,7 +23,8 @@ const MAX_RUNS_PER_ROUTINE: usize = 20;
 /// All routines together retain at most this many records.
 const MAX_RUNS: usize = 200;
 /// This session list also retains what the runs opened after their records are pruned.
-const MAX_HIDDEN_SESSIONS: usize = 500;
+/// Room for the tool-card reader's own sessions (up to 500 an hour) beside every routine's.
+const MAX_HIDDEN_SESSIONS: usize = 5000;
 /// One history read may not ask for more than this many runs.
 const MAX_RUNS_READ: usize = 100;
 /// The server keeps fifty heartbeats, with no more than eight for one owner chat.

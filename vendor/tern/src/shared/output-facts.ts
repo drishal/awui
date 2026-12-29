@@ -426,7 +426,7 @@ function json(output: string): ToolFacts | undefined {
  * facts. A running call's output is partial, so it claims nothing.
  */
 /** What the sniffers read: a settled call's output and the arguments that say what ran. */
-export type FactSource = Pick<ToolItem, "status" | "output" | "truncated" | "args" | "category">;
+export type FactSource = Pick<ToolItem, "status" | "output" | "truncated" | "args" | "category" | "toolKind" | "decided">;
 
 export function toolFacts(item: FactSource): ToolFacts {
   if (item.status === "running" || !item.output.trim()) return NONE;
@@ -453,7 +453,13 @@ export function toolFacts(item: FactSource): ToolFacts {
       if (found && (category !== "search" || found.kind === "search" || found.kind === "json")) return found;
     }
   }
-  return NONE;
+  return decidedFacts(item) ?? NONE;
+}
+
+/** What the optional model read in an output no parser here knows (server/normalizer/reader.ts checked it against the text). */
+function decidedFacts({ decided, toolKind }: FactSource): ToolFacts | undefined {
+  if (!decided?.facts?.length) return undefined;
+  return { ...(toolKind === "test" ? { kind: "test" as const } : {}), facts: decided.facts, ...(decided.error ? { error: decided.error } : {}), ...(decided.failed ? { failed: true } : {}) };
 }
 
 /** A command's progress while it runs: how far, out of how many, what failed, and what runs now. */

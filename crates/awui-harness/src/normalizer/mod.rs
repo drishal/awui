@@ -4,6 +4,7 @@
 
 pub mod cache;
 pub mod config;
+pub mod reader;
 pub mod redact;
 pub mod systemone;
 pub mod service;
@@ -17,19 +18,26 @@ use serde::{Deserialize, Serialize};
 
 pub use config::NormalizerBackend;
 
-/// What the decision model said about one call, recorded beside the row it upgraded.
-/// Confidence is diagnostic: only the selected option's own probability is gated.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What a model said about one call, recorded beside the row it upgraded. A decision service gives a
+/// probability (the only gate; confidence is diagnostic); a chat model gives the facts the row draws.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDecision {
     pub by: NormalizerBackend,
-    pub probability: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probability: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picks: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<bool>,
     pub at: i64,
 }
 

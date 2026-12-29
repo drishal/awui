@@ -46,6 +46,9 @@ open_string_enum!(StatusPlace, "lowercase", { Auto => "auto", Panel => "panel", 
 open_string_enum!(FollowupMode, "lowercase", { Steer => "steer", Queue => "queue" });
 open_string_enum!(UiFont, "lowercase", { Bundled => "bundled", System => "system" });
 open_string_enum!(NormalizerBackend, "kebab-case", {
+    Chat => "chat",
+    Agent => "agent",
+    OpenaiApi => "openai-api",
     LocalClefFlash => "local-clef-flash",
     CommandCodeJev => "command-code-jev",
     Jev => "jev",
@@ -300,6 +303,21 @@ pub struct SettingsValues {
     pub normalizer_jev_base_url: String,
     pub normalizer_jev_model: String,
     pub normalizer_cloudflare_account_id: String,
+    // Defaults: a server from before the chat models does not send these.
+    #[serde(default)]
+    pub normalizer_decision_model: String,
+    #[serde(default)]
+    pub normalizer_agent_harness: String,
+    #[serde(default)]
+    pub normalizer_agent_model: String,
+    #[serde(default)]
+    pub normalizer_api_base_url: String,
+    #[serde(default)]
+    pub normalizer_api_model: String,
+    #[serde(default)]
+    pub normalizer_live_progress: bool,
+    #[serde(default)]
+    pub normalizer_requests_per_hour: u32,
     pub normalizer_min_choice_probability: f64,
     pub normalizer_min_noul: f64,
     pub normalizer_cache: bool,
@@ -308,6 +326,8 @@ pub struct SettingsValues {
     pub has_jev_key: bool,
     pub has_command_code_key: bool,
     pub has_cloudflare_token: bool,
+    #[serde(default)]
+    pub has_normalizer_api_key: bool,
     #[serde(default)]
     pub voice_provider: Option<crate::VoiceProvider>,
     #[serde(default)]

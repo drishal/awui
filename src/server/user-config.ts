@@ -195,6 +195,18 @@ const normalizerSchema = z
     command_code_api_key: z.string().max(512).optional(),
     cloudflare_account_id: z.string().trim().max(128).optional(),
     cloudflare_api_token: z.string().max(512).optional(),
+    /** The model your own decision server or Workers AI is asked for. */
+    decision_model: z.string().trim().max(128).optional(),
+    /** The `agent` source: a harness that can open read-only, and one of its models. */
+    agent_harness: z.string().trim().max(64).optional(),
+    agent_model: z.string().trim().max(256).optional(),
+    /** The `openai-api` source: the address before `/chat/completions`, the model, and its key (none for a local server). */
+    api_base_url: z.string().trim().max(2048).optional(),
+    api_model: z.string().trim().max(256).optional(),
+    api_key: z.string().max(512).optional(),
+    /** A chat model may also be asked, once per job, how a running job writes its progress. */
+    live_progress: z.boolean().optional(),
+    requests_per_hour: z.number().int().min(1).max(500).optional(),
     min_choice_probability: z.number().min(0.05).max(1).optional(),
     min_noul: z.number().min(0.05).max(1).optional(),
     cache: z.boolean().optional(),
@@ -552,7 +564,7 @@ export function readUserConfig(dir: string | null): { file: string; config: User
   });
   const acpVars = [...(config.harnesses?.acp ?? []), ...(config.harnesses?.instances ?? [])].some((entry) => Object.keys(entry.env ?? {}).length > 0);
   const holdsSecret =
-    Boolean(config.auth?.password || config.voice?.api_key || config.memory?.capture?.api_key) || harnessVars || acpVars || Boolean(config.normalizer && (config.normalizer.jev_api_key || config.normalizer.command_code_api_key || config.normalizer.cloudflare_api_token));
+    Boolean(config.auth?.password || config.voice?.api_key || config.memory?.capture?.api_key) || harnessVars || acpVars || Boolean(config.normalizer && (config.normalizer.jev_api_key || config.normalizer.command_code_api_key || config.normalizer.cloudflare_api_token || config.normalizer.api_key));
   if (holdsSecret && (stat.mode & 0o077) !== 0) {
     chmodSync(file, 0o600);
     tightened = true;

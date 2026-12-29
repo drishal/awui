@@ -37,6 +37,8 @@
 //   "buildprogress" run a cargo build redrawing its bar as a terminal does, then a Bun test run, which never says its total
 //   "manycalls" twelve quick reads in a row (a run long enough to fold)
 //   "toolfail" a command call that fails (port in use), then the run carries on
+//   "oddresult" a command whose result no built-in parser reads (three scenarios, one broken): the tool cards' model
+//              reads it when Settings → Tool cards is on, and this harness answers that question too
 //   "longlog"  a command call that prints forty lines, past the framed call's cap
 //   "imagecall" a read of a picture, whose result carries an image block
 //   "todolist" a rpiv-todo `todo` call whose result carries the whole numbered list (the status stack's source);
@@ -106,6 +108,7 @@ import { rememberImage } from "../image-store.js";
 import { jobReports } from "./jobs.js";
 import { RENDER_MARKER } from "./render-token.js";
 import { seedTranscript, toolRecordText, WRITER_PROMPT_OPENING, type HandoffSeed } from "./handoff.js";
+import { PROGRESS_SYSTEM, READ_SYSTEM } from "../normalizer/reader.js";
 import { PR_WRITER_OPENING } from "../pr-writer.js";
 import type {
   HarnessAdapter,
@@ -976,6 +979,10 @@ class FakeLiveChat implements LiveChat {
       await this.prWriterTurn(text, signal);
       return;
     }
+    if (text.startsWith(READ_SYSTEM) || text.startsWith(PROGRESS_SYSTEM)) {
+      await this.cardReaderTurn(text, signal);
+      return;
+    }
     try {
       if (/\baskexpiry\b/i.test(text)) {
         // A routine approval whose timeout already passed: the sweep must deny it
@@ -1376,6 +1383,9 @@ class FakeLiveChat implements LiveChat {
       if (/\blonglog\b/i.test(text)) {
         await this.call({ name: "bash", args: { command: "npm run build" }, output: Array.from({ length: 40 }, (_, n) => `build step ${n + 1} done`).join("\n"), details: { exit: 0 } }, signal);
       }
+      if (/\boddresult\b/i.test(text)) {
+        await this.call({ name: "bash", args: { command: "./verify.sh" }, output: "suite smoke\n3 scenarios ok, 1 broken\nbroken: checkout pays with a card", isError: true, details: { exit: 1 } }, signal);
+      }
       if (/\btoolfail\b/i.test(text)) {
         await this.call({ name: "bash", args: { command: "npm run e2e" }, output: "Error: port 4791 is already in use\n    at Server.setupListenHandle", isError: true, details: { exit: 1 } }, signal);
       }
@@ -1576,6 +1586,14 @@ class FakeLiveChat implements LiveChat {
   }
 
   private partial = "";
+
+  /** The tool cards' reader (normalizer/reader.ts): the first two counts of the output, its "broken:" line, and one progress template. */
+  private async cardReaderTurn(text: string, signal: AbortSignal): Promise<void> {
+    if (text.startsWith(PROGRESS_SYSTEM)) return this.say('{"unit":"files","rules":["Linked {done} of {total} files"]}', signal);
+    const { output } = JSON.parse(text.slice(READ_SYSTEM.length)) as { output: string };
+    const failing = /^broken: (.+)$/m.exec(output)?.[1];
+    await this.say(JSON.stringify({ kind: "test", facts: [...output.matchAll(/\d+ [a-z]+(?: ok)?/g)].slice(0, 2).map(([fact]) => fact), ...(failing ? { failing, failed: true } : {}) }), signal);
+  }
 
   /**
    * The GitHub panel's pull-request writer. "prfail" in the chat's prompts makes it error and "prshape" answer without

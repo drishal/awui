@@ -135,6 +135,10 @@ pub struct Fields {
     pub jev_url: TextEdit,
     pub jev_model: TextEdit,
     pub cf_account: TextEdit,
+    pub decision_model: TextEdit,
+    pub api_url: TextEdit,
+    pub api_model: TextEdit,
+    pub requests: TextEdit,
     pub min_choice: TextEdit,
     pub min_noul: TextEdit,
     pub timeout: TextEdit,
@@ -142,6 +146,7 @@ pub struct Fields {
     pub jev_key: TextEdit,
     pub cc_key: TextEdit,
     pub cf_token: TextEdit,
+    pub api_key: TextEdit,
     pub check_minutes: TextEdit,
     /// Settings → Voice text fields (`voice_ui`); the API key is write-only and never seeded from the server.
     pub voice_endpoint: TextEdit,
@@ -171,12 +176,17 @@ impl Fields {
             jev_url: TextEdit::new(v.normalizer_jev_base_url.clone()),
             jev_model: TextEdit::new(v.normalizer_jev_model.clone()),
             cf_account: TextEdit::new(v.normalizer_cloudflare_account_id.clone()),
+            decision_model: TextEdit::new(v.normalizer_decision_model.clone()),
+            api_url: TextEdit::new(v.normalizer_api_base_url.clone()),
+            api_model: TextEdit::new(v.normalizer_api_model.clone()),
+            requests: TextEdit::new(d.normalizer_requests_per_hour.clone()),
             min_choice: TextEdit::new(d.normalizer_min_choice_probability.clone()),
             min_noul: TextEdit::new(d.normalizer_min_noul.clone()),
             timeout: TextEdit::new(d.normalizer_timeout_ms.clone()),
             jev_key: TextEdit::default(),
             cc_key: TextEdit::default(),
             cf_token: TextEdit::default(),
+            api_key: TextEdit::default(),
             check_minutes: TextEdit::new(d.harness_check_minutes.clone()),
             voice_endpoint: TextEdit::new(v.voice_endpoint.clone()),
             voice_model: TextEdit::new(v.voice_model.clone()),
@@ -197,6 +207,7 @@ impl Fields {
         d.normalizer_min_choice_probability = self.min_choice.text.clone();
         d.normalizer_min_noul = self.min_noul.text.clone();
         d.normalizer_timeout_ms = self.timeout.text.clone();
+        d.normalizer_requests_per_hour = self.requests.text.clone();
         d.harness_check_minutes = self.check_minutes.text.clone();
         let v = &mut d.values;
         v.username = self.username.text.clone();
@@ -209,6 +220,9 @@ impl Fields {
         v.normalizer_jev_base_url = self.jev_url.text.clone();
         v.normalizer_jev_model = self.jev_model.text.clone();
         v.normalizer_cloudflare_account_id = self.cf_account.text.clone();
+        v.normalizer_decision_model = self.decision_model.text.clone();
+        v.normalizer_api_base_url = self.api_url.text.clone();
+        v.normalizer_api_model = self.api_model.text.clone();
         v.voice_endpoint = self.voice_endpoint.text.clone();
         v.voice_model = self.voice_model.text.clone();
         v.voice_speak_model = self.voice_speak_model.text.clone();
@@ -264,8 +278,12 @@ impl SettingsState {
                 }
                 let timeout = draft.normalizer_timeout_ms.trim();
                 if !timeout.is_empty() && !timeout.parse::<u32>().is_ok_and(|ms| (100..=5000).contains(&ms)) {
-                    Some("The tool-card timeout is 100–5000 ms, or empty for the backend's own default.".to_string())
-                } else { None }
+                    return Some("The tool-card timeout is 100–5000 ms, or empty for the service's own default.".to_string());
+                }
+                if !draft.normalizer_requests_per_hour.trim().parse::<u32>().is_ok_and(|count| (1..=500).contains(&count)) {
+                    return Some("Tool-card requests per hour is a number from 1 to 500.".to_string());
+                }
+                awui_view::settings::normalizer_missing(&draft.values).filter(|_| draft.values.normalizer_enabled).map(|missing| format!("Tool cards: {missing}"))
             }))
             .or_else(|| crate::acp_ui::issue(&self.acp))
             .or_else(|| crate::profiles_ui::issue(self))
@@ -283,7 +301,7 @@ impl SettingsState {
     /// The credentials typed since the last read, as the patch names them (the web's `normalizerJevApiKey` and kin).
     pub fn secrets(&self) -> Vec<(&'static str, String)> {
         let f = &self.fields;
-        [("normalizerJevApiKey", &f.jev_key), ("normalizerCommandCodeApiKey", &f.cc_key), ("normalizerCloudflareApiToken", &f.cf_token), ("voiceApiKey", &f.voice_key)]
+        [("normalizerJevApiKey", &f.jev_key), ("normalizerCommandCodeApiKey", &f.cc_key), ("normalizerCloudflareApiToken", &f.cf_token), ("normalizerApiKey", &f.api_key), ("voiceApiKey", &f.voice_key)]
             .into_iter()
             .filter(|(_, e)| !e.text.trim().is_empty())
             .map(|(k, e)| (k, e.text.trim().to_string()))
@@ -356,10 +374,10 @@ pub fn sample_draft_with(harnesses: usize) -> SettingsDraft {
                 {"id": "claude", "command": "~/.local/bin/claude", "args": ["--verbose"], "envNames": ["CLAUDE_CONFIG_DIR"], "commandFromEnv": null, "takesArgs": true, "takesEnv": true},
                 {"id": "hermes", "command": "", "args": [], "envNames": [], "commandFromEnv": null, "takesArgs": false, "takesEnv": false}
             ],
-            "normalizerEnabled": false, "normalizerBackend": "local-clef-flash", "normalizerEndpoint": "",
+            "normalizerEnabled": false, "normalizerBackend": "chat", "normalizerEndpoint": "",
             "normalizerJevBaseUrl": "", "normalizerJevModel": "", "normalizerCloudflareAccountId": "",
             "normalizerMinChoiceProbability": 0.7, "normalizerMinNoul": 0.7, "normalizerCache": true,
-            "normalizerTimeoutMs": null, "normalizerAllowFreeText": false,
+            "normalizerTimeoutMs": null, "normalizerAllowFreeText": false, "normalizerRequestsPerHour": 30,
             "hasJevKey": false, "hasCommandCodeKey": false, "hasCloudflareToken": false,
             "voiceProvider": null, "voiceEndpoint": "", "voiceModel": "", "voiceSpeakModel": "", "voiceSpeakVoice": "alloy", "voiceWhisperModel": "", "voiceLanguage": "auto", "voiceShortcutMode": "hold", "hasVoiceKey": false
         }
@@ -502,7 +520,7 @@ pub(crate) fn sync(s: &mut State) {
 }
 
 /// A one-line field bound to the draft through `sync`.
-fn input(edit: &TextEdit, label: &str, placeholder: &str, width: f32, get: fn(&mut State) -> &mut TextEdit) -> TextInput {
+pub(crate) fn input(edit: &TextEdit, label: &str, placeholder: &str, width: f32, get: fn(&mut State) -> &mut TextEdit) -> TextInput {
     let width = if phone_rows() { narrow_control_width() } else { width };
     TextInput::new(edit).label(label.to_string()).placeholder(placeholder.to_string()).width(Some(width)).on_edit(get).on_change(|s: &mut State, _tx: &mut rune::Tx| sync(s))
 }
@@ -527,7 +545,7 @@ fn list_enabled(s: &State, key: &str, edit: &TextEdit, label: &str, placeholder:
 }
 
 /// The Test button and, once it has answered, its line and the counters under it.
-fn probe_control(s: &State) -> El {
+pub(crate) fn probe_control(s: &State) -> El {
     let t = &s.theme;
     let st = &s.settings;
     let mut button = crate::ui::small_action(t, "probe-button", if st.probing { "Testing…" } else { "Test" }, crate::ui::SmallTone::Neutral, !st.probing, None);
@@ -558,17 +576,6 @@ fn probe_control(s: &State) -> El {
         out = out.child(line.child(text(words).font(theme::mono_small()).color(tint).wrap().grow(1.0).min_w(0.0)));
     }
     out
-}
-
-/// What each backend does with the output, in the web's words (`NORMALIZER_EGRESS`).
-fn egress(backend: &awui_client::NormalizerBackend) -> &'static str {
-    use awui_client::NormalizerBackend as B;
-    match backend {
-        B::CommandCodeJev => "Sends the tool output to Command Code's Provider API and its TypeSafe upstream; Command Code has no zero-data-retention option for Jev. Remote.",
-        B::Jev => "Sends the tool output to TypeSafe, or to the proxy URL you set. Remote.",
-        B::WorkersAiClefFlash => "Sends the tool output to Cloudflare Workers AI. Remote.",
-        _ => "Stays on this machine: nothing is sent anywhere. It needs the endpoint below before it can be turned on.",
-    }
 }
 
 fn switch(s: &State, key: &str, label: &str) -> El {
@@ -779,7 +786,7 @@ pub(crate) fn draft_switch(s: &State, on: bool, label: &str, set: impl Fn(&mut S
 }
 
 /// A draft switch that can be read-only (a server setting the environment or a limited session owns).
-fn draft_switch_enabled(s: &State, on: bool, label: &str, enabled: bool, set: impl Fn(&mut SettingsDraft, bool) + 'static) -> El {
+pub(crate) fn draft_switch_enabled(s: &State, on: bool, label: &str, enabled: bool, set: impl Fn(&mut SettingsDraft, bool) + 'static) -> El {
     crate::controls::switch_enabled(s, format!("switch-{label}"), on, label, enabled, move |s: &mut State| {
         let next = !on;
         edit(s, |d| set(d, next));
@@ -920,145 +927,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                 )))
                 .collect()
         }
-        "tools" => {
-            use awui_client::NormalizerBackend as B;
-            let n = &view.normalizer;
-            let f = &s.settings.fields;
-            let backend = values.normalizer_backend.clone();
-            let mut rows = vec![
-                toggle_row(
-                    t,
-                    "normalizer".into(),
-                    "Decide test cards with a model",
-                    if n.enabled { egress(&backend) } else { "Off: nothing is sent anywhere. Turning it on is the only thing that may send tool output off this machine." },
-                    draft_switch(s, n.enabled, "Decide test cards with a model", |d, on| d.values.normalizer_enabled = on),
-                    false,
-                ),
-                setting_row(
-                    t,
-                    "normalizer-backend".into(),
-                    "Backend",
-                    egress(&backend),
-                    segmented_fit(
-                        t,
-                        "backend-pick",
-                        &["Local", "Command Code", "Jev", "Workers AI"],
-                        match backend {
-                            B::CommandCodeJev => 1,
-                            B::Jev => 2,
-                            B::WorkersAiClefFlash => 3,
-                            _ => 0,
-                        },
-                        |s, i| edit(s, |d| d.values.normalizer_backend = [B::LocalClefFlash, B::CommandCodeJev, B::Jev, B::WorkersAiClefFlash][i].clone()),
-                    ),
-                    false,
-                ),
-            ];
-            match backend {
-                B::CommandCodeJev | B::Jev => rows.push(setting_row(
-                    t,
-                    "normalizer-jev".into(),
-                    "Jev endpoint and model",
-                    if backend == B::Jev {
-                        "Any System One-compatible proxy. The default is https://api.typesafe.ai/v1/systemone with jev-latest; pin jev-1.14.0 to hold the version."
-                    } else {
-                        "Command Code's Provider API is fixed: https://api.commandcode.ai/provider/v1/systemone with model typesafe/jev-1.14.0. These fields apply to the Jev backend."
-                    },
-                    col()
-                        .gap(6.0)
-                        .child(input(&f.jev_url, "Jev endpoint", "https://api.typesafe.ai/v1/systemone", 280.0, |s| &mut s.settings.fields.jev_url).build(&s.kit).key("field-jev-url"))
-                        .child(input(&f.jev_model, "Jev model", "jev-latest", 280.0, |s| &mut s.settings.fields.jev_model).build(&s.kit).key("field-jev-model")),
-                    false,
-                )),
-                B::WorkersAiClefFlash => rows.push(setting_row(
-                    t,
-                    "normalizer-cloudflare".into(),
-                    "Workers AI account",
-                    "The account id Cloudflare's dashboard shows; the request goes to its ai/run path for @cf/cloudflare/clef-flash.",
-                    input(&f.cf_account, "Cloudflare account id", "account id", 280.0, |s| &mut s.settings.fields.cf_account).build(&s.kit).key("field-cf-account"),
-                    false,
-                )),
-                _ => rows.push(setting_row(
-                    t,
-                    "normalizer-endpoint".into(),
-                    "Local endpoint",
-                    "Where your own Clef-flash answers. Nothing leaves this machine with this backend; the switch above cannot turn on without it.",
-                    input(&f.endpoint, "Local endpoint", "http://127.0.0.1:8000/v1/systemone", 280.0, |s| &mut s.settings.fields.endpoint).build(&s.kit).key("field-endpoint"),
-                    false,
-                )),
-            }
-            // The keys: write-only, so a stored one only says that it is set.
-            let key_row = |key: &str, label: &str, field: &TextEdit, has: bool, what: &str, get: fn(&mut State) -> &mut TextEdit, extra: &str| {
-                setting_row(
-                    t,
-                    key.into(),
-                    label,
-                    &format!(
-                        "{}{extra}Stored in config.yml (mode 0600) and never shown again.",
-                        if has { format!("A {what} is set. Type a new one to replace it, or - to clear it. ") } else { format!("No {what} set. ") }
-                    ),
-                    input(field, label, if has { "Set (type to change)" } else { if what == "token" { "No token" } else { "No key" } }, 280.0, get).secure().build(&s.kit).key(format!("field-{key}")),
-                    false,
-                )
-            };
-            if matches!(backend, B::CommandCodeJev | B::Jev) {
-                rows.push(key_row("jev-key", "Jev API key", &f.jev_key, n.has_jev_key, "key", |s| &mut s.settings.fields.jev_key, "TYPESAFE_API_KEY in the server's environment wins over this one. "));
-            }
-            if backend == B::CommandCodeJev {
-                rows.push(key_row("command-code-key", "Command Code API key", &f.cc_key, n.has_command_code_key, "key", |s| &mut s.settings.fields.cc_key, "CMD_API_KEY in the server's environment wins over this one. "));
-            }
-            if backend == B::WorkersAiClefFlash {
-                rows.push(key_row("cloudflare-token", "Workers AI API token", &f.cf_token, n.has_cloudflare_token, "token", |s| &mut s.settings.fields.cf_token, ""));
-            }
-            rows.extend([
-                setting_row(
-                    t,
-                    "normalizer-thresholds".into(),
-                    "How sure it must be",
-                    "A card is drawn only when the model's own probability for it is at least this high, on both questions. Below it the call keeps its ordinary row.",
-                    // On a phone each field takes the row (the web's `width: 100%`), so the pair wraps. Beside its words the
-                    // pair keeps its own width: full there took the whole row and left the words one word wide.
-                    if phone_rows() { row().w_full().flex_wrap() } else { row() }
-                        .gap(6.0)
-                        .child(input(&f.min_choice, "Minimum probability for a card", "0.7", 72.0, |s| &mut s.settings.fields.min_choice).build(&s.kit).key("field-min-choice"))
-                        .child(input(&f.min_noul, "Minimum probability for the test question", "0.7", 72.0, |s| &mut s.settings.fields.min_noul).build(&s.kit).key("field-min-noul")),
-                    false,
-                ),
-                toggle_row(
-                    t,
-                    "normalizer-cache".into(),
-                    "Remember answers",
-                    "Identical outputs are not asked twice. What is stored is the answer, never the output.",
-                    draft_switch(s, n.cache, "Remember answers", |d, on| d.values.normalizer_cache = on),
-                    false,
-                ),
-                toggle_row(
-                    t,
-                    "normalizer-free".into(),
-                    "Allow free text",
-                    "Let the model write its own label when no listed choice fits.",
-                    draft_switch(s, n.allow_free_text, "Allow free text", |d, on| d.values.normalizer_allow_free_text = on),
-                    false,
-                ),
-                setting_row(
-                    t,
-                    "normalizer-timeout".into(),
-                    "Give up after",
-                    "Milliseconds (100–5000). Empty uses the backend's own default. Past it the row keeps its ordinary look.",
-                    input(&f.timeout, "Timeout in milliseconds", "backend default", 120.0, |s| &mut s.settings.fields.timeout).build(&s.kit).key("field-timeout"),
-                    false,
-                ),
-                stack_row(
-                    t,
-                    "normalizer-test".into(),
-                    "Test the saved settings",
-                    "Runs one tiny canned request through the selected backend (a fixed two-line example, never your tool output) and reports latency, tokens and what it answered. Save first: it reads what config.yml holds now.",
-                    probe_control(s),
-                    true,
-                ),
-            ]);
-            rows
-        }
+        "tools" => crate::tool_cards_ui::settings_rows(s),
         "voice" => crate::voice_ui::settings_rows(s),
         "memory" => crate::memory_ui::settings_rows(s),
         "fallbacks" => crate::fallback_settings_ui::settings_rows(s),
@@ -1202,6 +1071,7 @@ fn section(s: &State) -> El {
             body = body.child(note(t, &format!("Dictation puts the transcript in your draft. Recordings go to the selected provider and awui does not save the audio.{}", if editable { "" } else { " Voice settings can only be edited on the machine running the server." })));
         }
         "memory" => body = body.child(note(t, crate::memory_ui::SETTINGS_NOTE)),
+        "tools" => body = body.child(note(t, crate::tool_cards_ui::NOTE)),
         _ => {}
     }
     if let Some(error) = &s.settings.load_error {
@@ -1302,6 +1172,7 @@ pub(crate) fn section_opened(s: &mut State) {
             s.settings.role_models_pending.extend(ids);
             read_pending_models(s);
         }
+        Some("tools") => crate::tool_cards_ui::read_models(s),
         Some("memory") => crate::memory_ui::read_status(s),
         Some("awui") if s.settings.awui.snapshot.is_none() && !s.settings.awui.busy => s.load_awui_settings(),
         _ => {}

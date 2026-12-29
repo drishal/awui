@@ -13,7 +13,7 @@
 // section with a way back.
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
-import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, FallbackSettings as FallbackValues, FollowupMode, HarnessInstanceSettings, HarnessLaunchSettings, HarnessStatus, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, StatusPlace, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
+import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, FallbackSettings as FallbackValues, FollowupMode, HarnessInstanceSettings, HarnessLaunchSettings, HarnessStatus, ModelInfo, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, StatusPlace, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
 import { asHarnessId, fallbacksSchema } from "../../shared/protocol.js";
 import { launchChanged, launchDraftOf, launchIssue, launchPatchOf, type LaunchDraft } from "../launch-draft.js";
 import { instanceLaunchDraft, instancesIssue } from "../instance-draft.js";
@@ -50,6 +50,7 @@ import { acpRowToPatch, settingsToAcpRow, patchToAcpRow, type AcpAgentRow } from
 import { ThemeLibrary } from "./ThemeLibrary.js";
 import { schemeKey } from "../themes.js";
 import { removeHarnessIcon, uploadHarnessIcon } from "../harness-icon-upload.js";
+import { ModelPicker } from "./ModelPicker.js";
 import { MemorySettings } from "./MemorySettings.js";
 
 /** How long the Save button keeps a successful save on its face before settling back to the idle button. */
@@ -236,13 +237,21 @@ interface Draft {
   harnessLaunch: Record<string, LaunchDraft>;
   /** config.yml's instances, in order (a new one's launch starts in `harnessLaunch` with its folder). */
   harnessInstances: HarnessInstanceSettings[];
-  /** The tool-card normalizer (config.yml's `normalizer:`): numbers as typed, keys write-only. */
+  /** Model-assisted tool cards (config.yml's `normalizer:`): numbers as typed, keys write-only. */
   normalizerEnabled: boolean;
   normalizerBackend: NormalizerBackend;
   normalizerEndpoint: string;
   normalizerJevBaseUrl: string;
   normalizerJevModel: string;
   normalizerCloudflareAccountId: string;
+  normalizerDecisionModel: string;
+  normalizerAgentHarness: string;
+  normalizerAgentModel: string;
+  normalizerApiBaseUrl: string;
+  normalizerApiModel: string;
+  normalizerApiKey: string;
+  normalizerLiveProgress: boolean;
+  normalizerRequestsPerHour: string;
   normalizerMinChoiceProbability: string;
   normalizerMinNoul: string;
   normalizerTimeoutMs: string;
@@ -325,6 +334,14 @@ function draftOf(v: ServerSettingsValues): Draft {
     normalizerJevBaseUrl: v.normalizerJevBaseUrl,
     normalizerJevModel: v.normalizerJevModel,
     normalizerCloudflareAccountId: v.normalizerCloudflareAccountId,
+    normalizerDecisionModel: v.normalizerDecisionModel,
+    normalizerAgentHarness: v.normalizerAgentHarness,
+    normalizerAgentModel: v.normalizerAgentModel,
+    normalizerApiBaseUrl: v.normalizerApiBaseUrl,
+    normalizerApiModel: v.normalizerApiModel,
+    normalizerApiKey: "",
+    normalizerLiveProgress: v.normalizerLiveProgress,
+    normalizerRequestsPerHour: String(v.normalizerRequestsPerHour),
     normalizerMinChoiceProbability: String(v.normalizerMinChoiceProbability),
     normalizerMinNoul: String(v.normalizerMinNoul),
     normalizerTimeoutMs: v.normalizerTimeoutMs === null ? "" : String(v.normalizerTimeoutMs),
@@ -419,6 +436,15 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (d.normalizerJevBaseUrl.trim() !== v.normalizerJevBaseUrl) p.normalizerJevBaseUrl = d.normalizerJevBaseUrl.trim();
   if (d.normalizerJevModel.trim() !== v.normalizerJevModel) p.normalizerJevModel = d.normalizerJevModel.trim();
   if (d.normalizerCloudflareAccountId.trim() !== v.normalizerCloudflareAccountId) p.normalizerCloudflareAccountId = d.normalizerCloudflareAccountId.trim();
+  if (d.normalizerDecisionModel.trim() !== v.normalizerDecisionModel) p.normalizerDecisionModel = d.normalizerDecisionModel.trim();
+  if (d.normalizerAgentHarness !== v.normalizerAgentHarness) p.normalizerAgentHarness = d.normalizerAgentHarness;
+  if (d.normalizerAgentModel !== v.normalizerAgentModel) p.normalizerAgentModel = d.normalizerAgentModel;
+  if (d.normalizerApiBaseUrl.trim() !== v.normalizerApiBaseUrl) p.normalizerApiBaseUrl = d.normalizerApiBaseUrl.trim();
+  if (d.normalizerApiModel.trim() !== v.normalizerApiModel) p.normalizerApiModel = d.normalizerApiModel.trim();
+  if (d.normalizerApiKey) p.normalizerApiKey = d.normalizerApiKey;
+  if (d.normalizerLiveProgress !== v.normalizerLiveProgress) p.normalizerLiveProgress = d.normalizerLiveProgress;
+  const perHour = Number(d.normalizerRequestsPerHour);
+  if (perHour !== v.normalizerRequestsPerHour) p.normalizerRequestsPerHour = perHour;
   const minChoice = Number(d.normalizerMinChoiceProbability);
   if (minChoice !== v.normalizerMinChoiceProbability) p.normalizerMinChoiceProbability = minChoice;
   const minNoul = Number(d.normalizerMinNoul);
@@ -437,35 +463,103 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   return p;
 }
 
-/** Each backend as the picker lists it, with where its requests go. */
-const NORMALIZER_BACKENDS: Array<{ value: NormalizerBackend; label: string; hint: string }> = [
-  { value: "local-clef-flash", label: "Local Clef-flash", hint: "stays on this machine" },
-  { value: "command-code-jev", label: "Command Code (Jev)", hint: "remote: Command Code" },
-  { value: "jev", label: "Jev (TypeSafe)", hint: "remote: TypeSafe, or your proxy" },
-  { value: "workers-ai-clef-flash", label: "Workers AI Clef-flash", hint: "remote: Cloudflare" },
+/** Where the reading comes from, as the picker lists it: the models a person already has first. */
+const NORMALIZER_SOURCES: Array<{ value: NormalizerBackend; label: string; hint: string }> = [
+  { value: "chat", label: "This chat's model", hint: "nothing to set up" },
+  { value: "agent", label: "Another agent", hint: "one model for every chat" },
+  { value: "openai-api", label: "OpenAI-compatible API", hint: "your address and key" },
+  { value: "local-clef-flash", label: "Your own decision server", hint: "System One protocol" },
+  { value: "command-code-jev", label: "Command Code", hint: "decision service" },
+  { value: "jev", label: "Jev", hint: "decision service" },
+  { value: "workers-ai-clef-flash", label: "Cloudflare Workers AI", hint: "decision service" },
 ];
 
-/** What one backend does with a tool output, in one sentence, next to the picker. */
+/** Who sees a tool's output with each source, in one sentence, under the picker. */
 const NORMALIZER_EGRESS: Record<NormalizerBackend, string> = {
-  "local-clef-flash": "Stays on this machine: nothing is sent anywhere. It needs the endpoint below before it can be turned on.",
-  "command-code-jev": "Sends the tool output to Command Code's Provider API and its TypeSafe upstream; Command Code has no zero-data-retention option for Jev. Remote.",
-  jev: "Sends the tool output to TypeSafe, or to the proxy URL you set. Remote.",
-  "workers-ai-clef-flash": "Sends the tool output to Cloudflare Workers AI. Remote.",
+  chat: "Asks the model the chat is using, in a short hidden read-only chat. The output goes only to the provider that chat already uses.",
+  agent: "Asks one agent and model you pick, for every chat: a small, cheap model is enough. The output goes to that agent's provider.",
+  "openai-api": "Asks any server with a /chat/completions endpoint: a hosted provider, LiteLLM, Ollama, LM Studio, vLLM. The output goes there.",
+  "local-clef-flash": "Asks a decision model behind your own System One endpoint. The output goes to that address only.",
+  "command-code-jev": "Asks Jev through Command Code's Provider API, which passes the output to TypeSafe and has no zero-data-retention option for it.",
+  jev: "Asks Jev at TypeSafe, or at the proxy you set.",
+  "workers-ai-clef-flash": "Asks a decision model hosted on Cloudflare Workers AI.",
 };
 
 /** The Test's one line: what came back, in the fewest words that say whether it worked. */
 function probeLine(probe: NormalizerProbe): string {
   if (!probe.ok) return `✗ ${probe.error ?? "no answer"}`;
   const took = probe.latencyMs >= 1000 ? `${(probe.latencyMs / 1000).toFixed(1)} s` : `${probe.latencyMs} ms`;
-  return `✓ ${probe.backend} · ${probe.model || "?"} · ${took} · ${probe.inputTokens} input tokens · answers: ${probe.answersSeen.join(", ") || "none"}`;
+  return ["✓", ...(probe.model ? [`${probe.model} ·`] : []), took, ...(probe.inputTokens ? [`· ${probe.inputTokens} input tokens`] : []), `· read: ${probe.answersSeen.join(", ") || "nothing"}`].join(" ");
+}
+
+/** What the chosen source still needs before it can be turned on; null when it is ready. */
+function normalizerMissing(d: Draft): string | null {
+  if (d.normalizerBackend === "local-clef-flash" && !d.normalizerEndpoint.trim()) return "Set your decision server's address first.";
+  if (d.normalizerBackend === "agent" && !d.normalizerAgentHarness) return "Pick an agent first.";
+  if (d.normalizerBackend === "openai-api" && !(d.normalizerApiBaseUrl.trim() && d.normalizerApiModel.trim())) return "Set the API's address and model first.";
+  return null;
 }
 
 /** The counters under the Test button, empty until it has run once. */
 function statusLine(status: NormalizerStatus | null): string {
   if (!status) return "";
-  const bits = [`backend ${status.backend}`, `decisions ${status.decisions}`, `cache: ${status.cacheHits} hits, ${status.cacheMisses} asked`, `${status.spentInputTokens} input tokens`];
+  const bits = [`${status.decisions} ${status.decisions === 1 ? "row" : "rows"} read since the server started`];
+  if (status.cacheHits + status.cacheMisses > 0) bits.push(`${status.cacheHits} answers remembered, ${status.cacheMisses} asked`, `${status.spentInputTokens} input tokens`);
   if (status.lastError) bits.push(`last error: ${status.lastError}`);
   return bits.join(" · ");
+}
+
+/** A write-only key: whether one is stored, and a field that replaces it. */
+function SecretRow({ row, label, set, note = "", value, disabled, onChange }: { row: string; label: string; set: boolean; note?: string; value: string; disabled: boolean; onChange: (value: string) => void }) {
+  return (
+    <FormRow row={row} label={label} desc={`${set ? "Set: type a new one to replace it, or - to clear it." : "Kept in config.yml, readable only by you, and never shown again."}${note ? ` ${note}` : ""}`}>
+      <input className="input" type="password" aria-label={label} autoComplete="new-password" placeholder={set ? "Set (type to change)" : "Not set"} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
+    </FormRow>
+  );
+}
+
+/** The agent that reads tool cards for every chat, and its model from that agent's own list. */
+function CardReaderPicker({ harnesses, workspaceId, harness, model, disabled, onChange }: { harnesses: HarnessStatus[]; workspaceId: string | null; harness: string; model: string; disabled: boolean; onChange: (harness: string, model: string) => void }) {
+  const [catalog, setCatalog] = useState<{ harness: string; models: ModelInfo[]; error?: string } | null>(null);
+  const load = async () => {
+    if (!harness || !workspaceId) return;
+    try {
+      const { models } = await api<{ models: ModelInfo[] }>(`/api/harnesses/${encodeURIComponent(harness)}/models?workspaceId=${encodeURIComponent(workspaceId)}`);
+      setCatalog({ harness, models });
+    } catch (e) {
+      setCatalog({ harness, models: [], error: errorText(e) });
+    }
+  };
+  useEffect(() => void load(), [harness, workspaceId]);
+  const current = catalog?.harness === harness ? catalog : null;
+  // A saved agent that is off now stays listed, so the row says what is stored.
+  const options = harnesses.filter((h) => h.capabilities.supportsReadOnlyOpen === true || h.id === harness).map((h) => ({ value: h.id as string, label: h.displayName, ...(h.available ? {} : { hint: h.reason ?? "not available" }) }));
+  if (harness && !options.some((o) => o.value === harness)) options.push({ value: harness, label: harness, hint: "not available" });
+  return (
+    <>
+      <Select label="Tool card agent" value={harness} placeholder="Pick an agent" options={options} disabled={disabled} onChange={(next) => onChange(next, next === harness ? model : "")} />
+      <span className="card-reader-model">
+        <ModelPicker
+          models={current?.models ?? []}
+          current={model || null}
+          harnessId={harness || "pi"}
+          disabled={disabled || !harness || !workspaceId}
+          loading={harness !== "" && workspaceId !== null && current === null}
+          onSelect={(next) => onChange(harness, next)}
+          onRefresh={load}
+          emptyLabel="Agent's default"
+          triggerLabel={model ? undefined : "Agent's default"}
+          triggerAriaLabel="Choose the tool card model"
+        />
+        {model ? (
+          <button type="button" className="ghost-icon" aria-label="Use the agent's default model" title="Use the agent's default model" disabled={disabled} onClick={() => onChange(harness, "")}>
+            <IconX size={12} />
+          </button>
+        ) : null}
+      </span>
+      {current?.error ? <span className="form-desc">Model list unavailable: {current.error}</span> : null}
+    </>
+  );
 }
 
 function UnifiedNavigationSetting() {
@@ -912,14 +1006,14 @@ export function SettingsDialog({
     const thresholds = [draft.normalizerMinChoiceProbability, draft.normalizerMinNoul];
     if (thresholds.some((value) => Number.isNaN(Number(value)) || Number(value) <= 0 || Number(value) > 1)) issues.normalizer = "Both tool-card thresholds are numbers between 0.05 and 1.";
     else if (draft.normalizerTimeoutMs.trim() !== "" && (!Number.isInteger(Number(draft.normalizerTimeoutMs)) || Number(draft.normalizerTimeoutMs) < 100 || Number(draft.normalizerTimeoutMs) > 5000)) {
-      issues.normalizer = "The tool-card timeout is 100–5000 ms, or empty for the backend's own default.";
-    }
+      issues.normalizer = "The tool-card timeout is 100–5000 ms, or empty for the service's own default.";
+    } else if (!Number.isInteger(Number(draft.normalizerRequestsPerHour)) || Number(draft.normalizerRequestsPerHour) < 1 || Number(draft.normalizerRequestsPerHour) > 500) issues.normalizer = "Tool-card requests per hour is a number from 1 to 500.";
+    else if (draft.normalizerEnabled && normalizerMissing(draft)) issues.normalizer = `Tool cards: ${normalizerMissing(draft)}`;
   }
 
-  // The selected backend decides which rows are worth showing; a search shows them all, so a match is never hidden.
-  const normalizerBackend = draft?.normalizerBackend ?? "local-clef-flash";
-  const needsNormalizerEndpoint = normalizerBackend === "local-clef-flash" && !(draft?.normalizerEndpoint.trim() ?? "");
-  const backendIs = (backend: NormalizerBackend) => matches !== null || normalizerBackend === backend;
+  // The chosen source decides which rows are worth showing; a search shows them all, so a match is never hidden.
+  const normalizerBackend = draft?.normalizerBackend ?? "chat";
+  const sourceIs = (...sources: NormalizerBackend[]) => matches !== null || sources.includes(normalizerBackend);
 
   // Typing a search that no section's open rows match opens the first section that does: the
   // pane never sits on an empty section while another holds what was asked for.
@@ -1344,139 +1438,103 @@ export function SettingsDialog({
             <section className="form-section" id="settings-panel-normalizer" role="tabpanel" aria-labelledby="settings-normalizer" hidden={current !== "normalizer"}>
               <h3 id="settings-normalizer">Tool cards</h3>
               <p className="form-note">
-                Off by default. When on, a small decision model reads the output of a settled call the built-in parsers could not classify — a command row that may have been a test run — and may redraw it as a
-                test-run card. It runs after the row is drawn, never instead of it: a call it declines keeps its ordinary look, and nothing is asked about a call the parsers already settled.
+                awui reads the results of common tests, builds, linters and git by itself. For any other command, a model can read the output and write its result on the row: “41 passed”, “2 errors”. The row is drawn at once and the
+                result follows, and every number shown must stand in the output.
               </p>
               <div className="form-card">
                 <FormRow
                   row="normalizer-enabled"
-                  label="Decide test cards with a model"
+                  label="Read other results with a model"
                   desc={
                     draft.normalizerEnabled
-                      ? `${NORMALIZER_EGRESS[draft.normalizerBackend]} Saving this on sends the output of eligible calls there.`
-                      : "Off: nothing is sent anywhere. Turning it on is the only thing that may send tool output off this machine."
+                      ? "On: the output of such commands goes to the source below, with home paths shortened and anything that looks like a secret removed."
+                      : (normalizerMissing(draft) ?? "Off: nothing is sent and nothing is spent.")
                   }
                   toggle
                 >
                   <Switch
-                    label="Decide test cards with a model"
+                    label="Read other results with a model"
                     checked={draft.normalizerEnabled}
-                    // The local backend has nowhere to send to until an endpoint is set; a remote one is a deliberate pick.
-                    disabled={!editable || (needsNormalizerEndpoint && !draft.normalizerEnabled)}
+                    disabled={!editable || (normalizerMissing(draft) !== null && !draft.normalizerEnabled)}
                     onChange={(normalizerEnabled) => update({ normalizerEnabled })}
                   />
                 </FormRow>
-                <FormRow row="normalizer-backend" label="Backend" desc={NORMALIZER_EGRESS[draft.normalizerBackend]}>
-                  <Select
-                    label="Tool-card backend"
-                    value={draft.normalizerBackend}
-                    options={NORMALIZER_BACKENDS.map((option) => ({ value: option.value, label: option.label, hint: option.hint }))}
-                    disabled={!editable}
-                    onChange={(value) => update({ normalizerBackend: value as NormalizerBackend })}
-                  />
+                <FormRow row="normalizer-backend" label="Source" desc={NORMALIZER_EGRESS[draft.normalizerBackend]}>
+                  <Select label="Tool card source" value={draft.normalizerBackend} options={NORMALIZER_SOURCES} disabled={!editable} onChange={(value) => update({ normalizerBackend: value as NormalizerBackend })} />
                 </FormRow>
-                {backendIs("local-clef-flash") ? (
-                  <FormRow
-                    row="normalizer-endpoint"
-                    label="Local endpoint"
-                    desc="Where your own Clef-flash answers, e.g. http://127.0.0.1:8000/v1/systemone. Nothing leaves this machine with this backend; the switch above cannot turn on without it."
-                  >
-                    <input className="input" aria-label="Local endpoint" placeholder="http://127.0.0.1:8000/v1/systemone" value={draft.normalizerEndpoint} disabled={!editable} onChange={(e) => update({ normalizerEndpoint: e.target.value })} />
+                {sourceIs("agent") ? (
+                  <FormRow row="normalizer-agent" label="Agent and model" desc="Agents that can open a chat which changes nothing. Without a model, the agent's own default answers.">
+                    <CardReaderPicker harnesses={harnesses} workspaceId={workspaceId} harness={draft.normalizerAgentHarness} model={draft.normalizerAgentModel} disabled={!editable} onChange={(normalizerAgentHarness, normalizerAgentModel) => update({ normalizerAgentHarness, normalizerAgentModel })} />
                   </FormRow>
                 ) : null}
-                {backendIs("command-code-jev") || backendIs("jev") ? (
+                {sourceIs("openai-api") ? (
                   <>
-                    <FormRow
-                      row="normalizer-jev-url"
-                      label="Jev endpoint and model"
-                      desc={
-                        backendIs("command-code-jev")
-                          ? "Command Code's Provider API is fixed: https://api.commandcode.ai/provider/v1/systemone with model typesafe/jev-1.14.0. These fields apply to the Jev backend."
-                          : "Any System One-compatible proxy. The default is https://api.typesafe.ai/v1/systemone with jev-latest; pin jev-1.14.0 to hold the version."
-                      }
-                    >
+                    <FormRow row="normalizer-api" label="Address and model" desc="The address before /chat/completions, and the model's id as that server names it. Plain http only works for this machine and your own network.">
+                      <input className="input" aria-label="API address" placeholder="https://api.openai.com/v1" value={draft.normalizerApiBaseUrl} disabled={!editable} onChange={(e) => update({ normalizerApiBaseUrl: e.target.value })} />
+                      <input className="input" aria-label="API model" placeholder="model id" value={draft.normalizerApiModel} disabled={!editable} onChange={(e) => update({ normalizerApiModel: e.target.value })} />
+                    </FormRow>
+                    <SecretRow row="normalizer-api-key" label="API key" set={server?.values.hasNormalizerApiKey === true} note="Leave it empty for a local server that asks for none. A new address needs its key again." value={draft.normalizerApiKey} disabled={!editable} onChange={(normalizerApiKey) => update({ normalizerApiKey })} />
+                  </>
+                ) : null}
+                {sourceIs("local-clef-flash") ? (
+                  <FormRow row="normalizer-endpoint" label="Server address" desc="The full address of its System One endpoint, for example http://127.0.0.1:8000/v1/systemone.">
+                    <input className="input" aria-label="Decision server address" placeholder="http://127.0.0.1:8000/v1/systemone" value={draft.normalizerEndpoint} disabled={!editable} onChange={(e) => update({ normalizerEndpoint: e.target.value })} />
+                  </FormRow>
+                ) : null}
+                {sourceIs("workers-ai-clef-flash") ? (
+                  <>
+                    <FormRow row="normalizer-cloudflare-account" label="Account" desc="The account id Cloudflare's dashboard shows.">
+                      <input className="input" aria-label="Cloudflare account id" placeholder="account id" value={draft.normalizerCloudflareAccountId} disabled={!editable} onChange={(e) => update({ normalizerCloudflareAccountId: e.target.value })} />
+                    </FormRow>
+                    <SecretRow row="normalizer-cloudflare-token" label="Cloudflare API token" set={server?.values.hasCloudflareToken === true} value={draft.normalizerCloudflareApiToken} disabled={!editable} onChange={(normalizerCloudflareApiToken) => update({ normalizerCloudflareApiToken })} />
+                  </>
+                ) : null}
+                {sourceIs("local-clef-flash", "workers-ai-clef-flash") ? (
+                  <FormRow row="normalizer-decision-model" label="Model" desc="The decision model the service should run. Empty uses clef-flash.">
+                    <input className="input" aria-label="Decision model" placeholder="clef-flash" value={draft.normalizerDecisionModel} disabled={!editable} onChange={(e) => update({ normalizerDecisionModel: e.target.value })} />
+                  </FormRow>
+                ) : null}
+                {sourceIs("jev") ? (
+                  <>
+                    <FormRow row="normalizer-jev-url" label="Address and model" desc="TypeSafe's own service, or any proxy that speaks System One. Pin a version such as jev-1.14.0 to hold it.">
                       <input className="input" aria-label="Jev endpoint" placeholder="https://api.typesafe.ai/v1/systemone" value={draft.normalizerJevBaseUrl} disabled={!editable} onChange={(e) => update({ normalizerJevBaseUrl: e.target.value })} />
                       <input className="input" aria-label="Jev model" placeholder="jev-latest" value={draft.normalizerJevModel} disabled={!editable} onChange={(e) => update({ normalizerJevModel: e.target.value })} />
                     </FormRow>
-                    <FormRow
-                      row="normalizer-jev-key"
-                      label="Jev API key"
-                      desc={`${server?.values.hasJevKey ? "A key is set. Type a new one to replace it, or - to clear it. " : "No key set. "}TYPESAFE_API_KEY in the server's environment wins over this one. The key is stored in config.yml (mode 0600) and never shown again.`}
-                    >
-                      <input
-                        className="input"
-                        type="password"
-                        aria-label="Jev API key"
-                        autoComplete="new-password"
-                        placeholder={server?.values.hasJevKey ? "Set (type to change)" : "No key"}
-                        value={draft.normalizerJevApiKey}
-                        disabled={!editable}
-                        onChange={(e) => update({ normalizerJevApiKey: e.target.value })}
-                      />
-                    </FormRow>
+                    <SecretRow row="normalizer-jev-key" label="Jev API key" set={server?.values.hasJevKey === true} note="TYPESAFE_API_KEY in the server's environment wins over this one." value={draft.normalizerJevApiKey} disabled={!editable} onChange={(normalizerJevApiKey) => update({ normalizerJevApiKey })} />
                   </>
                 ) : null}
-                {backendIs("command-code-jev") ? (
-                  <FormRow
-                    row="normalizer-command-code-key"
-                    label="Command Code API key"
-                    desc={`${server?.values.hasCommandCodeKey ? "A key is set. Type a new one to replace it, or - to clear it. " : "No key set. "}CMD_API_KEY in the server's environment wins over this one. The key is stored in config.yml (mode 0600) and never shown again.`}
-                  >
-                    <input
-                      className="input"
-                      type="password"
-                      aria-label="Command Code API key"
-                      autoComplete="new-password"
-                      placeholder={server?.values.hasCommandCodeKey ? "Set (type to change)" : "No key"}
-                      value={draft.normalizerCommandCodeApiKey}
-                      disabled={!editable}
-                      onChange={(e) => update({ normalizerCommandCodeApiKey: e.target.value })}
-                    />
-                  </FormRow>
+                {sourceIs("command-code-jev") ? (
+                  <SecretRow row="normalizer-command-code-key" label="Command Code API key" set={server?.values.hasCommandCodeKey === true} note="CMD_API_KEY in the server's environment wins over this one." value={draft.normalizerCommandCodeApiKey} disabled={!editable} onChange={(normalizerCommandCodeApiKey) => update({ normalizerCommandCodeApiKey })} />
                 ) : null}
-                {backendIs("workers-ai-clef-flash") ? (
+                {sourceIs("chat", "agent", "openai-api") ? (
                   <>
-                    <FormRow row="normalizer-cloudflare-account" label="Workers AI account" desc="The account id Cloudflare's dashboard shows; the request goes to its ai/run path for @cf/cloudflare/clef-flash. Remote: the tool output leaves this machine.">
-                      <input className="input" aria-label="Cloudflare account id" placeholder="account id" value={draft.normalizerCloudflareAccountId} disabled={!editable} onChange={(e) => update({ normalizerCloudflareAccountId: e.target.value })} />
+                    <FormRow row="normalizer-live-progress" label="Progress for unknown jobs" desc="When a background job prints lines awui cannot read, ask once how they count, then draw its progress bar without asking again." toggle>
+                      <Switch label="Progress for unknown jobs" checked={draft.normalizerLiveProgress} disabled={!editable} onChange={(normalizerLiveProgress) => update({ normalizerLiveProgress })} />
                     </FormRow>
-                    <FormRow
-                      row="normalizer-cloudflare-token"
-                      label="Workers AI API token"
-                      desc={`${server?.values.hasCloudflareToken ? "A token is set. Type a new one to replace it, or - to clear it. " : "No token set. "}Stored in config.yml (mode 0600) and never shown again.`}
-                    >
-                      <input
-                        className="input"
-                        type="password"
-                        aria-label="Cloudflare API token"
-                        autoComplete="new-password"
-                        placeholder={server?.values.hasCloudflareToken ? "Set (type to change)" : "No token"}
-                        value={draft.normalizerCloudflareApiToken}
-                        disabled={!editable}
-                        onChange={(e) => update({ normalizerCloudflareApiToken: e.target.value })}
-                      />
+                    <FormRow row="normalizer-requests" label="Requests per hour" desc="For all chats together. One request is a page of output and a one-line answer; past the limit a row keeps its ordinary look.">
+                      <input className="input settings-number" type="number" min={1} max={500} step={1} aria-label="Requests per hour" value={draft.normalizerRequestsPerHour} disabled={!editable} onChange={(e) => update({ normalizerRequestsPerHour: e.target.value })} />
                     </FormRow>
                   </>
                 ) : null}
-                <FormRow
-                  row="normalizer-thresholds"
-                  label="How sure it must be"
-                  desc="A card is drawn only when the model's own probability for it is at least this high, on both questions. Below it the call keeps its ordinary row. Between the two the answer is left alone rather than guessed."
-                >
-                  <input className="input settings-number" type="number" min={0.05} max={1} step={0.05} aria-label="Minimum probability for a card" value={draft.normalizerMinChoiceProbability} disabled={!editable} onChange={(e) => update({ normalizerMinChoiceProbability: e.target.value })} />
-                  <input className="input settings-number" type="number" min={0.05} max={1} step={0.05} aria-label="Minimum probability for the test question" value={draft.normalizerMinNoul} disabled={!editable} onChange={(e) => update({ normalizerMinNoul: e.target.value })} />
-                </FormRow>
-                <FormRow row="normalizer-cache" label="Remember answers" desc="Identical outputs are not asked twice: a digest of the backend, the thresholds, the tool and the output's tail, kept in memory for 7 days. What is stored is the answer, never the output." toggle>
-                  <Switch label="Remember answers" checked={draft.normalizerCache} disabled={!editable} onChange={(normalizerCache) => update({ normalizerCache })} />
-                </FormRow>
-                <FormRow row="normalizer-timeout" label="Give up after" desc="Milliseconds (100–5000). Empty uses the backend's own default: 400 for a local server, 2500 for either Jev, 1000 for Workers AI. Past it the row keeps its ordinary look.">
-                  <input className="input settings-number" type="number" min={100} max={5000} step={100} aria-label="Timeout in milliseconds" placeholder="default" value={draft.normalizerTimeoutMs} disabled={!editable} onChange={(e) => update({ normalizerTimeoutMs: e.target.value })} />
-                </FormRow>
+                {sourceIs("local-clef-flash", "command-code-jev", "jev", "workers-ai-clef-flash") ? (
+                  <>
+                    <FormRow row="normalizer-thresholds" label="How sure it must be" desc="From 0.05 to 1: that a card fits, and that it is a test run. Below either, the row keeps its ordinary look.">
+                      <input className="input settings-number" type="number" min={0.05} max={1} step={0.05} aria-label="Minimum probability for a card" value={draft.normalizerMinChoiceProbability} disabled={!editable} onChange={(e) => update({ normalizerMinChoiceProbability: e.target.value })} />
+                      <input className="input settings-number" type="number" min={0.05} max={1} step={0.05} aria-label="Minimum probability for the test question" value={draft.normalizerMinNoul} disabled={!editable} onChange={(e) => update({ normalizerMinNoul: e.target.value })} />
+                    </FormRow>
+                    <FormRow row="normalizer-cache" label="Remember answers" desc="The same output is not asked about twice in 7 days. Only the answer is kept, never the output." toggle>
+                      <Switch label="Remember answers" checked={draft.normalizerCache} disabled={!editable} onChange={(normalizerCache) => update({ normalizerCache })} />
+                    </FormRow>
+                    <FormRow row="normalizer-timeout" label="Give up after" desc="Milliseconds, 100–5000. Empty uses 400 for your own server, 1000 for Workers AI and 2500 for Jev.">
+                      <input className="input settings-number" type="number" min={100} max={5000} step={100} aria-label="Timeout in milliseconds" placeholder="default" value={draft.normalizerTimeoutMs} disabled={!editable} onChange={(e) => update({ normalizerTimeoutMs: e.target.value })} />
+                    </FormRow>
+                  </>
+                ) : null}
                 <div className="form-row is-stack" data-settings-row="normalizer-test" hidden={!shows("normalizer", "normalizer-test")}>
                   <span className="form-row-text">
                     <span className="form-label">Test the saved settings</span>
                     <span className="form-desc">
-                      Runs one tiny canned request through the selected backend — a fixed two-line example, never your tool output — and reports latency, tokens and what it answered. On Command Code a probe costs about $0.00001 (278
-                      input tokens at $0.04 per million). Save first: it reads what config.yml holds now.
+                      Sends one made-up example, never your own output, and shows what came back. Save first: it uses the settings as saved.
                     </span>
                   </span>
                   <div className="normalizer-test">

@@ -53,6 +53,13 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "normalizerCache" => "normalizer.cache",
         "normalizerTimeoutMs" => "normalizer.timeout_ms",
         "normalizerAllowFreeText" => "normalizer.allow_free_text",
+        "normalizerDecisionModel" => "normalizer.decision_model",
+        "normalizerAgentHarness" => "normalizer.agent_harness",
+        "normalizerAgentModel" => "normalizer.agent_model",
+        "normalizerApiBaseUrl" => "normalizer.api_base_url",
+        "normalizerApiModel" => "normalizer.api_model",
+        "normalizerLiveProgress" => "normalizer.live_progress",
+        "normalizerRequestsPerHour" => "normalizer.requests_per_hour",
         "memoryEnabled" => "memory.enabled",
         "memoryDir" => "memory.dir",
         "memoryWebEnabled" => "memory.web.enabled",
@@ -637,12 +644,13 @@ fn agent_profiles_json(profiles: &[crate::user_config::AgentProfile]) -> serde_j
     )
 }
 
-/// The normalizer's three write-only keys: "" keeps the stored one, "-" clears it.
+/// The normalizer's write-only keys: "" keeps the stored one, "-" clears it.
 fn normalizer_secret(name: &str) -> Option<&'static str> {
     Some(match name {
         "normalizerJevApiKey" => "normalizer.jev_api_key",
         "normalizerCommandCodeApiKey" => "normalizer.command_code_api_key",
         "normalizerCloudflareApiToken" => "normalizer.cloudflare_api_token",
+        "normalizerApiKey" => "normalizer.api_key",
         _ => return None,
     })
 }
@@ -651,18 +659,17 @@ fn normalizer_secret(name: &str) -> Option<&'static str> {
 fn check_normalizer_patch(name: &str, value: &serde_json::Value) -> Result<(), SettingsError> {
     let schema = || SettingsError::schema(format!("{name}: is not a value this server accepts"));
     match name {
-        "normalizerEnabled" | "normalizerCache" | "normalizerAllowFreeText" => {
+        "normalizerEnabled" | "normalizerCache" | "normalizerAllowFreeText" | "normalizerLiveProgress" => {
             if !value.is_boolean() {
                 return Err(schema());
             }
         }
         "normalizerBackend" => {
-            let known = ["local-clef-flash", "command-code-jev", "jev", "workers-ai-clef-flash"];
-            if !value.as_str().is_some_and(|backend| known.contains(&backend)) {
+            if !value.as_str().is_some_and(|backend| crate::user_config::NORMALIZER_BACKENDS.contains(&backend)) {
                 return Err(schema());
             }
         }
-        "normalizerEndpoint" => {
+        "normalizerEndpoint" | "normalizerApiBaseUrl" => {
             if !value.as_str().is_some_and(|text| text.chars().count() <= 2048) {
                 return Err(schema());
             }
@@ -672,7 +679,16 @@ fn check_normalizer_patch(name: &str, value: &serde_json::Value) -> Result<(), S
                 return Err(schema());
             }
         }
-        "normalizerJevModel" => {
+        "normalizerAgentHarness" => {
+            if !value.as_str().is_some_and(|text| text.chars().count() <= 64) { return Err(schema()); }
+        }
+        "normalizerAgentModel" | "normalizerApiModel" => {
+            if !value.as_str().is_some_and(|text| text.chars().count() <= 256) { return Err(schema()); }
+        }
+        "normalizerRequestsPerHour" => {
+            if !value.as_u64().is_some_and(|number| (1..=500).contains(&number)) { return Err(schema()); }
+        }
+        "normalizerJevModel" | "normalizerDecisionModel" => {
             if !value.as_str().is_some_and(|text| text.chars().count() <= 128) {
                 return Err(schema());
             }
@@ -745,22 +761,17 @@ fn check_normalizer_patch(name: &str, value: &serde_json::Value) -> Result<(), S
     Ok(())
 }
 
-/// On with the local backend and no endpoint sends nowhere: the save is refused, as the
-/// TypeScript server refuses it.
+/// On with an agent, an API or your own server that is not named yet sends nowhere: the save is refused, as the
+/// TypeScript server refuses it. A decision service without a key is allowed, for the key may come from the environment.
 fn normalizer_problem(config: &crate::user_config::UserConfig) -> Option<String> {
     let file = config.normalizer.as_ref()?;
     if file.enabled != Some(true) {
         return None;
     }
-    let backend = file.backend.as_deref().unwrap_or("local-clef-flash");
-    let endpoint = file.endpoint.as_deref().unwrap_or("").trim();
-    if backend == "local-clef-flash" && endpoint.is_empty() {
-        return Some(
-            "The local Clef-flash backend needs an endpoint before the tool-card normalizer can be turned on: set where your own server answers, or pick a remote backend (which sends tool output off this machine)."
-                .to_string(),
-        );
-    }
-    None
+    let text = |value: &Option<String>| value.as_deref().unwrap_or("").trim().to_string();
+    let endpoint = text(&file.endpoint);
+    let backend = file.backend.as_deref().unwrap_or(if endpoint.is_empty() { "chat" } else { "local-clef-flash" });
+    crate::user_config::normalizer_unnamed(backend, &endpoint, &text(&file.agent_harness), (&text(&file.api_base_url), &text(&file.api_model)))
 }
 
 /// Drop a nested section (`memory.web`, `memory.capture`) when it holds no keys; `set_path` already drops its parent when it is the last child.
@@ -871,6 +882,12 @@ pub fn write_patch(
         working.instances = crate::user_config::instance_entries_patch(value, &existing, &acp_ids).map_err(SettingsError::schema)?;
     }
     if patch.contains_key("harnessInstances") { replace_instances(&mut lines, &working.instances)?; }
+    // A key belongs to the address it was typed for: a new address without a new key never gets the old one.
+    if let Some(address) = patch.get("normalizerApiBaseUrl").and_then(serde_json::Value::as_str)
+        && address.trim() != existing.normalizer.as_ref().and_then(|block| block.api_base_url.as_deref()).unwrap_or("").trim()
+    {
+        set_path(&mut lines, "normalizer.api_key", None);
+    }
     let mut models = existing.models.clone();
     for (name, value) in patch {
         if name == "harnessInstances" { continue; }
@@ -1782,15 +1799,35 @@ mod tests {
     }
 
     #[test]
-    fn the_local_normalizer_cannot_be_turned_on_without_an_endpoint() {
+    fn an_api_key_stays_with_the_address_it_was_typed_for() {
+        let file = scratch("normalizer-key");
+        let key = || crate::user_config::read_user_config(file.parent()).unwrap().unwrap().config.normalizer.unwrap().api_key;
+        let save = |patch: serde_json::Value| write_patch(&file, patch.as_object().unwrap()).unwrap();
+        save(serde_json::json!({ "normalizerEnabled": true, "normalizerBackend": "openai-api", "normalizerApiBaseUrl": "https://a.test/v1", "normalizerApiModel": "m", "normalizerApiKey": "secret" }));
+        assert_eq!(key().as_deref(), Some("secret"));
+        save(serde_json::json!({ "normalizerApiBaseUrl": "https://a.test/v1", "normalizerApiModel": "n" }));
+        assert_eq!(key().as_deref(), Some("secret"));
+        save(serde_json::json!({ "normalizerApiBaseUrl": "https://b.test/v1" }));
+        assert_eq!(key(), None, "another address never gets the old key");
+        save(serde_json::json!({ "normalizerApiBaseUrl": "https://c.test/v1", "normalizerApiKey": "next" }));
+        assert_eq!(key().as_deref(), Some("next"));
+        let refused = write_patch(&file, serde_json::json!({ "normalizerApiBaseUrl": "http://c.test/v1" }).as_object().unwrap()).unwrap_err();
+        assert!(refused.message.starts_with("The API address uses http"));
+    }
+
+    #[test]
+    fn a_source_that_is_not_named_yet_cannot_be_turned_on() {
         let file = scratch("normalizer-refusal");
         std::fs::write(&file, "port: 4800\n").unwrap();
         let before = std::fs::read_to_string(&file).unwrap();
         let mut patch = serde_json::Map::new();
         patch.insert("normalizerEnabled".to_string(), serde_json::json!(true));
-        let error = write_patch(&file, &patch).unwrap_err();
-        assert_eq!(error.kind, SettingsErrorKind::Invalid);
-        assert!(error.message.contains("needs an endpoint"));
+        for (backend, words) in [("local-clef-flash", "no address yet"), ("agent", "No agent is chosen"), ("openai-api", "needs an address and a model")] {
+            patch.insert("normalizerBackend".to_string(), serde_json::json!(backend));
+            let error = write_patch(&file, &patch).unwrap_err();
+            assert_eq!(error.kind, SettingsErrorKind::Invalid);
+            assert!(error.message.contains(words), "{}", error.message);
+        }
         // Refused before the write: the file is exactly as it was.
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     }

@@ -105,6 +105,8 @@ export interface CaptureModelRequest {
   timeoutMs?: number;
   retryDelayMs?: number;
   fetchImpl?: CaptureFetch;
+  /** What makes an address unusable, for a caller whose own rule is wider than the capture's. */
+  checkAddress?: (baseUrl: string) => string | null;
 }
 
 /** The model's error: one plain sentence with no key, URL query or body. */
@@ -168,7 +170,7 @@ async function readBounded(res: Response, maxBytes: number, signal: AbortSignal)
 export async function completeCapture(request: CaptureModelRequest): Promise<{ text: string; model: string }> {
   const { config } = request;
   const base = config.baseUrl.replace(/\/+$/, "");
-  const problem = baseUrlProblem(config.baseUrl);
+  const problem = (request.checkAddress ?? baseUrlProblem)(config.baseUrl);
   if (problem) throw new CaptureModelError(problem);
   const fetchImpl: CaptureFetch = request.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
   const timeoutMs = Math.min(Math.max(request.timeoutMs ?? CAPTURE_TIMEOUT_MS, 1), CAPTURE_TIMEOUT_MAX_MS);

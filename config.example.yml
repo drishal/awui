@@ -202,30 +202,37 @@ herdr: true
 #       maxPerSession: 20       # cumulative launches in the root native session
 #       maxDepth: 0             # no launches below this child
 
-# Tool cards from a small decision model (the optional normalizer): off by default,
-# managed in Settings → Tool cards, which is also where its keys go. When on, a
-# settled command row the built-in parsers could not place is described to a
-# decision model, and the model's answer may redraw it as a test-run card. The
-# output is clipped to 4 KB and stripped of secrets first, and the call's arguments
-# are never sent. The default backend is a local one you run, so nothing leaves
-# this machine; the other three send the output to a provider (Command Code's Jev,
-# TypeSafe's Jev, Cloudflare Workers AI), which the picker says next to each.
+# Tool cards read by a model (the normalizer): off by default, managed in Settings →
+# Tool cards, which is also where its keys go. awui reads the results of common
+# tools by itself; when this is on, the output of any other command that looks like
+# a result goes to the model below and its words land on the row. At most 4 KB of
+# output is sent, secrets are stripped first, and the call's arguments never go.
 # Read at each decision, so a change needs no restart.
 # normalizer:
 #   enabled: false                 # nothing is ever sent while this is false
-#   backend: local-clef-flash      # local-clef-flash | command-code-jev | jev | workers-ai-clef-flash
-#   endpoint: ""                   # the local backend needs this: http://127.0.0.1:8000/v1/systemone
+#   backend: chat                  # chat (the chat's own model) | agent | openai-api |
+#                                  # local-clef-flash | command-code-jev | jev | workers-ai-clef-flash
+#   requests_per_hour: 30          # chat, agent and openai-api: 1-500, all chats together
+#   live_progress: false           # those three: learn a job's progress lines, asked once per job
+#   agent_harness: claude          # agent: which one, and optionally its model
+#   agent_model: ""
+#   api_base_url: ""               # openai-api: the address before /chat/completions
+#   api_model: ""
+#   # api_key: ...                 # openai-api, when the server asks for one
+#   endpoint: ""                   # local-clef-flash: http://127.0.0.1:8000/v1/systemone
+#   decision_model: clef-flash     # local-clef-flash and workers-ai-clef-flash
 #   jev_base_url: https://api.typesafe.ai/v1/systemone
 #   jev_model: jev-latest          # pin jev-1.14.0 to hold the version
 #   # jev_api_key: ...             # or TYPESAFE_API_KEY in the server's environment
 #   # command_code_api_key: ...    # or CMD_API_KEY; Command Code has no zero-data-retention option for Jev
 #   # cloudflare_account_id: ...
 #   # cloudflare_api_token: ...    # Workers AI
+#   # The four decision services only:
 #   min_choice_probability: 0.7    # a card needs the model's own probability for it
 #   min_noul: 0.7                  # below this the call keeps its ordinary row
 #   cache: true                    # an identical output is not asked twice for a week
-#   # timeout_ms: 2500             # 100-5000; unset is each backend's own default
-#   allow_free_text: false         # reserved for a later extractor; it gates nothing today
+#   # timeout_ms: 2500             # 100-5000; unset is each service's own default
+#   allow_free_text: false         # reserved; it gates nothing today
 
 # Long-term memory book (pi-book's shared directory). Off by default: while it is
 # off, GET /api/memory/status says so, every other /api/memory* route refuses,

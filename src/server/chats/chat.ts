@@ -67,6 +67,7 @@ import { MEM_REQUEST_PREFIX } from "../boards/bot-memory.js";
 import { RTN_REQUEST_PREFIX } from "../orchestration/routine-propose.js";
 import { noteChat, noteSessionOfChat } from "../overview-events.js";
 import type { DecisionContext, NormalizerService, ToolDecisionPatch } from "../normalizer/service.js";
+import type { ProgressRules } from "../normalizer/reader.js";
 
 export class ChatError extends Error {
   constructor(
@@ -343,6 +344,8 @@ interface ReducerEffects {
   sessionAssigned(): void;
   /** A call just settled and its row was streamed: the optional normalizer may add a decision to it later. */
   toolSettled(item: ToolItem): void;
+  /** A running job prints lines no parser knows: how to read them, when a model may be asked. */
+  progressRules(label: string, output: string): Promise<ProgressRules | null>;
 }
 
 /**
@@ -883,6 +886,10 @@ class EventReducer {
         this.put({ ...item, jobs: item.jobs.map((job) => (job.id !== id ? job : job.status === "running" ? { ...job, ...patch, ...(ends ? { endedAt: Date.now() } : {}) } : { ...job, ...printed })) });
       }
     },
+    (id, output) => {
+      const job = this.items.flatMap((item) => (item.kind === "tool" ? (item.jobs ?? []) : [])).find((one) => one.id === id);
+      return job ? this.fx.progressRules(job.label, output) : Promise.resolve(null);
+    },
   );
 
   /** Background runs reporting in: the call that started them shows it. */
@@ -1127,7 +1134,7 @@ export class Chat implements CheckpointHost {
    * writer, or the GitHub panel's pull-request writer. It is out of every list and quiet like a side thread, but is no one's side thread (that has its own UI),
    * and it is created with no awui tools. Server-only, never serialized.
    */
-  purpose?: "handoff-writer" | "pr-writer";
+  purpose?: "handoff-writer" | "pr-writer" | "card-reader";
   /**
   /**
    * Set when the chat was started as a bot profile (`POST /api/chats` with a `botId`): the
@@ -1265,6 +1272,7 @@ export class Chat implements CheckpointHost {
         this.checkpoints?.sessionAssigned();
       },
       toolSettled: (item) => this.toolSettled(item),
+      progressRules: (label, output) => (this.normalizer && !this.purpose ? this.normalizer.progressRules(label, output, { chatId: this.chatId, workspace: this.workspace.path }) : Promise.resolve(null)),
     });
   }
 
@@ -1275,7 +1283,8 @@ export class Chat implements CheckpointHost {
    */
   private toolSettled(item: ToolItem): void {
     const normalizer = this.normalizer;
-    if (!normalizer) return;
+    // A hidden writer's rows are never seen, and one of them may be this very model at work.
+    if (!normalizer || this.purpose) return;
     const where: DecisionContext = { chatId: this.chatId, harness: this.adapter.id, workspace: this.workspace.path, runStartedAt: this.runStartedAt };
     void normalizer
       .decide(item, where)

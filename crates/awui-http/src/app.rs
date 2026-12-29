@@ -427,6 +427,7 @@ impl AppState {
         }
         state.install_chat_hooks();
         state.install_memory_hook();
+        state.normalizer().set_asker(Arc::new(CardAsker(Arc::downgrade(&state.inner))));
         if let Some(service)=state.orchestration(){
             let hook_state=state.clone();
             service.configure_memory(std::sync::Arc::new(move || crate::book_routes::book_service(&hook_state)));
@@ -2270,7 +2271,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
     let normalizer = awui_harness::normalizer::config::normalizer_public_values(&normalizer);
     let memory = crate::book_routes::settings_memory_values(Some(&c));
     let capture = awui_core::book::capture::capture_config_of(c.memory.as_ref().and_then(|memory| memory.capture.as_ref()), &state.inner.options.env);
-    json!({
+    let mut values = json!({
         "port": ports,
         "host": host,
         "username": username,
@@ -2317,20 +2318,6 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "harnessOrder": c.harness_order,
         "harnessesOff": c.harnesses_off,
         "harnessCheckMinutes": c.harness_check_minutes.unwrap_or(0),
-        "normalizerEnabled": normalizer["normalizerEnabled"],
-        "normalizerBackend": normalizer["normalizerBackend"],
-        "normalizerEndpoint": normalizer["normalizerEndpoint"],
-        "normalizerJevBaseUrl": normalizer["normalizerJevBaseUrl"],
-        "normalizerJevModel": normalizer["normalizerJevModel"],
-        "normalizerCloudflareAccountId": normalizer["normalizerCloudflareAccountId"],
-        "normalizerMinChoiceProbability": normalizer["normalizerMinChoiceProbability"],
-        "normalizerMinNoul": normalizer["normalizerMinNoul"],
-        "normalizerCache": normalizer["normalizerCache"],
-        "normalizerTimeoutMs": normalizer["normalizerTimeoutMs"],
-        "normalizerAllowFreeText": normalizer["normalizerAllowFreeText"],
-        "hasJevKey": normalizer["hasJevKey"],
-        "hasCommandCodeKey": normalizer["hasCommandCodeKey"],
-        "hasCloudflareToken": normalizer["hasCloudflareToken"],
         "memoryEnabled": memory["memoryEnabled"],
         "memoryDir": memory["memoryDir"],
         "memoryWebEnabled": memory["memoryWebEnabled"],
@@ -2341,7 +2328,9 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "memoryCaptureHasKey": capture.api_key.is_some(),
         "memoryCaptureMaxPerHour": capture.max_per_hour,
         "memoryCaptureTtlDays": capture.ttl_days,
-    })
+    });
+    if let (Some(values), Value::Object(normalizer)) = (values.as_object_mut(), normalizer) { values.extend(normalizer); }
+    values
 }
 
 /// The model prefs as every model menu reads them: per harness, all three lists, and only
@@ -7152,64 +7141,85 @@ async fn pr_draft(
     }
 }
 
-/// One unattended answer, removed from the registry on every terminal path.
+/// The pull request writer: the chat's own harness and model, and its TITLE/BODY answer read back.
 async fn run_pr_writer(
     state: &AppState,
     source: &Arc<Chat>,
     adapter: &dyn awui_harness::types::Adapter,
     prompt: &str,
 ) -> Result<(awui_core::pr_writer::PrDraft, Option<String>), (&'static str, String)> {
-    let writer = state.chats().create_read_only(adapter, source.workspace.clone());
+    let model = source.config_json().get("model").and_then(Value::as_str).map(str::to_string);
+    let name = format!("Pull request description · {}", source.workspace.name);
+    let (text, model) = run_writer(state, adapter, source.workspace.clone(), model.as_deref(), &name, prompt, std::time::Duration::from_secs(120))
+        .await.map_err(|reason| ("writer_failed", reason))?;
+    let draft = awui_core::pr_writer::parse_pr_draft(&text)
+        .ok_or_else(|| ("writer_failed", format!("{} did not answer with a title and a description", adapter.display_name())))?;
+    Ok((draft, model))
+}
+
+/// One unattended answer from a fresh, hidden, read-only chat, and the model that wrote it (`runWriter` in the
+/// reference): removed from the registry on every terminal path. Err is one sentence.
+async fn run_writer(
+    state: &AppState,
+    adapter: &dyn awui_harness::types::Adapter,
+    workspace: awui_core::workspaces::WorkspaceInfo,
+    model: Option<&str>,
+    session_name: &str,
+    prompt: &str,
+    timeout: std::time::Duration,
+) -> Result<(String, Option<String>), String> {
+    let writer = state.chats().create_read_only(adapter, workspace);
     // The person may stop waiting (the web aborts its fetch, a native client drops the connection): axum then drops this
     // future at any await below, and the guard stops and removes the hidden writer, as the TS server's close handler does.
-    let _guard = WriterGuard { chats: state.chats().clone(), writer: writer.clone() };
+    let _guard = WriterGuard { state: state.clone(), writer: writer.clone(), harness: adapter.id().to_string() };
     writer.hide();
     writer.mark_purpose();
-    if let Some(native_id) = writer.session_id().and_then(|session| session.strip_prefix(&format!("{}:", adapter.id())).map(str::to_string)) {
-        adapter.hide_session(&native_id);state.invalidate_sessions();
-        let mut runs = crate::routines::RoutineRuns::open(state.config().state_dir.as_path()).await;
-        let _ = runs.hide(&format!("{}:{native_id}", adapter.id())).await;
-        state.invalidate_sessions();
-    }
-    let _ = writer.rename(&format!("Pull request description · {}", source.workspace.name));
-    if let Some(model) = source.config_json().get("model").and_then(Value::as_str) {
+    if let Some(session) = writer.session_id() { hide_writer_session(state, adapter, &session).await; }
+    let _ = writer.rename(session_name);
+    if let Some(model) = model {
         let _ = writer.set_config(&json!({ "model": model }));
     }
     writer.send_as(prompt, Some("agent"));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    let result = loop {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
         if !writer.pending_requests().is_empty() {
             writer.abort();
-            break Err(("writer_failed", format!("{} stopped to ask a question", adapter.display_name())));
+            return Err(format!("{} stopped to ask a question", adapter.display_name()));
         }
         if matches!(writer.status(), awui_harness::chats::Status::Idle | awui_harness::chats::Status::Error | awui_harness::chats::Status::Disposed) {
             let (text, error) = writer.with_items(|items| {
                 let answer = items.iter().rev().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"));
-                let error = answer.and_then(|item| item.get("error").and_then(Value::as_str)).map(str::to_string);
-                let text = answer.and_then(|item| item.get("text").and_then(Value::as_str)).unwrap_or("").to_string();
-                (text, error)
+                let said = |field: &str| answer.and_then(|item| item.get(field).and_then(Value::as_str)).map(str::to_string);
+                (answer.map(|_| said("text").unwrap_or_default()), said("error"))
             });
             if let Some(error) = error.as_deref() {
-                break Err(("writer_failed", format!("{} failed to write it: {}", adapter.display_name(), awui_core::pr_shared::prefix(error.lines().next().unwrap_or(""), 120))));
+                return Err(format!("{} failed to write it: {}", adapter.display_name(), awui_core::pr_shared::prefix(error.lines().next().unwrap_or(""), 120)));
             }
-            let Some(draft) = awui_core::pr_writer::parse_pr_draft(&text) else {
-                break Err(("writer_failed", format!("{} did not answer with a title and a description", adapter.display_name())));
-            };
-            break Ok((draft, writer.config_json().get("model").and_then(Value::as_str).map(str::to_string)));
+            let text = text.ok_or_else(|| format!("{} failed to write it", adapter.display_name()))?;
+            return Ok((text, writer.config_json().get("model").and_then(Value::as_str).map(str::to_string)));
         }
         if std::time::Instant::now() > deadline {
             writer.abort();
-            break Err(("writer_failed", format!("{} did not finish within 120 s", adapter.display_name())));
+            return Err(format!("{} did not finish within {} s", adapter.display_name(), timeout.as_secs()));
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    };
-    result
+    }
+}
+
+/// Keep a hidden writer's own session out of the person's lists, now and after a restart.
+async fn hide_writer_session(state: &AppState, adapter: &dyn awui_harness::types::Adapter, session: &str) {
+    if let Some(native_id) = session.strip_prefix(&format!("{}:", adapter.id())).filter(|id| !id.is_empty()) {
+        adapter.hide_session(native_id);
+        let _ = state.routine_runs().lock().await.hide(session).await;
+        state.invalidate_sessions();
+    }
 }
 
 /// A hidden writer's last step on every path, the dropped request's included: stopped if it still runs, disposed, removed.
 struct WriterGuard {
-    chats: Arc<Chats>,
+    state: AppState,
     writer: Arc<Chat>,
+    harness: String,
 }
 
 impl Drop for WriterGuard {
@@ -7217,9 +7227,59 @@ impl Drop for WriterGuard {
         if self.writer.status().is_busy() {
             self.writer.abort();
         }
-        self.writer.dispose("Pull request draft written");
-        self.chats.remove(&self.writer.chat_id);
+        // A harness that learns its session id only after the first prompt had none to hide at the start.
+        let session = self.writer.session_id();
+        self.writer.dispose("Writer finished");
+        self.state.chats().remove(&self.writer.chat_id);
+        if let (Some(session), Some(adapter), Ok(handle)) = (session, self.state.adapter_for(&self.harness), tokio::runtime::Handle::try_current()) {
+            let state = self.state.clone();
+            handle.spawn(async move { hide_writer_session(&state, adapter.as_ref(), &session).await });
+        }
     }
+}
+
+/// Who answers the tool-card reader's questions: an API, a named agent, or the chat's own harness and model.
+struct CardAsker(std::sync::Weak<Inner>);
+
+impl awui_harness::normalizer::service::ModelAsker for CardAsker {
+    fn ask<'a>(&'a self, question: awui_harness::normalizer::service::ModelQuestion) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<awui_harness::normalizer::service::ModelAnswer, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(inner) = self.0.upgrade() else { return Err("The server is stopping".to_string()) };
+            ask_card_model(&AppState { inner }, question).await.map(|(text, model)| awui_harness::normalizer::service::ModelAnswer { text, model })
+        })
+    }
+}
+
+async fn ask_card_model(state: &AppState, question: awui_harness::normalizer::service::ModelQuestion) -> Result<(String, String), String> {
+    use awui_harness::normalizer::config::NormalizerBackend;
+    let config = question.config;
+    if config.backend == NormalizerBackend::OpenaiApi {
+        let api = awui_core::book::capture::CaptureConfig { enabled: true, model: config.api_model, base_url: config.api_base_url, api_key: config.keys.api, max_per_hour: 0, ttl_days: 0 };
+        return tokio::task::spawn_blocking(move || crate::capture::complete_chat(&api, question.system, &question.prompt, Some(30_000), None))
+            .await.map_err(|_| "The model could not be asked".to_string())?
+            .map_err(|error| error.message.replace("capture model", "model"));
+    }
+    let named = config.backend == NormalizerBackend::Agent;
+    // The settings' Test has no chat of its own, so it borrows the one last worked in.
+    let chat = match question.chat_id.as_deref() {
+        Some(id) => state.chats().get(id),
+        None => state.chats().list().into_iter()
+            .filter(|chat| !chat.is_hidden() && !chat.has_purpose() && chat.side_id().is_none() && chat.status() != awui_harness::chats::Status::Disposed)
+            .max_by_key(|chat| chat.last_activity()),
+    };
+    let harness = if named { config.agent_harness } else {
+        chat.as_ref().map(|chat| chat.harness_id.clone()).ok_or("Open a chat first: this source uses its model")?
+    };
+    let adapter = state.adapter_for(&harness).ok_or_else(|| format!("{harness} is not available here"))?;
+    if named && !state.harness_now(&harness).await.is_some_and(|row| row.available) { return Err(format!("{harness} is not available here")); }
+    if !adapter.capabilities().supports_read_only_open { return Err(format!("{} cannot write tool cards read-only", adapter.display_name())); }
+    let workspace = chat.as_ref().map(|chat| chat.workspace.clone()).or_else(|| state.workspaces().opened().pop()).ok_or("Open a project first")?;
+    let model = if named { Some(config.agent_model).filter(|model| !model.is_empty()) } else {
+        chat.as_ref().and_then(|chat| chat.config_json().get("model").and_then(Value::as_str).map(str::to_string))
+    };
+    let prompt = format!("{}\n\n{}", question.system, question.prompt);
+    let (text, wrote) = run_writer(state, adapter.as_ref(), workspace, model.as_deref(), "Tool card", &prompt, std::time::Duration::from_secs(90)).await?;
+    Ok((text, wrote.unwrap_or_default()))
 }
 
 /// `POST /api/workspaces/{id}/worktrees { name, base? }`: a managed checkout under

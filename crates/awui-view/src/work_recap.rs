@@ -629,7 +629,8 @@ pub fn tool_facts(item: &ToolItem) -> ToolFacts {
             }
         }
     }
-    none()
+    // What the optional model read in an output no parser here knows.
+    crate::output_facts::decided_facts(item).map_or_else(none, |read| ToolFacts { kind: read.kind, facts: read.facts, error: read.error, failed: read.failed, ..none() })
 }
 
 fn first_line(text: &str) -> String {

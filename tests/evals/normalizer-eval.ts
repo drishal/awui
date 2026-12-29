@@ -45,11 +45,12 @@ export interface NormalizerFixture {
   candidates: ToolCandidate[];
   /** Human labels: the card yes/no, the family, and the one failing test to name. */
   labels: { show_card: boolean; kind?: ToolKind; failing_test?: string };
-  recorded: Partial<Record<NormalizerBackend, RecordedReply>>;
+  recorded: Partial<Record<DecisionService, RecordedReply>>;
 }
 
 /** The price per million input tokens, as each vendor's page states it; output is free on all of them. */
-export const PRICE_PER_MILLION: Record<NormalizerBackend, number> = {
+export type DecisionService = Exclude<NormalizerBackend, "chat" | "agent" | "openai-api">;
+export const PRICE_PER_MILLION: Record<DecisionService, number> = {
   "local-clef-flash": 0,
   "command-code-jev": 0.04,
   jev: 0.042,
@@ -57,7 +58,7 @@ export const PRICE_PER_MILLION: Record<NormalizerBackend, number> = {
 };
 
 export interface EvalReport {
-  backend: NormalizerBackend;
+  backend: DecisionService;
   model: string;
   fixtures: number;
   synthetic: number;
@@ -116,14 +117,14 @@ export function itemOf(fixture: NormalizerFixture): ToolItem {
 }
 
 export interface ReplayOptions {
-  backend?: NormalizerBackend;
+  backend?: DecisionService;
   minChoice?: number;
   minNoul?: number;
   cache?: boolean;
 }
 
 /** A config for one backend, with the keys the environment holds (never printed). */
-function configFor(backend: NormalizerBackend, options: ReplayOptions, live: boolean): NormalizerConfig {
+function configFor(backend: DecisionService, options: ReplayOptions, live: boolean): NormalizerConfig {
   return {
     enabled: true,
     backend,
@@ -131,6 +132,13 @@ function configFor(backend: NormalizerBackend, options: ReplayOptions, live: boo
     jevBaseUrl: NORMALIZER_DEFAULTS.jevBaseUrl,
     jevModel: NORMALIZER_DEFAULTS.jevModel,
     cloudflareAccountId: live ? "" : "replay-account",
+    decisionModel: NORMALIZER_DEFAULTS.decisionModel,
+    agentHarness: "",
+    agentModel: "",
+    apiBaseUrl: "",
+    apiModel: "",
+    liveProgress: false,
+    requestsPerHour: NORMALIZER_DEFAULTS.requestsPerHour,
     minChoice: options.minChoice ?? NORMALIZER_DEFAULTS.minChoice,
     minNoul: options.minNoul ?? NORMALIZER_DEFAULTS.minNoul,
     cache: options.cache ?? true,
@@ -138,8 +146,8 @@ function configFor(backend: NormalizerBackend, options: ReplayOptions, live: boo
     allowFreeText: false,
     // Replay never reaches a network: these values only let backendPlan exercise the real decision path.
     keys: live
-      ? { jev: process.env.TYPESAFE_API_KEY?.trim() || null, commandCode: process.env.CMD_API_KEY?.trim() || null, cloudflare: null }
-      : { jev: "replay-jev", commandCode: "replay-command-code", cloudflare: "replay-cloudflare" },
+      ? { jev: process.env.TYPESAFE_API_KEY?.trim() || null, commandCode: process.env.CMD_API_KEY?.trim() || null, cloudflare: null, api: null }
+      : { jev: "replay-jev", commandCode: "replay-command-code", cloudflare: "replay-cloudflare", api: null },
   };
 }
 
@@ -280,7 +288,7 @@ export function formatReport(report: EvalReport): string {
 }
 
 /** `--sweep`: 0.4–0.9 in 0.05 steps, reporting the best operating point and how each one scored. */
-export async function sweep(fixtures: NormalizerFixture[], backend: NormalizerBackend = "command-code-jev"): Promise<{ table: string; best: { minChoice: number; minNoul: number; falseCardRate: number; coverage: number } | null }> {
+export async function sweep(fixtures: NormalizerFixture[], backend: DecisionService = "command-code-jev"): Promise<{ table: string; best: { minChoice: number; minNoul: number; falseCardRate: number; coverage: number } | null }> {
   const rows: string[] = [];
   let best: { minChoice: number; minNoul: number; falseCardRate: number; coverage: number } | null = null;
   for (let threshold = 0.4; threshold <= 0.9001; threshold += 0.05) {
@@ -305,7 +313,7 @@ export async function live(fixtures: NormalizerFixture[], options: { limit?: num
     console.error("--live needs CMD_API_KEY in the environment; nothing was sent.");
     return null;
   }
-  const backend: NormalizerBackend = "command-code-jev";
+  const backend: DecisionService = "command-code-jev";
   const chosen = fixtures.filter((fixture) => eligibleForDecision(itemOf(fixture))).slice(0, options.limit ?? 50);
   const byId = new Map(chosen.map((fixture) => [fixture.id, fixture]));
   // The pessimistic bound: ~1.2 k input tokens per call at $0.04 per million.
@@ -337,7 +345,7 @@ export async function live(fixtures: NormalizerFixture[], options: { limit?: num
     const before = service.status().spentInputTokens;
     const patch = await service.decide(item, { chatId: `live-${fixture.id}`, harness: fixture.harness, workspace: "/home/eval/proj", runStartedAt: 1 });
     const spent = service.status().spentInputTokens - before;
-    console.log(`${fixture.id}: ${patch ? `${patch.toolKind} at ${patch.decided.probability.toFixed(2)}` : "no card"} · ${spent} input tokens`);
+    console.log(`${fixture.id}: ${patch ? `${patch.toolKind} at ${(patch.decided.probability ?? 0).toFixed(2)}` : "no card"} · ${spent} input tokens`);
     if (options.writeBack !== false && fixture.recorded[backend]) {
       // The corpus improves in place: the next replay run scores a real reply instead of a synthetic one.
       writeFileSync(path.join(FIXTURES_DIR, `${fixture.id}.json`), `${JSON.stringify(fixture, null, 2)}\n`);

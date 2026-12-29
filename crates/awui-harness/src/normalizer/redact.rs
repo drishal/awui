@@ -264,9 +264,23 @@ pub fn candidate_pairs(item: &Value) -> Vec<CandidatePair> {
         .collect()
 }
 
+/// A call whose command and proposals are scrubbed too: a token can sit in the command line, and a proposal
+/// is a line of the output.
+pub fn scrubbed_item(item: &Value) -> Value {
+    let mut item = item.clone();
+    let clean = |value: &mut Value| if let Some(text) = value.as_str() { *value = Value::String(redact_for_egress(text)); };
+    if let Some(summary) = item.get_mut("summary") { clean(summary); }
+    for candidate in item.get_mut("candidates").and_then(Value::as_array_mut).into_iter().flatten() {
+        for key in ["value", "evidence"] { if let Some(value) = candidate.get_mut(key) { clean(value); } }
+    }
+    item
+}
+
 /// The one egress state and the exact sent text whose fingerprint the cache uses.
 /// The row's raw arguments, environment and sibling paths are not candidates for inclusion.
 pub fn build_egress_state(item: &Value, identity: &EgressIdentity<'_>, remote: bool) -> (Value, String) {
+    let scrubbed_item = remote.then(|| scrubbed_item(item));
+    let item = scrubbed_item.as_ref().unwrap_or(item);
     let clipped = clip_for_send(item.get("output").and_then(Value::as_str).unwrap_or(""));
     let scrubbed = if remote { redact_for_egress(&clipped.text) } else { clipped.text };
     let sent = relativize_for_egress(&scrubbed, identity.home, identity.workspace);

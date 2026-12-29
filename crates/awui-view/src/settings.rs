@@ -8,25 +8,6 @@
 use awui_client::{ApiError, HarnessStatus, NormalizerBackend, RestartSetting, ServerSettings, SettingsValues};
 use serde_json::{Map, Number, Value, json};
 
-/// The normalizer fields a native Tool cards section can draw without knowing response envelopes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NormalizerView {
-    pub enabled: bool,
-    pub backend: NormalizerBackend,
-    pub endpoint: String,
-    pub jev_base_url: String,
-    pub jev_model: String,
-    pub cloudflare_account_id: String,
-    pub min_choice_probability: f64,
-    pub min_noul: f64,
-    pub cache: bool,
-    pub timeout_ms: Option<u32>,
-    pub allow_free_text: bool,
-    pub has_jev_key: bool,
-    pub has_command_code_key: bool,
-    pub has_cloudflare_token: bool,
-}
-
 /// One harness in Settings → Agents. `detail` is a display hint, not an inferred availability flag.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HarnessView {
@@ -55,7 +36,6 @@ pub struct SettingsView {
     pub needs_restart: bool,
     pub restart_pending: Vec<RestartSetting>,
     pub env_overrides: Vec<String>,
-    pub normalizer: NormalizerView,
     pub harnesses: Vec<HarnessView>,
     pub listen_address: String,
     pub remote_sign_in: RemoteSignInView,
@@ -99,7 +79,7 @@ impl SettingsView {
 }
 
 /// A changed Settings form. Public typed values let a native control edit one field directly;
-/// the port and three normalizer numeric fields stay strings so an invalid draft is not silently
+/// the port and four normalizer numeric fields stay strings so an invalid draft is not silently
 /// rounded or replaced by a plausible value before the server gets to refuse it.
 #[derive(Clone, Debug)]
 pub struct SettingsDraft {
@@ -117,6 +97,7 @@ pub struct SettingsDraft {
     pub normalizer_min_choice_probability: String,
     pub normalizer_min_noul: String,
     pub normalizer_timeout_ms: String,
+    pub normalizer_requests_per_hour: String,
     /// `harnessCheckMinutes` as typed: an integer 0-1440, saved as a number (`0` is never).
     pub harness_check_minutes: String,
 }
@@ -144,6 +125,7 @@ impl SettingsDraft {
             normalizer_min_choice_probability: values.normalizer_min_choice_probability.to_string(),
             normalizer_min_noul: values.normalizer_min_noul.to_string(),
             normalizer_timeout_ms: values.normalizer_timeout_ms.map_or_else(String::new, |value| value.to_string()),
+            normalizer_requests_per_hour: values.normalizer_requests_per_hour.to_string(),
             password: String::new(),
             remove_password: false,
             harness_check_minutes: values.harness_check_minutes.to_string(),
@@ -197,6 +179,7 @@ impl SettingsDraft {
                 "normalizerMinNoul" => number(self.normalizer_min_noul.trim()),
                 "normalizerTimeoutMs" if self.normalizer_timeout_ms.trim().is_empty() => Value::Null,
                 "normalizerTimeoutMs" => number(self.normalizer_timeout_ms.trim()),
+                "normalizerRequestsPerHour" => number(self.normalizer_requests_per_hour.trim()),
                 "username" => json!(self.values.username.trim()),
                 "voiceEndpoint" | "voiceModel" | "voiceSpeakModel" | "voiceSpeakVoice" | "voiceWhisperModel" => {
                     json!(current.get(*key).and_then(Value::as_str).map(str::trim).unwrap_or_default())
@@ -205,7 +188,7 @@ impl SettingsDraft {
                     let language = current.get(*key).and_then(Value::as_str).map(str::trim).unwrap_or_default();
                     json!(if language.is_empty() { "auto" } else { language })
                 }
-                "normalizerEndpoint" | "normalizerJevBaseUrl" | "normalizerJevModel" | "normalizerCloudflareAccountId" | "memoryDir" => {
+                "normalizerEndpoint" | "normalizerJevBaseUrl" | "normalizerJevModel" | "normalizerCloudflareAccountId" | "normalizerDecisionModel" | "normalizerApiBaseUrl" | "normalizerApiModel" | "memoryDir" => {
                     json!(current.get(*key).and_then(Value::as_str).map(str::trim).unwrap_or_default())
                 }
                 _ => current.get(*key).cloned().unwrap_or(Value::Null),
@@ -383,22 +366,14 @@ fn number(text: &str) -> Value {
     Number::from_f64(float).map_or_else(|| json!(text), Value::Number)
 }
 
-fn normalizer_of(values: &SettingsValues) -> NormalizerView {
-    NormalizerView {
-        enabled: values.normalizer_enabled,
-        backend: values.normalizer_backend.clone(),
-        endpoint: values.normalizer_endpoint.clone(),
-        jev_base_url: values.normalizer_jev_base_url.clone(),
-        jev_model: values.normalizer_jev_model.clone(),
-        cloudflare_account_id: values.normalizer_cloudflare_account_id.clone(),
-        min_choice_probability: values.normalizer_min_choice_probability,
-        min_noul: values.normalizer_min_noul,
-        cache: values.normalizer_cache,
-        timeout_ms: values.normalizer_timeout_ms,
-        allow_free_text: values.normalizer_allow_free_text,
-        has_jev_key: values.has_jev_key,
-        has_command_code_key: values.has_command_code_key,
-        has_cloudflare_token: values.has_cloudflare_token,
+/// What the chosen tool-card source still needs before it can be turned on; None when it is ready.
+pub fn normalizer_missing(values: &SettingsValues) -> Option<&'static str> {
+    let unset = |text: &str| text.trim().is_empty();
+    match values.normalizer_backend {
+        NormalizerBackend::LocalClefFlash if unset(&values.normalizer_endpoint) => Some("Set your decision server's address first."),
+        NormalizerBackend::Agent if unset(&values.normalizer_agent_harness) => Some("Pick an agent first."),
+        NormalizerBackend::OpenaiApi if unset(&values.normalizer_api_base_url) || unset(&values.normalizer_api_model) => Some("Set the API's address and model first."),
+        _ => None,
     }
 }
 
@@ -410,7 +385,6 @@ fn view_of(server: &ServerSettings, harnesses: &[HarnessStatus], state_folder: O
         needs_restart: !server.restart_pending.is_empty(),
         restart_pending: server.restart_pending.clone(),
         env_overrides: server.env_overrides.clone(),
-        normalizer: normalizer_of(&server.values),
         harnesses: harness_rows(harnesses, &server.values, &server.harness_default_order),
         listen_address: format!("{}:{}", server.values.host.as_str(), server.values.port),
         remote_sign_in: RemoteSignInView { username: server.values.username.clone(), has_password: server.values.has_password },
@@ -484,6 +458,7 @@ const SCALAR_PATCH_FIELDS: &[&str] = &[
     "harnessOrder", "harnessesOff", "harnessCheckMinutes",
     "normalizerEnabled", "normalizerBackend", "normalizerEndpoint", "normalizerJevBaseUrl", "normalizerJevModel", "normalizerCloudflareAccountId",
     "normalizerMinChoiceProbability", "normalizerMinNoul", "normalizerCache", "normalizerTimeoutMs", "normalizerAllowFreeText",
+    "normalizerDecisionModel", "normalizerAgentHarness", "normalizerAgentModel", "normalizerApiBaseUrl", "normalizerApiModel", "normalizerLiveProgress", "normalizerRequestsPerHour",
     "voiceProvider", "voiceEndpoint", "voiceModel", "voiceSpeakModel", "voiceSpeakVoice", "voiceWhisperModel", "voiceLanguage", "voiceShortcutMode",
     "fallbacks",
 ];
@@ -536,8 +511,8 @@ mod tests {
         assert_eq!(view.harnesses.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["claude", "pi"]);
         assert_eq!(view.harnesses[0], HarnessView { id: "claude".into(), name: "Claude".into(), enabled: false, available: false, detail: "Off · 2.0.0".into() });
         assert_eq!(view.harnesses[1].detail, "1.8.0");
-        assert_eq!(view.normalizer.backend, NormalizerBackend::LocalClefFlash);
-        assert!(!view.normalizer.enabled);
+        assert_eq!(view.values().normalizer_backend, NormalizerBackend::LocalClefFlash);
+        assert_eq!(normalizer_missing(view.values()), Some("Set your decision server's address first."));
         assert_eq!(view.state_folder.as_deref(), Some("/home/me/.local/state/awui"));
         let round_trip = SettingsDraft::new(&view);
         assert_eq!(round_trip.view().harnesses, view.harnesses, "new(view) keeps availability, names and display details");
@@ -711,7 +686,7 @@ mod tests {
 
     #[test]
     fn refusals_remain_readable_and_do_not_claim_a_restart_or_destroy_edits() {
-        let reason = "The local Clef-flash backend needs an endpoint before the tool-card normalizer can be turned on";
+        let reason = "Tool cards need a decision server address before they can be turned on";
         let error = ApiError::Http { status: 422, code: "invalid_settings".into(), message: reason.into() };
         let draft = SettingsDraft::from_responses(settings(4783), &harnesses());
         assert_eq!(draft.refusal(&error), SettingsSaveRefusal { message: reason.into(), needs_restart: false });

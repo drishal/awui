@@ -1,4 +1,11 @@
-// The normalizer: a decision model that fills the one gap the built-in parsers leave.
+// The normalizer: a model that fills the gap the built-in parsers leave.
+//
+// It has two kinds of source. A chat model (this chat's own, another agent's, an OpenAI-compatible API's)
+// reads an output that looks like a result and writes the row's facts, which reader.ts checks against
+// the output; asked for live progress, it names a running job's line shapes once and awui reads the
+// rest. Those requests are slow and cost real tokens, so they go one at a time under an hourly limit, and
+// `chat` and `agent` run in a hidden read-only chat (`ask`, app.ts) that awui opens and closes for each.
+// A decision service answers a closed question with probabilities, as the rest of this header says.
 //
 // A settled tool call whose family is still the fallback (`command` / `other`) has output the sniffers
 // in shared/output-facts.ts could not place. If — and only if — the operator turned this on and the
@@ -9,24 +16,27 @@
 // Fire and forget: `decide` is called after the row has been drawn and streamed, and the patch goes
 // back through the chat as one ordinary item update. The event stream never waits on a model.
 //
-// The four backends (systemone.ts builds and reads their wire; config.ts resolves the block):
+// The four decision services (systemone.ts builds and reads their wire; config.ts resolves the block):
 //
-//   local-clef-flash      normalizer.endpoint        clef-flash  no key       400 ms  stays here
+//   local-clef-flash      normalizer.endpoint        decision_model  no key   400 ms  your own server
 //   command-code-jev      api.commandcode.ai/...     typesafe/jev-1.14.0  CMD_API_KEY  2500 ms  remote
 //   jev                   normalizer.jev_base_url    normalizer.jev_model  TYPESAFE_API_KEY  2500 ms  remote
-//   workers-ai-clef-flash Cloudflare's account URL   clef-flash  token        1000 ms  remote
+//   workers-ai-clef-flash Cloudflare's account URL   decision_model  token    1000 ms  remote
 //
 // The Command Code entry is the fixed preset (its Provider API in front of TypeSafe's Jev, model
 // pinned to the version that answered `typesafe/jev-1.14.0`); `jev` is the configurable one, so it can
 // point at any System One-compatible proxy. Jev's 2500 ms default comes from a measured 1749 ms
 // answer on a cold connection, above the vendor's own p95; the eval re-measures it.
 //
-// Every remote request goes through buildEgressState (redact.ts) inside this file, and this file
-// holds the only `fetch`: there is no other path from a tool call to a wire.
-import type { NormalizerProbe, NormalizerStatus, ToolDecision, ToolItem, ToolKind } from "../../shared/protocol.js";
+// Every remote request goes through buildEgressState (redact.ts) inside this file: there is no other
+// path from a tool call to a wire.
+import { toolFacts } from "../../shared/output-facts.js";
+import { isModelBackend, type NormalizerBackend, type NormalizerProbe, type NormalizerStatus, type ToolDecision, type ToolItem, type ToolKind } from "../../shared/protocol.js";
+import { baseUrlProblem, CaptureModelError, completeCapture, type CaptureFetch } from "../book/model.js";
 import { DecisionCache, decisionKey } from "./cache.js";
-import { LOCAL_CLEF_MODEL, type NormalizerConfig } from "./config.js";
-import { buildEgressState, candidatePairs } from "./redact.js";
+import { NORMALIZER_DEFAULTS, type NormalizerConfig } from "./config.js";
+import { looksLikeResult, PROGRESS_SYSTEM, READ_SYSTEM, readAnswer, readRules, type ProgressRules } from "./reader.js";
+import { buildEgressState, candidatePairs, redactForEgress, relativizeForEgress, scrubbedItem } from "./redact.js";
 import { buildSystemOneRequest, readSystemOneReply, replyErrorOf, type BackendCall, type ChoiceQuestion, type NoulQuestion, type SystemOneQuestion, type SystemOneReply } from "./systemone.js";
 
 /** One chat's budget: it cannot spend without bound, however busy the chat is. */
@@ -36,6 +46,11 @@ const CALLS_PER_RUN = 200;
 const MAX_REPLY_CHARS = 256 * 1024;
 /** Live chats tracked for the budget; past this the counters start over (they are only a guard). */
 const MAX_BUDGET_CHATS = 500;
+/** A harness has to start before its model can answer; an API answers at once. */
+const AGENT_TIMEOUT_MS = 90_000;
+const API_TIMEOUT_MS = 30_000;
+/** Commands whose progress lines are already known, so a build run again asks nothing. */
+const MAX_KNOWN_RULES = 100;
 
 /** What the patch one decision applies to a row: its new family, and why. */
 export interface ToolDecisionPatch {
@@ -59,7 +74,20 @@ export interface DecisionContext {
  */
 export type NormalizerFetch = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<Response>;
 
+/** One question for a harness's own model, asked in a hidden read-only chat. No harness named means the chat's own, with its model. */
+export interface AgentQuestion {
+  /** The chat it is about; null for the settings' Test, which has none. */
+  chatId: string | null;
+  harness: string | null;
+  model: string | null;
+  prompt: string;
+  timeoutMs: number;
+}
+export type AgentAnswer = { ok: true; text: string; model: string | null } | { ok: false; reason: string };
+
 export interface NormalizerDeps {
+  /** Ask a harness's model (app.ts, over handoff-writer.ts); absent where there is no chat manager. */
+  ask?: (question: AgentQuestion) => Promise<AgentAnswer>;
   /** The resolved config, read at each decision so a saved change needs no restart; null when there is none. */
   config: () => NormalizerConfig | null;
   /** The user's home folder, whose prefix is rewritten to `~`. */
@@ -144,13 +172,13 @@ export function eligibleForDecision(item: ToolItem): boolean {
   return item.output.trim().length > 0;
 }
 
-/** Where one backend's request goes: the four-row table in this file's header, as data. */
+/** Where one decision service's request goes: the four-row table in this file's header, as data. Null for a chat model, or without its key or address. */
 export function backendPlan(config: NormalizerConfig): BackendCall | null {
   const timeoutMs = config.timeoutMs;
   switch (config.backend) {
     case "local-clef-flash": {
       if (!config.endpoint) return null;
-      return { backend: config.backend, url: config.endpoint, model: LOCAL_CLEF_MODEL, key: null, timeoutMs: timeoutMs ?? 400, remote: false };
+      return { backend: config.backend, url: config.endpoint, model: config.decisionModel || NORMALIZER_DEFAULTS.decisionModel, key: null, timeoutMs: timeoutMs ?? 400, remote: false };
     }
     case "command-code-jev": {
       if (!config.keys.commandCode) return null;
@@ -169,29 +197,47 @@ export function backendPlan(config: NormalizerConfig): BackendCall | null {
     }
     case "workers-ai-clef-flash": {
       if (!config.keys.cloudflare || !config.cloudflareAccountId) return null;
+      const model = config.decisionModel || NORMALIZER_DEFAULTS.decisionModel;
       return {
         backend: config.backend,
-        url: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(config.cloudflareAccountId)}/ai/run/@cf/cloudflare/${LOCAL_CLEF_MODEL}`,
-        model: LOCAL_CLEF_MODEL,
+        url: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(config.cloudflareAccountId)}/ai/run/${model.startsWith("@") ? model : `@cf/cloudflare/${model}`}`,
+        model,
         key: config.keys.cloudflare,
         timeoutMs: timeoutMs ?? 1000,
         remote: true,
       };
     }
+    default:
+      return null;
   }
 }
 
-/** Why the selected backend cannot be used yet, in the words the settings' Test shows. */
-export function unusableReason(config: NormalizerConfig): string {
+/** Why an API address cannot be used, or null. Any path before `/chat/completions` will do: providers differ. */
+export function apiAddressProblem(baseUrl: string): string | null {
+  const problem = baseUrlProblem(baseUrl);
+  if (!problem || problem.endsWith("must end in /v1.")) return null;
+  return problem.replace("Memory capture's base_url", "The API address");
+}
+
+/** Why the selected source cannot be used yet, in the words the settings' Test shows; null when it can. */
+export function unusableReason(config: NormalizerConfig): string | null {
+  if (backendPlan(config)) return null;
   switch (config.backend) {
+    case "chat":
+      return null;
+    case "agent":
+      return config.agentHarness ? null : "No agent is chosen yet: pick one in Settings → Tool cards.";
+    case "openai-api":
+      if (!config.apiBaseUrl || !config.apiModel) return "The API needs an address and a model: set both in Settings → Tool cards.";
+      return apiAddressProblem(config.apiBaseUrl);
     case "local-clef-flash":
-      return "The local Clef-flash backend has no endpoint yet: set where your own server answers (for example http://127.0.0.1:8000/v1/systemone).";
+      return "Your decision server has no address yet: set where it answers (for example http://127.0.0.1:8000/v1/systemone).";
     case "command-code-jev":
-      return "The Command Code backend has no key: set it in Settings → Tool cards, or set CMD_API_KEY for the server.";
+      return "Command Code has no key: set it in Settings → Tool cards, or set CMD_API_KEY for the server.";
     case "jev":
-      return "The Jev backend has no key: set it in Settings → Tool cards, or set TYPESAFE_API_KEY for the server.";
+      return "Jev has no key: set it in Settings → Tool cards, or set TYPESAFE_API_KEY for the server.";
     case "workers-ai-clef-flash":
-      return "The Workers AI backend needs an account id and an API token: set both in Settings → Tool cards.";
+      return "Workers AI needs an account id and an API token: set both in Settings → Tool cards.";
   }
 }
 
@@ -220,6 +266,10 @@ export class NormalizerService {
   private spentInputTokens = 0;
   private decisions = 0;
   private lastError: string | null = null;
+  /** When each chat-model request of the last hour went out, and the one still being answered. */
+  private asks: number[] = [];
+  private asking: Promise<unknown> = Promise.resolve();
+  private readonly knownRules = new Map<string, ProgressRules>();
 
   constructor(private readonly deps: NormalizerDeps) {
     this.cache = new DecisionCache(deps.cacheFile ?? null, deps.now ?? Date.now);
@@ -240,13 +290,15 @@ export class NormalizerService {
   }
 
   /** One call, at most once: the patch a decision adds to the row, or null (the row keeps what it had). */
-  async decide(item: ToolItem, where: DecisionContext): Promise<ToolDecisionPatch | null> {
+  async decide(raw: ToolItem, where: DecisionContext): Promise<ToolDecisionPatch | null> {
     const config = this.config();
-    if (!config?.enabled) return null;
+    if (!config?.enabled || !eligibleForDecision(raw)) return null;
+    if (isModelBackend(config.backend)) return this.read(raw, where, config);
     const call = backendPlan(config);
     if (!call) return null;
-    if (!eligibleForDecision(item)) return null;
     if (!this.maySpend(where)) return null;
+    // Scrubbed before anything is built from it: the questions quote the proposals too.
+    const item = call.remote ? scrubbedItem(raw) : raw;
 
     const pairs = candidatePairs(item).map((c) => [c.key, c.value] as [string, string | number]);
     const { state, sent } = buildEgressState(item, { harness: where.harness, workspace: where.workspace, home: this.deps.home() }, call.remote);
@@ -268,6 +320,83 @@ export class NormalizerService {
     if (config.cache) this.cache.set(key, { toolKind: patch.toolKind, decided: patch.decided });
     this.decisions += 1;
     return patch;
+  }
+
+  /** A chat model's reading of one call, when the output looks like a result no parser here knows. */
+  private async read(item: ToolItem, where: DecisionContext, config: NormalizerConfig): Promise<ToolDecisionPatch | null> {
+    if (!looksLikeResult(item.output) || toolFacts(item).facts.length > 0) return null;
+    const { state, sent } = buildEgressState(item, { harness: where.harness, workspace: where.workspace, home: this.deps.home() }, true);
+    const said = await this.askModel(config, where.chatId, READ_SYSTEM, JSON.stringify(state));
+    if (!said) return null;
+    const answer = readAnswer(said.text, sent);
+    if (!answer) this.lastError = "the model's answer did not match the output";
+    if (!answer || answer === "none") return null;
+    this.decisions += 1;
+    const { test, ...facts } = answer;
+    return { toolKind: test ? "test" : (item.toolKind ?? item.category), decided: { by: config.backend, ...facts, at: this.now() } };
+  }
+
+  /** How a running job writes its progress, read once by the chat model: null when that is off, or no line says. */
+  async progressRules(label: string, output: string, where: Pick<DecisionContext, "chatId" | "workspace">): Promise<ProgressRules | null> {
+    const config = this.config();
+    if (!config?.enabled || !config.liveProgress || !isModelBackend(config.backend)) return null;
+    // The same command run again, whatever number (a port, a shard) differs in it.
+    const command = label.replace(/\d+/g, "#");
+    const known = this.knownRules.get(command);
+    if (known) return known;
+    const clean = (text: string) => relativizeForEgress(redactForEgress(text), this.deps.home(), where.workspace);
+    const said = await this.askModel(config, where.chatId, PROGRESS_SYSTEM, JSON.stringify({ command: clean(label), output: clean(output) }));
+    const rules = said ? readRules(said.text, clean(output)) : null;
+    if (!rules) return null;
+    if (this.knownRules.size >= MAX_KNOWN_RULES) this.knownRules.clear();
+    this.knownRules.set(command, rules);
+    this.decisions += 1;
+    return rules;
+  }
+
+  /** One chat-model request, after the one before it and inside the hourly limit; every failure is one sentence in the status. */
+  private async askModel(config: NormalizerConfig, chatId: string | null, system: string, prompt: string): Promise<{ text: string; model: string } | null> {
+    const unusable = unusableReason(config);
+    if (unusable) return this.failed(unusable);
+    const now = this.now();
+    this.asks = this.asks.filter((at) => now - at < 3_600_000);
+    if (this.asks.length >= config.requestsPerHour) return this.failed(`the limit of ${config.requestsPerHour} requests an hour is reached`);
+    this.asks.push(now);
+    const answer = this.asking.then(() => (config.backend === "openai-api" ? this.askApi(config, system, prompt) : this.askAgent(config, chatId, `${system}\n\n${prompt}`)));
+    this.asking = answer.catch(() => undefined);
+    return answer;
+  }
+
+  private failed(reason: string): null {
+    this.lastError = reason;
+    return null;
+  }
+
+  private async askAgent(config: NormalizerConfig, chatId: string | null, prompt: string): Promise<{ text: string; model: string } | null> {
+    if (!this.deps.ask) return this.failed("no agent can be asked here");
+    const agent = config.backend === "agent";
+    const answer = await this.deps.ask({ chatId, harness: agent ? config.agentHarness : null, model: agent ? config.agentModel || null : null, prompt, timeoutMs: AGENT_TIMEOUT_MS });
+    if (!answer.ok) return this.failed(answer.reason);
+    this.lastError = null;
+    return { text: answer.text, model: answer.model ?? "" };
+  }
+
+  private async askApi(config: NormalizerConfig, system: string, prompt: string): Promise<{ text: string; model: string } | null> {
+    try {
+      // The memory capture's client is awui's one OpenAI-compatible request: bounded, no redirect, one retry.
+      const answer = await completeCapture({
+        config: { enabled: true, model: config.apiModel, baseUrl: config.apiBaseUrl, apiKey: config.keys.api, maxPerHour: 0, ttlDays: 0 },
+        system,
+        prompt,
+        timeoutMs: API_TIMEOUT_MS,
+        checkAddress: apiAddressProblem,
+        ...(this.deps.fetchImpl ? { fetchImpl: this.deps.fetchImpl as CaptureFetch } : {}),
+      });
+      this.lastError = null;
+      return answer;
+    } catch (error) {
+      return this.failed(error instanceof CaptureModelError ? error.message.replace("capture model", "model") : "the request did not complete");
+    }
   }
 
   /**
@@ -342,13 +471,14 @@ export class NormalizerService {
   async probe(): Promise<NormalizerProbe> {
     const config = this.config();
     if (!config?.enabled) {
-      return { ok: false, backend: "disabled", model: "", latencyMs: 0, inputTokens: 0, answersSeen: [], error: "The tool-card normalizer is off.", status: this.status() };
+      return { ok: false, backend: "disabled", model: "", latencyMs: 0, inputTokens: 0, answersSeen: [], error: "Model-assisted tool cards are off.", status: this.status() };
     }
+    const started = this.now();
+    if (isModelBackend(config.backend)) return this.probeModel(config, started);
     const call = backendPlan(config);
     if (!call) {
       return { ok: false, backend: config.backend, model: "", latencyMs: 0, inputTokens: 0, answersSeen: [], error: unusableReason(config), status: this.status() };
     }
-    const started = this.now();
     const reply = await this.send(call, PROBE_STATE, questionsFor(PROBE_ITEM));
     const latencyMs = this.now() - started;
     if (!reply) {
@@ -367,9 +497,18 @@ export class NormalizerService {
     };
   }
 
+  /** The Test for a chat model: the same canned call, read and checked as a real one is. */
+  private async probeModel(config: NormalizerConfig, started: number): Promise<NormalizerProbe> {
+    const said = await this.askModel(config, null, READ_SYSTEM, JSON.stringify(PROBE_STATE));
+    const answer = said ? readAnswer(said.text, String(PROBE_STATE.output)) : null;
+    if (said && (!answer || answer === "none")) this.lastError = "the model answered, but not with the facts the example holds";
+    const ok = answer !== null && answer !== "none";
+    return { ok, backend: config.backend, model: said?.model ?? "", latencyMs: this.now() - started, inputTokens: 0, answersSeen: ok ? answer.facts : [], error: ok ? null : (this.lastError ?? "no answer"), status: this.status() };
+  }
+
   status(): NormalizerStatus {
     const config = this.config();
-    const backend = !config?.enabled ? "disabled" : backendPlan(config) ? config.backend : "unusable";
+    const backend: NormalizerBackend | "disabled" | "unusable" = !config?.enabled ? "disabled" : unusableReason(config) ? "unusable" : config.backend;
     return {
       backend,
       lastError: this.lastError,

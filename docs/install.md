@@ -214,10 +214,9 @@ The variables awui itself reads are `TYPESAFE_API_KEY` and `CMD_API_KEY` (the
 optional tool-card normalizer's keys; each wins over `config.yml`), plus
 `AUTH_USERNAME` and `AUTH_PASSWORD` (the login for other devices, when
 `config.yml` holds none; the pair is required together).
-The normalizer's `cloudflare_api_token` (Workers AI) has no environment
-alternative: leave `extraConfig` empty and keep that one key in a hand-written
-`~/.config/awui/config.yml` (mode 0600) if you use that backend, or pick another
-normalizer backend.
+The normalizer's `cloudflare_api_token` (Workers AI) and `api_key` (an
+OpenAI-compatible API) have no environment alternative: leave `extraConfig` empty and keep that one key in a hand-written
+`~/.config/awui/config.yml` (mode 0600) if you use that source, or pick another.
 
 Under home-manager the option is the same one (`services.awui.environmentFiles`,
 the user unit's `Service.EnvironmentFile`). This module declares a systemd unit

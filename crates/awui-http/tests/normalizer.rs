@@ -201,3 +201,34 @@ async fn a_settled_fallback_row_gets_its_decision_without_losing_its_output() {
     assert!(request_body.contains("\"tool\":\"bash\""));
     assert!(!request_body.contains(&server.root.join("home").to_string_lossy().to_string()));
 }
+
+/// The chat's own model as the source: a hidden read-only chat reads the output, its words land on the row, and neither
+/// the chat nor its session shows up among the person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_chats_own_model_reads_an_unknown_result_out_of_sight() {
+    let stub = Arc::new(Stub::default());
+    let server = TestServer::start("own-model", stub.clone()).await;
+    std::fs::write(server.root.join("settings/config.yml"), "normalizer:\n  enabled: true\n").unwrap();
+    let (_, early) = request(&server.base, "POST", "/api/settings/normalizer/test", None).await;
+    assert_eq!(early["error"], "Open a chat first: this source uses its model", "{early}");
+    let (_, workspace) = request(&server.base, "POST", "/api/workspaces/open", Some(json!({"path":server.root.join("home").to_string_lossy()}))).await;
+    let (_, chat) = request(&server.base, "POST", "/api/chats", Some(json!({"harnessId":"fake","workspaceId":workspace["id"]}))).await;
+    let chat_id = chat["chatId"].as_str().unwrap();
+    let response = request(&server.base, "POST", &format!("/api/chats/{chat_id}/messages"), Some(json!({"text":"oddresult"}))).await;
+    assert!(response.0.starts_with("HTTP/1.1 202"), "{response:?}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let decided = loop {
+        let (_, snapshot) = request(&server.base, "GET", &format!("/api/chats/{chat_id}"), None).await;
+        if let Some(tool) = snapshot["items"].as_array().into_iter().flatten().find(|item| item.get("decided").is_some()) { break tool["decided"].clone(); }
+        assert!(std::time::Instant::now() < deadline, "the chat's model did not read the row: {snapshot}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(decided["facts"], json!(["3 scenarios ok", "1 broken"]));
+    assert_eq!(decided["failed"], true);
+    let (_, probe) = request(&server.base, "POST", "/api/settings/normalizer/test", None).await;
+    assert_eq!(probe["ok"], true, "{probe}");
+    assert_eq!(probe["model"], "fake/echo");
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 0, "no decision service is asked");
+    let (_, listed) = request(&server.base, "GET", "/api/sessions", None).await;
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1, "{listed}");
+}

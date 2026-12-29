@@ -215,7 +215,7 @@ impl DecisionCache {
 /// One saved entry, or None for an old, expired or hand-edited malformed record.
 fn entry_of(raw: &Value, now: i64) -> Option<Entry> {
     let entry: Entry = serde_json::from_value(raw.clone()).ok()?;
-    if ["test", "command", "other"].contains(&entry.decision.tool_kind.as_str()) && entry.decision.decided.probability.is_finite() && now - entry.at < TTL_MS { Some(entry) } else { None }
+    if ["test", "command", "other"].contains(&entry.decision.tool_kind.as_str()) && entry.decision.decided.probability.is_some_and(f64::is_finite) && now - entry.at < TTL_MS { Some(entry) } else { None }
 }
 
 
@@ -227,7 +227,7 @@ mod tests {
     fn decision(kind: &str) -> CachedDecision {
         CachedDecision {
             tool_kind: kind.to_string(),
-            decided: ToolDecision { by: NormalizerBackend::CommandCodeJev, probability: 0.94, confidence: None, field: Some("kind".to_string()), picks: None, at: 123 },
+            decided: ToolDecision { by: NormalizerBackend::CommandCodeJev, probability: Some(0.94), field: Some("kind".to_string()), at: 123, ..Default::default() },
         }
     }
 

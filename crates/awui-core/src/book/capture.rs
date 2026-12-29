@@ -381,6 +381,11 @@ pub fn base_url_problem(base_url: &str) -> Option<String> {
     None
 }
 
+/// Why another OpenAI-compatible address cannot be used, or None. Any path before `/chat/completions` will do there: providers differ.
+pub fn api_address_problem(base_url: &str) -> Option<String> {
+    base_url_problem(base_url).filter(|problem| !problem.ends_with("must end in /v1.")).map(|problem| problem.replace("Memory capture's base_url", "The API address"))
+}
+
 /// Whether capture can run now, and if not, one sentence saying why.
 pub fn capture_unavailable_reason(config: &CaptureConfig, memory_enabled: bool) -> Option<String> {
     if !memory_enabled { return Some("Memory is off.".into()); }
@@ -574,6 +579,8 @@ mod tests {
         assert!(base_url_problem("http://example.com/v1").unwrap().contains("https"));
         assert_eq!(base_url_problem("http://127.0.0.1:8080/v1"), None);
         assert_eq!(base_url_problem("https://api.example.com/v1"), None);
+        assert_eq!(api_address_problem("https://api.example.com/openai"), None);
+        assert_eq!(api_address_problem("http://example.com/v1").unwrap(), "The API address uses http to a host that is not on a loopback or private network; use https.");
         assert!(capture_unavailable_reason(&capture_config_of(Some(&Default::default()), &crate::config::Env::default()), true).unwrap().contains("off"));
         let only_on = crate::user_config::MemoryCaptureFileConfig { enabled: Some(true), ..Default::default() };
         assert!(capture_unavailable_reason(&capture_config_of(Some(&only_on), &crate::config::Env::default()), true).unwrap().contains("model"));

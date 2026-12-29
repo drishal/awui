@@ -735,6 +735,20 @@ export async function createApp(deps: AppDeps) {
       config: () => (deps.settings ? normalizerSettings(deps.settings) : null),
       home: () => deps.home,
       cacheFile: deps.stateDir ? path.join(deps.stateDir, "normalizer-cache.json") : null,
+      // "This chat's model" and "Another agent": a hidden read-only chat of the one harness or the other.
+      ask: async ({ chatId, harness, model, prompt, timeoutMs }) => {
+        // The Test has no chat of its own, so it borrows the one last worked in.
+        const ordinary = manager.list().filter((c) => !c.owner && !c.side && !c.purpose && c.status !== "disposed").sort((a, b) => b.lastActivity - a.lastActivity);
+        const chat = ordinary.find((c) => c.chatId === chatId) ?? (chatId === null ? ordinary[0] : manager.peek(chatId));
+        const adapter = harness ? registry.get(harness) : chat?.adapter;
+        if (!adapter || (harness && !registry.isAvailable(adapter.id))) return { ok: false, reason: harness ? `${harness} is not available here` : "Open a chat first: this source uses its model" };
+        const workspace = chat?.workspace ?? workspaces.opened().at(-1);
+        if (!workspace) return { ok: false, reason: "Open a project first" };
+        return runWriter(
+          { chats: manager, hide: (sessionId) => routineRuns.hideSession(sessionId), timeoutMs },
+          { adapter, model: harness ? model : (chat?.snapshot().config.model ?? null), workspace, prompt, purpose: "card-reader", noun: "tool cards", stoppedReason: "Stopped", sessionName: "Tool card" },
+        );
+      },
     });
   manager.normalizer = normalizer;
   manager.placeholderConfig = async (adapterId, cwd) => {

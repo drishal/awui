@@ -232,12 +232,36 @@ pub struct NormalizerFileConfig {
     pub cache: Option<bool>,
     pub timeout_ms: Option<i64>,
     pub allow_free_text: Option<bool>,
+    /// The model your own decision server or Workers AI is asked for.
+    pub decision_model: Option<String>,
+    /// The `agent` source: a harness that can open read-only, and one of its models.
+    pub agent_harness: Option<String>,
+    pub agent_model: Option<String>,
+    /// The `openai-api` source: the address before `/chat/completions`, the model, and its key.
+    pub api_base_url: Option<String>,
+    pub api_model: Option<String>,
+    pub api_key: Option<String>,
+    /// A chat model may also be asked, once per job, how a running job writes its progress.
+    pub live_progress: Option<bool>,
+    pub requests_per_hour: Option<u32>,
+}
+
+/// Why a source that has to be named first (an agent, an API, your own server) has nowhere to go yet, or None:
+/// the settings' refusal and the Test say it in the same words. `api` is its address and model.
+pub fn normalizer_unnamed(backend: &str, endpoint: &str, agent: &str, api: (&str, &str)) -> Option<String> {
+    match backend {
+        "agent" if agent.is_empty() => Some("No agent is chosen yet: pick one in Settings → Tool cards.".into()),
+        "openai-api" if api.0.is_empty() || api.1.is_empty() => Some("The API needs an address and a model: set both in Settings → Tool cards.".into()),
+        "openai-api" => crate::book::capture::api_address_problem(api.0),
+        "local-clef-flash" if endpoint.is_empty() => Some("Your decision server has no address yet: set where it answers (for example http://127.0.0.1:8000/v1/systemone).".into()),
+        _ => None,
+    }
 }
 
 impl NormalizerFileConfig {
     /// Whether any provider key is set (the file holds a secret, so it is made 0600).
     pub fn has_key(&self) -> bool {
-        [&self.jev_api_key, &self.command_code_api_key, &self.cloudflare_api_token]
+        [&self.jev_api_key, &self.command_code_api_key, &self.cloudflare_api_token, &self.api_key]
             .iter()
             .any(|key| key.as_ref().is_some_and(|key| !key.is_empty()))
     }
@@ -1362,7 +1386,7 @@ fn agent_profiles(file: &Path, doc: &Value) -> Result<Vec<AgentProfile>, UserCon
     Ok(out)
 }
 
-const NORMALIZER_BACKENDS: [&str; 4] = ["local-clef-flash", "command-code-jev", "jev", "workers-ai-clef-flash"];
+pub(crate) const NORMALIZER_BACKENDS: [&str; 7] = ["chat", "agent", "openai-api", "local-clef-flash", "command-code-jev", "jev", "workers-ai-clef-flash"];
 
 /// Dictation settings with defaults. The key is server-side and has no debug representation.
 #[derive(Clone, Default, PartialEq, serde::Deserialize)]
@@ -1480,6 +1504,21 @@ fn normalizer(file: &Path, doc: &Value) -> Result<Option<NormalizerFileConfig>, 
     out.cloudflare_api_token = text("cloudflare_api_token", 512)?;
     out.min_choice_probability = probability("min_choice_probability")?;
     out.min_noul = probability("min_noul")?;
+    out.decision_model = text("decision_model", 128)?;
+    out.agent_harness = text("agent_harness", 64)?;
+    out.agent_model = text("agent_model", 256)?;
+    out.api_base_url = text("api_base_url", 2048)?;
+    out.api_model = text("api_model", 256)?;
+    out.api_key = text("api_key", 512)?;
+    out.live_progress = flag("live_progress")?;
+    out.requests_per_hour = match block.get("requests_per_hour") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => match number.as_u64().filter(|value| (1..=500).contains(value)) {
+            Some(value) => Some(value as u32),
+            None => return Err(type_error(file, "normalizer", "requests_per_hour: must be 1-500")),
+        },
+        Some(_) => return Err(type_error(file, "normalizer", "requests_per_hour: Expected number")),
+    };
     out.cache = flag("cache")?;
     out.timeout_ms = match block.get("timeout_ms") {
         None | Some(Value::Null) => None,

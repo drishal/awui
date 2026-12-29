@@ -96,6 +96,35 @@ test.describe("shared look in config.yml", () => {
     }
   });
 
+  test("the chat's own model reads a result awui cannot, once it is turned on", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
+    const { id: workspaceId } = await (await page.request.post(`${base}/api/workspaces/open`, { data: { path: project } })).json();
+    const { chatId } = await (await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId } })).json();
+    try {
+      await page.goto(`${base}/?settings=normalizer#chat=${chatId}`);
+      const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+      const section = settings.getByRole("tabpanel", { name: "Tool cards" });
+      await expect(section.getByRole("button", { name: "Tool card source" })).toContainText("This chat's model");
+      await section.getByRole("switch", { name: "Read other results with a model" }).click();
+      await settings.getByRole("button", { name: "Save", exact: true }).click();
+      await expect.poll(() => existsSync(configFile) ? parseYaml(readFileSync(configFile, "utf8")).normalizer?.enabled : undefined).toBe(true);
+      await section.getByRole("button", { name: "Test", exact: true }).click();
+      await expect(section.getByText(/^✓ .*read: /)).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(settings).toBeHidden();
+      const message = page.getByRole("textbox", { name: "Message", exact: true });
+      await message.fill("oddresult");
+      await message.press("Enter");
+      await expect(page.getByRole("log").getByText("3 scenarios ok").first()).toBeVisible();
+      // The hidden chat that read it is nobody's session.
+      const { sessions } = await (await page.request.get(`${base}/api/sessions`)).json() as { sessions: Array<{ title: string }> };
+      expect(sessions.filter((session) => /tool card|command's output/i.test(session.title))).toEqual([]);
+    } finally {
+      await page.request.put(`${base}/api/settings`, { data: { normalizerEnabled: false } });
+    }
+  });
+
   test("the suggested next prompt waits in the empty box: Tab takes it, Escape puts it away", async ({ page }) => {
     const { base, configFile } = ctx as NonNullable<typeof ctx>;
     const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
@@ -875,15 +904,15 @@ test.describe("shared look in config.yml", () => {
     expect(prompt?.height ?? 0).toBeGreaterThan(24);
   });
 
-  test("the normalizer backend uses the styled picker and cancels its keyboard selection", async ({ page }) => {
+  test("the tool card source uses the styled picker and cancels its keyboard selection", async ({ page }) => {
     const { base } = ctx as NonNullable<typeof ctx>;
     await page.goto(`${base}/`);
     await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     await openSection(settings, "Tool cards");
-    const picker = settings.getByRole("button", { name: "Tool-card backend" });
-    await expect(picker).toContainText("Local Clef-flash");
+    const picker = settings.getByRole("button", { name: "Tool card source" });
+    await expect(picker).toContainText("This chat's model");
     await expect(picker).toHaveAttribute("aria-haspopup", "listbox");
     // The pill family's radius: one step up where the browser draws squircle corners (styles/squircle.css).
     await expect(picker).toHaveCSS("border-radius", (await page.evaluate(() => CSS.supports("corner-shape", "squircle"))) ? "10px" : "8px");
@@ -894,12 +923,12 @@ test.describe("shared look in config.yml", () => {
 
     await picker.focus();
     await page.keyboard.press("ArrowDown");
-    const menu = settings.getByRole("listbox", { name: "Tool-card backend" });
+    const menu = settings.getByRole("listbox", { name: "Tool card source" });
     await expect(menu).toBeFocused();
-    await expect(menu.getByRole("option", { name: "Local Clef-flash", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(menu.getByRole("option", { name: "This chat's model", exact: true })).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
-    await expect(picker).toContainText("Local Clef-flash");
+    await expect(picker).toContainText("This chat's model");
     await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   });
   test("sections switch in place, keep an edit made in another one, and save with one Save", async ({ page }) => {
@@ -1345,10 +1374,10 @@ test.describe("shared look in config.yml", () => {
     await openSection(settings, "Tool cards");
     const paneEl = settings.locator(".settings-pane");
     await paneEl.evaluate((el) => el.scrollTo(0, el.scrollHeight));
-    const backend = settings.getByRole("button", { name: "Tool-card backend", exact: true });
+    const backend = settings.getByRole("button", { name: "Tool card source", exact: true });
     await backend.scrollIntoViewIfNeeded();
     await backend.click();
-    const low = settings.getByRole("listbox", { name: "Tool-card backend" });
+    const low = settings.getByRole("listbox", { name: "Tool card source" });
     await expect(low).toBeVisible();
     const [lowBox, paneBox, fade] = [
       await low.boundingBox(),

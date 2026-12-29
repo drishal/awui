@@ -11,11 +11,15 @@ import { constants, type Stats } from "node:fs";
 import { lstat, open, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { progressRest, testProgress, type TestProgress } from "../../shared/output-facts.js";
+import { progressByRules, type ProgressRules } from "../normalizer/reader.js";
 import type { BackgroundJob, ChatItem, JobBlock, JobWidget } from "../../shared/protocol.js";
 
 /** Read at each end of a long file: the head says the total, the tail where it is. */
 const END_BYTES = 64 * 1024;
 const TICK_MS = 1000;
+/** How long a job may print lines no parser here knows before a model is asked how to read them (Settings → Tool cards), and how many. */
+const LEARN_AFTER_MS = 15_000;
+const LEARN_LINES = 3;
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
 
@@ -104,7 +108,7 @@ export async function readJobFile(id: string, path: string, stamp = ""): Promise
 
 /** Follows the files of a chat's running jobs, and rests while there are none. */
 export class JobFollower {
-  private readonly files = new Map<string, { path: string; stamp: string }>();
+  private readonly files = new Map<string, { path: string; stamp: string; since: number; asked?: boolean; rules?: ProgressRules }>();
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
 
@@ -112,6 +116,8 @@ export class JobFollower {
     /** How the chat has a job now; undefined once no call holds it. */
     private readonly statusOf: (id: string) => BackgroundJob["status"] | undefined,
     private readonly report: (id: string, patch: Partial<BackgroundJob>) => void,
+    /** Ask once how a job's own lines say its progress; null when nobody can. */
+    private readonly learn?: (id: string, output: string) => Promise<ProgressRules | null>,
   ) {}
 
   /** Take up the running jobs these items started. */
@@ -121,7 +127,7 @@ export class JobFollower {
       for (const job of item.jobs) {
         if (job.status !== "running" || this.files.has(job.id)) continue;
         const path = jobFileOf(job.id, item.output);
-        if (path) this.files.set(job.id, { path, stamp: "" });
+        if (path) this.files.set(job.id, { path, stamp: "", since: Date.now() });
       }
     }
     this.schedule();
@@ -147,7 +153,19 @@ export class JobFollower {
       if (this.stopped) return;
       if (now) {
         file.stamp = now.stamp;
-        this.report(id, now.patch);
+        const { output, widget } = now.patch;
+        const read = !widget && file.rules && output ? progressByRules(file.rules, output) : undefined;
+        this.report(id, read ? { ...now.patch, widget: progressWidget(read) } : now.patch);
+        if (widget) file.asked = true;
+        else if (running && this.learn && !file.asked && output && Date.now() - file.since >= LEARN_AFTER_MS && output.split("\n").length >= LEARN_LINES) {
+          file.asked = true;
+          void this.learn(id, output).then(
+            (rules) => {
+              if (rules) Object.assign(file, { rules, stamp: "" });
+            },
+            () => undefined,
+          );
+        }
       }
       if (!running) this.files.delete(id);
     }

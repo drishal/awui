@@ -17,12 +17,19 @@ function config(patch: Partial<NormalizerConfig> = {}): NormalizerConfig {
     jevBaseUrl: "https://api.typesafe.ai/v1/systemone",
     jevModel: "jev-latest",
     cloudflareAccountId: "",
+    decisionModel: "",
+    agentHarness: "",
+    agentModel: "",
+    apiBaseUrl: "",
+    apiModel: "",
+    liveProgress: false,
+    requestsPerHour: 30,
     minChoice: 0.7,
     minNoul: 0.7,
     cache: false,
     timeoutMs: null,
     allowFreeText: false,
-    keys: { jev: null, commandCode: "cmd-test-key", cloudflare: null },
+    keys: { jev: null, commandCode: "cmd-test-key", cloudflare: null, api: null },
     ...patch,
   };
 }
@@ -81,17 +88,17 @@ describe("the backend table", () => {
     const commandCode = backendPlan(config());
     expect(commandCode).toMatchObject({ url: "https://api.commandcode.ai/provider/v1/systemone", model: "typesafe/jev-1.14.0", timeoutMs: 2500, remote: true });
 
-    const plainJev = backendPlan(config({ backend: "jev", keys: { jev: "jev-key", commandCode: null, cloudflare: null } }));
+    const plainJev = backendPlan(config({ backend: "jev", keys: { jev: "jev-key", commandCode: null, cloudflare: null, api: null } }));
     expect(plainJev).toMatchObject({ url: "https://api.typesafe.ai/v1/systemone", model: "jev-latest", timeoutMs: 2500, remote: true });
 
     // The Jev backend is the configurable one: a proxy's URL and a pinned model.
-    const proxy = backendPlan(config({ backend: "jev", jevBaseUrl: "http://proxy.test/v1/systemone", jevModel: "jev-1.14.0", keys: { jev: "jev-key", commandCode: null, cloudflare: null } }));
+    const proxy = backendPlan(config({ backend: "jev", jevBaseUrl: "http://proxy.test/v1/systemone", jevModel: "jev-1.14.0", keys: { jev: "jev-key", commandCode: null, cloudflare: null, api: null } }));
     expect(proxy).toMatchObject({ url: "http://proxy.test/v1/systemone", model: "jev-1.14.0" });
 
-    const workers = backendPlan(config({ backend: "workers-ai-clef-flash", cloudflareAccountId: "abc123", keys: { jev: null, commandCode: null, cloudflare: "cf-token" } }));
+    const workers = backendPlan(config({ backend: "workers-ai-clef-flash", cloudflareAccountId: "abc123", keys: { jev: null, commandCode: null, cloudflare: "cf-token", api: null } }));
     expect(workers).toMatchObject({ url: "https://api.cloudflare.com/client/v4/accounts/abc123/ai/run/@cf/cloudflare/clef-flash", model: "clef-flash", timeoutMs: 1000, remote: true });
 
-    const local = backendPlan(config({ backend: "local-clef-flash", endpoint: "http://127.0.0.1:8000/v1/systemone", keys: { jev: null, commandCode: null, cloudflare: null } }));
+    const local = backendPlan(config({ backend: "local-clef-flash", endpoint: "http://127.0.0.1:8000/v1/systemone", keys: { jev: null, commandCode: null, cloudflare: null, api: null } }));
     expect(local).toMatchObject({ url: "http://127.0.0.1:8000/v1/systemone", model: "clef-flash", timeoutMs: 400, remote: false });
     expect(local?.key).toBeNull();
 
@@ -102,14 +109,14 @@ describe("the backend table", () => {
   it("cannot be used without its endpoint, account, or key, and says which is missing", () => {
     const local = backendPlan(config({ backend: "local-clef-flash", endpoint: "" }));
     expect(local).toBeNull();
-    expect(unusableReason(config({ backend: "local-clef-flash", endpoint: "" }))).toContain("endpoint");
+    expect(unusableReason(config({ backend: "local-clef-flash", endpoint: "" }))).toContain("no address");
 
-    const noKey = config({ keys: { jev: null, commandCode: null, cloudflare: null } });
+    const noKey = config({ keys: { jev: null, commandCode: null, cloudflare: null, api: null } });
     expect(backendPlan(noKey)).toBeNull();
     expect(unusableReason(noKey)).toContain("CMD_API_KEY");
-    expect(unusableReason(config({ backend: "jev", keys: { jev: null, commandCode: null, cloudflare: null } }))).toContain("TYPESAFE_API_KEY");
+    expect(unusableReason(config({ backend: "jev", keys: { jev: null, commandCode: null, cloudflare: null, api: null } }))).toContain("TYPESAFE_API_KEY");
 
-    expect(backendPlan(config({ backend: "workers-ai-clef-flash", cloudflareAccountId: "", keys: { jev: null, commandCode: null, cloudflare: "t" } }))).toBeNull();
+    expect(backendPlan(config({ backend: "workers-ai-clef-flash", cloudflareAccountId: "", keys: { jev: null, commandCode: null, cloudflare: "t", api: null } }))).toBeNull();
   });
 });
 
@@ -127,7 +134,7 @@ describe("when the normalizer is allowed to ask", () => {
     const fetchSpy = stubFetch(body());
     const local = service({ backend: "local-clef-flash", endpoint: "" });
     expect(await local.decide(item(), WHERE)).toBeNull();
-    const noKey = service({ keys: { jev: null, commandCode: null, cloudflare: null } });
+    const noKey = service({ keys: { jev: null, commandCode: null, cloudflare: null, api: null } });
     expect(await noKey.decide(item(), WHERE)).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(local.status().backend).toBe("unusable");
@@ -288,8 +295,64 @@ describe("the probe", () => {
     expect(off.backend).toBe("disabled");
     const unusable = await service({ backend: "local-clef-flash", endpoint: "" }).probe();
     expect(unusable.ok).toBe(false);
-    expect(unusable.error).toContain("endpoint");
+    expect(unusable.error).toContain("no address");
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("a chat model as the source", () => {
+  const unread = item({ output: "suite smoke\n3 scenarios ok, 1 broken\nbroken: checkout pays with a card", summary: "./verify.sh --token=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" });
+  const said = '{"kind":"test","facts":["3 scenarios ok","1 broken"],"failing":"checkout pays with a card","failed":true}';
+  const asking = (overrides: Partial<NormalizerConfig>, text = said) => {
+    const ask = vi.fn(async () => ({ ok: true as const, text, model: "small" }));
+    return { ask, service: new NormalizerService({ config: () => config(overrides), home: () => HOME, ask }) };
+  };
+
+  it("writes the checked facts on the row, asking the chat's own harness, with secrets gone", async () => {
+    const { ask, service } = asking({ backend: "chat" });
+    const patch = await service.decide(unread, WHERE);
+    expect(patch).toMatchObject({ toolKind: "test", decided: { by: "chat", facts: ["3 scenarios ok", "1 broken"], error: "checkout pays with a card", failed: true } });
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ chatId: "chat-1", harness: null, model: null }));
+    expect(JSON.stringify(ask.mock.calls)).not.toContain("ghp_");
+  });
+
+  it("asks nothing about a result the parsers read, or an output that holds none", async () => {
+    const { ask, service } = asking({ backend: "agent", agentHarness: "pi", agentModel: "cheap" });
+    await service.decide(item({ output: "src/a.ts\nsrc/b.ts" }), WHERE);
+    await service.decide(item({ output: " Test Files  1 passed (1)\n      Tests  3 passed (3)" }), WHERE);
+    expect(ask).not.toHaveBeenCalled();
+    await service.decide(unread, WHERE);
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ harness: "pi", model: "cheap" }));
+  });
+
+  it("stops at the hourly limit, and drops an answer whose numbers the output does not hold", async () => {
+    const { ask, service } = asking({ backend: "chat", requestsPerHour: 2 }, '{"kind":"test","facts":["41 passed"]}');
+    expect(await service.decide(unread, WHERE)).toBeNull();
+    expect(service.status().lastError).toContain("did not match");
+    await service.decide(unread, WHERE);
+    await service.decide(unread, WHERE);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(service.status().lastError).toContain("2 requests an hour");
+  });
+
+  it("calls an OpenAI-compatible API under any path, and sends no key it was not given", async () => {
+    const fetchSpy = stubFetch({ model: "glm", choices: [{ message: { content: said } }] });
+    const api = service({ backend: "openai-api", apiBaseUrl: "https://api.example.com/api/paas/v4", apiModel: "glm" });
+    expect((await api.decide(unread, WHERE))?.decided.facts).toEqual(["3 scenarios ok", "1 broken"]);
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe("https://api.example.com/api/paas/v4/chat/completions");
+    expect(JSON.stringify(fetchSpy.mock.calls[0]?.[1]?.headers).toLowerCase()).not.toContain("authorization");
+    expect(unusableReason(config({ backend: "openai-api", apiBaseUrl: "http://api.example.com/v1", apiModel: "glm" }))).toContain("https");
+  });
+
+  it("learns a command's progress lines once, only when that is on", async () => {
+    const rules = '{"unit":"files","rules":["Linked {done} of {total} files"]}';
+    const off = asking({ backend: "chat" }, rules);
+    expect(await off.service.progressRules("link 1", "Linked 3 of 9 files", WHERE)).toBeNull();
+    expect(off.ask).not.toHaveBeenCalled();
+    const on = asking({ backend: "chat", liveProgress: true }, rules);
+    expect(await on.service.progressRules("link 1", "Linked 3 of 9 files", WHERE)).toMatchObject({ unit: "files" });
+    await on.service.progressRules("link 2", "Linked 1 of 4 files", WHERE);
+    expect(on.ask).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -343,6 +406,18 @@ describe("the chat's own path", () => {
     const sent = String(fetchSpy.mock.calls[0]?.[1]?.body ?? "");
     expect(sent).toContain('"tool":"bash"');
     expect(sent).not.toContain(t.project);
+  });
+
+  it("reads an unknown result with the chat's own model, in a hidden chat that is closed again", async () => {
+    t = await makeTestApp({ withSettings: true });
+    writeConfig(t.root, "normalizer:\n  enabled: true\n");
+    const agent = await signedIn(t);
+    const chat = await chatWith(agent, "oddresult");
+    const decided = await waitForItem(agent, chat.chatId, (entry) => entry.decided !== undefined);
+    expect(decided.decided).toMatchObject({ by: "chat", facts: ["3 scenarios ok", "1 broken"], error: "checkout pays with a card", failed: true });
+    await vi.waitFor(() => expect(t!.manager.list().map((entry) => entry.chatId)).toEqual([chat.chatId]));
+    const probe = await agent.post("/api/settings/normalizer/test").expect(200);
+    expect(probe.body).toMatchObject({ ok: true, backend: "chat" });
   });
 
   it("adds a decision to the row as it is now, not to a stale copy of it", async () => {

@@ -70,10 +70,15 @@ impl CaptureStatus {
 /// One POST to `<base>/chat/completions`, with one retry on 429 or 5xx after a short delay.
 /// Runs on a blocking thread; the ureq agent never follows redirects and reads a bounded body.
 pub fn complete_capture(config: &CaptureConfig, system: &str, prompt: &str, timeout_ms: Option<u64>, retry_delay_ms: Option<u64>) -> Result<(String, String), CaptureModelError> {
-    let base = config.base_url.trim_end_matches('/').to_string();
     if let Some(problem) = awui_core::book::capture::base_url_problem(&config.base_url) {
         return Err(CaptureModelError { message: problem, timed_out: false, aborted: false });
     }
+    complete_chat(config, system, prompt, timeout_ms, retry_delay_ms)
+}
+
+/// The POST alone, for a caller that has checked the address by its own rule.
+pub fn complete_chat(config: &CaptureConfig, system: &str, prompt: &str, timeout_ms: Option<u64>, retry_delay_ms: Option<u64>) -> Result<(String, String), CaptureModelError> {
+    let base = config.base_url.trim_end_matches('/').to_string();
     let timeout_ms = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).clamp(1, CAPTURE_TIMEOUT_MAX_MS);
     let retry_delay = Duration::from_millis(retry_delay_ms.unwrap_or(DEFAULT_RETRY_DELAY_MS));
     let model = if config.model.is_empty() { "default".to_string() } else { config.model.clone() };

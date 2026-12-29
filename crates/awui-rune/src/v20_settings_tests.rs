@@ -133,7 +133,7 @@ fn tool_card_thresholds_and_timeout_are_checked_before_save() {
     assert_eq!(rt.state.settings.issue().as_deref(), Some("Both tool-card thresholds are numbers between 0.05 and 1."));
     rt.state.settings.fields.min_choice = rune::TextEdit::new("0.7");
     settings_ui::sync(&mut rt.state);
-    assert_eq!(rt.state.settings.issue().as_deref(), Some("The tool-card timeout is 100–5000 ms, or empty for the backend's own default."));
+    assert_eq!(rt.state.settings.issue().as_deref(), Some("The tool-card timeout is 100–5000 ms, or empty for the service's own default."));
     rt.click("save-button");
     assert!(!rt.state.settings.saving);
     rt.state.settings.fields.timeout = rune::TextEdit::new("");
@@ -219,4 +219,27 @@ fn acp_saved_advanced_edits_arguments_and_variables_without_a_retyped_blob() {
     click_at(&mut rt, "acp-0-advanced");
     settle(&mut rt);
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("acp-0-env-add") && e.key.as_deref() != Some("acp-0-args")), "Advanced folds its form away");
+}
+
+/// The source decides the rows, a source that is not set up cannot be turned on, and its menu picks another.
+#[test]
+fn the_tool_card_source_chooses_its_rows_and_what_it_still_needs() {
+    let mut rt = runtime(open("tools"));
+    assert!(visible_text(&rt, "Requests per hour") && !visible_text(&rt, "How sure it must be"));
+    click_at(&mut rt, "normalizer-backend-trigger");
+    rt.frame(0.0);
+    click_at(&mut rt, "normalizer-backend-option-openai-api");
+    rt.frame(0.0);
+    let values = |rt: &rune::Runtime<State>| rt.state.settings.draft.as_ref().unwrap().values.clone();
+    assert_eq!(values(&rt).normalizer_backend, awui_client::NormalizerBackend::OpenaiApi);
+    assert_eq!(awui_view::settings::normalizer_missing(&values(&rt)), Some("Set the API's address and model first."));
+    click_at(&mut rt, "switch-Read other results with a model");
+    assert!(!values(&rt).normalizer_enabled, "a source with no address stays off");
+    rt.state.settings.fields.api_url = rune::TextEdit::new("http://127.0.0.1:11434/v1");
+    rt.state.settings.fields.api_model = rune::TextEdit::new(" tiny ");
+    settings_ui::sync(&mut rt.state);
+    rt.frame(0.0);
+    click_at(&mut rt, "switch-Read other results with a model");
+    assert_eq!(rt.state.settings.issue(), None);
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().patch(), serde_json::json!({"normalizerEnabled": true, "normalizerBackend": "openai-api", "normalizerApiBaseUrl": "http://127.0.0.1:11434/v1", "normalizerApiModel": "tiny"}));
 }

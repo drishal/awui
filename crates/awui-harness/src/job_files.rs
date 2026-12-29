@@ -8,8 +8,39 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use crate::normalizer::reader::{ProgressRules, progress_by_rules};
 use awui_view::output_facts::{TestProgress, test_progress};
 use serde_json::{Value, json};
+
+/// How long a job may print lines no parser here knows before a model is asked how to read them (Settings → Tool cards), and how many.
+const LEARN_AFTER_MS: i64 = 15_000;
+const LEARN_LINES: usize = 3;
+
+/// One running job whose file is followed.
+#[derive(Clone)]
+pub struct Followed {
+    pub path: PathBuf,
+    /// The file as it was at the last look.
+    pub stamp: String,
+    pub since: i64,
+    /// Its lines are read already, or a model was asked about them.
+    pub asked: bool,
+    pub rules: Option<ProgressRules>,
+}
+
+impl Followed {
+    pub fn new(path: PathBuf, since: i64) -> Self { Self { path, stamp: String::new(), since, asked: false, rules: None } }
+
+    /// Lay a model's rules over a look no parser here made anything of, and say whether it is time to ask for some.
+    pub fn learned(&mut self, patch: &mut Value, now: i64) -> bool {
+        if patch.get("widget").is_some() { self.asked = true; return false; }
+        let Some(output) = patch["output"].as_str() else { return false };
+        let due = !self.asked && now - self.since >= LEARN_AFTER_MS && output.split('\n').count() >= LEARN_LINES;
+        if let Some(read) = self.rules.as_ref().and_then(|rules| progress_by_rules(rules, output)) { patch["widget"] = progress_widget(&read); }
+        self.asked |= due;
+        due
+    }
+}
 
 /// Read at each end of a long file: the head says the total, the tail where it is.
 const END_BYTES: u64 = 64 * 1024;
@@ -159,6 +190,23 @@ mod tests {
         assert!(read_job_file("b1", &file, &first.stamp).is_none(), "an unchanged file says nothing new");
         std::fs::write(&file, "Running 4 tests using 1 worker\n[1/4] a › one\n[2/4] a › two\n").unwrap();
         assert_eq!(read_job_file("b1", &file, &first.stamp).unwrap().patch["widget"]["blocks"][0]["text"], "1/4 tests");
+    }
+
+    #[test]
+    fn lines_no_parser_knows_are_asked_about_once_and_read_by_the_answer() {
+        let mut job = Followed::new(PathBuf::from("x"), 0);
+        let look = || json!({ "output": "Linked 1 of 9 files\nLinked 2 of 9 files\nLinked 3 of 9 files" });
+        assert!(!job.learned(&mut look(), 14_999), "too early");
+        assert!(!job.learned(&mut json!({ "output": "one line" }), 20_000), "too little");
+        assert!(job.learned(&mut look(), 15_000));
+        assert!(!job.learned(&mut look(), 16_000), "once");
+        job.rules = crate::normalizer::reader::read_rules(r#"{"unit":"files","rules":["Linked {done} of {total} files"]}"#, "Linked 1 of 9 files");
+        let mut patch = look();
+        job.learned(&mut patch, 17_000);
+        assert_eq!(patch["widget"]["blocks"][0]["text"], "3/9 files");
+        let mut known = Followed::new(PathBuf::from("x"), 0);
+        known.learned(&mut json!({ "output": "a\nb\nc", "widget": {} }), 1);
+        assert!(!known.learned(&mut look(), 90_000), "a job a parser reads is never asked about");
     }
 
     #[test]

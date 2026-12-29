@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readRules } from "../../src/server/normalizer/reader.js";
 import { JobFollower, jobFileOf, progressWidget, readJobFile } from "../../src/server/harness/job-files.js";
 import { jobsFromCall } from "../../src/server/harness/jobs.js";
 import type { BackgroundJob, ChatItem } from "../../src/shared/protocol.js";
@@ -56,6 +57,39 @@ describe("job files", () => {
     expect(jobsFromCall("shell", { command: ["awui-serve", "jobwatch", "cargo", "build"] }, null, said)?.[0]?.label).toBe("cargo build");
     expect(jobsFromCall("bash", { command: "cat notes.txt" }, null, said)).toBeNull();
     expect(jobsFromCall("bash", { command: "awui jobwatch --help" }, null, "awui jobwatch [--tmux NAME]")).toBeNull();
+  });
+
+  it("asks once how an unknown job counts, then reads its lines itself", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const log = join(folder("jobs"), "jw-0011aabb.log");
+      const linked = (n: number) => writeFileSync(log, Array.from({ length: n }, (_, i) => `Linked ${i + 1} of 9 files`).join("\n"));
+      linked(3);
+      writeFileSync(log.replace(/log$/, "pid"), String(process.pid));
+      let job: BackgroundJob = { id: "jw-0011aabb", kind: "shell", status: "running", label: "./link.sh" };
+      const learn = vi.fn(async (_id: string, output: string) => readRules('{"unit":"files","rules":["Linked {done} of {total} files"]}', output));
+      const follower = new JobFollower(() => job.status, (_id, patch) => (job = { ...job, ...patch }), learn);
+      follower.follow([{ kind: "tool", id: "t", jobs: [job], output: `jobwatch: jw-0011aabb ${log}\n` } as unknown as ChatItem]);
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(() => expect(job.output).toContain("Linked 3"));
+      expect(learn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(20_000);
+      linked(5);
+      for (let n = 0; n < 4; n += 1) await vi.advanceTimersByTimeAsync(1000).then(() => new Promise((resolve) => setImmediate(resolve)));
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(job.widget).toMatchObject({ blocks: [{ label: "Files", text: "5/9 files" }] });
+      });
+      linked(7);
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(job.widget).toMatchObject({ blocks: [{ text: "7/9 files" }] });
+      });
+      expect(learn).toHaveBeenCalledTimes(1);
+      follower.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("follows a jobwatch job until its exit file says how it went", async () => {

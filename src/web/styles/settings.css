@@ -743,7 +743,7 @@
   flex-wrap: wrap;
 }
 
-/* The tool-card normalizer: its Test's answer and counters, and the two numbers that are not text. */
+/* Tool cards: the Test's answer and counters, the reading agent's model beside its reset, and the numbers that are not text. */
 .normalizer-test {
   display: flex;
   align-items: center;
@@ -751,20 +751,27 @@
   flex-wrap: wrap;
 }
 
+.card-reader-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
 .settings-number,
 .form-control > .settings-number.input {
   width: 96px;
 }
 
-/* Use the form's usual single-line control width instead of shrinking to the chosen backend. */
-:is([data-settings-row="normalizer-backend"], [data-settings-row="voice-provider"]) > .form-control > .select-wrap,
-:is([data-settings-row="normalizer-backend"], [data-settings-row="voice-provider"]) > .form-control > .select-wrap > .select-trigger {
+/* Use the form's usual single-line control width instead of shrinking to the chosen value. */
+:is([data-settings-row="normalizer-backend"], [data-settings-row="normalizer-agent"], [data-settings-row="voice-provider"]) > .form-control > .select-wrap,
+:is([data-settings-row="normalizer-backend"], [data-settings-row="normalizer-agent"], [data-settings-row="voice-provider"]) > .form-control > .select-wrap > .select-trigger {
   width: 240px;
 }
 
 @media (max-width: 640px) {
-  :is([data-settings-row="normalizer-backend"], [data-settings-row="voice-provider"]) > .form-control > .select-wrap,
-  :is([data-settings-row="normalizer-backend"], [data-settings-row="voice-provider"]) > .form-control > .select-wrap > .select-trigger {
+  :is([data-settings-row="normalizer-backend"], [data-settings-row="normalizer-agent"], [data-settings-row="voice-provider"]) > .form-control > .select-wrap,
+  :is([data-settings-row="normalizer-backend"], [data-settings-row="normalizer-agent"], [data-settings-row="voice-provider"]) > .form-control > .select-wrap > .select-trigger {
     width: 100%;
   }
 }

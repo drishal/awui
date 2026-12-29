@@ -10,6 +10,7 @@ import { ChatError } from "./chats/chat.js";
 import { acpAgents, agentProfiles, ConfigError, fallbacksOf, harnessPrefs, type HarnessPrefs, DEFAULT_PORT, expandHome, loadConfig, normalizeAuthority, USERNAME_PATTERN, voiceConfigOf, type AcpAgentConfig } from "./config.js";
 import { binEnvOf, checkUserConfig, CONFIG_FILE, configEnv, harnessInstances, modelPrefsOf, LAUNCH_HARNESS_IDS, launchSettings, UserConfigError, type LaunchHarnessId, type UserConfig } from "./user-config.js";
 import { normalizerConfigOf, type NormalizerConfig } from "./normalizer/config.js";
+import { unusableReason } from "./normalizer/service.js";
 import { captureConfigOf } from "./book/model.js";
 
 /** The settings the running server started with, as config.yml would state them. */
@@ -167,6 +168,13 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
         normalizerJevBaseUrl: n.jevBaseUrl,
         normalizerJevModel: n.jevModel,
         normalizerCloudflareAccountId: n.cloudflareAccountId,
+        normalizerDecisionModel: n.decisionModel,
+        normalizerAgentHarness: n.agentHarness,
+        normalizerAgentModel: n.agentModel,
+        normalizerApiBaseUrl: n.apiBaseUrl,
+        normalizerApiModel: n.apiModel,
+        normalizerLiveProgress: n.liveProgress,
+        normalizerRequestsPerHour: n.requestsPerHour,
         normalizerMinChoiceProbability: n.minChoice,
         normalizerMinNoul: n.minNoul,
         normalizerCache: n.cache,
@@ -175,6 +183,7 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
         hasJevKey: n.keys.jev !== null,
         hasCommandCodeKey: n.keys.commandCode !== null,
         hasCloudflareToken: n.keys.cloudflare !== null,
+        hasNormalizerApiKey: n.keys.api !== null,
       };
     })(),
     // The memory book: off by default; the path follows pi-book's order when dir is blank.
@@ -210,16 +219,14 @@ function environmentOf(ctx: SettingsContext): NodeJS.ProcessEnv {
 }
 
 /**
- * The selected backend's own rejection, when a save would leave the feature on and unusable: the
- * local Clef-flash backend has nowhere to go until its endpoint is set. A remote backend without a
- * key is allowed — the key may come from the environment — and the service simply stays inert.
+ * The selected source's own rejection, when a save would leave the feature on and unusable: an agent, an API
+ * or your own server has nowhere to go until it is named. A decision service without a key is allowed — the
+ * key may come from the environment — and the service simply stays inert.
  */
 function normalizerRefusal(c: UserConfig): string | null {
-  const n = c.normalizer;
-  if (n?.enabled !== true) return null;
-  if ((n.backend ?? "local-clef-flash") !== "local-clef-flash") return null;
-  if (n.endpoint?.trim()) return null;
-  return "The local Clef-flash backend needs an endpoint before the tool-card normalizer can be turned on: set where your own server answers, or pick a remote backend (which sends tool output off this machine).";
+  const n = normalizerConfigOf(c.normalizer, {});
+  if (!n.enabled || !["agent", "openai-api", "local-clef-flash"].includes(n.backend)) return null;
+  return unusableReason(n);
 }
 
 /** config.yml's `normalizer:` block with its keys resolved: server-side only, never sent to a browser. */
@@ -491,6 +498,7 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
     ["normalizerJevApiKey", "jev_api_key"],
     ["normalizerCommandCodeApiKey", "command_code_api_key"],
     ["normalizerCloudflareApiToken", "cloudflare_api_token"],
+    ["normalizerApiKey", "api_key"],
   ];
   const written: Array<[keyof SettingsPatch, string]> = [
     ["normalizerEnabled", "enabled"],
@@ -499,12 +507,22 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
     ["normalizerJevBaseUrl", "jev_base_url"],
     ["normalizerJevModel", "jev_model"],
     ["normalizerCloudflareAccountId", "cloudflare_account_id"],
+    ["normalizerDecisionModel", "decision_model"],
+    ["normalizerAgentHarness", "agent_harness"],
+    ["normalizerAgentModel", "agent_model"],
+    ["normalizerApiBaseUrl", "api_base_url"],
+    ["normalizerApiModel", "api_model"],
+    ["normalizerLiveProgress", "live_progress"],
+    ["normalizerRequestsPerHour", "requests_per_hour"],
     ["normalizerMinChoiceProbability", "min_choice_probability"],
     ["normalizerMinNoul", "min_noul"],
     ["normalizerCache", "cache"],
     ["normalizerTimeoutMs", "timeout_ms"],
     ["normalizerAllowFreeText", "allow_free_text"],
   ];
+  // A key belongs to the address it was typed for: a new address without a new key never gets the old one.
+  const apiAddress = String(doc.getIn(["normalizer", "api_base_url"]) ?? "").trim();
+  if (patch.normalizerApiBaseUrl !== undefined && patch.normalizerApiBaseUrl.trim() !== apiAddress) set(["normalizer", "api_key"], null);
   for (const [field, key] of written) {
     const value = patch[field];
     if (value !== undefined) set(["normalizer", key], value);

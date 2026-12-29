@@ -246,6 +246,7 @@ mod pair_phone_ui;
 mod snooze_ui;
 mod settings_ui;
 mod fallback_settings_ui;
+mod tool_cards_ui;
 #[cfg(test)]
 mod fallback_settings_tests;
 mod agents_ui;
@@ -8468,6 +8469,31 @@ fn main() {
                     error: None,
                     status: Some(awui_api::NormalizerStatus { backend: "local-clef-flash".into(), last_error: None, cache_hits: 4, cache_misses: 9, decisions: 7, spent_input_tokens: 2502 }),
                 }));
+            }),
+            ("settings-tools-agent", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = settings_ui::section_at("tools");
+                s.settings.draft = Some(settings_ui::sample_draft());
+                if let Some(d) = s.settings.draft.as_mut() {
+                    d.values.normalizer_backend = awui_api::NormalizerBackend::Agent;
+                    d.values.normalizer_agent_harness = "claude".into();
+                    d.values.normalizer_enabled = true;
+                }
+                s.settings.reseed();
+            }),
+            ("settings-tools-api", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = settings_ui::section_at("tools");
+                s.settings.draft = Some(settings_ui::sample_draft());
+                if let Some(d) = s.settings.draft.as_mut() {
+                    d.values.normalizer_backend = awui_api::NormalizerBackend::OpenaiApi;
+                    d.values.normalizer_api_base_url = "http://127.0.0.1:11434/v1".into();
+                    d.values.normalizer_api_model = "minicpm".into();
+                    d.values.normalizer_enabled = true;
+                }
+                s.settings.reseed();
             }),
             ("settings-tools-jev", |s| {
                 s.load_fixture("showcase");
