@@ -141,6 +141,9 @@ impl SettingsDraft {
     }
 
     /// A readable projection after a local edit. No save is claimed by this method.
+    /// The values as last saved, without this draft's edits.
+    pub fn saved_values(&self) -> &SettingsValues { &self.baseline.values }
+
     pub fn view(&self) -> SettingsView {
         let mut server = self.baseline.clone();
         server.values = self.values.clone();

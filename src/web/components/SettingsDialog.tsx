@@ -467,8 +467,8 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
 const NORMALIZER_SOURCES: Array<{ value: NormalizerBackend; label: string; hint: string }> = [
   { value: "chat", label: "This chat's model", hint: "nothing to set up" },
   { value: "agent", label: "Another agent", hint: "one model for every chat" },
-  { value: "openai-api", label: "OpenAI-compatible API", hint: "your address and key" },
-  { value: "local-clef-flash", label: "Your own decision server", hint: "System One protocol" },
+  { value: "openai-api", label: "OpenAI-compatible API", hint: "local or hosted" },
+  { value: "local-clef-flash", label: "Your own decision server", hint: "decision service" },
   { value: "command-code-jev", label: "Command Code", hint: "decision service" },
   { value: "jev", label: "Jev", hint: "decision service" },
   { value: "workers-ai-clef-flash", label: "Cloudflare Workers AI", hint: "decision service" },
@@ -478,8 +478,8 @@ const NORMALIZER_SOURCES: Array<{ value: NormalizerBackend; label: string; hint:
 const NORMALIZER_EGRESS: Record<NormalizerBackend, string> = {
   chat: "Asks the model the chat is using, in a short hidden read-only chat. The output goes only to the provider that chat already uses.",
   agent: "Asks one agent and model you pick, for every chat: a small, cheap model is enough. The output goes to that agent's provider.",
-  "openai-api": "Asks any server with a /chat/completions endpoint: a hosted provider, LiteLLM, Ollama, LM Studio, vLLM. The output goes there.",
-  "local-clef-flash": "Asks a decision model behind your own System One endpoint. The output goes to that address only.",
+  "openai-api": "Asks any server with a /chat/completions endpoint: your own llama.cpp, Ollama, LM Studio or vLLM, or a hosted provider. The output goes there.",
+  "local-clef-flash": "Asks the decision server at your own address. The output goes to that address only.",
   "command-code-jev": "Asks Jev through Command Code's Provider API, which passes the output to TypeSafe and has no zero-data-retention option for it.",
   jev: "Asks Jev at TypeSafe, or at the proxy you set.",
   "workers-ai-clef-flash": "Asks a decision model hosted on Cloudflare Workers AI.",
@@ -1013,6 +1013,8 @@ export function SettingsDialog({
 
   // The chosen source decides which rows are worth showing; a search shows them all, so a match is never hidden.
   const normalizerBackend = draft?.normalizerBackend ?? "chat";
+  // Your own decision server is listed only once it is set up (config.yml): a chat model needs no such service.
+  const decisionServer = normalizerBackend === "local-clef-flash" || !!server?.values.normalizerEndpoint;
   const sourceIs = (...sources: NormalizerBackend[]) => matches !== null || sources.includes(normalizerBackend);
 
   // Typing a search that no section's open rows match opens the first section that does: the
@@ -1460,7 +1462,7 @@ export function SettingsDialog({
                   />
                 </FormRow>
                 <FormRow row="normalizer-backend" label="Source" desc={NORMALIZER_EGRESS[draft.normalizerBackend]}>
-                  <Select label="Tool card source" value={draft.normalizerBackend} options={NORMALIZER_SOURCES} disabled={!editable} onChange={(value) => update({ normalizerBackend: value as NormalizerBackend })} />
+                  <Select label="Tool card source" value={draft.normalizerBackend} options={NORMALIZER_SOURCES.filter((source) => source.value !== "local-clef-flash" || decisionServer)} disabled={!editable} onChange={(value) => update({ normalizerBackend: value as NormalizerBackend })} />
                 </FormRow>
                 {sourceIs("agent") ? (
                   <FormRow row="normalizer-agent" label="Agent and model" desc="Agents that can open a chat which changes nothing. Without a model, the agent's own default answers.">
@@ -1469,16 +1471,16 @@ export function SettingsDialog({
                 ) : null}
                 {sourceIs("openai-api") ? (
                   <>
-                    <FormRow row="normalizer-api" label="Address and model" desc="The address before /chat/completions, and the model's id as that server names it. Plain http only works for this machine and your own network.">
-                      <input className="input" aria-label="API address" placeholder="https://api.openai.com/v1" value={draft.normalizerApiBaseUrl} disabled={!editable} onChange={(e) => update({ normalizerApiBaseUrl: e.target.value })} />
+                    <FormRow row="normalizer-api" label="Address and model" desc={"With llama.cpp, run “llama serve -hf <model>” and enter http://127.0.0.1:9931/v1. Elsewhere, it is the address before /chat/completions. Plain http only works on your own network."}>
+                      <input className="input" aria-label="API address" placeholder="http://127.0.0.1:9931/v1" value={draft.normalizerApiBaseUrl} disabled={!editable} onChange={(e) => update({ normalizerApiBaseUrl: e.target.value })} />
                       <input className="input" aria-label="API model" placeholder="model id" value={draft.normalizerApiModel} disabled={!editable} onChange={(e) => update({ normalizerApiModel: e.target.value })} />
                     </FormRow>
                     <SecretRow row="normalizer-api-key" label="API key" set={server?.values.hasNormalizerApiKey === true} note="Leave it empty for a local server that asks for none. A new address needs its key again." value={draft.normalizerApiKey} disabled={!editable} onChange={(normalizerApiKey) => update({ normalizerApiKey })} />
                   </>
                 ) : null}
-                {sourceIs("local-clef-flash") ? (
-                  <FormRow row="normalizer-endpoint" label="Server address" desc="The full address of its System One endpoint, for example http://127.0.0.1:8000/v1/systemone.">
-                    <input className="input" aria-label="Decision server address" placeholder="http://127.0.0.1:8000/v1/systemone" value={draft.normalizerEndpoint} disabled={!editable} onChange={(e) => update({ normalizerEndpoint: e.target.value })} />
+                {decisionServer && sourceIs("local-clef-flash") ? (
+                  <FormRow row="normalizer-endpoint" label="Server address" desc="The full address it answers at, path included.">
+                    <input className="input" aria-label="Decision server address" placeholder="full address" value={draft.normalizerEndpoint} disabled={!editable} onChange={(e) => update({ normalizerEndpoint: e.target.value })} />
                   </FormRow>
                 ) : null}
                 {sourceIs("workers-ai-clef-flash") ? (
@@ -1496,7 +1498,7 @@ export function SettingsDialog({
                 ) : null}
                 {sourceIs("jev") ? (
                   <>
-                    <FormRow row="normalizer-jev-url" label="Address and model" desc="TypeSafe's own service, or any proxy that speaks System One. Pin a version such as jev-1.14.0 to hold it.">
+                    <FormRow row="normalizer-jev-url" label="Address and model" desc="TypeSafe's own service, or a proxy for it. Pin a version such as jev-1.14.0 to hold it.">
                       <input className="input" aria-label="Jev endpoint" placeholder="https://api.typesafe.ai/v1/systemone" value={draft.normalizerJevBaseUrl} disabled={!editable} onChange={(e) => update({ normalizerJevBaseUrl: e.target.value })} />
                       <input className="input" aria-label="Jev model" placeholder="jev-latest" value={draft.normalizerJevModel} disabled={!editable} onChange={(e) => update({ normalizerJevModel: e.target.value })} />
                     </FormRow>

@@ -173,10 +173,12 @@ A routine can also say when to stop: **Stop after** a date (no run starts whose 
 - **Results read by a model (off by default).** awui reads the results of common tests, builds, linters and git by itself. For any other command whose output looks like a result, Settings → **Tool cards** can ask a model to read it and write the outcome on the row: "41 passed", "2 errors", the failing test. The row is drawn first and the words follow; they are always a piece of one printed line, so a model can neither make a number up nor give one a false name. The **Source** is one of:
   - **This chat's model** (the default, nothing to set up): the harness and model the chat is using, asked in a short hidden chat that can change nothing and never shows in your lists. It needs a harness that can open a chat read-only.
   - **Another agent:** one agent and model for every chat; a small, cheap one is enough.
-  - **OpenAI-compatible API:** any `/chat/completions` server, a hosted provider or your own Ollama, LM Studio, vLLM or LiteLLM.
+  - **OpenAI-compatible API:** any `/chat/completions` server, your own (llama.cpp, Ollama, LM Studio, vLLM, LiteLLM) or a hosted provider.
+    With [llama.cpp](https://github.com/ggml-org/llama.cpp), run `llama serve -hf <model>` and enter `http://127.0.0.1:9931/v1` (older
+    versions use port 8080). The model's id is the one `http://127.0.0.1:9931/v1/models` lists.
     A local model of about two billion parameters is enough for most results: awui asks for no thinking and a fixed JSON shape, and asks
     again without them where a server refuses. Live progress needs a larger model.
-  - **A decision service:** your own System One server, Command Code, Jev, or Cloudflare Workers AI. These only decide whether a row is a test run and which test failed, with a probability you set the bar for.
+  - **A decision service:** Command Code, Jev, or Cloudflare Workers AI. These only decide whether a row is a test run and which test failed, with a probability you set the bar for.
 
   A chat model costs one request per unknown result, within **Requests per hour** (30 for all chats together); nothing is asked about output a built-in reader knows. **Progress for unknown jobs** (off) asks once how a background job's lines count, then draws its bar without asking again. Before anything is sent the output is cut to 4 KB and secrets are stripped (private keys, provider tokens, `Authorization` lines, URL passwords, `*_TOKEN`/`*_KEY`/`*_SECRET` values), your home folder and the project path become `~` and `.`, and a call's arguments are never sent. A slow or failing model only leaves the row alone. **Test** sends one made-up example through the saved settings and shows what came back.
 - **Auxiliary files load on first use** for heavy Settings, Usage, Timeline, Board, and project windows. This keeps initial chat/code payload lighter without changing callable routes, renderer isolation, or streaming ownership.

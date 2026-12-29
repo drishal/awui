@@ -15,15 +15,20 @@ pub const NOTE: &str = "awui reads the results of common tests, builds, linters 
 const SOURCES: [(Source, &str, &str, &str); 7] = [
     (Source::Chat, "This chat's model", "nothing to set up", "Asks the model the chat is using, in a short hidden read-only chat. The output goes only to the provider that chat already uses."),
     (Source::Agent, "Another agent", "one model for every chat", "Asks one agent and model you pick, for every chat: a small, cheap model is enough. The output goes to that agent's provider."),
-    (Source::OpenaiApi, "OpenAI-compatible API", "your address and key", "Asks any server with a /chat/completions endpoint: a hosted provider, LiteLLM, Ollama, LM Studio, vLLM. The output goes there."),
-    (Source::LocalClefFlash, "Your own decision server", "System One protocol", "Asks a decision model behind your own System One endpoint. The output goes to that address only."),
+    (Source::OpenaiApi, "OpenAI-compatible API", "local or hosted", "Asks any server with a /chat/completions endpoint: your own llama.cpp, Ollama, LM Studio or vLLM, or a hosted provider. The output goes there."),
+    (Source::LocalClefFlash, "Your own decision server", "decision service", "Asks the decision server at your own address. The output goes to that address only."),
     (Source::CommandCodeJev, "Command Code", "decision service", "Asks Jev through Command Code's Provider API, which passes the output to TypeSafe and has no zero-data-retention option for it."),
     (Source::Jev, "Jev", "decision service", "Asks Jev at TypeSafe, or at the proxy you set."),
     (Source::WorkersAiClefFlash, "Cloudflare Workers AI", "decision service", "Asks a decision model hosted on Cloudflare Workers AI."),
 ];
 
+/// Your own decision server is listed only once it is set up (config.yml): a chat model needs no such service.
+fn has_decision_server(s: &State) -> bool {
+    s.settings.draft.as_ref().is_some_and(|d| d.values.normalizer_backend == Source::LocalClefFlash || !d.saved_values().normalizer_endpoint.is_empty())
+}
+
 fn source_menu(s: &State, current: &Source, editable: bool) -> Select {
-    let options = SOURCES.iter().map(|(source, name, hint, _)| SelectOption::new(source.as_str(), *name).detail(*hint)).collect();
+    let options = SOURCES.iter().filter(|(source, ..)| *source != Source::LocalClefFlash || has_decision_server(s)).map(|(source, name, hint, _)| SelectOption::new(source.as_str(), *name).detail(*hint)).collect();
     let name = SOURCES.iter().find(|(source, ..)| source == current).map_or(current.as_str(), |(_, name, ..)| name);
     select_menu(s, "normalizer-backend", options, name, "Tool card source".into(), editable, |s: &mut State, value: &str, _: &mut Tx| {
         if let Some((source, ..)) = SOURCES.iter().find(|(source, ..)| source.as_str() == value) { edit(s, |d| d.values.normalizer_backend = source.clone()); }
@@ -99,13 +104,13 @@ pub fn settings_rows(s: &State) -> Vec<SettingRow> {
             two(agent_menu(s, &v.normalizer_agent_harness, editable).build(&s.kit, &mut Vec::new()), model_menu(s, &v.normalizer_agent_harness, &v.normalizer_agent_model, editable).build(&s.kit, &mut Vec::new())), false));
     }
     if is(&[Source::OpenaiApi]) {
-        rows.push(setting_row(t, "normalizer-api".into(), "Address and model", "The address before /chat/completions, and the model's id as that server names it. Plain http only works for this machine and your own network.",
-            two(field("api-url", &f.api_url, "API address", "https://api.openai.com/v1", 280.0, |s| &mut s.settings.fields.api_url), field("api-model", &f.api_model, "API model", "model id", 280.0, |s| &mut s.settings.fields.api_model)), false));
+        rows.push(setting_row(t, "normalizer-api".into(), "Address and model", "With llama.cpp, run “llama serve -hf <model>” and enter http://127.0.0.1:9931/v1. Elsewhere, it is the address before /chat/completions. Plain http only works on your own network.",
+            two(field("api-url", &f.api_url, "API address", "http://127.0.0.1:9931/v1", 280.0, |s| &mut s.settings.fields.api_url), field("api-model", &f.api_model, "API model", "model id", 280.0, |s| &mut s.settings.fields.api_model)), false));
         rows.push(secret("normalizer-api-key", "API key", &f.api_key, v.has_normalizer_api_key, "Leave it empty for a local server that asks for none. A new address needs its key again.", |s| &mut s.settings.fields.api_key));
     }
-    if is(&[Source::LocalClefFlash]) {
-        rows.push(setting_row(t, "normalizer-endpoint".into(), "Server address", "The full address of its System One endpoint, for example http://127.0.0.1:8000/v1/systemone.",
-            field("endpoint", &f.endpoint, "Decision server address", "http://127.0.0.1:8000/v1/systemone", 280.0, |s| &mut s.settings.fields.endpoint), false));
+    if has_decision_server(s) && is(&[Source::LocalClefFlash]) {
+        rows.push(setting_row(t, "normalizer-endpoint".into(), "Server address", "The full address it answers at, path included.",
+            field("endpoint", &f.endpoint, "Decision server address", "full address", 280.0, |s| &mut s.settings.fields.endpoint), false));
     }
     if is(&[Source::WorkersAiClefFlash]) {
         rows.push(setting_row(t, "normalizer-cloudflare-account".into(), "Account", "The account id Cloudflare's dashboard shows.",
@@ -117,7 +122,7 @@ pub fn settings_rows(s: &State) -> Vec<SettingRow> {
             field("decision-model", &f.decision_model, "Decision model", "clef-flash", 280.0, |s| &mut s.settings.fields.decision_model), false));
     }
     if is(&[Source::Jev]) {
-        rows.push(setting_row(t, "normalizer-jev-url".into(), "Address and model", "TypeSafe's own service, or any proxy that speaks System One. Pin a version such as jev-1.14.0 to hold it.",
+        rows.push(setting_row(t, "normalizer-jev-url".into(), "Address and model", "TypeSafe's own service, or a proxy for it. Pin a version such as jev-1.14.0 to hold it.",
             two(field("jev-url", &f.jev_url, "Jev endpoint", "https://api.typesafe.ai/v1/systemone", 280.0, |s| &mut s.settings.fields.jev_url), field("jev-model", &f.jev_model, "Jev model", "jev-latest", 280.0, |s| &mut s.settings.fields.jev_model)), false));
         rows.push(secret("normalizer-jev-key", "Jev API key", &f.jev_key, v.has_jev_key, "TYPESAFE_API_KEY in the server's environment wins over this one.", |s| &mut s.settings.fields.jev_key));
     }

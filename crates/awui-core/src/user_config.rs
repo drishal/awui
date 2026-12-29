@@ -253,7 +253,7 @@ pub fn normalizer_unnamed(backend: &str, endpoint: &str, agent: &str, api: (&str
         "agent" if agent.is_empty() => Some("No agent is chosen yet: pick one in Settings → Tool cards.".into()),
         "openai-api" if api.0.is_empty() || api.1.is_empty() => Some("The API needs an address and a model: set both in Settings → Tool cards.".into()),
         "openai-api" => crate::book::capture::api_address_problem(api.0),
-        "local-clef-flash" if endpoint.is_empty() => Some("Your decision server has no address yet: set where it answers (for example http://127.0.0.1:8000/v1/systemone).".into()),
+        "local-clef-flash" if endpoint.is_empty() => Some("Your decision server has no address yet: set where it answers.".into()),
         _ => None,
     }
 }

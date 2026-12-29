@@ -926,6 +926,9 @@ test.describe("shared look in config.yml", () => {
     const menu = settings.getByRole("listbox", { name: "Tool card source" });
     await expect(menu).toBeFocused();
     await expect(menu.getByRole("option", { name: "This chat's model", exact: true })).toHaveAttribute("aria-selected", "true");
+    // Your own decision server is listed only once config.yml sets one up.
+    await expect(menu.getByRole("option", { name: /OpenAI-compatible API/ })).toBeVisible();
+    await expect(menu.getByRole("option", { name: /Your own decision server/ })).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
     await expect(picker).toContainText("This chat's model");

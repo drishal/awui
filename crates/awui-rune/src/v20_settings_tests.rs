@@ -228,6 +228,7 @@ fn the_tool_card_source_chooses_its_rows_and_what_it_still_needs() {
     assert!(visible_text(&rt, "Requests per hour") && !visible_text(&rt, "How sure it must be"));
     click_at(&mut rt, "normalizer-backend-trigger");
     rt.frame(0.0);
+    assert!(!visible_text(&rt, "Your own decision server"), "listed only once it is set up");
     click_at(&mut rt, "normalizer-backend-option-openai-api");
     rt.frame(0.0);
     let values = |rt: &rune::Runtime<State>| rt.state.settings.draft.as_ref().unwrap().values.clone();

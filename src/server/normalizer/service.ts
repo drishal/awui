@@ -231,7 +231,7 @@ export function unusableReason(config: NormalizerConfig): string | null {
       if (!config.apiBaseUrl || !config.apiModel) return "The API needs an address and a model: set both in Settings → Tool cards.";
       return apiAddressProblem(config.apiBaseUrl);
     case "local-clef-flash":
-      return "Your decision server has no address yet: set where it answers (for example http://127.0.0.1:8000/v1/systemone).";
+      return "Your decision server has no address yet: set where it answers.";
     case "command-code-jev":
       return "Command Code has no key: set it in Settings → Tool cards, or set CMD_API_KEY for the server.";
     case "jev":
