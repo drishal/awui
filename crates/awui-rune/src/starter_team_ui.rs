@@ -185,7 +185,6 @@ pub fn create(s: &mut State) {
                     "name": bot.name, "harnessId": bot.harness_id, "model": bot.model,
                     "permissionMode": bot.permission_mode, "role": bot.role, "instructions": bot.instructions,
                 });
-                if bot.dispatcher == Some(true) { body["dispatcher"] = serde_json::json!(true); }
                 let saved = client.create_bot(body).map_err(|e| e.to_string())?;
                 made.push(saved["id"].as_str().unwrap_or_default().to_string());
             }

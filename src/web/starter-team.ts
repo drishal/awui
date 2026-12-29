@@ -93,8 +93,6 @@ export interface StarterBot {
   permissionMode: string | null;
   role: string;
   instructions: string;
-  /** The chief of staff dispatches: its threads can delegate to bots on any harness. */
-  dispatcher?: boolean;
 }
 
 export interface StarterPlan {
@@ -114,7 +112,6 @@ export function starterPlan({ chiefModel, seats }: { chiefModel: string | null; 
       permissionMode: null,
       role: "lead",
       instructions: CHIEF_INSTRUCTIONS,
-      dispatcher: true,
     },
   ];
   for (const seat of seats) {

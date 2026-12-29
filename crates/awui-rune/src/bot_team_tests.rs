@@ -353,7 +353,7 @@ fn starter_team_creates_the_chief_specialists_then_the_room() {
     assert_eq!(bots[0]["name"], "Chief of staff");
     assert_eq!(bots[0]["harnessId"], "awui");
     assert_eq!(bots[0]["role"], "lead");
-    assert_eq!(bots[0]["dispatcher"], true);
+    assert!(bots[0].get("dispatcher").is_none(), "the retired switch is not sent");
     assert_eq!(bots[1]["name"], "Implementer");
     assert_eq!(bots[1]["harnessId"], "pi");
     assert_eq!(bots[2]["name"], "Reviewer");

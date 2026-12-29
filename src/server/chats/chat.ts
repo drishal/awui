@@ -1145,7 +1145,7 @@ export class Chat implements CheckpointHost {
    * never serialized, and deliberately not `owner`: a room-owned chat is a different thing, with
    * its own envelope.
    */
-  bot?: { id: string; contract?: string; /** A dispatcher bot's threads get the orchestration tools, even on a read-only harness. */ dispatcher?: boolean };
+  bot?: { id: string; contract?: string; };
   /**
    * This chat's side chats as the snapshot carries them, stamped by the manager when the store
    * is wired. Absent on a chat nobody asked a side question of, which is most of them.

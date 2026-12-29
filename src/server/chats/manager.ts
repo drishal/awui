@@ -46,8 +46,6 @@ export interface BotAttachment {
    * or shared-profile target names no bot to have any.
    */
   contract?: string;
-  /** A dispatcher bot's threads get the orchestration tools, even on a read-only harness. */
-  dispatcher?: boolean;
 }
 
 function key(harnessId: string, nativeId: string): string {
@@ -318,11 +316,10 @@ export class ChatManager {
    * The env a chat's child needs for its tools, and the token that stamps each family:
    * one random token per chat per family, so a call can be matched back to the chat that
    * spawned the caller. A family is left out when its origin is not wired, when the
-   * adapter cannot host the tool, or (orchestration) when the harness is a read-only
-   * surface that must never be armed with it — unless the chat is a dispatcher bot's
-   * thread, which delegates to bots on any harness but still cannot write or execute.
+   * adapter cannot host the tool. A read-only harness (Awui) is armed too: its caller kind
+   * narrows it to the delegation allowlist, and it still cannot write or execute.
    */
-  private toolsFor(adapter: HarnessAdapter, opts?: { dispatcher?: boolean }): { render?: ChatTools; orchestration?: ChatTools } {
+  private toolsFor(adapter: HarnessAdapter): { render?: ChatTools; orchestration?: ChatTools } {
     const tools: { render?: ChatTools; orchestration?: ChatTools } = {};
     if (this.render && adapter.capabilities.supportsHtmlRender) {
       const token = this.reserveRender(randomBytes(16).toString("hex"));
@@ -330,7 +327,7 @@ export class ChatManager {
     }
     // Off in config.yml means no tools at all for the next child, not tools that can only say no.
     const surface = this.orchestration;
-    if (surface && (surface.enabled?.() ?? true) && (!adapter.capabilities.readOnlyHarness || opts?.dispatcher === true)) {
+    if (surface && (surface.enabled?.() ?? true)) {
       const token = randomBytes(16).toString("hex");
       const catalogue = surface.catalogueFile && writeToolCatalogue(surface.catalogueFile, { tools: toolsForCaller(false, "normal", this.memory?.enabled() ?? false, this.web?.listed(adapter.id) ?? false), instructions: ORCH_INSTRUCTIONS }) ? surface.catalogueFile : undefined;
       tools.orchestration = {
@@ -477,7 +474,7 @@ export class ChatManager {
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
     // A bare or side chat gets neither tool family. A Board room gets render only;
     // no orchestration or peer-owned token changes hands.
-    const tools = owner?.kind === "room" ? this.renderTools(adapter) : owner || spawn?.bare || spawn?.side ? undefined : this.toolsFor(adapter, { dispatcher: spawn?.bot?.dispatcher === true });
+    const tools = owner?.kind === "room" ? this.renderTools(adapter) : owner || spawn?.bare || spawn?.side ? undefined : this.toolsFor(adapter);
     // Read-only is a harness's own mode, so only an adapter that declares it is ever opened with it.
     const readOnly = (spawn?.readOnly === true || spawn?.side?.readOnly === true) && adapter.capabilities.supportsReadOnlyOpen;
     const suggest = !owner && !spawn?.delegated && !spawn?.bare && !spawn?.side && !spawn?.unattended && this.suggestions?.() === true;
@@ -557,10 +554,9 @@ export class ChatManager {
       // resume gets no tools either, so a reopen cannot quietly make a read-only side chat full-capability.
       const side = options?.side ?? this.sideForSession?.(adapter.id, nativeId);
       // The bot this session already belongs to, resolved before the tools: a resume/restart loses the
-      // live chat, but the tag, the per-send contract, and the dispatcher flag must survive so a dispatcher
-      // bot's thread is re-armed with the orchestration tools it was spawned with.
+      // live chat, but the tag and the per-send contract must survive.
       const bot = options?.bot ?? await this.botForSession?.(`${adapter.id}:${nativeId}`);
-      const tools = owner?.kind === "room" ? this.renderTools(adapter) : owner || options?.bare || side ? undefined : this.toolsFor(adapter, { dispatcher: bot?.dispatcher === true });
+      const tools = owner?.kind === "room" ? this.renderTools(adapter) : owner || options?.bare || side ? undefined : this.toolsFor(adapter);
       // A resume is a chat restart, so its orchestration token is minted afresh with a new lifetime.
       // A delegated child's session is still one (the orchestrator's record names it), so the child
       // respawns the way it was spawned.
@@ -648,7 +644,7 @@ export class ChatManager {
     const bot = chat.bot;
     const delegated = chat.lineage !== undefined || this.delegatedSession?.(adapter.id, nativeId) === true;
     const toolLess = Boolean(chat.owner || side) || (chat.hasToolEnvelope === false);
-    const tools = toolLess ? undefined : this.toolsFor(adapter, { dispatcher: bot?.dispatcher === true });
+    const tools = toolLess ? undefined : this.toolsFor(adapter);
     const readOnly = side?.readOnly === true && adapter.capabilities.supportsReadOnlyOpen;
     const req = {
       cwd: chat.workspace.path,

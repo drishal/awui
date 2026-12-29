@@ -578,7 +578,7 @@ export async function createApp(deps: AppDeps) {
     }
     try {
       const profile = await board().getBot(botId);
-      return { id: profile.id, contract: botChatContract(profile, await board().memoryText(profile.id).catch(() => "")), dispatcher: profile.dispatcher };
+      return { id: profile.id, contract: botChatContract(profile, await board().memoryText(profile.id).catch(() => "")) };
     } catch {
       return { id: botId, contract: botChatContract({ id: botId, name: "Deleted bot", harnessId: "", model: null, thinkingLevel: null, instructions: "", role: "", accent: null, permissionMode: null, dispatcher: false, preferredBotIds: [], maxCost: null, maxInvocations: null, revision: 0, createdAt: 0, updatedAt: 0 }) };
     }
@@ -3573,7 +3573,7 @@ export async function createApp(deps: AppDeps) {
     }
     const adapter = await availableAdapter(input.harnessId);
     const ws = await workspaces.get(input.workspaceId);
-    const chat = await manager.create(adapter, ws, undefined, bot ? { bot: { id: bot.id, contract: botChatContract(bot, await board().memoryText(bot.id).catch(() => "")), dispatcher: bot.dispatcher } } : undefined);
+    const chat = await manager.create(adapter, ws, undefined, bot ? { bot: { id: bot.id, contract: botChatContract(bot, await board().memoryText(bot.id).catch(() => "")) } } : undefined);
     // The start screen's own picks win; what the request did not pick comes from the profile.
     const config = {
       ...botStartConfig(bot, adapter),

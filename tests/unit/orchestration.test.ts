@@ -272,8 +272,8 @@ describe("orchestration surface", () => {
     }
   });
 
-  it("gives a read-only harness no orchestration token", async () => {
-    // The adapter-level rule the awui harness declares: a child of it would carry the write and exec tools it denies.
+  it("gives a read-only harness an orchestration token too", async () => {
+    // Every Awui chat may delegate; its caller kind narrows the token to the read-only allowlist, and it cannot host a child.
     const manager = new ChatManager();
     manager.render = { baseUrl: "http://127.0.0.1:1" };
     manager.orchestration = { baseUrl: "http://127.0.0.1:1" };
@@ -283,7 +283,7 @@ describe("orchestration surface", () => {
     const adapter = new FakeAdapter({ id: "read-only", capabilities: { readOnlyHarness: true } });
     try {
       const chat = await manager.create(adapter, workspace);
-      expect(chat.orchestration).toBeUndefined();
+      expect(chat.orchestration?.token).toMatch(/^[0-9a-f]{32}$/);
       expect(chat.render?.token).toMatch(/^[0-9a-f]{32}$/);
       expect(manager.chatForOrchToken("0".repeat(32))).toBeUndefined();
     } finally {

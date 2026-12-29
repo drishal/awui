@@ -140,8 +140,8 @@ export class AwuiAdapter extends PiAdapter {
 
   /**
    * render_html and eval_python load (rewind stays off); the denylist does the write/exec lockdown.
-   * A dispatcher bot's thread also loads the orchestration tools, but only when the manager minted
-   * it a token: the env carries the token exactly then, so ordinary Awui chats never see them.
+   * The orchestration tools load when the manager minted a token (every ordinary Awui chat, never a
+   * bare or side one); the server narrows them to the read-only caller's delegation allowlist.
    */
   protected override extensionArgs(toolEnv?: NodeJS.ProcessEnv): string[] {
     return [...renderHtmlExtensionArgs(), ...evalPythonExtensionArgs(), ...orchestrateExtensionArgs(toolEnv)];

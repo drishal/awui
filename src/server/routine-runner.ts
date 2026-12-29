@@ -221,7 +221,7 @@ export async function runRoutine(routine: Routine, workspace: WorkspaceInfo, ada
   const run = await runs.start(routine);
   // The initial attach claims a harness-assigned session; the callback below handles a late one.
   const memory = bot ? (await hooks.memoryText?.(bot.id).catch(() => "") ?? "") : "";
-  const chat = await manager.create(adapter, workspace, undefined, { unattended: true, ...(bot ? { bot: { id: bot.id, contract: botChatContract(bot, memory), dispatcher: bot.dispatcher } } : {}) });
+  const chat = await manager.create(adapter, workspace, undefined, { unattended: true, ...(bot ? { bot: { id: bot.id, contract: botChatContract(bot, memory) } } : {}) });
   // The routine drives this chat from open to settle: the reaper must not take it between open and send.
   const release = chat.reserveWork();
   try {

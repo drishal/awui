@@ -91,7 +91,6 @@ export function BotEditor({
   const [role, setRole] = useState(bot?.role ?? "");
   const [accent, setAccent] = useState(bot?.accent ?? "");
   const [permissionMode, setPermissionMode] = useState(bot?.permissionMode ?? "");
-  const [dispatcher, setDispatcher] = useState(bot?.dispatcher ?? false);
   // How a delegating chat uses this agent: read-only and in place unless the person says otherwise.
   const [route, setRoute] = useState(bot?.route ?? "");
   const [writes, setWrites] = useState(bot?.access === "write");
@@ -182,7 +181,6 @@ export function BotEditor({
         role: role.trim(),
         accent: accent === "" ? null : accent,
         permissionMode: permission === "" ? null : permission,
-        dispatcher,
         memoryEnabled,
         autoAcceptWorklog,
         tone,
@@ -299,11 +297,6 @@ export function BotEditor({
               <input className="input" type="text" value={permissionMode} aria-label="Permission mode" placeholder="Harness default" onChange={(e) => setPermissionMode(e.target.value)} />
             </FormRow>
           ) : null}
-          {harnessId === "awui" ? (
-            <FormRow label="Dispatcher" desc="A dispatcher bot's threads can delegate work to bots on any harness. Ordinary Awui threads only read.">
-              <Switch label="Dispatcher" checked={dispatcher} onChange={setDispatcher} />
-            </FormRow>
-          ) : null}
           {delegable.length > 0 ? (
             <FormRow label="Preferred delegates" desc="Bots this one asks first. list_profiles names them first, marked preferred (at most 8). A read-only bot is left out: it cannot host a delegated child.">
               <div role="group" aria-label="Preferred delegates">
@@ -370,8 +363,6 @@ export function BotEditor({
                     title={p.instructions}
                     onClick={() => {
                       setRole(p.label);
-                      // A lead on the Awui harness usually dispatches: suggest the flag on a new bot, never force it.
-                      if (p.label === "lead" && bot === null && harnessId === "awui") setDispatcher(true);
                       // Fill the instructions from the preset, but never over text the user wrote:
                       // an empty field, or one still holding another preset's words, may be replaced.
                       setInstructions((previous) => {

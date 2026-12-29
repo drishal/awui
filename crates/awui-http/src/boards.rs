@@ -99,6 +99,7 @@ pub struct BotRecord {
     pub accent: Option<String>,
     #[serde(rename = "permissionMode")]
     pub permission_mode: Option<String>,
+    /// Retired: never read, since every Awui thread may delegate. Kept so older stores and clients still parse.
     #[serde(default)]
     pub dispatcher: bool,
     #[serde(rename = "preferredBotIds", default)]
@@ -754,10 +755,8 @@ impl Board {
                 .get("permissionMode")
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
-            dispatcher: patch
-                .get("dispatcher")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+            // Retired: every Awui thread may delegate, so the flag is no longer taken from a request.
+            dispatcher: false,
             max_invocations: patch
                 .get("maxInvocations")
                 .and_then(|v| v.as_u64())
@@ -821,7 +820,6 @@ impl Board {
         if let Some(value) = patch.get("thinkingLevel") { bot.thinking_level = value.as_str().map(str::to_string); }
         if let Some(value) = patch.get("accent") { bot.accent = value.as_str().map(str::to_string); }
         if let Some(value) = patch.get("permissionMode") { bot.permission_mode = value.as_str().map(str::to_string); }
-        if let Some(value) = patch.get("dispatcher").and_then(Value::as_bool) { bot.dispatcher = value; }
         if let Some(value) = patch.get("preferredBotIds").and_then(Value::as_array) { bot.preferred_bot_ids = value.iter().filter_map(Value::as_str).map(str::to_string).collect(); }
         if let Some(value) = patch.get("maxCost") { bot.max_cost = value.as_f64(); }
         if let Some(value) = patch.get("maxInvocations") { bot.max_invocations = value.as_u64().map(|n| n as u32); }

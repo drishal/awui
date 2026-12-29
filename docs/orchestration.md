@@ -35,8 +35,8 @@ request must name that mode or a saved profile carrying it, since the target's o
 proves the restriction.
 A plan confirmation runs every task through the same worker check. Memory proposals always wait for a person here,
 never an auto-accepted work-log write. The catalogue is rechecked on each request and call, so a bridge that fetched
-at startup cannot keep stale writes after the person changes mode. An Awui dispatcher keeps its previous reviewed
-delegation tools; its children remain isolated and scoped for review as before.
+at startup cannot keep stale writes after the person changes mode. An Awui chat (a read-only harness) gets the reviewed
+delegation allowlist; its children remain isolated and scoped for review as before.
 `orchestration: enabled: false` (or the Settings dialog's **Agents delegate to other agents**
 switch) turns the whole surface off: the next chat is spawned with no token, so its agent never
 sees the tools, and every call and catalogue request answers `orch_off`. Chats already open keep
@@ -62,7 +62,7 @@ without `AWUI_ORCH_URL` or `AWUI_ORCH_TOKEN`; the MCP bridge serves an empty too
 variables. The one-time `awui setup mcp` entry is inert until Hermes can receive per-chat variables.
 A conformance test compares Pi/omp's real extension, the HTTP MCP endpoint used by Claude Code, Codex
 and DSH, and the stdio bridge used by Grok and OpenCode (and a non-HTTP DSH build) with the caller's
-group-derived catalogue, for both an ordinary caller and a read-only dispatcher. Hermes is the explicit
+group-derived catalogue, for both an ordinary caller and a read-only (Awui) caller. Hermes is the explicit
 empty-tool case in that same test.
 Every route says whose tools these are. Each description in the catalogue opens with `awui: `, the MCP
 servers answer `initialize` with a title and `instructions` (awui is the web UI running the chat), and the
@@ -273,7 +273,7 @@ to re-run the failed runs behind a PR's checks. Both are outward-facing actions 
 person's repositories, so each raises an approval card on the calling chat (the same
 card, stream, and answer route as `request_decision`) before anything moves, and the
 call parks until the person answers it. `orchestration.prTools: auto` skips the card —
-default `ask`. A read-only dispatcher's token carries neither write. There is no merge
+default `ask`. A read-only (Awui) caller's token carries neither write. There is no merge
 tool; merging stays the person's own action.
 
 `pr_watch` and `pr_unwatch` arm and disarm the chat's own PR activity watch: the
@@ -282,7 +282,7 @@ panel writes, with the same dedupe and quiet baseline. Reports land on the chat 
 armed the watch, matched by its harness session, so a resumed chat still receives them;
 `pr_unwatch` takes the watch's URL (or, without one, removes the chat's newest watch),
 and one chat can never disarm another's. The pair is read-shaped — nothing pushes — so
-a read-only dispatcher's token carries it.
+a read-only (Awui) caller's token carries it.
 On web and awui-tui the PR/CI tools and `routine_propose` have bounded result cards rather than raw JSON: a PR's
 number, title and state with real check counts (failed and pending, where known), a short watch/rerun summary,
 a routine's name, cadence and accepted, declined, or waiting verdict. `shared/orchestration-card.ts` owns the
@@ -329,7 +329,7 @@ a harness question.
 `memory_propose` is how a bot proposes one row for its own bot's memory. Rules and preferences
 always ask on a **Remember this?** card (Accept / Edit / Decline) on the bot's own thread; Edit
 raises an input card prefilled with the text. A work-log line may save at once when the bot's
-editor allows auto-accept — never for a read-only dispatcher thread, whose writes are all
+editor allows auto-accept — never for a read-only (Awui) thread, whose writes are all
 reviewed. An accepted row lands in the bot's change list with Undo; forgetting is a delete with
 Undo in the Memory tab, never this tool. Only the thread that raised the card answers it
 (matched by harness session too, so a resumed thread still answers its own); a second answer
@@ -507,9 +507,8 @@ question appears in the parent with an Open button for answering in the child's 
 
 On the Node reference server, a child inherits the caller's permission mode. An explicit one must rank at or below the
 caller's own by the caller's own harness ordering (broadest last); a mode the caller does not
-have cannot be ranked and is never granted. A read-only harness (`awui`) can neither
-delegate nor host a child — except through a dispatcher bot's thread, which may delegate to bots
-on any harness while its own write and exec tools stay denied.
+have cannot be ranked and is never granted. A read-only harness (`awui`) cannot host a child,
+but any Awui chat may delegate to agents on any harness while its own write and exec tools stay denied.
 
 ## Write scopes
 

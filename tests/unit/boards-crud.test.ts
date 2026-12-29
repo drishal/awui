@@ -56,20 +56,15 @@ describe("bot profiles", () => {
   });
 });
 
-describe("the dispatcher flag", () => {
-  it("is refused on a bot that does not run on the Awui harness", async () => {
+describe("the retired dispatcher flag", () => {
+  it("is still accepted from an older client and ignored", async () => {
     const t = await makeTestApp();
     try {
       const a = await agent(t);
-      // The flag is the Awui harness's exception (a read-only thread that may delegate): elsewhere it would
-      // do nothing, so the profile says no instead of storing a switch that has no effect.
-      const created = await a.post("/api/bots").send({ name: "Fixer", harnessId: "fake", dispatcher: true });
-      expect(created.status).toBe(422);
-      expect(created.body.code).toBe("unsupported_setting");
-
-      const bot = await makeBot(a, { name: "Fixer", harnessId: "fake" });
-      const patched = await a.patch(`/api/bots/${bot.id}`).send({ dispatcher: true });
-      expect(patched.status).toBe(422);
+      // Every Awui thread may delegate now, so the switch means nothing; refusing it would break older clients.
+      const created = await a.post("/api/bots").send({ name: "Fixer", harnessId: "fake", dispatcher: true }).expect(201);
+      expect(created.body.dispatcher).toBe(false);
+      await a.patch(`/api/bots/${created.body.id}`).send({ dispatcher: true }).expect(200);
       expect((await a.get("/api/bots").expect(200)).body[0].dispatcher).toBe(false);
     } finally {
       await t.close();

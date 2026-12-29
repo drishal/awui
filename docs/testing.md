@@ -32,7 +32,7 @@ The first run uses Node. The second points the shared Playwright setup at the na
 - **Persistent agents and grouped wake** (`tests/unit/residents.test.ts` on actual `makeTestApp` child sessions and approvals): a purpose maps to one native session, disposed and started again without a second writer; resident notes survive with credential-shaped material redacted; identical purpose labels owned by different sessions stay independent; one collective prompt only when the slower member's approval settles both group members, with durable wake state and result ids preserved.
 - **Orchestration transport and rendering** (`tests/unit/orchestration-tools-groups.test.ts`,
 `orchestration-tools-conformance.test.ts`, `orchestration-card.test.ts`, `web-tool-body.test.ts`): every tool belongs
-to exactly one caller-access group; both ordinary and read-only dispatcher tool sets agree on Pi/omp's actual
+to exactly one caller-access group; both ordinary and read-only (Awui) tool sets agree on Pi/omp's actual
 extension, Claude/Codex/DSH HTTP MCP, and Grok/OpenCode's actual stdio bridge. Hermes is the explicit empty set.
 The shared PR/CI/watch/routine formatter is driven over structured and legacy text results, both clients render
 matching results, an ordinary JSON fallback stays, and the folded live item preserves the complete data record

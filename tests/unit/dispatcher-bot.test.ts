@@ -1,6 +1,6 @@
-// A dispatcher bot's threads on the Awui harness get the orchestration tools (an orch
-// token and the extension args) while ordinary Awui chats keep today's tool set (render_html
-// + eval_python, no orchestration). Write tools stay denied either way.
+// Every Awui chat, a bot's thread or a plain one, gets the orchestration tools (an orch token and the
+// extension args), narrowed to the read-only caller's delegation allowlist. Write tools stay denied.
+// (The bot "dispatcher" switch that once gated this is retired; the tests still send it, and it is ignored.)
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,7 +46,7 @@ function promptsOf(app: TestApp, sessionId: string): string[] {
   return (adapter.sessions.get(nativeId)?.messages ?? []).filter((m) => (m as { role?: unknown }).role === "user").map((m) => String((m as { content?: unknown }).content ?? ""));
 }
 
-describe("dispatcher bot threads on the Awui harness", () => {
+describe("delegating from Awui threads", () => {
   it("mints an orchestration token for a dispatcher bot's chat", async () => {
     t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
     const a = await signedIn(t);
@@ -60,19 +60,23 @@ describe("dispatcher bot threads on the Awui harness", () => {
     await waitUntil(() => t?.marks.get(sessionId)?.bot === bot.id);
   });
 
-  it("withholds the orchestration token from plain and non-dispatcher Awui chats", async () => {
+  it("arms a plain Awui chat and any bot's Awui thread, with no switch to turn on", async () => {
     t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
     const a = await signedIn(t);
     const home = await homeWorkspace(t, a);
     const reader = await makeBot(a, { name: "Reader", harnessId: "awui" });
+    expect(reader.dispatcher).toBe(false);
 
     const plain = await startAwuiChat(a, home);
-    expect(orchTokenOf(t, plain.chatId)).toBeUndefined();
-    const tools = await a.get("/api/orchestration/tools").expect(401);
-    expect(tools.body.code).toBe("bad_orch_token");
+    const token = orchTokenOf(t, plain.chatId);
+    if (!token) throw new Error("a plain Awui chat was spawned without an orchestration token");
+    const tools = await a.get("/api/orchestration/tools").set("x-awui-orch-token", token).expect(200);
+    const names = (tools.body.tools as Array<{ name: string }>).map((tool) => tool.name);
+    expect(names).toContain("delegate_task");
+    expect(names).not.toContain("resident_agent");
 
     const thread = await startAwuiChat(a, home, reader.id);
-    expect(orchTokenOf(t, thread.chatId)).toBeUndefined();
+    expect(orchTokenOf(t, thread.chatId)).toMatch(/^[0-9a-f]{32}$/);
   });
 
   it("lets a dispatcher delegate to a bot on another harness", async () => {
@@ -218,22 +222,6 @@ describe("dispatcher bot threads on the Awui harness", () => {
     expect((listed.body.data as { projects: Array<{ id: string }> }).projects.map((p) => p.id)).toContain(project.id);
   });
 
-  it("stops a live dispatcher thread when its flag is turned off", async () => {
-    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
-    const a = await signedIn(t);
-    const home = await homeWorkspace(t, a);
-    const chief = await makeBot(a, { name: "Chief", harnessId: "awui", role: "lead", dispatcher: true });
-
-    const chat = await startAwuiChat(a, home, chief.id);
-    const token = orchTokenOf(t, chat.chatId);
-    if (!token) throw new Error("the dispatcher thread was spawned without an orchestration token");
-    await a.patch(`/api/bots/${chief.id}`).send({ dispatcher: false }).expect(200);
-
-    const refused = await a.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "delegate_task", args: { brief: "summarise the readme", profile: chief.id } });
-    expect(refused.status).toBe(403);
-    expect(refused.body.code).toBe("caller_read_only");
-  });
-
   it("re-arms a dispatcher thread with the tools when its session resumes", async () => {
     t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
     const a = await signedIn(t);
@@ -247,17 +235,6 @@ describe("dispatcher bot threads on the Awui harness", () => {
 
     const resumed = (await a.post("/api/chats/resume").send({ harnessId: "awui", workspaceId: home.id, sessionId }).expect(200)).body as ChatSnapshot;
     expect(orchTokenOf(t, resumed.chatId)).toMatch(/^[0-9a-f]{32}$/);
-  });
-
-  it("loses the token again when the dispatcher flag is removed", async () => {
-    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
-    const a = await signedIn(t);
-    const home = await homeWorkspace(t, a);
-    const bot = await makeBot(a, { name: "Chief", harnessId: "awui", dispatcher: true });
-    await a.patch(`/api/bots/${bot.id}`).send({ dispatcher: false }).expect(200);
-
-    const chat = await startAwuiChat(a, home, bot.id);
-    expect(orchTokenOf(t, chat.chatId)).toBeUndefined();
   });
 });
 

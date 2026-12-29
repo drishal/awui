@@ -3446,7 +3446,7 @@ export interface BotProfile extends AgentDelegation {
   accent: string | null;
   /** The harness's own mode id, only when it declares permission modes. */
   permissionMode: string | null;
-  /** An Awui-harness bot that may delegate to bots on any harness: its threads get the orchestration tools. */
+  /** Retired: never read, since every Awui thread may delegate. Kept so older stores and clients still parse; new bots say false. */
   dispatcher: boolean;
   /** Bots this one prefers to delegate to, by profile id: list_profiles surfaces them first. */
   preferredBotIds: string[];
@@ -3699,6 +3699,7 @@ export const botCreateSchema = z
     role: z.string().max(BOARD_MAX_ROLE_CHARS).optional(),
     accent: z.string().min(1).max(32).nullable().optional(),
     permissionMode: z.string().min(1).max(64).nullable().optional(),
+    /** Retired and ignored: older clients still send it. */
     dispatcher: z.boolean().optional(),
     preferredBotIds: z.array(z.string().min(1).max(64)).max(BOARD_MAX_PREFERRED_BOTS).optional(),
     maxCost: z.number().nonnegative().nullable().optional(),
@@ -3718,6 +3719,7 @@ export const botPatchSchema = z
     role: z.string().max(BOARD_MAX_ROLE_CHARS).optional(),
     accent: z.string().min(1).max(32).nullable().optional(),
     permissionMode: z.string().min(1).max(64).nullable().optional(),
+    /** Retired and ignored: older clients still send it. */
     dispatcher: z.boolean().optional(),
     preferredBotIds: z.array(z.string().min(1).max(64)).max(BOARD_MAX_PREFERRED_BOTS).optional(),
     maxCost: z.number().nonnegative().nullable().optional(),

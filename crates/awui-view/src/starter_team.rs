@@ -61,8 +61,6 @@ pub struct StarterBot {
     pub permission_mode: Option<String>,
     pub role: String,
     pub instructions: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dispatcher: Option<bool>,
 }
 
 /// The chief first, then specialists in their row order.
@@ -93,12 +91,12 @@ fn role_instructions(role: &str) -> String {
     }
 }
 
-/// What the template creates, in creation order. The chief dispatches to the specialists.
+/// What the template creates, in creation order. The chief delegates to the specialists.
 pub fn starter_plan(chief_model: Option<&str>, seats: &[SpecialistSeat]) -> StarterPlan {
-    let mut bots = vec![StarterBot { name: STARTER_CHIEF_NAME.into(), handle: crate::room_mentions::handle_from(STARTER_CHIEF_NAME), harness_id: STARTER_CHIEF_HARNESS.into(), model: chief_model.map(Into::into), permission_mode: None, role: "lead".into(), instructions: CHIEF_INSTRUCTIONS.into(), dispatcher: Some(true) }];
+    let mut bots = vec![StarterBot { name: STARTER_CHIEF_NAME.into(), handle: crate::room_mentions::handle_from(STARTER_CHIEF_NAME), harness_id: STARTER_CHIEF_HARNESS.into(), model: chief_model.map(Into::into), permission_mode: None, role: "lead".into(), instructions: CHIEF_INSTRUCTIONS.into() }];
     for seat in seats {
         let name = role_name(&seat.role);
-        bots.push(StarterBot { handle: crate::room_mentions::handle_from(&name), harness_id: seat.harness_id.clone(), model: seat.model.clone(), permission_mode: seat.permission_mode.clone(), role: seat.role.clone(), instructions: role_instructions(&seat.role), name, dispatcher: None });
+        bots.push(StarterBot { handle: crate::room_mentions::handle_from(&name), harness_id: seat.harness_id.clone(), model: seat.model.clone(), permission_mode: seat.permission_mode.clone(), role: seat.role.clone(), instructions: role_instructions(&seat.role), name });
     }
     StarterPlan { bots, room_name: STARTER_ROOM_NAME.into() }
 }
@@ -226,7 +224,6 @@ mod tests {
         assert_eq!(plan.bots.len(), 1);
         assert_eq!(plan.bots[0].harness_id, "awui");
         assert_eq!(plan.bots[0].handle, "chief-of-staff");
-        assert_eq!(plan.bots[0].dispatcher, Some(true));
         let seats = [SpecialistSeat { model: Some("fake/echo".into()), permission_mode: Some("acceptEdits".into()), ..seat("implementer") }, seat("critic")];
         let plan = starter_plan(None, &seats);
         assert_eq!(plan.bots.iter().map(|bot| bot.name.as_str()).collect::<Vec<_>>(), [STARTER_CHIEF_NAME, "Implementer", "Reviewer"]);

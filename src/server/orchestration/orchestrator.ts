@@ -300,9 +300,6 @@ export class Orchestrator {
     this.countCall(caller.chatId);
     const kind = callerKind(caller);
     if (knownButRefusedForCaller(name, kind)) throw denial(403, "caller_read_only", `${name} is not available to a read-only caller`);
-    // A dispatcher's bot flag is re-read on every call, so turning it off stops a live thread at its next
-    // call, not at its next open. Mode-restricted normal harnesses get a group-derived gate, not a bot exemption.
-    if (caller.adapter.capabilities.readOnlyHarness && !(await this.isDispatcher(caller))) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot coordinate: this thread is not a dispatcher bot's`);
     const args = rawArgs ?? {};
     switch (name) {
       case "list_profiles":
@@ -1916,7 +1913,6 @@ export class Orchestrator {
   }
 
   private async editPlan(caller: Chat, args: z.input<typeof planEditSchema>): Promise<ToolOutput> {
-    if (caller.adapter.capabilities.readOnlyHarness && !(await this.isDispatcher(caller))) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot coordinate workers`);
     if (callerKind(caller) === "read-only-permission" && args.action === "confirm") {
       const plan = this.plans.latestFor(caller);
       if (!plan || plan.id !== args.planId) throw denial(404, "unknown_plan", `No plan ${args.planId} in this chat`);
@@ -1979,11 +1975,8 @@ export class Orchestrator {
       writeScope?: string[];
     },
   ): Promise<ToolOutput> {
-    // A read-only surface cannot delegate, except through a dispatcher bot's thread: the chief of
-    // staff on the Awui harness names bots on any harness, while its own write and exec tools stay denied.
-    if (caller.adapter.capabilities.readOnlyHarness && !(await this.isDispatcher(caller))) {
-      throw denial(403, "caller_read_only", `${caller.adapter.displayName} is a read-only surface and cannot delegate work`);
-    }
+    // A read-only surface (an Awui thread) delegates to agents on any harness; its own write and exec
+    // tools stay denied, and its children are isolated by default (below).
     // A repeated request is the same task, never a second child.
     const repeat = this.repeatOf(caller, args.clientRequestId);
     if (repeat) return this.delegateOutput(repeat);
@@ -2014,8 +2007,8 @@ export class Orchestrator {
     await this.checkBotBudgets(bot, caller);
     // Coding bots on harnesses without permission modes get write work only through a managed
     // checkout with a write scope (no-mode-harness rule): default both when the delegation names a
-    // saved bot profile on such a harness but neither. A read-only dispatcher's children get the same
-    // default whatever named the target (profile, harness, or a confirmed plan): the chief cannot see or
+    // saved bot profile on such a harness but neither. A read-only caller's (Awui's) children get the same
+    // default whatever named the target (profile, harness, or a confirmed plan): the caller cannot see or
     // fix the shared tree, so every writable child it starts must land for review. A caller-supplied
     // isolation or scope still wins; shared profiles and ordinary callers keep today's behavior.
     const noModes = bot !== undefined && !bot.id.startsWith("shared:") && !adapter.capabilities.supportsPermissionMode;
@@ -2113,8 +2106,8 @@ export class Orchestrator {
       // A child of a bot's chat is that bot's work: the caller's tag is stamped before registration, so
       // the child's session appears under the bot in Team without a new tool argument or a second write.
       // The contract is the target's, never the caller's: the brief is the child's instruction, and a
-      // dispatcher's own rules would otherwise tell every child to answer for it. A harness or shared
-      // profile target names no bot, so its child carries none; `dispatcher` is never inherited.
+      // caller's own rules would otherwise tell every child to answer for it. A harness target names no
+      // bot, so its child carries none.
       const attachment = caller.bot === undefined ? undefined : { id: caller.bot.id, ...(contract !== undefined ? { contract } : {}) };
       child = await this.deps.chats.create(adapter, iso === null ? workspace : iso.ws, undefined, { delegated: true, ...(attachment ? { bot: attachment } : {}) });
     } catch (error) {
@@ -2849,21 +2842,6 @@ export class Orchestrator {
     return ws?.id ?? task.parentChatId;
   }
   /**
-   * Whether this caller is still a dispatcher: a read-only thread whose profile, read now, says so.
-   * A missing profile, a deleted one, or a flag turned off answers no, so a live thread loses the
-   * tools without being closed.
-   */
-  private async isDispatcher(caller: Chat): Promise<boolean> {
-    const id = caller.bot?.id;
-    if (!id || !this.deps.boards) return false;
-    try {
-      return (await this.deps.boards.getBot(id)).dispatcher === true;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
    * One harness's permission modes in their broadest-last order, as a live chat of that harness lists
    * them. Empty when none is open: a mode this server has not seen cannot be ranked, and is never granted.
    */
@@ -2923,10 +2901,10 @@ export class Orchestrator {
     if (callerKind(caller) === "read-only-permission" && !isReadOnlyPermissionMode(wanted ?? caller.snapshot().config.permissionMode)) {
       throw denial(403, "caller_read_only", "A read-only caller may delegate only to a worker explicitly holding plan or read-only mode");
     }
-    // A dispatcher on a read-only harness has no permission modes of its own, so ranking against the
+    // A caller on a read-only harness has no permission modes of its own, so ranking against the
     // caller would refuse every target bot that has a saved mode. The mode the person gave the target
     // is the ceiling instead, and a mode the model asks for may not rank above it.
-    if (caller.adapter.capabilities.readOnlyHarness && caller.bot?.dispatcher === true) {
+    if (caller.adapter.capabilities.readOnlyHarness) {
       if (!adapter.capabilities.supportsPermissionMode) {
         if (requested !== undefined) throw denial(400, "unsupported", `${adapter.displayName} has no permission modes`);
         return undefined;

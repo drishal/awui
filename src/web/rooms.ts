@@ -43,7 +43,6 @@ export function createBot(body: {
   role?: string;
   accent?: string | null;
   permissionMode?: string | null;
-  dispatcher?: boolean;
   memoryEnabled?: boolean;
   autoAcceptWorklog?: boolean;
   tone?: BotProfile["tone"];
@@ -52,7 +51,7 @@ export function createBot(body: {
   return api<BotProfile>("/api/bots", { method: "POST", body });
 }
 
-export function patchBot(id: string, patch: Partial<Pick<BotProfile, "name" | "model" | "thinkingLevel" | "instructions" | "role" | "accent" | "permissionMode" | "dispatcher" | "memoryEnabled" | "autoAcceptWorklog" | "tone" | "preferredBotIds" | keyof AgentDelegation>>): Promise<BotProfile> {
+export function patchBot(id: string, patch: Partial<Pick<BotProfile, "name" | "model" | "thinkingLevel" | "instructions" | "role" | "accent" | "permissionMode" | "memoryEnabled" | "autoAcceptWorklog" | "tone" | "preferredBotIds" | keyof AgentDelegation>>): Promise<BotProfile> {
   return api<BotProfile>(`/api/bots/${enc(id)}`, { method: "PATCH", body: patch });
 }
 
