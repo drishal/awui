@@ -108,7 +108,7 @@ Use **Settings → Voice** on the machine running awui, or edit the optional
 | | Pi | omp | Hermes | Claude Code | Codex | Grok Build |
 |---|---|---|---|---|---|---|
 | Agent dir | `PI_CODING_AGENT_DIR` or `~/.pi/agent` (via `getAgentDir()`) | `~/.omp/agent` (or `OMP_AGENT_DIR`) | `HERMES_HOME` or `~/.hermes` | `CLAUDE_CONFIG_DIR` or `~/.claude` | `CODEX_HOME` or `~/.codex` | `GROK_HOME` or `~/.grok` |
-| Sessions | `PI_CODING_AGENT_SESSION_DIR` > `sessionDir` setting > `<agentDir>/sessions` | `~/.omp/agent/sessions` (or `OMP_SESSION_DIR`) | `~/.hermes/sessions` (jsonl; the `state.db` row is the source of truth) | `<config>/projects/<cwd as dashes>/` | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | `~/.grok/sessions/<encoded cwd>/<id>/` |
+| Sessions | `PI_CODING_AGENT_SESSION_DIR` > `sessionDir` setting > `<agentDir>/sessions` | `~/.omp/agent/sessions` (or `OMP_SESSION_DIR`) | `~/.hermes/sessions` (jsonl; the `state.db` row is the source of truth) | `<config>/projects/<cwd as dashes>/` | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | `~/.grok/agent-host/sessions/<id>/` (Grok 2), `~/.grok/sessions/<encoded cwd>/<id>/` (Grok 1) |
 
 omp is a Pi fork and reads the **same variable names** (`PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`). Any `PI_*` value in this server's environment belongs to Pi and is stripped from omp children. `OMP_AGENT_DIR` and `OMP_SESSION_DIR` are mapped onto omp's names for the child only. Overrides are reported as set/unset only. The app writes inside `~/.pi` or `~/.omp` only to add a new session file for a fork or handoff, inside `~/.claude` only for a fork's new file, never inside `~/.hermes`, `~/.codex`, or `~/.grok`, and the browser never sees agent dirs or session file paths.
 

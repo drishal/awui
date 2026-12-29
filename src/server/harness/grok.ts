@@ -29,6 +29,7 @@ import { embeddedVersion } from "../embedded.js";
 import { AcpClient, killAcpChildren, liveAcpChildren } from "./acp-client.js";
 import { boundText, isObj, type Obj } from "./agent-events.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
+import { hostContext, hostFirstPrompt, hostFolds, hostOwnsChild, hostRoot, readHostMeta, type HostMeta } from "./grok-host.js";
 import { jobEndEvents } from "./jobs.js";
 import { nodeForMcpServers, orchestrateMcpServer, ORCH_MCP_SERVER, renderHtmlMcpServer } from "./render-extension.js";
 import { HTML_RENDER_MCP_SERVER } from "./render-token.js";
@@ -47,6 +48,7 @@ import {
   parseSummary,
   updateOf,
   usageFromFolds,
+  type GrokFold,
   type ParsedSummary,
   type UsageFold,
 } from "./grok-transcript.js";
@@ -342,17 +344,18 @@ class GrokLiveChat implements LiveChat {
 
   /** The session's own jsonl file, with everything before the first prompt dropped as history. */
   private async seedUsage(nativeId: string): Promise<void> {
-    const file = await this.adapter.sessionUpdates(this.cwd, nativeId);
-    const text = file ? await readSessionText(file) : null;
-    if (text === null) return;
-    const folds = foldsFromJsonl(text);
+    const folds = await this.adapter.sessionFolds(this.cwd, nativeId);
+    if (!folds) return;
     const seeded = usageFromFolds(folds);
     this.usage = seeded.usage;
     this.incomplete = { value: seeded.usage.cost === null };
     this.lastTurn = seeded.last;
     // A background child can finish after resume. The replay is ignored, so the
     // join between that child and its call has to come from the file.
-    for (const fold of folds) this.subagents.ingest(fold);
+    for (const fold of folds) {
+      this.subagents.ingest(fold);
+      if (fold.type === "todos") this.planTodos = fold.todos;
+    }
   }
 
   // ---- the child's frames -------------------------------------------------------
@@ -505,9 +508,7 @@ class GrokLiveChat implements LiveChat {
 
   async history(): Promise<ChatItem[]> {
     if (!this.sessionId) return [];
-    const file = await this.adapter.sessionUpdates(this.cwd, this.sessionId);
-    const text = file ? await readSessionText(file) : null;
-    return text === null ? [] : itemsFromFolds(foldsFromJsonl(text));
+    return itemsFromFolds((await this.adapter.sessionFolds(this.cwd, this.sessionId)) ?? []);
   }
 
   async getConfig(): Promise<ChatConfig> {
@@ -522,7 +523,7 @@ class GrokLiveChat implements LiveChat {
   async getContextUsage(): Promise<ContextUsage | null> {
     // The CLI's own occupancy wins: its `size` is the window in force, which a
     // model with two windows (256k and 500k) would otherwise leave us guessing.
-    const reported = this.contextUsage;
+    const reported = this.contextUsage ?? (this.sessionId ? hostContext(this.adapter.agentDir(), this.sessionId) : null);
     if (reported && reported.size > 0) {
       return { tokens: reported.used, window: reported.size, percent: Math.round((100 * reported.used) / reported.size) };
     }
@@ -729,6 +730,8 @@ export class GrokAdapter implements HarnessAdapter {
   /** The listing child on its way: the list and the default are asked together, and share it. */
   private modelRead: Promise<{ at: number; models: ModelInfo[]; current: string | null }> | null = null;
   private metaCache = new Map<string, { mtimeMs: number; size: number; meta: SessionMeta | null }>();
+  /** First prompts of Grok 2 sessions with no title, by id. */
+  private hostPrompts = new Map<string, string>();
 
   constructor(private readonly options: GrokOptions) {
     this.cliCommand = options.command ?? (process.env.GROK_BIN?.trim() || "grok");
@@ -749,7 +752,7 @@ export class GrokAdapter implements HarnessAdapter {
     return applyPerChatToolEnv({ ...(this.options.env ?? process.env), GROK_DISABLE_AUTOUPDATER: "1" });
   }
 
-  private agentDir(): string {
+  agentDir(): string {
     return this.childEnv().GROK_HOME || path.join(this.options.home, ".grok");
   }
 
@@ -843,21 +846,32 @@ export class GrokAdapter implements HarnessAdapter {
     return null;
   }
 
-  /** The session's updates.jsonl, for the live chat's history and its usage seeding. */
-  async sessionUpdates(cwd: string, nativeId: string): Promise<string | null> {
+  /** A Grok 2 session of this project. Grok 1's store is asked only when there is none. */
+  private async hostSession(cwd: string, nativeId: string): Promise<HostMeta | null> {
+    const meta = await readHostMeta(this.agentDir(), nativeId);
+    return meta && (await realpathOr(meta.cwd)) === (await realpathOr(cwd)) ? meta : null;
+  }
+
+  /** What a stored session says, from whichever store holds it: a chat's history, its usage, and its subagents. */
+  async sessionFolds(cwd: string, nativeId: string): Promise<GrokFold[] | null> {
+    if (await this.hostSession(cwd, nativeId)) return hostFolds(this.agentDir(), nativeId);
     const dir = await this.findSession(cwd, nativeId);
-    if (!dir) return null;
-    const file = path.join(dir, "updates.jsonl");
-    return (await fs.stat(file).catch(() => null))?.isFile() ? file : null;
+    const text = dir ? await readSessionText(path.join(dir, "updates.jsonl")) : null;
+    return text === null ? null : foldsFromJsonl(text);
   }
 
   /**
    * A subagent's conversation. The child is its own session beside the parent,
-   * and the parent's `subagents/<id>/meta.json` is what proves this chat spawned
-   * it. Anything else is refused, including another session of the same project.
+   * and the parent's record of it (its root blob, or Grok 1's `subagents/<id>/meta.json`)
+   * is what proves this chat spawned it. Anything else is refused, including another
+   * session of the same project.
    */
   async subagentTranscript(chat: { nativeId: string; cwd: string }, run: SubagentRun): Promise<ChatItem[] | null> {
     if (!isSessionId(chat.nativeId) || !isSessionId(run.id)) return null;
+    if (await this.hostSession(chat.cwd, chat.nativeId)) {
+      const folds = hostOwnsChild(this.agentDir(), chat.nativeId, run.id) ? await hostFolds(this.agentDir(), run.id) : null;
+      return folds && itemsFromFolds(folds);
+    }
     const parent = await this.findSession(chat.cwd, chat.nativeId);
     if (!parent) return null;
     const metaFile = path.join(parent, "subagents", run.id, "meta.json");
@@ -873,10 +887,8 @@ export class GrokAdapter implements HarnessAdapter {
       return null;
     }
     if (!isObj(meta) || meta.parent_session_id !== chat.nativeId || meta.child_session_id !== run.id) return null;
-    const file = await this.sessionUpdates(chat.cwd, run.id);
-    if (!file) return null;
-    const text = await readSessionText(file);
-    return text === null ? null : itemsFromFolds(foldsFromJsonl(text));
+    const folds = await this.sessionFolds(chat.cwd, run.id);
+    return folds && itemsFromFolds(folds);
   }
 
   /** The first prompt of a session with no generated title, from the jsonl head only. */
@@ -950,12 +962,33 @@ export class GrokAdapter implements HarnessAdapter {
     return { nativeId: meta.id, title: meta.title, updatedAt: meta.updatedAt, ...(meta.messageCount !== undefined ? { messageCount: meta.messageCount } : {}) };
   }
 
+  /** Every Grok 2 session Grok itself would list, newest first. */
+  private async hostSessions(): Promise<HostMeta[]> {
+    const names = await fs.readdir(hostRoot(this.agentDir())).catch(() => [] as string[]);
+    const metas = await Promise.all(names.map((name) => readHostMeta(this.agentDir(), name)));
+    return metas.flatMap((meta) => (meta?.listed ? [meta] : [])).sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  private hostSummary(meta: HostMeta): NativeSessionSummary {
+    return { nativeId: meta.id, title: meta.title ?? this.hostPrompt(meta) ?? "New chat", updatedAt: new Date(meta.updatedAt) };
+  }
+
+  /** The first prompt of a session Grok has not named: it opens the database, and never changes once there is one. */
+  private hostPrompt(meta: HostMeta): string | null {
+    const known = this.hostPrompts.get(meta.id) ?? hostFirstPrompt(this.agentDir(), meta.id);
+    if (known) this.hostPrompts.set(meta.id, known);
+    return known;
+  }
+
   async listSessions(cwd: string): Promise<NativeSessionSummary[]> {
     const resolved = await realpathOr(cwd);
     const out: NativeSessionSummary[] = [];
+    for (const meta of await this.hostSessions()) if ((await realpathOr(meta.cwd)) === resolved) out.push(this.hostSummary(meta));
+    // Grok 2 takes a Grok 1 session over under its own id: one row, the newer store's.
+    const host = new Set(out.map((row) => row.nativeId));
     for (const group of await this.groups(cwd)) {
       for (const name of await fs.readdir(group).catch(() => [] as string[])) {
-        if (!isSessionId(name)) continue;
+        if (!isSessionId(name) || host.has(name)) continue;
         const meta = await this.meta(path.join(group, name));
         // A group directory can hold another project's session (Grok's own moves), so the summary's cwd decides.
         if (meta && (await realpathOr(meta.cwd)) === resolved) out.push(this.summary(meta));
@@ -966,11 +999,12 @@ export class GrokAdapter implements HarnessAdapter {
 
   async listRecentSessions(limit: number): Promise<RecentNativeSession[]> {
     const root = path.join(this.agentDir(), "sessions");
-    const found: Array<{ dir: string; mtimeMs: number }> = [];
+    const found: Array<{ mtimeMs: number; dir: string } | { mtimeMs: number; meta: HostMeta }> = (await this.hostSessions()).map((meta) => ({ meta, mtimeMs: meta.updatedAt }));
+    const host = new Set(found.map((entry) => ("meta" in entry ? entry.meta.id : "")));
     for (const group of await fs.readdir(root, { withFileTypes: true }).catch(() => [])) {
       if (!group.isDirectory()) continue;
       for (const name of await fs.readdir(path.join(root, group.name)).catch(() => [] as string[])) {
-        if (!isSessionId(name)) continue;
+        if (!isSessionId(name) || host.has(name)) continue;
         const dir = path.join(root, group.name, name);
         const stat = await fs.stat(path.join(dir, "summary.json")).catch(() => null);
         if (stat?.isFile()) found.push({ dir, mtimeMs: stat.mtimeMs });
@@ -981,36 +1015,40 @@ export class GrokAdapter implements HarnessAdapter {
     const out: RecentNativeSession[] = [];
     for (const entry of found) {
       if (out.length >= limit) break;
+      if ("meta" in entry) {
+        out.push({ ...this.hostSummary(entry.meta), cwd: entry.meta.cwd });
+        continue;
+      }
       const meta = await this.meta(entry.dir);
       if (meta) out.push({ ...this.summary(meta), cwd: meta.cwd });
     }
     return out;
   }
 
+  /** A stored session of this project, with the title Grok gave it. */
+  private async stored(req: { cwd: string; nativeId: string }): Promise<{ folds: GrokFold[]; title: string | null } | null> {
+    const host = await this.hostSession(req.cwd, req.nativeId);
+    const dir = host ? null : await this.findSession(req.cwd, req.nativeId);
+    const meta = dir ? await this.meta(dir) : null;
+    if (!host && (!meta || (await realpathOr(meta.cwd)) !== (await realpathOr(req.cwd)))) return null;
+    const folds = await this.sessionFolds(req.cwd, req.nativeId);
+    return folds && { folds, title: host ? host.title : (meta?.generatedTitle ?? null) };
+  }
+
   async readTranscript(req: { cwd: string; nativeId: string }): Promise<{ items: ChatItem[]; title: string | null } | null> {
-    const dir = await this.findSession(req.cwd, req.nativeId);
-    if (!dir) return null;
-    const meta = await this.meta(dir);
-    if (!meta || (await realpathOr(meta.cwd)) !== (await realpathOr(req.cwd))) return null;
-    const text = await readSessionText(path.join(dir, "updates.jsonl"));
-    if (text === null) return null;
+    const stored = await this.stored(req);
     // The named title only: Chat falls back to the first user text, never to a first prompt here.
-    return { items: itemsFromFolds(foldsFromJsonl(text)), title: meta.generatedTitle };
+    return stored && { items: itemsFromFolds(stored.folds), title: stored.title };
   }
 
   async readUsage(req: { cwd: string; nativeId: string }): Promise<UsageEntry[] | null> {
-    const dir = await this.findSession(req.cwd, req.nativeId);
-    if (!dir) return null;
-    const meta = await this.meta(dir);
-    if (!meta || (await realpathOr(meta.cwd)) !== (await realpathOr(req.cwd))) return null;
-    const text = await readSessionText(path.join(dir, "updates.jsonl"));
-    if (text === null) return null;
-    return usageFromFolds(foldsFromJsonl(text)).entries;
+    const stored = await this.stored(req);
+    return stored && usageFromFolds(stored.folds).entries;
   }
 
   /** The terminal's own `grok`, never cliCommand: that may be a path clients are not told. */
   async resumeCommand(req: { cwd: string; nativeId: string }): Promise<string[] | null> {
-    return (await this.findSession(req.cwd, req.nativeId)) ? ["grok", "--resume", req.nativeId] : null;
+    return (await this.hostSession(req.cwd, req.nativeId)) || (await this.findSession(req.cwd, req.nativeId)) ? ["grok", "--resume", req.nativeId] : null;
   }
 
   /** The listed models and their context windows, from a short-lived child's handshake. */

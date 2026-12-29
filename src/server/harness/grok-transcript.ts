@@ -133,7 +133,7 @@ const QUALIFIED_MCP_TOOL = /^([A-Za-z_][A-Za-z0-9_-]*)__([A-Za-z0-9][A-Za-z0-9_-
  * delegation keep their cards whichever spelling the build used; a user's own server
  * keeps Grok's name. Every other call is returned as it came.
  */
-function mcpCall(name: string, rawArgs: unknown): { name: string; args: unknown } {
+export function mcpCall(name: string, rawArgs: unknown): { name: string; args: unknown } {
   const args = isObj(rawArgs) ? rawArgs : {};
   const target = name === "use_tool" && typeof args.tool_name === "string" ? args.tool_name : name;
   const match = QUALIFIED_MCP_TOOL.exec(target);
@@ -145,7 +145,7 @@ function mcpCall(name: string, rawArgs: unknown): { name: string; args: unknown 
   return { name: AWUI_MCP_SERVERS.has(server) ? `mcp__${server}__${tool}` : target, args: inner };
 }
 
-function oneLine(text: string, max: number): string {
+export function oneLine(text: string, max: number): string {
   return text.replace(/\s+/g, " ").trim().slice(0, max);
 }
 
@@ -646,6 +646,9 @@ export function itemsFromFolds(folds: GrokFold[]): ChatItem[] {
     if (fold.type === "job_end") {
       closeAssistant();
       applyJobEnd(items, fold.job, `n${++n}`, turnOver, fold.at);
+    } else if (fold.type === "self_prompt") {
+      // What the agent says next answers Grok, not the prompt before.
+      closeAssistant();
     } else if (fold.type === "user") {
       closeAssistant();
       items.push({ kind: "user", id: `u${++n}`, text: fold.text, at: fold.at });

@@ -1,9 +1,9 @@
-//! Grok Build: its private native transcript store (summary metadata and `updates.jsonl`, read
+//! Grok Build: its private native transcript store (Grok 2's in `grok_host`; Grok 1's summary metadata and `updates.jsonl`, read
 //! only) and one `grok agent --no-leader [args] stdio` ACP child per live chat. The native store,
 //! not generic ACP `session/list`, is the source of history and usage; the child is only the
 //! writer of one session. Grok's `session/update` payloads fold in `grok_transcript`, shared with
 //! the file reader, so a resumed chat and a running one cannot drift.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use awui_core::user_config::{EnvMap, LaunchSetting};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc::{UnboundedReceiver, UnboundedSender}};
+use crate::grok_host;
 use crate::grok_transcript::{self, GrokFold, GrokSubagentBook, UsageFold};
 use crate::jsonrpc::{Client, In};
 use crate::types::*;
@@ -112,19 +113,33 @@ impl GrokStore {
     /// The session's summary, folds (shared) and derived transcript items (shared), cached
     /// by the updates log's stamp and the project folder.
     fn parsed(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<GrokParsed>> {
+        if let Some(meta) = self.host(cwd, native_id) {
+            let dir = grok_host::host_root(&self.root).join(native_id);
+            // A turn's usage is a file of its own, which can land after the turn.
+            let tag = format!("{} {:?}", realpath(cwd).display(), crate::transcript_cache::stamp(&dir.join("usage.json")));
+            return crate::file_cache::cached(grok_cache(), &dir.join("meta.json"), &tag, || {
+                let summary = grok_transcript::Summary { id: meta.id, cwd: meta.cwd, generated_title: meta.title, updated_at: None, message_count: None };
+                Some(Self::folded(summary, grok_host::folds(&self.root, native_id)?))
+            });
+        }
         let dir = self.find(cwd, native_id)?;
         let log = dir.join("updates.jsonl");
         let tag = realpath(cwd).to_string_lossy().to_string();
         crate::file_cache::cached(grok_cache(), &log, &tag, || {
             let summary = read_summary(&dir)?.summary;
-            let text = Self::text(&log)?;
-            let folds = grok_transcript::folds_from_jsonl(&text);
-            let items = grok_transcript::items_from_folds(&folds);
-            // The folds hold the same text again.
-            let weight = crate::file_cache::Weight::of_items(&items, crate::file_cache::approx_items_bytes(&items));
-            let usage = grok_transcript::usage_from_folds(&folds);
-            Some((GrokParsed { summary, folds: std::sync::Arc::new(folds), items: std::sync::Arc::new(items), usage: std::sync::Arc::new(usage.1) }, weight))
+            Some(Self::folded(summary, grok_transcript::folds_from_jsonl(&Self::text(&log)?)))
         })
+    }
+    fn folded(summary: grok_transcript::Summary, folds: Vec<GrokFold>) -> (GrokParsed, crate::file_cache::Weight) {
+        let items = grok_transcript::items_from_folds(&folds);
+        // The folds hold the same text again.
+        let weight = crate::file_cache::Weight::of_items(&items, crate::file_cache::approx_items_bytes(&items));
+        let usage = grok_transcript::usage_from_folds(&folds);
+        (GrokParsed { summary, folds: std::sync::Arc::new(folds), items: std::sync::Arc::new(items), usage: std::sync::Arc::new(usage.1) }, weight)
+    }
+    /// A Grok 2 session of this project. Grok 1's store is asked only when there is none.
+    fn host(&self, cwd: &Path, native_id: &str) -> Option<grok_host::HostMeta> {
+        grok_host::read_meta(&self.root, native_id).filter(|meta| realpath(Path::new(&meta.cwd)) == realpath(cwd))
     }
     pub fn transcript(&self, cwd: &Path, native_id: &str) -> Option<(Option<String>, Vec<Value>)> {
         let parsed = self.parsed(cwd, native_id)?;
@@ -143,28 +158,50 @@ impl GrokStore {
         self.read(cwd, native_id).map(|(_, folds)| grok_transcript::usage_from_folds(&folds).0)
     }
     /// Only the owned native session supplies its standard resumption command.
-    pub fn resume_command(&self, cwd: &Path, native_id: &str) -> Option<Vec<String>> { self.find(cwd, native_id).map(|_| vec!["grok".into(), "--resume".into(), native_id.into()]) }
+    pub fn resume_command(&self, cwd: &Path, native_id: &str) -> Option<Vec<String>> { (self.host(cwd, native_id).is_some() || self.find(cwd, native_id).is_some()).then(|| vec!["grok".into(), "--resume".into(), native_id.into()]) }
     pub fn recent(&self, limit: usize) -> Vec<SessionRow> {
-        let mut candidates = Vec::new();
+        enum Found { Host(grok_host::HostMeta), Old(PathBuf) }
+        let host = grok_host::listed(&self.root);
+        // Grok 2 takes a Grok 1 session over under its own id: one row, the newer store's.
+        let taken = host.iter().map(|meta| meta.id.clone()).collect::<BTreeSet<_>>();
+        let mut candidates = host.into_iter().map(|meta| (meta.updated_at, Found::Host(meta))).collect::<Vec<_>>();
         for group in self.root.join("sessions").read_dir().into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
             for session in group.path().read_dir().into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
                 let id = session.file_name().to_string_lossy().to_string();
-                if !grok_transcript::is_session_id(&id) { continue }
+                if !grok_transcript::is_session_id(&id) || taken.contains(&id) { continue }
                 let file = session.path().join("summary.json");
                 let Ok(stat) = std::fs::metadata(file) else { continue };
                 let Some(mtime) = stat.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|duration| duration.as_millis() as i64) else { continue };
-                candidates.push((mtime, session.path()));
+                candidates.push((mtime, Found::Old(session.path())));
             }
         }
         candidates.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
-        candidates.into_iter().filter_map(|(mtime, dir)| read_summary(&dir).map(|meta| { let at = last_said(&dir).or(meta.created).unwrap_or(mtime); (meta, at) })).filter_map(|(meta, at)| {
-            let title = meta.summary.generated_title.clone().or(meta.prompt).unwrap_or_else(|| "New chat".into());
-            Some(SessionRow { native_id: meta.summary.id, cwd: Some(meta.summary.cwd), updated_at: Some(at), title })
+        candidates.into_iter().filter_map(|(mtime, found)| {
+            let (native_id, cwd, at, title) = match found {
+                Found::Host(meta) => { let title = meta.title.or_else(|| self.host_prompt(&meta.id)); (meta.id, meta.cwd, mtime, title) }
+                Found::Old(dir) => {
+                    let meta = read_summary(&dir)?;
+                    (meta.summary.id, meta.summary.cwd, last_said(&dir).or(meta.created).unwrap_or(mtime), meta.summary.generated_title.or(meta.prompt))
+                }
+            };
+            Some(SessionRow { native_id, cwd: Some(cwd), updated_at: Some(at), title: title.unwrap_or_else(|| "New chat".into()) })
         }).take(limit).collect()
+    }
+    /// The first prompt of a session Grok has not named: it opens the database, and never changes once there is one.
+    fn host_prompt(&self, id: &str) -> Option<String> {
+        static KNOWN: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+        let file = grok_host::host_root(&self.root).join(id);
+        if let Some(prompt) = KNOWN.lock().unwrap().get(&file) { return Some(prompt.clone()) }
+        let prompt = grok_host::first_prompt(&self.root, id)?;
+        KNOWN.lock().unwrap().insert(file, prompt.clone());
+        Some(prompt)
     }
     /// The small parent-side record proves the child belongs to this session, not merely this project.
     pub fn subagent_transcript(&self, cwd: &Path, parent: &str, child: &str) -> Option<Vec<Value>> {
         if !grok_transcript::is_session_id(parent) || !grok_transcript::is_session_id(child) { return None }
+        if self.host(cwd, parent).is_some() {
+            return grok_host::owns_child(&self.root, parent, child).then(|| grok_host::folds(&self.root, child)).flatten().map(|folds| grok_transcript::items_from_folds(&folds));
+        }
         let dir = self.find(cwd, parent)?;
         let file = dir.join("subagents").join(child).join("meta.json");
         if !std::fs::metadata(&file).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SUMMARY) { return None }
@@ -433,7 +470,7 @@ impl GrokState {
             return;
         }
         // A turn Grok starts itself, to tell its agent something: counted before its prompt id is, so its words are its own.
-        if matches!(fold, GrokFold::SelfPrompt) && !self.turn_open.swap(true, Ordering::SeqCst) {
+        if matches!(fold, GrokFold::SelfPrompt { .. }) && !self.turn_open.swap(true, Ordering::SeqCst) {
             *self.turn_id.lock().unwrap() += 1;
             self.assistant_open.store(false, Ordering::SeqCst);
             *self.step.lock().unwrap() = None;
@@ -502,7 +539,7 @@ impl GrokState {
                 }
             }
             // Only the first of several opened the turn they are told in.
-            GrokFold::SelfPrompt => for (n, job) in std::mem::take(&mut *self.ended_jobs.lock().unwrap()).iter().enumerate() {
+            GrokFold::SelfPrompt { .. } => for (n, job) in std::mem::take(&mut *self.ended_jobs.lock().unwrap()).iter().enumerate() {
                 for event in crate::jobs::job_end_events(job, n == 0) { self.send(event); }
             },
             GrokFold::Usage { usage, turn_ended } => {
@@ -567,7 +604,8 @@ impl LiveChat for GrokChat {
     fn config(&self) -> Option<Value> { Some(self.state.config()) }
     fn models(&self) -> Option<Value> { self.state.config().get("models").cloned() }
     fn context(&self) -> Option<Value> {
-        if let Some((tokens, window)) = *self.state.context.lock().unwrap() { return (window > 0.0).then(|| json!({"tokens":number(tokens),"window":number(window),"percent":(tokens * 100.0 / window).round() as i64})) }
+        let reported = *self.state.context.lock().unwrap();
+        if let Some((tokens, window)) = reported.or_else(|| grok_host::context(&self.state.store.root, &self.native_id())) { return (window > 0.0).then(|| json!({"tokens":number(tokens),"window":number(window),"percent":(tokens * 100.0 / window).round() as i64})) }
         let model = self.state.model.lock().unwrap().clone();
         let window = self.state.models.lock().unwrap().window(model.as_deref())?;
         if window == 0 { return None }
@@ -788,6 +826,9 @@ impl Adapter for GrokAdapter {
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> { self.transcript_shared(cwd, native_id).map(|items| (*items).clone()).unwrap_or_default() }
     fn transcript_shared(&self, cwd: &Path, native_id: &str) -> Option<std::sync::Arc<Vec<Value>>> { self.store.transcript_shared(cwd, native_id).map(|(_, items)| items) }
     fn search_stamp(&self, cwd: &Path, native_id: &str) -> Option<String> {
+        if self.store.host(cwd, native_id).is_some() {
+            return crate::transcript_cache::stamp(&grok_host::host_root(&self.store.root).join(native_id).join("meta.json")).map(|(size, mtime)| format!("{size}:{mtime}"));
+        }
         let dir = self.store.find(cwd, native_id)?;
         let (size, mtime) = crate::transcript_cache::stamp(&dir.join("updates.jsonl"))?;
         match crate::transcript_cache::stamp(&dir.join("summary.json")) {
@@ -795,7 +836,10 @@ impl Adapter for GrokAdapter {
             None => Some(format!("{size}:{mtime}")),
         }
     }
-    fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> { read_summary(&self.store.find(cwd, native_id)?)?.summary.generated_title }
+    fn stored_title(&self, cwd: &Path, native_id: &str) -> Option<String> {
+        if let Some(meta) = self.store.host(cwd, native_id) { return meta.title }
+        read_summary(&self.store.find(cwd, native_id)?)?.summary.generated_title
+    }
     fn resume_command(&self, cwd: &Path, native_id: &str) -> Option<Vec<String>> { self.store.resume_command(cwd, native_id) }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent(roots, limit) }
     fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<UsageEntry> {

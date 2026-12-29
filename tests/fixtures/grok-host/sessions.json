@@ -1,0 +1,628 @@
+{
+ "sessions": {
+  "e858c354-2da1-462c-89b2-7c6477abb868": {
+   "meta": {
+    "schemaVersion": 1,
+    "sessionId": "e858c354-2da1-462c-89b2-7c6477abb868",
+    "origin": "host-native",
+    "createdAtMs": 1798550286581,
+    "updatedAtMs": 1798550333432,
+    "title": "Sequential notes.txt edits, tool calls, first-line read",
+    "isArchived": false,
+    "workspacePaths": [
+     "@project@"
+    ],
+    "latestRootBlobIdHex": "217b0e8009464ca1ed89828289be92c23a76df348a9f36acaf9eaab22801c405"
+   },
+   "blobs": {
+    "217b0e8009464ca1ed89828289be92c23a76df348a9f36acaf9eaab22801c405": {
+     "b64": "GiDlyNV2zmDdH6VAHspuDV0SAfn2pcED+dYiIsAVF8Z6rhogZe6VMn8iTu6sXZWA3stfnW66otHJYt3gkAR/KB6i84UaIPgcSaEYEBDPQtIgEWvBT/zbhctCIm1Ta0HaWzfn6D86GiBvx/45t/896M3lN+ZqVVpjqzp1EUOhNT9VM18L6IEF0hogkodyZrA32MiMgwavXjKmrNNbyHxALIoLK+WfhzWqy24aIH9JRklHCA7ikXu69C2ttApXCOfi0s07EhjKKflrQmJrGiBUScA5fdbR1eSdIcqGwRmUXZaqitrch/tqCGy7eMBG6CoICJiZAhCA0A9CIOuBjPgPfB/ESTuR8ff+xKiWzpWDx53x9IfzH669KtloQiB0hnUhHb3+k9WNSxJwUMcHrWKi9ukJxBRs9LgThGGPEEIgfK5cGEMiQi/G6PRmgaC4pTuCVz7Ln9xoHUjfKeCVPtVCIFF06fD37zQmDx+YkRKF7IyCDQHGYDmQaxkGIqTGAsLlggFPCiQwYTAwYzVhMi1mYjFiLTQyNTAtOWE5MS1hZWExYWYwMTY1ZmESJxDkxc+PrDQY5MXPj6w0IgIiACoTZ3Jvay00LjctYnVpbGQtZmFzdA=="
+    },
+    "e5c8d576ce60dd1fa5401eca6e0d5d1201f9f6a5c103f9d62222c01517c67aae": {
+     "b64": "CgExEg5SZWFkIG5vdGVzLnR4dBgDIJmOzo+sNCjjkM+PrDQ="
+    },
+    "65ee95327f224eeeac5d9580decb5f9d6ebaa2d1c962dde090047f281ea2f385": {
+     "b64": "CgEyEipSZXBsYWNlIGxpbmUgInR3byIgd2l0aCAiVFdPIiBpbiBub3Rlcy50eHQYAyCZjs6PrDQo45DPj6w0"
+    },
+    "f81c49a1181010cf42d220116bc14ffcdb85cb42226d536b41da5b37e7e83f3a": {
+     "b64": "CgEzEh9Xcml0ZSBoZWxsby50eHQgY29udGFpbmluZyAiaGkiGAMgmY7Oj6w0KOOQz4+sNA=="
+    },
+    "6fc7fe39b7ff3de8cde537e66a555a63ab3a751143a1353f55335f0be88105d2": {
+     "b64": "CgE0EhhSdW4gbHMgbm9wZS1taXNzaW5nIG9uY2UYAyCZjs6PrDQo45DPj6w0"
+    },
+    "92877266b037d8c88c8306af5e32a6acd35bc87c402c8a0b2be59f8735aacb6e": {
+     "b64": "CgE1EgxHcmVwIGZvciBUV08YAyCZjs6PrDQo45DPj6w0"
+    },
+    "7f49464947080ee2917bbaf42dadb40a5708e7e2d2cd3b1218ca29f96b42626b": {
+     "b64": "CgE2EhxDYWxsIGF3dWktcmVuZGVyIHJlbmRlcl9odG1sGAMgmY7Oj6w0KOOQz4+sNA=="
+    },
+    "5449c0397dd6d1d5e49d21ca86c119945d96aa8adadc87fb6a086cbb78c046e8": {
+     "b64": "CgE3Eh9NYXJrIHRvZG9zIGRvbmUgYW5kIGFuc3dlciBET05FGAMgmY7Oj6w0KOOQz4+sNA=="
+    },
+    "eb818cf80f7c1fc4493b91f1f7fec4a896ce9583c79df1f487f31faebd2ad968": {
+     "b64": "CqcGCiCtxGL2HnkQv1MAWpnm/sCQszZtzSqm5buD6BaBXC3fHhIgAUXzChGOJ6nxDUseAqybkIAtVvIOAprIKMvWxZKAf2wSIOnlRmkILldUPAXnqw1ZinoasIXQDTQHxv4fBjMEl2SAEiDL4p9E/ziDIu1Km6N5P7321ESXie8rwvbDsEZ36xFxBhIgt5uiyXZZurPjY3AiHgv8a6aG8zRzZXgodSIpP6dRRLESIAVIiW2hJmvYJSh0J02PQvHbsdA5V++jQ/Bd37qvlZ9tEiB1G/Pz8Phjn/mapHt21x0AP2Yg/QruCXUaa2dxJou9uBIgiWXfPUkw25eiYE8k4IvidxAFgL6AlHRwn0SMDrd2mRgSIMC7McjCQKUJyP6h1Gmt20h9+NxxZeB5oFRz89MO1QdBEiCpXuNXeaQPh2rQ61oErrDFek/yPCaWmqTctVoC+trKrBIgvDdupLYm2R9k/8K7VLXG3N5Y0fK9gLAdq9tA4kI277wSIIIcjctnyqXjZkxPc1XF8OCAWgIyhkwthfQaKSmi73afEiD2z7TVoPmNAI9CwQCAXUzS/G3ukmE7ucrbz1OBmls+BRIgZ2ibb7LRfXBQaB3qunxu2ueS/woHoJbJ0NCBvg5zKocSIHyoNkdOKm0W/grGZt9jYWsbkCRHiDlZA4dAmTaL+6QcEiBM/PQxvxT00rL7wzTbR9HyBB14QZT5hcSFBMgPVxurhhIgRthApVoJlCGEFswVN3YJSeq4uNhauj/GewNLpWWtxjsSIIyGoep5kRWPbH3iMyC8odVloOluXDZnEKAyMuuxijraEiBaEEcuNTqrlV1eMmaZpsEZrZGqK9NjxGxFN8a+Tix30hIgpJo8DD1kZxwyYE+ymBJuhXlQ7aA56xx+wJ4EZHZw9zUSIEAwNn1cvr327d8AXc8ZA7qSYkYOjRp/TsHrF4f/M5H9EiCzjvnBjW3ESrUHyg5kJwFOfUoO21cX815yCXUlJsCKaooBOAokNmYzZjk5ODktYmNhMS00NzRhLWI1MTEtNzkyMTUwMjdmNzFiEAIY2uTNj6w0IK6dz4+sNCgB"
+    },
+    "adc462f61e7910bf53005a99e6fec090b3366dcd2aa6e5bb83e816815c2ddf1e": {
+     "b64": "Cq4DRG8gdGhlc2Ugb25lIGF0IGEgdGltZSB3aXRoIHlvdXIgdG9vbHMsIGJyaWVmbHk6IDEpIG1ha2UgYSB0b2RvIGxpc3Qgb2YgdGhlIHN0ZXBzLCAyKSByZWFkIG5vdGVzLnR4dCwgMykgcmVwbGFjZSB0aGUgbGluZSAidHdvIiB3aXRoICJUV08iIGluIG5vdGVzLnR4dCB3aXRoIHlvdXIgZWRpdCB0b29sLCA0KSB3cml0ZSBhIG5ldyBmaWxlIGhlbGxvLnR4dCBjb250YWluaW5nICJoaSIsIDUpIHJ1biB0aGUgc2hlbGwgY29tbWFuZCBgbHMgbm9wZS1taXNzaW5nYCBvbmNlIChpdCB3aWxsIGZhaWwpLCA2KSBncmVwIGZvciBUV08sIDcpIGNhbGwgdGhlIHJlbmRlcl9odG1sIHRvb2wgb2YgdGhlIGF3dWkgTUNQIHNlcnZlciB3aXRoIHRpdGxlICJUIiBhbmQgaHRtbCAiPHA+eDwvcD4iLiBUaGVuIG1hcmsgdGhlIHRvZG9zIGRvbmUgYW5kIGFuc3dlciBET05FLhIkMzM5NTdmNzgtZDEwZi00MThmLTk5YjEtOTUyODZmZWYyZWJmGgDIAbjnzY+sNA=="
+    },
+    "0145f30a118e27a9f10d4b1e02ac9b90802d56f20e029ac828cbd6c592807f6c": {
+     "b64": "Gk8KPEkgd2lsbCBleGVjdXRlIHRoZSByZXF1ZXN0ZWQgc3RlcHMgb25lIGF0IGEgdGltZS4KCkkgd2lsbCBjaBCgEBjj+M2PrDQgg4nOj6w0"
+    },
+    "e9e54669082e57543c05e7ab0d598a7a1ab085d00d3407c6fe1f063304976480": {
+     "b64": "Cl0KTUknbGwgd29yayB0aHJvdWdoIHRoZSBzZXZlbiBzdGVwcyBvbmUgYXQgYSB0aW1lLCBzdGFydGluZyB3aXRoIHRoZSB0b2RvIGxpc3QuEISJzo+sNBj9jc6PrDQ="
+    },
+    "cbe29f44ff388322ed4a9ba3793fbdf6d4449789ef2bc2f6c3b04677eb117106": {
+     "b64": "Ej7KAytjYWxsLTczNzYxYzQxLThlYzYtNDQyMS1hZDExLTBmNjMxNTM2MTkxYi0w2AP9jc6PrDTgA5qOzo+sNA=="
+    },
+    "b79ba2c97659bab3e36370221e0bfc6ba686f334736578287522293fa75144b1": {
+     "b64": "CkQKNFRvZG8gbGlzdCBpcyBpbiBwbGFjZS4gTmV4dCBJ4oCZbGwgcmVhZCBgbm90ZXMudHh0YC4Q/prOj6w0GIubzo+sNA=="
+    },
+    "0548896da1266bd8252874274d8f42f1dbb1d03957efa343f05ddfbaaf959f6d": {
+     "b64": "Ej7KAytjYWxsLTBhMTEwZDI2LTc1ODMtNGM0Yy04YTRjLTlhYzg3ZmNmODY3OS0x2AOMm86PrDTgA9ubzo+sNA=="
+    },
+    "751bf3f3f0f8639ff99aa47b76d71d003f6620fd0aee09751a6b6771268bbdb8": {
+     "b64": "Gj8KLFJlYWQgbm90ZXMudHh0LiBJdCBjb250YWlucyAib25lIiBhbmQgInR3byIuELcBGOiozo+sNCCfqs6PrDQ="
+    },
+    "8965df3d4930db97a2604f24e08be277100580be809474709f448c0eb7769918": {
+     "b64": "ClcKR2Bub3Rlcy50eHRgIGhhcyBgb25lYCwgYHR3b2AsIGFuZCBgdGhyZWVgLiBSZXBsYWNpbmcgYHR3b2Agd2l0aCBgVFdPYC4KEKCqzo+sNBjyrM6PrDQ="
+    },
+    "c0bb31c8c240a509c8fea1d469addb487df8dc7165e079a05473f3d30ed50741": {
+     "b64": "Ej7KAytjYWxsLTM4OGM5YzY5LTkxZmEtNDc2Yi05ZWQyLTNlMzgzMzY0ZTVkNC0y2APzrM6PrDTgA8Gtzo+sNA=="
+    },
+    "a95ee35779a40f876ad0eb5a04aeb0c57a4ff23c26969aa4dcb55a02fadacaac": {
+     "b64": "Gj4KLFRoZSBlZGl0IGlzIGNvbXBsZXRlLiBOb3cgd3JpdGluZyBoZWxsby50eHQuEAQYzLvOj6w0INC7zo+sNA=="
+    },
+    "bc376ea4b626d91f64ffc2bb54b5c6dcde58d1f2bd80b01dabdb40e24236efbc": {
+     "b64": "Ej7KAytjYWxsLWZmNjdlYTI3LTQ4YTQtNDc2Mi04YWUxLTQxZGM1MmQ1NDU4YS0z2APRu86PrDTgA4m8zo+sNA=="
+    },
+    "821c8dcb67caa5e3664c4f7355c5f0e0805a0232864c2d85f41a2929a2ef769f": {
+     "b64": "Ej7KAytjYWxsLWVjOGVhYzYwLWUyZDktNDlmYy1hZDExLTQ5Mzk3ZTFiMzFkZS002AOry86PrDTgA5jOzo+sNA=="
+    },
+    "f6cfb4d5a0f98d008f42c100805d4cd2fc6dee92613bb9cadbcf53819a5b3e05": {
+     "b64": "Gk0KO1RoZSBgbHMgbm9wZS1taXNzaW5nYCBjb21tYW5kIGZhaWxlZCBhcyBleHBlY3RlZC4gTm8gcmV0cnkuEAQY3N7Oj6w0IODezo+sNA=="
+    },
+    "67689b6fb2d17d7050681deaba7c6edae792ff0a07a096c9d0d081be0e732a87": {
+     "b64": "Ej7KAytjYWxsLTQyNDhhMTczLTBhNTgtNDgwZS1hMDM0LTY1YzViZDYxOWNjZS012APh3s6PrDTgA8jfzo+sNA=="
+    },
+    "7ca836474e2a6d16fe0ac666df63616b1b90244788395903874099368bfba41c": {
+     "b64": "GjoKKEdyZXAgZm91bmQgIlRXTyIgaW4gbm90ZXMudHh0IG9uIGxpbmUgMi4QBBie8c6PrDQgovHOj6w0"
+    },
+    "4cfcf431bf14f4d2b2fbc334db47d1f2041d784194f985c48504c80f571bab86": {
+     "b64": "CmgKWGBUV09gIGlzIG9uIGxpbmUgMiBvZiBgbm90ZXMudHh0YC4gQ2hlY2tpbmcgdGhlIGByZW5kZXJfaHRtbGAgc2NoZW1hLCB0aGVuIEknbGwgY2FsbCBpdC4QovHOj6w0GLnxzo+sNA=="
+    },
+    "46d840a55a0994218416cc1537760949eab8b8d85aba3fc67b034ba565adc63b": {
+     "b64": "Ej7KAytjYWxsLTk4ZDU2OTdiLTRjNjctNGUxZC04MjYwLWViNjM5MWQ4ZmE5ZS022APJ8c6PrDTgA9Txzo+sNA=="
+    },
+    "8c86a1ea7991158f6c7de23320bca1d565a0e96e5c366710a03232ebb18a3ada": {
+     "b64": "Gk4KPFRoZSByZW5kZXJfaHRtbCB0b29sIHJlcXVpcmVzIGEgdGl0bGUgc3RyaW5nIGFuZCBhbiBodG1sIHN0chAEGKuBz4+sNCCvgc+PrDQ="
+    },
+    "5a10472e353aab955d5e326699a6c119ad91aa2bd363c46c4537c6be4e2c77d2": {
+     "b64": "Ej7KAytjYWxsLTI2N2Q2ODYzLWY5ZTktNDg4Zi05MDNmLTg0ZGE1NjZhMTdkNi032AOxgc+PrDTgA+2Bz4+sNA=="
+    },
+    "a49a3c0c3d64671c32604fb298126e857950eda039eb1c7ec09e04647670f735": {
+     "b64": "Gk4KPFRoZSBIVE1MIHJlbmRlciBpcyBjb21wbGV0ZS4gSSB3aWxsIG1hcmsgYWxsIHRvZG9zIGRvbmUgYW5kIBAEGM2Qz4+sNCDRkM+PrDQ="
+    },
+    "4030367d5cbebdf6eddf005dcf1903ba9262460e8d1a7f4ec1eb1787ff3391fd": {
+     "b64": "Ej7KAytjYWxsLWFkZmU1MTJjLWRmODUtNDE2ZC04OTY0LTAyMDk4OWE1ZGU3MC042APRkM+PrDTgA+SQz4+sNA=="
+    },
+    "b38ef9c18d6dc44ab507ca0e6427014e7d4a0edb5717f35e7209752526c08a6a": {
+     "b64": "ChQKBERPTkUQnJ3Pj6w0GKSdz4+sNA=="
+    },
+    "748675211dbdfe93d58d4b127050c707ad62a2f6e909c4146cf4b81384618f10": {
+     "b64": "CsMBCiAgBbqUZVIuLcygGVpa5vcXbAWgfdgOQum9md+dT/AzoBIgMeVpGjFmhyWdkS8GADXhLXJtGCoQltrUYGaKQxYydPQSIAdMushwg/UBP2TXfR3x8RAxqZYvRqXeMYJKWnnD8hoPEiBbtgm+7REg8hYO6A5yQrTz/c7p/0x2usuzREz4mIJ/+YoBOAokZDJjMTljNzYtZTU1ZC00NTI5LWIwZWItNGE2MTk5M2FmZDIwEAIYhZ7Pj6w0IPjMz4+sNCgB"
+    },
+    "2005ba9465522e2dcca0195a5ae6f7176c05a07dd80e42e9bd99df9d4ff033a0": {
+     "b64": "CoUBU3RhcnQgb25lIGV4cGxvcmUgc3ViYWdlbnQgKFRhc2sgdG9vbCkgdGhhdCByZWFkcyBub3Rlcy50eHQgYW5kIHJlcG9ydHMgaXRzIGZpcnN0IGxpbmUuIFdhaXQgZm9yIGl0LCB0aGVuIGFuc3dlciB3aXRoIHRoYXQgbGluZSBvbmx5LhIkMTg3ZDA3NWMtZjgwNy00Yzg1LWEwYWEtMGJiY2Y3ZDBiOTViGgDIAcOez4+sNA=="
+    },
+    "31e5691a316687259d912f060035e12d726d182a1096dad460668a43163274f4": {
+     "b64": "Gk8KPFN0YXJ0aW5nIGEgVGFzayB0b29sIHN1YmFnZW50IHRvIHJlYWQgbm90ZXMudHh0IGFuZCByZXBvcnQgaRDqBBjMrc+PrDQgtrLPj6w0"
+    },
+    "074cbac87083f5013f64d77d1df1f11031a9962f46a5de31824a5a79c3f21a0f": {
+     "b64": "Ej7KAytjYWxsLThlNWNlYjJiLWRhM2UtNDQ0Ni04ZmVkLTcwZmIyMjRmYzEzYi052AO4ss+PrDTgA+XFz4+sNA=="
+    },
+    "5bb609beed1120f2160ee80e7242b4f3fdcee9ff4c76bacbb3444cf898827ff9": {
+     "b64": "ChMKA29uZRDJzM+PrDQY8MzPj6w0"
+    },
+    "7cae5c184322422fc6e8f46681a0b8a53b82573ecb9fdc681d48df29e0953ed5": {
+     "b64": "CuUBCiC0o4hyiMd4fbu1t1fFHFpH+A9BWgSURxdpAhlgxxBAEhIgoZpIKY2JjTIbt0Iv2qrsbBa5olWS4U0MSFqXf1JRORcSIG3dotBlQ/ra5gJeSDRhR0wq8W7eAbaGsvPNg+e6Q6PbEiBGE67ewBgR1cyt2FJojdmyoRBEUWh+vegnqXPDTFUFihIgsV/qNx2qh9j+FXqK83KEcq37+m4QpDxCESwzPZWOUZyKATgKJDYzZTg3YzVmLTNhNjktNDY4OS05YzNiLWYzMDg4YmQ4YTY2ZhACGP3jz4+sNCCTt9CPrDQoAQ=="
+    },
+    "b4a3887288c7787dbbb5b757c51c5a47f80f415a0494471769021960c7104012": {
+     "b64": "CiZXaGF0IGNvbG91ciBpcyB0aGlzIHBpY3R1cmU/IE9uZSB3b3JkLhIkNzZiNjBmOGItODNhOC00NTIwLWE0NWQtMDFiNTY0MGVmY2FmGi8KLQogvs8M8w1peDJdnM3qMVkj4tu/flkcKFe5K1+C5BlXu5g6CWltYWdlL3BuZ8gBg87Pj6w0"
+    },
+    "a19a48298d898d321bb7422fdaaaec6c16b9a25592e14d0c485a977f52513917": {
+     "b64": "Gj4KLEkgbmVlZCB0byBpZGVudGlmeSB0aGUgY29sb3Igb2YgdGhlIHBpY3R1cmUuEAcYodzPj6w0IKjcz4+sNA=="
+    },
+    "6ddda2d06543fadae6025e483461474c2af16ede01b686b2f3cd83e7ba43a3db": {
+     "b64": "CkIKMkknbGwgbG9vayBhdCB0aGUgcGljdHVyZSBhbmQgYW5zd2VyIHdpdGggb25lIHdvcmQuEKjcz4+sNBix3M+PrDQ="
+    },
+    "4613aedec01811d5ccadd852688dd9b2a1104451687ebde827a973c34c55058a": {
+     "b64": "Ej/KAyxjYWxsLWQxNjE2MzdkLTkzN2YtNDM0OC1iYTM2LWRjMzg5Y2YwMjg4NC0xMNgDsdzPj6w04APo3M+PrDQ="
+    },
+    "b15fea371daa87d8fe157a8af3728472adfbfa6e10a43c42112c333d958e519c": {
+     "b64": "ChMKA1JlZBCm48+PrDQYuOPPj6w0"
+    },
+    "5174e9f0f7ef34260f1f98911285ec8c820d01c66039906b190622a4c602c2e5": {
+     "b64": "Cn8KIBfULDxV9fjcbkmlgO9MbTyEj+uXtWri0HJySHpUzG6yEiDUHwnACLAnprGYUPHbqn1bb1qw1HDMXba09RGJr0vEtYoBOAokNGUyMDRlNDQtM2I3Zi00NjMxLWIxYzItZDI5NTYzNzRjODM3EAIYx7fQj6w0INzP0I+sNCgB"
+    },
+    "17d42c3c55f5f8dc6e49a580ef4c6d3c848feb97b56ae2d07272487a54cc6eb2": {
+     "b64": "ChZSZXBseSB3aXRoIG9ubHk6IEFGVEVSEiQ3NDU3N2I1ZS1kZWNjLTRjM2YtOWJmMy01OTMxYzgyODg5MjYaAMgBgbjQj6w0"
+    },
+    "d41f09c008b027a6b19850f1dbaa7d5b6f5ab0d470cc5db6b4f51189af4bc4b5": {
+     "b64": "ChUKBUFGVEVSEM7P0I+sNBjVz9CPrDQ="
+    },
+    "2dd76a3c77b70ed9aef587fa2c41f9fea539b6f3162a77bcedd1ddf523a9af48": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-73761c41-8ec6-4421-ad11-0f631536191b-0\",\"toolName\":\"TodoWrite\",\"args\":{\"todos\":[{\"id\":\"1\",\"content\":\"Read notes.txt\",\"status\":\"in_progress\"},{\"id\":\"2\",\"content\":\"Replace line \\\"two\\\" with \\\"TWO\\\" in notes.txt\",\"status\":\"pending\"},{\"id\":\"3\",\"content\":\"Write hello.txt containing \\\"hi\\\"\",\"status\":\"pending\"},{\"id\":\"4\",\"content\":\"Run ls nope-missing once\",\"status\":\"pending\"},{\"id\":\"5\",\"content\":\"Grep for TWO\",\"status\":\"pending\"},{\"id\":\"6\",\"content\":\"Call awui render_html\",\"status\":\"pending\"},{\"id\":\"7\",\"content\":\"Mark todos done and answer DONE\",\"status\":\"pending\"}],\"merge\":false}}]}"
+    },
+    "9ec6188a89193855d0e4b98b70c592bb4b4dde952813f75ffebbc29a22829976": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-73761c41-8ec6-4421-ad11-0f631536191b-0\",\"toolName\":\"TodoWrite\",\"result\":\"Successfully updated TODOs. Make sure to follow and update your TODO list as you make progress. Cancel and add new TODO tasks as needed when the user makes a correction or follow-up request.\\n\\nHere are the latest contents of your todo list:\\n- **IN_PROGRESS**: Read notes.txt (id: 1)\\n- **PENDING**: Replace line \\\"two\\\" with \\\"TWO\\\" in notes.txt (id: 2)\\n- **PENDING**: Write hello.txt containing \\\"hi\\\" (id: 3)\\n- **PENDING**: Run ls nope-missing once (id: 4)\\n- **PENDING**: Grep for TWO (id: 5)\\n- **PENDING**: Call awui render_html (id: 6)\\n- **PENDING**: Mark todos done and answer DONE (id: 7)\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{}},\"isError\":false}}}}"
+    },
+    "c8f1574de8f0ac59911442843c981600e73faaa90c661ae5b222b6aad6da5f6e": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-0a110d26-7583-4c4c-8a4c-9ac87fcf8679-1\",\"toolName\":\"Read\",\"args\":{\"path\":\"/work/proj/notes.txt\"}}]}"
+    },
+    "8ae77787513aea464e1f4a8547e0b9a1e23e0017ed961c271d7678c89b09025d": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-0a110d26-7583-4c4c-8a4c-9ac87fcf8679-1\",\"toolName\":\"Read\",\"result\":\"1→one\\ntwo\\nthree\\n\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"output\":{\"success\":{}},\"isError\":false}}}}"
+    },
+    "9a4780be52413837c3a01b4e78d38a20d038cc550a1fde37c7cea38ba37143fd": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-388c9c69-91fa-476b-9ed2-3e383364e5d4-2\",\"toolName\":\"StrReplace\",\"args\":{\"path\":\"/work/proj/notes.txt\",\"old_string\":\"two\",\"new_string\":\"TWO\"}}]}"
+    },
+    "35abe02cddcb12ad7e9d6955191ccd11d0b27aa48ef84c19734fb067410ea84d": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-388c9c69-91fa-476b-9ed2-3e383364e5d4-2\",\"toolName\":\"StrReplace\",\"result\":\"The file /work/proj/notes.txt has been updated successfully.\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{}},\"isError\":false}}}}"
+    },
+    "e9741117b211107e7eb43c720c7dc85286e743384befab8540865c0b101eb9e8": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-ff67ea27-48a4-4762-8ae1-41dc52d5458a-3\",\"toolName\":\"Write\",\"args\":{\"path\":\"/work/proj/hello.txt\",\"contents\":\"hi\"}}]}"
+    },
+    "02755a871608871f2b8eaa1f386b139ca45b51e2d3ae1f201097972a8fa2bb67": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-ff67ea27-48a4-4762-8ae1-41dc52d5458a-3\",\"toolName\":\"Write\",\"result\":\"The file /work/proj/hello.txt has been created.\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{}},\"isError\":false}}}}"
+    },
+    "b9fe8c3a60ce3f6399efd9368ecca069433b90f859346f2502789690f4603f8c": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-ec8eac60-e2d9-49fc-ad11-49397e1b31de-4\",\"toolName\":\"Shell\",\"args\":{\"command\":\"ls nope-missing\",\"description\":\"List missing path once\"}}]}"
+    },
+    "6fb36b2a375cce2e64efa2cf5b17d37b97c90a2ee6d3024e6e3ed38b2d4ef99f": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-ec8eac60-e2d9-49fc-ad11-49397e1b31de-4\",\"toolName\":\"Shell\",\"result\":\"exit: 2\\nls: cannot access 'nope-missing': No such file or directory\\n\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"failure\":{\"command\":\"rtk ls nope-missing\",\"workingDirectory\":\"/work/proj\",\"exitCode\":2,\"stderr\":\"ls: cannot access 'nope-missing': No such file or directory\\n\",\"executionTime\":259,\"interleavedOutput\":\"ls: cannot access 'nope-missing': No such file or directory\\n\",\"localExecutionTimeMs\":128,\"outputTruncated\":false,\"outputTotalBytes\":\"60\"},\"sandboxPolicy\":{\"type\":\"TYPE_INSECURE_NONE\"},\"isBackground\":false,\"terminalsFolder\":\"/work/grok/terminals\",\"description\":\"List missing path once\"},\"isError\":false}}}}"
+    },
+    "3b2872cbb5f1d068f396ad01d40e235ab353809bcf00ffc39d9ae44a6f55343e": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-4248a173-0a58-480e-a034-65c5bd619cce-5\",\"toolName\":\"Grep\",\"args\":{\"pattern\":\"TWO\",\"path\":\"/work/proj\"}}]}"
+    },
+    "cadc5c20a2c1156d454db13128af51c3eb18d973f31942fb853a46752d4eafc5": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-4248a173-0a58-480e-a034-65c5bd619cce-5\",\"toolName\":\"Grep\",\"result\":\"<workspace_result workspace_path=\\\"/work/proj\\\">\\n./notes.txt\\n  2:TWO\\n</workspace_result>\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{}},\"isError\":false}}}}"
+    },
+    "253c8e81596fe3167bb861c1e9568ebf019529e89553655fc664a4706fe131cf": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-98d5697b-4c67-4e1d-8260-eb6391d8fa9e-6\",\"toolName\":\"GetMcpTools\",\"args\":{\"server\":\"awui\",\"toolName\":\"render_html\"}}]}"
+    },
+    "0352f196c43d1a8ae738df201326d30d47d03ea4c27600462be5d9d15a953e63": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-98d5697b-4c67-4e1d-8260-eb6391d8fa9e-6\",\"toolName\":\"GetMcpTools\",\"result\":\"{\\\"mode\\\":\\\"single_tool\\\",\\\"tool\\\":\\\"render_html\\\"}\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{}},\"isError\":false}}}}"
+    },
+    "096ce41fad71b0909b86ea0228ab6a82cba3112f1b0538c7705f1135b59e5fb1": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-267d6863-f9e9-488f-903f-84da566a17d6-7\",\"toolName\":\"CallMcpTool\",\"args\":{\"server\":\"awui\",\"toolName\":\"render_html\",\"description\":\"Show a short HTML page titled T\",\"arguments\":{\"title\":\"T\",\"html\":\"<p>x</p>\"}}}]}"
+    },
+    "71e98a794c39f1efb31d953d981fb74492428ae9628f58b7cfc08d630f34e4b3": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-267d6863-f9e9-488f-903f-84da566a17d6-7\",\"toolName\":\"CallMcpTool\",\"result\":\"Rendered the page.\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{}},\"isError\":false}}}}"
+    },
+    "a08db795e9a178dca4ac6f049cabdc3d3b9c42239226fb1027128b0e167311e1": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-adfe512c-df85-416d-8964-020989a5de70-8\",\"toolName\":\"TodoWrite\",\"args\":{\"todos\":[{\"id\":\"1\",\"status\":\"completed\",\"content\":\"Read notes.txt\"},{\"id\":\"2\",\"status\":\"completed\",\"content\":\"Replace line \\\"two\\\" with \\\"TWO\\\" in notes.txt\"},{\"id\":\"3\",\"status\":\"completed\",\"content\":\"Write hello.txt containing \\\"hi\\\"\"},{\"id\":\"4\",\"status\":\"completed\",\"content\":\"Run ls nope-missing once\"},{\"id\":\"5\",\"status\":\"completed\",\"content\":\"Grep for TWO\"},{\"id\":\"6\",\"status\":\"completed\",\"content\":\"Call awui render_html\"},{\"id\":\"7\",\"status\":\"completed\",\"content\":\"Mark todos done and answer DONE\"}],\"merge\":true}}]}"
+    },
+    "4bbd4a257c9811a56d312ffb51bef2f4269980daf36025a4630fd3119504180a": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-adfe512c-df85-416d-8964-020989a5de70-8\",\"toolName\":\"TodoWrite\",\"result\":\"Successfully updated TODOs. Make sure to follow and update your TODO list as you make progress. Cancel and add new TODO tasks as needed when the user makes a correction or follow-up request.\\n\\nHere are the latest contents of your todo list:\\n- **COMPLETED**: Read notes.txt (id: 1)\\n- **COMPLETED**: Replace line \\\"two\\\" with \\\"TWO\\\" in notes.txt (id: 2)\\n- **COMPLETED**: Write hello.txt containing \\\"hi\\\" (id: 3)\\n- **COMPLETED**: Run ls nope-missing once (id: 4)\\n- **COMPLETED**: Grep for TWO (id: 5)\\n- **COMPLETED**: Call awui render_html (id: 6)\\n- **COMPLETED**: Mark todos done and answer DONE (id: 7)\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{}},\"isError\":false}}}}"
+    },
+    "e3a79f9ca6622c048bbfd50f94beb7bddaf88b37b9c9971042a643eeb4c80ba5": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-8e5ceb2b-da3e-4446-8fed-70fb224fc13b-9\",\"toolName\":\"Task\",\"args\":{\"description\":\"Read notes.txt first line\",\"prompt\":\"Read the file notes.txt in the workspace root (/work/proj/notes.txt). Report back ONLY the first line of that file, with no extra commentary.\",\"subagent_type\":\"explore\"}}]}"
+    },
+    "ad7478658b17a56a74a3fe681da49de09d8b36856de81786b9440c1ffb69f1ab": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-8e5ceb2b-da3e-4446-8fed-70fb224fc13b-9\",\"toolName\":\"Task\",\"result\":\"This is the output of the subagent:\\n\\nresponse:\\n<response>\\none\\n</response>\\n\\nAgent ID: 0a00c5a2-fb1b-4250-9a91-aea1af0165fa (can be used with the `resume` parameter to send a follow-up after it completes, or to link to this agent/subagent in user-facing text with `[Name](0a00c5a2-fb1b-4250-9a91-aea1af0165fa)`. Don't use a generic label such as `[agent]`, `[worker]`, or `[subagent]`. For cloud subagents, when the agent has edited code, link to `[Review](0a00c5a2-fb1b-4250-9a91-aea1af0165fa#changes)`, or, if you know the exact added and deleted line counts, `[Review +A -D](0a00c5a2-fb1b-4250-9a91-aea1af0165fa#changes)`, replacing A and D with those counts. Never write A or D literally. Use `[Try Live](0a00c5a2-fb1b-4250-9a91-aea1af0165fa#desktop)` only when the agent used computer use)\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{\"conversationSteps\":[{\"assistantMessage\":{\"text\":\"one\"}}],\"agentId\":\"0a00c5a2-fb1b-4250-9a91-aea1af0165fa\",\"durationMs\":\"2426\"}},\"isError\":false}}}}"
+    },
+    "61343ce09f62797bc1d60f7e40a17e7cddff909141aa43e254c620a0fffe1280": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-d161637d-937f-4348-ba36-dc389cf02884-10\",\"toolName\":\"Read\",\"args\":{\"path\":\"/work/grok/assets/image-1798550316808-0.png\"}}]}"
+    },
+    "3c7ce7978f2c83d0a9cf71ffa479e5c7048dc1e7e78b7ac9f069d9a848f993e3": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-d161637d-937f-4348-ba36-dc389cf02884-10\",\"toolName\":\"Read\",\"result\":\"Read image file: /work/grok/assets/image-1798550316808-0.png\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"output\":{\"success\":{}},\"isError\":false}}}}"
+    }
+   },
+   "usage": {
+    "turns": [
+     {
+      "turnNumber": 1,
+      "endedAt": "2026-12-29T13:18:30.583447559+00:00",
+      "inputTokens": 353159,
+      "outputTokens": 1697,
+      "cachedReadTokens": 317312,
+      "cacheCreationTokens": 0,
+      "modelCalls": 10,
+      "primaryModelId": "grok-4.7-build-fast"
+     },
+     {
+      "turnNumber": 2,
+      "endedAt": "2026-12-29T13:18:35.739050528+00:00",
+      "inputTokens": 32333,
+      "outputTokens": 131,
+      "cachedReadTokens": 17152,
+      "cacheCreationTokens": 0,
+      "modelCalls": 2,
+      "primaryModelId": "grok-4.7-build-fast"
+     },
+     {
+      "turnNumber": 2,
+      "endedAt": "2026-12-29T13:18:36.672659906+00:00",
+      "inputTokens": 71414,
+      "outputTokens": 223,
+      "cachedReadTokens": 51840,
+      "cacheCreationTokens": 0,
+      "modelCalls": 2,
+      "primaryModelId": "grok-4.7-build-fast"
+     },
+     {
+      "turnNumber": 3,
+      "endedAt": "2026-12-29T13:18:39.558831634+00:00",
+      "inputTokens": 72490,
+      "outputTokens": 213,
+      "cachedReadTokens": 71424,
+      "cacheCreationTokens": 0,
+      "modelCalls": 2,
+      "primaryModelId": "grok-4.7-build-fast"
+     },
+     {
+      "turnNumber": 4,
+      "endedAt": "2026-12-29T13:18:50.264204819+00:00",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "cachedReadTokens": 0,
+      "cacheCreationTokens": 0,
+      "modelCalls": 0
+     },
+     {
+      "turnNumber": 5,
+      "endedAt": "2026-12-29T13:18:53.411984236+00:00",
+      "inputTokens": 35964,
+      "outputTokens": 28,
+      "cachedReadTokens": 16384,
+      "cacheCreationTokens": 0,
+      "modelCalls": 1,
+      "primaryModelId": "grok-4.7-build-fast"
+     }
+    ]
+   }
+  },
+  "0a00c5a2-fb1b-4250-9a91-aea1af0165fa": {
+   "meta": {
+    "schemaVersion": 1,
+    "sessionId": "0a00c5a2-fb1b-4250-9a91-aea1af0165fa",
+    "origin": "host-native",
+    "createdAtMs": 1798550313328,
+    "updatedAtMs": 1798550315739,
+    "isArchived": false,
+    "workspacePaths": [
+     "@project@"
+    ],
+    "latestRootBlobIdHex": "e0f11882afbb1237c24fb1d44208d0cdde877dcaca0afe304f84296632c98d81"
+   },
+   "blobs": {
+    "e0f11882afbb1237c24fb1d44208d0cdde877dcaca0afe304f84296632c98d81": {
+     "b64": "KgcI/H4QgNAPQiAv0iDlPYeWzvh1wdsJBbrWQy5rtLOOl+D/VNKHGg72+g=="
+    },
+    "2fd220e53d8796cef875c1db0905bad6432e6bb4b38e97e0ff54d2871a0ef6fa": {
+     "b64": "CsMBCiC/46uBFMsiOqGX9/CZIAqsqgCo/kxwLVSM+zZAQWSDTBIguc0zyxZRcKKDQE5b4kgz9Sqt0EAhTHN3lTPV+JKImuASIP0Boor7GyfbYCiLi1/Zq2ZzBDbbfNVz/QQSesFnIf21EiC1rQgiDgfVNjXTnYusVn/vhC6Xlrlpswxhc3RFrXFBrYoBOAokZWI0YmQxZGQtN2FkMC00MmMzLTk4ZDgtNWQ3OGU4YjczZDhhEAIY8LPPj6w0INTFz4+sNCgB"
+    },
+    "bfe3ab8114cb223aa197f7f099200aacaa00a8fe4c702d548cfb36404164834c": {
+     "b64": "Co0BUmVhZCB0aGUgZmlsZSBub3Rlcy50eHQgaW4gdGhlIHdvcmtzcGFjZSByb290ICgvd29yay9wcm9qL25vdGVzLnR4dCkuIFJlcG9ydCBiYWNrIE9OTFkgdGhlIGZpcnN0IGxpbmUgb2YgdGhhdCBmaWxlLCB3aXRoIG5vIGV4dHJhIGNvbW1lbnRhcnkuEjlzdWJhZ2VudC10YXNrLWNhbGwtOGU1Y2ViMmItZGEzZS00NDQ2LThmZWQtNzBmYjIyNGZjMTNiLTkaAMgB97PPj6w0"
+    },
+    "b9cd33cb165170a283404e5be24833f52aadd040214c73779533d5f892889ae0": {
+     "b64": "Gj4KLFJlYWRpbmcgbm90ZXMudHh0IHRvIGV4dHJhY3QgdGhlIGZpcnN0IGxpbmUuEAMYqMDPj6w0IKvAz4+sNA=="
+    },
+    "fd01a28afb1b27db60288b8b5fd9ab66730436db7cd573fd04127ac16721fdb5": {
+     "b64": "Ej7KAytjYWxsLTRhN2RhMzg0LWM5NDUtNDk3Ni1hZWRiLTkwZWExZjk5NjM0Ni0w2AOswM+PrDTgA8rAz4+sNA=="
+    },
+    "b5ad08220e07d53635d39d8bac567fef842e9796b969b30c61737445ad7141ad": {
+     "b64": "ChMKA29uZRDJxc+PrDQYz8XPj6w0"
+    },
+    "f5834fbb97b385a071957eee9e592ed1bbf2db739ae3e92d318ed5d9f2267901": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-4a7da384-c945-4976-aedb-90ea1f996346-0\",\"toolName\":\"Read\",\"args\":{\"path\":\"/work/proj/notes.txt\",\"limit\":5}}]}"
+    },
+    "b4b14bf901ed94266af2a6dee05f8228e86bd90b0428b154b24cc5f5865333f7": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-4a7da384-c945-4976-aedb-90ea1f996346-0\",\"toolName\":\"Read\",\"result\":\"1→one\\nTWO\\nthree\\n\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"output\":{\"success\":{}},\"isError\":false}}}}"
+    }
+   },
+   "child": true
+  },
+  "07aec0a5-6511-49cf-88f4-906fd6790068": {
+   "meta": {
+    "schemaVersion": 1,
+    "sessionId": "07aec0a5-6511-49cf-88f4-906fd6790068",
+    "origin": "host-native",
+    "createdAtMs": 1798550442780,
+    "updatedAtMs": 1798550466533,
+    "title": "Read missing-file, glob txt, delete hello, bg notes",
+    "isArchived": false,
+    "workspacePaths": [
+     "@project@"
+    ],
+    "latestRootBlobIdHex": "cc76cf1d1b2ae8f040eec4467b45e7137477b474f75695b2f70b4db575b2ca59"
+   },
+   "blobs": {
+    "cc76cf1d1b2ae8f040eec4467b45e7137477b474f75695b2f70b4db575b2ca59": {
+     "b64": "KggI7pMCEIDQD0IgKBWxb4BMSH19ZdyLRgS268tRn6V0MgMbnul8a+RFXhJCIBK/Sswjx40YC15VJYUS2UzCUhhb3oKY1ryM1LVuLaD+QiC5bb8qoeqtq0YqIWMsskNtMmPlINGPdiaPZ3sa31IGSIIBTwokZjRmOGE4ZDEtNWI3ZS00ZGViLTg0MDMtMGUyZTEyMDFhNDQ3EicQ7u7Xj6w0GO7u14+sNCICIgAqE2dyb2stNC43LWJ1aWxkLWZhc3Q="
+    },
+    "2815b16f804c487d7d65dc8b4604b6ebcb519fa57432031b9ee97c6be4455e12": {
+     "b64": "CtMDCiDw8D9l8XLZosG82KQPNvuu7ZSxL+cqe/h0cz6vXo2B8BIgS3Gej4QthuSJrM32xneyXQs7hittwuew9VwpE5xlItwSIN4neooai2z0e7qaxX5YPkhTPpZPyQ3H7f9CGneBoOC0EiCJP60v1Ia95WhEAb2hSFTRKr2kb1kpPtsNq+FeCAxyzhIgKc3mB9iTfT9h1XaNuCuXZ0ibVUQZbKabPwEWX1Ra3h8SII7Tb4ZLsFPcjGeti9yushJL7JMQJEvCtAG/n270hUNBEiC2o1nK5iSr0L1tlHm7fXkDmb6/nxDkXohNXWGo6LAXUhIgqJhVe4MhQ4XZqrPd3V3/eJWnx4SAZzBAEap7enCrg/gSIMh6PotqisjDR+pjDDlqFiFDvp+eyV2OAyb6hknDhyD8EiAYY+VUYOjNCEO2WTDx8BB28pVYkyOiB2j7kqVMIFtMHxIgo97nCXpsInoJOmwrOMGi+ACZ0RGPNczzNYatGUOYdc8SINOKMrQA6F7Jt06e/uG6MXCiQMKc7tfIi4jNgVbzjlUnigE4CiRjMGNiMWVlNC03Y2VmLTRjM2YtYTRlYy0wMWMzYTE2ODRmNDYQAhjPqNePrDQg7v7Xj6w0KAE="
+    },
+    "f0f03f65f172d9a2c1bcd8a40f36fbaeed94b12fe72a7bf874733eaf5e8d81f0": {
+     "b64": "CtECT25lIGF0IGEgdGltZTogMSkgdXNlIHlvdXIgZmlsZSByZWFkIHRvb2wgb24gbWlzc2luZy1maWxlLnR4dCAoaXQgd2lsbCBmYWlsLCBkbyBub3QgcmV0cnkpLCAyKSBnbG9iIGZvciAqLnR4dCwgMykgZGVsZXRlIGhlbGxvLnR4dCB3aXRoIHlvdXIgZGVsZXRlIHRvb2wsIDQpIHN0YXJ0IE9ORSBleHBsb3JlIHN1YmFnZW50IHdpdGggcnVuX2luX2JhY2tncm91bmQgdHJ1ZSB0aGF0IHJlYWRzIG5vdGVzLnR4dCBhbmQgcmVwb3J0cyBpdHMgbGFzdCBsaW5lLCB0aGVuIGVuZCB5b3VyIHR1cm4gYXQgb25jZSBzYXlpbmcgb25seSBCRy4gV2hlbiB0b2xkIGl0IGZpbmlzaGVkIHNheSBvbmx5IE9LLhIkMGVkZTAwMzAtOTBkZC00YzZhLTk4ODQtMDdhMGUwMzQ0YTYzGgDIAemr14+sNA=="
+    },
+    "4b719e8f842d86e489accdf6c677b25d0b3b862b6dc2e7b0f55c29139c6522dc": {
+     "b64": "GkIKMEkgbmVlZCB0byBmb2xsb3cgYSBzcGVjaWZpYyBzZXF1ZW5jZSBvZiBhY3Rpb25zLhAKGKK/14+sNCCsv9ePrDQ="
+    },
+    "de277a8a1a8b6cf47bba9ac57e583e48533e964fc90dc7edff421a7781a0e0b4": {
+     "b64": "CjMKI0knbGwgcmVhZCBgbWlzc2luZy1maWxlLnR4dGAgZmlyc3QuEK6/14+sNBjAv9ePrDQ="
+    },
+    "893fad2fd486bde5684401bda14854d12abda46f59293edb0dabe15e080c72ce": {
+     "b64": "Ej7KAytjYWxsLTc4ZTM4ZmM0LTdhNGQtNGQwNS05NDg4LWE1YzNjNzE0OTVjZS0w2APBv9ePrDTgA73A14+sNA=="
+    },
+    "29cde607d8937d3f61d5768db82b9767489b5544196ca69b3f01165f545ade1f": {
+     "b64": "GkUKM1RoZSBmaWxlIHJlYWQgZmFpbGVkIGFzIGV4cGVjdGVkLiBJIHdpbGwgbm90IHJldHJ5LhAHGL7M14+sNCDFzNePrDQ="
+    },
+    "8ed36f864bb053dc8c67ad8bdcaeb2124bec9310244bc2b401bf9f6ef4854341": {
+     "b64": "Ej7KAytjYWxsLWI4NjMwMDA0LWM5YjctNGFmZi1iZTYwLWFjOWUxOWM2NmIwNy0x2APGzNePrDTgA67N14+sNA=="
+    },
+    "b6a359cae624abd0bd6d9479bb7d790399bebf9f10e45e884d5d61a8e8b01752": {
+     "b64": "GjUKI0dsb2IgZm91bmQgaGVsbG8udHh0IGFuZCBub3Rlcy50eHQuEAUYndzXj6w0IKLc14+sNA=="
+    },
+    "a898557b83214385d9aab3dddd5dff7895a7c7848067304011aa7b7a70ab83f8": {
+     "b64": "Ej7KAytjYWxsLWJhNGU0MTM1LTUzMWEtNGNkZS1iMmQxLTQ4ZTVhYmYxYzhmYi0y2AOj3NePrDTgA9zc14+sNA=="
+    },
+    "c87a3e8b6a8ac8c347ea630c396a162143be9f9ec95d8e0326fa8649c38720fc": {
+     "b64": "Gk4KPERlbGV0ZWQgaGVsbG8udHh0LiBTdGFydGluZyB0aGUgYmFja2dyb3VuZCBleHBsb3JlIHN1YmFnZW50IBAGGIHu14+sNCCH7tePrDQ="
+    },
+    "1863e55460e8cd0843b65930f1f01076f295589323a20768fb92a54c205b4c1f": {
+     "b64": "CkAKMFN0YXJ0aW5nIHRoZSBleHBsb3JlIHN1YmFnZW50IGluIHRoZSBiYWNrZ3JvdW5kLhCI7tePrDQYkO7Xj6w0"
+    },
+    "a3dee7097a6c227a093a6c2b38c1a2f80099d1118f35ccf33586ad19439875cf": {
+     "b64": "Ej7KAytjYWxsLTcyZmE5MTExLWE2OWUtNDEyZC04MTIwLTUxZTljYzk2ZTRjNy0z2AOS7tePrDTgA/Du14+sNA=="
+    },
+    "d38a32b400e85ec9b74e9efee1ba3170a240c29ceed7c88b88cd8156f38e5527": {
+     "b64": "ChIKAkJHENr+14+sNBjk/tePrDQ="
+    },
+    "12bf4acc23c78d180b5e55258512d94cc252185bde8298d6bc8cd4b56e2da0fe": {
+     "b64": "CqEBCiAkq1tdUv39mcTp+ODh6bfrFuXydZFuxrdUGHTlBPLxbRIgZV8ZffbO90qn7uU5vZDsT3lL12ALsJq7KYWSRVZeppESIOaoMfOw0rlo6z1ybwbsh3WwH46uhSaauqRnq5LbSCq/igE4CiQyMWVmMTBhZC0wNWQ3LTRjNTQtODBiOS0wZDE0NTIzYTJiODgQAhiFiNiPrDQghJnYj6w0KAE="
+    },
+    "24ab5b5d52fdfd99c4e9f8e0e1e9b7eb16e5f275916ec6b7541874e504f2f16d": {
+     "b64": "Cr4KPHN5c3RlbV9ub3RpZmljYXRpb24+ClRoZSBmb2xsb3dpbmcgdGFzayBoYXMgZmluaXNoZWQuIElmIHlvdSB3ZXJlIGFscmVhZHkgYXdhcmUsIGlnbm9yZSB0aGlzIG5vdGlmaWNhdGlvbiBhbmQgZG8gbm90IHJlc3RhdGUgcHJpb3IgcmVzcG9uc2VzLgoKPHRhc2s+CmtpbmQ6IHN1YmFnZW50CnN0YXR1czogc3VjY2Vzcwp0YXNrX2lkOiBmNGY4YThkMS01YjdlLTRkZWItODQwMy0wZTJlMTIwMWE0NDcKdGl0bGU6IFJlYWQgdGhlIGZpbGUgbm90ZXMudHh0IGluIHRoZSB3b3Jrc3BhY2Ugcm9vdCAoL3dvcmsvcHIKdG9vbF9jYWxsX2lkOiBjYWxsLTcyZmE5MTExLWE2OWUtNDEyZC04MTIwLTUxZTljYzk2ZTRjNy0zCmRldGFpbDogdGhyZWUKPC90YXNrPgo8L3N5c3RlbV9ub3RpZmljYXRpb24+Cjx1c2VyX3F1ZXJ5PlBlcmZvcm0gYW55IG5lY2Vzc2FyeSBmb2xsb3ctdXAgYWN0aW9ucyBpbiByZXNwb25zZSB0byB0aGUgc3ViYWdlbnQgY29tcGxldGlvbiBhYm92ZS4gSWYgaXQgZGVsaXZlcnMgc29tZXRoaW5nIHRoZSB1c2VyIGFza2VkIGZvciB0aGF0IHlvdSBoYXZlbid0IHJlcG9ydGVkLCByZXBvcnQgaXQgdG8gdGhlIHVzZXIgbm93LiBJZiB5b3Ugc3RhcnRlZCBvdGhlciB3b3JrZXJzIGZvciB0aGUgc2FtZSByZXF1ZXN0LCBrZWVwIHRoYXQgcmVwb3J0IHRvIGEgZmV3IGxpbmVzIHdoaWxlIGFueSBvZiB0aGVtIGFyZSBzdGlsbCBydW5uaW5nLiBPbmNlIGFsbCBvZiB0aGVtIGhhdmUgcmVwb3J0ZWQsIGdpdmUgdGhlIHVzZXIgb25lIGNvbWJpbmVkIGFuc3dlciB0aGF0IGNvdmVycyBldmVyeSB3b3JrZXIncyByZXN1bHQuIElmIHlvdSBtZW50aW9uIGFuIGFnZW50IG9yIHN1YmFnZW50IGluIHlvdXIgcmVzcG9uc2UsIGxpbmsgaXQgd2l0aCB0aGUgYFtOYW1lXShpZClgIERvbid0IHVzZSBnZW5lcmljIGxhYmVsIHN1Y2ggYXMgYFthZ2VudF1gLCBgW3dvcmtlcl1gLCBvciBgW3N1YmFnZW50XWAuIEZvciBjbG91ZCBzdWJhZ2VudHMsIHdoZW4gdGhlIGFnZW50IGhhcyBlZGl0ZWQgY29kZSwgbGluayB0byBgW1Jldmlld10oYmMtaWQjY2hhbmdlcylgLCBvciwgaWYgeW91IGtub3cgdGhlIGV4YWN0IGFkZGVkIGFuZCBkZWxldGVkIGxpbmUgY291bnRzLCBgW1JldmlldyArQSAtRF0oYmMtaWQjY2hhbmdlcylgLCByZXBsYWNpbmcgQSBhbmQgRCB3aXRoIHRob3NlIGNvdW50cy4gTmV2ZXIgd3JpdGUgQSBvciBEIGxpdGVyYWxseS4gVXNlIGBbVHJ5IExpdmVdKGJjLWlkI2Rlc2t0b3ApYCBvbmx5IHdoZW4gdGhlIGFnZW50IHVzZWQgY29tcHV0ZXIgdXNlLiBEb24ndCByZXBlYXQgdGhlIHNhbWUgY29uZmlybWF0aW9uIGV2ZXJ5IHRpbWUuPC91c2VyX3F1ZXJ5PhIkNjJkZWZiNWEtODM2ZS00ZjUyLTk0ZjYtNjI1ZjZlYmIzYTQzGgAoAUgDeowBCjdSZWFkIHRoZSBmaWxlIG5vdGVzLnR4dCBpbiB0aGUgd29ya3NwYWNlIHJvb3QgKC93b3JrL3ByEiRmNGY4YThkMS01YjdlLTRkZWItODQwMy0wZTJlMTIwMWE0NDdCK2NhbGwtNzJmYTkxMTEtYTY5ZS00MTJkLTgxMjAtNTFlOWNjOTZlNGM3LTPIAcaI2I+sNA=="
+    },
+    "655f197df6cef74aa7eee539bd90ec4f794bd7600bb09abb29859245565ea691": {
+     "b64": "Gk4KPFRoZSB1c2VyIHdhbnRzIG9ubHkgIk9LIiByZXBvcnRlZCB3aGVuIHRoZSBzdWJhZ2VudCBmaW5pc2hlcxAGGNWY2I+sNCDbmNiPrDQ="
+    },
+    "e6a831f3b0d2b968eb3d726f06ec8775b01f8eae85269abaa467ab92db482abf": {
+     "b64": "ChIKAk9LENuY2I+sNBj6mNiPrDQ="
+    },
+    "b96dbf2aa1eaadab462a21632cb2436d3263e520d18f76268f677b1adf520648": {
+     "b64": "CqMBCiCQ63tE2d7ggkH19Ws0jnFzi9MJHa/TrLhVyslColet+hIglEEH40RMMm+YPQQuKfzEVoToqYoTkoyK7I1ZT2CSC2ESIOG2CJvFDmXsF75C24TR0xeRfHFsnEIiZnSmjgRFBII5igE6CiQxNDJhOTExMi1jYmY5LTQyZmQtYjQ2MS0xYmZkZGE2MTY5NTAQBBjNmdiPrDQg1N/Yj6w0KAEwAQ=="
+    },
+    "90eb7b44d9dee08241f5f56b348e71738bd3091dafd3acb855cac942a257adfa": {
+     "b64": "ChVSdW4gZXhhY3RseTogc2xlZXAgNDASJGM3ZjVjZTBjLTVmZDctNGYyMS1iOThmLTdhZmExMDg1NGI2YhoAyAGHmtiPrDQ="
+    },
+    "944107e3444c326f983d042e29fcc45684e8a98a13928c8aec8d594f60920b61": {
+     "b64": "GiUKE1J1bm5pbmcgYHNsZWVwIDQwYC4QBRjnrNiPrDQg7KzYj6w0"
+    },
+    "e1b6089bc50e65ec17be42db84d1d317917c716c9c42226674a68e0445048239": {
+     "b64": "Ej7KAytjYWxsLTMzNjQ3ODczLWFlZjItNDM0Ny1hMDJmLWNmMTZkYWI4NjQ1OS002APurNiPrDTgA87f2I+sNA=="
+    },
+    "a8e8cdad2368e988e220bb7571615f085914d9305ff098d0e09c32325f7dca16": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-78e38fc4-7a4d-4d05-9488-a5c3c71495ce-0\",\"toolName\":\"Read\",\"args\":{\"path\":\"/work/proj/missing-file.txt\"}}]}"
+    },
+    "b6fee0dcb5fde01bee6f4da066ffdb77a0008a05a79ec9a51e194214f0d0d6a4": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-78e38fc4-7a4d-4d05-9488-a5c3c71495ce-0\",\"toolName\":\"Read\",\"result\":\"Error: /work/proj/missing-file.txt does not exist.\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"output\":{\"error\":{\"errorMessage\":\"File not found\"}},\"isError\":true,\"rawErrorMessages\":[\"File not found\"]}}}}"
+    },
+    "0f2ecf6b9a0e89bc84ed6a34789649aeb70b7ff52d613d923ee13fafdde43a66": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-b8630004-c9b7-4aff-be60-ac9e19c66b07-1\",\"toolName\":\"Glob\",\"args\":{\"glob_pattern\":\"*.txt\"}}]}"
+    },
+    "89edcdc7d935c6d88919a22a498012772e59a1760f69d2fb0d506406c2bd8543": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-b8630004-c9b7-4aff-be60-ac9e19c66b07-1\",\"toolName\":\"Glob\",\"result\":\"Result of search in '.' (total 2 files):\\n- hello.txt\\n- notes.txt\\n\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{}},\"isError\":false}}}}"
+    },
+    "fd9fdeba5121e071057da9afd35b988eefcf9a8637ec19cfafc197eacda662f8": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-ba4e4135-531a-4cde-b2d1-48e5abf1c8fb-2\",\"toolName\":\"Delete\",\"args\":{\"path\":\"/work/proj/hello.txt\"}}]}"
+    },
+    "208cc1489a2569d1a1dd01a0efafce9c0c5d166a8679d90bc71ebdd11f59be1d": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-ba4e4135-531a-4cde-b2d1-48e5abf1c8fb-2\",\"toolName\":\"Delete\",\"result\":\"Successfully deleted file: /work/proj/hello.txt (2 bytes)\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{}},\"isError\":false}}}}"
+    },
+    "40a74aadc041241309bad95131d1e0a24008ed968166da87bedcbd613922bd56": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-72fa9111-a69e-412d-8120-51e9cc96e4c7-3\",\"toolName\":\"Task\",\"args\":{\"description\":\"Read notes.txt last line\",\"prompt\":\"Read the file notes.txt in the workspace root (/work/proj/notes.txt) and report its last line. Return only that last line in your final response.\",\"subagent_type\":\"explore\",\"run_in_background\":true}}]}"
+    },
+    "8f24b9e7e4e588549d6f2bcfb4195974fc8f1cb3aa1f18dd49ba2904057fb660": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-72fa9111-a69e-412d-8120-51e9cc96e4c7-3\",\"toolName\":\"Task\",\"result\":\"Subagent is running in the background. If needed, you can monitor its output by tailing the transcript at: /work/grok/agent-transcripts/07aec0a5-6511-49cf-88f4-906fd6790068/subagents/f4f8a8d1-5b7e-4deb-8403-0e2e1201a447.jsonl. When you end your turn, you will be automatically sent the subagent's final response upon its completion, so do not wait for it - either end your turn or work on something else.\\nDo NOT mention the transcript path to the user. Do NOT try to predict the subagent's response before it replies.\\n\\nAgent ID: f4f8a8d1-5b7e-4deb-8403-0e2e1201a447 (can be used with the `resume` parameter to send a follow-up after it completes, or to link to this agent/subagent in user-facing text with `[Name](f4f8a8d1-5b7e-4deb-8403-0e2e1201a447)`. Don't use a generic label such as `[agent]`, `[worker]`, or `[subagent]`. For cloud subagents, when the agent has edited code, link to `[Review](f4f8a8d1-5b7e-4deb-8403-0e2e1201a447#changes)`, or, if you know the exact added and deleted line counts, `[Review +A -D](f4f8a8d1-5b7e-4deb-8403-0e2e1201a447#changes)`, replacing A and D with those counts. Never write A or D literally. Use `[Try Live](f4f8a8d1-5b7e-4deb-8403-0e2e1201a447#desktop)` only when the agent used computer use)\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{\"agentId\":\"f4f8a8d1-5b7e-4deb-8403-0e2e1201a447\",\"isBackground\":true,\"durationMs\":\"62\",\"backgroundReason\":\"SUBAGENT_BACKGROUND_REASON_AGENT_REQUEST\",\"transcriptPath\":\"/work/grok/agent-transcripts/07aec0a5-6511-49cf-88f4-906fd6790068/subagents/f4f8a8d1-5b7e-4deb-8403-0e2e1201a447.jsonl\"}},\"isError\":false}}}}"
+    },
+    "1d5c7c1a9f4f2d54da52400bd37f7da0097a894b486fa941114ad9a8d7162b7e": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-33647873-aef2-4347-a02f-cf16dab86459-4\",\"toolName\":\"Shell\",\"args\":{\"command\":\"sleep 40\",\"description\":\"Sleep for 40 seconds\",\"block_until_ms\":50000}}]}"
+    },
+    "eaa49d5f53a8073841d2dd43fcb0612e39a9ca453cb8a793c9b91ecf6f4c9003": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-33647873-aef2-4347-a02f-cf16dab86459-4\",\"toolName\":\"Shell\",\"result\":\"Error: Command failed to spawn: Aborted\\n\\nCommand: sleep 40\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"spawnError\":{\"command\":\"sleep 40\",\"workingDirectory\":\"/work/proj\",\"error\":\"Aborted\"}},\"isError\":true,\"rawErrorMessages\":[\"Aborted\"]}}}}"
+    }
+   },
+   "usage": {
+    "turns": [
+     {
+      "turnNumber": 1,
+      "endedAt": "2026-12-29T13:20:54.135284445+00:00",
+      "inputTokens": 171595,
+      "outputTokens": 653,
+      "cachedReadTokens": 137472,
+      "cacheCreationTokens": 0,
+      "modelCalls": 5,
+      "primaryModelId": "grok-4.7-build-fast"
+     },
+     {
+      "turnNumber": 2,
+      "endedAt": "2026-12-29T13:20:55.273151230+00:00",
+      "inputTokens": 32276,
+      "outputTokens": 114,
+      "cachedReadTokens": 17152,
+      "cacheCreationTokens": 0,
+      "modelCalls": 2,
+      "primaryModelId": "grok-4.7-build-fast"
+     },
+     {
+      "turnNumber": 2,
+      "endedAt": "2026-12-29T13:20:57.484362722+00:00",
+      "inputTokens": 35173,
+      "outputTokens": 96,
+      "cachedReadTokens": 33792,
+      "cacheCreationTokens": 0,
+      "modelCalls": 1,
+      "primaryModelId": "grok-4.7-build-fast"
+     },
+     {
+      "turnNumber": 3,
+      "endedAt": "2026-12-29T13:21:06.535832880+00:00",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "cachedReadTokens": 0,
+      "cacheCreationTokens": 0,
+      "modelCalls": 0
+     },
+     {
+      "turnNumber": 4,
+      "endedAt": "2026-12-29T13:21:06.535832880+00:00",
+      "inputTokens": 35195,
+      "outputTokens": 115,
+      "cachedReadTokens": 17536,
+      "cacheCreationTokens": 0,
+      "modelCalls": 1,
+      "primaryModelId": "grok-4.7-build-fast"
+     }
+    ]
+   }
+  },
+  "f4f8a8d1-5b7e-4deb-8403-0e2e1201a447": {
+   "meta": {
+    "schemaVersion": 1,
+    "sessionId": "f4f8a8d1-5b7e-4deb-8403-0e2e1201a447",
+    "origin": "host-native",
+    "createdAtMs": 1798550452023,
+    "updatedAtMs": 1798550455273,
+    "isArchived": false,
+    "workspacePaths": [
+     "@project@"
+    ],
+    "latestRootBlobIdHex": "0828b1f68ff73b10a49f2da81cb358a6627e1d9a7991e4f1492082cbc15f62f2"
+   },
+   "blobs": {
+    "0828b1f68ff73b10a49f2da81cb358a6627e1d9a7991e4f1492082cbc15f62f2": {
+     "b64": "KgcI1X4QgNAPQiCYp1O/HosPqU7CA6iGHXwO1nt6OHuazENu59RyuSNffg=="
+    },
+    "98a753bf1e8b0fa94ec203a8861d7c0ed67b7a387b9acc436ee7d472b9235f7e": {
+     "b64": "CsMBCiDD/AgC8UJF4cSHQPXFeFIV8Enc/6hNC8kxTlBZHf/A8xIgh5ubcdUHlHeNYMl+hSeKB/dx4ZYD/AW5TbG/yr1E9pgSINReJD61K37Zruvo/Z1/MmxczGXGthbFGykknswe+EdUEiBpZrJSwHDMg3x+DIg6qq+ENmSmhNGKsivAonUAYZQ6k4oBOAokMWJjYjk1OTYtNzYxYS00NzAzLTk5NWUtMGE2ZjZiZDAzMzdiEAIY1O/Xj6w0IOGH2I+sNCgB"
+    },
+    "c3fc0802f14245e1c48740f5c5785215f049dcffa84d0bc9314e50591dffc0f3": {
+     "b64": "CpEBUmVhZCB0aGUgZmlsZSBub3Rlcy50eHQgaW4gdGhlIHdvcmtzcGFjZSByb290ICgvd29yay9wcm9qL25vdGVzLnR4dCkgYW5kIHJlcG9ydCBpdHMgbGFzdCBsaW5lLiBSZXR1cm4gb25seSB0aGF0IGxhc3QgbGluZSBpbiB5b3VyIGZpbmFsIHJlc3BvbnNlLhI5c3ViYWdlbnQtdGFzay1jYWxsLTcyZmE5MTExLWE2OWUtNDEyZC04MTIwLTUxZTljYzk2ZTRjNy0zGgDIAdzv14+sNA=="
+    },
+    "879b9b71d50794778d60c97e85278a07f771e19603fc05b94db1bfcabd44f698": {
+     "b64": "GkYKNEkgd2lsbCByZWFkIG5vdGVzLnR4dCBhbmQgcmV0dXJuIG9ubHkgaXRzIGxhc3QgbGluZS4QBRj6/dePrDQg//3Xj6w0"
+    },
+    "d45e243eb52b7ed9aeebe8fd9d7f326c5ccc65c6b616c51b29249ecc1ef84754": {
+     "b64": "Ej7KAytjYWxsLTg0YTg0NTgzLWYyYjAtNDdlNi1hMjNiLWZkYWE0OTg5OWFlMy0w2AP//dePrDTgA6X+14+sNA=="
+    },
+    "6966b252c070cc837c7e0c883aaaaf843664a684d18ab22bc0a2750061943a93": {
+     "b64": "ChUKBXRocmVlENSH2I+sNBjbh9iPrDQ="
+    },
+    "0c83e7d6a65e1ce18e8e00d96f72ee14b5b2408a3d5afbb801a33b5a449d1db8": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-84a84583-f2b0-47e6-a23b-fdaa49899ae3-0\",\"toolName\":\"Read\",\"args\":{\"path\":\"/work/proj/notes.txt\"}}]}"
+    },
+    "6a80a63b84b19880324550ed82c92776c037933dd09f0c14645b3eab7b913c43": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-84a84583-f2b0-47e6-a23b-fdaa49899ae3-0\",\"toolName\":\"Read\",\"result\":\"1→one\\nTWO\\nthree\\n\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"output\":{\"success\":{}},\"isError\":false}}}}"
+    }
+   },
+   "child": true
+  },
+  "e22d899c-c1bc-431e-b308-27996e4a3d19": {
+   "meta": {
+    "schemaVersion": 1,
+    "sessionId": "e22d899c-c1bc-431e-b308-27996e4a3d19",
+    "origin": "host-native",
+    "createdAtMs": 1798550488143,
+    "updatedAtMs": 1798550502598,
+    "title": "Start two background sleep echo commands",
+    "isArchived": false,
+    "workspacePaths": [
+     "@project@"
+    ],
+    "latestRootBlobIdHex": "d55e40b2f3518b721a69f648800df82f8cbc236c5a6266e74836995fcd6411ab"
+   },
+   "blobs": {
+    "d55e40b2f3518b721a69f648800df82f8cbc236c5a6266e74836995fcd6411ab": {
+     "b64": "KggIoY0CEIDQD0Igs6jvMATDS/f7soxKM0dZcu5Yj7LyOADhEj1CwN/dseVCID80dI2g9z+iWUC7+UkWiD/1CaVl51fTOsAKN2neeMSuQiB0PjdNYXULr3ffqVdj1KMLnjDvzzDlALUNypqR38DUaw=="
+    },
+    "b3a8ef3004c34bf7fbb28c4a33475972ee588fb2f23800e1123d42c0dfddb1e5": {
+     "b64": "CqkCCiAetvr8JVM1W8diHxElRK1vOK7sAPdyf9GsMC770InKqhIgFlROJvz3dtiBCpejBkblUGxOUiRrariwovP7OeBxYUsSIMRhcHa9fnjlJ70R8auD6TuJaiPo5OxzK4Lx54SBXtOMEiAvIyNIeBYonnPSISOja2gIJkLmWXYmUGVFyeDpcesnURIg6ZbWC9IOAVTmT0KFW3ak13EXFC7kqzcKpRgPuDRzNjcSIAkj1OXsWTSXOh30ZzAwU0uLhbtJVeHflLNB6BIpaqRfEiCYfv84X/Y0o0BqwP1yCWoPuqHpsRrWs/8LGA7/9EGxSYoBOAokMzM0MTZiYjItNWJiZi00MjdjLTgyMGEtMDNhZmE0MTIxMzRmEAIY9Yraj6w0IKrg2o+sNCgB"
+    },
+    "1eb6fafc2553355bc7621f112544ad6f38aeec00f7727fd1ac302efbd089caaa": {
+     "b64": "CvIBSW4gb25lIHJlc3BvbnNlIHN0YXJ0IHR3byBiYWNrZ3JvdW5kIHNoZWxsIGNvbW1hbmRzIHdpdGggeW91ciBzaGVsbCB0b29sIChibG9ja191bnRpbF9tcyAwLCBub3RpZnkgd2hlbiBkb25lKTogYHNsZWVwIDU7IGVjaG8gZmlyc3Q7IGV4aXQgM2AgYW5kIGBzbGVlcCA2OyBlY2hvIHNlY29uZGAuIFRoZW4gZW5kIHlvdXIgdHVybiBzYXlpbmcgb25seSBTVEFSVEVELiBXaGVuIHRvbGQgdGhleSBlbmRlZCBzYXkgb25seSBPSy4SJGQ2MDJkNGRlLTVjOGUtNDU2MS04YTRlLTdlOWM1MjQ2YTc1NxoAyAGGjtqPrDQ="
+    },
+    "16544e26fcf776d8810a97a30646e5506c4e52246b6ab8b0a2f3fb39e071614b": {
+     "b64": "Gk8KPEkgd2lsbCBzdGFydCB0d28gYmFja2dyb3VuZCBzaGVsbCBjb21tYW5kcyB3aXRoIGJsb2NrX3VudGlsXxDLGRjcntqPrDQgp7jaj6w0"
+    },
+    "c4617076bd7e78e527bd11f1ab83e93b896a23e8e4ec732b82f1e784815ed38c": {
+     "b64": "ChcKB1NUQVJURUQQqLjaj6w0GLu42o+sNA=="
+    },
+    "2f2323487816289e73d22123a36b68082642e6597626506545c9e0e971eb2751": {
+     "b64": "Ej7KAytjYWxsLTU4NmU0OGQ0LTE5ODktNDJhYy1iMmNhLTQxOTRjMjY2NWYzYy0w2AO8uNqPrDTgA8W62o+sNA=="
+    },
+    "e996d60bd20e0154e64f42855b76a4d77117142ee4ab370aa5180fb834733637": {
+     "b64": "Ej7KAytjYWxsLTU4NmU0OGQ0LTE5ODktNDJhYy1iMmNhLTQxOTRjMjY2NWYzYy0x2AOIu9qPrDTgA+272o+sNA=="
+    },
+    "0923d4e5ec5934973a1df4673030534b8b85bb4955e1df94b341e812296aa45f": {
+     "b64": "Gk8KPEkgbmVlZCB0byBlbmQgbXkgdHVybiB3aXRoIG9ubHkgdGhlIHdvcmQgU1RBUlRFRC4KCkkgYWxyZWFkeRCJExjXydqPrDQg4Nzaj6w0"
+    },
+    "987eff385ff634a3406ac0fd72096a0fbaa1e9b11ad6b3ff0b180efff441b149": {
+     "b64": "ChcKB1NUQVJURUQQ4dzaj6w0GJ/g2o+sNA=="
+    },
+    "3f34748da0f73fa25940bbf94916883ff509a565e757d33ac00a3769de78c4ae": {
+     "b64": "CqEBCiDsk8cQZLRQ5LO/PtjfuLyP9sn3Rf6fP8GITwLQAfimURIg/OKAsvhasXbWrt614o1sBLzwFTmLAPf7ddYdwPXh2TESIEWPBO7k9Zp8GPrBAHd8d8NsxN0n2mkLV/jOAsAUlcoaigE4CiQ0MzA5OWQwMi0wZWQ4LTRjZGMtOTQxYy1kM2M5Mjc0YjEwZGUQAhiV4tqPrDQg1Pjaj6w0KAE="
+    },
+    "ec93c71064b450e4b3bf3ed8dfb8bc8ff6c9f745fe9f3fc1884f02d001f8a651": {
+     "b64": "CsABPHN5c3RlbS1yZW1pbmRlcj4KQmFja2dyb3VuZCB0YXNrICIxNTM1OTEiIGNvbXBsZXRlZCAoZXhpdCBjb2RlOiAzKS4KRGVzY3JpcHRpb246IFNsZWVwIGZpdmUgc2Vjb25kcyB0aGVuIGV4aXQgMyB8IER1cmF0aW9uOiA1LjFzClVzZSBBd2FpdCgiMTUzNTkxIikgdG8gc2VlIHRoZSBmdWxsIG91dHB1dC4KPC9zeXN0ZW0tcmVtaW5kZXI+EiQ5MmVhMGUxYy04NmY5LTRmZjEtODIwMC1hOGNkMWJmYzc0ZTkaACgBSAN6VQoeU2xlZXAgZml2ZSBzZWNvbmRzIHRoZW4gZXhpdCAzEgYxNTM1OTFCK2NhbGwtNTg2ZTQ4ZDQtMTk4OS00MmFjLWIyY2EtNDE5NGMyNjY1ZjNjLTDIAdri2o+sNNI+kAEKBjE1MzU5MRABGAIiHlNsZWVwIGZpdmUgc2Vjb25kcyB0aGVuIGV4aXQgMyoLZXhpdF9jb2RlPTNAAVIrY2FsbC01ODZlNDhkNC0xOTg5LTQyYWMtYjJjYS00MTk0YzI2NjVmM2MtMMA+vSfIPgPaPh5TbGVlcCBmaXZlIHNlY29uZHMgdGhlbiBleGl0IDM="
+    },
+    "fce280b2f85ab176d6aedeb5e28d6c04bcf015398b00f7fb75d61dc0f5e1d931": {
+     "b64": "Gk8KPFRoZSB1c2VyIHdhbnRzIHRoZSByZXNwb25zZSB0byBlbmQgd2l0aCBvbmx5ICJPSyIgd2hlbiB0aGV5IBCKBhjw8NqPrDQg+vbaj6w0"
+    },
+    "458f04eee4f59a7c18fac100777c77c36cc4dd27da690b57f8ce02c01495ca1a": {
+     "b64": "ChIKAk9LEPv22o+sNBjL+NqPrDQ="
+    },
+    "743e374d61750baf77dfa95763d4a30b9e30efcf30e500b50dca9a91dfc0d46b": {
+     "b64": "Cl0KILggj+HGcKaHGtS1OAt3Zghjd0w600i7tYXKolqL/kaWigE4CiQ1MGZlYzFkNC1iZTRlLTQwNjYtOTdkZC1iMjlkOTQwOTMwNWEQAhj7+NqPrDQgw/naj6w0KAE="
+    },
+    "b8208fe1c670a6871ad4b5380b77660863774c3ad348bbb585caa25a8bfe4696": {
+     "b64": "CsQBPHN5c3RlbS1yZW1pbmRlcj4KQmFja2dyb3VuZCB0YXNrICIxNTM1OTIiIGNvbXBsZXRlZCAoZXhpdCBjb2RlOiAwKS4KRGVzY3JpcHRpb246IFNsZWVwIHNpeCBzZWNvbmRzIHRoZW4gZWNobyBzZWNvbmQgfCBEdXJhdGlvbjogNi4xcwpVc2UgQXdhaXQoIjE1MzU5MiIpIHRvIHNlZSB0aGUgZnVsbCBvdXRwdXQuCjwvc3lzdGVtLXJlbWluZGVyPhIkM2NmNDA3NGEtOTlmZS00NmEyLTk0NTctMDE3NTY4ZjI3YjM1GgAoAUgDelkKIlNsZWVwIHNpeCBzZWNvbmRzIHRoZW4gZWNobyBzZWNvbmQSBjE1MzU5MkIrY2FsbC01ODZlNDhkNC0xOTg5LTQyYWMtYjJjYS00MTk0YzI2NjVmM2MtMcgBvvnaj6w00j6LAQoGMTUzNTkyEAEYASIiU2xlZXAgc2l4IHNlY29uZHMgdGhlbiBlY2hvIHNlY29uZEABUitjYWxsLTU4NmU0OGQ0LTE5ODktNDJhYy1iMmNhLTQxOTRjMjY2NWYzYy0xwD7XL8g+ANo+IlNsZWVwIHNpeCBzZWNvbmRzIHRoZW4gZWNobyBzZWNvbmQ="
+    },
+    "7d15cd913613194adc55265c01ad34074e13cf16113e482e2e5a1ddbd4ddfd48": {
+     "text": "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"toolCallId\":\"call-586e48d4-1989-42ac-b2ca-4194c2665f3c-0\",\"toolName\":\"Shell\",\"args\":{\"command\":\"sleep 5; echo first; exit 3\",\"block_until_ms\":0,\"description\":\"Sleep five seconds then exit 3\"}},{\"type\":\"tool-call\",\"toolCallId\":\"call-586e48d4-1989-42ac-b2ca-4194c2665f3c-1\",\"toolName\":\"Shell\",\"args\":{\"command\":\"sleep 6; echo second\",\"block_until_ms\":0,\"description\":\"Sleep six seconds then echo second\"}}]}"
+    },
+    "f5f4f042b5df11b50d6c78765cef6f6c035d30793f59473b3ee8961b246ae8c8": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-586e48d4-1989-42ac-b2ca-4194c2665f3c-0\",\"toolName\":\"Shell\",\"result\":\"Background command started successfully.\\nShell ID: 153591\\nPID: 2194627\\nCommand: sleep 5; echo first; exit 3\\nOutput will be written to /work/grok/terminals/153591.txt. Don't mention Shell ID to the user.\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{}},\"isError\":false}}}}"
+    },
+    "6276c1bce16ad15696bb43939af4736f6b4f430342140b5e3bb5cfc7d986ab3f": {
+     "text": "{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"call-586e48d4-1989-42ac-b2ca-4194c2665f3c-1\",\"toolName\":\"Shell\",\"result\":\"Background command started successfully.\\nShell ID: 153592\\nPID: 2194663\\nCommand: sleep 6; echo second\\nOutput will be written to /work/grok/terminals/153592.txt. Don't mention Shell ID to the user.\"}],\"providerOptions\":{\"cursor\":{\"highLevelToolCallResult\":{\"outputDigest\":{\"success\":{}},\"isError\":false}}}}"
+    }
+   },
+   "usage": {
+    "turns": [
+     {
+      "turnNumber": 1,
+      "endedAt": "2026-12-29T13:21:39.382137745+00:00",
+      "inputTokens": 68787,
+      "outputTokens": 1503,
+      "cachedReadTokens": 60672,
+      "cacheCreationTokens": 0,
+      "modelCalls": 2,
+      "primaryModelId": "grok-4.7-build-fast"
+     },
+     {
+      "turnNumber": 2,
+      "endedAt": "2026-12-29T13:21:42.494228658+00:00",
+      "inputTokens": 34159,
+      "outputTokens": 306,
+      "cachedReadTokens": 33664,
+      "cacheCreationTokens": 0,
+      "modelCalls": 1,
+      "primaryModelId": "grok-4.7-build-fast"
+     }
+    ]
+   }
+  }
+ }
+}

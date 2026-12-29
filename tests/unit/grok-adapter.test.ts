@@ -8,6 +8,7 @@ import type { LiveChat } from "../../src/server/harness/types.js";
 import type { WorkspaceInfo } from "../../src/shared/protocol.js";
 import { tempDir } from "../helpers/app.js";
 import { expectEndedJob, jobNotice } from "../helpers/background-job.js";
+import { GROK_HOST_FIXTURES, plantGrokHost } from "../helpers/grok-host.js";
 
 const script = path.join(import.meta.dirname, "..", "fixtures", "fake-grok.mjs");
 chmodSync(script, 0o755);
@@ -453,6 +454,69 @@ describe("the grok adapter (scripted CLI)", () => {
     const nativeId = live.nativeId as string;
     const read = await adapter.readTranscript({ cwd: project, nativeId });
     expectEndedJob(read?.items ?? [], true);
+  });
+});
+
+describe("Grok 2's session store", () => {
+  const [TOOLS, JOBS, CHILD] = ["e858c354-2da1-462c-89b2-7c6477abb868", "e22d899c-c1bc-431e-b308-27996e4a3d19", "0a00c5a2-fb1b-4250-9a91-aea1af0165fa"] as const;
+
+  it("reads what Grok 2 stored: the transcript, jobs, subagents and usage", async () => {
+    plantGrokHost(grokHome, project);
+    const read: Record<string, unknown> = {};
+    for (const { nativeId, title } of await adapter.listSessions(project)) {
+      const req = { cwd: project, nativeId };
+      const items = (await adapter.readTranscript(req))?.items ?? [];
+      const runs = items.flatMap((item) => (item.kind === "tool" ? (item.subagents?.runs ?? []) : []));
+      const children = await Promise.all(runs.map(async (run) => [run.id, await adapter.subagentTranscript(req, run)] as const));
+      read[nativeId] = { title, items, usage: await adapter.readUsage(req), children: Object.fromEntries(children) };
+    }
+    const file = path.join(GROK_HOST_FIXTURES, "expected.json");
+    if (process.env.UPDATE_GOLDEN) writeFileSync(file, `${JSON.stringify(read, null, 1)}\n`);
+    expect(JSON.parse(JSON.stringify(read))).toEqual(JSON.parse(readFileSync(file, "utf8")));
+  });
+
+  it("lists what Grok lists: no subagent's own session, none that is archived or was never prompted", async () => {
+    plantGrokHost(grokHome, project, (id, { meta }) => {
+      if (id === TOOLS) delete meta.title;
+      if (id === JOBS) meta.isArchived = true;
+    });
+    // Grok 1's copy of a session Grok 2 took over, and one it has not.
+    plantSession(TOOLS, project, { title: "the old copy" });
+    plantSession("55555555-5555-4555-8555-555555555555", project, { title: "Still in the old store" });
+    const empty = path.join(grokHome, "agent-host", "sessions", "11111111-1111-4111-8111-111111111111");
+    mkdirSync(empty);
+    writeFileSync(path.join(empty, "meta.json"), JSON.stringify({ sessionId: path.basename(empty), createdAtMs: 1, isArchived: false, workspacePaths: [project], latestRootBlobIdHex: "" }));
+    const titles = ["Still in the old store", "Read missing-file, glob txt, delete hello, bg notes", "Do these one at a time with your tools, briefly: 1) make a todo list of the step"];
+    expect((await adapter.listSessions(project)).map((s) => s.title).sort()).toEqual([...titles].sort());
+    expect((await adapter.listRecentSessions(10)).map((s) => s.title).sort()).toEqual([...titles].sort());
+    expect(await adapter.resumeCommand({ cwd: project, nativeId: TOOLS })).toEqual(["grok", "--resume", TOOLS]);
+  });
+
+  it("answers only for the session's own project, and only for a subagent that session started", async () => {
+    plantGrokHost(grokHome, project);
+    expect(await adapter.readTranscript({ cwd: home, nativeId: TOOLS })).toBeNull();
+    expect(await adapter.resumeCommand({ cwd: home, nativeId: TOOLS })).toBeNull();
+    const run = { id: CHILD, agent: "explore", task: "", status: "done" } as const;
+    expect(await adapter.subagentTranscript({ cwd: project, nativeId: TOOLS }, run)).not.toBeNull();
+    expect(await adapter.subagentTranscript({ cwd: project, nativeId: JOBS }, run)).toBeNull();
+  });
+
+  it("resumes with the stored words, spend, plan, and the context Grok counted", async () => {
+    plantGrokHost(grokHome, project);
+    // The stand-in only loads what Grok 1's store holds; awui must still read the newer one.
+    plantSession(TOOLS, project, { title: "the old copy" });
+    const { live } = await openChat(TOOLS);
+    expect((await live.history()).at(-1)).toMatchObject({ kind: "assistant", text: "AFTER" });
+    expect(await live.getContextUsage()).toEqual({ tokens: 35992, window: 256000, percent: 14 });
+    expect(await live.getUsage()).toMatchObject({ turns: 4, input: 565360, cost: null });
+    expect((await live.getTodos()).map((todo) => todo.status)).toEqual(Array(7).fill("completed"));
+  });
+
+  it("answers nothing, and does not throw, for a database it cannot read", async () => {
+    plantGrokHost(grokHome, project);
+    writeFileSync(path.join(grokHome, "agent-host", "sessions", TOOLS, "session.sqlite"), "not a database");
+    expect(await adapter.readTranscript({ cwd: project, nativeId: TOOLS })).toBeNull();
+    expect(await adapter.listSessions(project)).toHaveLength(3);
   });
 });
 

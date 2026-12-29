@@ -10,7 +10,7 @@ const MAX_PLAN: usize = 500;
 fn text(value: Option<&Value>) -> &str { value.and_then(Value::as_str).unwrap_or("") }
 fn finite(value: Option<&Value>) -> f64 { value.and_then(Value::as_f64).filter(|value| value.is_finite()).unwrap_or(0.0) }
 fn uint(value: Option<&Value>) -> u64 { finite(value).max(0.0).min(u64::MAX as f64) as u64 }
-fn one(text: &str, max: usize) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect() }
+pub(crate) fn one(text: &str, max: usize) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect() }
 /// One native Grok UUID, exactly 36 characters. It is never okay to guess another path segment.
 pub fn is_session_id(id: &str) -> bool { id.len() == 36 && id.bytes().all(|byte| byte == b'-' || byte.is_ascii_hexdigit()) && id.bytes().all(|byte| byte != b'/') && !id.contains("..") }
 /// Grok's encoded cwd directory name. Rust's reserved set differs only on a few literal letters.
@@ -112,7 +112,7 @@ pub enum GrokFold {
     /// A background command ended; Grok then tells the agent in a prompt of its own (`SelfPrompt`).
     JobEnd { job: BackgroundJob, at: i64 },
     /// A prompt Grok wrote for the agent and hides from its own transcript.
-    SelfPrompt,
+    SelfPrompt { at: i64 },
     Ignore,
 }
 
@@ -130,7 +130,7 @@ fn qualified_tool(name: &str) -> Option<(&str, &str)> {
 }
 /// Grok qualifies an MCP call as `server__tool`, or wraps it in `use_tool`.
 /// Only awui's own two families are normalized to the internal render/orchestration spelling.
-fn mcp_call(name: &str, args: &Value) -> (String, Value) {
+pub(crate) fn mcp_call(name: &str, args: &Value) -> (String, Value) {
     let target = (name == "use_tool").then(|| text(args.get("tool_name"))).unwrap_or(name);
     let Some((server, tool)) = qualified_tool(target) else { return (name.to_string(), args.clone()) };
     let arguments = (name == "use_tool").then(|| args.get("tool_input").cloned()).flatten().unwrap_or_else(|| args.clone());
@@ -178,7 +178,7 @@ fn plan_text(update: &Value) -> String {
 pub fn fold_session_update(update: &Value, at: i64) -> GrokFold {
     if !update.is_object() { return GrokFold::Ignore }
     match text(update.get("sessionUpdate")) {
-        "user_message_chunk" if update.pointer("/_meta/hideFromScrollback") == Some(&Value::Bool(true)) => GrokFold::SelfPrompt,
+        "user_message_chunk" if update.pointer("/_meta/hideFromScrollback") == Some(&Value::Bool(true)) => GrokFold::SelfPrompt { at },
         "user_message_chunk" => { let text = content_text(update.get("content").unwrap_or(&Value::Null)); if text.is_empty() { GrokFold::Ignore } else { GrokFold::User { text, at } } }
         kind @ ("agent_message_chunk" | "agent_thought_chunk") => {
             let delta = content_text(update.get("content").unwrap_or(&Value::Null));
@@ -353,9 +353,7 @@ impl GrokSubagentBook {
 
 fn tool_item(id:&str,name:&str,args:&Value,at:i64) -> Value {
     let category = crate::tool_kind::tool_category(name).as_str();
-    let mut item=json!({"kind":"tool","id":format!("t:{id}"),"name":name,"args":crate::chats::stringify_args(args),"status":"running","output":"","truncated":false,"category":category,"summary":crate::chats::tool_summary(args, name),"paths":crate::chats::tool_paths(args),"at":at});
-    if matches!(category,"edit" | "write") { item["diff"] = Value::Null; item["diffStat"] = Value::Null; }
-    item
+    json!({"kind":"tool","id":format!("t:{id}"),"name":name,"args":crate::chats::stringify_args(args),"status":"running","output":"","truncated":false,"category":category,"summary":crate::chats::tool_summary(args, name),"paths":crate::chats::tool_paths(args),"at":at})
 }
 /// Fold the stored transcript into UI items. Unfinished tools failed with their session, not with the UI.
 pub fn items_from_folds(folds:&[GrokFold]) -> Vec<Value> {
@@ -377,6 +375,8 @@ pub fn items_from_folds(folds:&[GrokFold]) -> Vec<Value> {
         }
         match fold {
             GrokFold::JobEnd { job, at } => { close(&mut assistant,&mut items); n+=1; crate::jobs::apply_job_end(&mut items, job, &format!("n{n}"), turn_over, Some(*at)); }
+            // What the agent says next answers Grok, not the prompt before.
+            GrokFold::SelfPrompt { .. } => close(&mut assistant,&mut items),
             GrokFold::User {text,at} => { close(&mut assistant,&mut items); n+=1;items.push(json!({"kind":"user","id":format!("u{n}"),"text":text,"at":at})); }
             GrokFold::Delta { thinking,delta,at } => {
                 // A stored answer keeps the times it was written at, not the time it is read.
@@ -426,7 +426,7 @@ pub fn items_from_folds(folds:&[GrokFold]) -> Vec<Value> {
                 }
             }
             GrokFold::Notice{text,at} => {n+=1;items.push(json!({"kind":"notice","id":format!("n{n}"),"level":"info","text":text,"at":at})); }
-            GrokFold::Usage{..} | GrokFold::Context{..} | GrokFold::Todos{..} | GrokFold::SelfPrompt | GrokFold::Ignore => {}
+            GrokFold::Usage{..} | GrokFold::Context{..} | GrokFold::Todos{..} | GrokFold::Ignore => {}
         }
     }
     for index in open.values().copied().collect::<Vec<_>>() {
