@@ -7,7 +7,8 @@ export const E2E_PORT = Number(process.env.AWUI_E2E_PORT) || 4791;
 
 export default defineConfig({
   testDir: "tests/e2e",
-  timeout: 30_000,
+  // Only a test that hangs should meet this: each wait has its own limit below, and a slow CI machine takes a long scenario near 30 s.
+  timeout: 60_000,
   expect: { timeout: 8_000 },
   fullyParallel: false,
   workers: 1,
