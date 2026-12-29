@@ -48,6 +48,13 @@ export function jobElapsed(job: ChatJob, now: number): number | undefined {
   return Math.max(0, end - start);
 }
 
+/** The heading of those jobs and its count: what still runs, and beside it any that just ended. The ones long over are "Finished jobs". */
+export function jobsHead(jobs: readonly ChatJob[]): { title: string; meta: string } {
+  const running = jobs.filter((j) => j.status === "running").length;
+  const ended = jobs.length - running;
+  return running > 0 ? { title: "Running jobs", meta: ended > 0 ? `${running} · ${ended} ended` : `${running}` } : { title: "Just finished", meta: `${ended}` };
+}
+
 /**
  * The jobs to show above the composer: every one still running (unless it began
  * so long ago that its end must have been lost), and one that just finished,

@@ -63,9 +63,9 @@ fn activity_draws_background_jobs_whole_and_plan_the_phases() {
     rt.frame(0.0);
     rt.frame(0.0);
     let elements = rt.elements();
-    // Background: the head counts the runner, and the job stands as its full card.
+    // Running jobs: the head names and counts the runner, and the job stands as its full card.
     assert!(any_key(&elements, "background-card"));
-    assert!(texts(&elements).iter().any(|text| text == "1 running"), "the head's meta: {:?}", texts(&elements));
+    assert!(texts(&elements).iter().any(|text| text == "Running jobs"), "the head: {:?}", texts(&elements));
     assert!(any_key(&elements, "job-title"), "the full card's title");
     assert!(any_key(&elements, "job-id"), "a full card keeps its id chip");
     assert!(any_key(&elements, "job-meter-track"), "the widget's meter draws");

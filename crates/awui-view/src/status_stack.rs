@@ -32,12 +32,14 @@ pub fn phase_default_open(done: usize, total: usize) -> bool {
     done < total
 }
 
-/// The Background head's meta word: how many run, or that they finished.
-pub fn background_meta(running: usize) -> String {
-    if running > 0 {
-        format!("{} running", running)
-    } else {
-        "finished".to_string()
+/// The heading of the jobs shown now and its count: what still runs, and beside it any that just ended
+/// (`jobsHead`). The ones long over are "Finished jobs".
+pub fn jobs_head(running: usize, shown: usize) -> (&'static str, String) {
+    let ended = shown.saturating_sub(running);
+    match (running, ended) {
+        (0, _) => ("Just finished", ended.to_string()),
+        (_, 0) => ("Running jobs", running.to_string()),
+        _ => ("Running jobs", format!("{running} · {ended} ended")),
     }
 }
 
@@ -72,9 +74,9 @@ mod tests {
     }
 
     #[test]
-    fn the_background_meta_counts_running_or_says_finished() {
-        assert_eq!(background_meta(2), "2 running");
-        assert_eq!(background_meta(1), "1 running");
-        assert_eq!(background_meta(0), "finished");
+    fn the_jobs_head_says_what_runs_and_what_just_ended() {
+        assert_eq!(jobs_head(2, 2), ("Running jobs", "2".to_string()));
+        assert_eq!(jobs_head(1, 3), ("Running jobs", "1 · 2 ended".to_string()));
+        assert_eq!(jobs_head(0, 1), ("Just finished", "1".to_string()));
     }
 }

@@ -31,7 +31,7 @@ import { GitWords } from "./GitStatusView.js";
 import type { Dictation } from "./Dictation.js";
 import { StatusIsland } from "./StatusIsland.js";
 import { pourFrom, pressedIn } from "../sheet-pour.js";
-import type { ChatJob } from "../jobs.js";
+import { jobsHead, type ChatJob } from "../jobs.js";
 import { DelegatedTasks } from "./DelegatedTasks.js";
 import { tasksMeta } from "../delegated-tasks.js";
 import type { DockContents } from "../status-place.js";
@@ -248,7 +248,6 @@ export function StatusStack({
     setEditing(null);
   }, [queue, editing]);
   const jobsById = useMemo(() => new Map(allJobs.map((j) => [j.id, j])), [allJobs]);
-  const runningJobs = background.filter((j) => j.status === "running").length;
   // A chat with no room for its tasks' rows (a pane beside the main one) still counts them, so the
   // dock does not hide what is running.
   const showTasks = tasks.length > 0 && onOpenTask !== undefined && onCancelTask !== undefined;
@@ -293,7 +292,7 @@ export function StatusStack({
             </div>
           ) : null;
   const backgroundJobs = background.length > 0 ? (
-            <Group title="Background" meta={runningJobs > 0 ? `${runningJobs} running` : "finished"} open={!phone}>
+            <Group {...jobsHead(background)} open={!phone}>
               <div className="job-list" data-testid="background-jobs">
                 {background.map((job) => (
                   <JobCard key={job.id} job={job} />

@@ -267,7 +267,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
         </ContextList>
       </ContextGroup> : null}
 
-      {jobs.length > 0 ? <ContextGroup id="jobs" label={labels.jobs} count={jobs.length} open={open.jobs} attention={jobs.some((job) => job.status === "failed" && jobInLatestTurn(job, turns)) ? "accent" : false} onToggle={toggle}>
+      {jobs.length > 0 ? <ContextGroup id="jobs" label={part && shownJobs ? "Finished jobs" : labels.jobs} count={jobs.length} open={open.jobs} attention={jobs.some((job) => job.status === "failed" && jobInLatestTurn(job, turns)) ? "accent" : false} onToggle={toggle}>
         <ContextList>
           {jobs.slice(-8).map((job) => {
             const readout = jobReadout(job.status);

@@ -1,6 +1,6 @@
 // The chat's background jobs, folded from the calls that hold them, and which show.
 import { describe, expect, it } from "vitest";
-import { chatJobs, FINISHED_SHOWN_MS, jobElapsed, shownJobs, STALE_AFTER_MS } from "../../src/web/jobs.js";
+import { chatJobs, FINISHED_SHOWN_MS, jobElapsed, jobsHead, shownJobs, STALE_AFTER_MS } from "../../src/web/jobs.js";
 import type { BackgroundJob, ChatItem } from "../../src/shared/protocol.js";
 
 const tool = (id: string, at: number, jobs: BackgroundJob[]): ChatItem => ({ kind: "tool", id, name: "bash", args: "{}", status: "done", output: "", truncated: false, category: "command", summary: "", paths: [], at, jobs });
@@ -28,5 +28,12 @@ describe("chat jobs", () => {
       tool("t:d", now - FINISHED_SHOWN_MS * 3, [job({ id: "d", status: "failed", endedAt: now - FINISHED_SHOWN_MS * 2 })]),
     ]);
     expect(shownJobs(jobs, now).map((j) => j.id)).toEqual(["b", "a"]);
+  });
+
+  it("heads the live card by what is in it", () => {
+    const at = (...states: BackgroundJob["status"][]) => jobsHead(chatJobs(states.map((status, i) => tool(`t:${i}`, 1000, [job({ id: `j${i}`, status })]))));
+    expect(at("running")).toEqual({ title: "Running jobs", meta: "1" });
+    expect(at("running", "done", "failed")).toEqual({ title: "Running jobs", meta: "1 · 2 ended" });
+    expect(at("done")).toEqual({ title: "Just finished", meta: "1" });
   });
 });

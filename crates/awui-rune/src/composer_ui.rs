@@ -651,14 +651,15 @@ pub(crate) fn recap_body(s: &State, recap: &awui_view::work_recap::ComposeRecap)
     }
 }
 
-/// The Background group (`StatusStack.tsx`): the head names the group and how much of it runs;
+/// The jobs shown now (`StatusStack.tsx`): the head names the group and how much of it runs;
 /// opened, each shown job stands as its full card (`job_ui`), one gap apart.
 pub(crate) fn background_card(s: &State, jobs: &[awui_view::jobs::JobView]) -> El {
-    use awui_view::status_stack::{StackGroup, background_meta, group_default_open};
+    use awui_view::status_stack::{StackGroup, group_default_open, jobs_head};
     let default = group_default_open(StackGroup::Background, phone_stack(), s.working);
     let open = group_open(s, "background", default);
     let running = jobs.iter().filter(|job| job.status == "running").count();
-    let mut card = group_face(s, "background-card").child(group_head(s, "background", "Background", background_meta(running), open));
+    let (title, meta) = jobs_head(running, jobs.len());
+    let mut card = group_face(s, "background-card").child(group_head(s, "background", title, meta, open));
     if open {
         let mut body = col()
             .key("background-body")

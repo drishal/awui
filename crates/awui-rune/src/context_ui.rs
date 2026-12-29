@@ -296,7 +296,7 @@ pub(crate) fn island_cards(s: &State, shown: &[awui_view::jobs::JobView]) -> Vec
     let work = island_work(s, shown);
     let mut cards = vec![
         ("agents", (!work.agents.is_empty() || work.lineage.is_some()).then(|| agents_card(s, &work.agents, work.lineage.as_ref()))),
-        ("ended-jobs", (!work.jobs.is_empty()).then(|| jobs_card(s, &work.jobs))),
+        ("ended-jobs", (!work.jobs.is_empty()).then(|| jobs_card(s, "Finished jobs", &work.jobs))),
     ];
     cards.extend(work.sections.into_iter().map(|section| (section.id, Some(work_card(s, section)))));
     cards
@@ -379,7 +379,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         cards = cards.child(agents_card(s, &agents, lineage.as_ref()));
     }
     if !jobs.is_empty() {
-        cards = cards.child(jobs_card(s, &jobs));
+        cards = cards.child(jobs_card(s, "Background jobs", &jobs));
     }
     if asking > 0 {
         cards = cards.child(questions_card(s, asking, sheet));
@@ -796,7 +796,7 @@ fn agents_card(s: &State, agents: &[AgentRow], lineage: Option<&awui_view::sessi
 /// Background jobs the agent left running: the command or task, how long it has gone or took,
 /// and its state at the end. A row opens onto the job's full card (`JobCard.tsx`): its widget,
 /// or the test progress its output printed.
-fn jobs_card(s: &State, jobs: &[awui_view::model::BackgroundJob]) -> El {
+fn jobs_card(s: &State, heading: &str, jobs: &[awui_view::model::BackgroundJob]) -> El {
     use awui_view::model::{JobKind, JobStatus};
     let t = &s.theme;
     // The whole job (widget included) rides the typed items; the folded model drops it.
@@ -867,7 +867,7 @@ fn jobs_card(s: &State, jobs: &[awui_view::model::BackgroundJob]) -> El {
             entries.iter().any(|job| job.status == "failed" && awui_view::context_panel::job_in_latest_turn(job, &turns))
         }
     };
-    card(s, "jobs", "jobs", "Background jobs", Some(jobs.len()), (running || failed_latest).then_some(t.accent), rows)
+    card(s, "jobs", "jobs", heading, Some(jobs.len()), (running || failed_latest).then_some(t.accent), rows)
 }
 
 /// One server-backed section (delegated tasks, side chats, comparisons, second opinions, review comments), drawn like the
