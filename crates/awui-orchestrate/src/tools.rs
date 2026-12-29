@@ -351,18 +351,30 @@ fn check_model(choice: &Choice, limits: &OrchestrationLimits) -> Result<(), Orch
 }
 
 /// The delegation that starts one worker of a confirmed plan. Its request id makes a second start the same task.
-pub fn plan_request(plan_id: &str, draft: &crate::plans::PlanTask, targets: &Targets, caller: &HarnessId, limits: &OrchestrationLimits, now: i64) -> Result<DelegateRequest, OrchestrationError> {
-    let choice = targets.choose(caller, Ask { harness: draft.harness.as_deref(), model: draft.model.as_deref(), ..Ask::default() })
-        .map_err(|error| OrchestrationError::new("invalid_plan", format!("Worker {}: {}", draft.title.as_deref().unwrap_or(&draft.id), error.message)))?;
-    check_model(&choice, limits)?;
-    Ok(DelegateRequest {
-        brief: draft.prompt.clone(), title: draft.title.clone().or_else(|| Some(draft.id.clone())),
-        harness: Some(choice.harness), model: choice.model,
-        isolation: (draft.isolation.as_deref() == Some("worktree")).then_some(Isolation::Worktree),
+#[allow(clippy::too_many_arguments)]
+pub fn plan_request(plan_id: &str, draft: &crate::plans::PlanTask, targets: &Targets, caller: &HarnessId, limits: &OrchestrationLimits, roles: &[DelegationRole], read_only: impl Fn(&HarnessId) -> bool, now: i64) -> Result<DelegateRequest, OrchestrationError> {
+    let worker = draft.title.as_deref().unwrap_or(&draft.id);
+    let isolation = (draft.isolation.as_deref() == Some("worktree")).then_some(Isolation::Worktree);
+    let base = DelegateRequest {
+        brief: draft.prompt.clone(), title: draft.title.clone().or_else(|| Some(draft.id.clone())), role: draft.role.clone(), isolation,
         write_scope: (!draft.write_scope.is_empty()).then(|| TaskScope { globs: draft.write_scope.clone(), ..Default::default() }),
         client_request_id: Some(crate::RequestId::parse(format!("plan:{plan_id}:{}", draft.id)).map_err(|error| OrchestrationError::new("invalid_plan", error.to_string()))?),
         completion_group: Some(format!("plan:{plan_id}")), notify: Some(Notify::None), now, ..Default::default()
-    })
+    };
+    // A saved role alone says who does the work, as delegate_task's role does; named beside a harness or model it is a label.
+    let saved = draft.role.as_deref().filter(|id| draft.harness.is_none() && draft.model.is_none() && roles.iter().any(|role| role.id.as_str() == *id));
+    if let Some(id) = saved {
+        let role = RoleId::parse(id).map_err(|error| OrchestrationError::new("invalid_plan", error.to_string()))?;
+        let launch = LaunchRequest { role: Some(role), brief: draft.prompt.clone(), harness: None, model: None, thinking_level: None, access: None, isolation, primary_harness_available: true, fallback_harness_available: true };
+        let caller_launch = crate::roles::LaunchSpec { role: RoleId::parse("general").expect("general"), brief: String::new(), harness: caller.clone(), model: None, thinking_level: None, access: crate::Access::Write, isolation: Isolation::None, fallback_harness: None };
+        let spec = RoleRegistry::new(roles, limits).map_err(|error| OrchestrationError::new("invalid_role", error.to_string()))?
+            .resolve(launch, targets, &caller_launch, read_only).map_err(|error| OrchestrationError::new("invalid_plan", format!("Worker {worker}: {error}")))?;
+        return Ok(DelegateRequest { brief: spec.brief, harness: Some(spec.harness), model: spec.model, thinking_level: spec.thinking_level, access: Some(spec.access), isolation: isolation.or(Some(spec.isolation)), ..base });
+    }
+    let choice = targets.choose(caller, Ask { harness: draft.harness.as_deref(), model: draft.model.as_deref(), ..Ask::default() })
+        .map_err(|error| OrchestrationError::new("invalid_plan", format!("Worker {worker}: {}", error.message)))?;
+    check_model(&choice, limits)?;
+    Ok(DelegateRequest { harness: Some(choice.harness), model: choice.model, ..base })
 }
 
 /// A `thread_wait` the engine has taken note of. The caller lets go of the engine until it is over, or the tasks it
@@ -471,7 +483,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
             // Keep the native id field for existing clients. Harnesses use the reference server's taskId for thread_wait.
             let mut data = serde_json::to_value(task).map_err(|error| OrchestrationError::new("encode_failed", error.to_string()))?;
             data["taskId"] = data["id"].clone();
-            Ok(ToolOutput { text: crate::wait::delegate_output(&task.id, &task.harness_id, &task.title), data, truncated: false })
+            Ok(ToolOutput { text: crate::wait::delegate_output(&task.id, &task.harness_id, task.model.as_deref(), Some(task.role.as_str()), &task.title), data, truncated: false })
         },
         "task_status" => {
             let args: TaskStatusArgs = decode(call.arguments)?;
@@ -648,7 +660,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                     crate::plans::assert_independent_scopes(&plan.tasks).map_err(|error| OrchestrationError::new(error.code, error.message))?;
                     let batches = crate::plans::plan_batches(&plan.tasks).map_err(|error| OrchestrationError::new(error.code, error.message))?;
                     // A worker that could never start is better refused here than halfway through.
-                    for draft in batches.into_iter().flatten() { plan_request(&plan_id, draft, &context.targets, &context.caller.harness_id, &context.limits, context.now)?; }
+                    for draft in batches.into_iter().flatten() { plan_request(&plan_id, draft, &context.targets, &context.caller.harness_id, &context.limits, &context.roles, |harness| context.read_only_harnesses.contains(harness), context.now)?; }
                     let record = services.plans.own_mut(&context.caller, &plan_id)?;
                     record.status = "running".into(); record.updated_at = context.now; record.note = None;
                     // The workers start from here on without the caller: a plan takes far longer than one tool call may.
@@ -887,5 +899,22 @@ mod tests {
             assert!(answer_mcp(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"prompts/get","params":{"name":"advisor"}}), &deps).await.body.unwrap()["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("Advisor"));
             assert_eq!(answer_mcp(serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"no_such_tool"}}), &deps).await.body.unwrap()["error"]["code"], -32602);
         });
+    }
+    #[test]
+    fn a_planned_worker_takes_a_saved_role_and_a_named_target_keeps_the_role_as_a_label() {
+        let row = |id: &str, models: &[&str]| crate::targets::HarnessRow { id: id.parse().unwrap(), name: id.into(), available: true, reason: None, default_model: None, models: models.iter().map(|model| model.to_string()).collect(), hidden: Vec::new(), thinking_levels: Vec::new(), permission_modes: None };
+        let targets = Targets { harnesses: vec![row("pi", &["acme/good"]), row("codex", &["gpt-6-luna"])], ..Default::default() };
+        let role = DelegationRole { id: RoleId::parse("reviewer").unwrap(), route: "Review Rust locks.".into(), prompt: "Cite file and line.".into(), access: crate::Access::ReadOnly, isolation: Isolation::None, harness: Some(HarnessId::parse("codex").unwrap()), model: Some("gpt-6-luna".into()), thinking_level: None, fallback_harness: None, limits: Default::default() };
+        let draft = |role: Option<&str>, harness: Option<&str>| crate::plans::PlanTask { id: "review".into(), prompt: "Check the lock order.".into(), harness: harness.map(Into::into), model: None, title: None, depends_on: Vec::new(), write_scope: Vec::new(), isolation: None, role: role.map(Into::into) };
+        let pi = HarnessId::parse("pi").unwrap();
+        let limits = OrchestrationLimits::default();
+        let saved = plan_request("0123abcd", &draft(Some("reviewer"), None), &targets, &pi, &limits, std::slice::from_ref(&role), |_| true, 1).unwrap();
+        assert_eq!((saved.harness.as_ref().map(HarnessId::as_str), saved.model.as_deref(), saved.access, saved.role.as_deref()), (Some("codex"), Some("gpt-6-luna"), Some(crate::Access::ReadOnly), Some("reviewer")));
+        assert!(saved.brief.contains("Cite file and line.") && saved.brief.contains("Check the lock order."), "{}", saved.brief);
+        let named = plan_request("0123abcd", &draft(Some("reviewer"), Some("pi")), &targets, &pi, &limits, std::slice::from_ref(&role), |_| true, 1).unwrap();
+        assert_eq!((named.harness.as_ref().map(HarnessId::as_str), named.role.as_deref(), named.brief.as_str()), (Some("pi"), Some("reviewer"), "Check the lock order."));
+        // A role the config does not hold is a label on a direct worker.
+        let label = plan_request("0123abcd", &draft(Some("review"), None), &targets, &pi, &limits, std::slice::from_ref(&role), |_| true, 1).unwrap();
+        assert_eq!((label.harness.as_ref().map(HarnessId::as_str), label.role.as_deref()), (Some("pi"), Some("review")));
     }
 }

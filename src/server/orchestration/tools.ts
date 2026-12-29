@@ -345,7 +345,7 @@ const DEFINED_TOOLS: OrchTool[] = [
   {
     name: "plan_workers",
     description:
-      "Draft and edit a lead/worker plan before anyone starts work. save with no planId creates a draft; another save edits its tasks, harness/model, write scopes and dependencies. " +
+      "Draft and edit a lead/worker plan before anyone starts work. save with no planId creates a draft; another save edits its tasks, harness/model or a saved role, write scopes and dependencies. " +
       "Confirm runs independent tasks in at most 4 parallel workers using the real catalog; dependencies start only after the previous ones succeed. Save is always free and confirm is the only start. " +
       "Cancel closes the proposal (never a running worker). Completed workers still require review before integration.",
     parameters: {

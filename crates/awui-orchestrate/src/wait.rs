@@ -83,8 +83,12 @@ pub fn observe_wait(ledger: &mut WaitLedger, key: WaitKey, requested_ms: u64, no
     Ok(())
 }
 
-pub fn delegate_output(id: &TaskId, harness: &HarnessId, title: &str) -> String {
-    format!("Started task {id} in a fresh {harness} chat: \"{title}\". {PUSH_FIRST_SENTENCE}")
+/// The started task in words: which harness, model and saved role took it, so the caller can say who is working.
+pub fn delegate_output(id: &TaskId, harness: &HarnessId, model: Option<&str>, role: Option<&str>, title: &str) -> String {
+    let role = role.filter(|role| !matches!(*role, "general" | "direct")).map(|role| format!("role {role}"));
+    let target = [model.map(str::to_string), role].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    let target = if target.is_empty() { String::new() } else { format!(" ({target})") };
+    format!("Started task {id} in a fresh {harness} chat{target}: \"{title}\". {PUSH_FIRST_SENTENCE}")
 }
 
 impl fmt::Display for WaitObservation {

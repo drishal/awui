@@ -1944,7 +1944,7 @@ export class Orchestrator {
     if (task.model && !(await adapter.listModels(caller.workspace.path)).some((model) => model.key === task.model || model.id === task.model)) {
       throw denial(422, "invalid_plan", `Model ${task.model} is not offered by ${harness} here`);
     }
-    const out = await this.delegate(caller, { brief: task.prompt, harness, ...(task.model ? { model: task.model } : {}), title: task.title ?? task.id, ...(task.isolation ? { isolation: task.isolation } : {}), ...(task.writeScope.length > 0 ? { writeScope: task.writeScope } : {}), notify: "none", clientRequestId: `plan:${planId}:${task.id}` });
+    const out = await this.delegate(caller, { brief: task.prompt, harness, ...(task.model ? { model: task.model } : {}), title: task.title ?? task.id, ...(task.role ? { role: task.role } : {}), ...(task.isolation ? { isolation: task.isolation } : {}), ...(task.writeScope.length > 0 ? { writeScope: task.writeScope } : {}), notify: "none", clientRequestId: `plan:${planId}:${task.id}` });
     const taskId = (out.data as { taskId: string }).taskId;
     const started = this.ownTask(caller, taskId);
     const { promise, resolve, reject } = Promise.withResolvers<void>();

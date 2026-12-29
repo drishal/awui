@@ -19,6 +19,8 @@ pub struct PlanTask {
     #[serde(default)] pub depends_on: Vec<String>,
     #[serde(default)] pub write_scope: Vec<String>,
     #[serde(default)] pub isolation: Option<String>,
+    /// A saved delegation role's id: it brings its own harness, model, access and instructions when the task names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub role: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -123,7 +125,7 @@ mod tests {
         assert_eq!(step(&[("a", Failed), ("b", Live)], 2), "Failed(\"Worker a did not complete successfully\")");
         assert_eq!(step(&[("a", Done), ("b", Done), ("c", Done), ("d", Done)], 2), "Settled");
     }
-    fn task(id: &str, dependencies: &[&str], scope: &[&str]) -> PlanTask { PlanTask { id: id.into(), prompt: format!("Do {id}"), harness: None, model: None, title: None, depends_on: dependencies.iter().map(|id| id.to_string()).collect(), write_scope: scope.iter().map(|scope| scope.to_string()).collect(), isolation: None } }
+    fn task(id: &str, dependencies: &[&str], scope: &[&str]) -> PlanTask { PlanTask { id: id.into(), prompt: format!("Do {id}"), harness: None, model: None, title: None, depends_on: dependencies.iter().map(|id| id.to_string()).collect(), write_scope: scope.iter().map(|scope| scope.to_string()).collect(), isolation: None, role: None } }
     #[test]
     fn plans_are_checked_as_workers_not_dummy_strings() {
         let tasks = vec![task("parser", &[], &["src/parser/**"]), task("docs", &["parser"], &["docs/parser.md"]), task("test", &[], &[])];

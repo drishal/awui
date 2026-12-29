@@ -16,6 +16,8 @@ export const workerTaskSchema = z.object({
   writeScope: z.array(z.string().trim().min(1).max(256).refine((value) => !value.includes("\0"))).max(MAX_PLAN_WRITE_SCOPES).default([]),
   /** A managed checkout of this task's current head, with A6 review-gated integration; absent keeps the ordinary shared-project worker path. */
   isolation: z.literal("worktree").optional(),
+  /** A saved delegation role's id: on the native server it brings its own harness, model, access and instructions when the task names none. */
+  role: z.string().min(1).max(64).optional(),
 }).strict();
 export const workerProposalSchema = z.object({
   title: z.string().trim().min(1).max(160),

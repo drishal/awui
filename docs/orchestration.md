@@ -187,7 +187,7 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 | Tool | Arguments | Serves |
 |---|---|---|
 | `delegate_task` | `brief` (1–32 000 chars), `harness`, `profile`, `model`, `thinkingLevel`, `permissionMode`, `role`, `title`, `workspaceId`, `isolation` (`worktree`), `notify`, `clientRequestId`, `writeScope` (≤8 globs of ≤128 chars) | yes |
-| `plan_workers` | `action` = `save` (title, ≤16 tasks with id/prompt/harness/model/writeScope/dependsOn, `maxParallel` 1–4, optional planId), `confirm` or `cancel` (planId) | yes |
+| `plan_workers` | `action` = `save` (title, ≤16 tasks with id/prompt/harness/model/role/writeScope/dependsOn; a saved `role` alone brings its harness, model, access and instructions, as on `delegate_task`; `maxParallel` 1–4, optional planId), `confirm` or `cancel` (planId) | yes |
 | `task_review` | `taskId` (isolated tasks only) | yes |
 | `task_status` | `taskId` (omitted: every task this chat started) | yes |
 | `task_cancel` | `taskId` (idempotent) | yes |
@@ -351,6 +351,12 @@ at once (`unknown_harness`, `unknown_model`), and a role that would not pass Set
 refused `invalid_role`. Only a chat a person started may ask: a delegated child, a bot's thread, or
 a hidden chat is refused `not_top_level`. The native awui-serve serves it; the Node server refuses
 it as `unsupported`. An unanswered card is held in memory, so a restart expires it.
+
+The chat's tool card names the role, its harness and model, and where it stands (waiting for
+approval, saved, removed, declined, or approved but not saved). A Settings dialog that was open
+before the card's save cannot write over it: its save is refused `409 settings_conflict` and
+config.yml is left as it was. A `delegate_task` result names the model and the saved role that
+took the task.
 
 ## Routine proposals
 

@@ -140,7 +140,9 @@ impl OrchestrationService {
     /// Start one worker; nothing when the limit on tasks at work leaves no room for it yet.
     async fn start_planned(&self, caller: &CallContext, plan_id: &str, draft: &PlanTask) -> Result<Option<TaskId>, OrchestrationError> {
         let targets = self.targets(caller, None).await?;
-        let request = tools::plan_request(plan_id, draft, &targets, &caller.harness_id, &self.settings().0, now_ms())?;
+        let (limits, roles) = self.settings();
+        let read_only = self.inner.host.adapters.iter().filter(|adapter| adapter.capabilities().supports_read_only_open).filter_map(|adapter| HarnessId::parse(adapter.id()).ok()).collect::<Vec<_>>();
+        let request = tools::plan_request(plan_id, draft, &targets, &caller.harness_id, &limits, &roles, |harness| read_only.contains(harness), now_ms())?;
         // Serialize admission with cancellation, in the same lock order as dispatch_tool.
         let plans = self.inner.plans.lock().await;
         if plans.own(caller, plan_id)?.status != "running" {
