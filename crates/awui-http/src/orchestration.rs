@@ -409,12 +409,19 @@ impl OrchestrationService {
     }
     pub fn configure_operations(&self,operations:crate::operations::Operations){*self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner())=Some(operations);}
     /// The limits, and the roles delegation offers: every agent (`agents.rs`), then config.yml's roles not yet folded in.
-    pub fn settings(&self) -> (OrchestrationLimits, Vec<DelegationRole>) {
+    pub fn settings(&self) -> (OrchestrationLimits, Vec<DelegationRole>) { self.settings_for(None) }
+    /// The same, offered to a chat working in `folder`: an agent scoped to other projects is left out.
+    pub fn settings_in(&self, folder: &str) -> (OrchestrationLimits, Vec<DelegationRole>) {
+        let real = std::fs::canonicalize(folder).unwrap_or_else(|_| PathBuf::from(folder));
+        self.settings_for(Some(&awui_core::workspaces::workspace_id(&real)))
+    }
+    fn settings_for(&self, workspace_id: Option<&str>) -> (OrchestrationLimits, Vec<DelegationRole>) {
         let (limits, legacy) = (self.inner.settings)();
         let Some(state) = self.inner.app.get().and_then(|get| get()) else { return (limits, legacy) };
         let boards = state.boards();
         let adapters = self.local_adapters();
-        let roles = crate::agents::roles(&boards.bots(), legacy, &boards.imported_agents(), &limits, |id| adapters.iter().any(|adapter| adapter.id() == id && adapter.capabilities().read_only_harness));
+        let bots: Vec<_> = boards.bots().into_iter().filter(|bot| workspace_id.is_none_or(|id| crate::agents::offered_in(bot, id))).collect();
+        let roles = crate::agents::roles(&bots, legacy, &boards.imported_agents(), &limits, |id| adapters.iter().any(|adapter| adapter.id() == id && adapter.capabilities().read_only_harness));
         (limits, roles)
     }
     pub fn base_url(&self) -> &str { &self.inner.base_url }
@@ -537,7 +544,7 @@ impl OrchestrationService {
         if !self.local_adapters().iter().any(|adapter|adapter.id()==harness.as_str()) {return Err(OrchestrationError::new("unknown_harness",format!("Harness {harness} is unavailable. Available: {}",self.local_adapters().iter().map(|row|row.id()).collect::<Vec<_>>().join(", "))))}
         let workspace=launch.workspace_path.clone();
         let models=self.target_models(Path::new(&workspace)).await;
-        let (limits,roles)=self.settings();
+        let (limits,roles)=self.settings_in(&workspace);
         let role=launch.role.as_deref().map(|id|awui_orchestrate::RoleId::parse(id)).transpose().map_err(|error|OrchestrationError::new("invalid_request",error.to_string()))?;
         let selected=awui_orchestrate::roles::RoleRegistry::new(&roles,&limits).map_err(|error|OrchestrationError::new("invalid_role",error.to_string()))?.resolve(awui_orchestrate::roles::LaunchRequest{role,brief:request.brief.clone().unwrap(),harness:Some(harness),model:launch.model,thinking_level:launch.thinking_level,access:Some(if launch.read_only{awui_orchestrate::Access::ReadOnly}else{awui_orchestrate::Access::Write}),isolation:Some(match launch.isolation{awui_link::protocol::TaskIsolation::None=>awui_orchestrate::Isolation::None,awui_link::protocol::TaskIsolation::Worktree=>awui_orchestrate::Isolation::Worktree}),primary_harness_available:true,fallback_harness_available:true},&models,&awui_orchestrate::roles::LaunchSpec{role:awui_orchestrate::RoleId::parse("general").unwrap(),brief:String::new(),harness:HarnessId::parse(&launch.harness_id).unwrap(),model:None,thinking_level:None,access:awui_orchestrate::Access::Write,isolation:awui_orchestrate::Isolation::None,fallback_harness:None},|id|self.inner.host.supports_read_only_open(id)).map_err(|error|OrchestrationError::new("launch_refused",error.to_string()))?;
         let client=awui_orchestrate::RequestId::parse(&request.client_request_id).map_err(|error|OrchestrationError::new("invalid_request",error.to_string()))?;
@@ -677,8 +684,8 @@ impl OrchestrationService {
             let task=arguments.get("taskId").and_then(Value::as_str).ok_or_else(||OrchestrationError::new("invalid_request","taskId is required"))?;
             return self.review_of(chat,task).await;
         }
-        let (limits, roles) = self.settings();
         let mut context = self.context(chat.clone()).await;
+        let (limits, roles) = self.settings_in(&context.caller.workspace_path);
         context.limits = limits;
         context.roles = roles;
         if name == "list_profiles" || (name == "delegate_task" && arguments["computer"].is_null()) || (name == "resident_agent" && arguments.get("name").is_some())

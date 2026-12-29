@@ -72,7 +72,7 @@ import type {
   StoredRoomIndexEntry,
 } from "./types.js";
 
-const AGENT_FIELDS = ["route", "access", "isolation", "followCaller", "fallbackHarness", "maxPerTask", "maxConcurrent", "maxPerSession", "maxDepth"] as const;
+const AGENT_FIELDS = ["route", "access", "isolation", "followCaller", "fallbackHarness", "maxPerTask", "maxConcurrent", "maxPerSession", "maxDepth", "projects"] as const;
 
 /** The delegation fields a create or patch named: what makes a bot an agent (protocol.ts's `agentDelegationShape`). */
 function agentFields(input: BotCreateInput | BotPatchInput): Partial<StoredBot> {

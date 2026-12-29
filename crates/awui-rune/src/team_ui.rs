@@ -307,6 +307,8 @@ pub struct BotEditorState {
     pub auto_worklog: bool,
     /// Bots this one asks first, by id (the web's preferred delegates, at most 8).
     pub preferred: Vec<String>,
+    /// The projects (workspace ids) where delegating chats are offered it; empty is every project. A closed project's id is kept.
+    pub projects: Vec<String>,
     /// Delete was pressed once and waits for its confirming press ("Delete?").
     pub confirm_delete: bool,
     /// The Memory tab is showing instead of the bot form.
@@ -591,6 +593,7 @@ pub fn open_editor(s: &mut State, id: Option<&str>) {
         memory: profile.as_ref().and_then(|bot| bot.memory_enabled).unwrap_or(true),
         auto_worklog: profile.as_ref().and_then(|bot| bot.extra.get("autoAcceptWorklog")).and_then(|v| v.as_bool()).unwrap_or(false),
         preferred: profile.as_ref().and_then(|bot| bot.extra.get("preferredBotIds")).and_then(|v| v.as_array()).map_or_else(Vec::new, |ids| ids.iter().filter_map(|id| id.as_str().map(str::to_string)).collect()),
+        projects: profile.as_ref().and_then(|bot| bot.extra.get("projects")).and_then(|v| v.as_array()).map_or_else(Vec::new, |ids| ids.iter().filter_map(|id| id.as_str().map(str::to_string)).collect()),
         confirm_delete: false,
         tab_memory: false,
         models: None,
@@ -661,6 +664,7 @@ pub fn save_bot(s: &mut State) {
         "access": if draft.writes { "write" } else { "read-only" },
         "isolation": if draft.worktree { "worktree" } else { "none" },
         "followCaller": draft.follow_caller,
+        "projects": draft.projects,
     });
     if id.is_none() { s.team.editor.error = None; }
     s.team.editor.busy = true;
@@ -725,6 +729,20 @@ pub fn apply_bot_reply(s: &mut State, reply: BotReply) {
         }
         _ => {}
     }
+}
+
+/// Offer this agent in one more project, or one fewer.
+pub fn toggle_project(s: &mut State, id: &str) {
+    let projects = &mut s.team.editor.projects;
+    if let Some(at) = projects.iter().position(|picked| picked == id) { projects.remove(at); } else { projects.push(id.to_string()); }
+}
+
+/// A ticked or plain row of a checkbox list (preferred delegates, projects), the web's `bot-preferred-check`.
+fn check_row(s: &State, key: String, label: String, name: String, picked: bool, press: impl Fn(&mut State) + 'static) -> El {
+    let t = &s.theme;
+    row().key(key).w_full().min_h(32.0).px(10.0).gap(10.0).radius(8.0).center_y().role("checkbox").label(label).checked(picked).focusable(true).hover(t.hover()).fill(if picked { t.accent.alpha(0.10) } else { Color::TRANSPARENT }).on_press(press)
+        .child(el().size(15.0, 15.0).radius(4.0).border(1.0, if picked { t.accent } else { t.hairline_strong() }).center().child(if picked { el().size(7.0, 7.0).radius(2.0).fill(t.accent) } else { el() }))
+        .child(text(name).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0))
 }
 
 /// Toggle one preferred delegate. At most eight may be picked, as the schema caps them.
@@ -835,11 +853,22 @@ fn delegation(s: &State) -> El {
             .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(label).font(theme::small()).color(t.text)).child(text(desc).font(theme::label()).color(t.muted).wrap()))
             .child(crate::controls::switch(s, format!("bot-{key}"), on, label, move |s: &mut State| flip(&mut s.team.editor)))
     };
-    col().key("bot-delegation").role("group").label("Delegation").w_full().gap(10.0)
+    let mut group = col().key("bot-delegation").role("group").label("Delegation").w_full().gap(10.0)
         .child(field(s, "route", "When to use", "A consequential design choice needs a careful second opinion.", &draft.route, |draft| &mut draft.route, true))
         .child(switch_row("writes", "May change files", "Off: delegated work is read-only, on a harness that can enforce it.", draft.writes, |d| d.writes = !d.writes))
         .child(switch_row("worktree", "Own worktree", "Delegated work runs in its own git checkout, so its edits never land in yours.", draft.worktree, |d| d.worktree = !d.worktree))
-        .child(switch_row("follow-caller", "Run on the caller's harness", "Delegated, it runs on the asking chat's harness and default model instead of its own seat.", draft.follow_caller, |d| d.follow_caller = !d.follow_caller))
+        .child(switch_row("follow-caller", "Run on the caller's harness", "Delegated, it runs on the asking chat's harness and default model instead of its own seat.", draft.follow_caller, |d| d.follow_caller = !d.follow_caller));
+    if !s.sessions.workspaces.is_empty() {
+        let mut projects = col().key("bot-projects").role("group").label("Offered in").w_full().gap(4.0)
+            .child(text("Offered in").font(theme::small()).color(t.text))
+            .child(text("The projects where delegating chats are offered it. None ticked: every project.").font(theme::label()).color(t.muted).wrap());
+        for workspace in &s.sessions.workspaces {
+            let id = workspace.id.clone();
+            projects = projects.child(check_row(s, format!("bot-project-{}", workspace.id), format!("Offered in {}", workspace.name), workspace.name.clone(), draft.projects.contains(&workspace.id), move |s: &mut State| toggle_project(s, &id)));
+        }
+        group = group.child(projects);
+    }
+    group
 }
 
 /// Label, description and input: Settings' form-card proportions, scaled to this dialog.
@@ -898,9 +927,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         for bot in delegable {
             let picked = draft.preferred.iter().any(|id| id == &bot.id);
             let id = bot.id.clone();
-            delegates = delegates.child(row().key(format!("bot-preferred-{}", bot.id)).w_full().min_h(32.0).px(10.0).gap(10.0).radius(8.0).center_y().role("checkbox").label(format!("Preferred delegate {}", bot.name)).checked(picked).focusable(true).hover(t.hover()).fill(if picked { t.accent.alpha(0.10) } else { Color::TRANSPARENT }).on_press(move |s: &mut State| toggle_preferred(s, &id))
-                .child(el().size(15.0, 15.0).radius(4.0).border(1.0, if picked { t.accent } else { t.hairline_strong() }).center().child(if picked { el().size(7.0, 7.0).radius(2.0).fill(t.accent) } else { el() }))
-                .child(text(bot.name.clone()).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0)));
+            delegates = delegates.child(check_row(s, format!("bot-preferred-{}", bot.id), format!("Preferred delegate {}", bot.name), bot.name.clone(), picked, move |s: &mut State| toggle_preferred(s, &id)));
         }
         form = form.child(delegates);
     }

@@ -3,7 +3,7 @@
 // once through the bot routes, never through the Settings form's Save, which is why it keeps its own list and error.
 // Add starters creates the four specialists that are missing, each on the caller's harness until the person picks one.
 import { useEffect, useState } from "react";
-import type { BotProfile, HarnessStatus } from "../../shared/protocol.js";
+import type { BotProfile, HarnessStatus, WorkspaceInfo } from "../../shared/protocol.js";
 import { agentNameOf, agentSlug } from "../../shared/agents.js";
 import { missingStarters } from "../../shared/starter-roles.js";
 import { errorText } from "../api.js";
@@ -13,13 +13,15 @@ import { BotEditor } from "./BotEditor.js";
 import { HarnessMark } from "./HarnessMark.js";
 
 /** What a row says under the name: when to use it, then how it runs when delegated. */
-export function agentLine(bot: BotProfile): string {
+export function agentLine(bot: BotProfile, workspaces: readonly WorkspaceInfo[] = []): string {
   const route = bot.route?.trim() || bot.role.trim() || "No route yet: delegating agents see its name";
-  const how = [bot.access === "write" ? "may change files" : "read-only", bot.isolation === "worktree" ? "own worktree" : null, bot.followCaller ? "caller's harness" : null];
+  // A project no longer open is still counted, by its id, so the line never claims fewer than it holds.
+  const projects = bot.projects?.length ? `only in ${bot.projects.map((id) => workspaces.find((w) => w.id === id)?.name ?? "a closed project").join(", ")}` : null;
+  const how = [bot.access === "write" ? "may change files" : "read-only", bot.isolation === "worktree" ? "own worktree" : null, bot.followCaller ? "caller's harness" : null, projects];
   return `${route} · ${how.filter(Boolean).join(" · ")}`;
 }
 
-export function AgentsCard({ harnesses, workspaceId, editable, onChanged }: { harnesses: HarnessStatus[]; workspaceId: string | null; editable: boolean; onChanged?: () => void }) {
+export function AgentsCard({ harnesses, workspaces, workspaceId, editable, onChanged }: { harnesses: HarnessStatus[]; workspaces: WorkspaceInfo[]; workspaceId: string | null; editable: boolean; onChanged?: () => void }) {
   const [bots, setBots] = useState<BotProfile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ bot: BotProfile | null } | null>(null);
@@ -66,7 +68,7 @@ export function AgentsCard({ harnesses, workspaceId, editable, onChanged }: { ha
                 <HarnessMark harness={bot.harnessId} size={18} className="agent-mark" />
                 <span className="agent-text">
                   <span className="agent-name">{bot.name}</span>
-                  <span className="agent-line" title={agentLine(bot)}>{agentLine(bot)}</span>
+                  <span className="agent-line" title={agentLine(bot, workspaces)}>{agentLine(bot, workspaces)}</span>
                 </span>
                 <button type="button" className="ghost-icon agent-launch" aria-label={`Edit ${bot.name}`} title="Seat, instructions and delegation" disabled={!editable} onClick={() => setEditing({ bot })}>
                   <IconSettings size={14} />
@@ -92,7 +94,7 @@ export function AgentsCard({ harnesses, workspaceId, editable, onChanged }: { ha
           bot={editing.bot}
           bots={bots ?? []}
           harnesses={harnesses}
-          workspaces={[]}
+          workspaces={workspaces}
           defaultWorkspaceId={workspaceId}
           onSaved={changed}
           onDeleted={changed}

@@ -201,11 +201,33 @@ fn settings_agents_lists_team_bots_with_how_each_is_delegated_and_opens_the_bot_
 }
 
 #[test]
+fn an_agent_offered_in_some_projects_says_so_and_its_editor_ticks_them() {
+    let mut s = open("agents");
+    s.team = crate::team_ui::TeamState::sample();
+    let ws = |id: &str| awui_client::Workspace { id: id.into(), path: format!("/home/u/{id}"), name: id.into(), direnv: None };
+    s.sessions.workspaces = vec![ws("awui"), ws("notes")];
+    if let Some(bots) = s.team.bots.as_mut() { bots[1].extra.insert("projects".into(), serde_json::json!(["awui", "gone"])); }
+    let mut rt = runtime(s);
+    settle(&mut rt);
+    assert!(visible_text(&rt, "research · read-only · only in awui, a closed project"));
+    click_at(&mut rt, "team-agent-scout-edit");
+    settle(&mut rt);
+    assert_eq!(rt.state.team.editor.projects, vec!["awui".to_string(), "gone".to_string()]);
+    for key in ["bot-project-notes", "bot-project-awui"] {
+        rt.update(|_, tx| tx.scroll_into_view_in("bot-editor-scroll", key.to_string()));
+        settle(&mut rt);
+        rt.click(key);
+        rt.frame(0.0);
+    }
+    assert_eq!(rt.state.team.editor.projects, vec!["gone".to_string(), "notes".to_string()], "a closed project's id is kept");
+}
+
+#[test]
 fn add_starters_is_offered_only_while_a_starter_name_is_free() {
     let mut s = open("agents");
     s.team = crate::team_ui::TeamState::sample();
     let names = ["Explorer", "Oracle", "Designer", "Fixer"];
-    let missing_all = crate::agents_list_ui::line(&s.team.bots.as_ref().unwrap()[0]);
+    let missing_all = crate::agents_list_ui::line(&s.team.bots.as_ref().unwrap()[0], &[]);
     assert!(missing_all.contains("read-only"));
     if let Some(bots) = s.team.bots.as_mut() {
         for name in names { bots.push(awui_view::session_groups::BotProfile { id: name.to_lowercase(), name: name.into(), harness_id: Some("pi".into()), ..Default::default() }); }

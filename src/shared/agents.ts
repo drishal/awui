@@ -14,6 +14,11 @@ export function agentSlug(name: string): string {
   return slug.replace(/-+$/, "").slice(0, 64);
 }
 
+/** Whether a delegating chat in this project is offered the agent: one that names no projects is offered in every one. */
+export function offeredIn(bot: Pick<BotProfile, "projects">, workspaceId: string): boolean {
+  return !bot.projects?.length || bot.projects.includes(workspaceId);
+}
+
 /** As many presets as Tern keeps: the view is the first twelve, so a list written back can only drop what it showed. */
 export const PRESET_VIEW = 12;
 

@@ -348,6 +348,11 @@ a `fallbackHarness`, and its own caps (`maxPerTask`, `maxConcurrent`, `maxPerSes
 `maxDepth`). An agent with none of these is still a role: its route is its Team role, else its
 name, and it is read-only.
 
+An agent may also name the projects it is offered in (`projects`, workspace ids, at most 32).
+A delegating chat in another project does not see it in `list_profiles` or its route table, and
+the planner does not pick it there; naming it explicitly still reaches it. No projects, or an
+empty list, offers it in every project.
+
 config.yml's `orchestration.roles` and `agent_profiles` and the saved presets
 (`agent-presets.json`) are folded into agents once, at the first start that sees each one; a role
 with no harness follows the caller. What was folded in is remembered in

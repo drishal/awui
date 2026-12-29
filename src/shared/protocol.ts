@@ -3674,6 +3674,8 @@ export const agentDelegationShape = {
   maxConcurrent: z.number().int().min(1).max(64).nullable().optional(),
   maxPerSession: z.number().int().min(1).max(500).nullable().optional(),
   maxDepth: z.number().int().min(0).max(4).nullable().optional(),
+  /** The projects (workspace ids) where a delegating chat is offered it; empty or absent is every project. */
+  projects: z.array(z.string().min(1).max(64)).max(32).optional(),
 };
 
 /** The delegation half of an agent, as it reads on the wire. */
@@ -3687,6 +3689,7 @@ export interface AgentDelegation {
   maxConcurrent?: number | null;
   maxPerSession?: number | null;
   maxDepth?: number | null;
+  projects?: string[];
 }
 
 export const botCreateSchema = z

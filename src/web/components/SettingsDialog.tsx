@@ -77,7 +77,7 @@ const RESTART_LABEL: Record<RestartSetting, string> = {
 };
 
 /** The dialog's sections, in the order they are read: the rail's list and the pane's headings. */
-import type { VoiceMode, VoiceProvider } from "../../shared/protocol.js";
+import type { VoiceMode, VoiceProvider, WorkspaceInfo } from "../../shared/protocol.js";
 
 const SECTIONS = [
   { id: "device", label: "This device" },
@@ -605,6 +605,7 @@ export function SettingsDialog({
   section,
   harnesses,
   workspaceId,
+  workspaces = [],
   onAgentsChanged,
   onHarnessMark,
   onOpenMemory,
@@ -639,6 +640,8 @@ export function SettingsDialog({
   harnesses: Bootstrap["harnesses"];
   /** The project whose model catalog the delegation-model picker reads (current project, else a known one). */
   workspaceId: string | null;
+  /** The open projects, for an agent's "Offered in" choice. */
+  workspaces?: WorkspaceInfo[];
   /** An agent was saved, added or deleted in Settings → Agents: the Team list reads them again. */
   onAgentsChanged?: () => void;
   /** Open the book only once the saved settings say it is on; closing Settings happens in App. */
@@ -1624,7 +1627,7 @@ export function SettingsDialog({
                     <span className="form-label">Agents</span>
                     <span className="form-desc">Team bots, delegation roles and start presets are one list. A delegating agent picks one by when to use it; each keeps its harness, model, instructions, and whether it may change files. Changes save at once.</span>
                   </span>
-                  <AgentsCard harnesses={harnesses} workspaceId={workspaceId} editable={editable} {...(onAgentsChanged ? { onChanged: onAgentsChanged } : {})} />
+                  <AgentsCard harnesses={harnesses} workspaces={workspaces} workspaceId={workspaceId} editable={editable} {...(onAgentsChanged ? { onChanged: onAgentsChanged } : {})} />
                 </div>
               </div>
               <div className="form-card">

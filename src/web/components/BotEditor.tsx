@@ -96,6 +96,8 @@ export function BotEditor({
   const [writes, setWrites] = useState(bot?.access === "write");
   const [ownWorktree, setOwnWorktree] = useState(bot?.isolation === "worktree");
   const [followCaller, setFollowCaller] = useState(bot?.followCaller ?? false);
+  // Projects no longer open stay in the list: only the open ones are shown to tick.
+  const [projects, setProjects] = useState<string[]>(bot?.projects ?? []);
   // Memory injection is on unless the person turns it off (the rollback); the size chip names its bytes.
   const [memoryEnabled, setMemoryEnabled] = useState(bot?.memoryEnabled ?? true);
   // Work-log lines may save without the card; rules and preferences always ask.
@@ -191,6 +193,7 @@ export function BotEditor({
         access: writes ? ("write" as const) : ("read-only" as const),
         isolation: ownWorktree ? ("worktree" as const) : ("none" as const),
         followCaller,
+        projects,
       };
       const saved = bot ? await patchBot(bot.id, body) : await createBot({ ...body, harnessId });
       onSaved(saved);
@@ -328,6 +331,18 @@ export function BotEditor({
           <FormRow label="Run on the caller's harness" desc="Delegated, it runs on the asking chat's harness and default model instead of its own seat." toggle>
             <Switch label="Run on the caller's harness" checked={followCaller} onChange={setFollowCaller} />
           </FormRow>
+          {workspaces.length > 0 ? (
+            <FormRow label="Offered in" desc="The projects where delegating chats are offered it. None ticked: every project.">
+              <div role="group" aria-label="Offered in">
+                {workspaces.map((w) => (
+                  <label key={w.id} className="bot-preferred-check">
+                    <input type="checkbox" checked={projects.includes(w.id)} onChange={(e) => setProjects((current) => e.target.checked ? [...current, w.id] : current.filter((id) => id !== w.id))} />
+                    {w.name}
+                  </label>
+                ))}
+              </div>
+            </FormRow>
+          ) : null}
         </div>
 
         <div className="form-card" ref={budgetsRef}>

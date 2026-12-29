@@ -67,7 +67,9 @@ impl OrchestrationService {
                     "Delegated work stays in its assigned project",
                 ));
             }
-            let bots = state.boards().bots();
+            // An agent scoped to other projects is not offered here; naming it explicitly still reaches it.
+            let here = awui_core::workspaces::workspace_id(&std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone()));
+            let bots: Vec<_> = state.boards().bots().into_iter().filter(|bot| crate::agents::offered_in(bot, &here)).collect();
             let owner = self
                 .inner
                 .host

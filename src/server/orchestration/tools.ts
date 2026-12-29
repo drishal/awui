@@ -9,6 +9,7 @@
 // ever sees them).
 import { z } from "zod";
 import { MAX_CRON_CHARS } from "../../shared/routine-schedule.js";
+import { offeredIn } from "../../shared/agents.js";
 import { MAX_PROPOSED_INTERVAL_MINUTES, MAX_PROPOSED_NAME_CHARS, MAX_PROPOSED_PROMPT_CHARS, MIN_PROPOSED_INTERVAL_MINUTES } from "./routine-propose.js";
 import type { AgentStatusState, BotProfile } from "../../shared/protocol.js";
 import type { ModelInfo, PermissionModeInfo } from "../../shared/protocol.js";
@@ -970,7 +971,8 @@ export async function listProfiles(
   limits: { remainingDepth: number; remainingTasks: number },
 ): Promise<ToolOutput> {
   const workspace = args.workspaceId ? await ctx.workspaces.get(args.workspaceId) : ctx.chat.workspace;
-  const bots = ctx.boards ? await ctx.boards.listBots() : [];
+  // An agent scoped to other projects is not offered here; naming it explicitly still reaches it.
+  const bots = ctx.boards ? (await ctx.boards.listBots()).filter((bot) => offeredIn(bot, workspace.id)) : [];
   // The calling bot's preferred delegates come first, in the order it named them; the rest keep
   // their order. A gone profile (or none) means no preferences, never an error.
   const { rank, ids } = await (async (): Promise<{ rank: Map<string, number>; ids: Set<string> }> => {

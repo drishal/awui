@@ -44,7 +44,7 @@ test.afterAll(async () => {
   await exited;
 });
 
-type Agent = { name: string; harnessId: string; route?: string; access?: string; isolation?: string; followCaller?: boolean; instructions: string };
+type Agent = { name: string; harnessId: string; route?: string; access?: string; isolation?: string; followCaller?: boolean; projects?: string[]; instructions: string };
 const agents = async (page: import("@playwright/test").Page) => (await (await page.request.get(`${base}/api/bots`)).json()) as Agent[];
 
 test("Settings → Agents lists a folded-in role and creates and edits an agent's delegation", async ({ page }) => {
@@ -75,18 +75,24 @@ test("Settings → Agents lists a folded-in role and creates and edits an agent'
   await delegation.getByRole("textbox", { name: "When to use" }).fill("A diff needs a hostile second look.");
   await expect(delegation.getByRole("switch", { name: "May change files" })).not.toBeChecked();
   await delegation.getByRole("switch", { name: "Own worktree" }).click();
+  // Ticking a project offers it only there; the server stores the project's id.
+  await delegation.getByRole("group", { name: "Offered in" }).getByRole("checkbox", { name: "proj" }).check();
   await editor.getByRole("button", { name: "Create bot" }).click();
   await expect(editor).toBeHidden();
-  await expect(agentList.getByText("A diff needs a hostile second look. · read-only · own worktree", { exact: true })).toBeVisible();
+  await expect(agentList.getByText("A diff needs a hostile second look. · read-only · own worktree · only in proj", { exact: true })).toBeVisible();
+  expect((await agents(page)).find((agent) => agent.name === "Reviewer")?.projects).toEqual([workspaceId]);
   expect((await agents(page)).find((a) => a.name === "Reviewer")).toMatchObject({ route: "A diff needs a hostile second look.", access: "read-only", isolation: "worktree", followCaller: false });
 
   await card.getByRole("button", { name: "Edit Reviewer", exact: true }).click();
   const edit = page.getByRole("dialog", { name: "Edit Reviewer" });
   await expect(edit.getByRole("textbox", { name: "When to use" })).toHaveValue("A diff needs a hostile second look.");
   await edit.getByRole("switch", { name: "May change files" }).click();
+  // Unticking the last project offers it everywhere again.
+  await edit.getByRole("checkbox", { name: "proj" }).uncheck();
   await edit.getByRole("button", { name: "Save bot" }).click();
   await expect(edit).toBeHidden();
   expect((await agents(page)).find((a) => a.name === "Reviewer")).toMatchObject({ access: "write", isolation: "worktree" });
+  expect((await agents(page)).find((a) => a.name === "Reviewer")?.projects ?? []).toEqual([]);
   // The Settings dialog stays open under the editor it opened.
   await expect(settings).toBeVisible();
   const geometry = await card.evaluate((el) => ({ outer: el.getBoundingClientRect().right, inner: Math.max(...Array.from(el.querySelectorAll("button"), (control) => control.getBoundingClientRect().right)) }));

@@ -51,6 +51,8 @@ pub struct AgentDelegation {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub max_concurrent: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub max_per_session: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub max_depth: Option<u32>,
+    /// The projects (workspace ids) where a delegating chat is offered it; absent is every project.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub projects: Option<Vec<String>>,
 }
 
 impl AgentDelegation {
@@ -80,6 +82,11 @@ impl AgentDelegation {
         if let Some(n) = number(patch, "maxConcurrent", 1, 64)? { self.max_concurrent = n; }
         if let Some(n) = number(patch, "maxPerSession", 1, 500)? { self.max_per_session = n; }
         if let Some(n) = number(patch, "maxDepth", 0, 4)? { self.max_depth = n; }
+        if let Some(value) = patch.get("projects") {
+            let ids = match value { Value::Null => Vec::new(), Value::Array(ids) => ids.iter().map(|id| id.as_str().filter(|id| (1..=64).contains(&id.len())).map(str::to_string)).collect::<Option<Vec<_>>>().ok_or_else(|| invalid("projects: must be project ids"))?, _ => return Err(invalid("projects: must be a list of project ids")) };
+            if ids.len() > 32 { return Err(invalid("projects: at most 32")); }
+            self.projects = (!ids.is_empty()).then_some(ids);
+        }
         Ok(())
     }
 }

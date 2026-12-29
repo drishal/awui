@@ -103,6 +103,18 @@ describe("orchestration surface", () => {
     expect(invalid.status).toBe(400);
   });
 
+  it("offers an agent scoped to other projects nowhere else", async () => {
+    const { agent, ws, token } = await setup();
+    await makeBot(agent, { name: "Everywhere" });
+    await makeBot(agent, { name: "Here", projects: [ws.id] });
+    await makeBot(agent, { name: "Elsewhere", projects: ["another-project-id"] });
+    const res = await agent.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "list_profiles", args: {} }).expect(200);
+    const names = (res.body.data.profiles as Array<{ name: string; source: string }>).filter((p) => p.source !== "harness").map((p) => p.name);
+    expect(names).toEqual(expect.arrayContaining(["Everywhere", "Here"]));
+    expect(names).not.toContain("Elsewhere");
+    expect((await agent.post("/api/bots").send({ name: "Bad", harnessId: "fake", projects: [""] })).status).toBe(400);
+  });
+
   it("lists the project's bots and every delegation-capable harness", async () => {
     const { agent, ws, token } = await setup();
     const bot = await makeBot(agent, { name: "Critic", role: "review", instructions: "Review only, change nothing.", model: "fake/slow" });

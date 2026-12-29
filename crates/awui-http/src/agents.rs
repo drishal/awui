@@ -33,6 +33,11 @@ pub fn role_of(bot: &BotRecord) -> Option<DelegationRole> {
     })
 }
 
+/// Whether a delegating chat in this project (its workspace id) is offered the agent: one naming no projects is offered everywhere.
+pub fn offered_in(bot: &BotRecord, workspace_id: &str) -> bool {
+    bot.agent.projects.as_ref().is_none_or(|ids| ids.iter().any(|id| id == workspace_id))
+}
+
 /// The roles delegation offers: every agent the limits accept (the first of a slug wins; one that breaks a cap is
 /// left out rather than refusing every delegation), then the config.yml roles not yet folded in and not shadowed.
 pub fn roles(bots: &[BotRecord], legacy: Vec<DelegationRole>, imported: &BTreeSet<String>, limits: &OrchestrationLimits, read_only_harness: impl Fn(&str) -> bool) -> Vec<DelegationRole> {
@@ -143,6 +148,20 @@ pub fn replace_presets(board: &Board, list: &[Value]) -> Result<Vec<Value>, crat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_naming_projects_is_offered_only_there_and_bad_ids_are_refused() {
+        let board = Board::open(None);
+        let everywhere = board.create_bot("Scout", "fake", &Map::new()).unwrap();
+        let scoped = board.create_bot("Fixer", "fake", json!({"projects": ["here"]}).as_object().unwrap()).unwrap();
+        assert!(offered_in(&everywhere, "anywhere"));
+        assert!(offered_in(&scoped, "here") && !offered_in(&scoped, "there"));
+        assert!(board.create_bot("Bad", "fake", json!({"projects": [""]}).as_object().unwrap()).is_err());
+        assert!(board.create_bot("Bad", "fake", json!({"projects": "here"}).as_object().unwrap()).is_err());
+        // An empty list clears the scope rather than offering it nowhere.
+        let cleared = board.create_bot("Oracle", "fake", json!({"projects": []}).as_object().unwrap()).unwrap();
+        assert_eq!(cleared.agent.projects, None);
+    }
 
     fn role(id: &str, harness: Option<&str>) -> DelegationRole {
         serde_json::from_value(json!({ "id": id, "route": format!("Use {id}"), "prompt": "Cite lines.", "access": "read-only", "harness": harness, "maxConcurrent": 2 })).unwrap()

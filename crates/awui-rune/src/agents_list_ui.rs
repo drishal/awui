@@ -12,12 +12,17 @@ use crate::theme;
 use crate::ui::{icon, icon_button, icons};
 
 /// What a row says under the name: when to use it, then how it runs when delegated (the web's `agentLine`).
-pub fn line(bot: &BotProfile) -> String {
+pub fn line(bot: &BotProfile, workspaces: &[awui_client::Workspace]) -> String {
     let word = |key: &str| bot.extra.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty());
     let route = word("route").or_else(|| bot.role.as_deref().map(str::trim).filter(|v| !v.is_empty())).unwrap_or("No route yet: delegating agents see its name");
     let mut how = vec![if word("access") == Some("write") { "may change files" } else { "read-only" }];
     if word("isolation") == Some("worktree") { how.push("own worktree"); }
     if bot.extra.get("followCaller").and_then(|v| v.as_bool()) == Some(true) { how.push("caller's harness"); }
+    let mut how: Vec<String> = how.into_iter().map(str::to_string).collect();
+    // A project no longer open still counts, so the line never claims fewer than the agent holds.
+    let names: Vec<&str> = bot.extra.get("projects").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|id| id.as_str())
+        .map(|id| workspaces.iter().find(|w| w.id == id).map_or("a closed project", |w| w.name.as_str())).collect();
+    if !names.is_empty() { how.push(format!("only in {}", names.join(", "))); }
     format!("{route} · {}", how.join(" · "))
 }
 
@@ -71,7 +76,7 @@ pub fn editor(s: &State, editable: bool) -> El {
             row().key(format!("team-agent-{}", bot.id)).role("listitem").w_full().min_h(52.0).px(12.0).py(6.0).gap(10.0).center_y().radius(12.0).fill(t.hover()).border(1.0, t.hairline())
                 .transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE)
                 .child(mark)
-                .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(bot.name.clone()).font(theme::small()).color(t.text).truncate()).child(text(line(bot)).font(theme::label()).color(t.muted).truncate()))
+                .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(bot.name.clone()).font(theme::small()).color(t.text).truncate()).child(text(line(bot, &s.sessions.workspaces)).font(theme::label()).color(t.muted).truncate()))
                 .child(edit),
         );
     }

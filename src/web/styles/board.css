@@ -866,7 +866,7 @@
   padding-bottom: 0;
 }
 
-/* The preferred-delegate list: one checkbox per bot the caller may hand work to (a read-only bot is not offered). */
+/* A checkbox list in the bot editor: the preferred delegates (a read-only bot is not offered) and the projects an agent is offered in. */
 .bot-preferred-check {
   display: flex;
   align-items: center;
