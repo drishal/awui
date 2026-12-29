@@ -87,13 +87,6 @@ pub struct SettingsState {
     pub launch_open: Option<String>,
     /// config.yml's instances as typed, and the form that adds one.
     pub instances: Vec<crate::instances_ui::InstanceEdit>,
-    /// Delegation roles' text fields, and which role's card is unfurled.
-    pub roles: Vec<crate::roles_ui::RoleEdit>,
-    /// Last role removed before Save: an indexed local draft and its position for Undo.
-    pub role_removed: Option<(usize, awui_client::DelegationRoleSettings, crate::roles_ui::RoleEdit)>,
-    /// Shared agent profiles' text fields, replaced whole on Save (`profiles_ui`).
-    pub profiles: Vec<crate::profiles_ui::ProfileEdit>,
-    pub role_open: Option<usize>,
     pub add: crate::instances_ui::AddForm,
     /// A buffer for a keystroke that arrives after its field went away.
     pub spare: TextEdit,
@@ -239,10 +232,6 @@ impl SettingsState {
         self.fields = self.draft.as_ref().map(Fields::of).unwrap_or_default();
         self.launches = self.draft.as_ref().map(|d| crate::launch_ui::seed(&d.view().server.values.harness_launch)).unwrap_or_default();
         self.instances = self.draft.as_ref().map(|d| crate::instances_ui::seed(&d.view().server.values.harness_instances)).unwrap_or_default();
-                self.roles = self.draft.as_ref().map(|d| crate::roles_ui::seed(&d.values.orchestration_roles)).unwrap_or_default();
-                self.role_removed = None;
-        self.profiles = self.draft.as_ref().map(|d| crate::profiles_ui::seed(&d.values.agent_profiles)).unwrap_or_default();
-        self.role_open = None;
         self.add = Default::default();
         self.acp.reseed(&self.draft.as_ref().map(|d| d.values.acp_agents.clone()).unwrap_or_default());
         self.fallback.models = self.draft.as_ref().map(|d| d.values.fallbacks.chain.iter().map(|entry| TextEdit::new(entry.model.as_deref().unwrap_or(""))).collect()).unwrap_or_default();
@@ -260,7 +249,6 @@ impl SettingsState {
     pub fn issue(&self) -> Option<String> {
         crate::instances_ui::issue(&self.instances)
             .or_else(|| crate::launch_ui::first_issue(&self.launches))
-            .or_else(|| crate::roles_ui::issue(self))
             .or_else(|| self.draft.as_ref().and_then(|draft| {
                 let text = draft.harness_check_minutes.trim();
                 (!text.is_empty() && text.parse::<i64>().map_or(true, |minutes| !(0..=1440).contains(&minutes)))
@@ -286,7 +274,6 @@ impl SettingsState {
                 awui_view::settings::normalizer_missing(&draft.values).filter(|_| draft.values.normalizer_enabled).map(|missing| format!("Tool cards: {missing}"))
             }))
             .or_else(|| crate::acp_ui::issue(&self.acp))
-            .or_else(|| crate::profiles_ui::issue(self))
     }
 
     /// Whether Save has anything to send: the draft's own keys, a typed credential, or a launch.
@@ -325,7 +312,7 @@ impl Default for SettingsState {
     fn default() -> Self {
         // `detail` starts on the section so a scene or a restored window draws its section; the real
         // open path (`open_settings`) returns it to the list on a phone.
-        SettingsState { open: false, section: 0, detail: true, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_removed: None, role_open: None, profiles: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default(), instance_base_select: Default::default(), fallback: Default::default(), role_models: Default::default(), role_models_pending: Default::default(), role_models_loading: false }
+        SettingsState { open: false, section: 0, detail: true, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default(), instance_base_select: Default::default(), fallback: Default::default(), role_models: Default::default(), role_models_pending: Default::default(), role_models_loading: false }
     }
 }
 
@@ -871,10 +858,10 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                 )))
                 .chain(std::iter::once(stack_row(
                     t,
-                    "roles-row".into(),
-                    "Delegation roles",
-                    "Named kinds of work an agent can hand to a child, with the harness, model and access the child gets. A delegating agent chooses one by name.",
-                    crate::roles_ui::editor(s, editable),
+                    "agents-row".into(),
+                    "Agents",
+                    "Team bots, delegation roles and start presets are one list. A delegating agent picks one by when to use it; each keeps its harness, model, instructions, and whether it may change files. Changes save at once.",
+                    crate::agents_list_ui::editor(s, view.editable && view.writable),
                     false,
                 )))
                 .chain(std::iter::once(toggle_row(
@@ -923,14 +910,6 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                     "Denied delegation models",
                     "Optional, one harness/model glob per line. Denial always wins, including over an allowed pattern.",
                     list(s, "field-denied-models", &s.settings.fields.denied_models, "Denied delegation models", "one glob per line", |s| &mut s.settings.fields.denied_models),
-                    false,
-                )))
-                .chain(std::iter::once(stack_row(
-                    t,
-                    "profiles-row".into(),
-                    "Shared agent profiles",
-                    "Named seats every room and delegation can use, in config.yml for every device: a harness, the model and thinking level it offers here, its permission mode, and a note a delegating model reads. An empty field is that harness's own default. Provider logins stay in each harness's own auth; a profile never holds one.",
-                    crate::profiles_ui::editor(s, editable),
                     true,
                 )))
                 .collect()
@@ -1175,6 +1154,8 @@ pub(crate) fn search_changed(s: &mut State) {
 pub(crate) fn section_opened(s: &mut State) {
     match SECTIONS.get(s.settings.section).map(|(key, _, _)| *key) {
         Some("computers") => crate::computers_ui::load(s),
+        // Settings → Agents lists Team's bots: read them, with the harnesses their marks need.
+        Some("agents") => crate::team_ui::refresh(s),
         Some("fallbacks") => {
             let ids: Vec<String> = s.settings.draft.as_ref().map(|draft| draft.values.fallbacks.chain.iter().map(|entry| entry.harness.clone()).collect()).unwrap_or_default();
             s.settings.role_models_pending.extend(ids);

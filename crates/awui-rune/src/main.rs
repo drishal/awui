@@ -238,8 +238,7 @@ mod ripple;
 mod instances_ui;
 mod launch_ui;
 mod lanes;
-mod roles_ui;
-mod profiles_ui;
+mod agents_list_ui;
 mod computers_ui;
 mod remote_ui;
 mod pairing_ui;
@@ -8223,30 +8222,33 @@ fn main() {
                     l.env.push(launch_ui::EnvEdit { name: rune::TextEdit::new("ANTHROPIC_BASE_URL"), value: rune::TextEdit::new("http://127.0.0.1:8080"), stored: false, fixed: false });
                 }
             }),
-            ("settings-roles", |s| {
+            // Settings → Agents: Team's bots as the one list of agents, each saying how it is delegated.
+            ("settings-agent-list", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
                 s.settings.section = crate::settings_ui::section_at("agents");
-                s.settings.draft = Some(settings_ui::sample_draft_with(2));
+                s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
-                s.settings.role_open = Some(0);
+                s.team = crate::team_ui::TeamState::sample();
+                if let Some(bots) = s.team.bots.as_mut() {
+                    bots[1].extra.insert("route".into(), serde_json::json!("A diff needs a hostile second look before it merges."));
+                    bots[1].extra.insert("isolation".into(), serde_json::json!("worktree"));
+                    bots.push(awui_view::session_groups::BotProfile { id: "fixer".into(), name: "Fixer".into(), harness_id: Some("pi".into()), extra: [("route".to_string(), serde_json::json!("A bounded change with clear acceptance criteria is ready to implement.")), ("access".to_string(), serde_json::json!("write")), ("isolation".to_string(), serde_json::json!("worktree")), ("followCaller".to_string(), serde_json::json!(true))].into_iter().collect(), ..Default::default() });
+                }
+                s.scene_scroll = Some("team-agent-starters".into());
             }),
-            ("settings-roles-b", |s| {
+            // The bot editor opened from Settings → Agents, scrolled to its Delegation section.
+            ("settings-agent-editor", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
                 s.settings.section = crate::settings_ui::section_at("agents");
-                s.settings.draft = Some(settings_ui::sample_draft_with(0));
+                s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
-                s.settings.role_open = Some(1);
-            }),
-            // The roles list's foot: the add button and the starter roles beside it.
-            ("settings-roles-starters", |s| {
-                s.load_fixture("showcase");
-                s.settings.open = true;
-                s.settings.section = crate::settings_ui::section_at("agents");
-                s.settings.draft = Some(settings_ui::sample_draft_with(0));
-                s.settings.reseed();
-                s.scene_scroll = Some("role-starters".into());
+                s.team = crate::team_ui::TeamState::sample();
+                crate::team_ui::open_editor(s, Some("scout"));
+                s.team.editor.route.text = "A diff needs a hostile second look before it merges.".into();
+                s.team.editor.worktree = true;
+                s.scene_into = Some(("bot-editor-scroll".into(), "bot-delegation".into()));
             }),
             ("remote-online", |s| scene_remote(s, true, false, false)),
             ("remote-reconnecting", |s| scene_remote(s, false, true, true)),

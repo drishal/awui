@@ -13,6 +13,23 @@ pub fn starter_roles() -> Vec<crate::DelegationRoleSettings> {
     serde_json::from_str(include_str!("starter_roles.json")).expect("checked-in starter roles")
 }
 
+/// An agent's role id from its name, as awui-orchestrate's `agent_slug` and the web's `agentSlug` make it: lowercase,
+/// every run of other characters one dash ("Rust reviewer" is `rust-reviewer`). Native clients match starters by it.
+pub fn agent_slug(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() { slug.push(c); } else if !slug.is_empty() && !slug.ends_with('-') { slug.push('-'); }
+    }
+    slug.trim_end_matches('-').chars().take(64).collect()
+}
+
+/// The name an agent made from a role id gets: `rust-reviewer` is "Rust reviewer", whose slug is the id again.
+pub fn agent_name_of(id: &str) -> String {
+    let words = id.replace('-', " ");
+    let mut chars = words.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
 /// Parse the strict editor schema. The returned values are normalized like Zod's
 /// trim transforms, while explicit null optional targets remain explicit null.
 pub fn delegation_roles_patch(value: &Value) -> Result<Vec<Value>, String> {
@@ -125,6 +142,13 @@ fn valid_slug(value: &str, letter_first: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_agent_name_and_its_role_id_round_trip() {
+        assert_eq!(super::agent_slug("  Rust reviewer!! "), "rust-reviewer");
+        assert_eq!(super::agent_name_of("rust-reviewer"), "Rust reviewer");
+        assert_eq!(super::agent_slug(&super::agent_name_of("fixer")), "fixer");
+    }
+
     #[test]
     fn the_starter_roles_pass_the_editor_schema() {
         let roles = super::starter_roles();

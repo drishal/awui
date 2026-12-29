@@ -46,73 +46,6 @@ fn visible_text(rt: &rune::Runtime<State>, words: &str) -> bool {
 }
 
 #[test]
-fn role_edit_keeps_saved_isolation_and_advanced_execution_fields() {
-    let mut s = open("agents");
-    let mut previous = awui_client::DelegationRoleSettings {
-        id: "reviewer".into(), route: "Review the change.".into(),
-        access: Some(awui_client::RoleAccess::ReadOnly), isolation: Some(awui_client::RoleIsolation::Worktree),
-        harness: Some("pi".into()), model: Some("acme/old".into()), thinking_level: Some("high".into()),
-        fallback_harness: Some("omp".into()), max_per_task: Some(2), max_depth: Some(0), ..Default::default()
-    };
-    s.settings.draft.as_mut().unwrap().values.orchestration_roles = vec![previous.clone()];
-    s.settings.reseed();
-    let mut rt = runtime(s);
-    click_at(&mut rt, "role-0-head");
-    type_at(&mut rt, "role-0-thinking", "low");
-    previous.thinking_level = Some("low".into());
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().values.orchestration_roles, vec![previous], "only the edited thinking level changes; every other saved role field stays intact");
-}
-
-#[test]
-fn role_removal_can_be_undone_before_saving() {
-    let mut s = open("agents");
-    let removed = s.settings.draft.as_ref().unwrap().values.orchestration_roles[0].clone();
-    s.settings.draft.as_mut().unwrap().values.orchestration_roles.truncate(1);
-    s.settings.reseed();
-    let mut rt = runtime(s);
-    settle(&mut rt);
-    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("role-0-remove") && e.label.as_deref() == Some("Remove explorer")));
-    click_at(&mut rt, "role-0-remove");
-    rt.frame(0.0);
-    assert!(rt.state.settings.draft.as_ref().unwrap().values.orchestration_roles.is_empty());
-    assert!(visible_text(&rt, "Removed explorer."), "the removal explains its inverse");
-    click_at(&mut rt, "role-undo");
-    rt.frame(0.0);
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().values.orchestration_roles, vec![removed]);
-}
-
-#[test]
-fn role_form_offers_concrete_model_choice_thinking_and_per_role_validation() {
-    let mut s = open("agents");
-    s.settings.draft.as_mut().unwrap().values.orchestration_denied_models = vec!["pi/acme/**".into()];
-    let mut rt = runtime(s);
-    click_at(&mut rt, "role-0-head");
-    rt.frame(0.0);
-    assert!(visible_text(&rt, "Thinking level"));
-    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("role-0-model-add") || e.key.as_deref() == Some("role-0-model-pick")), "the concrete picker is present instead of model-only free text");
-    type_at(&mut rt, "role-0-thinking", "low");
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().values.orchestration_roles[0].thinking_level.as_deref(), Some("low"));
-    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("role-0-issue") && e.text.as_deref().is_some_and(|t| t.contains("allowed delegation models"))), "per-role policy validation is visible");
-}
-
-#[test]
-fn role_caller_harness_and_unavailable_saved_target_remain_explicit_choices() {
-    let mut s = open("agents");
-    s.settings.draft.as_mut().unwrap().values.orchestration_roles[0].harness = None;
-    s.settings.reseed();
-    let mut rt = runtime(s);
-    click_at(&mut rt, "role-0-head");
-    rt.frame(0.0);
-    assert!(visible_text(&rt, "Caller harness"));
-    click_at(&mut rt, "role-0-harness-claude");
-    rt.frame(0.0);
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().values.orchestration_roles[0].harness.as_deref(), Some("claude"));
-    click_at(&mut rt, "role-0-harness-default");
-    rt.frame(0.0);
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().values.orchestration_roles[0].harness, None);
-}
-
-#[test]
 fn network_rejects_an_out_of_range_port_before_save() {
     let mut s = open("network");
     s.settings.fields.port = rune::TextEdit::new("65536");
@@ -243,4 +176,42 @@ fn the_tool_card_source_chooses_its_rows_and_what_it_still_needs() {
     click_at(&mut rt, "switch-Read other results with a model");
     assert_eq!(rt.state.settings.issue(), None);
     assert_eq!(rt.state.settings.draft.as_ref().unwrap().patch(), serde_json::json!({"normalizerEnabled": true, "normalizerBackend": "openai-api", "normalizerApiBaseUrl": "http://127.0.0.1:11434/v1", "normalizerApiModel": "tiny"}));
+}
+
+#[test]
+fn settings_agents_lists_team_bots_with_how_each_is_delegated_and_opens_the_bot_editor_over_settings() {
+    let mut s = open("agents");
+    s.team = crate::team_ui::TeamState::sample();
+    if let Some(bots) = s.team.bots.as_mut() {
+        bots[1].extra.insert("route".into(), serde_json::json!("A diff needs a hostile second look."));
+        bots[1].extra.insert("isolation".into(), serde_json::json!("worktree"));
+        bots[1].extra.insert("followCaller".into(), serde_json::json!(true));
+    }
+    let mut rt = runtime(s);
+    settle(&mut rt);
+    assert!(visible_text(&rt, "A diff needs a hostile second look. · read-only · own worktree · caller's harness"));
+    assert!(visible_text(&rt, "lead · read-only"), "an agent with no route is routed by its role");
+    click_at(&mut rt, "team-agent-scout-edit");
+    settle(&mut rt);
+    assert!(rt.state.settings.open, "Settings stays open under the editor");
+    assert!(rt.state.team.editor.open);
+    assert_eq!(rt.state.team.editor.route.text, "A diff needs a hostile second look.");
+    assert!(rt.state.team.editor.worktree && rt.state.team.editor.follow_caller && !rt.state.team.editor.writes);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("bot-delegation")));
+}
+
+#[test]
+fn add_starters_is_offered_only_while_a_starter_name_is_free() {
+    let mut s = open("agents");
+    s.team = crate::team_ui::TeamState::sample();
+    let names = ["Explorer", "Oracle", "Designer", "Fixer"];
+    let missing_all = crate::agents_list_ui::line(&s.team.bots.as_ref().unwrap()[0]);
+    assert!(missing_all.contains("read-only"));
+    if let Some(bots) = s.team.bots.as_mut() {
+        for name in names { bots.push(awui_view::session_groups::BotProfile { id: name.to_lowercase(), name: name.into(), harness_id: Some("pi".into()), ..Default::default() }); }
+    }
+    let mut rt = runtime(s);
+    settle(&mut rt);
+    let starters = rt.elements().iter().find(|e| e.key.as_deref() == Some("team-agent-starters")).map(|e| e.opacity);
+    assert_eq!(starters, Some(0.5), "every starter name is taken, so the button is dimmed and inert");
 }

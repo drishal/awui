@@ -748,6 +748,8 @@ intentional, and this is where they are recorded:
   underlying config.yml value is unchanged (`font: bundled`/`system`), so no migration exists.
 - The web's warn dot on a rail row whose section holds an invalid field is not drawn: Rune's
   `issue()` does not map a reason to its section yet.
+- **The bot editor's Delegation section** is a `form-card` group on the web and loose fields in Rune, whose bot editor
+  draws none of its sections as cards; the fields, switches and their order are the same.
 - The pane's bottom fade (web `--pane-fade` mask) is not a Rune mask; rows clip at the edge.
 - The phone sheet keeps its cap height when a search leaves few sections (the web shrinks to its
   content).

@@ -288,6 +288,14 @@ pub struct BotEditorState {
     pub model: TextEdit,
     pub role: TextEdit,
     pub instructions: TextEdit,
+    /// When a delegating agent should pick this one (the agent's `route`); empty falls back to its role, then its name.
+    pub route: TextEdit,
+    /// Delegated work may change files (`access: write`); off is read-only.
+    pub writes: bool,
+    /// Delegated work runs in its own git checkout (`isolation: worktree`).
+    pub worktree: bool,
+    /// Delegated, it runs on the asking chat's harness and default model instead of its own seat.
+    pub follow_caller: bool,
     pub thinking: TextEdit,
     pub permission: TextEdit,
     pub max_cost: TextEdit,
@@ -314,6 +322,8 @@ pub enum BotReply {
     Saved { seq: u64, value: Result<serde_json::Value, String> },
     Deleted { seq: u64, value: Result<(), String> },
     StartedTask { seq: u64, value: Result<String, String> },
+    /// Settings → Agents' Add starters: every missing specialist created, or the first refusal.
+    Starters { value: Result<(), String> },
 }
 
 /// Everything one refresh reads; each optional list retains its last good value on a failed read.
@@ -552,6 +562,11 @@ fn room_row(s: &State, room: &RoomSummary) -> El {
 /// Open a bot's form from the model already read, never an invented profile.
 pub fn open_bot_editor(s: &mut State, id: Option<&str>) {
     crate::team_ui::open_sidebar(s);
+    open_editor(s, id);
+}
+
+/// The bot editor over whatever is showing (Settings → Agents opens it without leaving Settings).
+pub fn open_editor(s: &mut State, id: Option<&str>) {
     let profile = id.and_then(|id| s.team.bots.as_ref()?.iter().find(|bot| bot.id == id)).cloned();
     let harness = profile.as_ref().and_then(|bot| bot.harness_id.clone()).or_else(|| s.team.harnesses.iter().find(|harness| harness.available).map(|harness| harness.id.clone())).unwrap_or_else(|| "pi".into());
     let field = |text: String| { let mut edit = TextEdit::new(text); edit.focused = false; edit };
@@ -562,6 +577,10 @@ pub fn open_bot_editor(s: &mut State, id: Option<&str>) {
         model: field(profile.as_ref().and_then(|bot| bot.model.clone()).unwrap_or_default()),
         role: field(profile.as_ref().and_then(|bot| bot.role.clone()).unwrap_or_default()),
         instructions: field(profile.as_ref().and_then(|bot| bot.instructions.clone()).unwrap_or_default()),
+        route: field(profile.as_ref().and_then(|bot| bot.extra.get("route")).and_then(|v| v.as_str()).unwrap_or_default().into()),
+        writes: profile.as_ref().and_then(|bot| bot.extra.get("access")).and_then(|v| v.as_str()) == Some("write"),
+        worktree: profile.as_ref().and_then(|bot| bot.extra.get("isolation")).and_then(|v| v.as_str()) == Some("worktree"),
+        follow_caller: profile.as_ref().and_then(|bot| bot.extra.get("followCaller")).and_then(|v| v.as_bool()).unwrap_or(false),
         thinking: field(profile.as_ref().and_then(|bot| bot.thinking_level.clone()).unwrap_or_default()),
         permission: field(profile.as_ref().and_then(|bot| bot.permission_mode.clone()).unwrap_or_default()),
         max_cost: field(profile.as_ref().and_then(|bot| bot.extra.get("maxCost")).and_then(|v| v.as_f64()).map_or_else(String::new, |value| value.to_string())),
@@ -620,6 +639,7 @@ pub fn save_bot(s: &mut State) {
     if !cost.is_empty() && cost.parse::<f64>().ok().is_none_or(|value| !value.is_finite() || value < 0.0) { s.team.editor.error = Some("The dollar cap must be zero or more.".into()); return; }
     if !runs.is_empty() && runs.parse::<u64>().is_err() { s.team.editor.error = Some("The runs cap must be a whole number, zero or more.".into()); return; }
     if draft.instructions.text.chars().count() > 8_000 { s.team.editor.error = Some("Keep instructions to 8,000 characters.".into()); return; }
+    if draft.route.text.trim().chars().count() > 2_000 { s.team.editor.error = Some("Keep when to use it to 2,000 characters.".into()); return; }
     let Some(base) = s.base.clone() else { s.team.editor.open = false; return };
     let id = draft.id.clone();
     let seq = draft.seq;
@@ -637,6 +657,10 @@ pub fn save_bot(s: &mut State) {
         "tone": if draft.tone.is_empty() { "plain" } else { &draft.tone },
         "maxCost": (!cost.is_empty()).then(|| cost.parse::<f64>().unwrap_or(0.0)),
         "maxInvocations": (!runs.is_empty()).then(|| runs.parse::<u64>().unwrap_or(0)),
+        "route": draft.route.text.trim(),
+        "access": if draft.writes { "write" } else { "read-only" },
+        "isolation": if draft.worktree { "worktree" } else { "none" },
+        "followCaller": draft.follow_caller,
     });
     if id.is_none() { s.team.editor.error = None; }
     s.team.editor.busy = true;
@@ -683,6 +707,10 @@ pub fn apply_bot_reply(s: &mut State, reply: BotReply) {
                 }
                 Err(error) => s.team.editor.error = Some(error),
             }
+        }
+        BotReply::Starters { value } => {
+            s.team.error = value.err();
+            refresh(s);
         }
         BotReply::StartedTask { seq, value } if seq == s.team.editor.seq => {
             s.team.editor.busy = false;
@@ -798,6 +826,22 @@ pub fn delete_bot(s: &mut State) {
     });
 }
 
+/// How a delegating agent uses this one (BotEditor.tsx's Delegation card): when to use it, then three switches.
+fn delegation(s: &State) -> El {
+    let t = &s.theme;
+    let draft = &s.team.editor;
+    let switch_row = |key: &str, label: &'static str, desc: &'static str, on: bool, flip: fn(&mut BotEditorState)| {
+        row().key(format!("bot-delegation-{key}")).w_full().gap(12.0).center_y()
+            .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(label).font(theme::small()).color(t.text)).child(text(desc).font(theme::label()).color(t.muted).wrap()))
+            .child(crate::controls::switch(s, format!("bot-{key}"), on, label, move |s: &mut State| flip(&mut s.team.editor)))
+    };
+    col().key("bot-delegation").role("group").label("Delegation").w_full().gap(10.0)
+        .child(field(s, "route", "When to use", "A consequential design choice needs a careful second opinion.", &draft.route, |draft| &mut draft.route, true))
+        .child(switch_row("writes", "May change files", "Off: delegated work is read-only, on a harness that can enforce it.", draft.writes, |d| d.writes = !d.writes))
+        .child(switch_row("worktree", "Own worktree", "Delegated work runs in its own git checkout, so its edits never land in yours.", draft.worktree, |d| d.worktree = !d.worktree))
+        .child(switch_row("follow-caller", "Run on the caller's harness", "Delegated, it runs on the asking chat's harness and default model instead of its own seat.", draft.follow_caller, |d| d.follow_caller = !d.follow_caller))
+}
+
 /// Label, description and input: Settings' form-card proportions, scaled to this dialog.
 fn field(s: &State, key: &str, label: &str, hint: &str, edit: &TextEdit, set: fn(&mut BotEditorState) -> &mut TextEdit, area: bool) -> El {
     let t = &s.theme;
@@ -843,6 +887,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     if s.team.harnesses.iter().find(|harness| harness.id == draft.harness_id).is_some_and(|harness| harness.capabilities.supports_permission_mode) {
         form = form.child(field(s,"permission","Permission mode","Harness default",&draft.permission, |draft| &mut draft.permission, false));
     }
+    form = form.child(delegation(s));
     // Preferred delegates: bots this one asks first. A read-only bot is left out:
     // it cannot host a delegated child, so it is not offered at all.
     let delegable: Vec<&BotProfile> = s.team.bots.as_ref().map_or_else(Vec::new, |bots| bots.iter().filter(|bot| Some(&bot.id) != draft.id.as_ref() && !s.team.harnesses.iter().find(|harness| harness.id == bot.harness_id.as_deref().unwrap_or_default()).is_some_and(|harness| harness.capabilities.read_only_harness)).collect());
@@ -899,7 +944,9 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let room = col().key("bot-editor").w((window.0-64.0).clamp(340.0,660.0)).max_h(window.1-64.0).radius(14.0).clip_rounded(14.0).fill(t.card()).border(1.0,t.hairline()).shadow(2.0,6.0,t.shadow_near()).shadow(16.0,40.0,t.shadow_far()).on_escape(|s: &mut State,_tx: &mut rune::Tx| s.team.editor.open = false).transition(theme::dialog()).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
         .child(row().key("bot-editor-head").w_full().h(52.0).px(18.0).gap(8.0).center_y().child(text(if existing {format!("Edit {name}")} else {"New bot".into()}).font(theme::title()).color(t.text).truncate().grow(1.0).min_w(0.0)).child(icon_button("bot-close",icons::X,"Close bot editor",t.muted,t).on_press(|s: &mut State| s.team.editor.open = false)))
         .child(tab_row)
-        .child(col().key("bot-editor-scroll").w_full().max_h((window.1-116.0).max(180.0)).scroll(rune::ScrollSpec { stick_bottom: false }).child(scroll_body));
+        // The dialog's 64 px margin, its 52 px head, and the 44 px tab row when there is one: the scroll takes the rest, so
+        // a scrolled form never draws over the tabs or past the dialog's foot.
+        .child(col().key("bot-editor-scroll").w_full().max_h((window.1-116.0-if existing {44.0} else {0.0}).max(180.0)).scroll(rune::ScrollSpec { stick_bottom: false }).child(scroll_body));
     let scrim = col().key("bot-editor-scrim").absolute(0.0,0.0).w(window.0).h(window.1).center().on_press(|s: &mut State| s.team.editor.open = false).child(room);
     crate::dialog::modal(scrim, "bot-editor", window, Color::p3(0.0, 0.0, 0.0).alpha(0.40))
 }
