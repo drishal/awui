@@ -352,6 +352,26 @@ test("the highlight travels between categories with the session it marks", async
   expect(hasIdleWash || hasPinnedWash, "at least one wash is on its row").toBe(true);
 });
 
+test("the highlight lies on its row once the open session starts working", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "sort the tools");
+  await unified(page);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(sidebar(page).locator(".session-active-bg:visible")).toHaveCount(1);
+  // The row is drawn anew under Working, where it drops its last pixels into place while the highlight is placed.
+  await send(page, "halfdone sort them again");
+  const working = sidebar(page).getByTestId("inbox-working");
+  const wash = working.locator(".session-active-bg:visible");
+  await expect(wash).toHaveCount(1);
+  await expect.poll(() => working.evaluate((el) => el.getAnimations({ subtree: true }).filter((a) => a.effect?.getTiming().iterations !== Infinity).length)).toBe(0);
+  const row = working.locator('.session[aria-current="true"]');
+  const [face, box] = [await wash.boundingBox(), await row.boundingBox()];
+  expect(Math.abs(face!.y - box!.y), "the highlight and its row start on one line").toBeLessThan(0.6);
+  expect(Math.abs(face!.height - box!.height)).toBeLessThan(0.6);
+  await page.getByRole("button", { name: "Stop the agent", exact: true }).click();
+});
+
 test("Search sessions opens Browse from the panel and the collapsed rail", async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 860 });
   await signInAndOpen(page);

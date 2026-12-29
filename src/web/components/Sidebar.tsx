@@ -988,6 +988,15 @@ function ActiveWash() {
   const wake = useRef<() => void>(() => {});
   const place = (el: HTMLElement, row: HTMLElement): Box => {
     const box = row.getBoundingClientRect();
+    // Where the row rests, not where it is drawn: one that just arrived drops its last 4px in (sidebar.css), one that
+    // changed section glides from the other (UnifiedRecentSidebar.tsx), and a wash measured during either stays off it.
+    for (const moving of [row, row.closest(".session-item")]) {
+      const transform = moving ? getComputedStyle(moving).transform : "none";
+      if (transform === "none") continue;
+      const { m41, m42 } = new DOMMatrix(transform);
+      box.x -= m41;
+      box.y -= m42;
+    }
     const parent = el.parentElement?.getBoundingClientRect();
     Object.assign(el.style, {
       left: `${box.left - (parent?.left ?? 0)}px`,
@@ -1164,8 +1173,7 @@ function ActiveWash() {
       if (moved && !gliding && folding) {
         // No spring while it follows: the wash is glued to a row that is itself moving.
         el.dataset.placing = "true";
-        place(el, row);
-        previous.current = { row, box: now };
+        previous.current = { row, box: place(el, row) };
       }
       last = now;
       following.current = requestAnimationFrame(step);
