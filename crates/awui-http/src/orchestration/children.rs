@@ -42,8 +42,6 @@ fn expects_more(engine: &Engine, task: &StoredTask) -> bool {
 /// A worker that waited for its delegates and has nothing left to wait for.
 fn may_settle(engine: &Engine, task: &StoredTask) -> bool { task.state == TaskState::WaitingForChildren && runs_here(task) && !expects_more(engine, task) }
 fn request_id(request: &Value) -> &str { request["id"].as_str().unwrap_or("") }
-/// awui's own question for a worker's decision (`dc-<id>`); a pull request's (`dc-pr-…`) is another tool's.
-fn is_decision(id: &str) -> bool { id.starts_with("dc-") && !id.starts_with("dc-pr-") }
 fn clipped(text: &str, limit: usize) -> String { text.trim().chars().take(limit).collect() }
 
 fn interaction(request: &Value) -> ScopeRequest {
@@ -54,9 +52,9 @@ fn interaction(request: &Value) -> ScopeRequest {
         options: request["options"].as_array().map(|options| options.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
     }
 }
-/// The question only a person can settle, if the chat has one. A plain approval is part of the work, not a question.
+/// Both approvals and questions can stop a worker.
 pub(super) fn question_of(chat: &Chat) -> Option<Value> {
-    chat.pending_requests().into_iter().find(|request| is_decision(request_id(request)) || !scope::is_approval(&interaction(request)))
+    chat.pending_requests().into_iter().next()
 }
 /// How the run ended badly, in the harness's words where it gave any. Only this run's: a revived task is not failed by
 /// the error it was revived from.
@@ -66,7 +64,11 @@ fn run_error(chat: &Chat) -> Option<String> {
         let run = &items[items.iter().rposition(|item| item["kind"] == "user").map_or(0, |at| at + 1)..];
         let last = |found: &dyn Fn(&Value) -> Option<&str>| run.iter().rev().find_map(|item| found(item).filter(|text| !text.is_empty()).map(str::to_string));
         let said = last(&|item| (item["kind"] == "assistant").then(|| item["error"].as_str()).flatten());
-        if said.is_none() && !failed { return None; }
+        // Claude can settle idle after a rejected turn, with only a quota notice.
+        if said.is_none() && !failed {
+            return last(&|item| (item["kind"]=="notice" && item["level"]=="error")
+                .then(||item["text"].as_str()).flatten().filter(|text|text.starts_with("Claude usage limit reached")));
+        }
         said.or_else(|| last(&|item| (item["kind"] == "notice" && item["level"] == "error").then(|| item["text"].as_str()).flatten())).or_else(|| Some("The harness reported an error".into()))
     })
 }
@@ -130,10 +132,22 @@ impl OrchestrationService {
         let mut engine = self.inner.engine.lock().await;
         let Some(id) = engine.task_by_child(&child).filter(|task| task.state.is_live()).map(|task| task.id.clone()) else { return };
         // Read under the lock, so a slower reader cannot write an older answer over a newer one.
-        let asking = question_of(chat).map(|request| clipped(request["title"].as_str().unwrap_or(""), TITLE_CHARS));
+        let request = question_of(chat);
+        let asking = request.as_ref().map(|request| {
+            if request["secret"] == true { return "Private input required".to_string(); }
+            clipped(request["title"].as_str().unwrap_or("Input required"), TITLE_CHARS)
+        });
         let resting = at_rest(chat);
         let Some(task) = engine.ledger.task_mut(&id) else { return };
         let state = if asking.is_some() { TaskState::WaitingForUser } else if resting && task.state == TaskState::WaitingForChildren { task.state } else { TaskState::Working };
+        if let (Some(request), Some(title)) = (&request, &asking)
+            && let Some(parent) = self.inner.host.chats.get(task.parent_chat_id.as_str()) {
+            let notice = format!("blocked-{}-{}",id,request_id(request));
+            if !parent.with_items(|items|items.iter().any(|item| item["id"] == notice)) {
+                let what = if scope::is_approval(&interaction(request)) { "permission" } else { "an answer" };
+                parent.fallback_notice(&notice, &format!("{} needs {what}: {title}",task.title),None,Some(&chat.chat_id));
+            }
+        }
         if task.state == state && task.asking == asking { return; }
         task.state = state;
         task.asking = asking;

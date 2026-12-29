@@ -200,6 +200,9 @@ impl ResidentStore {
     pub fn set_bot(&mut self, record: &ResidentRecord, bot_id: Option<String>) -> Result<(), ResidentError> {
         self.mutate(record, |stored| { stored.record.bot_id = bot_id; })
     }
+    pub fn set_native(&mut self, record: &ResidentRecord, native: &str) -> Result<(), ResidentError> {
+        self.mutate(record, |stored| { stored.record.native_id = native.to_string(); })
+    }
     pub fn save_identity(&self) -> Result<(), ResidentError> { self.save() }
 
     fn save(&self) -> Result<(), ResidentError> {

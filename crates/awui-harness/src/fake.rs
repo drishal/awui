@@ -2504,6 +2504,14 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
+            if word(&text, "jobend") {
+                call(&send,"jobend-1","bash",serde_json::json!({"command":"sleep 40; tail build.log"}),"one\ntwo",false,None).await;
+                send(HarnessEvent::Notice {level:NoticeLevel::Info,text:r#"Background command "Nix build of 30 chained test steps" completed (exit code 0)"#.into()});
+                call(&send,"jobend-2","bash",serde_json::json!({"command":"grep -n error build.log"}),"none",false,None).await;
+                send(HarnessEvent::Notice {level:NoticeLevel::Info,text:r#"Background command "Lint" failed with exit code 2"#.into()});
+                send(HarnessEvent::Notice {level:NoticeLevel::Warning,text:"Retrying the API call (attempt 1/3)".into()});
+                call(&send,"jobend-3","read",serde_json::json!({"path":"build.log"}),"ok",false,None).await;
+            }
             if word(&text, "noticefold") {
                 // Work, a reply, an extension's notice, then a second reply: the notice's
                 // stretch holds no tool, so it draws inline rather than as an empty fold card.

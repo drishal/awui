@@ -487,6 +487,9 @@ impl PiAdapter {
     fn spawn_args(&self, cwd: &Path, resume: Option<&str>, options: &OpenChat) -> Vec<String> {
         let mut args = self.args.clone();
         let read_only = options.read_only;
+        if self.is_omp() && !read_only && options.permission_mode.as_deref() == Some("yolo") {
+            args.push("--approval-mode=yolo".into());
+        }
         if !read_only {
             for file in ["rewind-to.ts","render-html.ts"] { push_extension(&mut args,file); }
         }
@@ -939,7 +942,7 @@ fn find_extension_file(name: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn orchestration_instructions() -> String {
-    "You have awui orchestration tools. Use delegate_task for independent bounded work; use task_status, task_cancel, thread_send, thread_read and thread_wait to coordinate. Do not claim a delegated result before the tool supplies it.".to_string()
+    "Call list_profiles before delegating. In omp, use eval to discover and call the registered tools. Pass the listed harness and model, or the profile id, to delegate_task. Use the registered awui tools directly, never shell commands or another CLI. For independent bounded work use delegate_task; use task_status, task_cancel, thread_send, thread_read and thread_wait to coordinate. Do not claim a delegated result before the tool supplies it.".to_string()
 }
 
 fn tool_credentials() -> (String,String) {

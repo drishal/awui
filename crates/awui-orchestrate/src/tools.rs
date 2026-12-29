@@ -11,10 +11,11 @@ use serde_json::{Map, Value};
 use crate::{
     decisions::{self, DecisionKind, DecisionState, DecisionStore, StoredDecision},
     limits::OrchestrationLimits,
-    lifecycle::{CallContext, ChatHost, DelegateRequest, OrchestrationError, Orchestrator},
+    lifecycle::{CallContext, ChatHost, DelegateRequest, HostFuture, OrchestrationError, Orchestrator},
     residents::{self, ResidentRecord, ResidentStore},
     roles::{DelegationRole, LaunchRequest, LaunchSpec, RoleRegistry},
     scope,
+    targets::{Ask, Choice, Targets},
     format_elapsed, HarnessId, Isolation, Notify, RoleId, SessionId, TaskScope, TaskState,
 };
 
@@ -23,7 +24,6 @@ pub const MAX_DELEGATE_BRIEF_CHARS: usize = 32_000;
 pub const MAX_WAIT_TASKS: usize = 4;
 pub const MAX_STATUS_COMMENT_CHARS: usize = 200;
 pub const MAX_PROFILES: usize = 64;
-pub const MAX_LISTED_MODELS: usize = 64;
 pub const MAX_MODEL_OPTION_VALUES: usize = 16;
 pub const MAX_MODEL_OPTION_ID_CHARS: usize = 64;
 pub const AWUI_TOOL_BRAND: &str = "awui";
@@ -67,6 +67,22 @@ pub fn catalogue() -> CatalogueDocument {
     let raw: Document = serde_json::from_str(include_str!("../tests/fixtures/tools.json")).expect("checked-in catalogue JSON");
     CatalogueDocument { tools: raw.tools.into_iter().map(|tool| OrchTool { name: tool.name, description: tool.description, parameters: tool.parameters, exposure: EXPOSURE_DIRECT }).collect(), instructions: raw.instructions }
 }
+/// The reference tool definitions are shared, but a native wait also returns on approvals.
+pub fn native_catalogue() -> CatalogueDocument {
+    let mut document = catalogue();
+    for tool in &mut document.tools {
+        match tool.name.as_str() {
+            "thread_wait" => tool.description = format!("awui: Wait for the tasks to finish or any child to need permission or an answer. Open that child in awui for the person to answer. {PUSH_FIRST_SENTENCE}"),
+            "list_profiles" => {
+                tool.description = "awui: List Team bots, shared profiles, presets and harnesses. Use profile with an exact profile id, or harness with a model key. For more models call list_profiles with harness and offset. If roles are configured, pass role alone. Linked computers list their own harnesses.".into();
+                tool.parameters["properties"]["harness"] = serde_json::json!({"type":"string","description":"Show model keys for one harness."});
+                tool.parameters["properties"]["offset"] = serde_json::json!({"type":"integer","minimum":0,"description":"With harness, skip this many model keys."});
+            }
+            _ => {}
+        }
+    }
+    document
+}
 pub fn orch_tools() -> Vec<OrchTool> { catalogue().tools }
 pub fn instructions() -> String { catalogue().instructions }
 pub fn orchestration_mcp_tool_names() -> Vec<String> { orch_tools().iter().map(|tool| format!("mcp__{MCP_SERVER_NAME}__{}", tool.name)).collect() }
@@ -106,7 +122,7 @@ pub fn is_read_only_permission_mode(mode: Option<&str>) -> bool {
 }
 /// `memory` and the `web` group are listed only while config.yml (and the harness's package) allow them: a tool that can only refuse costs every turn its description.
 pub fn tools_for_caller(kind: OrchCallerKind, memory: bool, web: bool) -> Vec<OrchTool> {
-    orch_tools().into_iter().filter(|tool| {
+    native_catalogue().tools.into_iter().filter(|tool| {
         tool_allowed_for_caller(&tool.name, kind)
             && (memory || tool.name != "memory")
             && (web || !matches!(tool.name.as_str(), "web_search" | "fetch_content" | "get_search_content"))
@@ -159,7 +175,7 @@ pub struct ThreadWaitArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegateTaskArgs {
     pub brief: String,
-    #[serde(default)] pub harness: Option<HarnessId>,
+    #[serde(default)] pub harness: Option<String>,
     #[serde(default)] pub profile: Option<String>,
     #[serde(default)] pub model: Option<String>,
     #[serde(default)] pub thinking_level: Option<String>,
@@ -187,7 +203,11 @@ pub struct SetStatusArgs {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ListProfilesArgs { #[serde(default)] pub workspace_id: Option<String> }
+pub struct ListProfilesArgs {
+    pub workspace_id: Option<String>,
+    pub harness: Option<String>,
+    #[serde(default)] pub offset: usize,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestDecisionArgs {
@@ -275,7 +295,7 @@ pub struct DispatchContext {
     pub turn_id: String,
     pub caller_kind: OrchCallerKind,
     pub caller_launch: LaunchSpec,
-    pub models: Vec<crate::roles::ModelEntry>,
+    pub targets: Targets,
     pub roles: Vec<DelegationRole>,
     pub limits: OrchestrationLimits,
     pub primary_harness_available: bool,
@@ -298,18 +318,20 @@ pub struct ComputerProfile {
 impl DispatchContext {
     pub fn new(caller: CallContext) -> Self {
         let launch = LaunchSpec { role: RoleId::parse("general").expect("caller role"), brief: String::new(), harness: caller.harness_id.clone(), model: None, thinking_level: None, access: crate::Access::Write, isolation: Isolation::None, fallback_harness: None };
-        Self { caller, turn_id: "turn".into(), computers: Vec::new(), caller_kind: OrchCallerKind::Normal, caller_launch: launch, models: Vec::new(), roles: Vec::new(), limits: OrchestrationLimits::default(), primary_harness_available: true, fallback_harness_available: true, read_only_harnesses: vec![HarnessId::parse("fake").expect("fake")], now: 10 }
+        Self { caller, turn_id: "turn".into(), computers: Vec::new(), caller_kind: OrchCallerKind::Normal, caller_launch: launch, targets: Targets::default(), roles: Vec::new(), limits: OrchestrationLimits::default(), primary_harness_available: true, fallback_harness_available: true, read_only_harnesses: vec![HarnessId::parse("fake").expect("fake")], now: 10 }
     }
 }
+
+/// Opens a resident's chat, or finds it open, and answers with its session. Without a session in the record a fresh
+/// chat is opened as the choice says; a prompt, when there is one, is sent.
+pub type OpenResident = std::sync::Arc<dyn Fn(ResidentRecord, Option<Choice>, Option<String>) -> HostFuture<'static, String> + Send + Sync>;
 
 #[derive(Default)]
 pub struct ToolServices {
     pub decisions: Option<DecisionStore>,
     pub plans: PlanStore,
     pub residents: Option<ResidentStore>,
-    /// awui-http resumes the named ordinary chat by its stored native session. There is no
-    /// alternate callback because a bare native id is not itself a chat operation.
-    pub resume_resident: Option<fn(&ResidentRecord, Option<&str>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), OrchestrationError>> + Send + 'static>>>,
+    pub open_resident: Option<OpenResident>,
     pub statuses: BTreeMap<SessionId, AgentStatusLine>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,17 +342,26 @@ fn decode<T: for<'a> Deserialize<'a>>(args: Value) -> Result<T, OrchestrationErr
     serde_json::from_value(args).map_err(|error| OrchestrationError::new("invalid_request", error.to_string()))
 }
 
+fn check_model(choice: &Choice, limits: &OrchestrationLimits) -> Result<(), OrchestrationError> {
+    let policy = limits.model_policy();
+    if !crate::limits::model_allowed(&policy, choice.harness.as_str(), choice.model.as_deref()) {
+        return Err(OrchestrationError::new("launch_refused", crate::limits::model_refusal(&policy, choice.harness.as_str(), choice.model.as_deref(), None)));
+    }
+    Ok(())
+}
+
 /// The delegation that starts one worker of a confirmed plan. Its request id makes a second start the same task.
-pub fn plan_request(plan_id: &str, draft: &crate::plans::PlanTask, now: i64) -> Result<DelegateRequest, OrchestrationError> {
-    let invalid = |error: String| OrchestrationError::new("invalid_plan", error);
+pub fn plan_request(plan_id: &str, draft: &crate::plans::PlanTask, targets: &Targets, caller: &HarnessId, limits: &OrchestrationLimits, now: i64) -> Result<DelegateRequest, OrchestrationError> {
+    let choice = targets.choose(caller, Ask { harness: draft.harness.as_deref(), model: draft.model.as_deref(), ..Ask::default() })
+        .map_err(|error| OrchestrationError::new("invalid_plan", format!("Worker {}: {}", draft.title.as_deref().unwrap_or(&draft.id), error.message)))?;
+    check_model(&choice, limits)?;
     Ok(DelegateRequest {
         brief: draft.prompt.clone(), title: draft.title.clone().or_else(|| Some(draft.id.clone())),
-        harness: draft.harness.as_deref().map(|id| HarnessId::parse(id).map_err(|error| invalid(error.to_string()))).transpose()?,
-        model: draft.model.clone(), thinking_level: None, role: None, access: None,
+        harness: Some(choice.harness), model: choice.model,
         isolation: (draft.isolation.as_deref() == Some("worktree")).then_some(Isolation::Worktree),
         write_scope: (!draft.write_scope.is_empty()).then(|| TaskScope { globs: draft.write_scope.clone(), ..Default::default() }),
-        client_request_id: Some(crate::RequestId::parse(format!("plan:{plan_id}:{}", draft.id)).map_err(|error| invalid(error.to_string()))?),
-        completion_group: Some(format!("plan:{plan_id}")), notify: Some(Notify::None), now, computer: None, folder: None, link_origin: None,
+        client_request_id: Some(crate::RequestId::parse(format!("plan:{plan_id}:{}", draft.id)).map_err(|error| OrchestrationError::new("invalid_plan", error.to_string()))?),
+        completion_group: Some(format!("plan:{plan_id}")), notify: Some(Notify::None), now, ..Default::default()
     })
 }
 
@@ -341,7 +372,8 @@ pub struct Wait { pub ids: Vec<crate::TaskId>, pub wait_ms: u64 }
 impl Wait {
     /// Every task has an answer, or a question only the person can settle.
     pub fn over<H: ChatHost, S: crate::store::TaskStore>(&self, engine: &Orchestrator<H, S>) -> bool {
-        self.ids.iter().all(|id| engine.ledger.task(id).is_none_or(|task| matches!(task.state, TaskState::ResultAvailable | TaskState::WaitingForUser)))
+        self.ids.iter().any(|id| engine.ledger.task(id).is_some_and(|task| task.state == TaskState::WaitingForUser))
+            || self.ids.iter().all(|id| engine.ledger.task(id).is_none_or(|task| task.state == TaskState::ResultAvailable))
     }
 }
 pub fn begin_wait<H: ChatHost, S: crate::store::TaskStore>(arguments: Value, engine: &mut Orchestrator<H, S>, context: &DispatchContext) -> Result<Wait, OrchestrationError> {
@@ -360,7 +392,7 @@ pub async fn finish_wait<H: ChatHost, S: crate::store::TaskStore>(engine: &mut O
     let mut data = serde_json::json!({ "tasks": tasks });
     if let Some(asking) = tasks.iter().find(|task| task.state == TaskState::WaitingForUser) {
         let title = asking.asking.clone().unwrap_or_default();
-        text.push_str(&format!("\n\nTask {} is asking: \"{title}\". The user sees the question too; relay it or answer through the child chat.", asking.id));
+        text.push_str(&format!("\n\nTask {} is asking: \"{title}\". The person sees it too.", asking.id));
         data["pendingRequest"] = serde_json::json!({ "taskId": asking.id, "title": title });
     }
     Ok(ToolOutput { text, data, truncated: false })
@@ -381,26 +413,54 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
     match call.name.as_str() {
         "delegate_task" => {
             let args: DelegateTaskArgs = decode(call.arguments)?;
-            let globs = scope::normalize_scope(args.write_scope.as_deref()).map_err(|why| OrchestrationError::new("bad_scope", why))?;
+            // A chat that can write nothing itself cannot look after the shared tree either: its workers' edits land for review.
+            let from_reader = context.caller_kind == OrchCallerKind::ReadOnlyHarness;
+            let unscoped = from_reader.then(|| vec!["**".to_string()]);
+            let globs = scope::normalize_scope(args.write_scope.as_deref().or(unscoped.as_deref())).map_err(|why| OrchestrationError::new("bad_scope", why))?;
             if globs.len() > scope::MAX_WRITE_SCOPE_GLOBS || globs.iter().any(|glob| glob.chars().count() > scope::MAX_GLOB_CHARS) { return Err(OrchestrationError::new("bad_scope", "writeScope accepts at most 8 patterns of at most 128 characters")); }
-            let access = args.access.unwrap_or_else(|| context.caller_launch.access);
-            let scope = TaskScope { globs, ..Default::default() };
-            let role = args.role.clone().map(|role| RoleId::parse(role).map_err(|error| OrchestrationError::new("invalid_request", error.to_string()))).transpose()?;
+            let isolation = args.isolation.or(from_reader.then_some(Isolation::Worktree));
+            let write_scope = (!globs.is_empty()).then(|| TaskScope { globs, ..Default::default() });
+            let base = DelegateRequest { title: args.title, isolation, write_scope, client_request_id: args.client_request_id, completion_group: args.completion_group, notify: args.notify, now: context.now, ..Default::default() };
             let request = if args.computer.is_some() {
+                if args.profile.is_some() || args.permission_mode.is_some() || args.workspace_id.is_some() {
+                    return Err(OrchestrationError::new("invalid_request", "profile, permissionMode and workspaceId name things on this computer; a linked one is given harness, model, role and folder"));
+                }
+                let harness = args.harness.as_deref().map(|name| HarnessId::parse(name.strip_prefix("harness:").unwrap_or(name)).map_err(|error| OrchestrationError::new("invalid_request", error.to_string()))).transpose()?;
                 DelegateRequest {
-                    brief: args.brief.clone(), title: args.title, harness: args.harness.clone().or_else(||Some(context.caller_launch.harness.clone())), model: args.model.clone(), thinking_level: args.thinking_level.clone(),
-                    role: args.role.clone(), access: Some(access), isolation: args.isolation, write_scope: if scope.globs.is_empty() { None } else { Some(scope.clone()) },
-                    client_request_id: args.client_request_id, completion_group: args.completion_group, notify: args.notify, now: context.now,
-                    computer: args.computer, folder: args.folder, link_origin: None,
+                    brief: args.brief.clone(), harness: harness.or_else(|| Some(context.caller_launch.harness.clone())), model: args.model, thinking_level: args.thinking_level,
+                    role: args.role.clone(), access: Some(args.access.unwrap_or(context.caller_launch.access)), computer: args.computer, folder: args.folder, ..base
                 }
             } else {
-            let spec = RoleRegistry::new(&context.roles, &context.limits).map_err(|error| OrchestrationError::new("invalid_role", error.to_string()))?
-                .resolve(LaunchRequest { role, brief: args.brief.clone(), harness: args.harness.clone(), model: args.model.clone(), thinking_level: args.thinking_level.clone(), access: Some(access), isolation: args.isolation, primary_harness_available: context.primary_harness_available, fallback_harness_available: context.fallback_harness_available }, &context.models, &context.caller_launch, |harness| context.read_only_harnesses.contains(harness)).map_err(|error| OrchestrationError::new("launch_refused", error.to_string()))?;
-            DelegateRequest {
-                brief: spec.brief.clone(), title: args.title, harness: Some(spec.harness.clone()), model: spec.model.clone(), thinking_level: spec.thinking_level.clone(),
-                role: args.role.clone().or_else(|| Some(spec.role.to_string())), access: Some(spec.access), isolation: Some(spec.isolation), write_scope: if scope.globs.is_empty() { None } else { Some(scope.clone()) },
-                client_request_id: args.client_request_id, completion_group: args.completion_group, notify: args.notify, now: context.now, computer: None, folder: None, link_origin: None,
-            }
+                let role = args.role.clone().map(|role| RoleId::parse(role).map_err(|error| OrchestrationError::new("invalid_request", error.to_string()))).transpose()?;
+                let ask = Ask { harness: args.harness.as_deref(), profile: args.profile.as_deref(), model: args.model.as_deref(), thinking_level: args.thinking_level.as_deref(), permission_mode: args.permission_mode.as_deref() };
+                // With named roles in the config the role says who does the work; anything named beside it is refused below.
+                let named = [ask.harness, ask.profile, ask.model, ask.thinking_level, ask.permission_mode].iter().any(Option::is_some);
+                let choice = (context.roles.is_empty() || named).then(|| context.targets.choose(&context.caller.harness_id, ask)).transpose()?;
+                let mut launch = LaunchRequest { role, brief: args.brief.clone(), harness: None, model: None, thinking_level: None, access: args.access, isolation: args.isolation, primary_harness_available: context.primary_harness_available, fallback_harness_available: context.fallback_harness_available };
+                if let Some(choice) = &choice { (launch.harness, launch.model, launch.thinking_level) = (Some(choice.harness.clone()), choice.model.clone(), choice.thinking_level.clone()); }
+                if let Some(role) = context.roles.iter().find(|role| Some(&role.id) == launch.role.as_ref()) && !context.targets.harnesses.is_empty() {
+                    let available = |id: &HarnessId| context.targets.harness(id.as_str()).is_some_and(|h| h.available);
+                    launch.primary_harness_available &= available(role.harness.as_ref().unwrap_or(&context.caller.harness_id));
+                    launch.fallback_harness_available &= role.fallback_harness.as_ref().is_some_and(available);
+                }
+                let spec = RoleRegistry::new(&context.roles, &context.limits).map_err(|error| OrchestrationError::new("invalid_role", error.to_string()))?
+                    .resolve(launch, &context.targets, &context.caller_launch, |harness| context.read_only_harnesses.contains(harness)).map_err(|error| OrchestrationError::new("launch_refused", error.to_string()))?;
+                if context.caller_kind == OrchCallerKind::ReadOnlyPermission && spec.access == crate::Access::Write { return Err(OrchestrationError::new("caller_read_only", "This chat is in a plan or read-only mode, so it can only start read-only work: pass access \"read-only\"")); }
+                let permission_mode = choice.as_ref().and_then(|choice| choice.permission_mode.clone());
+                if args.permission_mode.is_some() && spec.access == crate::Access::ReadOnly && !is_read_only_permission_mode(permission_mode.as_deref()) { return Err(OrchestrationError::new("invalid_request", "A read-only child keeps its harness's read-only mode; leave permissionMode out")); }
+                let profile = choice.and_then(|choice| choice.profile);
+                let brief = match &profile {
+                    Some(profile) if !profile.instructions.trim().is_empty() => format!("You are {}{}. Your standing instructions:\n{}\n\nThe task:\n{}", profile.name, profile.role.as_ref().map_or(String::new(), |role| format!(", {role}")), profile.instructions.trim(), spec.brief),
+                    _ => spec.brief.clone(),
+                };
+                DelegateRequest {
+                    // The title is the task's, never the standing instructions' first line.
+                    title: base.title.clone().or_else(|| crate::first_line(&args.brief, 120)),
+                    brief, harness: Some(spec.harness.clone()), model: spec.model.clone(), thinking_level: spec.thinking_level.clone(),
+                    role: args.role.clone().or_else(|| profile.as_ref().and_then(|profile| profile.role.clone())).or_else(|| Some(spec.role.to_string())), access: Some(spec.access), isolation: isolation.or(Some(spec.isolation)),
+                    permission_mode: permission_mode.filter(|_| spec.access == crate::Access::Write), profile: profile.map(|profile| profile.id),
+                    workspace_path: args.workspace_id.as_deref().map(|id| context.targets.project(id).map(|project| project.path.clone())).transpose()?, ..base
+                }
             };
             let quota = args.role.as_deref().and_then(|name| context.roles.iter().find(|role| role.id.as_str() == name));
             engine.admit(&context.caller, quota, request.client_request_id.as_ref())?;
@@ -454,13 +514,35 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
         },
         "list_profiles" => {
             let args: ListProfilesArgs = decode(call.arguments)?;
+            if let Some(harness) = args.harness {
+                let row = context.targets.harness(&harness).ok_or_else(|| OrchestrationError::new("unknown_harness",format!("No harness called {harness}. Call list_profiles without arguments for harness ids.")))?;
+                let start = args.offset.min(row.models.len());
+                let end = (start + crate::targets::LISTED_MODELS).min(row.models.len());
+                let keys = &row.models[start..end];
+                let next = (end < row.models.len()).then_some(end);
+                let mut text = format!("{} · {} of {} models: {}",row.id,keys.len(),row.models.len(),keys.join(", "));
+                if let Some(offset) = next { text.push_str(&format!("\nFor more, call list_profiles with harness {} and offset {offset}.",row.id)); }
+                return Ok(ToolOutput {text, data:serde_json::json!({"harness":row.id,"models":keys,"modelCount":row.models.len(),"nextOffset":next}),truncated:next.is_some()});
+            }
+            if args.offset != 0 { return Err(OrchestrationError::new("invalid_request","Pass harness with offset")); }
             let remaining_depth = context.limits.max_depth.saturating_sub(context.caller.depth);
             let remaining_tasks = context.limits.max_live_tasks.saturating_sub(engine.status(&context.caller).iter().filter(|task| task.state.is_live()).count() as u32);
-            let profiles = compact_profiles(context, engine);
-            let computers = computer_profiles(context);
-            let text = format!("{} profiles.\n{}{}\n{}", profiles.len()+computers.len(), profiles.join("\n"), computers, budget_line(remaining_depth, remaining_tasks));
-            let models = context.models.iter().map(|entry| format!("{}/{}", entry.harness, entry.id)).collect::<Vec<_>>();
-            Ok(ToolOutput { text, data: serde_json::json!({ "profiles": profiles, "workspaceId": args.workspace_id, "models": models, "remainingDepth": remaining_depth, "remainingTasks": remaining_tasks }), truncated: false })
+            let mut lines = context.roles.iter().map(|role| format!("- role:{} · {}", role.id, role.route)).collect::<Vec<_>>();
+            if context.targets.harnesses.is_empty() { lines.push(format!("- harness:{} · its own default model", context.caller_launch.harness)); }
+            lines.extend(context.targets.lines());
+            let mut text = format!("{} to delegate to.\n{}{}", lines.len() + context.computers.len().min(32), lines.join("\n"), computer_profiles(context));
+            if context.targets.name_projects && !context.targets.projects.is_empty() {
+                text.push_str(&format!("\nProjects you may pass as workspaceId:\n{}", context.targets.projects.iter().map(|project| format!("- {} · {}", project.id, project.name)).collect::<Vec<_>>().join("\n")));
+            }
+            text.push_str(if context.roles.is_empty() { "\nPass harness and model as named here, or a profile's id as profile. For more models, call list_profiles with harness and offset 64. An exact model key works even when omitted here." } else { "\nThis awui delegates by role: pass role, and leave harness and model to it." });
+            text.push_str(&format!("\n{}", budget_line(remaining_depth, remaining_tasks)));
+            let mut data = context.targets.data();
+            data["roles"] = serde_json::json!(context.roles.iter().map(|role| serde_json::json!({ "id": role.id, "route": role.route })).collect::<Vec<_>>());
+            data["workspaceId"] = serde_json::json!(args.workspace_id);
+            data["remainingDepth"] = serde_json::json!(remaining_depth);
+            data["remainingTasks"] = serde_json::json!(remaining_tasks);
+            if context.targets.name_projects { data["projects"] = serde_json::json!(context.targets.projects); }
+            Ok(ToolOutput { text, data, truncated: false })
         },
         "set_status" => {
             let args: SetStatusArgs = decode(call.arguments)?;
@@ -480,26 +562,51 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                 return Ok(ToolOutput { text: if owned.is_empty() { "This chat has no residents.".into() } else { owned.iter().map(|record| format!("{} · {} · {}", record.name, record.harness_id, record.native_id)).collect::<Vec<_>>().join("\n") }, data: serde_json::json!({ "residents": owned }), truncated: false });
             };
             let name = residents::resident_name(&name).map_err(|error| OrchestrationError::new("invalid_request", error.to_string()))?;
-            // A resident is not a delegated task: its native ordinary session is owned by the
-            // resident store. awui-http must implement the actual reopen through this callback.
-            let Some(resume) = services.resume_resident else { return Err(OrchestrationError::new("unsupported", "Native resident reopening is not supplied by this adapter")); };
-            if let Some(existing) = residents.for_caller(&caller, &name) {
-                resume(existing, args.prompt.as_deref()).await?;
+            if context.caller_kind == OrchCallerKind::ReadOnlyPermission { return Err(OrchestrationError::new("caller_read_only", "This chat is in a plan or read-only mode, and a resident may write; delegate_task with access \"read-only\" can read for it")); }
+            if args.prompt.as_ref().is_some_and(|prompt| prompt.trim().is_empty()) { return Err(OrchestrationError::new("invalid_request", "A resident prompt may not be blank")); }
+            // A resident is not a delegated task: it is an ordinary chat with a session of its own, which its record names.
+            let open = services.open_resident.clone().ok_or_else(|| OrchestrationError::new("unsupported", "Residents cannot be opened on this server"))?;
+            // Records from before residents had chats of their own name the caller's session; such a one is opened anew.
+            let existing = residents.for_caller(&caller, &name).cloned();
+            let kept = existing.as_ref().filter(|record| record.owner_session_id.as_ref().is_none_or(|session| session.as_str() != record.native_id)).cloned();
+            if let Some(record) = &kept {
+                if args.profile.as_ref().is_some_and(|profile| context.targets.profile(profile).map(|row| &row.id) != record.profile.as_ref()) { return Err(OrchestrationError::new("invalid_request", format!("Resident {name} keeps the profile it was made with; use another name for another one"))); }
+                if args.workspace_id.as_ref().is_some_and(|id| *id != record.workspace_id) { return Err(OrchestrationError::new("workspace_unsupported", "A named resident stays in the project it was made in")); }
             } else {
-                let mut record = ResidentRecord { name: name.clone(), profile: args.profile.clone(), harness_id: context.caller.harness_id.to_string(), workspace_id: args.workspace_id.unwrap_or_else(|| context.caller.chat_id.to_string()), workspace_path: context.caller.workspace_path.clone(), owner_chat_id: context.caller.chat_id.clone(), owner_session_id: context.caller.session_id.clone(), bot_id: args.bot.clone().flatten(), native_id: String::new(), notes: Vec::new() };
-                // First creation uses the caller's persistent ordinary target, never an invented
-                // native id. The adapter can use this caller session to open its once-only chat.
-                let session = context.caller.session_id.clone().ok_or_else(|| OrchestrationError::new("no_session", "A resident needs a caller session before it can be created"))?;
-                record.native_id = session.to_string();
-                resume(&record, args.prompt.as_deref()).await?;
-                residents.create(record, context.now).map_err(|error| OrchestrationError::new("resident_failed", error.to_string()))?;
+                if args.prompt.is_none() { return Err(OrchestrationError::new("invalid_request", format!("There is no resident {name} yet; pass prompt to start one"))); }
+                let choice = context.targets.choose(&context.caller.harness_id, Ask { profile: args.profile.as_deref(), ..Ask::default() })?;
+                check_model(&choice, &context.limits)?;
+                let project = args.workspace_id.as_deref().map(|id| context.targets.project(id).cloned()).transpose()?;
+                let workspace_path = project.as_ref().map_or_else(|| context.caller.workspace_path.clone(), |project| project.path.clone());
+                let mut record = ResidentRecord {
+                    name: name.clone(), profile: choice.profile.as_ref().map(|profile| profile.id.clone()), harness_id: choice.harness.to_string(),
+                    workspace_id: project.map(|project| project.id).or_else(|| context.targets.projects.iter().find(|project| project.path == workspace_path).map(|project| project.id.clone())).unwrap_or_else(|| context.caller.chat_id.to_string()), workspace_path,
+                    owner_chat_id: context.caller.chat_id.clone(), owner_session_id: context.caller.session_id.clone(),
+                    bot_id: args.bot.clone().unwrap_or_else(|| choice.profile.as_ref().and_then(|profile| profile.bot().map(str::to_string))), native_id: String::new(), notes: Vec::new(),
+                };
+                let harness_id = record.harness_id.clone();
+                record.native_id = open(record.clone(), Some(choice), None).await?;
+                let saved = match &existing {
+                    Some(old) if old.harness_id == harness_id => residents.set_native(old, &record.native_id),
+                    Some(old) => return Err(OrchestrationError::new("invalid_request", format!("Resident {name} was made for {}; use another name", old.harness_id))),
+                    None => residents.create(record, context.now).map(|_| ()),
+                };
+                saved.map_err(|error| OrchestrationError::new("resident_failed", error.to_string()))?;
             }
             let current = residents.for_caller(&caller, &name).expect("created or loaded resident").clone();
             if let Some(bot) = args.bot { residents.set_bot(&current, bot).map_err(|error| OrchestrationError::new("resident_failed", error.to_string()))?; }
             if let Some(note) = &args.note { residents.write(&current, &note.key, &note.text, context.now).map_err(|error| OrchestrationError::new("resident_failed", error.to_string()))?; }
             if let Some(key) = &args.forget { residents.forget(&current, key).map_err(|error| OrchestrationError::new("resident_failed", error.to_string()))?; }
             let record = residents.for_caller(&caller, &name).expect("resident persisted").clone();
-            Ok(ToolOutput { text: format!("Resident {name} resumes native session {}.", record.native_id), data: serde_json::json!({ "name": record.name, "nativeId": record.native_id, "botId": record.bot_id, "notes": record.notes }), truncated: false })
+            let prompted = args.prompt.is_some();
+            if let Some(prompt) = args.prompt {
+                let notes = record.notes.iter().map(|note| format!("{}: {}", note.key, note.text)).collect::<Vec<_>>().join("\n");
+                let bot = record.bot_id.as_deref().and_then(|id| context.targets.profile(id)).filter(|bot| !bot.instructions.trim().is_empty());
+                let prompt = format!("{}{prompt}{}", bot.map_or(String::new(), |bot| format!("You are {}. Your standing instructions:\n{}\n\n", bot.name, bot.instructions.trim())), if notes.is_empty() { String::new() } else { format!("\n\n[awui resident memory, redacted]\n{notes}") });
+                open(record.clone(), None, Some(prompt)).await?;
+            }
+            let text = if prompted { format!("Resident {name} ({}) received its prompt.", record.harness_id) } else { format!("Resident {name} is a {} chat; nothing was sent.", record.harness_id) };
+            Ok(ToolOutput { text, data: serde_json::json!({ "name": record.name, "harnessId": record.harness_id, "workspaceId": record.workspace_id, "nativeId": record.native_id, "botId": record.bot_id, "notes": record.notes, "prompted": prompted }), truncated: false })
         },
         "request_decision" => {
             let args: RequestDecisionArgs = decode(call.arguments)?;
@@ -539,7 +646,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                     crate::plans::assert_independent_scopes(&plan.tasks).map_err(|error| OrchestrationError::new(error.code, error.message))?;
                     let batches = crate::plans::plan_batches(&plan.tasks).map_err(|error| OrchestrationError::new(error.code, error.message))?;
                     // A worker that could never start is better refused here than halfway through.
-                    for draft in batches.into_iter().flatten() { plan_request(&plan_id, draft, context.now)?; }
+                    for draft in batches.into_iter().flatten() { plan_request(&plan_id, draft, &context.targets, &context.caller.harness_id, &context.limits, context.now)?; }
                     let record = services.plans.own_mut(&context.caller, &plan_id)?;
                     record.status = "running".into(); record.updated_at = context.now; record.note = None;
                     // The workers start from here on without the caller: a plan takes far longer than one tool call may.
@@ -574,20 +681,6 @@ fn tasks_text_at<H: ChatHost, S: crate::store::TaskStore>(engine: &Orchestrator<
     lines.join("\n\n")
 }
 fn budget_line(remaining_depth: u32, remaining_tasks: u32) -> String { format!("Delegation budget: {remaining_depth} level(s) left; {remaining_tasks} more task(s) may run at once (a finished task frees its slot).") }
-fn compact_profiles<H: ChatHost, S: crate::store::TaskStore>(context: &DispatchContext, _engine: &Orchestrator<H, S>) -> Vec<String> {
-    let mut profiles = Vec::new();
-    for role in &context.roles { profiles.push(format!("- role:{} · {}", role.id, role.route)); }
-    let mut by_harness = BTreeMap::<String, Vec<&crate::roles::ModelEntry>>::new();
-    for entry in &context.models { by_harness.entry(entry.harness.to_string()).or_default().push(entry); }
-    if by_harness.is_empty() {
-        profiles.push(format!("- harness:{} · inherit · default", context.caller_launch.harness));
-    } else {
-        for (harness, entries) in by_harness {
-            profiles.push(format!("- harness:{harness} · inherit · default · valid model ids: {}", entries.iter().take(MAX_LISTED_MODELS).map(|entry| entry.id.as_str()).collect::<Vec<_>>().join(", ")));
-        }
-    }
-    profiles
-}
 fn computer_profiles(context:&DispatchContext)->String {
     let mut text=String::new();
     for computer in context.computers.iter().take(32) {

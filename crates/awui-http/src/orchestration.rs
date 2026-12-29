@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use tokio::{sync::{Mutex as AsyncMutex, MutexGuard, Notify, broadcast, oneshot, watch}, time::Instant};
 
 mod children;
+mod targets;
 mod delivery;
 use children::{locked, supports};
 
@@ -58,6 +59,31 @@ impl ServerChatHost {
     }
 }
 
+// Only carry unrestricted access across harnesses if the parent already runs unrestricted.
+fn child_mode(launch: &ChildLaunch, parent: Option<&Chat>) -> Result<Option<String>, OrchestrationError> {
+    let config = parent.map(Chat::config_json).unwrap_or_default();
+    delegation_mode(launch, config["permissionMode"].as_str())
+}
+
+fn delegation_mode(launch: &ChildLaunch, current: Option<&str>) -> Result<Option<String>, OrchestrationError> {
+    if launch.read_only || launch.link_origin.is_some() { return Ok(None); }
+    let unrestricted = matches!(current, Some("full-access" | "bypassPermissions" | "bypass" | "yolo"));
+    let full = unrestricted && launch.write_scope.is_none() && !launch.parent_chat_id.link_origin;
+    if let Some(mode) = &launch.permission_mode {
+        if !full && matches!(mode.as_str(), "full-access" | "bypassPermissions" | "bypass" | "yolo") {
+            return Err(OrchestrationError::new("mode_escalation_denied", "Unrestricted access requires an unrestricted parent and an unscoped local task"));
+        }
+        return Ok(Some(mode.clone()));
+    }
+
+    Ok(match launch.harness_id.as_str() {
+        "omp" | "grok" if full => Some("yolo".into()),
+        "codex" => Some(if full { "full-access" } else { "auto" }.into()),
+        "claude" => Some(if full { "bypassPermissions" } else { "dontAsk" }.into()),
+        _ => None,
+    })
+}
+
 impl ChatHost for ServerChatHost {
     fn supports_read_only_open(&self, harness_id: &HarnessId) -> bool {
         self.adapter(harness_id.as_str()).is_ok_and(|adapter| adapter.capabilities().supports_read_only_open)
@@ -69,7 +95,8 @@ impl ChatHost for ServerChatHost {
             if launch.read_only && !adapter.capabilities().supports_read_only_open {
                 return Err(OrchestrationError::new("read_only_unsupported", "This harness cannot open a child read-only"));
             }
-            let mut workspace = self.chats.get(launch.parent_chat_id.chat_id.as_str()).map(|parent| parent.workspace.clone()).unwrap_or_else(|| WorkspaceInfo {
+            let mode = child_mode(&launch, self.chats.get(launch.parent_chat_id.chat_id.as_str()).as_deref())?;
+            let mut workspace = self.chats.get(launch.parent_chat_id.chat_id.as_str()).filter(|parent| parent.workspace.path == launch.workspace_path).map(|parent| parent.workspace.clone()).unwrap_or_else(|| WorkspaceInfo {
                 id: awui_core::workspaces::workspace_id(Path::new(&launch.workspace_path)),
                 path: launch.workspace_path.clone(),
                 name: Path::new(&launch.workspace_path).file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default(),
@@ -90,6 +117,7 @@ impl ChatHost for ServerChatHost {
                 let (token,url)=service.mint();
                 let mut options=adapter.open_options(Path::new(&workspace.path));
                 options.read_only=launch.read_only;
+                options.permission_mode = mode;
                 options.tool_env=Some(vec![("AWUI_ORCH_TOKEN".into(),token),("AWUI_ORCH_URL".into(),url),("AWUI_ORCH_TOOLS_FILE".into(),service.catalogue_file().to_string_lossy().into_owned())]);
                 let child=self.chats.create_with_options(adapter.as_ref(),workspace.clone(),None,Vec::new(),Some(options));
                 service.register_chat(&child.chat_id);
@@ -98,6 +126,10 @@ impl ChatHost for ServerChatHost {
                 self.chats.create_bare(adapter.as_ref(),workspace.clone(),launch.read_only)
             };
             child.hide();
+            if let Some(id) = &launch.bot && let Some(bot) = locked(&self.operations).as_ref().and_then(|ops|ops.board.bot(id))
+                && bot.harness_id == child.harness_id {
+                child.attach_bot(&bot.id,&bot.name,&bot.harness_id);
+            }
             if launch.link_origin.is_some() {
                 child.set_lineage(json!({"kind":"delegate","linkOrigin":launch.link_origin.clone(),"remainingDepth":launch.remaining_depth,"parentTitle":launch.parent_chat_id.title}));
             } else {
@@ -186,6 +218,7 @@ struct Inner {
     router: HostRouter<ServerChatHost>,
     computers: std::sync::OnceLock<std::sync::Arc<crate::computers::Computers>>,
     profiles: Arc<Mutex<Vec<awui_orchestrate::tools::ComputerProfile>>>,
+    app: OnceLock<Box<dyn Fn() -> Option<crate::app::AppState> + Send + Sync>>,
     settings: Settings,
     plans: AsyncMutex<awui_orchestrate::plan_store::PlanStore>,
     proposals: OnceLock<crate::proposal_tools::Proposals>,
@@ -235,7 +268,7 @@ impl OrchestrationService {
             pr: OnceLock::new(),
             proposals: OnceLock::new(),
             memory:OnceLock::new(),
-            host, router, computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), status_hook:Mutex::new(None), handoff_grants:Mutex::new(None), book_hook:Mutex::new(None), web:Mutex::new(None), log,
+            host, router, app: OnceLock::new(), computers:Default::default(), profiles:Default::default(), settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), status_hook:Mutex::new(None), handoff_grants:Mutex::new(None), book_hook:Mutex::new(None), web:Mutex::new(None), log,
         });
         let service = Self { inner };
         let _=service.inner.host.service.set(service.clone());
@@ -378,7 +411,7 @@ impl OrchestrationService {
     pub fn enabled(&self) -> bool { self.settings().0.enabled }
     pub fn catalogue_file(&self) -> &Path { &self.inner.catalogue }
     pub fn write_catalogue(&self) -> Result<(), String> {
-        let mut document = tools::catalogue();
+        let mut document = tools::native_catalogue();
         if !self.memory_enabled() { document.tools.retain(|tool| tool.name != "memory"); }
         // The catalogue file is one reserved token's tool list: web tools show only while memory.web is on and the package is installed.
         let web_listed = self.web_tools().is_some_and(|web| web.enabled() && web.find().is_some() && !web.is_disposed());
@@ -509,13 +542,13 @@ impl OrchestrationService {
             let live=engine.ledger.tasks.iter().filter(|task|task.depth==1&&task.state.is_live()&&task.computer.as_ref().is_some_and(|computer|computer.owns_link_origin(&origin))).count();
             if max_tasks.is_some_and(|maximum|live>=maximum){return Err(OrchestrationError::new("too_many_tasks","This caller has reached its live linked task limit"));}
         }
-        let child=self.inner.host.spawn(ChildLaunch{harness_id:selected.harness.clone(),workspace_path:workspace.clone(),model:selected.model.clone(),thinking_level:selected.thinking_level.clone(),isolation:selected.isolation,read_only:launch.read_only,delegated:true,parent_chat_id:parent.clone(),client_request_id:Some(client.clone()),link_origin:Some(client.to_string()),target_folder:None,remote_brief:None,remaining_depth:request.remaining_depth,role:launch.role.clone(),write_scope:launch.write_scope.clone(),remaining_depth_graph:Some(request.remaining_depth),computer:None}).await?;
+        let child=self.inner.host.spawn(ChildLaunch{harness_id:selected.harness.clone(),workspace_path:workspace.clone(),model:selected.model.clone(),thinking_level:selected.thinking_level.clone(),isolation:selected.isolation,read_only:launch.read_only,delegated:true,parent_chat_id:parent.clone(),client_request_id:Some(client.clone()),link_origin:Some(client.to_string()),target_folder:None,remote_brief:None,remaining_depth:request.remaining_depth,role:launch.role.clone(),write_scope:launch.write_scope.clone(),remaining_depth_graph:Some(request.remaining_depth),computer:None,bot:None,permission_mode:None}).await?;
         let session=child.session_id.as_ref().map(|id|id.to_string()).ok_or_else(||OrchestrationError::new("task_open_failed","The target child has no native session"))?;
         let isolated=child.isolated.clone();
         let chat=self.local_chats().get(child.chat_id.as_str()).ok_or_else(||OrchestrationError::new("chat_not_found","The linked child was not registered"))?;
         let child_id=child.chat_id.clone();
         let config=chat.config_json();
-        let result=self.spawn_link(parent,DelegateRequest{brief:selected.brief,title:request.parent_title,harness:Some(selected.harness),model:selected.model,thinking_level:selected.thinking_level,role:Some(selected.role.to_string()),access:Some(selected.access),isolation:Some(selected.isolation),write_scope:launch.write_scope.map(|globs|awui_orchestrate::TaskScope{globs,..Default::default()}),client_request_id:Some(client),link_origin:None,completion_group:None,notify:Some(awui_orchestrate::Notify::None),now:now_ms(),computer:None,folder:None},child,origin.clone()).await?;
+        let result=self.spawn_link(parent,DelegateRequest{brief:selected.brief,title:request.parent_title,harness:Some(selected.harness),model:selected.model,thinking_level:selected.thinking_level,role:Some(selected.role.to_string()),access:Some(selected.access),isolation:Some(selected.isolation),write_scope:launch.write_scope.map(|globs|awui_orchestrate::TaskScope{globs,..Default::default()}),client_request_id:Some(client),link_origin:None,completion_group:None,notify:Some(awui_orchestrate::Notify::None),now:now_ms(),..Default::default()},child,origin.clone()).await?;
         if let Some(mut lineage)=chat.lineage() {
             lineage["linkOrigin"]=json!(result.task.id.to_string());
             chat.set_lineage(lineage);
@@ -600,7 +633,7 @@ impl OrchestrationService {
             turn_id: format!("turn-{}", chat.items().iter().filter(|item| item["kind"] == "user").count()),
             caller_kind: kind,
             caller_launch: awui_orchestrate::roles::LaunchSpec { role: awui_orchestrate::RoleId::parse("general").expect("general"), brief: String::new(), harness: harness_id, model: None, thinking_level: None, access: awui_orchestrate::Access::Write, isolation: awui_orchestrate::Isolation::None, fallback_harness: None },
-            models: Vec::new(), roles: Vec::new(), computers, limits: Default::default(), primary_harness_available: true, fallback_harness_available: true,
+            targets: Default::default(), roles: Vec::new(), computers, limits: Default::default(), primary_harness_available: true, fallback_harness_available: true,
             read_only_harnesses, now: now_ms(),
         }
     }
@@ -632,10 +665,12 @@ impl OrchestrationService {
         let mut context = self.context(chat.clone()).await;
         context.limits = limits;
         context.roles = roles;
+        if name == "list_profiles" || (name == "delegate_task" && arguments["computer"].is_null()) || (name == "resident_agent" && arguments.get("name").is_some())
+            || (name == "plan_workers" && arguments["action"] == "confirm") {
+            context.targets = self.targets(&context.caller, arguments["workspaceId"].as_str()).await?;
+        }
         if name=="thread_wait" { return self.wait_call(context, arguments).await; }
         let decision_wait=(name=="request_decision").then(||arguments.get("waitMs").and_then(Value::as_u64).unwrap_or(awui_orchestrate::wait::DEFAULT_WAIT_MS));
-        if name=="plan_workers" && arguments.get("action").and_then(Value::as_str)==Some("confirm")
-            && let Some(plan)=arguments.get("planId").and_then(Value::as_str) { self.check_plan(&context.caller,plan).await?; }
         let caller=context.caller.clone();
         // In a task of its own: a harness that gives up on its request must not stop a launch halfway, nor take the
         // stores lent to the engine with it.
@@ -659,11 +694,10 @@ impl OrchestrationService {
         let mut services = ToolServices {decisions:Some(std::mem::replace(&mut *decisions,awui_orchestrate::decisions::DecisionStore::memory())),plans:std::mem::take(&mut *plans),statuses:locked(&self.inner.statuses).clone(),..Default::default()};
         // The resident store owns bot bindings; a resident's native ordinary chat is opened
         // through the same resume path as an ordinary chat, never a second transcript writer.
-        services.residents = Some(self.resident_store());
-        // The callback signature is a bare fn pointer, so the registry handle reaches it
-        // through the process target below, refreshed here beside the store it serves.
-        self.refresh_resume_target();
-        services.resume_resident = Some(resume_resident);
+        if name == "resident_agent" {
+            services.residents = Some(self.resident_store());
+            services.open_resident = Some(self.resident_opener(&context));
+        }
         let mut engine = self.inner.engine.lock().await;
         for task in &mut engine.ledger.tasks {
             if let Some(computer)=&task.computer
@@ -922,16 +956,60 @@ impl OrchestrationService {
         }
         Err(OrchestrationError::new("no_resident",format!("No resident named “{name}” is bound to this bot")))
     }
+    fn resident_opener(&self, context: &DispatchContext) -> tools::OpenResident {
+        let parent = context.caller.clone();
+        let host = self.inner.host.clone();
+        let profiles = context.targets.profiles.clone();
+        Arc::new(move |record, choice, prompt| {
+            let parent = parent.clone();
+            let host = host.clone();
+            let bot = record.bot_id.as_ref().and_then(|id|profiles.iter().find(|p| &p.id == id)).cloned();
+            Box::pin(async move {
+                let adapter = host.adapter(&record.harness_id)?;
+                let native = record.native_id.strip_prefix(&format!("{}:",record.harness_id)).filter(|id|!id.is_empty());
+                let chat = if let Some(chat) = native.and_then(|id|host.chats.live_for(&record.harness_id,id)) {
+                    chat
+                } else {
+                    let workspace = WorkspaceInfo { id:record.workspace_id, path:record.workspace_path, name:record.name, direnv:None };
+                    let mut options = host.chats.unattended_options(adapter.as_ref(), &workspace);
+                    if let Some(choice) = &choice {
+                        let mut launch = ChildLaunch::new(choice.harness.clone(), &workspace.path, parent.clone());
+                        launch.permission_mode = choice.permission_mode.clone();
+                        options.permission_mode = child_mode(&launch, host.chats.get(record.owner_chat_id.as_str()).as_deref())?;
+                    }
+                    let chat = host.chats.create_with_options(adapter.as_ref(),workspace,native,Vec::new(),Some(options));
+                    chat.hide();
+                    if let Some(choice) = choice {
+                        for (key,value) in [("model",choice.model),("thinkingLevel",choice.thinking_level)] {
+                            if let Some(value)=value && let Err((_,code))=chat.set_config(&json!({key:value})) {
+                                chat.dispose("Resident settings rejected");
+                                host.chats.remove(&chat.chat_id);
+                                return Err(OrchestrationError::new("config_rejected",format!("Resident refused {key}: {code}")));
+                            }
+                        }
+                    }
+                    chat
+                };
+                if let Some(bot) = bot { chat.attach_bot(&bot.id,&bot.name,bot.harness_id.as_str()); }
+                let Some(session) = chat.session_ready(Duration::from_secs(15)).await else {
+                    chat.dispose("Resident started no session");
+                    host.chats.remove(&chat.chat_id);
+                    return Err(OrchestrationError::new("resident_failed","Resident started no session"));
+                };
+                if let Some(prompt) = prompt {
+                    if chat.status().is_busy() {return Err(OrchestrationError::new("busy","The resident is already working"));}
+                    chat.send(&prompt);
+                }
+                Ok(session)
+            })
+        })
+    }
+
     /// The process-wide resident store, over the state folder's residents.json. Reopening a
     /// resident goes through this same chat registry, so one writer per session holds.
     fn resident_store(&self)->awui_orchestrate::residents::ResidentStore{
         let path=self.inner.catalogue.parent().and_then(Path::parent).unwrap_or_else(||Path::new("")).join("orchestration/residents.json");
         awui_orchestrate::residents::ResidentStore::new(Some(path)).ready()
-    }
-    fn refresh_resume_target(&self){
-        if let Ok(mut target)=RESUME_TARGET.lock(){
-            *target=Some((self.inner.host.chats.clone(),self.inner.host.adapters.clone()));
-        }
     }
     fn proposals(&self)->Result<&crate::proposal_tools::Proposals,OrchestrationError>{
         let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Routines are not wired on this server"))?;
@@ -1074,53 +1152,6 @@ impl ChatCredentials {
 }
 
 fn now_ms() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |duration| duration.as_millis() as i64) }
-/// The registry and adapters the resident callback reopens chats through. The callback is a
-/// bare fn pointer, so the owning service refreshes this beside each dispatch; the last
-/// opened service wins, exactly like `Chats::set_self`'s per-instance weak handle.
-static RESUME_TARGET: Mutex<Option<(std::sync::Arc<awui_harness::chats::Chats>,Vec<std::sync::Arc<dyn Adapter>>)>> = Mutex::new(None);
-/// Resident name -> live chat id, so a caller whose own session is not live in this server
-/// (a link-origin worker) resumes one hidden chat instead of opening a new one per call.
-static RESIDENT_CHATS: Mutex<std::collections::BTreeMap<String,String>> = Mutex::new(std::collections::BTreeMap::new());
-const MAX_RESIDENT_CHAT_IDS: usize = 64;
-
-/// Reopen a resident's native ordinary session, or create its once-only chat. The stored
-/// native id is the caller's own persistent ordinary target (`harness:native`), so a live
-/// chat holding it is resumed as-is — one writer, never a second transcript. The chat is
-/// hidden: a resident is the caller's ordinary chat, not a user's session row.
-fn resume_resident(record:&awui_orchestrate::residents::ResidentRecord,prompt:Option<&str>)->std::pin::Pin<Box<dyn Future<Output=Result<(),OrchestrationError>>+Send+'static>>{
-    // The record's borrowed fields are copied before the async block is pinned, so the
-    // future stays 'static and the callback signature keeps its plain references.
-    let adapter_id=record.harness_id.clone();
-    let name=record.name.clone();
-    let native=record.native_id.split_once(':').map(|(_,native)|native.to_string()).unwrap_or_else(||record.native_id.clone());
-    let workspace_id=record.workspace_id.clone();
-    let workspace_path=record.workspace_path.clone();
-    let prompt=prompt.map(str::to_string);
-    Box::pin(async move {
-        let (chats,adapters)=RESUME_TARGET.lock().ok().and_then(|target|target.clone()).ok_or_else(||OrchestrationError::new("internal","The chat registry is unavailable"))?;
-        let send=|chat:&std::sync::Arc<Chat>|{
-            if let Some(prompt)=prompt.as_deref().map(str::trim).filter(|prompt|!prompt.is_empty()){chat.send(prompt);}
-        };
-        if let Some(existing)=chats.live_for(&adapter_id,&native){ send(&existing); return Ok(()); }
-        let key=format!("{}\0{}\0{}",adapter_id,native,name);
-        if let Some(chat)=RESIDENT_CHATS.lock().ok().and_then(|held|held.get(&key).cloned()).and_then(|chat_id|chats.get(&chat_id))
-            && !matches!(chat.status(),awui_harness::chats::Status::Disposed){
-            send(&chat); return Ok(());
-        }
-        let Some(adapter)=adapters.iter().find(|adapter|adapter.id()==adapter_id).cloned() else{
-            return Err(OrchestrationError::new("harness_unavailable",format!("Resident {name}'s harness {adapter_id} is not installed")));
-        };
-        let workspace=awui_core::workspaces::WorkspaceInfo{id:workspace_id,path:workspace_path.clone(),name:std::path::Path::new(&workspace_path).file_name().map_or_else(||"project".into(),|name|name.to_string_lossy().into_owned()),direnv:None};
-        let chat=chats.create_bare(adapter.as_ref(),workspace,false);
-        chat.hide();
-        send(&chat);
-        if let Ok(mut held)=RESIDENT_CHATS.lock(){
-            held.insert(key,chat.chat_id.clone());
-            while held.len()>MAX_RESIDENT_CHAT_IDS { let Some(oldest)=held.keys().next().cloned() else{break}; held.remove(&oldest); }
-        }
-        Ok(())
-    })
-}
 fn answer_of(answer:awui_link::protocol::InteractionAnswer)->awui_orchestrate::decisions::InteractionAnswer {match answer {
     awui_link::protocol::InteractionAnswer::Select{value}=>awui_orchestrate::decisions::InteractionAnswer::Select{value},
     awui_link::protocol::InteractionAnswer::Confirm{confirmed}=>awui_orchestrate::decisions::InteractionAnswer::Confirm{confirmed},
@@ -1148,6 +1179,26 @@ mod tests {
     use super::*;
     use awui_core::workspaces::WorkspaceInfo;
     use std::time::Duration;
+
+    #[test]
+    fn workers_inherit_full_access_only_for_unscoped_local_work() {
+        for (harness, normal, full) in [
+            ("codex",Some("auto"),"full-access"), ("claude",Some("dontAsk"),"bypassPermissions"),
+            ("omp",None,"yolo"), ("grok",None,"yolo"),
+        ] {
+            let mut launch=ChildLaunch::new(harness.parse().unwrap(),"/work",CallContext::new("parent",None));
+            assert_eq!(delegation_mode(&launch,Some("default")).unwrap().as_deref(),normal);
+            assert_eq!(delegation_mode(&launch,Some("full-access")).unwrap().as_deref(),Some(full));
+            launch.write_scope=Some(vec!["src/**".into()]);
+            assert_eq!(delegation_mode(&launch,Some("full-access")).unwrap().as_deref(),normal);
+            launch.permission_mode=Some(full.into());
+            assert!(delegation_mode(&launch,Some("full-access")).is_err());
+            launch.write_scope=None;
+            assert!(delegation_mode(&launch,None).is_err());
+            launch.read_only=true;
+            assert_eq!(delegation_mode(&launch,Some("full-access")).unwrap(),None);
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn pending_ask_persists_between_service_instances() {

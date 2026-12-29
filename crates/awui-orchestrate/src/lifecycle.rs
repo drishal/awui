@@ -234,7 +234,10 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
             if let Some(task) = self.ledger.tasks.iter().find(|task| (task.parent_chat_id == caller.chat_id || (caller.session_id.is_some() && task.parent_session_id == caller.session_id)) && task.client_request_id.as_ref() == Some(request_id)) { return Ok(SpawnResult::from_task(task, true)); }
         }
         let id = crate::ids::generate().map_err(|error| OrchestrationError::new("id_failed", error.to_string()))?;
-        let mut launch = ChildLaunch::new(caller.harness_id.clone(), &caller.workspace_path, caller.clone());
+        let workspace_path = request.workspace_path.clone().unwrap_or_else(|| caller.workspace_path.clone());
+        let mut launch = ChildLaunch::new(caller.harness_id.clone(), &workspace_path, caller.clone());
+        launch.permission_mode = request.permission_mode.clone();
+        launch.bot = request.profile.clone().filter(|id| !id.starts_with("shared:") && !id.starts_with("preset:"));
         launch.harness_id = request.harness.clone().unwrap_or_else(|| caller.harness_id.clone());
         launch.computer=request.computer.clone();
         if request.access == Some(crate::Access::ReadOnly) && request.computer.is_none() && !self.host.supports_read_only_open(&launch.harness_id) {
@@ -253,13 +256,13 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         let mut task = StoredTask {
             id: id.clone(), parent_chat_id: caller.chat_id.clone(), child_chat_id: None, model: request.model.clone(),
             title: request.title.clone().or_else(|| crate::first_line(&request.brief, 120)).unwrap_or_else(|| "Delegated task".into()),
-            harness_id: launch.harness_id.clone(), role: request.role.clone().unwrap_or_default(), profile: None, depth: caller.depth + 1, state: crate::TaskState::Working,
-            outcome: None, created_at: request.now, ended_at: None, activity: None, result: None, asking: None, workspace_path: caller.workspace_path.clone(), parent_title: caller.title.clone(),
+            harness_id: launch.harness_id.clone(), role: request.role.clone().unwrap_or_default(), profile: request.profile.clone(), depth: caller.depth + 1, state: crate::TaskState::Working,
+            outcome: None, created_at: request.now, ended_at: None, activity: None, result: None, asking: None, workspace_path: workspace_path.clone(), parent_title: caller.title.clone(),
             parent_session_id: caller.session_id.clone(), child_session_id: None, generation: 0, cancel_requested_at: None, completion_group: request.completion_group.clone(),
             notify: request.notify.unwrap_or_default(), client_request_id: request.client_request_id.clone(), wake: Default::default(),
             // Managed checkout allocation belongs to the transport; no placeholder worktree is claimed here.
             isolation: None,
-            scope: scoped(request, &caller.workspace_path, &id), computer: request.computer.as_ref().map(|computer| crate::types::TaskComputer { id: computer.clone(), name: computer.clone(), folder: request.folder.clone(), remote_task: None, link_origin: None }), bot: None, access: request.access, role_id: request.role.as_ref().and_then(|role| crate::RoleId::parse(role).ok()),
+            scope: scoped(request, &workspace_path, &id), computer: request.computer.as_ref().map(|computer| crate::types::TaskComputer { id: computer.clone(), name: computer.clone(), folder: request.folder.clone(), remote_task: None, link_origin: None }), bot: launch.bot.clone(), access: request.access, role_id: request.role.as_ref().and_then(|role| crate::RoleId::parse(role).ok()),
         };
         self.ledger.tasks.insert(0, task.clone());
         self.ledger.runtime.launches.insert(id.clone(), launch.clone());
@@ -561,7 +564,7 @@ fn parent_key(chat: &ChatId, session: Option<&SessionId>) -> String { session.ma
 pub struct SpawnResult { pub task: DelegatedTaskView, pub deduplicated: bool }
 impl SpawnResult { fn from_task(task: &StoredTask, deduplicated: bool) -> Self { Self { task: task.view(), deduplicated } } }
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DelegateRequest {
     pub brief: String,
@@ -581,6 +584,12 @@ pub struct DelegateRequest {
     #[serde(default)] pub link_origin: Option<String>,
     #[serde(default)] pub computer: Option<String>,
     #[serde(default)] pub folder: Option<String>,
+    /// The mode the child opens in. None lets the host pick the one that asks nobody.
+    #[serde(default)] pub permission_mode: Option<String>,
+    /// The saved bot or shared profile it answers as.
+    #[serde(default)] pub profile: Option<String>,
+    /// Another open project to work in, not the caller's own.
+    #[serde(default)] pub workspace_path: Option<String>,
 }
 
 
@@ -616,10 +625,12 @@ pub struct ChildLaunch {
     /// The selected linked computer, serialized only for durable reattachment.
     #[serde(default)]
     pub computer: Option<String>,
+    #[serde(default)] pub bot: Option<String>,
+    #[serde(default)] pub permission_mode: Option<String>,
 }
 impl ChildLaunch {
     pub fn new(harness_id: HarnessId, workspace_path: impl Into<String>, parent: CallContext) -> Self {
-        Self { harness_id, workspace_path: workspace_path.into(), model: None, thinking_level: None, read_only: false,isolation:crate::Isolation::None, delegated: true, parent_chat_id: parent, client_request_id: None, link_origin: None, target_folder: None, remote_brief: None, remaining_depth: 0, role: None, write_scope: None, remaining_depth_graph: None, computer: None }
+        Self { harness_id, workspace_path: workspace_path.into(), model: None, thinking_level: None, read_only: false,isolation:crate::Isolation::None, delegated: true, parent_chat_id: parent, client_request_id: None, link_origin: None, target_folder: None, remote_brief: None, remaining_depth: 0, role: None, write_scope: None, remaining_depth_graph: None, computer: None, bot: None, permission_mode: None }
     }
 }
 

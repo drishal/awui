@@ -856,7 +856,11 @@ impl Adapter for GrokAdapter {
     fn open(&self, resume: Option<&str>, cwd: &Path, options: OpenChat) -> (Box<dyn LiveChat>, UnboundedReceiver<HarnessEvent>) {
         let (events, rx) = tokio::sync::mpsc::unbounded_channel();
         // The tokens ride the session's `mcpServers`, never this child's own environment.
-        let Ok((client, updates)) = Client::spawn_with_env(&self.command, &self.argv(), cwd, &self.child_env()) else {
+        let mut args = self.argv();
+        if !options.read_only && options.permission_mode.as_deref() == Some("yolo") {
+            args.insert(args.len()-1, "--always-approve".into());
+        }
+        let Ok((client, updates)) = Client::spawn_with_env(&self.command, &args, cwd, &self.child_env()) else {
             let message = format!("Grok could not start: check `{}` is installed and its login works.", self.command);
             let _ = events.send(HarnessEvent::Fatal { message: message.clone() });
             return (Box::new(BrokenChat { message, events }), rx);

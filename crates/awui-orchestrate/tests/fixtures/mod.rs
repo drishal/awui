@@ -18,9 +18,9 @@ impl ChatHost for FakeHost {
     fn spawn(&self, launch: ChildLaunch) -> HostFuture<'_, ChildHandle> {
         let next = self.launches.lock().unwrap().len() + 1;
         let id = Self::child(next);
-        assert_eq!(launch.harness_id.as_str(), "fake");
+        assert!(matches!(launch.harness_id.as_str(), "fake" | "codex"));
         self.launches.lock().unwrap().push(launch.clone());
-        Box::pin(async move { Ok(ChildHandle { chat_id: id.clone(), session_id: Some(SessionId::parse(format!("fake:{id}")).unwrap()),isolated:None, computer_id: None, computer_name: None, remote_task_id: None, initial_send: true, harness_id: None }) })
+        Box::pin(async move { Ok(ChildHandle { chat_id: id.clone(), session_id: Some(SessionId::parse(format!("{}:{id}", launch.harness_id)).unwrap()),isolated:None, computer_id: None, computer_name: None, remote_task_id: None, initial_send: true, harness_id: None }) })
     }
     fn send(&self, child: &ChatId, prompt: &str) -> HostFuture<'_, ()> {
         let child = child.clone();

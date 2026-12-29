@@ -88,16 +88,6 @@ impl OrchestrationService {
         if let Some(ms) = again { self.flush_in(ms); }
     }
 
-    /// Refuse a plan that names a harness this server does not run, before its first worker starts.
-    pub(super) async fn check_plan(&self, caller: &CallContext, plan_id: &str) -> Result<(), OrchestrationError> {
-        let plans = self.inner.plans.lock().await;
-        let Ok(plan) = plans.own(caller, plan_id) else { return Ok(()) };
-        let known = self.local_adapters().iter().map(|adapter| adapter.id()).collect::<Vec<_>>();
-        match plan.tasks.iter().find_map(|task| Some((task, task.harness.as_deref().filter(|id| !known.contains(id))?))) {
-            Some((task, harness)) => Err(OrchestrationError::new("invalid_plan", format!("Worker {} names the harness {harness}, which is not available. Available: {}", task.title.as_deref().unwrap_or(&task.id), known.join(", ")))),
-            None => Ok(()),
-        }
-    }
     /// Start a confirmed plan's workers as the ones they depend on finish. The call that confirmed it is answered at once.
     pub(super) fn run_plan(&self, caller: CallContext, plan_id: String) {
         let service = self.clone();
@@ -149,7 +139,8 @@ impl OrchestrationService {
     }
     /// Start one worker; nothing when the limit on tasks at work leaves no room for it yet.
     async fn start_planned(&self, caller: &CallContext, plan_id: &str, draft: &PlanTask) -> Result<Option<TaskId>, OrchestrationError> {
-        let request = tools::plan_request(plan_id, draft, now_ms())?;
+        let targets = self.targets(caller, None).await?;
+        let request = tools::plan_request(plan_id, draft, &targets, &caller.harness_id, &self.settings().0, now_ms())?;
         // Serialize admission with cancellation, in the same lock order as dispatch_tool.
         let plans = self.inner.plans.lock().await;
         if plans.own(caller, plan_id)?.status != "running" {

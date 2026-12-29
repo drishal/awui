@@ -80,7 +80,7 @@ fn request(computer: Option<&str>) -> DelegateRequest {
         brief: "Inspect the project".into(), title: None, harness: None, model: None,
         thinking_level: None, role: None, access: None, isolation: None, write_scope: None,
         client_request_id: None, completion_group: None, notify: None, now: 1,
-        computer: computer.map(str::to_string), folder: Some("Project".into()), link_origin: None,
+        computer: computer.map(str::to_string), folder: Some("Project".into()), link_origin: None, ..Default::default()
     }
 }
 

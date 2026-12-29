@@ -7,7 +7,7 @@ use awui_harness::{chats::{Chat,Chats},fake::FakeAdapter,types::Adapter};
 use awui_http::{app::{AppOptions,build_app},boards::Board,invites::InviteStore,orchestration::OrchestrationService};
 use serde_json::{Value,json};
 
-struct App { base:String, root:PathBuf, handle:tokio::task::JoinHandle<()>, parent:Arc<Chat>, credentials:Arc<Mutex<Vec<Vec<(String,String)>>>> }
+struct App { chats:Arc<Chats>, state: awui_http::app::AppState, base:String, root:PathBuf, handle:tokio::task::JoinHandle<()>, parent:Arc<Chat>, credentials:Arc<Mutex<Vec<Vec<(String,String)>>>> }
 impl Drop for App {fn drop(&mut self){self.handle.abort();let _=std::fs::remove_dir_all(&self.root);}}
 async fn start() -> App {
     let root=std::env::temp_dir().join(format!("awui-o3b-route-{}",rand::random::<u64>()));std::fs::create_dir_all(&root).unwrap();
@@ -16,13 +16,15 @@ async fn start() -> App {
     let credentials=Arc::new(Mutex::new(Vec::new()));let mut fake=FakeAdapter::default();fake.credential_recorder=Some(credentials.clone());let adapter:Arc<dyn Adapter>=Arc::new(fake);
     let chats=Arc::new(Chats::new());chats.set_self();
     let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let port=listener.local_addr().unwrap().port();
-    let orch=OrchestrationService::open(chats.clone(),vec![adapter.clone()],&config.state_dir,port,Arc::new(||(Default::default(),Vec::new())),Arc::new(|_|{})).await.unwrap();
+    let adapters: Vec<Arc<dyn Adapter>>=vec![adapter.clone(),Arc::new(FakeAdapter::new(Some("fake-b"),Some("Fake B")))];
+    let orch=OrchestrationService::open(chats.clone(),adapters.clone(),&config.state_dir,port,Arc::new(||(Default::default(),Vec::new())),Arc::new(|_|{})).await.unwrap();
     let (workspaces,_)=awui_core::workspaces::Workspaces::create(&[root.clone()],root.clone()).await;let runner=||awui_core::github::Runner::new("gh","git");
-    let options=AppOptions {config:config.clone(),web:Default::default(),secret:vec![1;32],password:None,user_config:None,env,version:"test".into(),terminals:Arc::new(awui_http::terminal::Terminals::new()),workspaces:Arc::new(workspaces),chats:chats.clone(),harnesses:vec![adapter.status()],adapters:vec![adapter.clone()],github:runner(),trees:Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),stacks:Arc::new(awui_core::stacks::PrStacks::open(runner(),&config.state_dir.join("pr-stacks.json"))),orchestration:Some(orch),normalizer_transport:Arc::new(awui_http::normalizer::UreqTransport),log:Arc::new(|_|{})};
-    let (router,_state)=build_app(options,InviteStore::open(None),Board::open(None),awui_core::saved_prompts::SavedPrompts::open(None));
+    let options=AppOptions {config:config.clone(),web:Default::default(),secret:vec![1;32],password:None,user_config:None,env,version:"test".into(),terminals:Arc::new(awui_http::terminal::Terminals::new()),workspaces:Arc::new(workspaces),chats:chats.clone(),harnesses:adapters.iter().map(|a|a.status()).collect(),adapters,github:runner(),trees:Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),stacks:Arc::new(awui_core::stacks::PrStacks::open(runner(),&config.state_dir.join("pr-stacks.json"))),orchestration:Some(orch),normalizer_transport:Arc::new(awui_http::normalizer::UreqTransport),log:Arc::new(|_|{})};
+    let board=Board::open(None);
+    let (router,state)=build_app(options,InviteStore::open(None),board,awui_core::saved_prompts::SavedPrompts::open(None));
     let handle=tokio::spawn(async move {let _=axum::serve(listener,router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;});
     let parent=chats.create(adapter.as_ref(),awui_core::workspaces::WorkspaceInfo {id:"project".into(),path:root.to_string_lossy().into(),name:"root".into(),direnv:None});
-    App {base:format!("http://127.0.0.1:{port}"),root,handle,parent,credentials}
+    App {chats,state,base:format!("http://127.0.0.1:{port}"),root,handle,parent,credentials}
 }
 async fn request(app:&App,method:&str,path:&str,body:Option<Value>,bearer:bool,token:Option<&str>)->(u16,Value){
     let base=app.base.clone();let method=method.to_string();let path=path.to_string();let token=token.map(str::to_string);
@@ -116,6 +118,12 @@ async fn resident_agent_resumes_one_hidden_ordinary_chat_per_name() {
     let (status,list)=call(&app,&token,"resident_agent",json!({})).await;
     assert_eq!(status,200,"{list}");
     assert!(list["data"]["residents"].as_array().is_some_and(|rows|rows.iter().any(|row|row["name"]=="watcher"&&row["nativeId"]==native)),"{list}");
+    assert_ne!(Some(native.as_str()),app.parent.session_id().as_deref());
+    let resident=app.chats.live_for("fake",native.strip_prefix("fake:").unwrap()).unwrap();
+    assert!(resident.is_hidden());
+    tokio::time::timeout(Duration::from_secs(5),async {
+        while resident.status().is_busy(){tokio::time::sleep(Duration::from_millis(10)).await;}
+    }).await.unwrap();
     // Second use resumes the same session, never a second writer per call.
     let (status,again)=call(&app,&token,"resident_agent",json!({"name":"watcher","prompt":"Continue"})).await;
     assert_eq!(status,200,"{again}");
@@ -212,4 +220,52 @@ async fn reading_a_finished_task_by_status_or_cancel_suppresses_its_report() {
         tokio::time::sleep(Duration::from_millis(awui_orchestrate::wake::WAKE_COALESCE_MS as u64+500)).await;
         assert!(!app.parent.items().iter().any(|item|item["kind"]=="user"),"{tool}: {:?}",app.parent.items());
     }
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_parent_lists_and_launches_a_second_harness_by_bot_or_model() {
+    let app=start().await;
+    let token=token(&app);
+    let bot=app.state.boards().create_bot("Reviewer","fake-b",json!({"model":"fake/echo","instructions":"Check the parser."}).as_object().unwrap()).unwrap();
+    let (_,listing)=call(&app,&token,"list_profiles",json!({})).await;
+    assert_eq!(listing["data"]["harnesses"].as_array().unwrap().len(),2);
+    assert!(listing["text"].as_str().unwrap().contains("fake/echo"));
+    assert!(!listing.to_string().contains("Check the parser."));
+    for args in [json!({"brief":"Review","profile":bot.id}),json!({"brief":"Review","harness":"fake-b","model":"echo"})] {
+        let (status,start)=call(&app,&token,"delegate_task",args.clone()).await;
+        assert_eq!(status,200,"{start}");
+        assert_eq!(start["data"]["harnessId"],"fake-b");
+        assert_eq!(start["data"]["model"],"fake/echo");
+        let child=app.chats.get(start["data"]["childChatId"].as_str().unwrap()).unwrap();
+        assert_eq!(child.harness_id,"fake-b");
+        assert_eq!(child.bot_identity().map(|b|b.0),args["profile"].as_str().map(str::to_owned));
+        assert_eq!(json!(child.items()).to_string().contains("Check the parser."),args.get("profile").is_some());
+    }
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_permission_or_question_ends_the_wait_and_links_the_child_once() {
+    for brief in ["ask","quiz"] {
+        let app=start().await;
+        let token=token(&app);
+        let (_,start)=call(&app,&token,"delegate_task",json!({"brief":brief})).await;
+        let id=&start["data"]["taskId"];
+        let (_,wait)=call(&app,&token,"thread_wait",json!({"taskIds":[id],"waitMs":4000})).await;
+        assert_eq!(wait["data"]["pendingRequest"]["taskId"],*id,"{wait}");
+        let child=app.chats.get(start["data"]["childChatId"].as_str().unwrap()).unwrap();
+        assert_eq!(child.pending_requests().len(),1);
+        assert_eq!(app.parent.items().iter().filter(|item|item["kind"]=="notice"&&item["chatId"]==child.chat_id).count(),1);
+    }
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_quota_rejection_is_a_failure_even_when_the_worker_returns_to_idle() {
+    use awui_harness::types::{HarnessEvent, NoticeLevel};
+    let app=start().await;
+    let token=token(&app);
+    let (_,start)=call(&app,&token,"delegate_task",json!({"brief":"slow","notify":"none"})).await;
+    let child=app.chats.get(start["data"]["childChatId"].as_str().unwrap()).unwrap();
+    child.publish_orchestration_event(HarnessEvent::Notice {level:NoticeLevel::Error,text:"Claude usage limit reached until tomorrow".into()});
+    let (_,wait)=call(&app,&token,"thread_wait",json!({"taskIds":[start["data"]["taskId"]],"waitMs":15000})).await;
+    assert_eq!(wait["data"]["tasks"][0]["outcome"],"failed","{wait}");
 }

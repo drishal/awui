@@ -6,6 +6,8 @@ use awui_orchestrate::{
     tools::{dispatch, DispatchContext, ToolCall, ToolServices, MAX_WAIT_MS},
     residents::ResidentStore,
     residents::ResidentRecord,
+    targets::{Choice, HarnessRow, ProfileRow, ProjectRow, Targets},
+    roles::DelegationRole,
     TaskOutcome,
 };
 use fixtures::FakeHost;
@@ -16,6 +18,13 @@ async fn engine() -> (FakeHost, Orchestrator<FakeHost, MemoryStore>) {
     let host = FakeHost::default();
     let engine = Orchestrator::open(host.clone(), MemoryStore::default()).await.unwrap();
     (host, engine)
+}
+fn row(id: &str, models: &[&str]) -> HarnessRow {
+    HarnessRow { id: id.parse().unwrap(), name: format!("{id} agent"), available: true, reason: None, default_model: None, models: models.iter().map(|model| model.to_string()).collect(), hidden: Vec::new(), thinking_levels: Vec::new(), permission_modes: Some(vec!["ask".into(), "yolo".into()]) }
+}
+fn keeper() -> ProfileRow { ProfileRow { id: "b-keeper".into(), name: "keeper".into(), harness_id: "codex".parse().unwrap(), model: Some("gpt-6-luna".into()), thinking_level: None, permission_mode: None, role: Some("reviewer".into()), note: None, preferred: false, instructions: "Be strict.".into() } }
+fn targets() -> Targets {
+    Targets { harnesses: vec![row("fake", &["acme/good"]), row("codex", &["gpt-6-luna"])], profiles: vec![keeper()], projects: vec![ProjectRow { id: "p2".into(), name: "other".into(), path: "/other".into() }], name_projects: true }
 }
 fn call(name: &str, args: serde_json::Value) -> ToolCall { ToolCall::new(name, args) }
 
@@ -100,7 +109,7 @@ async fn read_only_brief_role_and_unsupported_decision_are_checked() {
     let (_host, mut engine) = engine().await;
     let mut services = ToolServices::default();
     let mut context = DispatchContext::new(caller());
-    context.models.push(awui_orchestrate::roles::ModelEntry { harness: "fake".parse().unwrap(), id: "acme/good".into() });
+    context.targets = targets();
     let bad = dispatch(call("delegate_task", json!({"brief": "Inspect", "model": "acme/missing"})), &mut engine, &context, &mut services).await.unwrap_err();
     assert!(bad.message.contains("acme/good"));
     assert!(dispatch(call("request_decision", json!({"question": "Proceed?", "decisionId": "approach"})), &mut engine, &context, &mut services).await.unwrap_err().code.contains("not_delegated"));
@@ -115,27 +124,95 @@ async fn read_only_brief_role_and_unsupported_decision_are_checked() {
     assert_eq!(services.decisions.as_ref().unwrap().decisions().len(), 1);
 }
 
-static RESUMES: std::sync::Mutex<std::vec::Vec<String>> = std::sync::Mutex::new(Vec::new());
-fn resume_native(record: &ResidentRecord, prompt: Option<&str>) -> std::pin::Pin<Box<dyn std::future::Future<Output=Result<(), awui_orchestrate::lifecycle::OrchestrationError>> + Send + 'static>> {
-    let note = format!("{} {}", record.native_id, prompt.unwrap_or(""));
-    RESUMES.lock().unwrap().push(note);
-    Box::pin(async { Ok(()) })
+type Opened = std::sync::Arc<std::sync::Mutex<Vec<(ResidentRecord, Option<Choice>, Option<String>)>>>;
+fn opener(opened: &Opened) -> awui_orchestrate::tools::OpenResident {
+    let opened = opened.clone();
+    std::sync::Arc::new(move |record, choice, prompt| {
+        let native = if record.native_id.is_empty() { format!("{}:own-{}", record.harness_id, record.name) } else { record.native_id.clone() };
+        opened.lock().unwrap().push((record, choice, prompt));
+        Box::pin(async move { Ok(native) })
+    })
 }
 #[tokio::test]
-async fn resident_tool_reuses_store_and_redacts_then_unbinds() {
+async fn a_resident_gets_a_chat_of_its_own_and_keeps_it() {
     let (_host, mut engine) = engine().await;
-    let context = DispatchContext::new(caller());
-    let mut services = ToolServices { residents: Some(ResidentStore::memory()), resume_resident: Some(resume_native), ..Default::default() };
-    dispatch(call("resident_agent", json!({"name":"watcher", "prompt":"Inspect", "bot":"keeper", "note":{"key":"focus", "text":"Core only. apiKey=abc123XYZ456"}})), &mut engine, &context, &mut services).await.unwrap();
-    let store = services.residents.as_ref().unwrap();
-    let record = store.bound_by_name("watcher").unwrap();
-    assert_eq!(record.native_id, "fake:parent");
-    assert_eq!(record.notes[0].text, "Core only. [redacted credential]");
+    let mut context = DispatchContext::new(caller());
+    context.targets = targets();
+    let opened = Opened::default();
+    let mut services = ToolServices { residents: Some(ResidentStore::memory()), open_resident: Some(opener(&opened)), ..Default::default() };
+    let unknown = dispatch(call("resident_agent", json!({"name":"watcher"})), &mut engine, &context, &mut services).await.unwrap_err();
+    assert!(unknown.message.contains("pass prompt"));
+    let made = dispatch(call("resident_agent", json!({"name":"watcher", "prompt":"Inspect", "profile":"keeper", "note":{"key":"focus", "text":"Core only. apiKey=abc123XYZ456"}})), &mut engine, &context, &mut services).await.unwrap();
+    assert_eq!((made.data["harnessId"].as_str(), made.data["nativeId"].as_str(), made.data["botId"].as_str()), (Some("codex"), Some("codex:own-watcher"), Some("b-keeper")));
+    assert_eq!(services.residents.as_ref().unwrap().bound_by_name("watcher").unwrap().notes[0].text, "Core only. [redacted credential]");
+    {
+        let opened = opened.lock().unwrap();
+        assert_eq!(opened.len(), 2, "opened, then prompted");
+        assert_eq!(opened[0].1.as_ref().unwrap().model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(opened[1].0.native_id, "codex:own-watcher");
+        assert_eq!(opened[1].2.as_deref(), Some("You are keeper. Your standing instructions:\nBe strict.\n\nInspect\n\n[awui resident memory, redacted]\nfocus: Core only. [redacted credential]"));
+    }
     dispatch(call("resident_agent", json!({"name":"watcher", "bot":null, "prompt":"Continue"})), &mut engine, &context, &mut services).await.unwrap();
-    let record = services.residents.as_ref().unwrap().by_name(&awui_orchestrate::residents::ResidentCaller { chat_id: "parent".parse().unwrap(), session_id: Some("fake:parent".parse().unwrap()) }, "watcher").unwrap();
-    assert_eq!(record.bot_id, None);
-    assert_eq!(RESUMES.lock().unwrap().len(), 2);
+    assert_eq!(services.residents.as_ref().unwrap().bound_by_name("watcher").map(|record| record.bot_id.clone()), None);
+    assert_eq!(opened.lock().unwrap().len(), 3);
+    assert!(opened.lock().unwrap()[2].2.as_deref().unwrap().starts_with("Continue"));
     assert!(engine.ledger.tasks.is_empty());
+}
+
+#[tokio::test]
+async fn a_delegation_reaches_the_harness_model_mode_and_project_it_names() {
+    let (host, mut engine) = engine().await;
+    let mut services = ToolServices::default();
+    let mut context = DispatchContext::new(caller());
+    context.targets = targets();
+    dispatch(call("delegate_task", json!({"brief":"hold", "harness":"harness:codex", "model":"openai/gpt-6-luna", "permissionMode":"YOLO", "workspaceId":"p2", "writeScope":["src/**"]})), &mut engine, &context, &mut services).await.unwrap();
+    let launch = host.launches.lock().unwrap()[0].clone();
+    assert_eq!((launch.harness_id.as_str(), launch.model.as_deref(), launch.permission_mode.as_deref(), launch.workspace_path.as_str()), ("codex", Some("gpt-6-luna"), Some("yolo"), "/other"));
+    let task = engine.ledger.tasks[0].clone();
+    assert_eq!(task.workspace_path, "/other");
+    assert!(task.scope.unwrap().scratch_dir.unwrap().starts_with("/other/.awui/scratch/"));
+
+    let named = dispatch(call("delegate_task", json!({"brief":"hold the line", "profile":"keeper"})), &mut engine, &context, &mut services).await.unwrap();
+    let task = engine.ledger.tasks[0].clone();
+    assert_eq!((task.harness_id.as_str(), task.profile.as_deref(), task.role.as_str(), named.data["title"].as_str()), ("codex", Some("b-keeper"), "reviewer", Some("hold the line")));
+    assert!(host.prompts.lock().unwrap().last().unwrap().1.contains("Be strict.\n\nThe task:\nhold the line"));
+
+    for (arguments, code) in [
+        (json!({"brief":"hold", "harness":"cursor"}), "unknown_harness"),
+        (json!({"brief":"hold", "workspaceId":"nope"}), "unknown_project"),
+        (json!({"brief":"hold", "access":"read-only", "permissionMode":"yolo"}), "invalid_request"),
+        (json!({"brief":"hold", "computer":"desk", "profile":"keeper"}), "invalid_request"),
+    ] {
+        assert_eq!(dispatch(call("delegate_task", arguments), &mut engine, &context, &mut services).await.unwrap_err().code, code);
+    }
+    context.caller_kind = awui_orchestrate::tools::OrchCallerKind::ReadOnlyPermission;
+    assert_eq!(dispatch(call("delegate_task", json!({"brief":"hold", "access":"write"})), &mut engine, &context, &mut services).await.unwrap_err().code, "caller_read_only");
+}
+
+#[tokio::test]
+async fn a_configured_role_starts_without_an_access_of_its_own_and_its_model_is_checked() {
+    let (host, mut engine) = engine().await;
+    let mut services = ToolServices::default();
+    let mut context = DispatchContext::new(caller());
+    context.targets = targets();
+    let role: DelegationRole = serde_json::from_value(json!({"id":"explorer", "route":"look around", "harness":"fake", "model":"acme/good", "access":"write"})).unwrap();
+    context.roles = vec![role];
+    dispatch(call("delegate_task", json!({"brief":"hold", "role":"explorer"})), &mut engine, &context, &mut services).await.unwrap();
+    assert_eq!(host.launches.lock().unwrap()[0].model.as_deref(), Some("acme/good"));
+    assert!(dispatch(call("delegate_task", json!({"brief":"hold", "role":"explorer", "harness":"fake"})), &mut engine, &context, &mut services).await.unwrap_err().message.contains("cannot be combined"));
+    assert!(dispatch(call("list_profiles", json!({})), &mut engine, &context, &mut services).await.unwrap().text.contains("delegates by role"));
+}
+
+#[tokio::test]
+async fn the_listing_names_every_harness_profile_and_project() {
+    let (_host, mut engine) = engine().await;
+    let mut context = DispatchContext::new(caller());
+    context.targets = targets();
+    let listed = dispatch(call("list_profiles", json!({})), &mut engine, &context, &mut ToolServices::default()).await.unwrap();
+    for line in ["- b-keeper · keeper · codex · gpt-6-luna · reviewer", "- harness:fake · fake agent · its own default model · models: acme/good · modes: ask, yolo", "- harness:codex ", "- p2 · other", "Delegation budget:"] {
+        assert!(listed.text.contains(line), "{line} in\n{}", listed.text);
+    }
+    assert_eq!(listed.data["harnesses"][1]["models"], json!(["gpt-6-luna"]));
 }
 
 #[tokio::test]
@@ -173,4 +250,18 @@ async fn plans_persist_drafts_assign_workers_and_cancel() {
     assert_eq!(again.code, "plan_not_draft");
     let cancelled = dispatch(call("plan_workers", json!({"action":"cancel", "planId":id})), &mut engine, &context, &mut services).await.unwrap();
     assert_eq!(cancelled.data["plan"]["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn listing_pages_reach_models_beyond_the_first_sixty_four() {
+    let (_,mut engine)=engine().await;
+    let mut context=DispatchContext::new(caller());
+    context.targets=targets();
+    context.targets.harnesses[0].models=(0..70).map(|i|format!("provider/model-{i}")).collect();
+    let mut services=ToolServices::default();
+    let first=dispatch(call("list_profiles",json!({"harness":"fake"})),&mut engine,&context,&mut services).await.unwrap();
+    assert_eq!(first.data["nextOffset"],64);
+    let last=dispatch(call("list_profiles",json!({"harness":"fake","offset":64})),&mut engine,&context,&mut services).await.unwrap();
+    assert_eq!(last.data["models"][5],"provider/model-69");
+    assert!(last.data["nextOffset"].is_null());
 }

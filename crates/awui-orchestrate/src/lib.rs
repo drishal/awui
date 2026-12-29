@@ -19,6 +19,7 @@ pub mod read;
 pub mod roles;
 pub mod scope;
 pub mod store;
+pub mod targets;
 pub mod tools;
 pub mod types;
 pub mod wait;

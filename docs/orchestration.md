@@ -217,7 +217,17 @@ sessions, comments collapsed to one line and cut at 200 characters). It replaces
 previous line, and a chat the harness has not named yet answers `no_session`.
 
 `list_profiles` lists the project's saved bot profiles and each harness at its actual fresh-chat
-default model, from the shared project model catalog. Profiles keep the shape
+default model, from the shared project model catalog. On the native server, use the exact
+`profile` id for a Team bot, `shared:<name>` for a shared profile or `preset:<name>` for a
+saved preset. Bot instructions go to the worker and stay out of the listing. To pick a model
+directly, pass both fields, for example `{"harness":"codex","model":"gpt-6.3-astra"}`
+when Codex lists that key. A provider prefix can be omitted only for a unique match.
+Native `harnesses[].models` contains up to 64 keys, with defaults, favorites and custom
+keys first. `modelCount` gives the full visible count. For the next page, call
+`list_profiles` with `{"harness":"pi","offset":64}` and follow `nextOffset`. An exact key beyond the cutoff
+still works. Some ACP adapters learn models only after a session opens.
+
+On the Node reference server, profiles keep the shape
 `{ id, source, name, harnessId, harnessName, available, model, provider, thinkingLevel,
 permissionMode, role, note, preferred }`. Its `harnesses` array adds, per registered harness,
 `{ id, available, reason, defaultModel, models, truncated, permissionModes }`. Each model carries
@@ -443,7 +453,14 @@ permission mode), `model`, `thinkingLevel`, `permissionMode`, `role` (a label; o
 is woken with the result), `clientRequestId` (a repeat returns the same task instead of
 spawning a second child), and `writeScope` (see below).
 
-A child inherits the caller's permission mode. An explicit one must rank at or below the
+On the native server, local workers use Codex Auto or Claude Don't Ask by default.
+Don't Ask denies actions that rules do not allow. When the parent already has unrestricted
+access, an unscoped writable child can inherit it through Codex Full access, Claude
+Skip all permissions, omp YOLO or Grok Always approve. A read-only launch keeps its
+harness restriction. Other harnesses use their native defaults. A pending approval or
+question appears in the parent with an Open button for answering in the child's chat.
+
+On the Node reference server, a child inherits the caller's permission mode. An explicit one must rank at or below the
 caller's own by the caller's own harness ordering (broadest last); a mode the caller does not
 have cannot be ranked and is never granted. A read-only harness (`awui`) can neither
 delegate nor host a child — except through a dispatcher bot's thread, which may delegate to bots
@@ -511,8 +528,9 @@ A harness that can only detect reports alone and honestly; the parent's `task_st
 **How a task ends.** One watcher per running task follows the child's stream. A child that
 goes idle (or errors) with nothing pending is finished: `done` or `failed`, with its last
 answer bounded to 4 000 characters. A child that raises a **question** becomes
-`waiting_for_user` and a parent's `thread_wait` returns at once with the question's title; an
-**approval** does not end the wait, because the user already sees the approval card. A
+`waiting_for_user` and a parent's `thread_wait` returns at once with the question's title. An
+**approval** also ends the wait on the native server. The Node server keeps waiting
+while the user sees the approval card. A
 child's ordinary `done` or `error` push note is suppressed — the parent agent is told instead — but
 a question's note still goes out, since the user is the only one who can answer it. A child whose
 own delegates are still running is `waiting_for_children`, not finished. `task_cancel`

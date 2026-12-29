@@ -433,6 +433,8 @@ impl AppState {
         state.normalizer().set_asker(Arc::new(CardAsker(Arc::downgrade(&state.inner))));
         if let Some(service)=state.orchestration(){
             let hook_state=state.clone();
+            let weak = Arc::downgrade(&state.inner);
+            service.configure_targets(move || weak.upgrade().map(|inner| AppState { inner }));
             service.configure_memory(std::sync::Arc::new(move || crate::book_routes::book_service(&hook_state)));
             service.configure_web(state.inner.web.clone());
             service.configure_handoff_grants(state.inner.handoff_grants.clone());service.configure_operations(crate::operations::Operations{runner:state.github().clone(),trees:state.inner.options.trees.clone(),board:state.inner.boards.clone(),pr_watches:state.inner.pr_watches.clone(),wake_pr_watches:Arc::new({let inner=std::sync::Arc::downgrade(&state.inner);move||{if let Some(inner)=inner.upgrade(){AppState{inner}.pr_watch_signal();}}})});}
@@ -788,6 +790,10 @@ impl AppState {
 
     pub fn log(&self, message: &str) {
         (self.inner.options.log)(message);
+    }
+
+    pub(crate) fn agent_presets(&self) -> Vec<Value> {
+        self.inner.presets.lock().map(|p| p.clone()).unwrap_or_default()
     }
 
     /// config.yml as it is now; a file broken since startup keeps the last good answer.
@@ -2564,7 +2570,7 @@ async fn list_presets(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    let presets = state.inner.presets.lock().map(|p| p.clone()).unwrap_or_default();
+    let presets = state.agent_presets();
     Json(json!({ "presets": presets })).into_response()
 }
 
