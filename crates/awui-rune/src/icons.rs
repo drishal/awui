@@ -79,6 +79,8 @@ pub const PIN: Glyph = Glyph { stroke: "M6 2h4M6.75 2v4.25L4.5 9h7L9.25 6.25V2M8
 pub const ARCHIVE: Glyph = Glyph { stroke: "M2.75 2.75h10.5a0.75 0.75 0 0 1 0.75 0.75v1.5a0.75 0.75 0 0 1 -0.75 0.75h-10.5a0.75 0.75 0 0 1 -0.75 -0.75v-1.5a0.75 0.75 0 0 1 0.75 -0.75zM3 5.75v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-6.5M6.5 8.5h3", fill: "" };
 /// `IconUndo`.
 pub const UNDO: Glyph = Glyph { stroke: "M5.5 3.25 2.75 6l2.75 2.75M2.75 6h6.5a4 4 0 0 1 0 8h-2.5", fill: "" };
+/// `IconReply`.
+pub const REPLY: Glyph = Glyph { stroke: "M6 3.5 2.75 6.75 6 10M2.75 6.75h6.5a4 4 0 0 1 4 4v2", fill: "" };
 /// `IconBranch`.
 pub const BRANCH: Glyph = Glyph { stroke: "M3 3.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0M3 12.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0M10 5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0M4.5 5v6M11.5 6.5c0 3-7 2-7 4.5", fill: "" };
 /// `IconClock`.

@@ -120,7 +120,7 @@ fn runtime_with_snapshot_size(capabilities: serde_json::Value, size: (f32, f32))
         "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"},
         "items": [
             {"kind": "user", "id": "u1", "text": "do it"},
-            {"kind": "assistant", "id": "a1", "text": "The answer", "thinking": "", "streaming": false}
+            {"kind": "assistant", "id": "a1", "text": "The answer", "thinking": "", "streaming": false, "at": 1000, "endedAt": 2000}
         ],
         "pending": []
     });
@@ -251,4 +251,23 @@ fn an_error_answer_shows_its_line_and_the_last_turn_gets_one_retry() {
     settle(&mut rt, 60);
     assert_eq!(rt.state.turn_retry_sent.as_deref(), Some("u2"), "pressing Retry records the send");
     assert!(!has(&rt, "turn-retry-u2"), "and the button stands down until the ending settles");
+}
+
+/// The row under a reply comes with the pointer and keeps its room; Reply puts the opening words in the message.
+#[test]
+fn a_replys_row_comes_with_the_pointer_and_reply_quotes_it() {
+    let mut rt = runtime_with_snapshot(json!({}));
+    settle(&mut rt, 20);
+    let shown = |rt: &Runtime<State>, key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map(|e| (e.opacity, e.rect)).expect("the row draws");
+    let (rest, at_rest) = shown(&rt, "answer-actions");
+    assert!(rest < 0.01, "hidden at rest: {rest}");
+    assert!(has(&rt, "answer-time"), "when it was written stands in the row");
+    rt.pointer_move(at_rest[0] + 20.0, at_rest[1] - 12.0);
+    settle(&mut rt, 40);
+    let (hovered, at_hover) = shown(&rt, "answer-actions");
+    assert!(hovered > 0.99, "shown with the pointer over the reply: {hovered}");
+    assert_eq!(at_rest, at_hover, "nothing moves to make room for it");
+    rt.click_by_role("button", "Reply");
+    settle(&mut rt, 4);
+    assert!(rt.state.draft.text.starts_with("> "), "the reply is quoted: {:?}", rt.state.draft.text);
 }

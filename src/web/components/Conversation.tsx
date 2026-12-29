@@ -6,7 +6,7 @@
 import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BRING_BACK } from "../../shared/continue-on.js";
 import type { AssistantItem, ChatItem, ChatStatus, ImageRef, NoticeAction, NoticeItem, RequestItem, SecondOpinion, ToolCategory, ToolItem, UserItem } from "../../shared/protocol.js";
-import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconClock, IconCopy, IconEdit, IconFile, IconFork, IconImage, IconInfo, IconLink, IconMore, IconRefresh, IconSearch, IconSidebar, IconSpark, IconSpeaker, IconStop, IconTool, IconUndo, IconWarning, IconX, RaySpinner, Spinner, ToolIcon } from "../icons.js";
+import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconClock, IconCopy, IconEdit, IconFile, IconFork, IconImage, IconInfo, IconLink, IconMore, IconRefresh, IconReply, IconSearch, IconSidebar, IconSpark, IconSpeaker, IconStop, IconTool, IconUndo, IconWarning, IconX, RaySpinner, Spinner, ToolIcon } from "../icons.js";
 import { api, errorText } from "../api.js";
 import { promptLink } from "../prompt-link.js";
 import { findRanges, findTurns, foldsToOpen, highlights as paint, stepMatch, thoughtsWith } from "../find.js";
@@ -53,7 +53,7 @@ import { glide, handheld, land, motionOff, pending, type Box } from "../morph.js
 import { claimLanding } from "../queue-glide.js";
 import { Markdown } from "./Markdown.js";
 import { QuoteButton } from "./QuoteButton.js";
-import { addToDraft, asQuote, quoteParts } from "../draft-bus.js";
+import { addToDraft, asQuote, quoteParts, replyQuote } from "../draft-bus.js";
 import { useLongPress } from "../gestures.js";
 import { ActionSheet, type SheetAction } from "./ActionSheet.js";
 import { LinkifiedText } from "./LinkifiedText.js";
@@ -930,6 +930,9 @@ function UserPrompt({
   );
 }
 
+/** Reply writes into the main pane's composer (`addToDraft`), so only an answer in that pane offers it: not a side chat's, nor a room's run. */
+const ReplyContext = createContext(false);
+
 function Answer({
   item,
   through,
@@ -954,7 +957,7 @@ function Answer({
   /** The files as they were before this turn's prompt can be put back. */
   canRestore: boolean;
   onRestore: (through: number) => void;
-  /** How fast the turn went ("24s · first token 1.2s"), shown quietly on hover; null when nothing is known. */
+  /** How fast the turn went ("24s · first token 1.2s"), shown after the time it was written; null when nothing is known. */
   timing?: string | null;
   /** The whole turn (prompt, work, answer) as Markdown, for pasting into an issue; null where there is no prompt to copy it with. */
   turnMarkdown?: (() => string) | null;
@@ -967,6 +970,8 @@ function Answer({
   const canSpeak = useSpeakAvailable();
   const speaking = canSpeak && readingId === item.id;
   const toggleSpeak = () => toggleReading(item.id, item.text);
+  const canReply = useContext(ReplyContext);
+  const answeredAt = item.endedAt ?? item.at;
   const [sheet, setSheet] = useState(false);
   const press = useLongPress(() => {
     if (!item.streaming && item.text) setSheet(true);
@@ -1013,6 +1018,11 @@ function Answer({
       {!item.streaming && item.text ? (
         <div className="answer-actions">
           <CopyButton label="Copy reply" icon={<IconCopy size={14} />} onCopy={() => navigator.clipboard?.writeText(item.text)} />
+          {canReply ? (
+            <button type="button" className="ghost-icon" aria-label="Reply" title="Reply: quote this in your message" onClick={() => addToDraft(replyQuote(item.text))}>
+              <IconReply size={14} />
+            </button>
+          ) : null}
           {canSpeak ? (
             <button
               type="button"
@@ -1092,6 +1102,11 @@ function Answer({
                 </>
               ) : null}
             </div>
+          ) : null}
+          {answeredAt ? (
+            <span className="answer-time" title={formatFullWhen(answeredAt)}>
+              {formatWhen(answeredAt)}
+            </span>
           ) : null}
           {timing ? (
             <span className="answer-timing" data-testid="answer-timing">
@@ -2365,6 +2380,7 @@ export function Conversation({
       ) : null}
       <div className="conversation" ref={readScroller} onScroll={onScroll} role="log" aria-live="polite" aria-relevant="additions">
         <ChatIdContext.Provider value={chatId}>
+          <ReplyContext.Provider value={pane === "main"}>
           <OpenChatContext.Provider value={openChat ?? null}>
             <RaiseBudgetContext.Provider value={raiseBudget ?? null}>
             <BringBackContext.Provider value={bringBack ?? null}>
@@ -2412,6 +2428,7 @@ export function Conversation({
             </BringBackContext.Provider>
             </RaiseBudgetContext.Provider>
           </OpenChatContext.Provider>
+          </ReplyContext.Provider>
         </ChatIdContext.Provider>
       </div>
       <QuoteButton scope={scroller} />

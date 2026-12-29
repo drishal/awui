@@ -11,14 +11,14 @@ use crate::State;
 use super::buttons::{Size, Tone, button_sized, sized_button_tx};
 use super::prompt::{copy_icon, ghost_icon};
 
-/// The answer's Markdown, then the three quiet actions under it (copy, the turn as Markdown, more).
+/// The answer's Markdown, then the row under it: copy, reply, the turn as Markdown, more, and when it was written. The
+/// row comes with the pointer over the answer (or keyboard focus in it) and keeps its room, as the web's does.
 pub(super) fn answer(s: &State, t: &Turn) -> El {
     let th = &s.theme;
     let find_key = format!("find-ans-{}", t.id);
     let marks = crate::find_ui::Marks { current: crate::find_ui::holds_answer(s, &t.id), spot: s.find.spot, key: &find_key };
     let body = crate::ui::markdown_part(s, 0, 0, t.answer.as_str(), t.running, Some(marks));
-    let hover = t.id.clone();
-    let mut col_ = col().key(format!("ans-{}", t.id)).w_full().gap(8.0).child(body);
+    let mut col_ = col().key(format!("ans-{}", t.id)).w_full().gap(8.0).hover_group().hover_motion(theme::HOVER, theme::HOVER).child(body);
     // How the answer ended, under its words: a user stop is a quiet pill, any other error word is
     // the danger line (`Conversation.tsx` Answer: `stopped-pill` / `answer-error`).
     if t.answer_error.as_deref() == Some("Stopped") {
@@ -32,23 +32,28 @@ pub(super) fn answer(s: &State, t: &Turn) -> El {
         col_ = col_.child(text(error.as_str()).key(format!("answer-error-{}", t.id)).mt(6.0).font(rune::TextStyle::new(13.0, 400.0).lh(18.0)).color(th.danger).wrap());
     }
     if !t.answer_streaming && !t.answer.trim().is_empty() {
-        let timing = s.source.iter().find(|web| web.id == t.id).and_then(crate::timeline_ui::turn_hover);
-        if s.answer_hover.as_deref() == Some(t.id.as_str()) {
-            if let Some(timing) = timing {
-                col_ = col_.child(text(timing).key("answer-time-hover").font(theme::label()).color(th.muted));
-            }
-        }
+        let web = s.source.iter().find(|web| web.id == t.id);
+        let written = web.and_then(|web| web.answer.as_ref()).and_then(|answer| crate::timeline_ui::when(s, answer.ended_at.or(answer.at)));
+        let facts: Vec<String> = written.into_iter().chain(web.and_then(crate::timeline_ui::turn_hover)).collect();
+        // A reply being read aloud holds the row (its stop button is in it), and so does its open menu, which hangs from it.
+        let held = s.voice.reading.as_ref().is_some_and(|active| active.turn == t.id) || s.turn_menu.as_ref().is_some_and(|(prompt, id)| !prompt && *id == t.id);
         col_ = col_.child(
             row()
                 .key("answer-actions")
+                // The marks stand in 32px targets: pulled back so the first one sits by the text's edge (the web's -6px).
+                .ml(-6.0)
                 .gap(2.0)
-                .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
-                    s.answer_hover = inside.then(|| hover.clone());
-                })
+                .center_y()
+                .group_opacity(if held { 1.0 } else { 0.0 }, 1.0)
                 .child(copy_icon(s, format!("ac-{}", t.id), icons::COPY, "Copy reply", "Copied", t.answer.clone()))
+                .child(ghost_icon(format!("ar-{}", t.id), icons::REPLY, "Reply", th).help("Reply: quote this in your message").on_press({
+                    let quote = awui_view::prompt_parts::reply_quote(&t.answer);
+                    move |s: &mut State| crate::prompt_ui::put_in_draft(s, &quote)
+                }))
                 .children(read_aloud_button(s, t))
                 .children(s.copy_turn_markdown(&t.id).map(|markdown| copy_icon(s, format!("am-{}", t.id), icons::FILE, "Copy turn as Markdown", "Turn copied", markdown)))
-                .child(ghost_icon(format!("ax-{}", t.id), icons::MORE, "More actions for this reply", th).on_press({ let id = t.id.clone(); move |s: &mut State| s.turn_menu = Some((false, id.clone())) })),
+                .child(ghost_icon(format!("ax-{}", t.id), icons::MORE, "More actions for this reply", th).on_press({ let id = t.id.clone(); move |s: &mut State| s.turn_menu = Some((false, id.clone())) }))
+                .children((!facts.is_empty()).then(|| text(facts.join(" · ")).key("answer-time").ml(8.0).font(theme::label()).color(th.muted))),
         );
     }
     // The turn's second opinions, one card each under the answer (`SecondOpinionCard`): awui's

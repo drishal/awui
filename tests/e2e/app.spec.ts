@@ -758,7 +758,7 @@ test("a prompt's actions show on hover: edit replaces it in place, retry branche
   await sendAndWait(page, "second idea");
   const second = page.locator(".turn-prompt").nth(1);
   const actions = second.getByTestId("prompt-actions");
-  await expect(page.locator(".turn-prompt").nth(0).getByTestId("prompt-actions")).toHaveCSS("opacity", "0.7");
+  await expect(page.locator(".turn-prompt").nth(0).getByTestId("prompt-actions")).toHaveCSS("opacity", "0");
   await second.hover();
   await expect(actions).toHaveCSS("opacity", "1");
   await actions.getByRole("button", { name: "Edit" }).click();
@@ -794,22 +794,25 @@ test("hovering a turn shows when it was sent and how fast it went", async ({ pag
   await expect(turn.getByTestId("prompt-actions")).toHaveCSS("opacity", "1");
   await expect(when).toHaveText(/\d{1,2}:\d{2}/);
   await expect(when).toHaveAttribute("title", /\d/);
-  // The answer's row says how long the turn took, and only once the answer is hovered or focused.
+  // The answer's row says when it was written and how long the turn took, only once the answer is hovered or focused.
   const timing = turn.getByTestId("answer-timing");
   await expect(timing).toHaveText(/\d+(\.\d+)?s/);
-  await expect(timing).toHaveCSS("opacity", "0");
-  const row = timing.locator("..");
+  await expect(turn.locator(".answer-time")).toHaveText(/\d{1,2}:\d{2}/);
+  await expect(turn.locator(".answer-time")).toHaveAttribute("title", /\d/);
+  const row = turn.locator(".answer-actions");
+  await expect(row).toHaveCSS("opacity", "0");
   const before = await row.boundingBox();
   await turn.getByTestId("answer").hover();
-  await expect(timing).toHaveCSS("opacity", "1");
-  // Hovering fades the timing in; the row itself must not move (within a pixel: sub-pixel rounding is noise).
+  await expect(row).toHaveCSS("opacity", "1");
+  // Hovering fades the row in; the row itself must not move (within a pixel: sub-pixel rounding is noise).
   const after = await row.boundingBox();
   for (const edge of ["x", "y", "width", "height"] as const) expect(Math.abs(after![edge] - before![edge])).toBeLessThan(1);
-  // Keyboard focus anywhere in the answer shows it too.
+  // Keyboard focus in the row shows it too.
   await page.mouse.move(0, 0);
-  await expect(timing).toHaveCSS("opacity", "0");
+  await expect(row).toHaveCSS("opacity", "0");
   await turn.getByRole("button", { name: "Copy reply" }).focus();
-  await expect(timing).toHaveCSS("opacity", "1");
+  await page.keyboard.press("Tab");
+  await expect(row).toHaveCSS("opacity", "1");
 });
 
 test("a divider marks the turn where the model changed", async ({ page }) => {
@@ -1387,9 +1390,6 @@ test("a prompt rejection can be dismissed without changing the transcript", asyn
   expect(snapshot.items.filter((item) => item.kind === "user").map((item) => item.text)).toEqual(["hello"]);
 });
 
-test("a notice between replies draws as its own row, not an empty fold card", async ({ page }) => {
-  await signInAndOpen(page);
-  await newChat(page);
 test("a background task's end is a row among the calls, with nothing to dismiss", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
@@ -1419,6 +1419,9 @@ test("a background task's end is a row among the calls, with nothing to dismiss"
   await expect(card.getByRole("button", { name: "Dismiss notice" })).toHaveCount(0);
 });
 
+test("a notice between replies draws as its own row, not an empty fold card", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
   await sendAndWait(page, "noticefold please");
   const turn = page.getByTestId("turn").last();
   const notice = turn.getByTestId("extension-message");

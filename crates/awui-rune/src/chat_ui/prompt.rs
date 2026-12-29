@@ -19,7 +19,7 @@ const BODY_CAP: f32 = 640.0;
 use super::buttons::{Tone, button};
 
 /// The prompt's bubble, right-aligned, and under it the meta row: when it was sent and what you can
-/// do with it (retry, edit, copy, link). The actions sit on the quiet ink and brighten on hover.
+/// do with it (retry, edit, copy, link). The row comes with the pointer over the message, as the answer's does.
 pub(super) fn prompt(s: &State, t: &Turn) -> El {
     if t.prompt.is_empty() {
         // A preamble has no prompt to bubble (`Conversation.tsx` `turn-preamble`): its row is
@@ -36,13 +36,15 @@ pub(super) fn prompt(s: &State, t: &Turn) -> El {
         body
     };
     let bubble = row().key(format!("prompt-bubble-row-{}", t.id)).w_full().justify_end().child(body);
+    let when = s.source.iter().find(|web| web.id == t.id).and_then(|web| web.prompt.as_ref()).and_then(|prompt| crate::timeline_ui::when(s, prompt.at)).unwrap_or_else(|| t.time.clone());
     let meta = row()
         .key(format!("meta-{}", t.id))
         .w_full()
         .justify_end()
         .center_y()
         .gap(2.0)
-        .child(text(t.time.as_str()).font(theme::label()).color(th.muted))
+        .group_opacity(0.0, 1.0)
+        .child(text(when).font(theme::label()).color(th.muted))
         .children(t.prompt_source.as_ref().map(|source| source_badge(s, t, source)))
         .child(el().w(8.0))
         .children(branch.then(|| ghost_icon(format!("retry-{}", t.id), icons::UNDO, "Retry", th)
@@ -69,7 +71,7 @@ pub(super) fn prompt(s: &State, t: &Turn) -> El {
     };
     // The part's root spans the thread (the web's `.turn-prompt` flex row) and its key is what the
     // virtual row's rename addresses; the stack inside hugs right at its own capped width.
-    let part = row().key(format!("prompt-part-{}", t.id)).w_full().justify_end().child(stack);
+    let part = row().key(format!("prompt-part-{}", t.id)).w_full().justify_end().hover_group().hover_motion(theme::HOVER, theme::HOVER).child(stack);
     // The model changed with this turn: the separator stands over its prompt, inside the prompt's
     // own row, so the virtual and eager columns draw it in the same place.
     match &t.model_switch {

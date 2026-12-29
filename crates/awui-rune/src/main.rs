@@ -576,8 +576,6 @@ struct State {
     /// revisions (`scroll_memory::TurnLedger`), never a second transcript.
     ledger: scroll_memory::TurnLedger,
     /// Bumped when a non-server fixture is replaced, so even same-turn ids are separate scopes.
-    /// The answer row the pointer holds, for its quiet turn-time label.
-    answer_hover: Option<String>,
     /// The same record grouped by the web's turn rules (`fold::Folded::source`), for the ported readers: find in chat and
     /// the chapters. Empty for a demo scene, whose drawn turns have no record behind them. Watched: the work recap is
     /// read again only when the turns changed.
@@ -1112,7 +1110,6 @@ impl State {
             pages: Vec::new(),
             open_from: None,
             ledger: scroll_memory::TurnLedger::default(),
-            answer_hover: None,
             source: Default::default(),
             recap_read: Default::default(),
             jobs: None,
@@ -5616,12 +5613,12 @@ fn scene_chat_notices(s: &mut State, light: bool, live: bool) {
             {"kind":"notice","id":"n-pre","level":"info","text":"Earlier conversation was compacted","at":100},
             {"kind":"user","id":"u1","text":"Read the cache and recall what changed","at":1000},
             {"kind":"notice","id":"n-mem","level":"info","text":"Memory recalled","title":"Memory","detail":"The cache key changed in deploy-42: it now includes the deploy id, so a restart no longer replays stale entries.","at":1100},
-            {"kind":"tool","id":"t2","name":"bash","category":"command","status":"done","args":"{\"command\":\"tail build.log\"}","paths":[],"summary":"tail build.log","output":"one\ntwo","at":1955,"endedAt":1960},
-            {"kind":"notice","id":"n-job","level":"info","title":"Background task","text":"Background command \"Nix build of 30 chained test steps\" completed (exit code 0)","at":1965},
-            {"kind":"notice","id":"n-job2","level":"info","title":"Background task","text":"Background command \"Lint\" failed with exit code 2","at":1966},
             {"kind":"tool","id":"t1","name":"read","category":"read","status":"done","args":"{}","paths":["src/cache.ts"],"output":"export const key = 42;","at":1200,"endedAt":1800},
             {"kind":"notice","id":"n-auto","level":"info","text":"Compacted conversation automatically","at":1900},
             {"kind":"notice","id":"n-cap","level":"warning","text":"the context was capped at 200k tokens","at":1950},
+            {"kind":"tool","id":"t2","name":"bash","category":"command","status":"done","args":"{\"command\":\"tail build.log\"}","paths":[],"summary":"tail build.log","output":"one\ntwo","at":1955,"endedAt":1960},
+            {"kind":"notice","id":"n-job","level":"info","title":"Background task","text":"Background command \"Nix build of 30 chained test steps\" completed (exit code 0)","at":1965},
+            {"kind":"notice","id":"n-job2","level":"info","title":"Background task","text":"Background command \"Lint\" failed with exit code 2","at":1966},
             {"kind":"notice","id":"n-err","level":"error","text":"the stream dropped once and reconnected","at":2000},
             {"kind":"assistant","id":"a1","text":"Read it.\n\nThe key now includes the deploy id.","thinking":"","streaming":false,"model":"sonnet-5","at":2100,"endedAt":2600},
             {"kind":"notice","id":"n-amb","level":"warning","text":"trust check skipped for this folder","ambient":true,"at":4000}

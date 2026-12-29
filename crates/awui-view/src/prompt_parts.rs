@@ -27,6 +27,19 @@ pub fn as_quote(text: &str) -> String {
         .join("\n")
 }
 
+/// How much of a reply its Reply button quotes: enough to say which one is meant, as the agent already has the rest.
+const REPLY_QUOTE: usize = 280;
+
+/// The start of a reply as a quote, cut after a whole word, with the blank line the answer to it goes under
+/// (`src/web/draft-bus.ts` `replyQuote`).
+pub fn reply_quote(text: &str) -> String {
+    let text = text.trim();
+    let Some((end, _)) = text.char_indices().nth(REPLY_QUOTE) else { return format!("{}\n\n", as_quote(text)) };
+    let cut = &text[..end];
+    let cut = cut.rfind(char::is_whitespace).map_or(cut, |at| cut[..at].trim_end());
+    format!("{}\n\n", as_quote(&format!("{cut}…")))
+}
+
 /// A prompt as the person wrote it (`src/shared/image-note.ts` `withoutImageNotes`):
 /// the server's "[Image is saved as …]" lines out, since the image tiles show them.
 pub fn without_image_notes(text: &str) -> String {
@@ -149,6 +162,13 @@ mod tests {
         assert_eq!(quote_parts("just text"), vec![PromptPart { quote: false, text: "just text".into() }]);
         // The web's `/^>( |$)/`: `>` glued to a word is plain text, not a quote.
         assert_eq!(quote_parts(">only quote"), vec![PromptPart { quote: false, text: ">only quote".into() }]);
+    }
+
+    #[test]
+    fn a_reply_quotes_its_start_up_to_a_whole_word() {
+        assert_eq!(reply_quote(" short\nanswer "), "> short\n> answer\n\n");
+        assert_eq!(reply_quote(&"word ".repeat(100)), format!("> {}…\n\n", ["word"; 56].join(" ")));
+        assert_eq!(reply_quote(&"é".repeat(300)), format!("> {}…\n\n", "é".repeat(280)));
     }
 
     #[test]

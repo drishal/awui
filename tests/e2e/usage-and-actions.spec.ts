@@ -81,7 +81,7 @@ test("Usage draws a heatmap of the days, shaded by tokens or by cost, and the ar
 
 const opacityOf = (loc: Locator) => loc.evaluate((el) => Number(getComputedStyle(el).opacity));
 
-test("the rows under a prompt and an answer sit quiet until the turn is wanted, and Copy reply says Copied and goes back", async ({ page, context }) => {
+test("the rows under a prompt and an answer come with the pointer or the keyboard, and Copy reply says Copied and goes back", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await signInAndOpen(page);
   await newChat(page);
@@ -90,18 +90,25 @@ test("the rows under a prompt and an answer sit quiet until the turn is wanted, 
   const turns = page.getByTestId("turn");
   await expect(turns).toHaveCount(2);
   const [older, latest] = [turns.nth(0), turns.nth(1)];
-  // At rest the older turn's rows are faint and the latest turn's are full.
+  // At rest no row shows, the latest turn's included.
   await page.mouse.move(2, 2);
-  await expect.poll(() => opacityOf(older.locator(".answer-actions"))).toBeCloseTo(0.7, 1);
-  await expect.poll(() => opacityOf(older.getByTestId("prompt-actions"))).toBeCloseTo(0.7, 1);
-  await expect.poll(() => opacityOf(latest.locator(".answer-actions"))).toBe(1);
-  // Hovering the turn lights both its rows; so does focus inside it.
-  await older.hover();
-  await expect.poll(() => opacityOf(older.locator(".answer-actions"))).toBe(1);
+  for (const turn of [older, latest]) {
+    await expect.poll(() => opacityOf(turn.locator(".answer-actions"))).toBe(0);
+    await expect.poll(() => opacityOf(turn.getByTestId("prompt-actions"))).toBe(0);
+  }
+  // Each message shows its own row under the pointer; so does focus on one of its buttons.
+  await older.getByTestId("user-prompt").hover();
   await expect.poll(() => opacityOf(older.getByTestId("prompt-actions"))).toBe(1);
+  await expect.poll(() => opacityOf(older.locator(".answer-actions"))).toBe(0);
+  await older.getByTestId("answer").hover();
+  await expect.poll(() => opacityOf(older.locator(".answer-actions"))).toBe(1);
+  await expect.poll(() => opacityOf(older.getByTestId("prompt-actions"))).toBe(0);
   await page.mouse.move(2, 2);
-  await expect.poll(() => opacityOf(older.locator(".answer-actions"))).toBeCloseTo(0.7, 1);
+  await expect.poll(() => opacityOf(older.locator(".answer-actions"))).toBe(0);
+  // From the keyboard, not a script's focus: the row answers :focus-visible.
   await older.getByRole("button", { name: "Copy reply" }).focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
   await expect.poll(() => opacityOf(older.locator(".answer-actions"))).toBe(1);
   // Copy reply becomes Copied (announced), the clipboard has the reply, then the name comes back.
   await older.getByRole("button", { name: "Copy reply" }).click();
@@ -165,7 +172,7 @@ test("a copied reply and transient dialogs never unpin the app frame", async ({ 
   await page.keyboard.press("Escape");
   await frameIsPinned("settings closed");
 });
-test("with reduced motion the rows under a turn are simply visible", async ({ page }) => {
+test("with reduced motion the rows under a turn still come with the pointer, at once", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await signInAndOpen(page);
   await newChat(page);
@@ -173,6 +180,29 @@ test("with reduced motion the rows under a turn are simply visible", async ({ pa
   await sendAndWait(page, "second question");
   await page.mouse.move(2, 2);
   const older = page.getByTestId("turn").nth(0);
+  await expect.poll(() => opacityOf(older.locator(".answer-actions"))).toBe(0);
+  await older.getByTestId("answer").hover();
   expect(await opacityOf(older.locator(".answer-actions"))).toBe(1);
-  expect(await opacityOf(older.getByTestId("prompt-actions"))).toBe(1);
+});
+
+test("Reply quotes the answer into the message, and the open menu keeps the row", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "a question to answer");
+  const answer = page.getByTestId("turn").last().getByTestId("answer");
+  await answer.hover();
+  await answer.getByRole("button", { name: "Reply", exact: true }).click();
+  const box = page.getByRole("textbox", { name: "Message" });
+  await expect(box).toBeFocused();
+  await page.keyboard.type("Why that?");
+  await page.keyboard.press("Enter");
+  const sent = page.getByTestId("user-prompt").last();
+  await expect(sent.locator(".bubble-quote")).toContainText("Echo: a question to answer");
+  await expect(sent).toContainText("Why that?");
+  // The menu's list hangs outside the answer: the row stays while it is open, wherever the pointer is.
+  await expect(page.getByTestId("turn")).toHaveCount(2);
+  await answer.first().hover();
+  await page.getByRole("button", { name: "More actions for this reply" }).first().click();
+  await page.mouse.move(2, 2);
+  await expect.poll(() => opacityOf(page.locator(".answer-actions").first())).toBe(1);
 });

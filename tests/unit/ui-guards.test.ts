@@ -117,7 +117,7 @@ describe("the web UI's stylesheets", () => {
     "composer-extras.css": 2,
     "context-panel.css": 0,
     "controls.css": 1,
-    "conversation.css": 8,
+    "conversation.css": 7,
     "file-viewer.css": 3,
     "fluid-progress.css": 4,
     "hero.css": 2,

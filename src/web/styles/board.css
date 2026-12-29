@@ -467,7 +467,7 @@
 }
 
 /* The run itself is the chat's turn body: its fold and answer bring their own spacing. The answer's actions show
-   on hover or focus, as under a chat's earlier answers. */
+   on hover or focus, as under a chat's answers. */
 .bot-run-body {
   min-width: 0;
   padding-top: 2px;

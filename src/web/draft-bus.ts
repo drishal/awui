@@ -98,6 +98,16 @@ export const asQuote = (text: string): string =>
     .map((line) => (line.trim() ? `> ${line}` : ">"))
     .join("\n");
 
+/** How much of a reply its Reply button quotes: enough to say which one is meant, as the agent already has the rest. */
+const REPLY_QUOTE = 280;
+
+/** The start of a reply as a quote, cut after a whole word, with the blank line the answer to it goes under. */
+export function replyQuote(text: string): string {
+  const letters = Array.from(text.trim());
+  const cut = letters.slice(0, REPLY_QUOTE).join("");
+  return `${asQuote(letters.length > REPLY_QUOTE ? `${cut.replace(/\s+\S*$/, "")}…` : cut)}\n\n`;
+}
+
 /** A prompt's leading-">" lines as quote blocks, the rest as plain text, in order. */
 export function quoteParts(text: string): Array<{ quote: boolean; text: string }> {
   const parts: Array<{ quote: boolean; text: string }> = [];

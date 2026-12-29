@@ -223,6 +223,12 @@ export const IconUndo = (p: IconProps) => (
     <path d="M2.75 6h6.5a4 4 0 0 1 0 8h-2.5" />
   </Svg>
 );
+export const IconReply = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M6 3.5 2.75 6.75 6 10" />
+    <path d="M2.75 6.75h6.5a4 4 0 0 1 4 4v2" />
+  </Svg>
+);
 export const IconBranch = (p: IconProps) => (
   <Svg {...p}>
     <circle cx="4.5" cy="3.5" r="1.5" />

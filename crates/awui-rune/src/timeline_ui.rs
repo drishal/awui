@@ -126,6 +126,11 @@ fn note(t: &Theme, content: &str) -> El { text(content.to_string()).font(theme::
 fn close_restore(s: &mut State) { s.timeline.restore.turn = None; s.timeline.restore.hold_at = None; }
 fn close_timeline(s: &mut State) { s.timeline.open = false; s.timeline.turn = None; }
 
+/// A message's time as the web's `formatWhen` words it: the clock today, the day or date before that.
+pub(crate) fn when(s: &State, at: Option<f64>) -> Option<String> {
+    at.map(|at| awui_view::turn_time::format_when(at, s.wall_now(), crate::local_offset_ms(), "en-US"))
+}
+
 pub(crate) fn turn_hover(turn: &awui_view::turns::Turn) -> Option<String> {
     // The answer hover is the turn's own speed, never a session average; no measurements yet means no invented label.
     let timing = awui_view::turn_time::turn_timing(turn, None);
