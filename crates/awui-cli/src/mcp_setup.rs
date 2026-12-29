@@ -814,12 +814,7 @@ esac
 "#,
             state = dir.display()
         );
-        std::fs::write(&bin, script).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::write_program(&bin, script);
         bin
     }
 
@@ -933,12 +928,7 @@ esac
         assert!(calls(&state).is_empty());
 
         let failing = state.join("failing-hermes");
-        std::fs::write(&failing, "#!/bin/sh\nprintf 'hermes: could not write its config\\n' >&2\nexit 3\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::write_program(&failing, "#!/bin/sh\nprintf 'hermes: could not write its config\\n' >&2\nexit 3\n");
         let failing_entry = entry_for(&failing, HermesMcpList::Known(None));
         let mut failed = Vec::new();
         let mut yes = |_: &str| true;
@@ -953,18 +943,7 @@ esac
         let state = scratch("big");
         let big = state.join("big");
         // 300 KB on both streams, past what a pipe holds.
-        std::fs::write(&big, "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\000' 'o'\nhead -c 300000 /dev/zero | tr '\\000' 'e' >&2\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&big, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        for _ in 0..5 {
-            match std::fs::OpenOptions::new().read(true).write(true).open(&big) {
-                Ok(file) => { drop(file); break }
-                Err(_) => std::thread::yield_now(),
-            }
-        }
+        crate::write_program(&big, "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\000' 'o'\nhead -c 300000 /dev/zero | tr '\\000' 'e' >&2\nexit 0\n");
         let output = exec_bounded(&big, &[], Duration::from_secs(10)).expect("bounded");
         assert_eq!(output.stdout.len(), awui_core::process::MAX_OUTPUT);
         assert_eq!(output.stderr.len(), awui_core::process::MAX_OUTPUT);
@@ -975,12 +954,7 @@ esac
     fn a_child_that_never_finishes_is_killed() {
         let state = scratch("hang");
         let hang = state.join("hang");
-        std::fs::write(&hang, "#!/bin/sh\nsleep 30\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::write_program(&hang, "#!/bin/sh\nsleep 30\n");
         let started = Instant::now();
         assert!(exec_bounded(&hang, &[], Duration::from_millis(300)).is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -1001,12 +975,7 @@ esac
         ]);
         // A `pi` that answers --version, so the harness counts as installed.
         let pi = state.join("pi");
-        std::fs::write(&pi, "#!/bin/sh\necho pi 1.0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::write_program(&pi, "#!/bin/sh\necho pi 1.0\n");
         let env = {
             let mut env = env;
             env.set("PATH", state.to_string_lossy().to_string());

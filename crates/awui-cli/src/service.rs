@@ -598,12 +598,7 @@ mod tests {
         let unit = dir.join("nested/unit");
         let log = dir.join("calls.log");
         let manager = dir.join("systemctl");
-        std::fs::write(&manager, format!("#!/bin/sh\necho called >> {}\n", log.display())).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&manager, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::write_program(&manager, format!("#!/bin/sh\necho called >> {}\n", log.display()));
         let options = crate::CliOptions { unit_dir: None, systemctl: Some(manager) };
         let env = Env::from_pairs(&[("PATH", "/bin"), ("AWUI_INSTALL_BIN_DIR", dir.join("bin").to_str().unwrap())]);
         let mut out = Vec::new();

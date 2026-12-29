@@ -105,11 +105,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let client = root.join("awui-rune");
         let marker = root.join("started.txt");
-        std::fs::write(&client, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\n", marker.display())).unwrap();
-        #[cfg(unix)] {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::write_program(&client, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\n", marker.display()));
         let mut out = Vec::new();
         let mut err = Vec::new();
         let env = Env::from_pairs(&[("AWUI_RUNE_BIN", client.to_str().unwrap())]);

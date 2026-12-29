@@ -107,3 +107,17 @@ pub fn run_with_io(
 pub(crate) fn write_error(err: &mut dyn Write, error: impl std::fmt::Display) {
     let _ = writeln!(err, "awui: {error}");
 }
+
+/// A program for a test to run, written by a process of its own: were it open for writing here, a child another test
+/// starts at that moment would inherit the open file, and Linux would refuse to run it ("Text file busy").
+#[cfg(test)]
+fn write_program(path: &Path, text: impl AsRef<[u8]>) {
+    if cfg!(not(unix)) {
+        std::fs::write(path, text).unwrap();
+        return;
+    }
+    let source = path.with_extension("source");
+    std::fs::write(&source, text).unwrap();
+    assert!(std::process::Command::new("install").args(["-m", "755"]).arg(&source).arg(path).status().unwrap().success());
+    std::fs::remove_file(source).unwrap();
+}
