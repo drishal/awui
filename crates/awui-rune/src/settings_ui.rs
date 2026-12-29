@@ -1016,11 +1016,10 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                     "normalizer-thresholds".into(),
                     "How sure it must be",
                     "A card is drawn only when the model's own probability for it is at least this high, on both questions. Below it the call keeps its ordinary row.",
-                    row()
-                        .w_full()
+                    // On a phone each field takes the row (the web's `width: 100%`), so the pair wraps. Beside its words the
+                    // pair keeps its own width: full there took the whole row and left the words one word wide.
+                    if phone_rows() { row().w_full().flex_wrap() } else { row() }
                         .gap(6.0)
-                        // On a phone each field takes the row (the web's `width: 100%`), so the pair wraps.
-                        .flex_wrap()
                         .child(input(&f.min_choice, "Minimum probability for a card", "0.7", 72.0, |s| &mut s.settings.fields.min_choice).build(&s.kit).key("field-min-choice"))
                         .child(input(&f.min_noul, "Minimum probability for the test question", "0.7", 72.0, |s| &mut s.settings.fields.min_noul).build(&s.kit).key("field-min-noul")),
                     false,

@@ -98,6 +98,19 @@ fn every_settings_section_fits_the_390_wide_room() {
     }
 }
 
+/// Beside a wide control a row's words keep a readable column: "How sure it must be" once asked for the whole
+/// row for its two numbers and set its description one word a line.
+#[test]
+fn no_settings_row_squeezes_its_words_on_a_desktop() {
+    for key in ["device", "look", "layout", "tools", "agents", "acp", "connectors", "network", "computers", "access", "desktop", "invites", "awui"] {
+        let rt = runtime(section_state(key), 1280.0, 900.0);
+        for e in rt.elements().iter().filter(|e| e.path.contains("/settings-pane/") && !e.exiting) {
+            let [_, _, w, h] = e.rect;
+            assert!(!(h > 90.0 && w < 160.0), "{key}: a column of words {w} wide and {h} tall at {}", e.path);
+        }
+    }
+}
+
 /// The shared Settings footer keeps the web's phone inset (8 px, `settings.css` @media 640) at 390 px,
 /// and a long status wraps inside the bar instead of pushing the Save pill onto the dialog's edge.
 #[test]

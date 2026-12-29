@@ -751,9 +751,9 @@
   flex-wrap: wrap;
 }
 
-.settings-number {
-  width: 8ch;
-  min-width: 8ch;
+.settings-number,
+.form-control > .settings-number.input {
+  width: 96px;
 }
 
 /* Use the form's usual single-line control width instead of shrinking to the chosen backend. */

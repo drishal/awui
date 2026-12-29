@@ -1469,7 +1469,7 @@ export function SettingsDialog({
                   <Switch label="Remember answers" checked={draft.normalizerCache} disabled={!editable} onChange={(normalizerCache) => update({ normalizerCache })} />
                 </FormRow>
                 <FormRow row="normalizer-timeout" label="Give up after" desc="Milliseconds (100–5000). Empty uses the backend's own default: 400 for a local server, 2500 for either Jev, 1000 for Workers AI. Past it the row keeps its ordinary look.">
-                  <input className="input settings-number" type="number" min={100} max={5000} step={100} aria-label="Timeout in milliseconds" placeholder="backend default" value={draft.normalizerTimeoutMs} disabled={!editable} onChange={(e) => update({ normalizerTimeoutMs: e.target.value })} />
+                  <input className="input settings-number" type="number" min={100} max={5000} step={100} aria-label="Timeout in milliseconds" placeholder="default" value={draft.normalizerTimeoutMs} disabled={!editable} onChange={(e) => update({ normalizerTimeoutMs: e.target.value })} />
                 </FormRow>
                 <div className="form-row is-stack" data-settings-row="normalizer-test" hidden={!shows("normalizer", "normalizer-test")}>
                   <span className="form-row-text">
