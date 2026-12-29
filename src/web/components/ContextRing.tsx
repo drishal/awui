@@ -596,12 +596,12 @@ export function ContextUsageSection(props: UsageSectionProps) {
       <ContextList>
         <ContextRow
           className="context-usage-row"
-          icon={<span className={`context-pie tone-${contextTone(percent)}`}><ContextPie percent={percent} size={24} /></span>}
+          icon={<span className={`context-pie tone-${contextTone(percent)}`}><ContextPie percent={percent} size={18} /></span>}
           title="Context used"
           meta={`${tokenCount(context.tokens)} of ${tokenCount(context.window)} tokens`}
           expanded={open}
           onClick={() => setOpen(!open)}
-          aside={<span className="context-row-chevron" aria-hidden="true"><IconChevronRight size={13} className="fold-chevron" /></span>}
+          aside={<span className="context-row-chevron" aria-hidden="true"><IconChevronRight size={12} className="fold-chevron" /></span>}
         />
       </ContextList>
       <Collapse open={open} unfurl within=".stack-body"><UsageReport {...props} /></Collapse>

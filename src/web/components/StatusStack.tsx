@@ -78,9 +78,9 @@ function Group({
   return (
     <div className={`stack-group${className ? ` ${className}` : ""}${open ? " is-open" : ""}`}>
       <button type="button" className="stack-group-head" aria-expanded={open} onClick={() => setPicked(!open)}>
-        <IconChevronDown size={12} className="fold-chevron stack-chevron" />
         <span>{title}</span>
         {meta ? <span className="stack-meta">{meta}</span> : null}
+        <IconChevronDown size={12} className="fold-chevron stack-chevron" />
       </button>
       <Collapse open={open} unfurl>
         <div className="stack-group-body">{children}</div>

@@ -9,7 +9,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ChatSnapshot, DelegatedTaskView, ReviewThread, SecondOpinion, SideChatSummary } from "../../shared/protocol.js";
 import { save, load } from "../storage.js";
 import { motionOff } from "../morph.js";
-import { IconAgents, IconChat, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning, IconX } from "../icons.js";
+import { IconAgents, IconArrowRight, IconChat, IconEdit, IconFlask, IconFork, IconMenu, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning, IconX } from "../icons.js";
 import { chapters, type ChapterMark } from "../chapters.js";
 import { MIN_PROMPTS } from "../turn-spy.js";
 import { buildTurns } from "../turns.js";
@@ -243,10 +243,10 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
 
       {runs.length > 0 || chat.lineage ? <ContextGroup id="agents" label={labels.agents} count={runs.length || undefined} open={open.agents} attention={false} onToggle={toggle}>
         <ContextList>
-          {chat.lineage ? <ContextRow icon={<IconFork size={13} />} title={`Delegated from ${chat.lineage.parentTitle ?? "another chat"}`} meta={`Depth ${chat.lineage.depth}`} actions={<ContextRowButton label="Open parent" onClick={() => onOpenChat(chat.lineage?.parentChatId ?? "")}><IconChevronRight size={13} /></ContextRowButton>} /> : null}
+          {chat.lineage ? <ContextRow icon={<IconFork size={13} />} title={`Delegated from ${chat.lineage.parentTitle ?? "another chat"}`} meta={`Depth ${chat.lineage.depth}`} actions={<ContextRowButton label="Open parent" onClick={() => onOpenChat(chat.lineage?.parentChatId ?? "")}><IconArrowRight size={13} /></ContextRowButton>} /> : null}
           {runs.slice(-8).map((run) => {
             const readout = runReadout(run.status);
-            return <ContextRow key={run.key} icon={<IconAgents size={13} />} title={run.label || run.agent} meta={`Agent · ${run.agent}${run.activity ? ` · ${run.activity}` : ""}`} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label={`Open ${run.agent} run`} onClick={() => onSubagents(run.toolId)}><IconChevronRight size={13} /></ContextRowButton>} />;
+            return <ContextRow key={run.key} icon={<IconAgents size={13} />} title={run.label || run.agent} meta={`Agent · ${run.agent}${run.activity ? ` · ${run.activity}` : ""}`} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label={`Open ${run.agent} run`} onClick={() => onSubagents(run.toolId)}><IconArrowRight size={13} /></ContextRowButton>} />;
           })}
         </ContextList>
       </ContextGroup> : null}
@@ -260,8 +260,8 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
               note={task.reviewable && task.state === "result_available" ? "Worktree review actions live with the task on the composer/status stack." : undefined}
               aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>}
               actions={<>
-                {childChatId ? <ContextRowButton label="Open chat" onClick={() => onOpenChat(childChatId)}><IconChevronRight size={13} /></ContextRowButton> : null}
                 {task.state !== "result_available" ? <ConfirmButton label={`Cancel ${task.id}`} className="context-row-button is-danger" onConfirm={() => onCancelTask(task)} danger iconOnly><IconStop size={12} /></ConfirmButton> : null}
+                {childChatId ? <ContextRowButton label="Open chat" onClick={() => onOpenChat(childChatId)}><IconArrowRight size={13} /></ContextRowButton> : null}
               </>} />;
           })}
         </ContextList>
@@ -271,7 +271,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
         <ContextList>
           {jobs.slice(-8).map((job) => {
             const readout = jobReadout(job.status);
-            return <ContextRow key={job.key} icon={job.kind === "shell" ? <IconTerminal size={13} /> : <IconTool size={13} />} title={job.label} meta={job.kind === "shell" ? "Shell job" : "Task job"} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label="Open reported output" onClick={() => onSubagents(job.toolId)}><IconChevronRight size={13} /></ContextRowButton>} />;
+            return <ContextRow key={job.key} icon={job.kind === "shell" ? <IconTerminal size={13} /> : <IconTool size={13} />} title={job.label} meta={job.kind === "shell" ? "Shell job" : "Task job"} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label="Open reported output" onClick={() => onSubagents(job.toolId)}><IconArrowRight size={13} /></ContextRowButton>} />;
           })}
         </ContextList>
       </ContextGroup> : null}
@@ -280,7 +280,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
         <ContextList>
           {sides.map((side) => {
             const readout = sideChatReadout(side.status);
-            return <ContextRow key={side.id} icon={<IconChat size={13} />} title={side.title || "Side chat"} meta={side.interrupted ? "Stopped when awui restarted." : side.readOnly ? "Read-only" : "Prompt-only"} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label={`Open ${side.title || "side chat"}`} onClick={() => onSide(side)}><IconChevronRight size={13} /></ContextRowButton>} />;
+            return <ContextRow key={side.id} icon={<IconChat size={13} />} title={side.title || "Side chat"} meta={side.interrupted ? "Stopped when awui restarted." : side.readOnly ? "Read-only" : "Prompt-only"} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label={`Open ${side.title || "side chat"}`} onClick={() => onSide(side)}><IconArrowRight size={13} /></ContextRowButton>} />;
           })}
         </ContextList>
       </ContextGroup> : null}
@@ -291,7 +291,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
         label={labels.questions} count={chat.pending.length} open={open.questions} attention="warn" onToggle={toggle}>
         <div className="context-question">
           <p><IconWarning size={13} /><span>{chat.pending[0]?.message || "This chat needs a human answer before it can proceed."}</span></p>
-          <button type="button" className="context-foot-button" onClick={onQuestions}>Jump to the request<IconChevronRight size={12} /></button>
+          <button type="button" className="context-foot-button" onClick={onQuestions}>Jump to the request<IconArrowRight size={12} /></button>
         </div>
       </ContextGroup> : null}
 
@@ -299,20 +299,20 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
         <ContextList>
           {inWorkspace.slice(0, 8).map((race) => {
             const readout = race.winnerChatId ? { tone: "done" as const, word: "Chosen" } : race.members.some((member) => member.status === "running") ? { tone: "working" as const, word: "Working" } : { tone: "waiting" as const, word: "Awaiting review" };
-            return <ContextRow key={race.id} icon={<IconSplit size={13} />} title={race.prompt || "Comparison"} meta={`${race.members.length} chats`} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label="Open comparison" onClick={() => onRace(race.id)}><IconChevronRight size={13} /></ContextRowButton>} />;
+            return <ContextRow key={race.id} icon={<IconSplit size={13} />} title={race.prompt || "Comparison"} meta={`${race.members.length} chats`} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label="Open comparison" onClick={() => onRace(race.id)}><IconArrowRight size={13} /></ContextRowButton>} />;
           })}
         </ContextList>
       </ContextGroup> : null}
 
       {opinions && opinions.length > 0 ? <ContextGroup id="opinions" label={labels.opinions} count={opinions.length} open={open.opinions} onToggle={toggle}>
         <ContextList>
-          {opinions.map((opinion) => <ContextRow key={opinion.id} icon={<IconSpark size={13} />} title={opinion.ask || `Second opinion from turn ${opinion.turn}`} meta={`Asked ${opinion.to}`} aside={<ContextStatus tone={opinion.report ? "done" : "working"}>{opinion.report ? "Replied" : "Working"}</ContextStatus>} actions={<ContextRowButton label="View opinion" onClick={() => onOpinion(opinion)}><IconChevronRight size={13} /></ContextRowButton>} />)}
+          {opinions.map((opinion) => <ContextRow key={opinion.id} icon={<IconSpark size={13} />} title={opinion.ask || `Second opinion from turn ${opinion.turn}`} meta={`Asked ${opinion.to}`} aside={<ContextStatus tone={opinion.report ? "done" : "working"}>{opinion.report ? "Replied" : "Working"}</ContextStatus>} actions={<ContextRowButton label="View opinion" onClick={() => onOpinion(opinion)}><IconArrowRight size={13} /></ContextRowButton>} />)}
         </ContextList>
       </ContextGroup> : null}
 
       {threads && threads.length > 0 ? <ContextGroup id="review" label={labels.review} count={threads.length} open={open.review} onToggle={toggle}>
         <ContextList>
-          {threads.slice(0, 12).map((thread) => <ContextRow key={thread.id} icon={<IconEdit size={13} />} title={`${thread.anchor.path}:${thread.anchor.line ?? "?"}`} meta={thread.notes?.[0]?.text ?? "Comment thread"} aside={<ContextStatus tone={thread.status === "open" ? "waiting" : "quiet"}>{thread.status === "open" ? "Open" : "Resolved"}</ContextStatus>} actions={<ContextRowButton label={`Open comment on ${thread.anchor.path}:${thread.anchor.line ?? "?"}`} onClick={() => onReview(thread)}><IconChevronRight size={13} /></ContextRowButton>} />)}
+          {threads.slice(0, 12).map((thread) => <ContextRow key={thread.id} icon={<IconEdit size={13} />} title={`${thread.anchor.path}:${thread.anchor.line ?? "?"}`} meta={thread.notes?.[0]?.text ?? "Comment thread"} aside={<ContextStatus tone={thread.status === "open" ? "waiting" : "quiet"}>{thread.status === "open" ? "Open" : "Resolved"}</ContextStatus>} actions={<ContextRowButton label={`Open comment on ${thread.anchor.path}:${thread.anchor.line ?? "?"}`} onClick={() => onReview(thread)}><IconArrowRight size={13} /></ContextRowButton>} />)}
         </ContextList>
       </ContextGroup> : null}
 
@@ -322,9 +322,9 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
         <ContextList>
           {(() => {
             const report = delegatedUsage(tasks);
-            return report ? <ContextRow icon={<IconAgents size={13} />} title="Delegated work tokens" meta={`${tokenCount(report.tokens)} tokens across ${report.children} ${report.children === 1 ? "child" : "children"} with reported usage · ${tokenCount(report.cachedInput)} cached input`} note="Actual completed child-session totals, separate from the parent's window and session usage. Running or unreported child work is excluded." actions={report.childSessionIds[0] ? <ContextRowButton label="Open delegated child usage" onClick={() => onOpenChat(report.childSessionIds[0] as string)}><IconChevronRight size={13} /></ContextRowButton> : undefined} /> : null;
+            return report ? <ContextRow icon={<IconAgents size={13} />} title="Delegated work tokens" meta={`${tokenCount(report.tokens)} tokens across ${report.children} ${report.children === 1 ? "child" : "children"} with reported usage · ${tokenCount(report.cachedInput)} cached input`} note="Actual completed child-session totals, separate from the parent's window and session usage. Running or unreported child work is excluded." actions={report.childSessionIds[0] ? <ContextRowButton label="Open delegated child usage" onClick={() => onOpenChat(report.childSessionIds[0] as string)}><IconArrowRight size={13} /></ContextRowButton> : undefined} /> : null;
           })()}
-          <ContextRow className="context-usage-row" icon={<span className={`context-pie tone-${contextTone(chat.context.percent ?? 0)}`}><ContextPie percent={chat.context.percent ?? 0} size={24} /></span>} title="Context used" meta={`${tokenCount(chat.context.tokens)} of ${tokenCount(chat.context.window)} tokens`} onClick={onUsage} label="Open context and timings" aside={<span className="context-row-chevron" aria-hidden="true"><IconChevronRight size={13} /></span>} />
+          <ContextRow className="context-usage-row" icon={<span className={`context-pie tone-${contextTone(chat.context.percent ?? 0)}`}><ContextPie percent={chat.context.percent ?? 0} size={24} /></span>} title="Context used" meta={`${tokenCount(chat.context.tokens)} of ${tokenCount(chat.context.window)} tokens`} onClick={onUsage} label="Open context and timings" aside={<span className="context-row-chevron" aria-hidden="true"><IconArrowRight size={13} /></span>} />
         </ContextList>
       </ContextGroup> : null}
       {error ? <p className="context-error" role="alert">{error}</p> : null}

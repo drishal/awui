@@ -184,6 +184,22 @@
   overflow: hidden;
 }
 
+.stack-group-head > :first-child {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.stack-group-head > .stack-meta {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.stack-chevron {
+  flex: none;
+  color: var(--muted-text);
+}
+
 .stack-group:not(.is-open) .stack-chevron {
   transform: rotate(-90deg);
 }
@@ -374,6 +390,11 @@
   font-size: 13px;
 }
 
+/* In the sheet it stands on the message row's edges. */
+.git-sheet .git-facts {
+  margin: 8px 16px 0;
+}
+
 .git-facts dt {
   color: var(--muted-text);
   font-size: 12px;
@@ -424,6 +445,13 @@
   font-size: 13px;
 }
 
+/* A phone gives the message a line of its own, so the three buttons share the next. */
+@media (max-width: 520px) {
+  .git-write-message {
+    flex-basis: 100%;
+  }
+}
+
 .git-write-message:disabled {
   opacity: 0.6;
 }
@@ -445,13 +473,6 @@
   overflow-wrap: anywhere;
 }
 
-.git-fact-counts {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
 .git-clean {
   display: flex;
   align-items: center;
@@ -463,19 +484,24 @@
 }
 
 .git-group + .git-group {
-  margin-top: 14px;
+  margin-top: 8px;
 }
 
 .git-group-head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 0 0 4px;
-  font-size: var(--label-size);
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+  margin: 0;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: var(--label-tracking);
-  text-transform: uppercase;
-  color: var(--muted-text);
+  color: var(--text-2);
+}
+
+/* The count stands over the figures below it, before the column the rows' chevrons keep. */
+.git-group > .git-group-head {
+  padding: 0 28px 0 8px;
 }
 
 .git-group.is-conflicts .git-group-head {
@@ -483,11 +509,10 @@
 }
 
 .git-group-count {
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--hover);
-  font-size: 11px;
-  letter-spacing: 0;
+  color: var(--muted-text);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
 .git-files {
@@ -509,14 +534,25 @@
   position: relative;
 }
 
-.git-file > .git-file-head {
-  padding-right: 84px;
+/* The row's figures end where its group's count does. Stage / Unstage takes their place while the row is wanted. */
+.git-file-head > :is(.diff-stat, .git-file-note) {
+  flex: none;
+  min-width: 56px;
+  text-align: right;
+  justify-content: flex-end;
+}
+
+@media (pointer: fine) {
+  .git-file:hover .git-file-head > :is(.diff-stat, .git-file-note),
+  .git-file:has(.git-file-write:focus-visible) .git-file-head > :is(.diff-stat, .git-file-note) {
+    opacity: 0;
+  }
 }
 
 .git-file-write {
   position: absolute;
   top: 5px;
-  right: 8px;
+  right: 28px;
   height: 22px;
   padding: 0 8px;
   border: 1px solid var(--hairline-strong);
@@ -534,10 +570,14 @@
   opacity: 1;
 }
 
-/* A thumb has no hover: the row's action stays visible. */
+/* A thumb has no hover: the row's action stays visible, in room of its own between the figures and the chevron. */
 @media (pointer: coarse) {
   .git-file-write {
     opacity: 1;
+  }
+
+  .git-file-head > .git-file-chevron {
+    margin-left: 72px;
   }
 }
 
@@ -551,7 +591,7 @@
   gap: 8px;
   width: 100%;
   min-height: 32px;
-  padding: 4px 10px;
+  padding: 4px 8px;
   border: 0;
   background: none;
   color: var(--text);
@@ -582,8 +622,11 @@
 .git-state {
   display: grid;
   place-items: center;
+  flex: none;
   width: 16px;
   height: 16px;
+  /* The rest of the island's 18px lead column, so a path starts where every other row's title does. */
+  margin-right: 2px;
   border-radius: 4px;
   font: 700 10px var(--font-mono);
   color: var(--warn);
@@ -627,14 +670,14 @@
 }
 
 /* The dir takes the drawer's remaining width and ellipsises its head ("…/src/lib"),
-   keeping the tail where the file lives; the name stays whole. */
+   keeping the tail where the file lives; the name shortens only once the dir is gone. */
 .git-file-from,
 .git-file-dir {
   color: var(--muted-text);
 }
 
 .git-file-dir {
-  flex: 0 1 auto;
+  flex: 0 100000 auto;
   min-width: 0;
   overflow: hidden;
   direction: rtl;
@@ -642,7 +685,10 @@
 }
 
 .git-file-name {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text);
   font-weight: 600;
 }
@@ -705,9 +751,9 @@
 .todo-phase-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   width: 100%;
-  min-height: 24px;
+  min-height: 28px;
   padding: 1px 8px;
   border: 0;
   border-radius: var(--r-sm);
@@ -759,6 +805,8 @@
 
 .todo-ring {
   flex: none;
+  /* A 14px ring in the island's 18px lead column. */
+  margin-right: 4px;
 }
 
 .todo-ring circle {

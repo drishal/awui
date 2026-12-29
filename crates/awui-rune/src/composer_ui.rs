@@ -407,7 +407,16 @@ pub(crate) fn lane(s: &State, row: El) -> El {
     if status_in_panel(s) { row.px(12.0) } else { row.px(8.0).radius(8.0) }
 }
 
-/// A group's head: its chevron, its name, and what it holds.
+/// A row's mark in the island's 18 px lead column, starting on the heads' own text edge.
+fn lead(mark: El) -> El { row().w(18.0).h(18.0).shrink_by(0.0).center_y().child(mark) }
+
+/// The chevron of whatever folds, always the last thing in its row: right while shut, down while open. The 12 px it takes
+/// are the island's last column on every tab (`context_ui::row_on` keeps them free on a row that has no mark).
+pub(crate) fn fold_mark(t: &Theme, open: bool) -> El {
+    el().size(12.0, 12.0).shrink_by(0.0).rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).rotate_motion(theme::FOLD_TURN).child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted))
+}
+
+/// A group's head: its name, what it holds, and its chevron.
 pub(crate) fn group_head(s: &State, key: &'static str, name: &str, meta: String, open: bool) -> El {
     let t = &s.theme;
     lane(s, row())
@@ -422,10 +431,9 @@ pub(crate) fn group_head(s: &State, key: &'static str, name: &str, meta: String,
         .focusable(true)
         .hover(t.hover())
         .on_press(move |st: &mut State| pick_group(st, key, open))
-        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
-        .child(text(name.to_string()).font(theme::small()).color(t.text_2))
-        .child(el().grow(1.0))
-        .child(text(meta).font(theme::label()).color(t.muted))
+        .child(text(name.to_string()).font(theme::heading()).color(t.text_2).truncate().grow(1.0).min_w(0.0))
+        .child(text(meta).font(theme::count()).color(t.muted).shrink())
+        .child(fold_mark(t, open))
 }
 
 /// The status as the context panel's slot draws it: a card per group, in the web's order (`StatusStack.tsx`). Above the
@@ -519,7 +527,7 @@ pub(crate) fn notice_card(s: &State, notice: &str) -> El {
             .center_y()
             .role("status")
             .label(notice.to_string())
-            .child(el().size(14.0, 14.0).center().shrink().child(icon("notice-clock", icons::CLOCK, 13.0, t.muted)))
+            .child(lead(icon("notice-clock", icons::CLOCK, 13.0, t.muted)))
             .child(text(notice.to_string()).key("harness-status-text").font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)),
     )
 }
@@ -543,7 +551,7 @@ pub(crate) fn jobs_row(s: &State, jobs: &awui_view::job_progress::JobProgress) -
         .center_y()
         .role("status")
         .label(if line.meta.is_empty() { line.label.clone() } else { format!("{}, {}", line.label, line.meta) })
-        .child(el().size(14.0, 14.0).center().child(mark))
+        .child(lead(mark))
         .child(text(line.label).font(theme::small()).color(t.text_2).truncate().min_w(0.0).shrink())
         .child(el().grow(1.0))
         .child(text(line.meta).font(theme::label()).color(t.muted))
@@ -571,11 +579,11 @@ fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
         .focusable(true)
         .hover(t.hover())
         .on_press(move |st: &mut State| pick_group(st, "recap", open))
-        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
         // The recap is evidence, not news: its head is quieter than the other groups' (weight 500, muted), as the web's is.
         .child(text("Work recap").font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.muted))
         .child(el().grow(1.0))
-        .child(text(awui_view::work_recap::recap_counts(&recap.recap)).font(theme::label()).color(t.muted));
+        .child(text(awui_view::work_recap::recap_counts(&recap.recap)).font(theme::label()).color(t.muted))
+        .child(fold_mark(t, open));
     let card = stack_card(s, t, "recap-card").child(head);
     if open { card.child(recap_body(s, recap)) } else { card }
 }
@@ -643,7 +651,7 @@ pub(crate) fn recap_body(s: &State, recap: &awui_view::work_recap::ComposeRecap)
                         }
                         tx.scroll_into_view(format!("turn-{turn_id}"));
                     })
-                    .child(el().size(14.0, 14.0).center().child(mark))
+                    .child(lead(mark))
                     .child(words),
             );
         }
@@ -790,9 +798,9 @@ pub(crate) fn todos_body(s: &State) -> El {
             let mut head = row()
                 .key(format!("todo-phase-head-{p}"))
                 .w_full()
-                .min_h(26.0)
+                .min_h(28.0)
                 .px(8.0)
-                .gap(7.0)
+                .gap(8.0)
                 .center_y()
                 .radius(8.0)
                 .role("button")
@@ -801,7 +809,7 @@ pub(crate) fn todos_body(s: &State) -> El {
                 .focusable(true)
                 .hover(t.hover())
                 .on_press(move |st: &mut State| pick_group(st, &key.clone(), phase_open))
-                .child(el().key(format!("todo-ring-{p}")).size(14.0, 14.0).radius(7.0).border(2.0, if finished { t.ok } else if phase.active { t.accent } else { t.muted.alpha(0.35) }).fill(if finished { t.ok.alpha(0.2) } else { t.accent.alpha(0.0) }).shrink().center()
+                .child(el().key(format!("todo-ring-{p}")).mr(4.0).size(14.0, 14.0).radius(7.0).border(2.0, if finished { t.ok } else if phase.active { t.accent } else { t.muted.alpha(0.35) }).fill(if finished { t.ok.alpha(0.2) } else { t.accent.alpha(0.0) }).shrink().center()
                     .child(if phase.active && !finished { el().key(format!("todo-ring-dot-{p}")).size(4.0, 4.0).radius(2.0).fill(t.accent) } else { el() }));
             if let Some(numeral) = &phase.numeral {
                 head = head.child(text(numeral.clone()).font(TextStyle::new(13.0, 600.0).lh(19.5)).color(if finished { t.muted } else { t.accent }));
@@ -809,9 +817,9 @@ pub(crate) fn todos_body(s: &State) -> El {
             let name_font = TextStyle::new(13.0, 500.0).lh(19.5);
             head = head.child(text(phase.name.clone().unwrap_or_else(|| "Other".into())).key(format!("todo-phase-name-{p}")).font(name_font).color(if finished { t.muted } else { t.text }).truncate().grow(1.0).min_w(0.0));
             if tree.len() > 1 {
-                head = head.child(text(format!("{}/{}", phase.done, total)).font(theme::label()).color(t.muted));
+                head = head.child(text(format!("{}/{}", phase.done, total)).font(theme::count()).color(t.muted));
             }
-            head = head.child(el().size(12.0, 12.0).rotate(if phase_open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).rotate_motion(theme::FOLD_TURN).child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted)));
+            head = head.child(fold_mark(t, phase_open));
             body = body.child(head);
             if phase_open {
                 // The branch indent (15 px margin + 11 px padding in the web): the tasks hang
@@ -907,7 +915,7 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .hover(t.hover())
         .child(if inline {
             let kind = row().key("queue-inline-kind").gap(8.0).center_y().mt(2.0)
-                .child(el().w(14.0).h(18.0).center().child(icon("lead", if q.steering { icons::STEER } else { icons::QUEUE }, 13.0, t.muted)))
+                .child(lead(icon("lead", if q.steering { icons::STEER } else { icons::QUEUE }, 13.0, t.muted)))
                 .child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(t.muted).max_lines(2));
             row().grow(1.0).w_full().min_w(0.0).gap(8.0).items_start().child(kind.shrink_by(0.0)).child(body.grow(1.0).min_w(0.0).shrink())
         } else {
@@ -979,7 +987,7 @@ fn chain_row(s: &State, step: &crate::chain_ui::ChainStep, n: usize) -> El {
         .gap(10.0)
         .center_y()
         .hover(t.hover())
-        .child(icon("lead", glyph, 14.0, t.muted))
+        .child(lead(icon("lead", glyph, 14.0, t.muted)))
         .child(text(if n == 0 { "Then, after the run" } else { "and then" }).font(theme::label()).color(t.faint()))
         .child(text(words.clone()).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0).label(words))
         .child(small_icon(format!("chain-remove-{id}"), icons::X, &format!("Remove step {} of the chain", n + 1), t, move |s: &mut State| crate::chain_ui::remove_step(s, &id)))

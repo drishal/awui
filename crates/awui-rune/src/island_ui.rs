@@ -818,7 +818,7 @@ fn content(s: &State, section: Section, width: f32) -> El {
             ("env", git_panel_ui::env_loaded(s).then(|| git_panel_ui::direnv_row(s)).flatten()),
             ("git", git_panel_ui::panel_parts(s).map(|parts| {
                 let deal = |(at, part)| if s.island.page == 0.0 { rise(part, at + 2) } else { part };
-                col().key("git-panel-body").w_full().px(8.0).pt(4.0).pb(8.0).gap(10.0).children(parts.into_iter().enumerate().map(deal))
+                col().key("git-panel-body").w_full().pb(8.0).gap(2.0).children(parts.into_iter().enumerate().map(deal))
             })),
         ],
     };
@@ -850,7 +850,7 @@ fn delegated(s: &State) -> Option<El> {
             };
             let who = awui_view::delegated_tasks::meta_text(task, |id| crate::chain_ui::harness_name(s, id));
             let line = task_line(task).unwrap_or(who);
-            let mut one = crate::context_ui::island_row(format!("island-task-{index}"), icon("g", icons::AGENTS, 13.0, t.muted), &task.title, Some(&line), Some(crate::context_ui::readout(tone, awui_view::delegated_tasks::state_words(task), t)), false, t);
+            let mut one = crate::context_ui::island_row(format!("island-task-{index}"), icon("g", icons::AGENTS, 13.0, t.muted), &task.title, Some(&line), Some(crate::context_ui::readout(tone, awui_view::delegated_tasks::state_words(task), t)), task.child_chat_id.as_deref().is_some_and(|chat| !chat.is_empty()).then(|| crate::context_ui::arrow(t)), false, t);
             if let Some(chat) = task.child_chat_id.clone().filter(|chat| !chat.is_empty()) {
                 one = one.role("button").label(format!("Open {}", task.title)).focusable(true).on_press(move |s: &mut State| {
                     s.island.close();

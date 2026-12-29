@@ -6,14 +6,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DirenvState, GitFileDiff, GitStatus } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
-import { GROUP_LABEL, branchWords, commitWords, countsLine, groupFiles, OPERATION_LABEL, stateLetter, stateTone, syncWordsOf, type GroupedFile } from "../../shared/git-words.js";
+import { GROUP_LABEL, branchWords, commitWords, countsLine, groupFiles, OPERATION_LABEL, stateLetter, stateTone, type GroupedFile } from "../../shared/git-words.js";
 import { ago } from "../turns.js";
 import { useNow, useSheetClose } from "../hooks.js";
 import { POUR_BACK_MS, usePourStart, useSheetPour } from "../sheet-pour.js";
 import { IconBranch, IconCheck, IconChevronDown, IconChevronRight, IconDirenv, IconRefresh, IconX } from "../icons.js";
 import { Collapse } from "./Collapse.js";
 import { DiffBadge, DiffView } from "./ToolBody.js";
-import { Dot, dotted } from "./Dot.js";
+import { Dot } from "./Dot.js";
 
 function Sync({ git }: { git: GitStatus }) {
   if (!git.upstream) return <span className="git-sync is-none">not pushed</span>;
@@ -107,7 +107,6 @@ function FileRow({
   return (
     <li className={`git-file${open ? " is-open" : ""}`}>
       <button type="button" className="git-file-head" aria-expanded={open} onClick={toggle}>
-        <IconChevronDown size={12} className="fold-chevron git-file-chevron" />
         <span className={`git-state tone-${stateTone(state)}`} title={state}>
           {stateLetter(state)}
         </span>
@@ -124,6 +123,7 @@ function FileRow({
         ) : (
           <span className="git-file-note">{state === "untracked" ? "new" : state === "conflict" ? "conflict" : lines ? "binary" : ""}</span>
         )}
+        <IconChevronDown size={12} className="fold-chevron git-file-chevron" />
       </button>
       <button
         type="button"
@@ -150,7 +150,14 @@ function FileRow({
 /** A commit message still being written, by chat: the island shuts on a press elsewhere, and opens again with it. */
 const drafts = new Map<string, string>();
 
-/** What the panel holds, wherever it stands: the commit row, the facts, and the changed files by group. */
+/** Where the branch stands against its upstream, in words. */
+function upstreamWords({ upstream, ahead, behind }: GitStatus): string {
+  if (!upstream) return "not pushed yet";
+  if (!ahead && !behind) return `up to date with ${upstream}`;
+  return `${[ahead ? `${ahead} ahead of` : "", behind ? `${behind} behind` : ""].filter(Boolean).join(", ")} ${upstream}`;
+}
+
+/** What the panel holds, wherever it stands: the facts, the commit row, and the changed files by group. */
 function GitBody({ chatId, git, onRefresh, now }: { chatId: string; git: GitStatus; onRefresh: () => Promise<void>; now: number }) {
   const { counts } = git;
   const groups = groupFiles(git.files);
@@ -183,6 +190,31 @@ function GitBody({ chatId, git, onRefresh, now }: { chatId: string; git: GitStat
 
   return (
     <>
+      <dl className="git-facts">
+        <dt>Branch</dt>
+        <dd>
+          <code>{branchWords(git)}</code>
+          {git.operation ? <span className="git-op">{OPERATION_LABEL[git.operation]}</span> : null}
+          <span className="git-fact-meta">{upstreamWords(git)}</span>
+        </dd>
+        <dt>Last commit</dt>
+        <dd>
+          {git.lastCommit ? (
+            <span className="git-commit">
+              <code>{git.lastCommit.hash}</code>
+              <span className="git-commit-subject">{commitWords(git.lastCommit, now)}</span>
+            </span>
+          ) : (
+            <span className="muted">no commits yet</span>
+          )}
+        </dd>
+        {git.stashes > 0 ? (
+          <>
+            <dt>Stashes</dt>
+            <dd>{git.stashes}</dd>
+          </>
+        ) : null}
+      </dl>
       <div className="git-write" data-testid="git-write">
         <input
           className="git-write-message"
@@ -225,54 +257,6 @@ function GitBody({ chatId, git, onRefresh, now }: { chatId: string; git: GitStat
         </p>
       ) : null}
       <div className="review-files">
-        <dl className="git-facts">
-          <dt>Branch</dt>
-          <dd>
-            <code>{branchWords(git)}</code>
-            {git.operation ? <span className="git-op">{OPERATION_LABEL[git.operation]}</span> : null}
-          </dd>
-          <dt>Upstream</dt>
-          <dd>
-            {git.upstream ? (
-              <>
-                <code>{git.upstream}</code>
-                <span className="git-fact-meta">
-                  {git.ahead === 0 && git.behind === 0 ? "up to date" : dotted([`${git.ahead} ahead`, `${git.behind} behind`])}
-                </span>
-              </>
-            ) : (
-              <span className="muted">none: this branch has not been pushed</span>
-            )}
-          </dd>
-          <dt>Last commit</dt>
-          <dd>
-            {git.lastCommit ? (
-              <span className="git-commit">
-                <code>{git.lastCommit.hash}</code>
-                <span className="git-commit-subject">{commitWords(git.lastCommit, now)}</span>
-              </span>
-            ) : (
-              <span className="muted">no commits yet</span>
-            )}
-          </dd>
-          <dt>Changes</dt>
-          <dd>
-            {git.files.length === 0 ? (
-              <span className="muted">working tree clean</span>
-            ) : (
-              <span className="git-fact-counts">
-                <code>{countsLine(git)}</code>
-                <DiffBadge added={git.added} removed={git.removed} />
-              </span>
-            )}
-          </dd>
-          {git.stashes > 0 ? (
-            <>
-              <dt>Stashes</dt>
-              <dd>{git.stashes}</dd>
-            </>
-          ) : null}
-        </dl>
         {git.files.length === 0 ? (
           <p className="git-clean">
             <IconCheck size={14} /> Nothing to commit
@@ -281,7 +265,7 @@ function GitBody({ chatId, git, onRefresh, now }: { chatId: string; git: GitStat
         {groups.map(({ group, files }) => (
           <section key={group} className={`git-group is-${group}`}>
             <h3 className="git-group-head">
-              {GROUP_LABEL[group]} <span className="git-group-count">{files.length}</span>
+              <span>{GROUP_LABEL[group]}</span> <span className="git-group-count">{files.length}</span>
             </h3>
             <ul className="git-files">
               {files.map((entry) => (

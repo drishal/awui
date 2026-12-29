@@ -166,10 +166,10 @@ fn the_lineage_row_and_run_rows_share_the_cards_left_edge() {
     assert!((lineage.rect[0] - run.rect[0]).abs() <= 0.5, "lineage and run rows share their left edge: {:?} vs {:?}", lineage.rect, run.rect);
     let card = by_key(&elements, "ctx-agents").rect;
     assert!(lineage.rect[0] >= card[0] + 3.0 && lineage.rect[0] + lineage.rect[2] <= card[0] + card[2] - 3.0, "rows inset inside the card: {:?} in {:?}", lineage.rect, card);
-    // The row-end chevron centres on the whole row, not on its first line.
-    let chevron = elements.iter().find(|e| e.key.as_deref() == Some("go")).expect("the lineage chevron stands");
-    let (row_centre, chevron_centre) = (lineage.rect[1] + lineage.rect[3] / 2.0, chevron.rect[1] + chevron.rect[3] / 2.0);
-    assert!((row_centre - chevron_centre).abs() <= 2.5, "chevron centred on its row: row {row_centre} chevron {chevron_centre}");
+    // The row-end arrow stands on the title's line, beside the statuses of the rows under it.
+    let chevron = elements.iter().find(|e| e.key.as_deref() == Some("go")).expect("the lineage arrow stands");
+    let (title, arrow) = (elements.iter().find(|e| e.text.as_deref() == Some("Delegated from Fix the queue")).unwrap().rect, chevron.rect);
+    assert!((title[1] + 8.5 - arrow[1] - arrow[3] / 2.0).abs() <= 2.5, "arrow on the title's first line: title {title:?} arrow {arrow:?}");
 
     // Open agent run opens the transcript call behind the run.
     rt.click("agent-0");
@@ -394,13 +394,13 @@ fn the_usage_card_carries_delegated_tokens_without_a_duplicate_usage_pie() {
     assert_eq!(row.label.as_deref(), Some("Open delegated child usage"));
     let card = by_key(&elements, "ctx-usage").rect;
     assert!(row.rect[0] >= card[0] + 3.0 && row.rect[0] + row.rect[2] <= card[0] + card[2] - 3.0, "the row insets inside its card: {:?} in {:?}", row.rect, card);
-    // Both chevron rows centre their chevron on the row, not on the first line.
+    // Both rows keep their arrow on the title's line: 5 px in, 18 px high.
     for row_key in ["delegated-tokens", "usage"] {
         // The composer's ring shares the "usage" key; the panel row is the one inside this card.
         let r = elements.iter().find(|e| e.key.as_deref() == Some(row_key) && e.rect[0] >= card[0]).unwrap_or_else(|| panic!("{row_key} stands in the card")).rect;
-        let chevron = elements.iter().find(|e| e.key.as_deref() == Some("go") && e.rect[1] + e.rect[3] / 2.0 >= r[1] && e.rect[1] + e.rect[3] / 2.0 <= r[1] + r[3]).unwrap_or_else(|| panic!("a chevron stands in {row_key}"));
-        let (row_centre, chevron_centre) = (r[1] + r[3] / 2.0, chevron.rect[1] + chevron.rect[3] / 2.0);
-        assert!((row_centre - chevron_centre).abs() <= 2.5, "{row_key} chevron centred: row {row_centre} chevron {chevron_centre}");
+        let chevron = elements.iter().find(|e| e.key.as_deref() == Some("go") && e.rect[1] + e.rect[3] / 2.0 >= r[1] && e.rect[1] + e.rect[3] / 2.0 <= r[1] + r[3]).unwrap_or_else(|| panic!("an arrow stands in {row_key}"));
+        let arrow = chevron.rect[1] + chevron.rect[3] / 2.0 - r[1];
+        assert!((arrow - 14.0).abs() <= 1.0, "{row_key} arrow on the title's line: {arrow} px down");
     }
     rt.click("delegated-tokens");
     rt.frame(0.0);

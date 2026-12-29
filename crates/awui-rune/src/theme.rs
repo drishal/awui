@@ -449,6 +449,10 @@ pub fn meta_strong() -> TextStyle {
 pub fn label() -> TextStyle {
     TextStyle::new(11.5, 500.0).lh(16.0)
 }
+/// How many a group holds, at the end of its head (the web's 12px, weight 400).
+pub fn count() -> TextStyle {
+    TextStyle::new(12.0, 400.0).lh(16.0)
+}
 /// The sidebar's own title and the chat header's session name.
 pub fn title() -> TextStyle {
     TextStyle::new(14.0, 600.0).lh(20.0)

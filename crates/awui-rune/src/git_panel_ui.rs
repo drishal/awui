@@ -443,7 +443,7 @@ pub fn direnv_row(s: &State) -> Option<El> {
     Some(
         row
             .help(format!("direnv loads {path} into every agent this project starts"))
-            .child(direnv_mark("direnv-icon"))
+            .child(direnv_mark("direnv-icon").mr(2.0))
             .child(text("direnv").font(theme::small()).color(t.text_2))
             .child(text(direnv_file(&path).to_string()).key("direnv-file").font(theme::mono_small()).color(t.muted).truncate().min_w(0.0).shrink())
             .child(el().grow(1.0).min_w(0.0))
@@ -501,13 +501,25 @@ pub fn dialog(s: &State) -> Option<El> {
     if !s.git_ui.open && !s.git_ui.pour.leaving() {
         return None;
     }
-    let body = col().key("git-panel-body").w_full().px(12.0).pt(10.0).pb(12.0).gap(10.0).children(panel_parts(s)?);
+    let body = col().key("git-panel-body").w_full().px(10.0).pt(4.0).pb(12.0).gap(2.0).children(panel_parts(s)?);
     let window = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
     let width = (window.0 - 24.0).min(720.0).max(280.0);
     Some(crate::dialog::shell_poured(s, "git", "Git", width, window, close, body, &s.git_ui.pour))
 }
 
-/// The panel (`GitPanel`) from top to bottom: the write row, the facts, and every changed file by group, each opening to its
+/// Where the branch stands against its upstream, in words (`GitStatusView.tsx`'s `upstreamWords`).
+fn upstream_words(git: &GitStatus) -> String {
+    let Some(upstream) = &git.upstream else { return "not pushed yet".into() };
+    let count = awui_view::words::js_number_to_string;
+    match (git.ahead > 0.0, git.behind > 0.0) {
+        (false, false) => format!("up to date with {upstream}"),
+        (true, false) => format!("{} ahead of {upstream}", count(git.ahead)),
+        (false, true) => format!("{} behind {upstream}", count(git.behind)),
+        (true, true) => format!("{} ahead of, {} behind {upstream}", count(git.ahead), count(git.behind)),
+    }
+}
+
+/// The panel (`GitPanel`) from top to bottom: the facts, the write row, and every changed file by group, each opening to its
 /// diff against HEAD.
 pub(crate) fn panel_parts(s: &State) -> Option<Vec<El>> {
     let git = s.git_ui.status()?;
@@ -524,6 +536,8 @@ pub(crate) fn panel_parts(s: &State) -> Option<Vec<El>> {
         row()
             .key("git-panel-subhead")
             .w_full()
+            .pl(8.0)
+            .pr(2.0)
             .gap(8.0)
             .center_y()
             .child(text(git.root.clone()).key("git-root").font(theme::mono_small()).color(t.muted).truncate().grow(1.0).min_w(0.0))
@@ -549,6 +563,8 @@ pub(crate) fn panel_parts(s: &State) -> Option<Vec<El>> {
     let write_row = row()
         .key("git-write")
         .w_full()
+        .px(8.0)
+        .py(6.0)
         .gap(8.0)
         .center_y()
         .flex_wrap()
@@ -560,55 +576,41 @@ pub(crate) fn panel_parts(s: &State) -> Option<Vec<El>> {
     } else {
         write_row
     };
-    parts.push(write_row);
-    if let Some(error) = &s.git_ui.error {
-        parts.push(text(error.clone()).key("git-write-error").role("alert").font(theme::small()).color(t.danger).wrap());
-    }
     // Facts, in the web's order.
-    let mut facts = col().key("git-facts").w_full().gap(6.0);
+    let mut facts = col().key("git-facts").w_full().px(8.0).py(4.0).gap(4.0);
     let mut branch_value = row().gap(8.0).center_y().child(text(branch_words(git.branch.as_deref(), git.head.as_deref())).font(theme::mono_small()).color(t.text).truncate().min_w(0.0).shrink());
     if let Some(operation) = git.operation.as_deref().and_then(operation_label) {
         branch_value = branch_value.child(text(operation.to_string()).font(theme::label()).color(t.warn));
     }
+    let branch_value = branch_value.child(text(upstream_words(git)).key("git-upstream").font(theme::small()).color(t.muted).truncate().min_w(0.0).shrink());
     facts = facts.child(fact_row(t, "git-fact-branch", "Branch", branch_value));
-    let upstream_value = match &git.upstream {
-        Some(upstream) => {
-            let meta = if git.ahead == 0.0 && git.behind == 0.0 {
-                "up to date".to_string()
-            } else {
-                format!("{} ahead · {} behind", awui_view::words::js_number_to_string(git.ahead), awui_view::words::js_number_to_string(git.behind))
-            };
-            row().gap(8.0).center_y().child(text(upstream.clone()).font(theme::mono_small()).color(t.text).truncate().min_w(0.0).shrink()).child(text(meta).font(theme::label()).color(t.muted).shrink())
-        }
-        None => text("none: this branch has not been pushed").font(theme::small()).color(t.muted),
-    };
-    facts = facts.child(fact_row(t, "git-fact-upstream", "Upstream", upstream_value));
     let commit_value = match &git.last_commit {
         Some(commit) => row().gap(8.0).center_y().child(text(commit.hash.clone()).font(theme::mono_small()).color(t.text)).child(text(commit_words(&commit.subject, &commit.author, commit.at, now, &older)).font(theme::small()).color(t.muted).truncate().min_w(0.0).shrink()),
         None => text("no commits yet").font(theme::small()).color(t.muted),
     };
     facts = facts.child(fact_row(t, "git-fact-commit", "Last commit", commit_value));
-    let changes_value = if git.files.is_empty() {
-        text("working tree clean").font(theme::small()).color(t.muted)
-    } else {
-        row().gap(8.0).center_y().child(text(counts_line(git.files.len(), git.counts)).font(theme::mono_small()).color(t.text).truncate().min_w(0.0).shrink()).child(diff_badge(s, git.added, git.removed))
-    };
-    facts = facts.child(fact_row(t, "git-fact-changes", "Changes", changes_value));
     if git.stashes > 0.0 {
         facts = facts.child(fact_row(t, "git-fact-stashes", "Stashes", text(awui_view::words::js_number_to_string(git.stashes)).font(theme::small()).color(t.text)));
     }
     parts.push(facts);
+    parts.push(write_row);
+    if let Some(error) = &s.git_ui.error {
+        parts.push(text(error.clone()).key("git-write-error").role("alert").font(theme::small()).color(t.danger).wrap().px(8.0));
+    }
     if git.files.is_empty() {
-        parts.push(row().key("git-clean").gap(8.0).center_y().child(icon("git-clean-check", icons::CHECK, 14.0, t.ok)).child(text("Nothing to commit").font(theme::small()).color(t.text_2)));
+        parts.push(row().key("git-clean").px(8.0).py(6.0).gap(8.0).center_y().child(icon("git-clean-check", icons::CHECK, 14.0, t.ok)).child(text("Nothing to commit").font(theme::small()).color(t.text_2)));
     }
     for group in group_files(&git.files) {
-        parts.push(text(format!("{} {}", group_label(&group.group), group.files.len())).key(format!("git-group-{}", group.group)).role("heading").font(theme::heading()).color(t.text_2).mt(4.0));
+        // The count stands over the figures below it, before the column the rows' chevrons keep.
+        parts.push(row().key(format!("git-group-{}", group.group)).role("heading").w_full().min_h(30.0).mt(4.0).pl(8.0).pr(28.0).center_y()
+            .child(text(group_label(&group.group).to_string()).font(theme::heading()).color(if group.group == "conflicts" { t.danger } else { t.text_2 }).grow(1.0))
+            .child(text(group.files.len().to_string()).font(theme::count()).color(t.muted)));
         for entry in &group.files {
             parts.push(file_row(s, &entry.file.path, entry));
         }
     }
     if git.more > 0.0 {
-        parts.push(text(format!("and {} more files", awui_view::words::js_number_to_string(git.more))).key("git-more").font(theme::small()).color(t.muted));
+        parts.push(text(format!("and {} more files", awui_view::words::js_number_to_string(git.more))).key("git-more").font(theme::small()).color(t.muted).px(8.0).py(4.0));
     }
     Some(parts)
 }
@@ -638,8 +640,8 @@ fn file_row(s: &State, path: &str, entry: &awui_view::git_words::GroupedFile) ->
     let mut head = row()
         .key(format!("git-file-head-{path}-{side}"))
         .w_full()
-        .h(34.0)
-        .px(12.0)
+        .h(32.0)
+        .px(8.0)
         .gap(8.0)
         .center_y()
         .radius(8.0)
@@ -649,36 +651,29 @@ fn file_row(s: &State, path: &str, entry: &awui_view::git_words::GroupedFile) ->
         .expanded(open_row)
         .focusable(true)
         .hover(t.hover())
-        .child(el().size(12.0, 12.0).rotate(if open_row { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).rotate_motion(theme::FOLD_TURN).child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted)))
-        .child(text(state_letter(entry.state).to_string()).key("git-file-state").font(theme::mono_small()).color(tone_ink).w(14.0).shrink())
+        .child(text(state_letter(entry.state).to_string()).key("git-file-state").font(theme::mono_small()).color(tone_ink).w(18.0).shrink_by(0.0))
         // One path in two inks: the row's gap must not open between its folder and its name.
         .child(row().key("git-file-path").center_y().grow(1.0).min_w(0.0)
             .child(text(dir.to_string()).font(theme::mono_small_plain()).color(t.muted).truncate().shrink())
             .child(text(name.to_string()).key("git-file-name").font(theme::mono_small_plain()).color(t.text).truncate().grow(1.0).min_w(0.0)));
-    let badge = entry.lines.as_ref().filter(|lines| lines.added.is_some() && lines.removed.is_some()).map(|lines| diff_badge(s, lines.added.unwrap_or(0.0), lines.removed.unwrap_or(0.0)));
-    head = match badge {
-        Some(badge) => head.child(badge),
-        None => {
-            let note = if entry.state == awui_view::git_words::GitFileState::Untracked {
-                "new"
-            } else if entry.state == awui_view::git_words::GitFileState::Conflict {
-                "conflict"
-            } else if entry.lines.is_some() {
-                "binary"
-            } else {
-                ""
-            };
-            if note.is_empty() { head } else { head.child(text(note).font(theme::label()).color(t.muted).shrink()) }
-        }
-    };
     let stage = entry.side == awui_view::git_words::GitDiffSide::Staged;
     let label = if stage { "Unstage" } else { "Stage" };
     let row_path = path.to_string();
     let head_path = row_path.clone();
     let named = format!("{label} {path}");
     let write_kind = if stage { "unstage" } else { "stage" };
-    // The write rides the head row's right end (`.git-file-write`), after the tally.
+    // The write stands before the figures, so they end where the group's count does (the web's takes their place on hover).
     head = head.child(small_button(s, &format!("git-file-write-{path}-{side}"), label.to_string(), true, !busy, move |st: &mut State| write_paths(st, write_kind, vec![row_path.clone()])).label(named));
+    let figures = match entry.lines.as_ref().filter(|lines| lines.added.is_some() && lines.removed.is_some()) {
+        Some(lines) => diff_badge(s, lines.added.unwrap_or(0.0), lines.removed.unwrap_or(0.0)),
+        None => text(match entry.state {
+            awui_view::git_words::GitFileState::Untracked => "new",
+            awui_view::git_words::GitFileState::Conflict => "conflict",
+            _ if entry.lines.is_some() => "binary",
+            _ => "",
+        }).font(theme::label()).color(t.muted),
+    };
+    head = head.child(row().key("git-file-figures").min_w(56.0).shrink_by(0.0).justify_end().center_y().child(figures)).child(crate::composer_ui::fold_mark(t, open_row));
     let mut out = col().key(format!("git-file-{path}-{side}")).w_full()
         .child(head.on_press(move |st: &mut State| toggle_diff(st, head_path.clone(), side)));
     if open_row {
@@ -733,7 +728,7 @@ pub fn scene(s: &mut State, panel_open: bool) {
 
 fn diff_body(s: &State, key: &str) -> El {
     let t = &s.theme;
-    let mut body = col().key(format!("git-file-body-{key}")).w_full().px(12.0).pb(10.0).gap(6.0);
+    let mut body = col().key(format!("git-file-body-{key}")).w_full().px(8.0).pb(10.0).gap(6.0);
     match s.git_ui.diffs.get(key).and_then(|state| state.result.as_ref()) {
         None => body = body.child(text("Loading…").font(theme::small()).color(t.muted)),
         Some(Err(error)) => body = body.child(text(error.clone()).font(theme::small()).color(t.danger).wrap()),

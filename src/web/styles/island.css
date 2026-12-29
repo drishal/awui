@@ -644,6 +644,18 @@
   content: none;
 }
 
+/* Every row's mark stands in the 18px lead column; a task under its phase keeps the branch's own measure. */
+.island-body .stack-row:not(.todo-row) > .stack-icon,
+.island-body .work-evidence > .stack-icon {
+  flex: none;
+  justify-content: flex-start;
+  width: 18px;
+}
+
+.island-body .direnv-row-icon {
+  margin-right: 2px;
+}
+
 .island-body .git-row {
   transition: background-color var(--dur-hover) ease;
 }
@@ -682,7 +694,7 @@
 
 .island-body .stack-body > .review-files {
   flex: none;
-  padding: 0 8px 8px;
+  padding: 0 0 8px;
   overflow: visible;
 }
 
@@ -693,17 +705,17 @@
 
 .island-body .git-facts {
   gap: 4px 16px;
-  margin: 0 0 12px;
-  padding: 0;
+  margin: 0;
+  padding: 4px 8px 8px;
 }
 
-/* A file's row reaches past the text on both sides, so its wash has room and its chevron keeps the edge. */
-.island-body .git-files {
-  margin: 0 -8px;
+/* Rows on the island's face are parted by their own height and wash, like every other tab's. */
+.island-body .git-file + .git-file {
+  border-top: 0;
 }
 
 .island-body .git-file-head {
-  padding-left: 8px;
+  border-radius: var(--r-sm);
 }
 
 /* The Active work panel's cards, with Live Island chosen: headed rows on the island's face, on the edge its own rows keep. */
@@ -720,14 +732,14 @@
   content: none;
 }
 
-/* The same head as the island's own groups (status-stack.css's .stack-group-head): the chevron leads. */
+/* The same head as the island's own groups (status-stack.css's .stack-group-head): name, count, chevron. */
 .context-details.is-in-island .context-section .context-section-head {
   gap: 8px;
   border-radius: var(--r-sm);
 }
 
-.context-details.is-in-island .context-section-head .context-fold {
-  order: -1;
+.context-details.is-in-island .context-count {
+  font-size: 12px;
 }
 
 .context-details.is-in-island .context-section:not(.is-open):hover {
@@ -746,7 +758,30 @@
 
 .context-details.is-in-island .context-row {
   grid-template-columns: 18px minmax(0, 1fr) auto;
-  padding: 5px 8px;
+  column-gap: 8px;
+  padding: 5px 28px 5px 8px;
+}
+
+/* The last 28px are the chevrons' column, on every tab: a row's own arrow stands in it, and its status ends where the
+   counts above it do. */
+.context-details.is-in-island .context-row:has(> .context-row-aside > :is(.context-row-button, .context-row-chevron):last-child) {
+  padding-right: 2px;
+}
+
+/* The status and the arrow stand on the title's line, whichever of them the row has. */
+.context-details.is-in-island .context-row-aside {
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  margin-top: -3px;
+}
+
+.context-details.is-in-island .context-row-aside .context-status {
+  margin-top: 0;
+}
+
+.context-details.is-in-island .context-row-chevron {
+  opacity: 1;
 }
 
 /* A row's icon starts where its head's does, rather than in the middle of the panel's wider column. */
@@ -760,14 +795,8 @@
   gap: 0;
 }
 
-/* Its pie is 24px, the panel's own size, and the chevron turns down as the report unfolds under it. */
-.context-details.is-in-island .context-usage-row {
-  grid-template-columns: 24px minmax(0, 1fr) auto;
-  align-items: center;
-}
-
 .context-details.is-in-island .context-usage-row .context-row-icon {
-  width: 24px;
+  height: 18px;
 }
 
 .context-usage-row[aria-expanded="true"] .fold-chevron {

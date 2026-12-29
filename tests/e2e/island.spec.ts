@@ -1,7 +1,7 @@
 // The status island above the composer: one pill that opens upward into its sections, says a change for a moment, and
 // never moves anything around it while it does.
 import { expect, test, type Page } from "@playwright/test";
-import { openIsland, send } from "./helpers.js";
+import { expectIslandColumns, openIsland, send } from "./helpers.js";
 
 async function chatIn(page: Page, project: string): Promise<string> {
   const root = process.env.AWUI_E2E_ROOT as string;
@@ -233,6 +233,14 @@ test("the island grows into the git panel from the pill and from the bubble, and
   // A short window: the panel scrolls under the chat's header, and never over it.
   await page.setViewportSize({ width: 1280, height: 460 });
   await expect.poll(async () => (await island.boundingBox())!.y).toBeGreaterThanOrEqual(40);
+});
+
+test("the plan and the files keep their arrows and their titles in the island's own columns", async ({ page }) => {
+  await chatIn(page, "gamma");
+  await send(page, "make a todo list");
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle");
+  await expectIslandColumns(await openIsland(page, "Plan"));
+  await expectIslandColumns(await openIsland(page, "Git"));
 });
 
 test("a changed file opens out of the recap with nothing loading in between", async ({ page }) => {

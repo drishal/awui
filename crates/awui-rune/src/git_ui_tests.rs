@@ -78,11 +78,11 @@ fn the_island_shows_the_notice_direnv_and_the_git_panel() {
     assert!(any_key(&elements, "direnv-row"));
     assert!(texts.iter().any(|text| text == "direnv"));
     assert!(texts.iter().any(|text| text == ".envrc"));
-    // The panel itself, with no lane to press first: branch, sync, counts, the tally.
+    // The panel itself, with no lane to press first: branch, sync, files, their tallies.
     assert!(any_key(&elements, "git-panel-body") && !any_key(&elements, "git-row") && !any_key(&elements, "git-room"));
     assert!(texts.iter().any(|text| text == "rust"), "the branch: {texts:?}");
-    assert!(texts.iter().any(|text| text.contains("2 ahead · 1 behind")), "sync: {texts:?}");
-    assert!(texts.iter().any(|text| text == "+17"));
+    assert!(texts.iter().any(|text| text.contains("2 ahead of, 1 behind")), "sync: {texts:?}");
+    assert!(texts.iter().any(|text| text == "+12"), "each file's own tally: {texts:?}");
 }
 
 #[test]
@@ -108,12 +108,10 @@ fn the_git_section_holds_facts_groups_and_file_rows() {
     let elements = rt.elements();
     let texts = texts(&elements);
     assert!(any_key(&elements, "git-panel-body"), "status={:?}", rt.state.git_ui.status().map(|g| g.branch.clone()));
-    for word in ["Branch", "Upstream", "Last commit", "Changes", "Stashes", "2 ahead · 1 behind"] {
+    for word in ["Branch", "Last commit", "Stashes", "2 ahead of, 1 behind origin/rust"] {
         assert!(texts.iter().any(|text| text.contains(word)), "{word} in {texts:?}");
     }
-    assert!(texts.iter().any(|text| text == "Staged 1"), "group heads: {texts:?}");
-    assert!(texts.iter().any(|text| text == "Changed 1"));
-    assert!(texts.iter().any(|text| text == "Untracked 1"));
+    for word in ["Staged", "Changed", "Untracked"] { assert!(texts.iter().any(|text| text == word), "group heads: {word} in {texts:?}"); }
     assert!(texts.iter().any(|text| text == "net.ts"));
     assert!(texts.iter().any(|text| text == "new-file.ts"));
     assert!(texts.iter().any(|text| text == "Commit 1"), "the commit button counts the staged: {texts:?}");

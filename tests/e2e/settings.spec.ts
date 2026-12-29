@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Locator } from "@playwright/test";
 import { parse as parseYaml } from "yaml";
-import { openContext, openIsland, openSettings, sendAndWait, showSidebar } from "./helpers.js";
+import { openContext, expectIslandColumns, openIsland, openSettings, sendAndWait, showSidebar } from "./helpers.js";
 
 // A localhost server with its own settings folder, so the shared look
 // (theme, text size) can be saved to config.yml without signing in.
@@ -844,7 +844,9 @@ test.describe("shared look in config.yml", () => {
     const island = await openIsland(page, "Activity");
     const run = island.getByRole("button", { name: /^Open .+ run$/ }).first();
     await expect(run).toBeVisible();
+    await expectIslandColumns(island);
     await openIsland(page, "Context");
+    await expectIslandColumns(island);
     // The usage is one row until it is pressed; then the island grows over its report, and shuts back to the row.
     const usage = island.getByRole("button", { name: /^Context used/ });
     await expect(usage).toHaveAttribute("aria-expanded", "false");

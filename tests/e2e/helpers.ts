@@ -216,3 +216,16 @@ export async function openIsland(page: Page, section?: "Activity" | "Queue" | "P
   }).toPass({ timeout: 15_000 });
   return stack;
 }
+
+/** The open section's rows on the island's one grid (DESIGN.md): every fold's chevron and every row's arrow in the last column, every title at one x. */
+export async function expectIslandColumns(island: Locator): Promise<void> {
+  await expect.poll(() => island.evaluate((stack) => {
+    const surface = stack.querySelector(".island")!.getBoundingClientRect();
+    const read = (selector: string, at: (box: DOMRect) => number) =>
+      [...new Set([...stack.querySelectorAll(`.stack-body:not(.is-leaving) ${selector}`)].map((el) => el.getBoundingClientRect()).filter((box) => box.width > 0).map((box) => Math.round(at(box))))];
+    return {
+      marks: read(":is(.fold-chevron, .context-row-button:last-child > svg)", (box) => surface.right - (box.left + box.right) / 2),
+      titles: read(":is(.context-row-title, .git-file-path, .todo-phase-numeral)", (box) => box.left - surface.left),
+    };
+  })).toEqual({ marks: [27], titles: [47] });
+}

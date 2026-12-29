@@ -320,13 +320,7 @@ fn island_usage(s: &State, width: f32) -> El {
     let t = &s.theme;
     let Some(data) = crate::context_details::data(s) else { return crate::context_details::inline(s, width) };
     let open = s.island.report;
-    let chevron = el().key("island-usage-chev").size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN)
-        .child(icon("g", icons::CHEVRON_RIGHT, 13.0, t.muted));
-    // The pie is the panel's 24 px, so the row keeps the panel's icon column on the island's 8 px edge.
-    let head = row_on("island-usage-head".into(), crate::context_details::pie(data, t, 24.0), "Context used", Some(&data.meta()), Some(el().h_full().center().child(chevron)), false, false, t)
-        .px(8.0)
-        .radius(8.0)
-        .center_y()
+    let head = row_on("island-usage-head".into(), crate::context_details::pie(data, t, 18.0), "Context used", Some(&data.meta()), None, Some(crate::composer_ui::fold_mark(t, open)), false, true, t)
         .role("button")
         .label(format!("Context used, {}", data.meta()))
         .expanded(open)
@@ -569,10 +563,10 @@ fn context_head(s: &State, id: &str, fold_id: &str, label: &str, count: Option<u
     let turned = |shut: f32| {
         el()
             .key(format!("ctx-{id}-chev"))
-            .size(14.0, 14.0)
+            .size(12.0, 12.0)
             .rotate(crate::fold_give::angle(shut, 0.0, crate::fold_give::turn(s, &key).unwrap_or(if open { 1.0 } else { 0.0 })))
             .rotate_motion(if crate::fold_give::driving(s, &key) { rune::Anim::INSTANT } else { theme::FOLD_TURN })
-            .child(icon("g", icons::CHEVRON_DOWN, 14.0, t.muted))
+            .child(icon("g", icons::CHEVRON_DOWN, 12.0, t.muted))
     };
     let mut head = row()
         .key(format!("ctx-{id}-head"))
@@ -588,18 +582,17 @@ fn context_head(s: &State, id: &str, fold_id: &str, label: &str, count: Option<u
         .focusable(true)
         .hover(t.hover())
         .on_press(move |s: &mut State, tx: &mut rune::Tx| toggle_context_card(s, &button, tx));
-    // On the island's face it is one of its groups' heads (`composer_ui::group_head`): the chevron leads and the name is quiet.
-    let name = text(label.to_string()).truncate().color(t.text_2).grow(1.0).min_w(0.0);
-    head = if island { head.radius(8.0).child(turned(-std::f32::consts::FRAC_PI_2)).child(name.font(theme::small())) } else { head.child(name.font(theme::heading())) };
+    // On the island's face it is one of its groups' heads (`composer_ui::group_head`): name, count, chevron.
+    if island { head = head.radius(8.0); }
+    head = head.child(text(label.to_string()).truncate().font(theme::heading()).color(t.text_2).grow(1.0).min_w(0.0));
     if let Some(ink) = attention {
         // A dot, not a coloured heading: the card is asking for you, and its rows say why. A 2 px halo of the same ink.
         head = head.child(el().key("attention").size(6.0, 6.0).radius(3.0).fill(ink).border(2.0, ink.alpha(0.2)));
     }
     if let Some(n) = count {
-        head = head.child(text(format!("{n}")).font(if island { theme::label() } else { TextStyle::new(11.0, 400.0).lh(14.0) }).color(t.muted));
+        head = head.child(text(format!("{n}")).font(if island { theme::count() } else { TextStyle::new(11.0, 400.0).lh(14.0) }).color(t.muted));
     }
-    if !island { head = head.child(turned(-std::f32::consts::FRAC_PI_2)); }
-    head
+    head.child(turned(-std::f32::consts::FRAC_PI_2))
 }
 
 /// `fold_id` is the web's section id its fold is stored under (the usage card folds as `memory`).
@@ -655,17 +648,18 @@ fn list(s: &State) -> El {
     if in_island(s) { rows } else { rows.padding(3.0) }
 }
 
-/// A row on the island's face: 8 px in like its heads, with the icon starting where their words do.
-pub(crate) fn island_row(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, current: bool, t: &Theme) -> El {
-    row_on(key, lead, title, meta, aside, current, true, t)
+/// A row on the island's face: 8 px in like its heads, with the icon starting where their words do. `end` is the mark in
+/// its last column (`arrow`, or `composer_ui::fold_mark`).
+pub(crate) fn island_row(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, end: Option<El>, current: bool, t: &Theme) -> El {
+    row_on(key, lead, title, meta, aside, end, current, true, t)
 }
 
 /// One row: a 24 px icon column, the title and its second line, the status at the end. `current` takes the chosen wash.
-fn context_row(s: &State, key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, current: bool) -> El {
-    row_on(key, lead, title, meta, aside, current, in_island(s), &s.theme)
+fn context_row(s: &State, key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, end: Option<El>, current: bool) -> El {
+    row_on(key, lead, title, meta, aside, end, current, in_island(s), &s.theme)
 }
 
-fn row_on(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, current: bool, island: bool, t: &Theme) -> El {
+fn row_on(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, end: Option<El>, current: bool, island: bool, t: &Theme) -> El {
     // A chapter is one line (`.is-chapter`: 32 px, centred, a single-line title); every other row may wrap to two.
     let chapter = key.starts_with("chapter-");
     // HTML's ordinary title whitespace rule: an embedded paragraph separator collapses,
@@ -682,7 +676,7 @@ fn row_on(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<
         .min_h(if chapter { 32.0 } else { 44.0 })
         .px(if island { 8.0 } else { 6.0 })
         .py(if chapter { 3.0 } else { 5.0 })
-        .gap(6.0)
+        .gap(if island { 8.0 } else { 6.0 })
         .radius(if island { 8.0 } else { 6.0 })
         .hover(t.hover())
         .child(if island { row().w(18.0).h(18.0).shrink_by(0.0).center_y().child(lead) } else { el().w(24.0).h(18.0).center().child(lead) })
@@ -691,20 +685,17 @@ fn row_on(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<
     if current {
         r = r.fill(t.active());
     }
-    if let Some(a) = aside {
-        r = r.child(a);
-    }
+    r = r.children(aside);
+    // The last 12 px stay the marks' own on the island, so a status ends where the counts above it do on every tab.
+    if island || end.is_some() { r = r.child(el().w(12.0).h(18.0).shrink_by(0.0).center().children(end)); }
     r
 }
 
 /// A status at a row's end: a 5 px dot and a word, nudged to share the first line.
 /// A status readout as the web's `.context-status` draws it by tone: working in the accent, waiting amber, failed red,
 /// and done or quiet in the muted voice, done keeping only its dot green (a finished row is not news).
-/// A row-end chevron centred on the row's full height. The status readouts share the first
-/// line by design; a chevron that only points onward belongs to the whole row.
-fn chevron_aside(t: &Theme) -> El {
-    el().h_full().center().child(icon("go", icons::CHEVRON_RIGHT, 13.0, t.muted))
-}
+/// The mark of a row that leads elsewhere, on its first line. A chevron is only ever a fold (`composer_ui::fold_mark`).
+pub(crate) fn arrow(t: &Theme) -> El { icon("go", icons::ARROW_RIGHT, 12.0, t.muted) }
 
 pub(crate) fn readout(tone: &str, word: &str, t: &Theme) -> El {
     let (ink, dot) = match tone {
@@ -746,7 +737,7 @@ fn chapters_card(s: &State, chapters: &[Chapter], sheet: bool) -> El {
         let target = c.id.clone();
         let label = c.label.clone();
         let mark = c.mark.as_ref().map(|mark| format!(", {}", mark.text)).unwrap_or_default();
-        let row = context_row(s, format!("chapter-{i}"), ordinal, &label, None, aside, current)
+        let row = context_row(s, format!("chapter-{i}"), ordinal, &label, None, aside, None, current)
             .role("button")
             .focusable(true)
             .label(format!("Chapter {}: {label}{mark}", c.ordinal))
@@ -770,7 +761,7 @@ fn agents_card(s: &State, agents: &[AgentRow], lineage: Option<&awui_view::sessi
         let title = format!("Delegated from {}", lineage.parent_title.as_deref().filter(|title| !title.is_empty()).unwrap_or("another chat"));
         let meta = format!("Depth {}", lineage.depth);
         let parent = lineage.parent_chat_id.clone();
-        rows = rows.child(context_row(s, "agent-lineage".into(), icon("g", icons::FORK, 13.0, t.muted), &title, Some(&meta), Some(chevron_aside(t)), false)
+        rows = rows.child(context_row(s, "agent-lineage".into(), icon("g", icons::FORK, 13.0, t.muted), &title, Some(&meta), None, Some(arrow(t)), false)
             .role("button")
             .label("Open parent")
             .focusable(true)
@@ -779,7 +770,7 @@ fn agents_card(s: &State, agents: &[AgentRow], lineage: Option<&awui_view::sessi
     }
     let shown = &agents[agents.len().saturating_sub(8)..];
     for (i, a) in shown.iter().enumerate() {
-        let mut row = context_row(s, format!("agent-{i}"), icon("g", icons::AGENTS, 13.0, t.muted), &a.title, Some(&a.meta), Some(readout(&a.tone, &a.word, t)), false);
+        let mut row = context_row(s, format!("agent-{i}"), icon("g", icons::AGENTS, 13.0, t.muted), &a.title, Some(&a.meta), Some(readout(&a.tone, &a.word, t)), a.tool_id.is_some().then(|| arrow(t)), false);
         // "Open {agent} run": the call behind the run opens in the transcript.
         if let Some(tool_id) = &a.tool_id {
             let tool_id = tool_id.clone();
@@ -832,7 +823,7 @@ fn jobs_card(s: &State, heading: &str, jobs: &[awui_view::model::BackgroundJob])
         let toggle = format!("ctx-job-{}", j.id);
         let open = s.is_open(&toggle);
         let label = format!("{title}, {word}");
-        let row = context_row(s, format!("job-{i}"), icon("g", glyph, 13.0, t.muted), title, Some(&meta), Some(readout(tone, word, t)), false)
+        let row = context_row(s, format!("job-{i}"), icon("g", glyph, 13.0, t.muted), title, Some(&meta), Some(readout(tone, word, t)), Some(crate::composer_ui::fold_mark(t, open)), false)
             .role("button")
             .label(label)
             .expanded(open)
@@ -895,7 +886,6 @@ fn work_card(s: &State, section: &awui_view::work::WorkSection) -> El {
             Some(note) => format!("{} · {note}", r.meta),
             None => r.meta.clone(),
         };
-        let mut row = context_row(s, format!("{}-{i}", section.id), icon("g", glyph, 13.0, t.muted), &r.title, Some(&meta), Some(readout(tone, r.readout.word, t)), false);
         // A row that leads somewhere is a button: a chat, a side chat that still has its live chat, a review comment (the
         // Review pane), a race (the Races room). A side chat stopped by a restart stays a plain row; there is nowhere honest to go.
         let target = r.target.clone();
@@ -904,6 +894,7 @@ fn work_card(s: &State, section: &awui_view::work::WorkSection) -> El {
             awui_view::work::WorkTarget::SideChat(side) => s.work_links.side_chats.contains_key(side),
             _ => false,
         };
+        let mut row = context_row(s, format!("{}-{i}", section.id), icon("g", glyph, 13.0, t.muted), &r.title, Some(&meta), Some(readout(tone, r.readout.word, t)), opens.then(|| arrow(t)), false);
         if opens {
             row = row.role("button").label(format!("Open {}", r.title)).focusable(true).hover(t.hover()).on_press(move |s: &mut State| { s.island.close(); s.open_work_target(&target); });
         }
@@ -962,7 +953,7 @@ fn questions_card(s: &State, count: usize, sheet: bool) -> El {
                     jump_to_request(s, tx);
                 })
                 .child(text("Jump to the request").font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.warn))
-                .child(icon("go", icons::CHEVRON_RIGHT, 12.0, t.warn)),
+                .child(icon("go", icons::ARROW_RIGHT, 12.0, t.warn)),
         );
     let summary = s.requests.first().map_or_else(|| "Questions and permissions".to_string(), |request| {
         let title = request.title.lines().next().unwrap_or("request").trim();
@@ -991,7 +982,7 @@ fn idle_card(t: &Theme) -> El {
 fn usage_card(s: &State) -> El {
     let t = &s.theme;
     let Some(data) = crate::context_details::data(s) else {
-        return card(s, "usage", "memory", "Context and usage", None, None, list(s).child(context_row(s, "usage-unreported".into(), el().w(24.0), "Context unreported", Some("No context figures reported"), None, false)));
+        return card(s, "usage", "memory", "Context and usage", None, None, list(s).child(context_row(s, "usage-unreported".into(), el().w(24.0), "Context unreported", Some("No context figures reported"), None, None, false)));
     };
     let mut rows = list(s);
     // The delegated children's own totals, kept apart from this chat's window (`ContextPanel.tsx`):
@@ -1000,7 +991,7 @@ fn usage_card(s: &State) -> El {
         let meta = format!("{} tokens across {} {} with reported usage · {} cached input",
             awui_view::context_panel::token_count(Some(report.tokens)), report.children as u64,
             if report.children == 1.0 { "child" } else { "children" }, awui_view::context_panel::token_count(Some(report.cached_input)));
-        let mut row = context_row(s, "delegated-tokens".into(), icon("g", icons::AGENTS, 13.0, t.muted), "Delegated work tokens", Some(&meta), Some(chevron_aside(t)), false);
+        let mut row = context_row(s, "delegated-tokens".into(), icon("g", icons::AGENTS, 13.0, t.muted), "Delegated work tokens", Some(&meta), None, Some(arrow(t)), false);
         if let Some(child) = report.child_session_ids.first() {
             let child = child.clone();
             row = row.role("button").label("Open delegated child usage").focusable(true).hover(t.hover())
@@ -1009,7 +1000,7 @@ fn usage_card(s: &State) -> El {
         rows = rows.child(row).child(text("Actual completed child-session totals, separate from the parent's window and session usage. Running or unreported child work is excluded.").font(row_meta()).color(t.muted).wrap().px(6.0).py(2.0));
     }
     rows = rows.child(
-        context_row(s, "usage".into(), crate::context_details::pie(data, t, 24.0), "Context used", Some(&data.meta()), Some(chevron_aside(t)), false)
+        context_row(s, "usage".into(), crate::context_details::pie(data, t, 24.0), "Context used", Some(&data.meta()), None, Some(arrow(t)), false)
             .role("button")
             .label("Open context and timings")
             .focusable(true)

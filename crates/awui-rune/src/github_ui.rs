@@ -217,9 +217,9 @@ pub(crate) fn card(t: &Theme, key: &str, children: Vec<El>) -> El {
 }
 
 fn group_head(t: &Theme, name: &str, count: Option<usize>) -> El {
-    let mut r = row().w_full().h(34.0).px(14.0).gap(8.0).center_y().child(text(name.to_uppercase()).font(theme::meta_strong()).color(t.text_2));
+    let mut r = row().w_full().h(34.0).px(14.0).gap(8.0).center_y().child(text(name.to_string()).font(theme::heading()).color(t.text_2));
     if let Some(n) = count {
-        r = r.child(text(format!("{n}")).font(theme::label()).color(t.muted));
+        r = r.child(el().grow(1.0)).child(text(format!("{n}")).font(theme::count()).color(t.muted));
     }
     r
 }
