@@ -13,6 +13,7 @@ Usage:
   awui-serve doctor [--json]
   awui-serve setup mcp [--json] [--apply [harness]] [--yes]
   awui-serve mcp
+  awui-serve jobwatch [--tmux NAME] COMMAND [ARGS...]
   awui-serve desktop [app arguments]
   awui-serve tui [client arguments]
   awui-serve install service|tui [--print] [--force] [--link]

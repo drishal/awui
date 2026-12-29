@@ -8,6 +8,7 @@ mod computer;
 mod desktop;
 mod doctor;
 mod headless;
+mod jobwatch;
 mod mcp;
 pub mod mcp_inventory;
 mod mcp_setup;

@@ -43,6 +43,7 @@ import { promises as fs } from "node:fs";
 import { boundText, categoryOf, editShape, exitCodeOf, extensionMessage, historyToItems, isObj, MAX_TOOL_ARGS_CHARS, NO_RESULT_TEXT, stringifyArgs, toolCategory, toolKindOf, toolPaths, toolSummary } from "../harness/agent-events.js";
 import { argsDiff, resultDiff } from "../harness/tool-diff.js";
 import { applyReports, detailReports, hasAgentCells, runsFromArgs, runsFromDetails, settleRuns, transcriptFile, transcriptRecords, type AgentReport } from "../harness/subagents.js";
+import { JOBWATCH_ID, JobFollower } from "../harness/job-files.js";
 import { applyJobReports, jobsFromCall, mergeCallJobs, mergeJob } from "../harness/jobs.js";
 import { htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "../harness/render-token.js";
 import { planFromArgs, planFromDetails } from "../harness/plans.js";
@@ -83,13 +84,14 @@ export class ChatError extends Error {
  * A chat opened from a transcript still carrying background jobs marked running. Jobs whose
  * process died with the last harness generation do not resume; mark them stopped so the
  * status stack does not keep them ticking. Harnesses whose jobs live outside the process
- * (Claude Code's task files) pass `survivesRestart` and keep their stored state.
+ * (Claude Code's task files) pass `survivesRestart` and keep their stored state, and an
+ * `awui jobwatch` job runs in tmux whatever the harness does: its own files say how it stands.
  */
 function reconcileLoadedJobs(item: ChatItem, survivesRestart: boolean): ChatItem {
   if (survivesRestart || item.kind !== "tool" || !item.jobs) return item;
   let changed = false;
   const jobs = item.jobs.map((job) => {
-    if (job.status !== "running") return job;
+    if (job.status !== "running" || JOBWATCH_ID.test(job.id)) return job;
     changed = true;
     return { ...job, status: "stopped" as const, endedAt: job.endedAt ?? Date.now() };
   });
@@ -446,6 +448,7 @@ class EventReducer {
       this.noteLoadedId(item.id);
       if (item.kind === "user") this.noteRecall(item.id, item.text, item.at);
     }
+    this.jobFiles.follow(items);
     const stored = this.titleOf(title);
     this.title = stored !== null && stored.trim().length > 0 ? stored : (this.firstUserText() ?? "");
   }
@@ -699,6 +702,7 @@ class EventReducer {
         this.put(done);
         // A wait that saw a job end tells the call that started it too.
         if (jobs) this.applyJobReports(jobs.filter((j) => j.status !== "running"));
+        if (jobs) this.jobFiles.follow([done]);
         if (todos && todos.length > 0) this.fx.applyTodos(todos);
         else if (done.toolKind === "todo") this.fx.refreshTodos();
         // A wait or a proc read reports on background runs another call started.
@@ -866,6 +870,20 @@ class EventReducer {
       if (next) this.put({ ...item, jobs: next });
     }
   }
+
+  /** The running jobs that write a file of their own, read as they go. */
+  readonly jobFiles = new JobFollower(
+    (id) => this.items.flatMap((item) => (item.kind === "tool" ? (item.jobs ?? []) : [])).find((job) => job.id === id)?.status,
+    (id, patch) => {
+      for (const item of this.items) {
+        if (item.kind !== "tool" || !item.jobs?.some((job) => job.id === id)) continue;
+        const ends = patch.status !== undefined && patch.status !== "running";
+        // Read from the file after the harness said how it ended: only what it printed is news then.
+        const { status: _status, exitCode: _exitCode, ...printed } = patch;
+        this.put({ ...item, jobs: item.jobs.map((job) => (job.id !== id ? job : job.status === "running" ? { ...job, ...patch, ...(ends ? { endedAt: Date.now() } : {}) } : { ...job, ...printed })) });
+      }
+    },
+  );
 
   /** Background runs reporting in: the call that started them shows it. */
   private applyReports(reports: AgentReport[]): void {
@@ -2670,6 +2688,7 @@ export class Chat implements CheckpointHost {
     // A closed chat keeps no timer.
     this.clearContinue(false);
     if (this.viewersTimer) clearTimeout(this.viewersTimer);
+    this.reducer.jobFiles.stop();
     for (const id of this.reducer.pendingIds()) this.reducer.resolveRequest(id, "Cancelled");
     this.reducer.flushNow();
     this.status = "disposed";

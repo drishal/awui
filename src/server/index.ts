@@ -715,6 +715,7 @@ Flags:
 Retired in this Node compatibility server (use the native package):
   awui tui, awui tern    native awui-tui, or \`npm run tern\` from a checkout
   awui desktop           the packaged native awui's \`awui desktop\` (Rune; no Electron)
+  awui jobwatch          the packaged native awui's; this server shows the jobs it starts
   awui install <what>    \`awui-serve install tui|service\`; the Rune client ships separately
 `;
 
@@ -801,6 +802,9 @@ if (client) {
   // The Electron desktop app retired with this entry: the packaged native awui launches the
   // Rune client, and this compatibility server has no UI or server to start for it.
   console.error("awui desktop: the Electron app retired. The packaged native awui's `awui desktop` launches the Rune client; this compatibility server starts nothing.");
+  process.exit(2);
+} else if (args[0] === "jobwatch") {
+  console.error("awui jobwatch: the packaged native awui runs it; this compatibility server only shows the jobs it starts.");
   process.exit(2);
 } else if (args[0] === "install") {
   const what = args[1];

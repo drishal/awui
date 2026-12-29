@@ -186,7 +186,7 @@ pub fn run(request: &ClientRequest, current_exe: &Path, env: &Env, spawner: &mut
 }
 
 /// awui's state folder, `AWUI_STATE_DIR` before the platform's own.
-fn state_dir(env: &Env) -> PathBuf {
+pub(crate) fn state_dir(env: &Env) -> PathBuf {
     let home = env.get("HOME").filter(|home| !home.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     env.non_empty("AWUI_STATE_DIR").map(PathBuf::from).unwrap_or_else(|| awui_core::platform::default_state_dir(&|k| env.get(k).map(str::to_string), &home))
 }

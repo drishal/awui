@@ -7,11 +7,12 @@ license.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
-awui-view.workspace = true
 # The paused clock: a test of a twenty-second wait takes none.
 tokio = { workspace = true, features = ["test-util"] }
 
 [dependencies]
+# The parser that reads a build or a test run's progress, for the jobs that write a file (job_files.rs).
+awui-view = { workspace = true }
 awui-core = { workspace = true }
 awui-orchestrate = { workspace = true }
 serde = { workspace = true }

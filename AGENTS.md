@@ -58,6 +58,7 @@ Match the task to a guide before opening code:
 | `npm run eval:normalizer [-- --sweep\|--live]` | The tool-card normalizer's eval (`tests/evals/normalizer-eval.ts`): recorded replay by default, no network; `--live` is opt-in, needs `CMD_API_KEY`, and spends money. |
 | `awui doctor [--json]` | Checks config.yml, Node/Bun, each harness, workspace roots, the state folder's mode, the port, remote sign-in, herdr; prints ✓/!/✗ lines, exit 1 on a ✗ (`src/server/doctor.ts`). |
 | `awui setup mcp [--json] [--apply [harness]] [--yes]` | How awui's own tools reach each harness's chats (`src/server/mcp-setup.ts`); read-only unless `--apply`, which runs the harness's own command (Hermes's `mcp add`) after asking. |
+| `awui jobwatch [--tmux NAME] COMMAND…` | Native binary only: a long command in its own tmux session, its log and exit code under the state folder's `jobs/`; a chat whose agent ran it follows the log as a background job. |
 | `awui desktop` | The native Rune client is launched by the packaged `awui-serve`; this Node reference server refuses the command instead of starting Electron. |
 | `npm run tern` | The Tern client from a checkout (`scripts/use-tern.mjs` runs `vendor/tern/main.ts` under Bun with `--conditions=browser`; the native binary carries the one file `scripts/build-tern.mjs` writes to `dist/tern`, and `awui tern` runs it with Bun or Node). Needs a running server. |
 | `npm run smoke` | Opt-in tests against the real installed harnesses. No model is called unless `SMOKE_MODEL` (and `SMOKE_CLAUDE_MODEL`, `SMOKE_GROK_MODEL`, `SMOKE_DSH_MODEL`) name one. |
@@ -184,6 +185,8 @@ src/server/
   theme.ts, theme-library.ts  The active scheme (config.yml's `theme_scheme` from the library, else theme.yml) and the library itself:
                               ~/.config/awui/themes/<id>.yml, slug ids, every write parsed then normalized, symlinks read-only.
   harness/jobs.ts, child-process.ts, event-hub.ts   Background worker state, bounded child RPC lifecycle and event buffering.
+  harness/job-files.ts        A running background job's own output file (Claude Code's `run_in_background`, `awui jobwatch`'s log), followed
+                              once a second into its widget and tail; Rust's twin is awui-harness's job_files.rs, the launcher awui-cli's jobwatch.rs.
   git.ts, git-status.ts       Hardened git runner; the composer's git row.
   image-store.ts, notify.ts, limits.ts, accounts.ts, run-command.ts, state-file.ts   Side features (see their header comments).
   agent-status.ts             The status line an agent sets for its chat (the orchestration `set_status` tool): one

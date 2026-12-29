@@ -21,6 +21,7 @@ pub mod hermes;
 pub mod hermes_canonical;
 pub mod hermes_gateway;
 pub mod http;
+pub mod job_files;
 pub mod jobs;
 pub mod opencode;
 pub mod opencode_children;

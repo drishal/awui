@@ -353,6 +353,7 @@ pub fn jobs_from_call(name: &str, args: &Value, details: Option<&Value>, output:
             }]);
         }
     }
+    if let Some(job) = watched_job(args, output) { return Some(vec![job]); }
     let surface = surface_of(name, args);
     // omp's `wait` and `bg_status` stream the list they were asked about.
     if matches!(surface, Some("wait") | Some("list"))
@@ -462,6 +463,40 @@ pub fn jobs_from_call(name: &str, args: &Value, details: Option<&Value>, output:
         }
     }
     None
+}
+
+/// `awui jobwatch`'s job, from a call that ran it and its first line: a command in a tmux session, whose log
+/// `job_files.rs` follows.
+fn watched_job(args: &Value, output: &str) -> Option<BackgroundJob> {
+    let command = match args.get("command") {
+        Some(Value::Array(words)) => words.iter().map(|word| text(Some(word))).collect::<Vec<_>>().join(" "),
+        Some(Value::String(command)) if !command.is_empty() => command.clone(),
+        _ => text(args.get("cmd")),
+    };
+    // The words after the launcher and its own option: what it runs.
+    let (before, rest) = command.split_once(" jobwatch ").or_else(|| command.split_once("\tjobwatch "))?;
+    let program = before.split_whitespace().next_back()?;
+    if !matches!(program.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '-').next()?, "awui" | "awui-serve") { return None; }
+    let mut rest = rest.trim_start();
+    if let Some(named) = rest.strip_prefix("--tmux").filter(|named| named.starts_with([' ', '='])) {
+        rest = named[1..].trim_start().split_once(char::is_whitespace).map_or("", |(_, rest)| rest.trim_start());
+    }
+    let rest = rest.strip_prefix("-- ").unwrap_or(rest);
+    let id = output.lines().find_map(|line| line.strip_prefix("jobwatch: ")?.split_once(" /").map(|(id, _)| id)).filter(|id| crate::job_files::is_jobwatch_id(id))?;
+    let title = ["description", "i", "intent"].iter().map(|key| text(args.get(*key))).find(|title| !title.is_empty());
+    Some(BackgroundJob {
+        id: id.to_string(),
+        kind: "shell",
+        status: "running",
+        label: one_line(if rest.is_empty() { id } else { rest }, LABEL_CHARS),
+        title: title.map(|title| one_line(&title, TITLE_CHARS)),
+        output: None,
+        started_at: None,
+        ended_at: None,
+        exit_code: None,
+        widget: None,
+        duration_ms: None,
+    })
 }
 
 /// Whether an answer opens with these words, in any case and after any blank lines.

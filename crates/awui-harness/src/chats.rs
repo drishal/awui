@@ -422,6 +422,9 @@ pub struct Chat {
     generation: std::sync::atomic::AtomicU64,
     /// The event pump's abort handle, so a detach stops the old generation.
     pump: Mutex<Option<tokio::task::AbortHandle>>,
+    /// The running jobs that write a file of their own (`job_files.rs`), and what each said last. A task reads
+    /// them once a second while there are any.
+    job_files: Mutex<std::collections::HashMap<String, (std::path::PathBuf, String)>>,
     /// The events the pump reads, for a stop to take the ones already waiting (`drain`). The pump owns them.
     inbox: Mutex<std::sync::Weak<Mutex<tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>>>>,
     /// The runtime that started the original pump, used by a wake from a non-runtime thread.
@@ -656,7 +659,8 @@ fn is_slash_command(words: &str) -> bool {
 /// A stored call can still say its job is running, but the job died with the harness process that ran it.
 fn stop_loaded_jobs(items: &mut [Value]) {
     for job in items.iter_mut().filter_map(|item| item.get_mut("jobs").and_then(Value::as_array_mut)).flatten() {
-        if job["status"] != "running" { continue; }
+        // An `awui jobwatch` job runs in tmux whatever the harness does: its own files say how it stands.
+        if job["status"] != "running" || job["id"].as_str().is_some_and(crate::job_files::is_jobwatch_id) { continue; }
         job["status"] = json!("stopped");
         if job.get("endedAt").is_none_or(Value::is_null) { job["endedAt"] = json!(now_ms()); }
     }
@@ -2442,6 +2446,7 @@ impl Chat {
             state.items = loaded;
         }
         self.sync_checkpoint_turns();
+        self.follow_jobs(&self.items());
     }
 
     /// The name the harness keeps for a reopened session, over the first prompt `seed` fell back to.
@@ -2469,6 +2474,7 @@ impl Chat {
             if let Some(at) = state.stream_item.as_mut() { *at += shift; }
         }
         self.sync_checkpoint_turns();
+        self.follow_jobs(&self.items());
         self.publish_snapshot();
     }
 
@@ -3215,6 +3221,7 @@ impl Chat {
                     let ended: Vec<_> = item.get("jobs").and_then(Value::as_array).into_iter().flatten()
                         .filter(|job| job.get("status").and_then(Value::as_str) != Some("running")).map(crate::jobs::job_from_json).collect();
                     self.apply_reports(&ended, &details.as_ref().map(crate::subagents::detail_reports).unwrap_or_default());
+                    self.follow_jobs(std::slice::from_ref(&item));
                     self.tool_settled(item);
                 }
             }
@@ -3598,6 +3605,66 @@ impl Chat {
     }
 
     fn open_args(&self, tool_call_id: &str) -> Option<Arc<Value>> { self.state.lock().ok()?.tool_args.get(tool_call_id).cloned() }
+
+    /// Take up the running jobs these rows started that write a file of their own.
+    fn follow_jobs(&self, items: &[Value]) {
+        let found: Vec<_> = items.iter().filter(|item| item["kind"] == "tool").flat_map(|item| {
+            let output = item["output"].as_str().unwrap_or("");
+            item["jobs"].as_array().into_iter().flatten().filter(|job| job["status"] == "running").filter_map(|job| job["id"].as_str())
+                .filter_map(|id| Some((id.to_string(), crate::job_files::job_file_of(id, output)?)))
+        }).collect();
+        if found.is_empty() { return; }
+        let Ok(mut files) = self.job_files.lock() else { return };
+        let idle = files.is_empty();
+        for (id, path) in found { files.entry(id).or_insert_with(|| (path, String::new())); }
+        drop(files);
+        if !idle { return; }
+        let this = self.self_ref.get().cloned();
+        let task = async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let Some(chat) = this.as_ref().and_then(std::sync::Weak::upgrade) else { return };
+                if tokio::task::spawn_blocking(move || chat.read_job_files()).await.unwrap_or(true) { return; }
+            }
+        };
+        match &self.runtime { Some(runtime) => { runtime.spawn(task); } None => { tokio::spawn(task); } }
+    }
+
+    /// One look at every followed file; true when none is left to follow.
+    fn read_job_files(&self) -> bool {
+        if self.state.lock().is_ok_and(|state| state.status == Status::Disposed) { return true; }
+        let files = self.job_files.lock().map(|files| files.clone()).unwrap_or_default();
+        for (id, (path, stamp)) in files {
+            // Asked before the read, so a job that ends meanwhile is read once more, whole.
+            let running = self.state.lock().is_ok_and(|state| state.items.iter().filter_map(|item| item["jobs"].as_array()).flatten().any(|job| job["id"] == id.as_str() && job["status"] == "running"));
+            let now = crate::job_files::read_job_file(&id, &path, &stamp);
+            if let Some(now) = &now { self.lay_job(&id, &now.patch); }
+            let Ok(mut files) = self.job_files.lock() else { return true };
+            if !running { files.remove(&id); } else if let (Some(now), Some(file)) = (now, files.get_mut(&id)) { file.1 = now.stamp; }
+        }
+        self.job_files.lock().map_or(true, |files| files.is_empty())
+    }
+
+    /// What a job's own file says, laid over every row that holds it.
+    fn lay_job(&self, id: &str, patch: &Value) {
+        let mut changed = Vec::new();
+        if let Ok(mut state) = self.state.lock() {
+            for item in state.items.iter_mut() {
+                let mut touched = false;
+                for job in item.get_mut("jobs").and_then(Value::as_array_mut).into_iter().flatten().filter(|job| job["id"] == id) {
+                    let running = job["status"] == "running";
+                    for (key, value) in patch.as_object().into_iter().flatten() {
+                        // Read after the harness said how it ended: only what it printed is news then.
+                        if running || !matches!(key.as_str(), "status" | "exitCode") { job[key] = value.clone(); }
+                    }
+                    if running && job["status"] != "running" { job["endedAt"] = json!(now_ms()); }
+                    touched = true;
+                }
+                if touched { changed.push(item.clone()); }
+            }
+        }
+        for row in changed { self.publish(json!({ "type": "item", "item": row })); }
+    }
 
     /// Background work reporting in reaches every call that carries it, not only the one that reported: the
     /// command that started a job keeps its own card, and it must read the same state as the wait that watched it.
@@ -4471,6 +4538,7 @@ impl Chats {
             idle_since: std::sync::atomic::AtomicI64::new(now_ms()),
             generation: std::sync::atomic::AtomicU64::new(0),
             pump: Mutex::new(None),
+            job_files: Mutex::default(),
             inbox: Mutex::default(),
             runtime: tokio::runtime::Handle::try_current().ok(),
             state: Mutex::new(State {

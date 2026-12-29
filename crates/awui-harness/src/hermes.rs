@@ -178,8 +178,9 @@ fn process_start_time(pid: u32) -> Option<f64> {
     (started.is_finite() && started.fract() == 0.0).then_some(started)
 }
 
+/// Whether a process with this id runs, ours or not.
 #[cfg(unix)]
-fn process_alive(pid: u32) -> bool {
+pub fn process_alive(pid: u32) -> bool {
     const EPERM: i32 = 1;
     unsafe extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
     let Ok(pid) = i32::try_from(pid) else { return false };
@@ -191,7 +192,7 @@ fn process_alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn process_alive(pid: u32) -> bool { awui_core::process::running_since(pid).is_some() }
+pub fn process_alive(pid: u32) -> bool { awui_core::process::running_since(pid).is_some() }
 
 /// Windows has no `/proc`: Hermes records the creation time there, in hundredths of a second.
 #[cfg(windows)]

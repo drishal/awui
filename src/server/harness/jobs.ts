@@ -136,6 +136,10 @@ function bgTask(raw: Obj): BackgroundJob | null {
   };
 }
 
+/** `awui jobwatch`'s first line, from a call that ran it: a job in a tmux session, its log followed by job-files.ts. */
+const JOBWATCH_LINE = /^jobwatch: (jw-[0-9a-f]{8}) \//m;
+const JOBWATCH_CALL = /\bawui(?:-serve)?\s+jobwatch\s+(?:--tmux[ =]\S+\s+)?(?:--\s+)?/;
+
 /** Claude Code's answer to a backgrounded Bash names the task: in its structured result, else in its words. */
 const CLAUDE_BACKGROUND = /Command running in background with ID: ([A-Za-z0-9_-]+)/;
 
@@ -158,6 +162,13 @@ export function jobsFromCall(name: string, args: unknown, details: unknown, outp
         ...(str(a.i) || str(a.intent) ? { title: oneLine(str(a.i) || str(a.intent), TITLE_CHARS) } : {}),
       },
     ];
+  }
+  const command = Array.isArray(a.command) ? a.command.map(str).join(" ") : str(a.command) || str(a.cmd);
+  const launched = JOBWATCH_CALL.exec(command);
+  const watched = launched ? JOBWATCH_LINE.exec(output)?.[1] : undefined;
+  if (launched && watched) {
+    const title = str(a.description) || str(a.i) || str(a.intent);
+    return [{ id: watched, kind: "shell", status: "running", label: oneLine(command.slice(launched.index + launched[0].length) || watched, LABEL_CHARS), ...(title ? { title: oneLine(title, TITLE_CHARS) } : {}) }];
   }
   const surface = jobSurfaceOf(name, a);
   if (Array.isArray(d.jobs) && (surface === "wait" || surface === "list")) {
